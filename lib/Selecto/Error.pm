@@ -11,6 +11,7 @@ use overload '""' => 'as_string', fallback => 1;
 my %KNOWN;
 BEGIN {
     %KNOWN = map { $_ => 1 } qw(
+        action_capability_denied
         action_capability_mismatch
         action_capability_not_declared
         action_cardinality_mismatch
@@ -273,6 +274,7 @@ BEGIN {
         opaque_planned_operation
         operation_forbidden
         operation_not_implemented
+        operation_rejected
         operation_unsupported
         overlay_collision
         overlay_fields_not_columns
@@ -324,7 +326,10 @@ BEGIN {
         tenant_not_declared
         tenant_prefix_mismatch
         tenant_required
+        tenant_scope_ambiguous
         tenant_scope_conflict_target
+        tenant_scope_mismatch
+        tenant_scope_missing
         transaction_state_unsafe
         transaction_unavailable
         undeclared_write_identifier

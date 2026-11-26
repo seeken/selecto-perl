@@ -10,6 +10,9 @@ is Selecto::Error::QUERY_ERROR(), 'query_error', 'driver refusal has a discovera
 is Selecto::Error::DATABASE_FOREIGN_KEY_VIOLATION(), 'database_foreign_key_violation',
     'database refusal has its exact shared spelling';
 is Selecto::Error::MISSING_OPTIONAL_FEATURE(), 'missing_optional_feature', 'optional feature refusal has a constant';
+is Selecto::Error::ACTION_CAPABILITY_DENIED(), 'action_capability_denied', 'default capability refusals have constants';
+is Selecto::Error::OPERATION_REJECTED(), 'operation_rejected', 'canonical fallback refusal has a constant';
+is Selecto::Error::TENANT_SCOPE_MISSING(), 'tenant_scope_missing', 'inferred tenant refusal has a constant';
 my $known = Selecto::Error->known_codes;
 ok @$known > 0, 'the native code catalog is available';
 subtest 'constants and known-code predicate agree' => sub {
