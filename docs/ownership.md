@@ -1,0 +1,68 @@
+# Connections, streams and interruption
+
+Selecto uses synchronous DBI. The host opens and disconnects each connection,
+and lends it to one execution scope at a time. Do not share a handle between
+concurrent requests, threads or processes. Sealed domain metadata can be reused;
+it does not make a DBI handle safe for concurrent use.
+
+`all` completes its statement before returning. A stream owns its active cursor
+until exhausted or explicitly closed. Close it on early exit and preserve the
+original exception:
+
+```perl
+my $rows = $engine->stream($query);
+my $ok = eval {
+    while (my $row = $rows->next) {
+        consume($row);
+    }
+    1;
+};
+my $error = $@;
+my $closed = eval { $rows->close; 1 };
+my $close_error = $@;
+die $error unless $ok;
+die $close_error unless $closed;
+```
+
+Finish or close the stream before reusing or releasing its connection. Do not
+call DBI cleanup from a low-level signal handler. A Perl exception raised by a
+safe signal handler is observed only when Perl and the driver regain control;
+DBI does not provide a portable way to pre-empt blocked driver calls. Driver or
+server timeouts can interrupt work where supported, but the connection remains
+owned until statement cleanup and rollback finish. If cleanup cannot establish
+safe state, discard the connection instead of returning it to a pool.
+
+Blessed host exceptions, including cancellation objects, retain their identity
+through error normalization. DBI string errors are sanitized as code-bearing
+`Selecto::Error` objects. DBD::SQLite converts exceptions thrown inside its
+`sqlite_create_function` callbacks into strings before returning to Perl;
+Selecto can report a typed `query_error` there, but cannot recover the original
+object. A failed statement finish closes the connection and reports
+`stream_cleanup_failed`; an earlier fetch or decode exception takes precedence
+after cleanup. Destructor cleanup reports a fixed safe warning if it fails.
+
+`$engine->transaction(sub { ... })` owns the transaction it starts and rolls it
+back when its callback or any database operation fails. Catching an operation's
+exception does not make that transaction committable: later work rejects and the
+scope rolls back with the original error. Streams opened through the callback's
+engine close before COMMIT or ROLLBACK, including abandoned streams. That scoped
+engine expires when the callback ends. A transaction already opened by the host remains
+host-owned; follow the adapter's savepoint contract. Preserve blessed
+`Selecto::Error` objects and host exceptions when adding application cleanup.
+An error while COMMIT is in progress can leave the outcome unknown; never retry
+the callback or replay its writes automatically. Reconcile the outcome using an
+application operation identity before deciding whether another attempt is safe.
+
+## Mojolicious hosts
+
+Keep DBI work off `Mojo::IOLoop`. Run the complete connection, query/stream,
+transaction and cleanup scope in a bounded pool of worker processes with a
+bounded admission queue. Each worker opens its own DBI connection after it is
+created; never pass an inherited live handle to a child. Cancelled requests must
+retain their worker lease until cleanup finishes, or discard the worker and its
+connection. A Promise around a blocking DBI call does not make the call
+nonblocking.
+
+The distribution ships no `Mojo::Pg` promise adapter. Its use of Mojolicious for
+objects and adapter registration does not advertise an asynchronous database
+lane.

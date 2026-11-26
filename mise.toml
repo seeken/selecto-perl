@@ -28,3 +28,7 @@ run = '''
 export SELECTO_REMOTE_REQUIRE_POSTGRES=1
 script/with-local-deps "$(mise which perl)" "$(dirname "$(mise which perl)")/prove" --exec "$(mise which perl)" -lv t/remote_query.t t/bounded_result.t
 '''
+
+[tasks.author]
+description = "Check pinned default Perl::Tidy formatting and Perl::Critic severity 5"
+run = 'script/with-local-deps "$(mise which perl)" script/author-check'

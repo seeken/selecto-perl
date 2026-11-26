@@ -4,7 +4,7 @@ use 5.034;
 use strict;
 use warnings;
 use Scalar::Util qw(blessed refaddr weaken);
-use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
 use Selecto::Error ();
 
 my %ACTIVE;
@@ -173,7 +173,7 @@ sub begin {
             $self->{restore} = sub {
                 for my $attempt (1 .. 5) {
                     return if eval { local $dbh->{PrintError} = 0; defined($dbh->do('SET SESSION ' . $setting . ' = ' . $literal->($prior))) };
-                    select(undef, undef, undef, 0.01);
+                    sleep(0.01);
                 }
                 die 'query timeout restoration failed';
             };

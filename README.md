@@ -1,7 +1,5 @@
 # Selecto
 
-SQL Server support is provided by the separately selected private [Selecto-SqlServer](https://github.com/seeken/selecto-sqlserver-perl). The default core excludes its implementation and driver dependencies. SQL Server behavior described below applies to that optional package; its native tests and observation entrypoint live there.
-
 Repeated `where` (or `filter`) calls AND predicates in call order. Repeated
 `select` calls append, preserving order and duplicates; empty append is a no-op.
 Use `replace_where` / `clear_where` and `replace_selections` / `clear_selections`
@@ -44,6 +42,18 @@ database you use:
 
 See [Database notes](#database-notes) for what each database supports and what
 its sessions must be set to.
+
+XLSX export is optional. Query, JSON, CSV and TSV use the core dependencies;
+install `Excel::Writer::XLSX` 1.10 or newer when Excel exports are needed:
+
+```sh
+cpanm Excel::Writer::XLSX
+# From a checkout: cpanm --installdeps --with-feature=xlsx .
+```
+
+`Selecto::API::ResultFormatter->capabilities->{xlsx}` reports whether the
+writer is available. An explicit XLSX request without it raises
+`Selecto::Error` with code `missing_optional_feature` and installation details.
 
 To install from a git checkout:
 
@@ -127,6 +137,7 @@ my $query = $engine->query
 my $result = $engine->all($query);
 print join(', ', @{$result->{columns}}), "\n";
 print join(' | ', @$_), "\n" for @{$result->{rows}};
+$dbh->disconnect;
 ```
 
 Output:
@@ -137,7 +148,13 @@ Anvil | Acme | 49.99
 Tent | Globex | 120
 ```
 
-The remaining examples in this README continue from this program.
+The remaining examples reuse this setup before its final disconnect. Keep the
+connection until all statements and streams have finished, then disconnect it.
+See [connection and stream ownership](docs/ownership.md) for cleanup and
+Mojolicious worker integration.
+
+Contributors can run the [pinned author checks](docs/author-workflow.md) with
+`mise run author`; they are optional dependencies for package consumers.
 
 ## Core concepts
 
@@ -156,9 +173,11 @@ A `Selecto::Domain` is the contract for one root table: its columns and
 types, its relationships to other tables, which fields are internal, and which
 writes are allowed. Every field path a query names (`name`,
 `supplier.name`, `supplier.region.code`) is resolved against the domain; an
-unknown path is an error, not a guess. Domains are plain data, so they can be
-stored as JSON, generated from a schema, composed from overlays, and
-fingerprinted. See `perldoc Selecto::Domain` for the full format, including
+unknown path is an error, not a guess. Authored and exported domain documents
+are plain data: store them as JSON, generate them from a schema, compose them
+from overlays, and fingerprint them. A loaded `Selecto::Domain` owns its
+immutable metadata; use accessors and derivation methods instead of modifying
+its implementation storage. See `perldoc Selecto::Domain` for the full format, including
 computed columns, many-to-many "through" associations and inline value lists.
 
 ### Queries and expressions
@@ -376,6 +395,8 @@ Database errors are wrapped as `query_error` without the driver's message, so
 connection strings and SQL fragments do not leak into responses.
 
 ## Database notes
+
+SQL Server support is provided by the separately selected private [Selecto-SqlServer](https://github.com/seeken/selecto-sqlserver-perl). The default core excludes its implementation and driver dependencies. SQL Server behavior described below applies to that optional package; its native tests and observation entrypoint live there.
 
 On PostgreSQL a generated read is one autocommit statement: no `READ ONLY`
 and no transaction of its own, so a view or function of yours that writes is
@@ -769,3 +790,19 @@ structured declaration diffs and optional host checks without executing queries.
 capabilities, field groups and marked field names; hosts retain all privilege
 decisions. See [the catalog guide](docs/domain-catalog.md) for constructor and
 source interfaces, scope callback signatures, pin behavior and JSON examples.
+
+## Pre-release ownership migration
+
+Load declarations with `Selecto::Domain->new` or `parse`; loaded metadata rejects
+ordinary nested hash, array and string edits. To edit a domain, change a detached
+`contract`/`as_contract` export and parse it again, or derive one with the existing
+`with_required_predicate`, `with_tenant_field` and overlay methods. Detached
+section getters remain editable. The old `writes_shared` escape is removed;
+applications use `writes`. Underscore-prefixed views and copy counters are private.
+
+Use `Selecto::Error::MISSING_TENANT_SCOPE()` and the other code constants when
+matching refusals. `Selecto::Error->is_known_code($code)` discovers known codes;
+unknown codes remain exact strings. Blessed host exceptions propagate after
+cleanup, so rethrow application cancellation objects unchanged. Transactions
+roll back after a caught operation failure, close their streams before teardown,
+and reject use of the callback's engine after that scope ends.

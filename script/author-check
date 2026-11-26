@@ -1,0 +1,154 @@
+#!/usr/bin/env perl
+use 5.034;
+use strict;
+use warnings;
+use File::Find             qw(find);
+use Getopt::Long           qw(GetOptions);
+use JSON::PP               ();
+use Perl::Critic           ();
+use Perl::Critic::Document ();
+use Perl::Tidy             ();
+
+my $report;
+GetOptions( 'report=s' => \$report )
+  or die "usage: author-check [--report FILE] [PATH ...]\n";
+die "Perl::Tidy 20260826 required (install develop dependencies)\n"
+  unless $Perl::Tidy::VERSION eq '20260826';
+die "Perl::Critic 1.156 required (install develop dependencies)\n"
+  unless $Perl::Critic::VERSION eq '1.156';
+
+my @paths = @ARGV ? @ARGV : qw(lib bin script xt);
+my @files;
+for my $path (@paths) {
+    die "source path does not exist: $path\n" unless -e $path;
+    if ( -f $path ) {
+        push @files, $path;
+        next;
+    }
+    find(
+        {
+            no_chdir => 1,
+            wanted   => sub {
+                return unless -f $_;
+                my $file = $File::Find::name;
+                if ( $file =~ /[.](?:pm|pl|t)\z/ ) {
+                    push @files, $file;
+                    return;
+                }
+                open my $handle, '<', $file or die "read $file: $!\n";
+                my $first = <$handle> // '';
+                close $handle or die "close $file: $!\n";
+                push @files, $file if $first =~ /\A\#!.*\bperl\b/;
+            },
+        },
+        $path
+    );
+}
+my %seen;
+@files = sort grep { !$seen{$_}++ } @files;
+my $critic = Perl::Critic->new( -profile => '', -severity => 5 );
+my %result = (
+    tools => { perl => "$^V", tidy => $Perl::Tidy::VERSION, critic => $Perl::Critic::VERSION },
+    scope                => \@paths,
+    files                => scalar @files,
+    tidy_files           => [],
+    tidy_errors          => [],
+    critic_violations    => [],
+    critic_policies      => {},
+    reviewed_violations  => [],
+    effective_violations => [],
+    reviewed_policy      => {
+        native_signatures =>
+'Named signature parameters are not Perl prototypes; genuine prototypes still fail.',
+        scalar_undef =>
+'lib/*.pm returns one scalar value, including undef for SQL NULL or absent optional values.',
+    },
+);
+for my $file (@files) {
+    open my $handle, '<:raw', $file or die "read $file: $!\n";
+    my $source = do { local $/; <$handle> };
+    close $handle or die "close $file: $!\n";
+    my ( $formatted, $stderr ) = ( '', '' );
+    my $status = Perl::Tidy::perltidy(
+        argv        => '-npro',
+        source      => \$source,
+        destination => \$formatted,
+        stderr      => \$stderr,
+    );
+    if ($status) {
+        push @{ $result{tidy_errors} },
+          { file => $file, status => $status, message => $stderr };
+    }
+    push @{ $result{tidy_files} }, $file if $source ne $formatted;
+    my $document = Perl::Critic::Document->new( -source => $file );
+    my %signatures;
+    for my $subroutine ( @{ $document->find('PPI::Statement::Sub') || [] } ) {
+        my $parameters = $subroutine->prototype // '';
+
+        # Real prototype grammar has sigils but no named variables. PPI 1.291
+        # exposes native signatures as prototypes; exempt only named parameters.
+        next unless $parameters =~ /(?:\A|,)\s*[\$\@%][A-Za-z_]\w*/;
+        my $location = $subroutine->location;
+        $signatures{ join ':', @{$location}[ 0, 1 ] } = 1;
+    }
+    for my $violation ( $critic->critique($document) ) {
+        my $policy = $violation->policy;
+        $result{critic_policies}{$policy}++;
+        my $entry = {
+            file        => $file,
+            line        => $violation->line_number,
+            column      => $violation->column_number,
+            policy      => $policy,
+            description => $violation->description,
+        };
+        push @{ $result{critic_violations} }, $entry;
+        my $reason;
+        if ( $policy eq
+            'Perl::Critic::Policy::Subroutines::ProhibitSubroutinePrototypes'
+            && $signatures{ join ':', $entry->{line}, $entry->{column} } )
+        {
+            $reason = 'native_signatures';
+        }
+        elsif ( $policy eq
+            'Perl::Critic::Policy::Subroutines::ProhibitExplicitReturnUndef'
+            && File::Spec->abs2rel($file) =~ m{\Alib[\\/].*[.]pm\z} )
+        {
+            $reason = 'scalar_undef';
+        }
+        if ( defined $reason ) {
+            push @{ $result{reviewed_violations} },
+              { %$entry, reason => $reason };
+        }
+        else {
+            push @{ $result{effective_violations} }, $entry;
+        }
+    }
+}
+$result{tidy_file_count}           = scalar @{ $result{tidy_files} };
+$result{tidy_error_count}          = scalar @{ $result{tidy_errors} };
+$result{critic_violation_count}    = scalar @{ $result{critic_violations} };
+$result{reviewed_violation_count}  = scalar @{ $result{reviewed_violations} };
+$result{effective_violation_count} = scalar @{ $result{effective_violations} };
+my $json = JSON::PP->new->canonical->pretty->encode( \%result );
+if ( defined $report ) {
+    open my $handle, '>:raw', $report or die "write $report: $!\n";
+    print {$handle} $json or die "write $report: $!\n";
+    close $handle         or die "close $report: $!\n";
+}
+print
+"Perl::Tidy $Perl::Tidy::VERSION: $result{tidy_file_count}/$result{files} files differ; $result{tidy_error_count} errors\n";
+print
+"Perl::Critic $Perl::Critic::VERSION severity 5: $result{critic_violation_count} violations\n";
+for my $policy ( sort keys %{ $result{critic_policies} } ) {
+    print "  $policy: $result{critic_policies}{$policy}\n";
+}
+print
+"Reviewed policy: $result{reviewed_violation_count} explained; $result{effective_violation_count} effective violations\n";
+print "JSON report: $report\n" if defined $report;
+exit(
+    (
+             $result{tidy_file_count}
+          || $result{tidy_error_count}
+          || $result{effective_violation_count}
+    ) ? 1 : 0
+);

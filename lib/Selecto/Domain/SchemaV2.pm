@@ -222,7 +222,10 @@ sub _copy {
     return $value;
 }
 
-sub _sorted_names { return sort { _utf16($a) cmp _utf16($b) } @_ }
+sub _sorted_names {
+    my @names = sort { _utf16($a) cmp _utf16($b) } @_;
+    return @names;
+}
 
 # Version 1 to version 2. Returns {document, diagnostics}, or
 # {refused => {code, path}} for what the migration cannot place.

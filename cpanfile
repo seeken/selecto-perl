@@ -37,3 +37,9 @@ on test => sub {
     requires 'Test::More';
 };
 
+on develop => sub {
+    requires 'Perl::Tidy', '== 20260826';
+    requires 'Perl::Critic', '== 1.156';
+    requires 'Test::Pod', '1.52';
+    requires 'Test::CPAN::Changes', '0.4';
+};

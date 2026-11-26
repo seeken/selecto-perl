@@ -1,6 +1,6 @@
 Revision history for Selecto
 
-0.5.0  Unreleased - breaking native builder contract 1.0.0
+0.5.0  Not Released - breaking native builder contract 1.0.0
     - Make domain fingerprint pins optional in Explorer, remote-query and nested
       detail envelopes. Validate and enforce supplied pins, preserve nested
       context binding and optional Explorer revision checks, advertise
