@@ -6,7 +6,6 @@ requires 'DateTime';
 requires 'DateTime::TimeZone';
 requires 'Digest::SHA';
 requires 'Encode';
-requires 'Excel::Writer::XLSX', '1.10';
 requires 'File::Temp';
 requires 'JSON::PP', '4.06';
 requires 'Cpanel::JSON::XS', '>= 4.38, < 4.80';  # 4.80 reorders canonical keys outside the BMP (breaks ER005 and fingerprints)
@@ -19,6 +18,11 @@ requires 'Mojolicious', '9.49';
 requires 'Scalar::Util';
 requires 'Storable';
 requires 'Text::CSV', '2.04';
+requires 'Time::HiRes';
+
+feature 'xlsx', 'XLSX query response export' => sub {
+    requires 'Excel::Writer::XLSX', '1.10';
+};
 
 recommends 'DBD::Pg', '>= 3.21.2';  # 3.20.x breaks two-column and tenant-boundary writes
 recommends 'DBD::MariaDB', '1.24';
@@ -32,3 +36,4 @@ on configure => sub {
 on test => sub {
     requires 'Test::More';
 };
+

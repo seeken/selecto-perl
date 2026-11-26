@@ -61,15 +61,19 @@ is(
 );
 is_deeply(
     $api->openapi->{paths}{'/api/v1/certification/query'}{post}{parameters}[0]{schema}{enum},
-    [qw(json csv tsv xlsx)],
-    'canonical OpenAPI exposes all implemented query representations',
+    [qw(json csv tsv), (Selecto::API::ResultFormatter->capabilities->{xlsx} ? 'xlsx' : ())],
+    'canonical OpenAPI exposes installed query representations',
 );
+SKIP: {
+    skip 'optional XLSX feature is not installed', 1
+        unless Selecto::API::ResultFormatter->capabilities->{xlsx};
 is(
     $api->openapi->{paths}{'/api/v1/certification/query'}{post}{responses}{200}{content}
         {'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}{schema}{format},
     'binary',
     'canonical OpenAPI exposes the binary XLSX response',
 );
+}
 
 my $response = $api->request(
     { method => 'POST', path => '/api/v1/certification/query', body => {} },

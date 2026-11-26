@@ -505,3 +505,5 @@ lib/Selecto/DomainCatalog/Source/File.pm
 lib/Selecto/DomainCatalog/Source/Store.pm
 lib/Selecto/Domain/Loaded.pm
 t/domain_loaded_ownership.t
+t/error_codes.t
+t/optional_xlsx.t

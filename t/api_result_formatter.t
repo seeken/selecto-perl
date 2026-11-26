@@ -28,8 +28,12 @@ is(Selecto::API::ResultFormatter->negotiate(undef, 'text/csv'), 'csv',
 is(Selecto::API::ResultFormatter->negotiate(undef,
     'application/json;q=0.5, text/tab-separated-values;q=0.9'), 'tsv',
     'content negotiation honors quality weights');
-is(Selecto::API::ResultFormatter->negotiate('excel', 'application/json'), 'xlsx',
-    'an explicit Excel alias selects XLSX');
+my $has_xlsx = Selecto::API::ResultFormatter->capabilities->{xlsx};
+SKIP: {
+    skip 'optional XLSX feature is not installed', 1 unless $has_xlsx;
+    is(Selecto::API::ResultFormatter->negotiate('excel', 'application/json'), 'xlsx',
+        'an explicit Excel alias selects XLSX');
+}
 is(Selecto::API::ResultFormatter->negotiate(undef,
     'application/json;q=0, */*;q=1'), 'csv',
     'an exact JSON exclusion overrides a broader wildcard');
@@ -106,6 +110,8 @@ is $object_csv, "id,label\r\n9,Object row\r\n",
     })), "id,name\r\n", 'an empty result exports the header row alone';
 }
 
+subtest 'optional XLSX encoding' => sub {
+    plan skip_all => 'optional XLSX feature is not installed' unless $has_xlsx;
 my $xlsx = Selecto::API::ResultFormatter->encode_result('xlsx', $result);
 is substr($xlsx, 0, 2), 'PK', 'XLSX output is an Office Open XML zip archive';
 ok length($xlsx) > 1000, 'XLSX output contains a complete workbook';
@@ -132,6 +138,9 @@ like $parts{'xl/worksheets/sheet1.xml'}, qr{<c r="A3" t="s"><v>1</v></c>},
     'integers outside Excel exact range become text cells';
 like $parts{'xl/sharedStrings.xml'}, qr{<si><t>9007199254740993</t></si>},
     'wide integer text retains every digit';
+
+    done_testing;
+};
 
 my $error = eval {
     Selecto::API::ResultFormatter->negotiate(undef, 'application/pdf');

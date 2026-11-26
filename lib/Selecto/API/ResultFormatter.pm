@@ -46,13 +46,27 @@ my %FORMAT = (
     },
 );
 
+sub capabilities ($class) {
+    my $xlsx = eval { require Excel::Writer::XLSX; Excel::Writer::XLSX->VERSION('1.10'); 1 };
+    return {json => JSON::PP::true, csv => JSON::PP::true, tsv => JSON::PP::true,
+        xlsx => $xlsx ? JSON::PP::true : JSON::PP::false};
+}
+
+sub _require_xlsx () {
+    return if __PACKAGE__->capabilities->{xlsx};
+    Selecto::Error->throw('missing_optional_feature',
+        'XLSX export requires Excel::Writer::XLSX 1.10 or later; install the xlsx feature',
+        {feature => 'xlsx', module => 'Excel::Writer::XLSX', minimum_version => '1.10'});
+}
+
 sub formats ($class) {
+    my $capabilities = $class->capabilities;
     return [map {{
         id => $_,
         content_type => $FORMAT{$_}{content_type},
         media_type => $FORMAT{$_}{media_type},
         extension => $FORMAT{$_}{extension},
-    }} qw(json csv tsv xlsx)];
+    }} grep { $capabilities->{$_} } qw(json csv tsv xlsx)];
 }
 
 sub openapi_parameters ($class) {
@@ -60,7 +74,7 @@ sub openapi_parameters ($class) {
         {
             in => 'query', name => 'format', required => JSON::PP::false,
             description => 'Response representation. The Accept header may be used instead.',
-            schema => {type => 'string', enum => [qw(json csv tsv xlsx)], default => 'json'},
+            schema => {type => 'string', enum => [map { $_->{id} } @{$class->formats}], default => 'json'},
         },
         {
             in => 'query', name => 'filename', required => JSON::PP::false,
@@ -71,7 +85,7 @@ sub openapi_parameters ($class) {
 }
 
 sub openapi_content ($class) {
-    return {
+    my $content = {
         'application/json' => {},
         'text/csv' => {schema => {type => 'string'}},
         'text/tab-separated-values' => {schema => {type => 'string'}},
@@ -79,6 +93,9 @@ sub openapi_content ($class) {
             schema => {type => 'string', format => 'binary'},
         },
     };
+    delete $content->{'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+        unless $class->capabilities->{xlsx};
+    return $content;
 }
 
 sub normalize ($class, $value) {
@@ -104,6 +121,7 @@ sub negotiate ($class, $explicit = undef, $accept = undef) {
             'response format must be json, csv, tsv, or xlsx',
             {format => ref($explicit) ? undef : "$explicit"},
         ) unless defined($format) && length($format);
+        _require_xlsx() if $format eq 'xlsx';
         return $format;
     }
     return 'json' unless defined($accept) && !ref($accept) && "$accept" ne '';
@@ -124,7 +142,7 @@ sub negotiate ($class, $explicit = undef, $accept = undef) {
     }
     my @candidates;
     my $preference = 0;
-    for my $format (qw(json csv tsv xlsx)) {
+    for my $format (map { $_->{id} } @{$class->formats}) {
         my @matches = grep {
             _media_range_specificity($_->{media_type}, $FORMAT{$format}{media_type}) >= 0
         } @ranges;
@@ -236,7 +254,7 @@ sub _delimited ($columns, $rows, $separator, $limits) {
 }
 
 sub _xlsx ($columns, $rows, $limits) {
-    require Excel::Writer::XLSX;
+    _require_xlsx();
     # Reserve conservatively for XML escaping, worksheet/package copies and
     # ZIP overhead before creating any spool files. The tree was admitted
     # before flattening nested cells. Actual spool and output bytes are checked
@@ -358,9 +376,25 @@ Negotiates the response representation for L<Selecto::API> query routes and
 encodes query results as CSV, TSV or XLSX, guarding formula-leading
 spreadsheet values.
 
-This module is an internal part of the L<Selecto> distribution. Its interface
-may change without notice; applications should use the public entry points
-listed in L<Selecto>.
+=head1 CAPABILITIES
+
+  my $available = Selecto::API::ResultFormatter->capabilities;
+  if ($available->{xlsx}) { ... }
+
+C<capabilities> returns a detached hash of booleans for C<json>, C<csv>, C<tsv>
+and C<xlsx>. C<formats> returns descriptors for the available formats. The API's
+OpenAPI document advertises the same availability. JSON, CSV and TSV need only
+the core distribution. XLSX requires the optional C<xlsx> feature:
+
+  cpanm --with-feature=xlsx .
+
+Or install C<Excel::Writer::XLSX> version 1.10 or later. Explicit XLSX use without
+it throws a L<Selecto::Error> with code C<missing_optional_feature> and details
+naming the feature, module and minimum version. Existing installations with the
+module retain their XLSX representation and canonical response bytes.
+
+Encoding internals remain part of the L<Selecto> distribution; the capability
+methods above are supported application entry points.
 
 =head1 SEE ALSO
 

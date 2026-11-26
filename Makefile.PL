@@ -16,7 +16,6 @@ WriteMakefile(
         'DateTime' => 0,
         'Digest::SHA' => 0,
         'Encode'      => 0,
-        'Excel::Writer::XLSX' => '1.10',
         'File::Temp'  => 0,
         'File::Find'  => 0,
         'Hash::Util::FieldHash' => 0,
@@ -31,6 +30,7 @@ WriteMakefile(
         'Storable'    => 0,
         'Unicode::Normalize' => 0,
         'Text::CSV'   => '2.04',
+        'Time::HiRes' => 0,
     },
     CONFIGURE_REQUIRES => {
         'ExtUtils::MakeMaker' => '6.64',
@@ -56,6 +56,10 @@ WriteMakefile(
             directory => [qw(t docs script)],
         },
         optional_features => {
+            xlsx => {
+                description => 'XLSX query response export',
+                prereqs => { runtime => { requires => { 'Excel::Writer::XLSX' => '1.10' } } },
+            },
             postgresql => {
                 description => 'PostgreSQL execution and certification',
                 prereqs => { runtime => { requires => { 'DBD::Pg' => '>= 3.21.2' } } },

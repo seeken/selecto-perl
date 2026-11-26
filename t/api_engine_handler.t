@@ -711,8 +711,8 @@ is_deeply $api->openapi_document->{paths}{'/api/v1/records/write'}{post}{request
 }
 is_deeply
     $api->openapi_document->{paths}{'/api/v1/records/query'}{post}{parameters}[0]{schema}{enum},
-    [qw(json csv tsv xlsx)],
-    'OpenAPI advertises every query response format';
+    [qw(json csv tsv), (Selecto::API::ResultFormatter->capabilities->{xlsx} ? 'xlsx' : ())],
+    'OpenAPI advertises installed query response formats';
 is
     $api->openapi_document->{paths}{'/api/v1/records/query'}{post}{parameters}[1]{name},
     'filename',
@@ -723,10 +723,10 @@ like
     'OpenAPI documents the required filename extension';
 is_deeply [sort keys %{
     $api->openapi_document->{paths}{'/api/v1/records/query'}{post}{responses}{200}{content}
-}], [sort qw(
-    application/json text/csv text/tab-separated-values
-    application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
-)], 'OpenAPI publishes the JSON, delimited, and XLSX response media types';
+}], [sort(qw(application/json text/csv text/tab-separated-values),
+    (Selecto::API::ResultFormatter->capabilities->{xlsx}
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : ()))],
+    'OpenAPI publishes the installed response media types';
 ok !exists($api->openapi_document->{security}),
     'generic OpenAPI decoration does not invent host authentication';
 

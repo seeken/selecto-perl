@@ -59,18 +59,18 @@ is(Selecto::API->new(domain => $domain, publish_domain => sub { die 'no' })
     ->request($domain_request)->{status}, 403, 'publication exception denies access');
 
 my $small = {columns => ['id'], rows => [[7]]};
+my $has_xlsx = Selecto::API::ResultFormatter->capabilities->{xlsx};
 {
-    require Excel::Writer::XLSX;
-    my $xlsx_constructor = Excel::Writer::XLSX->can('new');
+    my $xlsx_constructor = $has_xlsx ? Excel::Writer::XLSX->can('new') : undef;
     # These boundaries compare separately encoded workbooks. Changing the
     # core.xml creation timestamp can change ZIP size by one byte.
-    no warnings 'redefine';
+    no warnings qw(redefine once);
     local *Excel::Writer::XLSX::new = sub {
         my $workbook = $xlsx_constructor->(@_);
         $workbook->set_properties(created => [gmtime(1_700_000_000)]) if $workbook;
         return $workbook;
     };
-for my $format (qw(json csv tsv xlsx)) {
+for my $format (qw(json csv tsv), ($has_xlsx ? 'xlsx' : ())) {
     my $normal = $api->request({%$request, response_format => $format}, {query => sub { ['ok', $small] }});
     is $normal->{status}, 200, "$format baseline succeeds";
     my $size = length($normal->{body});
@@ -86,12 +86,15 @@ for my $format (qw(json csv tsv xlsx)) {
     }
 }
 }
+SKIP: {
+    skip 'optional XLSX feature is not installed', 2 unless $has_xlsx;
 my $tighter = Selecto::API::ResponsePolicy->bind_limits({%$small}, Selecto::Limits->new(max_response_bytes => 500));
 is $api->request({%$request, response_format => 'xlsx'}, {query => sub { ['ok', $tighter] }})->{status}, 422,
     'handler-associated tighter limit applies after XLSX encoding';
 my $temp = Selecto::API->new(domain => $domain, limits => Selecto::Limits->new(max_response_temp_bytes => 100));
 is $temp->request({%$request, response_format => 'xlsx'}, {query => sub { ['ok', $small] }})->{status}, 422,
     'XLSX temporary reservation rejected before workbook allocation';
+}
 my $cycle = []; push @$cycle, $cycle;
 is $api->request($request, {query => sub { ['ok', {rows => $cycle}] }})->{status}, 422,
     'cyclic custom result rejected before copying';
@@ -158,8 +161,23 @@ is $success_encodes, 0, 'oversized escaped success is never materialized';
 my $error_limited = $escaped_api->request($request, {query => sub { ['error', {
     code => 'query_failed', details => {field => chr(1) x 100},
 }] }});
-is(JSON::PP->new->decode($error_limited->{body})->{error}{code}, 'api_result_limit_exceeded',
-    'error metadata encoding is also bounded');
+is(JSON::PP->new->decode($error_limited->{body})->{error}{code}, 'query_failed',
+    'oversized details preserve the original unknown refusal code');
+is_deeply(JSON::PP->new->decode($error_limited->{body})->{error}{details}, {},
+    'oversized encoded details are omitted');
+cmp_ok length($error_limited->{body}), '<=', 200, 'error metadata encoding stays bounded';
+my $debug_error_api = Selecto::API->new(domain => $domain, debug_sql => 1,
+    limits => Selecto::Limits->new(max_response_bytes => 200));
+my $message_limited = $debug_error_api->request($request, {query => sub { ['error', {
+    status => 409, code => 'adapter_future_refusal', message => chr(1) x 10_000, details => {field => 'label'},
+}] }});
+my $bounded_error = JSON::PP->new->decode($message_limited->{body})->{error};
+is $message_limited->{status}, 409, 'bounding preserves the original refusal status';
+is $bounded_error->{code}, 'adapter_future_refusal', 'oversized messages preserve unknown refusal codes';
+is_deeply $bounded_error->{details}, {field => 'label'}, 'a large message does not discard small safe details';
+cmp_ok length($message_limited->{body}), '<=', 200, 'the bounded message fits the response limit';
+subtest 'optional XLSX temporary cleanup' => sub {
+    plan skip_all => 'optional XLSX feature is not installed' unless $has_xlsx;
 {
     my @paths;
     my $newdir = \&File::Temp::newdir;
@@ -173,4 +191,6 @@ is(JSON::PP->new->decode($error_limited->{body})->{error}{code}, 'api_result_lim
     cmp_ok scalar(@paths), '>=', 2, 'workbook temporary directory and output file were observed';
     ok !-e $_, "temporary artifact removed on final-size failure: $_" for @paths;
 }
+    done_testing;
+};
 done_testing;

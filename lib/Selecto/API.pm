@@ -84,17 +84,17 @@ sub request ($self, $request, $handlers = {}) {
         $route->[1]{date_format} = $request->{date_format} if defined $request->{date_format};
     }
     if ($route eq 'domain') {
-        return _error_response(403, 'domain_publication_denied',
+        return $self->_bounded_error_response(403, 'domain_publication_denied',
             'Full domain publication is not enabled for this request')
             unless $self->_permits('publish_domain', $request);
-        return _error_response(422, 'api_result_limit_exceeded', 'The response exceeds its resource limit')
+        return $self->_bounded_error_response(422, 'api_result_limit_exceeded', 'The response exceeds its resource limit')
             unless eval { Selecto::API::ResponsePolicy->check_json($self->domain, $self->limits); 1 };
         return $self->_bounded_response(_response(200, $self->domain, $JSON_CONTENT_TYPE), $self->limits);
     }
     return _response(200, $self->openapi, $OPENAPI_CONTENT_TYPE) if $route eq 'openapi';
     return $self->_dispatch($route->[0], $route->[1], $body, $request, $handlers)
         if ref($route) eq 'ARRAY';
-    return _error_response(
+    return $self->_bounded_error_response(
         404,
         'route_not_found',
         'Canonical API route not found',
@@ -144,9 +144,11 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
     };
     unless ($format_ok) {
         my $error = $@;
-        return _error_response(
+        return $self->_bounded_error_response(
             blessed($error) && $error->isa('Selecto::Error')
-                && $error->code eq 'response_format_not_acceptable' ? 406 : 400,
+                && $error->code eq 'response_format_not_acceptable' ? 406
+                : blessed($error) && $error->isa('Selecto::Error')
+                    && $error->code eq 'missing_optional_feature' ? 501 : 400,
             blessed($error) && $error->isa('Selecto::Error')
                 ? $error->code : 'invalid_response_format',
             blessed($error) && $error->isa('Selecto::Error')
@@ -156,7 +158,7 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
         );
     }
     if ($operation ne 'query' && $format ne 'json') {
-        return _error_response(
+        return $self->_bounded_error_response(
             406, 'response_format_not_acceptable',
             'CSV, TSV, and XLSX responses are available only for queries',
             {operation => $operation, format => $format},
@@ -172,7 +174,7 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
         };
         unless ($filename_ok) {
             my $error = $@;
-            return _error_response(
+            return $self->_bounded_error_response(
                 400,
                 blessed($error) && $error->isa('Selecto::Error')
                     ? $error->code : 'invalid_response_filename',
@@ -184,7 +186,7 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
         }
     }
     my $handler = $handlers->{$operation};
-    return _error_response(
+    return $self->_bounded_error_response(
         501,
         'operation_not_implemented',
         'Canonical API operation is not implemented',
@@ -194,28 +196,28 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
     if ($operation eq 'query' && ref($body) eq 'HASH' && exists $body->{as_of}) {
         require Selecto::AsOf;
         my $valid = eval { Selecto::AsOf->validate($body->{as_of}); 1 };
-        return _error_response(422, 'invalid_query', 'as_of must be a valid ISO date or timestamp')
+        return $self->_bounded_error_response(422, 'invalid_query', 'as_of must be a valid ISO date or timestamp')
             unless $valid;
     }
     # Keep transport preconditions separate from the JSON write body. Hosts
     # forward these parameters to EngineHandler->write/write_command.
     if ($operation eq 'write' && exists $request->{headers}) {
-        return _error_response(422, 'invalid_if_match', 'Request headers must be an object')
+        return $self->_bounded_error_response(422, 'invalid_if_match', 'Request headers must be an object')
             unless ref($request->{headers}) eq 'HASH';
         my @names = grep { lc($_) eq 'if-match' } keys %{$request->{headers}};
-        return _error_response(422, 'invalid_if_match', 'If-Match must occur once') if @names > 1;
+        return $self->_bounded_error_response(422, 'invalid_if_match', 'If-Match must occur once') if @names > 1;
         $params->{if_match} = $request->{headers}{$names[0]} if @names;
     }
     my $result;
     my $ok = eval { $result = $handler->($body, $params); 1 };
-    return _error_response(
+    return $self->_bounded_error_response(
         500,
         'handler_failed',
         'Canonical API handler failed',
         { operation => $operation },
     ) unless $ok;
 
-    return _error_response(
+    return $self->_bounded_error_response(
         500,
         'invalid_handler_result',
         'Canonical API handler returned an invalid result',
@@ -230,7 +232,7 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
                 $result->[1], $self->_permits('debug_sql', $request), $limits);
             1;
         };
-        return _error_response(422, 'api_result_limit_exceeded',
+        return $self->_bounded_error_response(422, 'api_result_limit_exceeded',
             'The response exceeds its resource limit') unless $safe;
         return _query_success($self, $data, $format, $download_filename, $limits)
             if $operation eq 'query';
@@ -243,7 +245,7 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
         return $response;
     }
     my $error = $result->[1];
-    return _error_response(
+    return $self->_bounded_error_response(
         500,
         'invalid_handler_result',
         'Canonical API handler returned an invalid result',
@@ -254,16 +256,7 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
         $error->{details}, $debug, $self->limits) } // {};
     my $code = _error_string($error, 'code', 'operation_rejected');
     $code = 'operation_rejected' unless $code =~ /\A[a-z][a-z0-9_]{0,127}\z/;
-    my $response = {
-        error => {
-            code => $code, details => $details,
-            message => $debug ? _error_string($error, 'message', 'Canonical API operation rejected')
-                : 'Canonical API operation rejected',
-        }, ok => JSON::PP::false,
-    };
-    return _error_response(422, 'api_result_limit_exceeded', 'The response exceeds its resource limit')
-        unless eval { Selecto::API::ResponsePolicy->check_json($response, $self->limits); 1 };
-    return _error_response(
+    return $self->_bounded_error_response(
         _error_integer($error, 'status', error_status($code)),
         $code,
         $debug ? _error_string($error, 'message', 'Canonical API operation rejected')
@@ -272,14 +265,30 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
     );
 }
 
+# Details and message have independent admission. Never substitute a different
+# refusal code when either exceeds a host's response budget. As with the existing
+# emergency refusal, a minimal envelope may exceed an impossibly small budget.
+sub _bounded_error_response ($self, $status, $code, $message, $details = {}) {
+    my $error = {code => $code, details => $details, message => ''};
+    my $envelope = {error => $error, ok => JSON::PP::false};
+    my $fits = sub {
+        return eval { Selecto::API::ResponsePolicy->check_json($envelope, $self->limits); 1 };
+    };
+    $error->{details} = {} unless $fits->();
+    $error->{message} = $message;
+    $error->{message} = 'Canonical API operation rejected' unless $fits->();
+    $error->{message} = '' unless $fits->();
+    return _error_response($status, $code, $error->{message}, $error->{details});
+}
+
 sub _bounded_success ($self, $data, $limits) {
-    return _error_response(422, 'api_result_limit_exceeded', 'The response exceeds its resource limit')
+    return $self->_bounded_error_response(422, 'api_result_limit_exceeded', 'The response exceeds its resource limit')
         unless eval { Selecto::API::ResponsePolicy->check_json({data => $data, ok => JSON::PP::true}, $limits); 1 };
     return $self->_bounded_response(_success($data), $limits);
 }
 
 sub _bounded_response ($self, $response, $limits) {
-    return _error_response(422, 'api_result_limit_exceeded',
+    return $self->_bounded_error_response(422, 'api_result_limit_exceeded',
         'The response exceeds its resource limit')
         if length($response->{body}) > $limits->get('max_response_bytes');
     return $response;
@@ -298,11 +307,11 @@ sub _query_success ($self, $data, $format, $download_filename = undef, $limits =
         };
         unless ($ok) {
             my $error = $@;
-            return _error_response(422, 'api_result_limit_exceeded',
+            return $self->_bounded_error_response(422, 'api_result_limit_exceeded',
                 'The response exceeds its resource limit')
                 if blessed($error) && $error->isa('Selecto::Error')
                     && $error->code eq 'api_result_limit_exceeded';
-            return _error_response(
+            return $self->_bounded_error_response(
                 500, 'response_encoding_failed',
                 'The query succeeded but its requested response could not be encoded',
             );
@@ -364,7 +373,8 @@ sub error_status ($code) {
     return 412 if defined($code) && !ref($code) && $code eq 'stale_revision';
     return 428 if defined($code) && !ref($code) && $code eq 'row_revision_required';
     return 404 if defined($code) && !ref($code) && $code eq 'resource_not_found';
-    return 501 if defined($code) && !ref($code) && $code eq 'unsupported_scope_predicate';
+    return 501 if defined($code) && !ref($code)
+        && ($code eq 'unsupported_scope_predicate' || $code eq 'missing_optional_feature');
     # A deadlock victim or lock-wait timeout is retryable server state, not a bad request.
     return 503 if defined($code) && !ref($code) && ($code eq 'database_deadlock_detected' || $code eq 'database_lock_timeout');
     # A connection whose session breaks the adapter's contract is host
