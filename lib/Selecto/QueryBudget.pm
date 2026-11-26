@@ -3,8 +3,8 @@ package Selecto::QueryBudget;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed refaddr weaken);
-use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
+use Scalar::Util   qw(blessed refaddr weaken);
+use Time::HiRes    qw(clock_gettime CLOCK_MONOTONIC sleep);
 use Selecto::Error ();
 
 my %ACTIVE;
@@ -17,213 +17,319 @@ sub _now { clock_gettime(CLOCK_MONOTONIC) }
 # so it reads the setting in force before this statement changes it.
 sub _transaction_timeout_sql {
     my ($limit) = @_;
-    return q{SELECT current_ceiling.prior, pg_catalog.set_config('statement_timeout', }
-        . q{CAST(CASE WHEN current_ceiling.ms OPERATOR(pg_catalog.>) 0 AND current_ceiling.ms OPERATOR(pg_catalog.<) }
-        . qq{CAST($limit AS pg_catalog.int8) THEN current_ceiling.ms ELSE CAST($limit AS pg_catalog.int8) END AS pg_catalog.text) }
-        . q{OPERATOR(pg_catalog.||) 'ms', true) }
-        . q{FROM (} . _timeout_setting_sql() . q{) AS current_ceiling};
+    return
+q{SELECT current_ceiling.prior, pg_catalog.set_config('statement_timeout', }
+      . q{CAST(CASE WHEN current_ceiling.ms OPERATOR(pg_catalog.>) 0 AND current_ceiling.ms OPERATOR(pg_catalog.<) }
+      . qq{CAST($limit AS pg_catalog.int8) THEN current_ceiling.ms ELSE CAST($limit AS pg_catalog.int8) END AS pg_catalog.text) }
+      . q{OPERATOR(pg_catalog.||) 'ms', true) }
+      . q{FROM (}
+      . _timeout_setting_sql()
+      . q{) AS current_ceiling};
 }
+
 # current_setting emits PostgreSQL's normalized duration (0, ms, s, min, h,
 # d). Parsing that duration avoids scanning the pg_settings view. OFFSET 0
 # keeps the prior value fixed before set_config changes it in the outer query.
 sub _timeout_setting_sql {
-    return q{SELECT prior, CAST(EXTRACT(EPOCH FROM CAST(prior AS pg_catalog.interval)) }
-        . q{OPERATOR(pg_catalog.*) 1000 AS pg_catalog.int8) AS ms FROM }
-        . q{(SELECT pg_catalog.current_setting('statement_timeout') AS prior OFFSET 0) AS setting OFFSET 0};
+    return
+q{SELECT prior, CAST(EXTRACT(EPOCH FROM CAST(prior AS pg_catalog.interval)) }
+      . q{OPERATOR(pg_catalog.*) 1000 AS pg_catalog.int8) AS ms FROM }
+      . q{(SELECT pg_catalog.current_setting('statement_timeout') AS prior OFFSET 0) AS setting OFFSET 0};
 }
 use constant TRANSACTION_TIMEOUT_SQL => _transaction_timeout_sql('$1');
 
 sub supported {
-    my ($class, $adapter) = @_;
+    my ( $class, $adapter ) = @_;
     my $name = $adapter->name;
-    my $dbh = $adapter->dbh;
+    my $dbh  = $adapter->dbh;
     return 0 unless eval { $dbh->isa('DBI::db') };
     my $native = $adapter->native_query_budget_supported;
     return $native ? 1 : 0 if defined($native);
-    return $dbh->can('sqlite_progress_handler') && $dbh->can('sqlite_busy_timeout') ? 1 : 0
-        if $name eq 'sqlite';
+    return $dbh->can('sqlite_progress_handler')
+      && $dbh->can('sqlite_busy_timeout') ? 1 : 0
+      if $name eq 'sqlite';
     return 1 if $name =~ /\A(?:postgresql|mysql|mariadb)\z/;
     return 0;
 }
 
 sub begin {
-    my ($class, $adapter, %options) = @_;
+    my ( $class, $adapter, %options ) = @_;
     my $ms = $options{timeout_ms};
-    Selecto::Error->throw('invalid_query_budget', 'query timeout must be a positive bounded integer')
-        unless defined($ms) && !ref($ms) && "$ms" =~ /\A[1-9]\d{0,8}\z/;
-    Selecto::Error->throw('query_budget_unsupported', 'adapter cannot enforce a database query deadline')
-        unless $class->supported($adapter);
-    Selecto::Error->throw('invalid_query_budget', 'savepoint query budgets need PostgreSQL')
-        if $options{savepoint} && $adapter->name ne 'postgresql';
-    my $dbh = $adapter->dbh;
+    Selecto::Error->throw( 'invalid_query_budget',
+        'query timeout must be a positive bounded integer' )
+      unless defined($ms) && !ref($ms) && "$ms" =~ /\A[1-9]\d{0,8}\z/;
+    Selecto::Error->throw( 'query_budget_unsupported',
+        'adapter cannot enforce a database query deadline' )
+      unless $class->supported($adapter);
+    Selecto::Error->throw( 'invalid_query_budget',
+        'savepoint query budgets need PostgreSQL' )
+      if $options{savepoint} && $adapter->name ne 'postgresql';
+    my $dbh      = $adapter->dbh;
     my $identity = refaddr($dbh);
-    Selecto::Error->throw('query_budget_busy', 'database handle already has an active query budget')
-        if $ACTIVE{$identity};
-    Selecto::Error->throw('query_budget_unavailable', 'database handle requires recovery after a budget restore failure')
-        if $dbh->{private_selecto_query_budget_poisoned};
+    Selecto::Error->throw( 'query_budget_busy',
+        'database handle already has an active query budget' )
+      if $ACTIVE{$identity};
+    Selecto::Error->throw( 'query_budget_unavailable',
+        'database handle requires recovery after a budget restore failure' )
+      if $dbh->{private_selecto_query_budget_poisoned};
+
     # A savepoint budget is a read guard: it starts only on the host's healthy
     # transaction, never on an aborted one or beside a pending result, and it
     # refuses before it sends anything. Other PostgreSQL budgets still refuse
     # a pending asynchronous result, which their statements would disturb.
-    if ($options{savepoint}) {
-        Selecto::Error->throw('invalid_query_budget', 'savepoint query budgets need an open transaction')
-            unless $adapter->_read_guard_scope eq 'host';
-    } elsif ($adapter->name eq 'postgresql' && $adapter->can('_refuse_pending_result')) {
+    if ( $options{savepoint} ) {
+        Selecto::Error->throw( 'invalid_query_budget',
+            'savepoint query budgets need an open transaction' )
+          unless $adapter->_read_guard_scope eq 'host';
+    }
+    elsif ($adapter->name eq 'postgresql'
+        && $adapter->can('_refuse_pending_result') )
+    {
         $adapter->_refuse_pending_result;
     }
-    my $self = bless {dbh => $dbh, identity => $identity, deadline => _now() + $ms / 1000,
-        closed => 0, restore => sub {}}, $class;
+    my $self = bless {
+        dbh      => $dbh,
+        identity => $identity,
+        deadline => _now() + $ms / 1000,
+        closed   => 0,
+        restore  => sub { }
+    }, $class;
     $ACTIVE{$identity} = $self;
-    weaken($ACTIVE{$identity});
+    weaken( $ACTIVE{$identity} );
     my $name = $adapter->name;
-    my $ok = eval {
-        if ($adapter->configure_query_budget($ms, $self)) {
+    my $ok   = eval {
+        if ( $adapter->configure_query_budget( $ms, $self ) ) {
+
             # Selected adapter installed its native strategy explicitly.
-        } elsif ($name eq 'sqlite') {
-            my $busy = $dbh->sqlite_busy_timeout;
+        }
+        elsif ( $name eq 'sqlite' ) {
+            my $busy  = $dbh->sqlite_busy_timeout;
             my $prior = $adapter->query_budget_progress_handler;
-            Selecto::Error->throw('invalid_query_budget', 'configured SQLite progress handler is invalid')
-                if defined($prior) && (ref($prior) ne 'HASH' || ref($prior->{callback}) ne 'CODE'
-                    || !defined($prior->{opcodes}) || "$prior->{opcodes}" !~ /\A[1-9]\d{0,8}\z/);
+            Selecto::Error->throw( 'invalid_query_budget',
+                'configured SQLite progress handler is invalid' )
+              if defined($prior)
+              && ( ref($prior) ne 'HASH'
+                || ref( $prior->{callback} ) ne 'CODE'
+                || !defined( $prior->{opcodes} )
+                || "$prior->{opcodes}" !~ /\A[1-9]\d{0,8}\z/ );
             $self->{restore} = sub {
-                $dbh->sqlite_progress_handler($prior ? $prior->{opcodes} : 0,
-                    $prior ? $prior->{callback} : undef);
+                $dbh->sqlite_progress_handler(
+                    $prior ? $prior->{opcodes}  : 0,
+                    $prior ? $prior->{callback} : undef
+                );
                 $dbh->sqlite_busy_timeout($busy);
             };
             my $deadline = $self->{deadline};
             my $callback = $prior ? $prior->{callback} : undef;
-            $dbh->sqlite_busy_timeout($busy && $busy < $ms ? $busy : $ms);
-            my $interval = $prior && $prior->{opcodes} < 1000 ? $prior->{opcodes} : 1000;
-            $dbh->sqlite_progress_handler($interval, sub {
-                return 1 if _now() >= $deadline;
-                return $callback ? $callback->() : 0;
-            });
-        } elsif ($options{savepoint}) {
-            # A read inside the host's transaction, under a savepoint opened in the same
-            # round trip as its timeout. Closing rolls back to the savepoint and releases
-            # it in one more, which undoes the timeout and keeps an error (a timeout among
-            # them) from aborting the host's transaction. Rolling back also undoes anything
-            # run under the budget and frees its locks, so this is for reads only.
-            # The name is unique, so a cleanup can only ever roll back to this
-            # budget's own savepoint, and the budget counts as begun (its close
-            # rolls back) only once that savepoint exists.
+            $dbh->sqlite_busy_timeout( $busy && $busy < $ms ? $busy : $ms );
+            my $interval =
+              $prior && $prior->{opcodes} < 1000 ? $prior->{opcodes} : 1000;
+            $dbh->sqlite_progress_handler(
+                $interval,
+                sub {
+                    return 1 if _now() >= $deadline;
+                    return $callback ? $callback->() : 0;
+                }
+            );
+        }
+        elsif ( $options{savepoint} ) {
+
+ # A read inside the host's transaction, under a savepoint opened in the same
+ # round trip as its timeout. Closing rolls back to the savepoint and releases
+ # it in one more, which undoes the timeout and keeps an error (a timeout among
+ # them) from aborting the host's transaction. Rolling back also undoes anything
+ # run under the budget and frees its locks, so this is for reads only.
+ # The name is unique, so a cleanup can only ever roll back to this
+ # budget's own savepoint, and the budget counts as begun (its close
+ # rolls back) only once that savepoint exists.
             my $savepoint = 'selecto_budget_' . $$ . '_' . ++$SERIAL;
-            my $rollback = "ROLLBACK TO SAVEPOINT $savepoint; RELEASE SAVEPOINT $savepoint";
+            my $rollback =
+              "ROLLBACK TO SAVEPOINT $savepoint; RELEASE SAVEPOINT $savepoint";
             my $opened = eval {
-                defined($dbh->do("SAVEPOINT $savepoint; " . _transaction_timeout_sql(0 + $ms))) or die;
+                defined(
+                    $dbh->do(
+                        "SAVEPOINT $savepoint; "
+                          . _transaction_timeout_sql( 0 + $ms )
+                    )
+                ) or die;
                 1;
             };
-            if (!$opened) {
-                # The savepoint may exist with the timeout statement failed after
-                # it. Rolling back to it undoes only that; when it was never
-                # created the unique name matches nothing and the transaction
-                # stays as the failure left it.
+            if ( !$opened ) {
+
+               # The savepoint may exist with the timeout statement failed after
+               # it. Rolling back to it undoes only that; when it was never
+               # created the unique name matches nothing and the transaction
+               # stays as the failure left it.
                 eval { $dbh->do($rollback) };
                 die 'query timeout configuration failed';
             }
             $self->{restore} = sub {
-                defined($dbh->do($rollback)) or die 'query timeout restoration failed';
+                defined( $dbh->do($rollback) )
+                  or die 'query timeout restoration failed';
             };
             $self->{rearm} = _transaction_rearm($dbh);
-        } elsif ($name eq 'postgresql' && !$dbh->{AutoCommit}) {
-            # Inside the host's transaction: SET LOCAL semantics, never the session
-            # setting, so nothing can outlive the transaction (a session-scoped restore
-            # could read back a transaction-scoped value and keep it after commit). One
-            # statement applies the stricter of the budget and the setting in force, so a
-            # stricter host ceiling is never replaced, and returns that setting; closing
-            # sets it back, so the rest of the host's transaction (its writes after a
-            # bounded probe, a later budget) runs under its own timeout again.
-            my ($prior) = $dbh->selectrow_array(TRANSACTION_TIMEOUT_SQL, undef, $ms);
+        }
+        elsif ( $name eq 'postgresql' && !$dbh->{AutoCommit} ) {
+
+   # Inside the host's transaction: SET LOCAL semantics, never the session
+   # setting, so nothing can outlive the transaction (a session-scoped restore
+   # could read back a transaction-scoped value and keep it after commit). One
+   # statement applies the stricter of the budget and the setting in force, so a
+   # stricter host ceiling is never replaced, and returns that setting; closing
+   # sets it back, so the rest of the host's transaction (its writes after a
+   # bounded probe, a later budget) runs under its own timeout again.
+            my ($prior) =
+              $dbh->selectrow_array( TRANSACTION_TIMEOUT_SQL, undef, $ms );
             die 'query timeout configuration failed' unless defined $prior;
             $self->{restore} = sub {
-                defined($dbh->do(q{SELECT pg_catalog.set_config('statement_timeout', ?, true)}, undef, $prior))
-                    or die 'query timeout restoration failed';
+                defined(
+                    $dbh->do(
+q{SELECT pg_catalog.set_config('statement_timeout', ?, true)},
+                        undef,
+                        $prior
+                    )
+                ) or die 'query timeout restoration failed';
             };
             $self->{rearm} = _transaction_rearm($dbh);
-        } elsif ($name eq 'postgresql') {
-            my ($prior, $prior_ms) = $dbh->selectrow_array(_timeout_setting_sql());
-            die 'query timeout configuration failed' unless defined($prior) && defined($prior_ms);
+        }
+        elsif ( $name eq 'postgresql' ) {
+            my ( $prior, $prior_ms ) =
+              $dbh->selectrow_array( _timeout_setting_sql() );
+            die 'query timeout configuration failed'
+              unless defined($prior) && defined($prior_ms);
             $self->{restore} = sub {
-                defined($dbh->do(q{SELECT pg_catalog.set_config('statement_timeout', ?, false)}, undef, $prior))
-                    or die 'query timeout restoration failed';
+                defined(
+                    $dbh->do(
+q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
+                        undef,
+                        $prior
+                    )
+                ) or die 'query timeout restoration failed';
             };
+
             # Never replace a stricter existing host ceiling.
             my $effective = $prior_ms && $prior_ms < $ms ? $prior_ms : $ms;
-            defined($dbh->do(q{SELECT pg_catalog.set_config('statement_timeout', ?, false)}, undef, $effective . 'ms'))
-                or die 'query timeout configuration failed';
+            defined(
+                $dbh->do(
+q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
+                    undef,
+                    $effective . 'ms'
+                )
+            ) or die 'query timeout configuration failed';
             $self->{rearm} = sub {
                 my ($remaining) = @_;
                 $remaining = $prior_ms if $prior_ms && $prior_ms < $remaining;
-                defined($dbh->do(q{SELECT pg_catalog.set_config('statement_timeout', ?, false)}, undef, $remaining . 'ms'))
-                    or die 'query timeout configuration failed';
+                defined(
+                    $dbh->do(
+q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
+                        undef,
+                        $remaining . 'ms'
+                    )
+                ) or die 'query timeout configuration failed';
             };
-        } elsif ($name eq 'mysql' || $name eq 'mariadb') {
-            my $setting = $name eq 'mysql' ? 'max_execution_time' : 'max_statement_time';
+        }
+        elsif ( $name eq 'mysql' || $name eq 'mariadb' ) {
+            my $setting =
+              $name eq 'mysql' ? 'max_execution_time' : 'max_statement_time';
             my $read = 'SELECT @@SESSION.' . $setting . ' LIMIT 1';
-            $read = $adapter->_statement_sql($read) if $adapter->can('_statement_sql');
+            $read = $adapter->_statement_sql($read)
+              if $adapter->can('_statement_sql');
             my ($prior) = $dbh->selectrow_array($read);
+
             # Literal numbers: DBD::MariaDB binds placeholders client-side as
             # quoted strings, which these system variables reject.
             die 'query timeout configuration failed'
-                unless defined($prior) && "$prior" =~ /\A\d{1,12}(?:\.\d{1,6})?\z/;
+              unless defined($prior)
+              && "$prior" =~ /\A\d{1,12}(?:\.\d{1,6})?\z/;
             my $value = $name eq 'mysql' ? 0 + $ms : $ms / 1000;
             $value = 0 + $prior if $prior > 0 && $prior < $value;
-            my $literal = sub { return $name eq 'mysql' ? sprintf('%d', $_[0]) : sprintf('%.6f', $_[0]); };
-            # A KILL QUERY can land here as on anything else: tried again, not left in force.
+            my $literal = sub {
+                return $name eq 'mysql'
+                  ? sprintf( '%d',   $_[0] )
+                  : sprintf( '%.6f', $_[0] );
+            };
+
+# A KILL QUERY can land here as on anything else: tried again, not left in force.
             $self->{restore} = sub {
-                for my $attempt (1 .. 5) {
-                    return if eval { local $dbh->{PrintError} = 0; defined($dbh->do('SET SESSION ' . $setting . ' = ' . $literal->($prior))) };
+                for my $attempt ( 1 .. 5 ) {
+                    return if eval {
+                        local $dbh->{PrintError} = 0;
+                        defined(
+                            $dbh->do(
+                                    'SET SESSION '
+                                  . $setting . ' = '
+                                  . $literal->($prior)
+                            )
+                        );
+                    };
                     sleep(0.01);
                 }
                 die 'query timeout restoration failed';
             };
-            defined($dbh->do('SET SESSION ' . $setting . ' = ' . $literal->($value)))
-                or die 'query timeout configuration failed';
+            defined(
+                $dbh->do(
+                    'SET SESSION ' . $setting . ' = ' . $literal->($value)
+                )
+            ) or die 'query timeout configuration failed';
 
         }
         1;
     };
-    if (!$ok) {
+    if ( !$ok ) {
         my $cause = $@;
+
         # MySQL family: a statement killed here is cancelled, as anywhere, and a
         # host's exception is the host's.
-        my $typed = $name =~ /\A(?:mysql|mariadb)\z/ ? eval { $adapter->normalize_error($cause) } : undef;
+        my $typed =
+          $name =~ /\A(?:mysql|mariadb)\z/
+          ? eval { $adapter->normalize_error($cause) }
+          : undef;
         eval { $self->close };
-        die $typed if defined($typed) && (!blessed($typed)
-            || (blessed($typed) && $typed->can('details') && ($typed->details->{category} // '') eq 'query_canceled'));
-        Selecto::Error->throw('query_budget_unavailable', 'database query deadline could not be configured');
+        die $typed
+          if defined($typed)
+          && (
+            !blessed($typed)
+            || (   blessed($typed)
+                && $typed->can('details')
+                && ( $typed->details->{category} // '' ) eq 'query_canceled' )
+          );
+        Selecto::Error->throw( 'query_budget_unavailable',
+            'database query deadline could not be configured' );
     }
     return $self;
 }
 
 sub install_restore {
-    my ($self, $callback) = @_;
-    Selecto::Error->throw('invalid_query_budget', 'restore must be a callback')
-        unless ref($callback) eq 'CODE';
+    my ( $self, $callback ) = @_;
+    Selecto::Error->throw( 'invalid_query_budget',
+        'restore must be a callback' )
+      unless ref($callback) eq 'CODE';
     $self->{restore} = $callback;
     return $self;
 }
 
 sub install_rearm {
-    my ($self, $callback) = @_;
-    Selecto::Error->throw('invalid_query_budget', 'rearm must be a callback')
-        unless ref($callback) eq 'CODE';
+    my ( $self, $callback ) = @_;
+    Selecto::Error->throw( 'invalid_query_budget', 'rearm must be a callback' )
+      unless ref($callback) eq 'CODE';
     $self->{rearm} = $callback;
     return $self;
 }
 
 sub check {
-    my ($self, %options) = @_;
+    my ( $self, %options ) = @_;
     my $remaining = $self->{deadline} - _now();
-    Selecto::Error->throw('query_budget_exceeded', 'query time budget exceeded')
-        if $self->{closed} || $remaining <= 0;
+    Selecto::Error->throw( 'query_budget_exceeded',
+        'query time budget exceeded' )
+      if $self->{closed} || $remaining <= 0;
+
     # A server statement timeout resets for each FETCH. Shrink it before the
     # next blocking operation so later statements share the same wall budget.
     # A caller whose next blocking operation is a bounded stream FETCH may
     # defer that to the stream, which re-arms just before it fetches; rows
     # already buffered then cost no round trip.
     return 1 unless $self->{rearm};
-    if ($options{defer_rearm}) {
+    if ( $options{defer_rearm} ) {
         $self->{rearm_pending} = 1;
         return 1;
     }
@@ -234,12 +340,13 @@ sub check {
 # Applies a deferred re-arm for the budget active on $dbh, if any, right before
 # a blocking operation. The deadline is checked again at that moment.
 sub before_blocking {
-    my ($class, $dbh) = @_;
-    my $self = $ACTIVE{refaddr($dbh)};
+    my ( $class, $dbh ) = @_;
+    my $self = $ACTIVE{ refaddr($dbh) };
     return 1 unless ref($self) && $self->{rearm_pending};
     my $remaining = $self->{deadline} - _now();
-    Selecto::Error->throw('query_budget_exceeded', 'query time budget exceeded')
-        if $self->{closed} || $remaining <= 0;
+    Selecto::Error->throw( 'query_budget_exceeded',
+        'query time budget exceeded' )
+      if $self->{closed} || $remaining <= 0;
     $self->_rearm($remaining);
     return 1;
 }
@@ -250,20 +357,28 @@ sub _transaction_rearm {
     my ($dbh) = @_;
     return sub {
         my ($limit_ms) = @_;
-        defined(scalar $dbh->selectrow_array(TRANSACTION_TIMEOUT_SQL, undef, $limit_ms))
-            or die 'query timeout configuration failed';
+        defined(
+            scalar $dbh->selectrow_array(
+                TRANSACTION_TIMEOUT_SQL, undef, $limit_ms
+            )
+        ) or die 'query timeout configuration failed';
     };
 }
 
 sub _rearm {
-    my ($self, $remaining) = @_;
-    my $ms = int($remaining * 1000);
+    my ( $self, $remaining ) = @_;
+    my $ms = int( $remaining * 1000 );
     $ms = 1 if $ms < 1;
-    unless (eval { $self->{rearm}->($ms); 1 }) {
+    unless ( eval { $self->{rearm}->($ms); 1 } ) {
         my $error = $@;
-        # A handle a bounded stream holds says so itself: the deadline is not unavailable.
-        die $error if Scalar::Util::blessed($error) && $error->isa('Selecto::Error') && $error->code eq 'handle_owned_by_stream';
-        Selecto::Error->throw('query_budget_unavailable', 'database query deadline could not be refreshed');
+
+# A handle a bounded stream holds says so itself: the deadline is not unavailable.
+        die $error
+          if Scalar::Util::blessed($error)
+          && $error->isa('Selecto::Error')
+          && $error->code eq 'handle_owned_by_stream';
+        Selecto::Error->throw( 'query_budget_unavailable',
+            'database query deadline could not be refreshed' );
     }
     $self->{rearm_pending} = 0;
     return;
@@ -274,10 +389,11 @@ sub close {
     return if $self->{closed};
     $self->{closed} = 1;
     my $ok = eval { $self->{restore}->(); 1 };
-    delete $ACTIVE{$self->{identity}};
-    if (!$ok) {
+    delete $ACTIVE{ $self->{identity} };
+    if ( !$ok ) {
         $self->{dbh}{private_selecto_query_budget_poisoned} = 1;
-        Selecto::Error->throw('query_budget_restore_failed', 'database query deadline could not be restored');
+        Selecto::Error->throw( 'query_budget_restore_failed',
+            'database query deadline could not be restored' );
     }
     return;
 }
@@ -291,7 +407,9 @@ sub DESTROY {
     return if eval { $self->close; 1 };
     my $error = $@;
     warn 'Selecto query budget abandoned: '
-        . (blessed($error) && $error->can('message') ? $error->message : 'restore failed') . "\n";
+      . ( blessed($error)
+          && $error->can('message') ? $error->message : 'restore failed' )
+      . "\n";
 }
 1;
 

@@ -3,94 +3,147 @@ package Selecto::BoundedQuery;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed refaddr reftype);
-use Mojo::JSON qw(decode_json);
-use Selecto::Error ();
-use Selecto::Expression ();
-use Selecto::Limits ();
-use Selecto::OperationBudget ();
-use Hash::Util::FieldHash qw(fieldhash);
+use Scalar::Util              qw(blessed refaddr reftype);
+use Mojo::JSON                qw(decode_json);
+use Selecto::Error            ();
+use Selecto::Expression       ();
+use Selecto::Limits           ();
+use Selecto::OperationBudget  ();
+use Hash::Util::FieldHash     qw(fieldhash);
 use Selecto::ConfiguredDomain ();
 
 fieldhash my %PREPARED_POLICY;
+
 sub _assert_prepared_policy {
-    my ($engine, $prepared) = @_;
+    my ( $engine, $prepared ) = @_;
     $engine->_ensure_read_scope;
     my $record = ref($prepared) eq 'HASH' && $PREPARED_POLICY{$prepared};
-    return unless $engine->_has_read_tenant_policy || $record && $record->{tenant_policy};
-    Selecto::Error->throw('domain_modified_after_configuration', 'prepared read policy is absent or changed', {path => []})
-        unless $record && $record->{policy} eq $engine->_read_policy_identity
-            && $record->{statement} eq Selecto::ConfiguredDomain->prepared_digest($prepared);
+    return
+      unless $engine->_has_read_tenant_policy
+      || $record && $record->{tenant_policy};
+    Selecto::Error->throw(
+        'domain_modified_after_configuration',
+        'prepared read policy is absent or changed',
+        { path => [] }
+      )
+      unless $record
+      && $record->{policy} eq $engine->_read_policy_identity
+      && $record->{statement} eq
+      Selecto::ConfiguredDomain->prepared_digest($prepared);
 }
 
 # HTTP-neutral finite result consumption. Dialects own transfer guards; a host
 # adapter must explicitly implement that capability, bounded streaming and a
 # real database deadline. A post-fetch byte check is not a buffering capability.
 sub prepare {
-    my ($class, $engine, $query, %args) = @_;
-    $engine->assert_tenant_boundary(access => 'read');
+    my ( $class, $engine, $query, %args ) = @_;
+    $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
-    my $limits = _limits($engine, $args{limits});
-    my $adapter = $engine->adapter;
+    my $limits      = _limits( $engine, $args{limits} );
+    my $adapter     = $engine->adapter;
     my $json_budget = $args{collection_json_budget};
-    Selecto::Error->throw('invalid_query', 'invalid projected collection budget')
-        if defined($json_budget) && (ref($json_budget) || "$json_budget" !~ /\A[1-9][0-9]{0,8}\z/);
+    Selecto::Error->throw( 'invalid_query',
+        'invalid projected collection budget' )
+      if defined($json_budget)
+      && ( ref($json_budget) || "$json_budget" !~ /\A[1-9][0-9]{0,8}\z/ );
     local $adapter->{_selecto_collection_json_budget} = $json_budget;
     _capabilities($adapter);
     require Selecto::QueryPolicy;
-    $query = Selecto::QueryPolicy->apply($engine->read_domain, $query, $limits);
-    Selecto::OperationBudget->new(limits => $limits, code => 'invalid_query')->check_tree($query,
-        allowed_classes => ['Selecto::Query', 'Selecto::Expression'], label => 'Bounded query');
-    my %top = map { refaddr($_) => 1 } @{$query->selections};
+    $query =
+      Selecto::QueryPolicy->apply( $engine->read_domain, $query, $limits );
+    Selecto::OperationBudget->new( limits => $limits, code => 'invalid_query' )
+      ->check_tree(
+        $query,
+        allowed_classes => [ 'Selecto::Query', 'Selecto::Expression' ],
+        label           => 'Bounded query'
+      );
+    my %top  = map { refaddr($_) => 1 } @{ $query->selections };
     my @scan = ($query);
+
     while (@scan) {
         my $node = pop @scan;
         next unless ref($node);
-        Selecto::Error->throw('unsupported_feature', 'related rows require a separately bounded profile')
-            if blessed($node) && $node->isa('Selecto::Expression') && $node->kind eq 'related_rows';
-        Selecto::Error->throw('unsupported_feature', 'nested collection expressions require a bounded profile')
-            if blessed($node) && $node->isa('Selecto::Expression')
-                && $node->kind eq 'related_collection' && !$top{refaddr($node)};
-        push @scan, ref($node) eq 'ARRAY' ? @$node
-            : (reftype($node) // '') eq 'HASH' ? values(%$node) : ();
+        Selecto::Error->throw( 'unsupported_feature',
+            'related rows require a separately bounded profile' )
+          if blessed($node)
+          && $node->isa('Selecto::Expression')
+          && $node->kind eq 'related_rows';
+        Selecto::Error->throw( 'unsupported_feature',
+            'nested collection expressions require a bounded profile' )
+          if blessed($node)
+          && $node->isa('Selecto::Expression')
+          && $node->kind eq 'related_collection'
+          && !$top{ refaddr($node) };
+        push @scan,
+            ref($node) eq 'ARRAY'              ? @$node
+          : ( reftype($node) // '' ) eq 'HASH' ? values(%$node)
+          :                                      ();
     }
+
     # UI surfaces use ordinary selections. Advanced query sources can conceal
     # nested materialization and require a separately reviewed bounded profile.
-    Selecto::Error->throw('unsupported_feature', 'advanced query sources are unavailable for bounded results')
-        if grep { @{$query->{$_} // []} } qw(set_operations ctes lateral_joins json_rowsets array_rowsets members);
+    Selecto::Error->throw( 'unsupported_feature',
+        'advanced query sources are unavailable for bounded results' )
+      if grep { @{ $query->{$_} // [] } }
+      qw(set_operations ctes lateral_joins json_rowsets array_rowsets members);
+
     # Compiler admission runs before reading/cloning any public expression args.
     $engine->compile($query);
-    my (@select, @collections);
-    for my $expression (@{$query->selections}) {
-        if ($expression->kind eq 'related_collection') {
-            my ($path, $fields, $options) = @{$expression->arguments};
+    my ( @select, @collections );
+    for my $expression ( @{ $query->selections } ) {
+        if ( $expression->kind eq 'related_collection' ) {
+            my ( $path, $fields, $options ) = @{ $expression->arguments };
             $options //= {};
-            if (!defined($options->{aggregate})) {
-                Selecto::Error->throw('unsupported_feature', 'bounded child collections require a certified dialect')
-                    unless $adapter->name eq 'postgresql' || $adapter->supports('bounded_related_collections');
-                Selecto::Error->throw('unsupported_feature', 'bounded child collections require scalar or formatted child fields')
-                    if grep { ref($_) && !_formatted_child($_) } @$fields;
-                my $association = $engine->domain->resolve_association($path)->{association};
+            if ( !defined( $options->{aggregate} ) ) {
+                Selecto::Error->throw( 'unsupported_feature',
+                    'bounded child collections require a certified dialect' )
+                  unless $adapter->name eq 'postgresql'
+                  || $adapter->supports('bounded_related_collections');
+                Selecto::Error->throw( 'unsupported_feature',
+'bounded child collections require scalar or formatted child fields'
+                ) if grep { ref($_) && !_formatted_child($_) } @$fields;
+                my $association =
+                  $engine->domain->resolve_association($path)->{association};
                 my $key = $association->target_primary_key;
-                Selecto::Error->throw('unsupported_feature', 'bounded child collections require a primary key')
-                    unless defined $key;
+                Selecto::Error->throw( 'unsupported_feature',
+                    'bounded child collections require a primary key' )
+                  unless defined $key;
                 my $cap = $limits->get('max_collection_rows');
-                $cap = $options->{limit} if defined($options->{limit}) && $options->{limit} < $cap;
-                my @orders = @{$options->{order_by} // []};
-                push @orders, [$key, 'asc'] unless grep { $_->[0] eq $key } @orders;
-                my $bounded = Selecto::Expression->related_collection($path, $fields,
-                    %$options, order_by => \@orders, limit => $cap + 1);
-                $bounded = $bounded->as($expression->alias_name) if defined($expression->alias_name);
+                $cap = $options->{limit}
+                  if defined( $options->{limit} ) && $options->{limit} < $cap;
+                my @orders = @{ $options->{order_by} // [] };
+                push @orders, [ $key, 'asc' ]
+                  unless grep { $_->[0] eq $key } @orders;
+                my $bounded = Selecto::Expression->related_collection(
+                    $path, $fields,
+                    %$options,
+                    order_by => \@orders,
+                    limit    => $cap + 1
+                );
+                $bounded = $bounded->as( $expression->alias_name )
+                  if defined( $expression->alias_name );
                 $expression = $bounded;
-                push @collections, [scalar(@select), $cap, (defined($json_budget) ? (1) : ())];
+                push @collections,
+                  [
+                    scalar(@select), $cap,
+                    ( defined($json_budget) ? (1) : () )
+                  ];
             }
         }
         push @select, $expression;
     }
-    my $bounded = $query->_copy(selections => \@select);
-    my $prepared = {statement => $engine->compile($bounded), query => $bounded, collections => \@collections, limits => $limits};
-    $PREPARED_POLICY{$prepared} = {policy => $engine->_read_policy_identity, tenant_policy => $engine->_has_read_tenant_policy ? 1 : 0,
-        statement => Selecto::ConfiguredDomain->prepared_digest($prepared)};
+    my $bounded  = $query->_copy( selections => \@select );
+    my $prepared = {
+        statement   => $engine->compile($bounded),
+        query       => $bounded,
+        collections => \@collections,
+        limits      => $limits
+    };
+    $PREPARED_POLICY{$prepared} = {
+        policy        => $engine->_read_policy_identity,
+        tenant_policy => $engine->_has_read_tenant_policy ? 1 : 0,
+        statement     => Selecto::ConfiguredDomain->prepared_digest($prepared)
+    };
     return $prepared;
 }
 
@@ -100,8 +153,11 @@ sub prepare {
 sub _formatted_child {
     my ($field) = @_;
     my $expression = ref($field) eq 'HASH' ? $field->{expression} : undef;
-    return 0 unless blessed($expression) && $expression->isa('Selecto::Expression')
-        && ($expression->kind eq 'field' || $expression->kind eq 'datetime_format');
+    return 0
+      unless blessed($expression)
+      && $expression->isa('Selecto::Expression')
+      && ( $expression->kind eq 'field'
+        || $expression->kind eq 'datetime_format' );
     return 1 if $expression->kind eq 'field';
     my $operand = $expression->arguments->[0];
     return blessed($operand) && $operand->kind eq 'field' ? 1 : 0;
@@ -113,72 +169,114 @@ sub _formatted_child {
 # policy evidence; the combined bundle then carries it too, so explicit read
 # tenant policy still admits it at execution.
 sub prepare_scalar_column {
-    my ($class, $engine, $prepared, $scalar, $alias) = @_;
+    my ( $class, $engine, $prepared, $scalar, $alias ) = @_;
     $engine->assert_domain_identity;
-    Selecto::Error->throw('invalid_query', 'scalar columns join two prepared bounded queries')
-        unless ref($prepared) eq 'HASH' && ref($scalar) eq 'HASH';
-    _assert_prepared_policy($engine, $_) for $prepared, $scalar;
+    Selecto::Error->throw( 'invalid_query',
+        'scalar columns join two prepared bounded queries' )
+      unless ref($prepared) eq 'HASH' && ref($scalar) eq 'HASH';
+    _assert_prepared_policy( $engine, $_ ) for $prepared, $scalar;
     my $adapter = $engine->adapter;
-    Selecto::Error->throw('unsupported_feature', 'configured adapter does not support scalar columns')
-        unless $adapter->can('scalar_column_statement');
-    my $combined = {%$prepared,
-        statement => $adapter->scalar_column_statement($prepared->{statement}, $scalar->{statement}, $alias)};
-    $PREPARED_POLICY{$combined} = {policy => $engine->_read_policy_identity, tenant_policy => $engine->_has_read_tenant_policy ? 1 : 0,
-        statement => Selecto::ConfiguredDomain->prepared_digest($combined)};
+    Selecto::Error->throw( 'unsupported_feature',
+        'configured adapter does not support scalar columns' )
+      unless $adapter->can('scalar_column_statement');
+    my $combined = {
+        %$prepared,
+        statement => $adapter->scalar_column_statement(
+            $prepared->{statement},
+            $scalar->{statement}, $alias
+        )
+    };
+    $PREPARED_POLICY{$combined} = {
+        policy        => $engine->_read_policy_identity,
+        tenant_policy => $engine->_has_read_tenant_policy ? 1 : 0,
+        statement     => Selecto::ConfiguredDomain->prepared_digest($combined)
+    };
     return $combined;
 }
 
 sub all {
-    my ($class, $engine, $query, %args) = @_;
+    my ( $class, $engine, $query, %args ) = @_;
     require Selecto::RowRevision;
-    my ($read, $plan) = Selecto::RowRevision->prepare_read($engine, $query);
-    return Selecto::RowRevision->finish_read($class->execute($engine, $class->prepare($engine, $read, %args), %args), $plan);
+    my ( $read, $plan ) = Selecto::RowRevision->prepare_read( $engine, $query );
+    return Selecto::RowRevision->finish_read(
+        $class->execute(
+            $engine, $class->prepare( $engine, $read, %args ), %args
+        ),
+        $plan
+    );
 }
 
 sub execute {
-    my ($class, $engine, $prepared, %args) = @_;
-    $engine->assert_tenant_boundary(access => 'read');
+    my ( $class, $engine, $prepared, %args ) = @_;
+    $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
-    _assert_prepared_policy($engine, $prepared);
-    $engine->_check_read_execution_options(\%args);
-    my $statement = ref($prepared) eq 'HASH' ? $prepared->{statement} : $prepared;
+    _assert_prepared_policy( $engine, $prepared );
+    $engine->_check_read_execution_options( \%args );
+    my $statement =
+      ref($prepared) eq 'HASH' ? $prepared->{statement} : $prepared;
     my $collections = ref($prepared) eq 'HASH' ? $prepared->{collections} : [];
-    my $limits = _limits($engine, $args{limits} // (ref($prepared) eq 'HASH' ? $prepared->{limits} : undef));
-    my $max_rows = $args{max_rows} // $limits->get('max_total_cells');
-    my $timeout = $args{timeout_ms} // 5000;
-    for ($max_rows, $timeout) {
-        Selecto::Error->throw('invalid_query', 'bounded execution limits must be positive integers')
-            unless defined($_) && !ref($_) && "$_" =~ /\A[1-9][0-9]{0,8}\z/;
+    my $limits      = _limits( $engine,
+        $args{limits}
+          // ( ref($prepared) eq 'HASH' ? $prepared->{limits} : undef ) );
+    my $max_rows = $args{max_rows}   // $limits->get('max_total_cells');
+    my $timeout  = $args{timeout_ms} // 5000;
+
+    for ( $max_rows, $timeout ) {
+        Selecto::Error->throw( 'invalid_query',
+            'bounded execution limits must be positive integers' )
+          unless defined($_) && !ref($_) && "$_" =~ /\A[1-9][0-9]{0,8}\z/;
     }
+
     # The query's own LIMIT is a firmer row ceiling than the caller's allowance.
-    my $query = ref($prepared) eq 'HASH' ? $prepared->{query} : undef;
-    my $query_limit = blessed($query) && $query->can('limit_value') ? $query->limit_value : undef;
+    my $query       = ref($prepared) eq 'HASH' ? $prepared->{query} : undef;
+    my $query_limit = blessed($query)
+      && $query->can('limit_value') ? $query->limit_value : undef;
     $max_rows = 0 + $query_limit
-        if defined($query_limit) && !ref($query_limit) && "$query_limit" =~ /\A[1-9][0-9]{0,8}\z/
-            && $query_limit < $max_rows;
+      if defined($query_limit)
+      && !ref($query_limit)
+      && "$query_limit" =~ /\A[1-9][0-9]{0,8}\z/
+      && $query_limit < $max_rows;
     my $adapter = $engine->adapter;
     _capabilities($adapter);
-    Selecto::OperationBudget->new(limits => $limits, code => 'invalid_query')->consume_parameters($statement->params);
-    my @columns = @{$statement->columns};
-    $limits->check_count('max_generated_selections', scalar(@columns), 'result_limit_exceeded', 'Result columns');
+    Selecto::OperationBudget->new( limits => $limits, code => 'invalid_query' )
+      ->consume_parameters( $statement->params );
+    my @columns = @{ $statement->columns };
+    $limits->check_count(
+        'max_generated_selections', scalar(@columns),
+        'result_limit_exceeded',    'Result columns'
+    );
     my $cell_limit = $limits->get('max_result_cell_bytes');
-    my $row_cell_limit = int($limits->get('max_response_bytes') / (@columns || 1));
+    my $row_cell_limit =
+      int( $limits->get('max_response_bytes') / ( @columns || 1 ) );
     $cell_limit = $row_cell_limit if $row_cell_limit < $cell_limit;
-    Selecto::Error->throw('result_limit_exceeded', 'Result transfer exceeds its resource limit') unless $cell_limit;
-    my $guarded = $adapter->bounded_result_statement($statement, max_cell_bytes => $cell_limit, max_rows => $max_rows + 1);
-    my ($stream, $deadline, @rows);
+    Selecto::Error->throw( 'result_limit_exceeded',
+        'Result transfer exceeds its resource limit' )
+      unless $cell_limit;
+    my $guarded = $adapter->bounded_result_statement(
+        $statement,
+        max_cell_bytes => $cell_limit,
+        max_rows       => $max_rows + 1
+    );
+    my ( $stream, $deadline, @rows );
     my $budget = $class->result_budget($limits);
-    my @canonical = exists($args{canonical_values}) && $adapter->supports('canonical_values')
-        ? (canonical_values => $args{canonical_values} ? 1 : 0) : ();
+    my @canonical =
+      exists( $args{canonical_values} )
+      && $adapter->supports('canonical_values')
+      ? ( canonical_values => $args{canonical_values} ? 1 : 0 )
+      : ();
     my $admit = sub {
         my ($row) = @_;
-        $deadline->check(defer_rearm => 1);
-        Selecto::Error->throw('result_limit_exceeded', 'Result exceeds its transfer limit')
-            unless @$row == @columns + 1 && !pop(@$row);
-        Selecto::Error->throw('result_limit_exceeded', 'Result row limit exceeded') if @rows >= $max_rows;
-        $class->admit_row($budget, $row, $collections);
+        $deadline->check( defer_rearm => 1 );
+        Selecto::Error->throw( 'result_limit_exceeded',
+            'Result exceeds its transfer limit' )
+          unless @$row == @columns + 1 && !pop(@$row);
+        Selecto::Error->throw( 'result_limit_exceeded',
+            'Result row limit exceeded' )
+          if @rows >= $max_rows;
+        $class->admit_row( $budget, $row, $collections );
         push @rows, $row;
     };
+
     # A result whose guard keeps it within one fetch batch buffers no more as a
     # plain statement than a cursor would: run it directly inside the host's
     # transaction, under a savepoint opened with its timeout and rolled back
@@ -186,42 +284,61 @@ sub execute {
     # trips (the connection state check, savepoint with timeout, query,
     # rollback) instead of a cursor's savepoint, declare, fetches, close and
     # timeout restore.
-    my $direct = $max_rows + 1 <= DIRECT_ROWS()
-        && $adapter->can('bounded_direct_supported') && $adapter->bounded_direct_supported;
+    my $direct =
+         $max_rows + 1 <= DIRECT_ROWS()
+      && $adapter->can('bounded_direct_supported')
+      && $adapter->bounded_direct_supported;
     my $ok = eval {
         if ($direct) {
-            $deadline = $adapter->begin_query_budget(timeout_ms => $timeout, savepoint => 1);
+            $deadline = $adapter->begin_query_budget(
+                timeout_ms => $timeout,
+                savepoint  => 1
+            );
             $engine->assert_domain_identity;
-            _assert_prepared_policy($engine, $prepared);
-            $deadline->check(defer_rearm => 1);
+            _assert_prepared_policy( $engine, $prepared );
+            $deadline->check( defer_rearm => 1 );
+
             # Nothing has been sent since the savepoint: the query's read guard
             # need not ask the server again where it runs.
-            my $run = sub { $adapter->execute_query($guarded, @canonical) };
-            my $result = $adapter->can('_under_new_savepoint') ? $adapter->_under_new_savepoint($run) : $run->();
-            $admit->($_) for @{$result->{rows}};
-        } else {
-            $deadline = $adapter->begin_query_budget(timeout_ms => $timeout);
+            my $run = sub { $adapter->execute_query( $guarded, @canonical ) };
+            my $result =
+                $adapter->can('_under_new_savepoint')
+              ? $adapter->_under_new_savepoint($run)
+              : $run->();
+            $admit->($_) for @{ $result->{rows} };
+        }
+        else {
+            $deadline = $adapter->begin_query_budget( timeout_ms => $timeout );
             $engine->assert_domain_identity;
-            _assert_prepared_policy($engine, $prepared);
-            $stream =$adapter->stream_query($guarded, bounded => 1, fetch_size => fetch_rows($max_rows), @canonical);
-            while (my $row = $stream->next) {
+            _assert_prepared_policy( $engine, $prepared );
+            $stream = $adapter->stream_query(
+                $guarded,
+                bounded    => 1,
+                fetch_size => fetch_rows($max_rows),
+                @canonical
+            );
+            while ( my $row = $stream->next ) {
                 $admit->($row);
             }
         }
         1;
     };
     my $error = $@;
-    eval { $stream->close if $stream; 1 } or $error ||= $@;
+    eval { $stream->close   if $stream;   1 } or $error ||= $@;
     eval { $deadline->close if $deadline; 1 } or $error ||= $@;
     die $error unless $ok && !$error;
-    return {columns => \@columns, rows => \@rows};
+    return { columns => \@columns, rows => \@rows };
 }
 
 # Rows per database round trip: the whole result when it fits (max_rows plus
 # the one row that detects excess), otherwise batches of FETCH_ROWS. Every cell
 # is already capped by the transfer guard, so a batch is bounded too.
 use constant FETCH_ROWS => 100;
-sub fetch_rows { my ($max_rows) = @_; return $max_rows + 1 < FETCH_ROWS ? $max_rows + 1 : FETCH_ROWS; }
+
+sub fetch_rows {
+    my ($max_rows) = @_;
+    return $max_rows + 1 < FETCH_ROWS ? $max_rows + 1 : FETCH_ROWS;
+}
 
 # Rows a guarded result may hold and still run as one plain statement: a page of
 # up to 100 rows, the row that detects another page and the row that detects
@@ -229,75 +346,119 @@ sub fetch_rows { my ($max_rows) = @_; return $max_rows + 1 < FETCH_ROWS ? $max_r
 use constant DIRECT_ROWS => 102;
 
 sub result_budget {
-    my ($class, $limits) = @_;
-    return {limits => $limits, cells => 0, children => 0,
-        tree => Selecto::OperationBudget->new(limits => $limits, code => 'result_limit_exceeded')};
+    my ( $class, $limits ) = @_;
+    return {
+        limits   => $limits,
+        cells    => 0,
+        children => 0,
+        tree     => Selecto::OperationBudget->new(
+            limits => $limits,
+            code   => 'result_limit_exceeded'
+        )
+    };
 }
 
 sub admit_row {
-    my ($class, $budget, $row, $collections) = @_;
+    my ( $class, $budget, $row, $collections ) = @_;
     my $limits = $budget->{limits};
-    Selecto::Error->throw('invalid_result', 'Invalid result row') unless ref($row) eq 'ARRAY';
-    $limits->check_count('max_total_cells', $budget->{cells} += @$row, 'result_limit_exceeded', 'Result cells');
+    Selecto::Error->throw( 'invalid_result', 'Invalid result row' )
+      unless ref($row) eq 'ARRAY';
+    $limits->check_count( 'max_total_cells', $budget->{cells} += @$row,
+        'result_limit_exceeded', 'Result cells' );
+
     # Raw JSON must fit before decoding, even for custom host cache entries.
-    for my $column (@{$collections // []}) {
-        my ($index, $cap, $json_guard) = @$column;
+    for my $column ( @{ $collections // [] } ) {
+        my ( $index, $cap, $json_guard ) = @$column;
         my $value = $row->[$index];
-        if (defined($value) && !ref($value)) {
-            $limits->check_bytes('max_result_cell_bytes', $value, 'result_limit_exceeded', 'Result cell');
-            my $json = utf8::is_utf8($value) ? do { require Encode; Encode::encode('UTF-8', $value) } : $value;
+        if ( defined($value) && !ref($value) ) {
+            $limits->check_bytes(
+                'max_result_cell_bytes', $value,
+                'result_limit_exceeded', 'Result cell'
+            );
+            my $json =
+              utf8::is_utf8($value)
+              ? do { require Encode; Encode::encode( 'UTF-8', $value ) }
+              : $value;
             $value = eval { decode_json($json) };
-            Selecto::Error->throw('invalid_result', 'Invalid child collection') if $@;
+            Selecto::Error->throw( 'invalid_result',
+                'Invalid child collection' )
+              if $@;
         }
-        Selecto::Error->throw('invalid_result', 'Invalid child collection')
-            unless ref($value) eq 'ARRAY' && !grep { ref($_) ne 'HASH' } @$value;
-        Selecto::Error->throw('result_limit_exceeded', 'Child projection exceeds its preaggregation budget')
-            if $json_guard && @$value == 1 && exists($value->[0]{__selecto_nested_byte_overflow});
-        Selecto::Error->throw('result_limit_exceeded', 'Child collection exceeds its resource limit') if @$value > $cap;
-        $limits->check_count('max_total_collection_rows', $budget->{children} += @$value,
-            'result_limit_exceeded', 'Child collections');
+        Selecto::Error->throw( 'invalid_result', 'Invalid child collection' )
+          unless ref($value) eq 'ARRAY' && !grep { ref($_) ne 'HASH' } @$value;
+        Selecto::Error->throw( 'result_limit_exceeded',
+            'Child projection exceeds its preaggregation budget' )
+          if $json_guard
+          && @$value == 1
+          && exists( $value->[0]{__selecto_nested_byte_overflow} );
+        Selecto::Error->throw( 'result_limit_exceeded',
+            'Child collection exceeds its resource limit' )
+          if @$value > $cap;
+        $limits->check_count(
+            'max_total_collection_rows', $budget->{children} += @$value,
+            'result_limit_exceeded',     'Child collections'
+        );
         $row->[$index] = $value;
     }
-    $budget->{tree}->check_tree($row, label => 'Result', bytes_limit => 'max_response_bytes',
-        scalar_limit => 'max_result_cell_bytes');
+    $budget->{tree}->check_tree(
+        $row,
+        label        => 'Result',
+        bytes_limit  => 'max_response_bytes',
+        scalar_limit => 'max_result_cell_bytes'
+    );
+
     # Count nested cells as well as parent slots. The tree guard has already
     # bounded this traversal and rejected cycles and unsupported references.
     my @nested = grep { ref($_) eq 'ARRAY' || ref($_) eq 'HASH' } @$row;
     while (@nested) {
-        my $value = pop @nested;
+        my $value  = pop @nested;
         my @values = ref($value) eq 'ARRAY' ? @$value : values %$value;
-        $limits->check_count('max_total_cells', $budget->{cells} += @values,
-            'result_limit_exceeded', 'Result cells');
+        $limits->check_count( 'max_total_cells', $budget->{cells} += @values,
+            'result_limit_exceeded', 'Result cells' );
         push @nested, grep { ref($_) eq 'ARRAY' || ref($_) eq 'HASH' } @values;
     }
     return $row;
 }
 
 sub validate_result {
-    my ($class, $result, $limits, $collections) = @_;
-    Selecto::Error->throw('invalid_result', 'Invalid result shape')
-        unless ref($result) eq 'HASH' && ref($result->{columns}) eq 'ARRAY' && ref($result->{rows}) eq 'ARRAY';
-    $limits->check_count('max_generated_selections', scalar(@{$result->{columns}}), 'result_limit_exceeded', 'Result columns');
+    my ( $class, $result, $limits, $collections ) = @_;
+    Selecto::Error->throw( 'invalid_result', 'Invalid result shape' )
+      unless ref($result) eq 'HASH'
+      && ref( $result->{columns} ) eq 'ARRAY'
+      && ref( $result->{rows} ) eq 'ARRAY';
+    $limits->check_count( 'max_generated_selections',
+        scalar( @{ $result->{columns} } ),
+        'result_limit_exceeded', 'Result columns' );
     my $budget = $class->result_budget($limits);
-    $budget->{tree}->check_tree($result->{columns}, bytes_limit => 'max_response_bytes', scalar_limit => 'max_result_cell_bytes');
-    for my $row (@{$result->{rows}}) {
-        Selecto::Error->throw('invalid_result', 'Invalid result width') unless ref($row) eq 'ARRAY' && @$row == @{$result->{columns}};
-        $class->admit_row($budget, $row, $collections);
+    $budget->{tree}->check_tree(
+        $result->{columns},
+        bytes_limit  => 'max_response_bytes',
+        scalar_limit => 'max_result_cell_bytes'
+    );
+    for my $row ( @{ $result->{rows} } ) {
+        Selecto::Error->throw( 'invalid_result', 'Invalid result width' )
+          unless ref($row) eq 'ARRAY' && @$row == @{ $result->{columns} };
+        $class->admit_row( $budget, $row, $collections );
     }
     return $result;
 }
 
 sub _limits {
-    my ($engine, $limits) = @_;
+    my ( $engine, $limits ) = @_;
     my $base = $engine->can('limits') ? $engine->limits : Selecto::Limits->new;
     return defined($limits) ? $base->intersect($limits) : $base;
 }
+
 sub _capabilities {
     my ($adapter) = @_;
-    Selecto::Error->throw('unsupported_feature', 'Adapter cannot provide bounded result execution')
-        unless $adapter->can('bounded_result_statement') && $adapter->can('bounded_stream_supported')
-            && $adapter->bounded_stream_supported && $adapter->can('query_budget_supported')
-            && $adapter->query_budget_supported && $adapter->can('begin_query_budget');
+    Selecto::Error->throw( 'unsupported_feature',
+        'Adapter cannot provide bounded result execution' )
+      unless $adapter->can('bounded_result_statement')
+      && $adapter->can('bounded_stream_supported')
+      && $adapter->bounded_stream_supported
+      && $adapter->can('query_budget_supported')
+      && $adapter->query_budget_supported
+      && $adapter->can('begin_query_budget');
 }
 
 1;

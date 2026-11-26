@@ -1,72 +1,98 @@
 package Selecto::Write::PlannedOperation;
-use 5.034; use strict; use warnings;
-use Hash::Util::FieldHash qw(fieldhash);
-use Scalar::Util qw(blessed reftype);
-use Selecto::Error (); use Selecto::Action::Planner ();
+use 5.034;
+use strict;
+use warnings;
+use Hash::Util::FieldHash    qw(fieldhash);
+use Scalar::Util             qw(blessed reftype);
+use Selecto::Error           ();
+use Selecto::Action::Planner ();
 fieldhash my %PLANS;
+
 sub _from_plan {
-    my ($class, $plan) = @_;
+    my ( $class, $plan ) = @_;
     Selecto::Action::Planner->validate_provenance($plan);
-    my $token = 0; my $self = bless \$token, __PACKAGE__;
+    my $token = 0;
+    my $self  = bless \$token, __PACKAGE__;
     $PLANS{$self} = $plan;
     return $self;
 }
 
 my $bound_plan = sub {
     my ($self) = @_;
-    Selecto::Error->throw('invalid_planned_operation', 'an original opaque planned operation is required',
-        {code => 'invalid_planned_operation'})
-        unless (blessed($self) // '') eq __PACKAGE__
-            && (reftype($self) // '') eq 'SCALAR' && exists $PLANS{$self};
+    Selecto::Error->throw(
+        'invalid_planned_operation',
+        'an original opaque planned operation is required',
+        { code => 'invalid_planned_operation' }
+      )
+      unless ( blessed($self) // '' ) eq __PACKAGE__
+      && ( reftype($self) // '' ) eq 'SCALAR'
+      && exists $PLANS{$self};
     my $plan = $PLANS{$self};
     Selecto::Action::Planner->validate_provenance($plan);
     return $plan;
 };
 my $checked_engine = sub {
     my ($engine) = @_;
-    Selecto::Error->throw('invalid_action_engine', 'planned action execution requires a configured native engine')
-        unless (blessed($engine) // '') eq 'Selecto::Engine';
+    Selecto::Error->throw( 'invalid_action_engine',
+        'planned action execution requires a configured native engine' )
+      unless ( blessed($engine) // '' ) eq 'Selecto::Engine';
     require Selecto::Engine;
     Selecto::Engine::assert_domain_identity($engine);
     return $engine;
 };
+
 sub authorize {
-    my ($self, $engine, $phase, %options) = @_;
-    Selecto::Error->throw('invalid_argument', 'the positional native engine cannot be overridden')
-        if exists $options{engine};
+    my ( $self, $engine, $phase, %options ) = @_;
+    Selecto::Error->throw( 'invalid_argument',
+        'the positional native engine cannot be overridden' )
+      if exists $options{engine};
     my $plan = $bound_plan->($self);
     $checked_engine->($engine);
     require Selecto::Action;
-    return Selecto::Action->authorize_and_issue($plan, $phase, engine => $engine, %options);
+    return Selecto::Action->authorize_and_issue(
+        $plan, $phase,
+        engine => $engine,
+        %options
+    );
 }
 my $dispatch = sub {
-    my ($self, $engine, $phase, $options) = @_;
+    my ( $self, $engine, $phase, $options ) = @_;
     my $plan = $bound_plan->($self);
     $checked_engine->($engine);
-    my %plain = %$options;
+    my %plain    = %$options;
     my $resolver = delete $plain{resolver};
-    my $grant = delete $plain{grant};
-    Selecto::Error->throw('invalid_argument', 'unknown planned action dispatch option')
-        if grep { $_ ne 'context' } keys %plain;
+    my $grant    = delete $plain{grant};
+    Selecto::Error->throw( 'invalid_argument',
+        'unknown planned action dispatch option' )
+      if grep { $_ ne 'context' } keys %plain;
     require Selecto::Domain::QueryContract;
-    my $admitted = Selecto::Domain::QueryContract->copy_declaration(\%plain);
-    Selecto::Error->throw('invalid_capability_decision', 'capability resolver must be explicit host code')
-        if defined($resolver) && ref($resolver) ne 'CODE';
-    Selecto::Error->throw('action_grant_invalid', 'planned action grant must be issued by the native engine')
-        if defined($grant) && ((blessed($grant) // '') ne 'Selecto::Action::Grant'
-            || (reftype($grant) // '') ne 'SCALAR');
-    my %native = (%$admitted, defined($resolver) ? (resolver => $resolver) : (),
-        defined($grant) ? (grant => $grant) : ());
-    return $phase eq 'execute' ? $engine->execute_action($plan, %native)
-        : $engine->preview_action($plan, %native);
+    my $admitted = Selecto::Domain::QueryContract->copy_declaration( \%plain );
+    Selecto::Error->throw( 'invalid_capability_decision',
+        'capability resolver must be explicit host code' )
+      if defined($resolver) && ref($resolver) ne 'CODE';
+    Selecto::Error->throw( 'action_grant_invalid',
+        'planned action grant must be issued by the native engine' )
+      if defined($grant)
+      && ( ( blessed($grant) // '' ) ne 'Selecto::Action::Grant'
+        || ( reftype($grant) // '' ) ne 'SCALAR' );
+    my %native = (
+        %$admitted,
+        defined($resolver) ? ( resolver => $resolver ) : (),
+        defined($grant)    ? ( grant    => $grant )    : ()
+    );
+    return $phase eq 'execute'
+      ? $engine->execute_action( $plan, %native )
+      : $engine->preview_action( $plan, %native );
 };
+
 sub execute {
-    my ($self, $engine, %options) = @_;
-    return $dispatch->($self, $engine, 'execute', \%options);
+    my ( $self, $engine, %options ) = @_;
+    return $dispatch->( $self, $engine, 'execute', \%options );
 }
+
 sub preview {
-    my ($self, $engine, %options) = @_;
-    return $dispatch->($self, $engine, 'preview', \%options);
+    my ( $self, $engine, %options ) = @_;
+    return $dispatch->( $self, $engine, 'preview', \%options );
 }
 
 1;

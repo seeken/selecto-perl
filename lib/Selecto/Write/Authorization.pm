@@ -3,7 +3,7 @@ package Selecto::Write::Authorization;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed refaddr);
+use Scalar::Util   qw(blessed refaddr);
 use Selecto::Error ();
 
 # Proof that Selecto::Engine governed one exact write request.
@@ -20,32 +20,37 @@ use Selecto::Error ();
 my %ISSUED;
 
 sub _issue {
-    my ($class, $subject) = @_;
+    my ( $class, $subject ) = @_;
     my ($package) = caller;
-    Selecto::Error->throw('ungoverned_write', 'write authorizations are issued by Selecto::Engine')
-        unless $package eq 'Selecto::Engine';
-    Selecto::Error->throw('invalid_write', 'authorization subject must be a write object')
-        unless blessed($subject);
-    my $token = bless \(my $opaque = undef), $class;
-    $ISSUED{refaddr $token} = refaddr $subject;
+    Selecto::Error->throw( 'ungoverned_write',
+        'write authorizations are issued by Selecto::Engine' )
+      unless $package eq 'Selecto::Engine';
+    Selecto::Error->throw( 'invalid_write',
+        'authorization subject must be a write object' )
+      unless blessed($subject);
+    my $token = bless \( my $opaque = undef ), $class;
+    $ISSUED{ refaddr $token } = refaddr $subject;
     return $token;
 }
 
 # Consumes the authorization when it covers $subject; throws otherwise.
 sub require_for {
-    my ($class, $subject, $authorization) = @_;
-    my $key = blessed($authorization) && $authorization->isa(__PACKAGE__)
-        ? refaddr($authorization) : undef;
+    my ( $class, $subject, $authorization ) = @_;
+    my $key = blessed($authorization)
+      && $authorization->isa(__PACKAGE__) ? refaddr($authorization) : undef;
     Selecto::Error->throw(
         'ungoverned_write',
-        'adapter writes run through Selecto::Engine; trusted tooling may call the *_unsafe adapter methods',
-    ) unless defined($key) && exists($ISSUED{$key})
-        && blessed($subject) && $ISSUED{$key} == refaddr($subject);
+'adapter writes run through Selecto::Engine; trusted tooling may call the *_unsafe adapter methods',
+      )
+      unless defined($key)
+      && exists( $ISSUED{$key} )
+      && blessed($subject)
+      && $ISSUED{$key} == refaddr($subject);
     delete $ISSUED{$key};
     return 1;
 }
 
-sub DESTROY { delete $ISSUED{refaddr $_[0]} if defined $_[0]; }
+sub DESTROY { delete $ISSUED{ refaddr $_[0] } if defined $_[0]; }
 
 1;
 

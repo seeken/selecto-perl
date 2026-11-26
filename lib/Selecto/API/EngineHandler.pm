@@ -5,24 +5,24 @@ use strict;
 use warnings;
 
 use Mojo::Base -base, -signatures;
-use JSON::PP ();
-use Cpanel::JSON::XS ();
-use Scalar::Util qw(blessed);
-use Hash::Util::FieldHash ();
+use JSON::PP                      ();
+use Cpanel::JSON::XS              ();
+use Scalar::Util                  qw(blessed);
+use Hash::Util::FieldHash         ();
 use Selecto::API::ResultFormatter ();
-use Selecto::API::ResponsePolicy ();
-use Selecto::BoundedQuery ();
-use Selecto::OperationBudget ();
-use Selecto::Engine ();
-use Selecto::Error ();
-use Selecto::DateShortcut ();
-use Selecto::DateFormat ();
-use Selecto::Expression ();
-use Selecto::Identifier ();
-use Selecto::QueryLibrary ();
-use Selecto::Limits ();
-use Selecto::Write ();
-use Selecto::Write::Policy ();
+use Selecto::API::ResponsePolicy  ();
+use Selecto::BoundedQuery         ();
+use Selecto::OperationBudget      ();
+use Selecto::Engine               ();
+use Selecto::Error                ();
+use Selecto::DateShortcut         ();
+use Selecto::DateFormat           ();
+use Selecto::Expression           ();
+use Selecto::Identifier           ();
+use Selecto::QueryLibrary         ();
+use Selecto::Limits               ();
+use Selecto::Write                ();
+use Selecto::Write::Policy        ();
 
 has max_fields        => 100;
 has max_filters       => 20;
@@ -30,32 +30,37 @@ has max_filter_values => 100;
 has max_orders        => 10;
 has max_segments      => 20;
 has max_limit         => 1000;
+
 # Deep offsets make the database scan and discard every earlier row.
-has max_offset        => 100_000;
-has default_limit     => 100;
-has max_write_count   => 1000;
-has limits => sub { Selecto::Limits->new };
+has max_offset      => 100_000;
+has default_limit   => 100;
+has max_write_count => 1000;
+has limits          => sub { Selecto::Limits->new };
 has bounded_results => 0;
+
 # Selected complete nested profiles must page parents before fetching children:
 # the unreturned lookahead parent's collection cannot consume the page budget.
 has collection_parent_lookahead => 0;
-has collection_json_budget => undef;
+has collection_json_budget      => undef;
+
 # Trusted host extensions, off for the public canonical API (Selecto::API):
 # nested any/all filter groups and aggregate select entries. Explorer
 # protocols such as Selecto::API::Spa enable them on their own handler.
 has filter_groups        => 0;
 has aggregate_selections => 0;
 has max_filter_depth     => 4;
+
 # Trusted explorer extension (Selecto::API::Explorer): boolean aggregates,
 # sum ignore_nulls, bucket counts, group_by objects (formats, ranges, steps),
 # {group => alias} selections and derived-group filter leaves. today (an ISO
 # date) is the trusted calendar date date_shortcut measures from, and
 # explorer_timezone the zone in which instants are formatted, grouped and
 # shortcut.
-has explorer_extensions  => 0;
+has explorer_extensions => 0;
+
 # Trusted canonical Explorer intent, never accepted in a wire query body.
 has explorer_retarget => undef;
-has explorer_cell => undef;
+has explorer_cell     => undef;
 has 'today';
 has 'explorer_timezone';
 
@@ -64,226 +69,306 @@ has 'explorer_timezone';
 has 'versioner';
 
 my $MAX_RESOURCE_FIELDS = 50;
+
 # Instant formats a resource GET may ask for with date_format (default
 # iso8601). Each is a Selecto::DateFormat compiled through datetime_format.
-my @RESOURCE_DATE_FORMATS = qw(iso8601 rfc3339_millis epoch_seconds epoch_milliseconds);
-my %RESOURCE_DATE_FORMAT = map { ($_ => 1) } @RESOURCE_DATE_FORMATS;
+my @RESOURCE_DATE_FORMATS =
+  qw(iso8601 rfc3339_millis epoch_seconds epoch_milliseconds);
+my %RESOURCE_DATE_FORMAT = map { ( $_ => 1 ) } @RESOURCE_DATE_FORMATS;
 sub resource_date_formats ($class) { return [@RESOURCE_DATE_FORMATS]; }
 
-sub new ($class, @args) {
+sub new ( $class, @args ) {
     my $self = $class->SUPER::new(@args);
-    Selecto::Error->throw('invalid_api_handler', 'bounded_results must be a trusted boolean')
-        unless defined($self->bounded_results) && !ref($self->bounded_results)
-            && $self->bounded_results =~ /\A[01]\z/;
-    Selecto::Error->throw('invalid_api_handler', 'limits must be a Selecto::Limits')
-        unless blessed($self->limits) && $self->limits->isa('Selecto::Limits');
-    Selecto::Error->throw('invalid_api_handler', 'collection_json_budget must be positive')
-        if defined($self->collection_json_budget) && (ref($self->collection_json_budget)
-            || $self->collection_json_budget !~ /\A[1-9][0-9]{0,8}\z/);
-    for my $name (qw(filter_groups aggregate_selections explorer_extensions collection_parent_lookahead)) {
-        Selecto::Error->throw('invalid_api_handler', "$name must be a trusted boolean")
-            unless defined($self->$name) && !ref($self->$name) && $self->$name =~ /\A[01]\z/;
+    Selecto::Error->throw( 'invalid_api_handler',
+        'bounded_results must be a trusted boolean' )
+      unless defined( $self->bounded_results )
+      && !ref( $self->bounded_results )
+      && $self->bounded_results =~ /\A[01]\z/;
+    Selecto::Error->throw( 'invalid_api_handler',
+        'limits must be a Selecto::Limits' )
+      unless blessed( $self->limits ) && $self->limits->isa('Selecto::Limits');
+    Selecto::Error->throw( 'invalid_api_handler',
+        'collection_json_budget must be positive' )
+      if defined( $self->collection_json_budget )
+      && ( ref( $self->collection_json_budget )
+        || $self->collection_json_budget !~ /\A[1-9][0-9]{0,8}\z/ );
+    for my $name (
+        qw(filter_groups aggregate_selections explorer_extensions collection_parent_lookahead)
+      )
+    {
+        Selecto::Error->throw( 'invalid_api_handler',
+            "$name must be a trusted boolean" )
+          unless defined( $self->$name )
+          && !ref( $self->$name )
+          && $self->$name =~ /\A[01]\z/;
     }
-    for my $name (qw(
+    for my $name (
+        qw(
         max_fields max_filters max_filter_values max_orders max_segments
         max_limit max_offset default_limit max_write_count max_filter_depth
-    )) {
+        )
+      )
+    {
         my $value = $self->$name;
-        Selecto::Error->throw(
-            'invalid_api_handler', "$name must be a non-negative integer",
+        Selecto::Error->throw( 'invalid_api_handler',
+            "$name must be a non-negative integer",
         ) unless defined($value) && !ref($value) && "$value" =~ /\A\d+\z/;
-        $self->$name(0 + $value);
+        $self->$name( 0 + $value );
     }
-    Selecto::Error->throw(
-        'invalid_api_handler', 'default_limit cannot exceed max_limit',
+    Selecto::Error->throw( 'invalid_api_handler',
+        'default_limit cannot exceed max_limit',
     ) if $self->default_limit > $self->max_limit;
-    Selecto::Error->throw(
-        'invalid_api_handler', 'max_write_count must be positive',
+    Selecto::Error->throw( 'invalid_api_handler',
+        'max_write_count must be positive',
     ) if $self->max_write_count < 1;
-    Selecto::Error->throw('invalid_api_handler', 'versioner must be a callback')
-        if defined($self->versioner) && ref($self->versioner) ne 'CODE';
-    Selecto::Error->throw('invalid_api_handler', 'today must be a trusted ISO date')
-        if defined($self->today) && !Selecto::DateShortcut->valid_date($self->today);
-    if (defined $self->explorer_timezone) {
+    Selecto::Error->throw( 'invalid_api_handler',
+        'versioner must be a callback' )
+      if defined( $self->versioner ) && ref( $self->versioner ) ne 'CODE';
+    Selecto::Error->throw( 'invalid_api_handler',
+        'today must be a trusted ISO date' )
+      if defined( $self->today )
+      && !Selecto::DateShortcut->valid_date( $self->today );
+    if ( defined $self->explorer_timezone ) {
         require DateTime::TimeZone;
-        Selecto::Error->throw('invalid_api_handler', 'explorer_timezone must be an IANA timezone name')
-            if ref($self->explorer_timezone)
-                || !DateTime::TimeZone->is_valid_name($self->explorer_timezone);
+        Selecto::Error->throw( 'invalid_api_handler',
+            'explorer_timezone must be an IANA timezone name' )
+          if ref( $self->explorer_timezone )
+          || !DateTime::TimeZone->is_valid_name( $self->explorer_timezone );
     }
-    $self->max_filter_values($self->limits->get('max_filter_values'))
-        if $self->max_filter_values > $self->limits->get('max_filter_values');
-    $self->max_fields($self->limits->get('max_fields'))
-        if $self->max_fields > $self->limits->get('max_fields');
-    $self->limits($self->limits->tightened(
-        max_filter_values => $self->max_filter_values, max_fields => $self->max_fields,
-    ));
+    $self->max_filter_values( $self->limits->get('max_filter_values') )
+      if $self->max_filter_values > $self->limits->get('max_filter_values');
+    $self->max_fields( $self->limits->get('max_fields') )
+      if $self->max_fields > $self->limits->get('max_fields');
+    $self->limits(
+        $self->limits->tightened(
+            max_filter_values => $self->max_filter_values,
+            max_fields        => $self->max_fields,
+        )
+    );
     return $self;
 }
 
-sub write ($self, $engine, $body, $params = {}) {
-    my $command = $self->write_command($engine, $body, $params);
+sub write ( $self, $engine, $body, $params = {} ) {
+    my $command = $self->write_command( $engine, $body, $params );
     $engine = $self->_engine_with_limits($engine);
     return Selecto::API::ResponsePolicy->bind_limits(
-        $engine->execute_write($command)->to_hash, $self->limits->intersect($engine->limits));
+        $engine->execute_write($command)->to_hash,
+        $self->limits->intersect( $engine->limits )
+    );
 }
 
-sub write_command ($self, $engine, $body, $params = {}) {
-    Selecto::Error->throw(
-        'invalid_api_host', 'API write handler requires a Selecto engine',
+sub write_command ( $self, $engine, $body, $params = {} ) {
+    Selecto::Error->throw( 'invalid_api_host',
+        'API write handler requires a Selecto engine',
     ) unless blessed($engine) && $engine->isa('Selecto::Engine');
-    $self = $self->_for_engine($engine);
+    $self   = $self->_for_engine($engine);
     $engine = $self->_engine_with_limits($engine);
-    _write_object($body, 'write body');
-    $self->_admit_body($body, 'invalid_api_write');
-    _write_reject_unknown($body, [qw(
-        operation assignments filters expected_count returning
-        conflict_target upsert_update_fields row_revision
-    )], 'write body');
+    _write_object( $body, 'write body' );
+    $self->_admit_body( $body, 'invalid_api_write' );
+    _write_reject_unknown(
+        $body,
+        [
+            qw(
+              operation assignments filters expected_count returning
+              conflict_target upsert_update_fields row_revision
+            )
+        ],
+        'write body'
+    );
 
-    my $operation = lc _write_required_string($body->{operation}, 'write operation');
+    my $operation =
+      lc _write_required_string( $body->{operation}, 'write operation' );
     Selecto::Error->throw(
-        'invalid_api_write', 'write operation must be insert, update, upsert, or delete',
-        {operation => $operation},
+        'invalid_api_write',
+        'write operation must be insert, update, upsert, or delete',
+        { operation => $operation },
     ) unless $operation =~ /\A(?:insert|update|upsert|delete)\z/;
 
     my $domain = $engine->domain;
     my $writes = $domain->writes;
     require Selecto::Write::HostFields;
-    for my $field (keys %{$writes->{host_bound_fields} // {}}) {
-        Selecto::Error->throw('host_bound_field', 'a host-bound field cannot be assigned by a command', {field => $field})
-            if ref($body->{assignments}) eq 'HASH' && exists $body->{assignments}{$field};
+    for my $field ( keys %{ $writes->{host_bound_fields} // {} } ) {
+        Selecto::Error->throw(
+            'host_bound_field',
+            'a host-bound field cannot be assigned by a command',
+            { field => $field }
+          )
+          if ref( $body->{assignments} ) eq 'HASH'
+          && exists $body->{assignments}{$field};
     }
-    my $operation_spec = ref($writes->{operations}) eq 'HASH'
-        ? $writes->{operations}{$operation} : undef;
-    Selecto::Error->throw(
-        'write_operation_not_enabled',
+    my $operation_spec =
+      ref( $writes->{operations} ) eq 'HASH'
+      ? $writes->{operations}{$operation}
+      : undef;
+    Selecto::Error->throw( 'write_operation_not_enabled',
         "operation $operation is not published by the API write contract",
     ) unless ref($operation_spec) eq 'HASH' && $operation_spec->{enabled};
 
     my $assignments = $body->{assignments} // {};
-    _write_object($assignments, 'assignments');
-    if ($operation eq 'insert' || $operation eq 'upsert') {
-        my $field_specs = ref($writes->{fields}) eq 'HASH' ? $writes->{fields} : {};
+    _write_object( $assignments, 'assignments' );
+    if ( $operation eq 'insert' || $operation eq 'upsert' ) {
+        my $field_specs =
+          ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
         my @missing = sort grep {
             my $spec = $field_specs->{$_};
-            !exists($writes->{host_bound_fields}{$_}) && ref($spec) eq 'HASH' && $spec->{required}
-                && _required_write_value_missing($assignments, $_)
+                !exists( $writes->{host_bound_fields}{$_} )
+              && ref($spec) eq 'HASH'
+              && $spec->{required}
+              && _required_write_value_missing( $assignments, $_ )
         } keys %$field_specs;
         Selecto::Error->throw(
             'missing_required_write_fields',
-            "$operation is missing required fields: " . join(', ', @missing),
-            {operation => $operation, fields => \@missing, missing_fields => \@missing},
+            "$operation is missing required fields: " . join( ', ', @missing ),
+            {
+                operation      => $operation,
+                fields         => \@missing,
+                missing_fields => \@missing
+            },
         ) if @missing;
     }
-    Selecto::Error->throw(
-        'invalid_api_write', "$operation requires at least one assignment",
+    Selecto::Error->throw( 'invalid_api_write',
+        "$operation requires at least one assignment",
     ) if $operation ne 'delete' && !keys %$assignments;
-    Selecto::Error->throw(
-        'invalid_api_write', 'delete does not accept assignments',
+    Selecto::Error->throw( 'invalid_api_write',
+        'delete does not accept assignments',
     ) if $operation eq 'delete' && keys %$assignments;
     my %normalized_assignments = map {
         my $field = "$_";
         Selecto::Error->throw(
-            'invalid_api_write', 'write assignments must use root domain fields',
-            {field => $field},
+            'invalid_api_write',
+            'write assignments must use root domain fields',
+            { field => $field },
         ) if $field =~ /\./;
-        my $definition = _public_field_definition($domain, $field);
-        ($field => _write_assignment_value(
-            $assignments->{$field}, $field, $definition,
-        ));
+        my $definition = _public_field_definition( $domain, $field );
+        (
+            $field => _write_assignment_value(
+                $assignments->{$field},
+                $field, $definition,
+            )
+        );
     } keys %$assignments;
 
-    my @filters = $self->_write_filters($domain, $body->{filters} // []);
-    if ($operation eq 'update' || $operation eq 'delete') {
-        Selecto::Error->throw(
-            'invalid_api_write', "$operation requires at least one explicit filter",
+    my @filters = $self->_write_filters( $domain, $body->{filters} // [] );
+    if ( $operation eq 'update' || $operation eq 'delete' ) {
+        Selecto::Error->throw( 'invalid_api_write',
+            "$operation requires at least one explicit filter",
         ) unless @filters;
-        unless ($operation_spec->{bulk}) {
-            my $key = $domain->primary_key;
+        unless ( $operation_spec->{bulk} ) {
+            my $key      = $domain->primary_key;
             my $targeted = defined($key) && grep {
-                ref($_) eq 'HASH' && ($_->{field} // '') eq $key
-                    && lc($_->{op} // '') eq 'eq'
-                    && defined($_->{value}) && !ref($_->{value})
-            } @{$body->{filters} // []};
-            Selecto::Error->throw('invalid_api_write',
-                'non-bulk writes require a concrete primary-key equality target') unless $targeted;
+                     ref($_) eq 'HASH'
+                  && ( $_->{field} // '' ) eq $key
+                  && lc( $_->{op} // '' ) eq 'eq'
+                  && defined( $_->{value} )
+                  && !ref( $_->{value} )
+            } @{ $body->{filters} // [] };
+            Selecto::Error->throw( 'invalid_api_write',
+                'non-bulk writes require a concrete primary-key equality target'
+            ) unless $targeted;
         }
-    } elsif (@filters) {
-        Selecto::Error->throw(
-            'invalid_api_write', "$operation does not accept filters",
+    }
+    elsif (@filters) {
+        Selecto::Error->throw( 'invalid_api_write',
+            "$operation does not accept filters",
         );
     }
-    my $predicate = @filters == 1 ? $filters[0]
-        : @filters ? Selecto::Expression->all(\@filters) : undef;
+    my $predicate =
+        @filters == 1 ? $filters[0]
+      : @filters      ? Selecto::Expression->all( \@filters )
+      :                 undef;
 
-    my $expected_count = exists($body->{expected_count})
-        ? _write_bounded_integer(
-            $body->{expected_count}, 'expected_count', 1, $self->max_write_count,
-        ) : 1;
+    my $expected_count =
+      exists( $body->{expected_count} )
+      ? _write_bounded_integer( $body->{expected_count},
+        'expected_count', 1, $self->max_write_count, )
+      : 1;
     Selecto::Error->throw(
-        'invalid_api_write', 'this write operation does not permit bulk changes',
-        {expected_count => $expected_count},
+        'invalid_api_write',
+        'this write operation does not permit bulk changes',
+        { expected_count => $expected_count },
     ) if $expected_count > 1 && !$operation_spec->{bulk};
-    Selecto::Error->throw(
-        'invalid_api_write', 'insert and upsert expect exactly one affected row',
-    ) if ($operation eq 'insert' || $operation eq 'upsert') && $expected_count != 1;
+    Selecto::Error->throw( 'invalid_api_write',
+        'insert and upsert expect exactly one affected row',
+      )
+      if ( $operation eq 'insert' || $operation eq 'upsert' )
+      && $expected_count != 1;
+
     # The operation's authored expected_cardinality grant bounds every public
     # request count. An omitted grant permits exactly one row: bulk is a
     # separate prerequisite for counts above one and never widens the grant.
     Selecto::Error->throw(
-        'invalid_api_write', 'expected_count exceeds the operation cardinality grant',
-        {expected_count => $expected_count},
-    ) unless _api_count_granted($operation_spec, $expected_count);
+        'invalid_api_write',
+        'expected_count exceeds the operation cardinality grant',
+        { expected_count => $expected_count },
+    ) unless _api_count_granted( $operation_spec, $expected_count );
 
     my %metadata;
-    $metadata{row_revision} = $body->{row_revision} if exists $body->{row_revision};
-    _write_object($params, 'write request parameters');
-    if (exists $params->{if_match}) {
-        Selecto::Error->throw('if_match_not_supported',
-            'If-Match requires ETags derived from row_revision and an update or delete')
-            unless $self->_row_versioned($domain) && $operation =~ /\A(?:update|delete)\z/;
+    $metadata{row_revision} = $body->{row_revision}
+      if exists $body->{row_revision};
+    _write_object( $params, 'write request parameters' );
+    if ( exists $params->{if_match} ) {
+        Selecto::Error->throw( 'if_match_not_supported',
+'If-Match requires ETags derived from row_revision and an update or delete'
+          )
+          unless $self->_row_versioned($domain)
+          && $operation =~ /\A(?:update|delete)\z/;
         my $tag = $params->{if_match};
-        Selecto::Error->throw('invalid_if_match', 'If-Match requires one strong quoted revision tag')
-            unless defined($tag) && !ref($tag)
-                && $tag =~ /\A[\t ]*"([\x21\x23-\x7e]+)"[\t ]*\z/;
+        Selecto::Error->throw( 'invalid_if_match',
+            'If-Match requires one strong quoted revision tag' )
+          unless defined($tag)
+          && !ref($tag)
+          && $tag =~ /\A[\t ]*"([\x21\x23-\x7e]+)"[\t ]*\z/;
         my $token = $1;
-        Selecto::Error->throw('row_revision_mismatch', 'If-Match and row_revision must agree')
-            if exists($body->{row_revision}) && (!defined($body->{row_revision})
-                || ref($body->{row_revision}) || "$body->{row_revision}" ne $token);
+        Selecto::Error->throw( 'row_revision_mismatch',
+            'If-Match and row_revision must agree' )
+          if exists( $body->{row_revision} )
+          && (!defined( $body->{row_revision} )
+            || ref( $body->{row_revision} )
+            || "$body->{row_revision}" ne $token );
         $metadata{row_revision} = $token;
     }
     for my $key (qw(returning conflict_target upsert_update_fields)) {
         next unless exists $body->{$key};
-        my @fields = _write_string_array(
-            $body->{$key}, $key, $self->max_fields,
+        my @fields =
+          _write_string_array( $body->{$key}, $key, $self->max_fields,
             $key eq 'returning' ? 0 : 1,
-        );
+          );
         for my $field (@fields) {
             Selecto::Error->throw(
-                'invalid_api_write', "$key must use root domain fields",
-                {field => $field},
+                'invalid_api_write',
+                "$key must use root domain fields",
+                { field => $field },
             ) if $field =~ /\./;
-            _public_field_definition($domain, $field);
+            _public_field_definition( $domain, $field );
         }
         $metadata{$key} = \@fields;
     }
+
     # Returning is granted only by the operation's authored returning policy;
     # an omitted grant returns no fields, whatever the field publication says.
-    if (my @ungranted = _api_returning_ungranted($operation_spec, $metadata{returning} // [])) {
-        Selecto::Error->throw(
-            'invalid_api_write', 'returning fields exceed the operation returning grant',
-            {fields => \@ungranted},
-        );
-    }
-    if ($operation eq 'upsert') {
-        Selecto::Error->throw(
-            'invalid_api_write', 'upsert requires conflict_target and upsert_update_fields',
-        ) unless @{$metadata{conflict_target} // []}
-            && @{$metadata{upsert_update_fields} // []};
-    } elsif (exists($metadata{conflict_target}) || exists($metadata{upsert_update_fields})) {
+    if ( my @ungranted =
+        _api_returning_ungranted( $operation_spec, $metadata{returning} // [] )
+      )
+    {
         Selecto::Error->throw(
             'invalid_api_write',
-            'conflict_target and upsert_update_fields are only valid for upsert',
+            'returning fields exceed the operation returning grant',
+            { fields => \@ungranted },
+        );
+    }
+    if ( $operation eq 'upsert' ) {
+        Selecto::Error->throw( 'invalid_api_write',
+            'upsert requires conflict_target and upsert_update_fields',
+          )
+          unless @{ $metadata{conflict_target}  // [] }
+          && @{ $metadata{upsert_update_fields} // [] };
+    }
+    elsif (exists( $metadata{conflict_target} )
+        || exists( $metadata{upsert_update_fields} ) )
+    {
+        Selecto::Error->throw(
+            'invalid_api_write',
+'conflict_target and upsert_update_fields are only valid for upsert',
         );
     }
 
@@ -295,15 +380,16 @@ sub write_command ($self, $engine, $body, $params = {}) {
     # predicate is applied exactly once, by the engine.
     # Tenant upserts go through an engine tenant and writes.scope.tenant.
     $engine->required_write_guard($operation);
-    $engine->assert_tenant_boundary(access => 'write');
+    $engine->assert_tenant_boundary( access => 'write' );
     my $command = Selecto::Write::Command->new(
-        operation => $operation,
-        relation => $domain->table,
-        assignments => \%normalized_assignments,
-        predicate => $predicate,
+        operation      => $operation,
+        relation       => $domain->table,
+        assignments    => \%normalized_assignments,
+        predicate      => $predicate,
         expected_count => $expected_count,
-        metadata => \%metadata,
+        metadata       => \%metadata,
     );
+
     # Validate public construction through the same contract as direct/action
     # writes. Return the original so tenant guards are attached exactly once.
     $engine->governed_write($command);
@@ -311,60 +397,73 @@ sub write_command ($self, $engine, $body, $params = {}) {
 }
 
 # A copy of this handler that publishes aggregate versions through $versioner.
-sub with_versioner ($self, $versioner) {
-    Selecto::Error->throw('invalid_api_handler', 'versioner must be a callback')
-        unless ref($versioner) eq 'CODE';
-    return bless {%$self, versioner => $versioner}, ref($self);
+sub with_versioner ( $self, $versioner ) {
+    Selecto::Error->throw( 'invalid_api_handler',
+        'versioner must be a callback' )
+      unless ref($versioner) eq 'CODE';
+    return bless { %$self, versioner => $versioner }, ref($self);
 }
 
-sub _row_versioned ($self, $domain) {
+sub _row_versioned ( $self, $domain ) {
     return !$self->versioner && !!$domain->_writes_view->{row_revision};
 }
 
-sub query ($self, $engine, $body, %options) {
-    return $self->_query($engine, $body, %options)
-        unless ($self->versioner || blessed($engine) && $engine->isa('Selecto::Engine')
-                && $self->_row_versioned($engine->domain))
-            && ref($body) eq 'HASH' && ref($body->{select}) eq 'ARRAY'
-            && grep { _is_version_selection($_) } @{$body->{select}};
+sub query ( $self, $engine, $body, %options ) {
+    return $self->_query( $engine, $body, %options )
+      unless ( $self->versioner
+        || blessed($engine)
+        && $engine->isa('Selecto::Engine')
+        && $self->_row_versioned( $engine->domain ) )
+      && ref($body) eq 'HASH'
+      && ref( $body->{select} ) eq 'ARRAY'
+      && grep { _is_version_selection($_) } @{ $body->{select} };
 
     # Replace hidden key placeholders with the host version or the revision
     # already read in this SELECT. The latter never needs a version lookup.
-    Selecto::Error->throw(
-        'invalid_api_host', 'API query handler requires a Selecto engine',
+    Selecto::Error->throw( 'invalid_api_host',
+        'API query handler requires a Selecto engine',
     ) unless blessed($engine) && $engine->isa('Selecto::Engine');
     my $key = $engine->domain->primary_key;
-    Selecto::Error->throw('invalid_api_query', 'aggregate_version requires a public primary key')
-        unless defined($key) && $engine->domain->field_is_public($key);
-    my %reserved = map { ($_ => 1) } map { _selection_name($_) } @{$body->{select}};
-    my (@select, @versions);
+    Selecto::Error->throw( 'invalid_api_query',
+        'aggregate_version requires a public primary key' )
+      unless defined($key) && $engine->domain->field_is_public($key);
+    my %reserved =
+      map { ( $_ => 1 ) } map { _selection_name($_) } @{ $body->{select} };
+    my ( @select, @versions );
     my $sequence = 0;
-    for my $selection (@{$body->{select}}) {
-        unless (_is_version_selection($selection)) {
+    for my $selection ( @{ $body->{select} } ) {
+        unless ( _is_version_selection($selection) ) {
             push @select, $selection;
             next;
         }
         my $output = 'aggregate_version';
-        if (ref($selection) eq 'HASH') {
-            my @unknown = sort grep { $_ ne 'field' && $_ ne 'alias' } keys %$selection;
-            Selecto::Error->throw('invalid_api_query',
-                'aggregate_version selection accepts only field and alias', {fields => \@unknown})
-                if @unknown;
-            if (exists $selection->{alias}) {
-                Selecto::Error->throw('invalid_api_query', 'aggregate_version alias is invalid')
-                    unless defined($selection->{alias}) && !ref($selection->{alias})
-                        && "$selection->{alias}" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+        if ( ref($selection) eq 'HASH' ) {
+            my @unknown =
+              sort grep { $_ ne 'field' && $_ ne 'alias' } keys %$selection;
+            Selecto::Error->throw(
+                'invalid_api_query',
+                'aggregate_version selection accepts only field and alias',
+                { fields => \@unknown }
+            ) if @unknown;
+            if ( exists $selection->{alias} ) {
+                Selecto::Error->throw( 'invalid_api_query',
+                    'aggregate_version alias is invalid' )
+                  unless defined( $selection->{alias} )
+                  && !ref( $selection->{alias} )
+                  && "$selection->{alias}" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
                 $output = "$selection->{alias}";
             }
         }
         my $alias;
-        do { $alias = '__selecto_version_' . ++$sequence } while $reserved{$alias};
+        do { $alias = '__selecto_version_' . ++$sequence }
+          while $reserved{$alias};
         $reserved{$alias} = 1;
-        push @select, {field => $key, alias => $alias};
-        push @versions, {output => $output, alias => $alias};
+        push @select,   { field  => $key,    alias => $alias };
+        push @versions, { output => $output, alias => $alias };
     }
-    my $result = $self->_query($engine, {%$body, select => \@select}, %options);
-    $self->_inject_versions($engine, $result, \@versions);
+    my $result =
+      $self->_query( $engine, { %$body, select => \@select }, %options );
+    $self->_inject_versions( $engine, $result, \@versions );
     return $result;
 }
 
@@ -372,400 +471,580 @@ sub query ($self, $engine, $body, %options) {
 # date_format => ...}. Returns the primary key and the requested public scalar
 # or to-one fields. Row-derived aggregate_version is automatic; a host
 # versioner remains opt-in.
-sub resource ($self, $engine, $params) {
-    Selecto::Error->throw(
-        'invalid_api_host', 'API resource handler requires a Selecto engine',
+sub resource ( $self, $engine, $params ) {
+    Selecto::Error->throw( 'invalid_api_host',
+        'API resource handler requires a Selecto engine',
     ) unless blessed($engine) && $engine->isa('Selecto::Engine');
-    _object($params, 'resource request');
+    _object( $params, 'resource request' );
     my $domain = $engine->domain;
-    my $key = $domain->primary_key;
-    Selecto::Error->throw('invalid_api_query', 'resources require a public primary key')
-        unless defined($key) && $domain->field_is_public($key);
-    my $id = $params->{id};
+    my $key    = $domain->primary_key;
+    Selecto::Error->throw( 'invalid_api_query',
+        'resources require a public primary key' )
+      unless defined($key) && $domain->field_is_public($key);
+    my $id       = $params->{id};
     my $key_type = $domain->resolve($key)->{type} // '';
-    Selecto::Error->throw('invalid_api_query', 'resource id is invalid')
-        unless defined($id) && !ref($id) && length("$id") && length("$id") <= 256
-            && ($key_type !~ /int|serial/i || "$id" =~ /\A-?[1-9]\d{0,17}\z/);
+    Selecto::Error->throw( 'invalid_api_query', 'resource id is invalid' )
+      unless defined($id)
+      && !ref($id)
+      && length("$id")
+      && length("$id") <= 256
+      && ( $key_type !~ /int|serial/i || "$id" =~ /\A-?[1-9]\d{0,17}\z/ );
     $id = 0 + $id if $key_type =~ /int|serial/i;
     my $date_format = $params->{date_format} // 'iso8601';
-    Selecto::Error->throw('invalid_api_query', 'date_format is not available',
-        {parameter => 'date_format'})
-        unless !ref($date_format) && $RESOURCE_DATE_FORMAT{"$date_format"};
+    Selecto::Error->throw(
+        'invalid_api_query',
+        'date_format is not available',
+        { parameter => 'date_format' }
+    ) unless !ref($date_format) && $RESOURCE_DATE_FORMAT{"$date_format"};
 
-    my $maximum = $MAX_RESOURCE_FIELDS < $self->max_fields - 2
-        ? $MAX_RESOURCE_FIELDS : $self->max_fields - 2;
+    my $maximum =
+        $MAX_RESOURCE_FIELDS < $self->max_fields - 2
+      ? $MAX_RESOURCE_FIELDS
+      : $self->max_fields - 2;
     my @fields;
-    for my $value (ref($params->{fields}) eq 'ARRAY' ? @{$params->{fields}} : ($params->{fields} // ())) {
-        Selecto::Error->throw('invalid_api_query', 'fields must be strings') if ref($value);
+    for my $value (
+        ref( $params->{fields} ) eq 'ARRAY'
+        ? @{ $params->{fields} }
+        : ( $params->{fields} // () )
+      )
+    {
+        Selecto::Error->throw( 'invalid_api_query', 'fields must be strings' )
+          if ref($value);
         next if !defined($value) || "$value" eq '';
-        for my $field (split /,/, "$value", -1) {
+        for my $field ( split /,/, "$value", -1 ) {
             $field =~ s/\A\s+|\s+\z//g;
-            Selecto::Error->throw('invalid_api_query', 'fields contains an empty field path')
-                unless length $field;
+            Selecto::Error->throw( 'invalid_api_query',
+                'fields contains an empty field path' )
+              unless length $field;
             push @fields, $field;
         }
     }
-    my %seen = ($key => 1);
+    my %seen = ( $key => 1 );
     @fields = grep { !$seen{$_}++ } @fields;
-    Selecto::Error->throw('invalid_api_query', "fields may contain at most $maximum field paths")
-        if @fields > $maximum;
+    Selecto::Error->throw( 'invalid_api_query',
+        "fields may contain at most $maximum field paths" )
+      if @fields > $maximum;
+
     # Host versions remain opt-in; row revisions are already in this read.
-    my $versioned = $self->_row_versioned($domain) || grep { $_ eq 'aggregate_version' } @fields;
+    my $versioned = $self->_row_versioned($domain)
+      || grep { $_ eq 'aggregate_version' } @fields;
     @fields = grep { $_ ne 'aggregate_version' } @fields;
-    Selecto::Error->throw('invalid_api_query', 'aggregate_version is not published by this domain',
-        {field => 'aggregate_version'}) if $versioned && !$self->versioner && !$self->_row_versioned($domain);
-    my @select = ($key, ($versioned ? 'aggregate_version' : ()));
+    Selecto::Error->throw(
+        'invalid_api_query',
+        'aggregate_version is not published by this domain',
+        { field => 'aggregate_version' }
+    ) if $versioned && !$self->versioner && !$self->_row_versioned($domain);
+    my @select = ( $key, ( $versioned ? 'aggregate_version' : () ) );
     for my $field (@fields) {
-        Selecto::Error->throw('invalid_api_query', 'fields contains an invalid field path',
-            {field => $field})
-            unless $field =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-        # As in queries: an unknown field fails to resolve, a withheld one is hidden.
-        my $definition = _visible_field_definition($domain, $field);
-        Selecto::Error->throw('invalid_api_query',
-            'fields cannot include to-many relationships; use the query route', {field => $field})
-            if grep { $_->cardinality eq 'many' } @{$definition->{associations} // []};
+        Selecto::Error->throw(
+            'invalid_api_query',
+            'fields contains an invalid field path',
+            { field => $field }
+          )
+          unless $field =~
+          /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+
+   # As in queries: an unknown field fails to resolve, a withheld one is hidden.
+        my $definition = _visible_field_definition( $domain, $field );
+        Selecto::Error->throw(
+            'invalid_api_query',
+            'fields cannot include to-many relationships; use the query route',
+            { field => $field }
+          )
+          if grep { $_->cardinality eq 'many' }
+          @{ $definition->{associations} // [] };
+
         # Timestamps always take date_format. A DATE keeps its calendar value
         # under iso8601 (as before) and is midnight UTC under the others.
         my $type = $definition->{type} // '';
-        push @select, $type =~ /\A(?:datetime|naive_datetime|utc_datetime|epoch_datetime|timestamp|timestamptz)\z/
-            || ($type eq 'date' && $date_format ne 'iso8601')
-            ? {field => $field, format => "$date_format"} : $field;
+        push @select,
+          $type =~
+/\A(?:datetime|naive_datetime|utc_datetime|epoch_datetime|timestamp|timestamptz)\z/
+          || ( $type eq 'date' && $date_format ne 'iso8601' )
+          ? { field => $field, format => "$date_format" }
+          : $field;
     }
-    my $result = $self->query($engine, {
-        select => \@select,
-        filters => [{field => $key, op => 'eq', value => $id}],
-        row_format => 'objects', limit => 2,
-    });
+    my $result = $self->query(
+        $engine,
+        {
+            select     => \@select,
+            filters    => [ { field => $key, op => 'eq', value => $id } ],
+            row_format => 'objects',
+            limit      => 2,
+        }
+    );
     my $rows = $result->{rows} // [];
-    Selecto::Error->throw('invalid_api_host', 'resource primary key matched more than one row')
-        if @$rows > 1;
-    Selecto::Error->throw('resource_not_found', 'The requested resource is unavailable')
-        unless @$rows;
-    return {%{$rows->[0]}};
+    Selecto::Error->throw( 'invalid_api_host',
+        'resource primary key matched more than one row' )
+      if @$rows > 1;
+    Selecto::Error->throw( 'resource_not_found',
+        'The requested resource is unavailable' )
+      unless @$rows;
+    return { %{ $rows->[0] } };
 }
 
-sub _inject_versions ($self, $engine, $result, $versions) {
-    my @names = map { ref($_) eq 'HASH' ? ($_->{id} // $_->{field} // '') : "$_" }
-        @{$result->{columns}};
-    my %index = map { ($names[$_] => $_) } 0 .. $#names;
+sub _inject_versions ( $self, $engine, $result, $versions ) {
+    my @names =
+      map { ref($_) eq 'HASH' ? ( $_->{id} // $_->{field} // '' ) : "$_" }
+      @{ $result->{columns} };
+    my %index = map { ( $names[$_] => $_ ) } 0 .. $#names;
     my %output;
     for my $version (@$versions) {
-        Selecto::Error->throw('invalid_api_host', 'query omitted aggregate-version keys')
-            unless exists $index{$version->{alias}};
-        $output{$index{$version->{alias}}} = $version;
+        Selecto::Error->throw( 'invalid_api_host',
+            'query omitted aggregate-version keys' )
+          unless exists $index{ $version->{alias} };
+        $output{ $index{ $version->{alias} } } = $version;
     }
     my $first = $versions->[0]{alias};
-    my @keys = map {
-        ref($_) eq 'ARRAY' ? $_->[$index{$first}] : ref($_) eq 'HASH' ? $_->{$first} : undef
-    } @{$result->{rows}};
-    my $row_versioned = $self->_row_versioned($engine->domain);
-    Selecto::Error->throw('invalid_api_query', 'aggregate_version requires individual root row revisions')
-        if $row_versioned && @{$result->{rows}} && !exists($result->{row_revisions});
-    my $by_key = $row_versioned ? {} : $self->versioner->($engine, [grep { defined } @keys]);
-    Selecto::Error->throw('invalid_api_host', 'versioner must return an object')
-        unless ref($by_key) eq 'HASH';
+    my @keys  = map {
+            ref($_) eq 'ARRAY' ? $_->[ $index{$first} ]
+          : ref($_) eq 'HASH'  ? $_->{$first}
+          : undef
+    } @{ $result->{rows} };
+    my $row_versioned = $self->_row_versioned( $engine->domain );
+    Selecto::Error->throw( 'invalid_api_query',
+        'aggregate_version requires individual root row revisions' )
+      if $row_versioned
+      && @{ $result->{rows} }
+      && !exists( $result->{row_revisions} );
+    my $by_key =
+      $row_versioned
+      ? {}
+      : $self->versioner->( $engine, [ grep { defined } @keys ] );
+    Selecto::Error->throw( 'invalid_api_host',
+        'versioner must return an object' )
+      unless ref($by_key) eq 'HASH';
     my $version_of = sub ($key) {
         my $version = defined($key) ? $by_key->{$key} : undef;
         return defined($version) && !ref($version) ? "$version" : undef;
     };
+
     # In place, so the result keeps its bound response limits.
-    $result->{columns} = [map { $output{$_} ? $output{$_}{output} : $result->{columns}[$_] } 0 .. $#names];
-    $result->{rows} = [map {
-        my $row_index = $_;
-        my $row = $result->{rows}[$row_index];
-        my $value = sub ($key) {
-            return $row_versioned ? $result->{row_revisions}[$row_index] : $version_of->($key);
-        };
-        ref($row) eq 'ARRAY'
-            ? [map { $output{$_} ? $value->($row->[$_]) : $row->[$_] } 0 .. $#names]
-            : do {
-                my %shaped = %$row;
-                $shaped{$_->{output}} = $value->(delete $shaped{$_->{alias}}) for @$versions;
-                \%shaped;
+    $result->{columns} =
+      [ map { $output{$_} ? $output{$_}{output} : $result->{columns}[$_] }
+          0 .. $#names ];
+    $result->{rows} = [
+        map {
+            my $row_index = $_;
+            my $row       = $result->{rows}[$row_index];
+            my $value     = sub ($key) {
+                return $row_versioned
+                  ? $result->{row_revisions}[$row_index]
+                  : $version_of->($key);
             };
-    } 0 .. $#{$result->{rows}}];
-    Selecto::API::ResponsePolicy->check_json({data => $result, ok => JSON::PP::true}, $self->limits);
+            ref($row) eq 'ARRAY'
+              ? [ map { $output{$_} ? $value->( $row->[$_] ) : $row->[$_] }
+                  0 .. $#names ]
+              : do {
+                my %shaped = %$row;
+                $shaped{ $_->{output} } =
+                  $value->( delete $shaped{ $_->{alias} } )
+                  for @$versions;
+                \%shaped;
+              };
+        } 0 .. $#{ $result->{rows} }
+    ];
+    Selecto::API::ResponsePolicy->check_json(
+        { data => $result, ok => JSON::PP::true },
+        $self->limits );
     return $result;
 }
 
 sub _is_version_selection ($selection) {
-    return !ref($selection) ? defined($selection) && "$selection" eq 'aggregate_version'
-        : ref($selection) eq 'HASH' && defined($selection->{field}) && !ref($selection->{field})
-            && "$selection->{field}" eq 'aggregate_version';
+    return !ref($selection)
+      ? defined($selection)
+      && "$selection" eq 'aggregate_version'
+      : ref($selection) eq 'HASH'
+      && defined( $selection->{field} )
+      && !ref( $selection->{field} )
+      && "$selection->{field}" eq 'aggregate_version';
 }
 
 sub _selection_name ($selection) {
     return "$selection" if !ref($selection) && defined($selection);
     return () unless ref($selection) eq 'HASH';
-    return "$selection->{alias}" if defined($selection->{alias}) && !ref($selection->{alias});
-    return "$selection->{field}" if defined($selection->{field}) && !ref($selection->{field});
+    return "$selection->{alias}"
+      if defined( $selection->{alias} ) && !ref( $selection->{alias} );
+    return "$selection->{field}"
+      if defined( $selection->{field} ) && !ref( $selection->{field} );
     return ();
 }
 
-sub _query ($self, $engine, $body, %options) {
-    Selecto::Error->throw(
-        'invalid_api_host', 'API query handler requires a Selecto engine',
+sub _query ( $self, $engine, $body, %options ) {
+    Selecto::Error->throw( 'invalid_api_host',
+        'API query handler requires a Selecto engine',
     ) unless blessed($engine) && $engine->isa('Selecto::Engine');
-    $self = $self->_for_engine($engine);
+    $self   = $self->_for_engine($engine);
     $engine = $self->_engine_with_limits($engine);
-    $engine->assert_tenant_boundary(access => 'read');
-    _object($body, 'query body');
-    $self->_admit_body($body, 'invalid_api_query');
-    _reject_unknown($body, [qw(
-        select projection view segments segment_choices parameters filters ordering order_by group_by limit offset timezone as_of row_format
-        rollup cube grouping_sets
-    )], 'query body');
+    $engine->assert_tenant_boundary( access => 'read' );
+    _object( $body, 'query body' );
+    $self->_admit_body( $body, 'invalid_api_query' );
+    _reject_unknown(
+        $body,
+        [
+            qw(
+              select projection view segments segment_choices parameters filters ordering order_by group_by limit offset timezone as_of row_format
+              rollup cube grouping_sets
+            )
+        ],
+        'query body'
+    );
 
-    my $has_select = exists $body->{select};
+    my $has_select     = exists $body->{select};
     my $has_projection = exists $body->{projection};
-    my $has_view = exists $body->{view};
-    Selecto::Error->throw(
-        'invalid_api_query', 'Use exactly one of select, projection, or view',
-    ) unless ($has_select + $has_projection + $has_view) == 1;
-    Selecto::Error->throw(
-        'invalid_api_query', 'Use either ordering or order_by, not both',
-    ) if exists($body->{ordering}) && exists($body->{order_by});
+    my $has_view       = exists $body->{view};
+    Selecto::Error->throw( 'invalid_api_query',
+        'Use exactly one of select, projection, or view',
+    ) unless ( $has_select + $has_projection + $has_view ) == 1;
+    Selecto::Error->throw( 'invalid_api_query',
+        'Use either ordering or order_by, not both',
+    ) if exists( $body->{ordering} ) && exists( $body->{order_by} );
 
     my $domain = $engine->domain;
-    my $query = $engine->query;
-    if (exists $body->{as_of}) {
-        $query = $query->as_of($body->{as_of});
+    my $query  = $engine->query;
+    if ( exists $body->{as_of} ) {
+        $query = $query->as_of( $body->{as_of} );
+
         # Older Explorer hosts supply a trusted today for explicit bounds.
         # The request clock takes precedence without mutating that handler.
-        if (defined $self->today) {
+        if ( defined $self->today ) {
             require Selecto::AsOf;
             my $zone = $body->{timezone} // $self->explorer_timezone;
-            $query->use_timezone($zone) if defined $zone; # validate before deriving a day
-            $self = bless {%$self, today => Selecto::AsOf->date($query->as_of, $zone)}, ref($self);
+            $query->use_timezone($zone)
+              if defined $zone;    # validate before deriving a day
+            $self =
+              bless { %$self,
+                today => Selecto::AsOf->date( $query->as_of, $zone ) },
+              ref($self);
         }
     }
-    my @segments = _string_array(
-        $body->{segments} // [], 'segments', $self->max_segments,
-    );
+    my @segments =
+      _string_array( $body->{segments} // [], 'segments', $self->max_segments,
+      );
     my $parameters = $body->{parameters} // {};
-    _object($parameters, 'parameters');
+    _object( $parameters, 'parameters' );
     my $named_ordering = $body->{ordering};
-    my $timezone = exists($body->{timezone})
-        ? _required_string($body->{timezone}, 'timezone') : undef;
-    my $row_format = lc(exists($body->{row_format})
-        ? _required_string($body->{row_format}, 'row_format') : 'arrays');
+    my $timezone =
+      exists( $body->{timezone} )
+      ? _required_string( $body->{timezone}, 'timezone' )
+      : undef;
+    my $row_format = lc(
+        exists( $body->{row_format} )
+        ? _required_string( $body->{row_format}, 'row_format' )
+        : 'arrays'
+    );
     Selecto::Error->throw(
-        'invalid_api_query', 'row_format must be arrays or objects',
-        {row_format => $row_format},
+        'invalid_api_query',
+        'row_format must be arrays or objects',
+        { row_format => $row_format },
     ) unless $row_format eq 'arrays' || $row_format eq 'objects';
     my @subtables;
+
     # Explorer group entries become expressions before the selections, which
     # may name an object entry with {group => alias}.
-    my $group_plan = $self->explorer_extensions && exists($body->{group_by})
-        ? $self->_explorer_groups($domain, $body->{group_by}) : undef;
-    local $self->{_group_aliases} = $group_plan ? $group_plan->{aliases} : undef;
+    my $group_plan =
+        $self->explorer_extensions && exists( $body->{group_by} )
+      ? $self->_explorer_groups( $domain, $body->{group_by} )
+      : undef;
+    local $self->{_group_aliases} =
+      $group_plan ? $group_plan->{aliases} : undef;
 
     if ($has_select) {
+
         # Validate caller intent before composing host-mandated output fields.
-        _api_selections($domain, $body->{select}, $self->max_fields, $self->limits, $engine->adapter,
-            $self->_selection_options);
-        my @required = @{($domain->_contract_view // {})->{required_selected} // []};
-        my %required = map { $_ => 1 } @required;
+        _api_selections( $domain, $body->{select}, $self->max_fields,
+            $self->limits, $engine->adapter, $self->_selection_options );
+        my @required =
+          @{ ( $domain->_contract_view // {} )->{required_selected} // [] };
+        my %required       = map { $_ => 1 } @required;
         my $field_identity = sub {
             my ($entry) = @_;
             return $entry unless ref($entry);
-            return $entry->{field} if ref($entry) eq 'HASH' && !exists($entry->{aggregate})
-                && defined($entry->{field}) && ($entry->{alias} // $entry->{field}) eq $entry->{field};
+            return $entry->{field}
+              if ref($entry) eq 'HASH'
+              && !exists( $entry->{aggregate} )
+              && defined( $entry->{field} )
+              && ( $entry->{alias} // $entry->{field} ) eq $entry->{field};
             return undef;
         };
         my %authored = map {
             my $field = $field_identity->($_);
-            defined($field) ? ($field => $_) : ()
-        } @{$body->{select}};
+            defined($field) ? ( $field => $_ ) : ()
+        } @{ $body->{select} };
         my @selections = (
-            (map { exists($authored{$_}) ? $authored{$_} : $_ } @required),
-            (grep { my $field = $field_identity->($_); !defined($field) || !$required{$field} } @{$body->{select}}),
+            ( map { exists( $authored{$_} ) ? $authored{$_} : $_ } @required ),
+            (
+                grep {
+                    my $field = $field_identity->($_);
+                    !defined($field) || !$required{$field}
+                } @{ $body->{select} }
+            ),
         );
-        my $selection_plan = _api_selections(
-            $domain, \@selections, $self->max_fields, $self->limits, $engine->adapter,
-            $self->_selection_options,
-        );
-        $query = $query->select($selection_plan->{expressions});
-        @subtables = @{$selection_plan->{subtables}};
-    } elsif ($has_projection) {
-        my @projections = ref($body->{projection}) eq 'ARRAY'
-            ? _string_array(
-                $body->{projection}, 'projection', $self->max_fields, 1,
-            )
-            : (_required_string($body->{projection}, 'projection'));
-        $query = $engine->apply_projection($query, \@projections);
-    } else {
-        my $view_id = _required_string($body->{view}, 'view');
-        my $view = Selecto::QueryLibrary->definition($domain, 'views', $view_id);
+        my $selection_plan =
+          _api_selections( $domain, \@selections, $self->max_fields,
+            $self->limits, $engine->adapter, $self->_selection_options, );
+        $query     = $query->select( $selection_plan->{expressions} );
+        @subtables = @{ $selection_plan->{subtables} };
+    }
+    elsif ($has_projection) {
+        my @projections =
+          ref( $body->{projection} ) eq 'ARRAY'
+          ? _string_array( $body->{projection}, 'projection',
+            $self->max_fields, 1, )
+          : ( _required_string( $body->{projection}, 'projection' ) );
+        $query = $engine->apply_projection( $query, \@projections );
+    }
+    else {
+        my $view_id = _required_string( $body->{view}, 'view' );
+        my $view =
+          Selecto::QueryLibrary->definition( $domain, 'views', $view_id );
         my $projection = $view->{projection};
         Selecto::Error->throw(
-            'invalid_api_query', 'The selected view does not define a projection',
-            {view => $view_id},
-        ) unless defined($projection) && !ref($projection) && length($projection);
-        push @segments, map { _required_string($_, 'view segment') }
-            @{$view->{segments} // []};
-        Selecto::Error->throw(
-            'invalid_api_query', 'Too many combined query-library segments',
+            'invalid_api_query',
+            'The selected view does not define a projection',
+            { view => $view_id },
+          )
+          unless defined($projection)
+          && !ref($projection)
+          && length($projection);
+        push @segments,
+          map { _required_string( $_, 'view segment' ) }
+          @{ $view->{segments} // [] };
+        Selecto::Error->throw( 'invalid_api_query',
+            'Too many combined query-library segments',
         ) if @segments > $self->max_segments;
-        $query = $engine->apply_projection($query, $projection);
+        $query          = $engine->apply_projection( $query, $projection );
         $named_ordering = $view->{ordering}
-            unless defined($named_ordering) || exists($body->{order_by});
+          unless defined($named_ordering) || exists( $body->{order_by} );
         my $applied = $query->applied_query_library;
-        push @{$applied->{views}}, $view_id
-            unless grep { $_ eq $view_id } @{$applied->{views}};
+        push @{ $applied->{views} }, $view_id
+          unless grep { $_ eq $view_id } @{ $applied->{views} };
         $query = $query->with_applied_query_library($applied);
     }
 
-    if (!$has_select) {
-        # Named library definitions are not permission to expose internal fields.
-        my @fields = map { $_->arguments->[0] } @{$query->selections};
-        my $selection_plan = _api_selections($domain, \@fields, $self->max_fields, $self->limits, $engine->adapter);
-        $query = $query->replace_selections($selection_plan->{expressions});
+    if ( !$has_select ) {
+
+       # Named library definitions are not permission to expose internal fields.
+        my @fields = map { $_->arguments->[0] } @{ $query->selections };
+        my $selection_plan =
+          _api_selections( $domain, \@fields, $self->max_fields, $self->limits,
+            $engine->adapter );
+        $query = $query->replace_selections( $selection_plan->{expressions} );
     }
 
     my $resolved_choices = Selecto::QueryLibrary->resolve_segment_choices(
-        $domain, \@segments, $body->{segment_choices},
-        (exists($body->{group_by}) || grep { ref($_) eq 'HASH' && exists($_->{aggregate}) } @{$body->{select} // []})
-            ? 'aggregate' : 'detail',
+        $domain,
+        \@segments,
+        $body->{segment_choices},
+        (
+            exists( $body->{group_by} )
+              || grep { ref($_) eq 'HASH' && exists( $_->{aggregate} ) }
+              @{ $body->{select} // [] }
+        ) ? 'aggregate' : 'detail',
     );
-    @segments = @{$resolved_choices->{segments}};
+    @segments = @{ $resolved_choices->{segments} };
     if (@segments) {
         my %seen;
         @segments = grep { !$seen{$_}++ } @segments;
-        $query = Selecto::QueryLibrary->apply_segments($domain, $query, \@segments, $parameters, $self->limits);
+        $query =
+          Selecto::QueryLibrary->apply_segments( $domain, $query, \@segments,
+            $parameters, $self->limits );
+
         # Segments give safe access to withheld fields: the domain fixes their
         # filters, so a segment may filter on an internal field. A field it
         # compares with a caller parameter must be public, or the parameter
         # could probe its value. Segments are the only predicate so far (the
         # required predicate is added when compiling).
-        my %parameterized = map { $_ => 1 }
-            @{Selecto::QueryLibrary->parameterized_fields($domain, \@segments, $self->limits)};
-        for my $field (Selecto::Expression->field_references($query->predicate)) {
-            $parameterized{$field} ? _visible_field_definition($domain, $field, 'filter')
-                : $domain->resolve($field);
+        my %parameterized =
+          map { $_ => 1 }
+          @{ Selecto::QueryLibrary->parameterized_fields( $domain, \@segments,
+                $self->limits )
+          };
+        for my $field (
+            Selecto::Expression->field_references( $query->predicate ) )
+        {
+            $parameterized{$field}
+              ? _visible_field_definition( $domain, $field, 'filter' )
+              : $domain->resolve($field);
         }
-    } elsif (keys %$parameters) {
-        Selecto::Error->throw(
-            'invalid_api_query',
+    }
+    elsif ( keys %$parameters ) {
+        Selecto::Error->throw( 'invalid_api_query',
             'parameters require a query-library segment or view',
         );
     }
 
-    my @filters = $self->_filters($domain, $body->{filters} // []);
+    my @filters = $self->_filters( $domain, $body->{filters} // [] );
     if (@filters) {
-        my $filter = @filters == 1
-            ? $filters[0]
-            : Selecto::Expression->all(\@filters);
+        my $filter =
+            @filters == 1
+          ? $filters[0]
+          : Selecto::Expression->all( \@filters );
         $query = $query->where($filter);
     }
 
-    if (defined $named_ordering) {
-        my $ordering = _required_string($named_ordering, 'ordering');
+    if ( defined $named_ordering ) {
+        my $ordering = _required_string( $named_ordering, 'ordering' );
+
         # Sorting by an internal field would reveal its order.
-        _visible_field_definition($domain, $_->[0], 'sort')
-            for @{Selecto::QueryLibrary->ordering_entries($domain, $ordering)};
-        $query = $engine->apply_ordering($query, $ordering);
-    } elsif (exists $body->{order_by}) {
+        _visible_field_definition( $domain, $_->[0], 'sort' )
+          for @{ Selecto::QueryLibrary->ordering_entries( $domain, $ordering )
+          };
+        $query = $engine->apply_ordering( $query, $ordering );
+    }
+    elsif ( exists $body->{order_by} ) {
         my $orders = $body->{order_by};
-        Selecto::Error->throw('invalid_api_query', 'order_by must be an array')
-            unless ref($orders) eq 'ARRAY';
-        Selecto::Error->throw('invalid_api_query', 'Too many order_by entries')
-            if @$orders > $self->max_orders;
+        Selecto::Error->throw( 'invalid_api_query',
+            'order_by must be an array' )
+          unless ref($orders) eq 'ARRAY';
+        Selecto::Error->throw( 'invalid_api_query',
+            'Too many order_by entries' )
+          if @$orders > $self->max_orders;
         for my $order (@$orders) {
-            _object($order, 'order_by entry');
-            _reject_unknown($order, [qw(field direction)], 'order_by entry');
-            my $field = _required_string($order->{field}, 'order_by field');
+            _object( $order, 'order_by entry' );
+            _reject_unknown( $order, [qw(field direction)], 'order_by entry' );
+            my $field = _required_string( $order->{field}, 'order_by field' );
             my $direction = lc _required_string(
-                $order->{direction} // 'asc', 'order_by direction',
+                $order->{direction} // 'asc',
+                'order_by direction',
             );
-            Selecto::Error->throw(
-                'invalid_api_query', 'order_by direction must be asc or desc',
+            Selecto::Error->throw( 'invalid_api_query',
+                'order_by direction must be asc or desc',
             ) unless $direction eq 'asc' || $direction eq 'desc';
-            _visible_field_definition($domain, $field, 'sort');
+            _visible_field_definition( $domain, $field, 'sort' );
+
             # explorer_extensions: nulls sort first ascending and last
             # descending on every database (a 0/1 null rank in the entry's
             # direction); the primary key is never null.
             my $key = $domain->primary_key;
-            $query = $query->order_by(Selecto::Expression->value(['case',
-                [['is_null', $field], ['literal', 0, 'integer']], ['else', ['literal', 1, 'integer']]],
-                limits => $self->limits), $direction)
-                if $self->explorer_extensions && !(defined($key) && !ref($key) && $key eq $field);
-            $query = $query->order_by($field, $direction);
+            $query = $query->order_by(
+                Selecto::Expression->value(
+                    [
+                        'case',
+                        [ [ 'is_null', $field ], [ 'literal', 0, 'integer' ] ],
+                        [ 'else',                [ 'literal', 1, 'integer' ] ]
+                    ],
+                    limits => $self->limits
+                ),
+                $direction
+              )
+              if $self->explorer_extensions
+              && !( defined($key) && !ref($key) && $key eq $field );
+            $query = $query->order_by( $field, $direction );
         }
     }
 
     if ($group_plan) {
+
         # Plain selections and orders must name a plain group path; group
         # selections and aggregates summarise their groups.
         my @ungrouped = grep { !$group_plan->{plain}{$_} }
-            map {Selecto::Expression->field_references($_)}
-            ((grep { !_is_aggregate_expression($_) && !$group_plan->{selected}{_expression_identity($_)} }
-                @{$query->selections}), map {$_->[0]} @{$query->orders});
-        Selecto::Error->throw('invalid_api_query', 'Selected and ordered fields must be grouped')
-            if @ungrouped;
-        $query = $query->group_by(@{$group_plan->{expressions}});
-    } elsif (exists $body->{group_by}) {
-        my @groups = _string_array($body->{group_by}, 'group_by', $self->max_fields, 1);
-        _visible_field_definition($domain, $_, 'group') for @groups;
-        my %grouped = map {$_ => 1} @groups;
+          map { Selecto::Expression->field_references($_) } (
+            (
+                grep {
+                         !_is_aggregate_expression($_)
+                      && !$group_plan->{selected}{ _expression_identity($_) }
+                } @{ $query->selections }
+            ),
+            map { $_->[0] } @{ $query->orders }
+          );
+        Selecto::Error->throw( 'invalid_api_query',
+            'Selected and ordered fields must be grouped' )
+          if @ungrouped;
+        $query = $query->group_by( @{ $group_plan->{expressions} } );
+    }
+    elsif ( exists $body->{group_by} ) {
+        my @groups =
+          _string_array( $body->{group_by}, 'group_by', $self->max_fields, 1 );
+        _visible_field_definition( $domain, $_, 'group' ) for @groups;
+        my %grouped = map { $_ => 1 } @groups;
+
         # An aggregate selection (aggregate_selections) summarises its group.
-        my @ungrouped = grep {!$grouped{$_}}
-            map {Selecto::Expression->field_references($_)}
-            ((grep { !_is_aggregate_expression($_) } @{$query->selections}), map {$_->[0]} @{$query->orders});
-        Selecto::Error->throw('invalid_api_query', 'Selected and ordered fields must be grouped')
-            if @ungrouped;
+        my @ungrouped = grep { !$grouped{$_} }
+          map { Selecto::Expression->field_references($_) } (
+            ( grep { !_is_aggregate_expression($_) } @{ $query->selections } ),
+            map { $_->[0] } @{ $query->orders }
+          );
+        Selecto::Error->throw( 'invalid_api_query',
+            'Selected and ordered fields must be grouped' )
+          if @ungrouped;
         $query = $query->group_by(@groups);
-    } elsif (grep { _is_aggregate_expression($_) } @{$query->selections}) {
+    }
+    elsif ( grep { _is_aggregate_expression($_) } @{ $query->selections } ) {
+
         # Without group_by, an aggregate query returns one summary row.
-        Selecto::Error->throw('invalid_api_query', 'Selected and ordered fields must be grouped')
-            if grep { !_is_aggregate_expression($_) } @{$query->selections}
-                or @{$query->orders};
+        Selecto::Error->throw( 'invalid_api_query',
+            'Selected and ordered fields must be grouped' )
+          if grep { !_is_aggregate_expression($_) } @{ $query->selections }
+          or @{ $query->orders };
     }
 
-    if (my $cell = $self->explorer_cell) {
-        my $axis = $self->_explorer_groups($domain, [$cell->{group}])->{expressions}[0];
-        my @values = @{$cell->{values}};
-        my @tests = map { defined($_) ? Selecto::Expression->eq($axis, $_)
-            : Selecto::Expression->is_null($axis) } @values;
-        my $match = @tests ? Selecto::Expression->any(\@tests) : Selecto::Expression->eq(Selecto::Expression->literal(0), 1);
-        if ($cell->{other}) {
+    if ( my $cell = $self->explorer_cell ) {
+        my $axis = $self->_explorer_groups( $domain, [ $cell->{group} ] )
+          ->{expressions}[0];
+        my @values = @{ $cell->{values} };
+        my @tests  = map {
+            defined($_)
+              ? Selecto::Expression->eq( $axis, $_ )
+              : Selecto::Expression->is_null($axis)
+        } @values;
+        my $match =
+          @tests
+          ? Selecto::Expression->any( \@tests )
+          : Selecto::Expression->eq( Selecto::Expression->literal(0), 1 );
+        if ( $cell->{other} ) {
+
             # SQL NOT(NULL) is NULL: make the complement explicitly NULL-safe.
             my @nonnull = grep { defined } @values;
-            my $nonnull = @nonnull ? Selecto::Expression->all([map { Selecto::Expression->ne($axis, $_) } @nonnull])
-                : Selecto::Expression->not_null($axis);
-            $match = (grep { !defined } @values) ? $nonnull
-                : Selecto::Expression->any([Selecto::Expression->is_null($axis), $nonnull]);
+            my $nonnull =
+              @nonnull
+              ? Selecto::Expression->all(
+                [ map { Selecto::Expression->ne( $axis, $_ ) } @nonnull ] )
+              : Selecto::Expression->not_null($axis);
+            $match =
+              ( grep { !defined } @values )
+              ? $nonnull
+              : Selecto::Expression->any(
+                [ Selecto::Expression->is_null($axis), $nonnull ] );
         }
         $query = $query->where($match);
     }
-    if (defined(my $path = $self->explorer_retarget)) {
+    if ( defined( my $path = $self->explorer_retarget ) ) {
         require Selecto::Retarget;
-        $query = Selecto::Retarget->reroot_query($domain, $query, $path);
+        $query = Selecto::Retarget->reroot_query( $domain, $query, $path );
     }
-    $query = $self->_with_grouping_sets($engine, $query, $body);
+    $query = $self->_with_grouping_sets( $engine, $query, $body );
 
-    my $limit = exists($body->{limit})
-        ? _bounded_integer($body->{limit}, 'limit', 0, $self->max_limit)
-        : $self->default_limit;
-    my $offset = exists($body->{offset})
-        ? _bounded_integer($body->{offset}, 'offset', 0, $self->max_offset)
-        : 0;
+    my $limit =
+      exists( $body->{limit} )
+      ? _bounded_integer( $body->{limit}, 'limit', 0, $self->max_limit )
+      : $self->default_limit;
+    my $offset =
+      exists( $body->{offset} )
+      ? _bounded_integer( $body->{offset}, 'offset', 0, $self->max_offset )
+      : 0;
     my $children_per_root = 0;
     $children_per_root += $_->{limit} for @subtables;
-    $self->limits->check_count('max_total_collection_rows', $limit * $children_per_root,
-        'invalid_api_query', 'requested related collection rows');
+    $self->limits->check_count(
+        'max_total_collection_rows', $limit * $children_per_root,
+        'invalid_api_query',         'requested related collection rows'
+    );
+
     # An aggregate summary (aggregate_selections without group_by) is one row:
     # it is not paged in SQL, which SQL Server permits only for an ordered
     # query, and limit and offset apply to that row here.
-    my $summary = !exists($body->{group_by}) && grep { _is_aggregate_expression($_) } @{$query->selections};
+    my $summary =
+      !exists( $body->{group_by} ) && grep { _is_aggregate_expression($_) }
+      @{ $query->selections };
     $query = $query->limit($limit)->offset($offset) unless $summary;
     my $paged = sub ($rows) { $summary ? $query : $query->limit($rows) };
-    if (defined $timezone) {
+    if ( defined $timezone ) {
         my $ok = eval { $query = $query->use_timezone($timezone); 1 };
-        if (!$ok) {
+        if ( !$ok ) {
             Selecto::Error->throw(
-                'invalid_api_query', 'timezone must be a valid IANA timezone name',
-                {timezone => $timezone},
+                'invalid_api_query',
+                'timezone must be a valid IANA timezone name',
+                { timezone => $timezone },
             );
         }
     }
@@ -773,81 +1052,139 @@ sub _query ($self, $engine, $body, %options) {
     # A zero-sized page still validates the compiled query, but does not fetch
     # data. SQL Server cannot execute FETCH NEXT 0, so compile with one solely
     # to obtain validated column metadata; never execute that statement.
-    my %collection_budget = defined($self->collection_json_budget) && @subtables && $limit > 0
-        ? (collection_json_budget => int($self->collection_json_budget / $limit) || 1) : ();
+    my %collection_budget =
+      defined( $self->collection_json_budget )
+      && @subtables && $limit > 0
+      ? (
+        collection_json_budget => int( $self->collection_json_budget / $limit )
+          || 1 )
+      : ();
     my $parent_has_more;
-    if ($self->collection_parent_lookahead && $self->bounded_results && @subtables && $limit > 0) {
+    if (   $self->collection_parent_lookahead
+        && $self->bounded_results
+        && @subtables
+        && $limit > 0 )
+    {
         # Admit the complete child plan before any SQL, including its policy.
-        Selecto::BoundedQuery->prepare($engine, $query, limits => $self->limits, %collection_budget);
+        Selecto::BoundedQuery->prepare(
+            $engine, $query,
+            limits => $self->limits,
+            %collection_budget
+        );
         my $key = $domain->primary_key;
-        Selecto::Error->throw('invalid_api_query', 'parent paging requires a primary key') unless defined $key;
-        my $peek = $query->_copy(selections => [Selecto::Expression->field($key)])->limit($limit + 1);
-        my $parents = Selecto::BoundedQuery->all($engine, $peek, limits => $self->limits,
-            max_rows => $limit + 1, canonical_values => 1);
-        $parent_has_more = @{$parents->{rows}} > $limit ? 1 : 0;
+        Selecto::Error->throw( 'invalid_api_query',
+            'parent paging requires a primary key' )
+          unless defined $key;
+        my $peek =
+          $query->_copy( selections => [ Selecto::Expression->field($key) ] )
+          ->limit( $limit + 1 );
+        my $parents = Selecto::BoundedQuery->all(
+            $engine, $peek,
+            limits           => $self->limits,
+            max_rows         => $limit + 1,
+            canonical_values => 1
+        );
+        $parent_has_more = @{ $parents->{rows} } > $limit ? 1 : 0;
     }
-    my $result = $limit == 0
-        ? {columns => $engine->compile($paged->(1))->columns, rows => []}
-        : $self->bounded_results
-            ? Selecto::BoundedQuery->all($engine, $paged->(defined($parent_has_more) ? $limit : $limit + 1), limits => $self->limits, %collection_budget,
-                max_rows => defined($parent_has_more) ? $limit : $limit + 1, canonical_values => 1)
-        : $engine->all($paged->($limit + 1), $options{export_scalars} ? (export_scalars => 1) : (canonical_values => 1));
-    Selecto::Error->throw(
-        'invalid_api_host', 'Selecto adapter returned an invalid result',
-    ) unless ref($result) eq 'HASH'
-        && ref($result->{columns}) eq 'ARRAY'
-        && ref($result->{rows}) eq 'ARRAY';
-    splice @{$result->{rows}}, 0, $offset if $summary;
-    my $has_more = defined($parent_has_more) ? $parent_has_more : @{$result->{rows}} > $limit;
-    splice @{$result->{rows}}, $limit if $has_more && !defined($parent_has_more);
-    splice @{$result->{row_revisions}}, scalar(@{$result->{rows}}) if exists $result->{row_revisions};
-    _json_boolean_columns($domain, $query, $result) unless $options{export_scalars};
-    _shape_result_rows($result, \@subtables, $row_format, $self->limits);
-    if ($row_format eq 'objects' && exists $result->{row_revisions}) {
-        $result->{rows}[$_]{row_revision} = $result->{row_revisions}[$_] for 0 .. $#{$result->{rows}};
+    my $result =
+      $limit == 0
+      ? { columns => $engine->compile( $paged->(1) )->columns, rows => [] }
+      : $self->bounded_results ? Selecto::BoundedQuery->all(
+        $engine, $paged->( defined($parent_has_more) ? $limit : $limit + 1 ),
+        limits => $self->limits,
+        %collection_budget,
+        max_rows         => defined($parent_has_more) ? $limit : $limit + 1,
+        canonical_values => 1
+      )
+      : $engine->all(
+        $paged->( $limit + 1 ),
+        $options{export_scalars}
+        ? ( export_scalars => 1 )
+        : ( canonical_values => 1 )
+      );
+    Selecto::Error->throw( 'invalid_api_host',
+        'Selecto adapter returned an invalid result',
+      )
+      unless ref($result) eq 'HASH'
+      && ref( $result->{columns} ) eq 'ARRAY'
+      && ref( $result->{rows} ) eq 'ARRAY';
+    splice @{ $result->{rows} }, 0, $offset if $summary;
+    my $has_more =
+      defined($parent_has_more)
+      ? $parent_has_more
+      : @{ $result->{rows} } > $limit;
+    splice @{ $result->{rows} }, $limit
+      if $has_more && !defined($parent_has_more);
+    splice @{ $result->{row_revisions} }, scalar( @{ $result->{rows} } )
+      if exists $result->{row_revisions};
+    _json_boolean_columns( $domain, $query, $result )
+      unless $options{export_scalars};
+    _shape_result_rows( $result, \@subtables, $row_format, $self->limits );
+
+    if ( $row_format eq 'objects' && exists $result->{row_revisions} ) {
+        $result->{rows}[$_]{row_revision} = $result->{row_revisions}[$_]
+          for 0 .. $#{ $result->{rows} };
     }
     my %subtable_metadata = map {
-        $_->{column} => {columns => [@{$_->{columns}}], limit => $_->{limit}, complete => JSON::PP::true}
+        $_->{column} => {
+            columns  => [ @{ $_->{columns} } ],
+            limit    => $_->{limit},
+            complete => JSON::PP::true
+        }
     } @subtables;
     my $response = {
         columns => $result->{columns},
-        rows => $result->{rows},
-        (exists($result->{row_revisions}) ? (row_revisions => $result->{row_revisions}) : ()),
-        returned => scalar(@{$result->{rows}}),
-        row_format => $row_format,
-        subtables => \%subtable_metadata,
-        limit => $limit,
-        offset => $offset,
-        has_more => $has_more ? JSON::PP::true : JSON::PP::false,
+        rows    => $result->{rows},
+        (
+            exists( $result->{row_revisions} )
+            ? ( row_revisions => $result->{row_revisions} )
+            : ()
+        ),
+        returned      => scalar( @{ $result->{rows} } ),
+        row_format    => $row_format,
+        subtables     => \%subtable_metadata,
+        limit         => $limit,
+        offset        => $offset,
+        has_more      => $has_more ? JSON::PP::true : JSON::PP::false,
         query_library => $query->applied_query_library,
-        (defined($query->as_of) ? (meta => {as_of => $query->as_of}) : ()),
+        (
+            defined( $query->as_of ) ? ( meta => { as_of => $query->as_of } )
+            : ()
+        ),
     };
+
     # Raw-cell checks precede child decoding; this exact JSON-envelope check
     # also counts escaping, keys and metadata in the eventual public response.
-    Selecto::API::ResponsePolicy->check_json({data => $response, ok => JSON::PP::true}, $self->limits);
-    return Selecto::API::ResponsePolicy->bind_limits($response, $self->limits);
+    Selecto::API::ResponsePolicy->check_json(
+        { data => $response, ok => JSON::PP::true },
+        $self->limits );
+    return Selecto::API::ResponsePolicy->bind_limits( $response,
+        $self->limits );
 }
 
 # A selected boolean field is JSON true or false, whatever the driver returns
 # for it (DBD::Pg and DBD::SQLite give 1 and 0), as in the explorer. Exports
 # keep their scalars.
-sub _json_boolean_columns ($domain, $query, $result) {
+sub _json_boolean_columns ( $domain, $query, $result ) {
     my %boolean;
-    for my $selection (@{$query->selections}) {
+    for my $selection ( @{ $query->selections } ) {
         next unless blessed($selection) && $selection->kind eq 'field';
-        my $path = $selection->arguments->[0];
+        my $path       = $selection->arguments->[0];
         my $definition = eval { $domain->resolve($path) };
-        $boolean{$selection->alias_name // $path} = 1
-            if ref($definition) eq 'HASH' && ($definition->{type} // '') eq 'boolean';
+        $boolean{ $selection->alias_name // $path } = 1
+          if ref($definition) eq 'HASH'
+          && ( $definition->{type} // '' ) eq 'boolean';
     }
     return unless %boolean;
-    my @indexes = grep { $boolean{$result->{columns}[$_]} } 0 .. $#{$result->{columns}};
-    for my $row (@{$result->{rows}}) {
+    my @indexes =
+      grep { $boolean{ $result->{columns}[$_] } } 0 .. $#{ $result->{columns} };
+    for my $row ( @{ $result->{rows} } ) {
         next unless ref($row) eq 'ARRAY';
         for my $index (@indexes) {
             my $value = $row->[$index];
             next if !defined($value) || JSON::PP::is_bool($value);
-            $row->[$index] = $value =~ /\A(?:1|t|true)\z/i ? JSON::PP::true : JSON::PP::false;
+            $row->[$index] =
+              $value =~ /\A(?:1|t|true)\z/i ? JSON::PP::true : JSON::PP::false;
         }
     }
 }
@@ -857,414 +1194,607 @@ sub _json_boolean_columns ($domain, $query, $result) {
 # and are run by the adapter: one that lacks the capability refuses. A last
 # column, grouping, tells the rows apart: its bits, first group highest, are 1
 # for each group the row leaves out, so 0 is a detail row.
-sub _with_grouping_sets ($self, $engine, $query, $body) {
+sub _with_grouping_sets ( $self, $engine, $query, $body ) {
     my @asked = grep { exists $body->{$_} } qw(rollup cube grouping_sets);
     return $query unless @asked;
-    my $invalid = sub ($message) { Selecto::Error->throw('invalid_api_query', $message) };
-    for my $flag (grep { $_ ne 'grouping_sets' } @asked) {
-        $invalid->("$flag must be a boolean") unless JSON::PP::is_bool($body->{$flag});
+    my $invalid =
+      sub ($message) { Selecto::Error->throw( 'invalid_api_query', $message ) };
+    for my $flag ( grep { $_ ne 'grouping_sets' } @asked ) {
+        $invalid->("$flag must be a boolean")
+          unless JSON::PP::is_bool( $body->{$flag} );
     }
     my @modes = grep { $_ eq 'grouping_sets' || $body->{$_} } @asked;
     return $query unless @modes;
     $invalid->('Use only one of rollup, cube and grouping_sets') if @modes > 1;
     my $mode = $modes[0];
-    $invalid->("$mode requires aggregate select entries") unless $self->aggregate_selections;
+    $invalid->("$mode requires aggregate select entries")
+      unless $self->aggregate_selections;
     my $groups = $query->groups;
     $invalid->("$mode requires group_by") unless @$groups;
-    $invalid->('A grouped result with subtotals cannot use a field named grouping')
-        if grep { ($_->alias_name // '') eq 'grouping'
-            || ($_->kind eq 'field' && $_->arguments->[0] eq 'grouping') } @{$query->selections};
-    Selecto::Error->throw('unsupported_feature', "The database adapter does not support $mode", {feature => $mode})
-        unless $engine->adapter->supports($mode);
-    my $marker = Selecto::Expression->grouping(@$groups)->as('grouping');
+    $invalid->(
+        'A grouped result with subtotals cannot use a field named grouping')
+      if grep {
+             ( $_->alias_name // '' ) eq 'grouping'
+          || ( $_->kind eq 'field' && $_->arguments->[0] eq 'grouping' )
+      } @{ $query->selections };
+    Selecto::Error->throw(
+        'unsupported_feature',
+        "The database adapter does not support $mode",
+        { feature => $mode }
+    ) unless $engine->adapter->supports($mode);
+    my $marker   = Selecto::Expression->grouping(@$groups)->as('grouping');
     my $selected = $query->select($marker);
     return $selected->group_by_rollup(@$groups) if $mode eq 'rollup';
-    if ($mode eq 'cube') {
-        $invalid->('cube takes at most ' . $Selecto::Query::MAX_CUBE_DIMENSIONS . ' groups')
-            if @$groups > $Selecto::Query::MAX_CUBE_DIMENSIONS;
+    if ( $mode eq 'cube' ) {
+        $invalid->( 'cube takes at most '
+              . $Selecto::Query::MAX_CUBE_DIMENSIONS
+              . ' groups' )
+          if @$groups > $Selecto::Query::MAX_CUBE_DIMENSIONS;
         return $selected->group_by_cube(@$groups);
     }
     my $sets = $body->{grouping_sets};
-    $invalid->('grouping_sets must be a non-empty array of arrays of group_by positions')
-        unless ref($sets) eq 'ARRAY' && @$sets && @$sets <= $Selecto::Query::MAX_GROUPING_SETS
-            && !grep { ref($_) ne 'ARRAY' } @$sets;
-    my (%seen, %used);
+    $invalid->(
+'grouping_sets must be a non-empty array of arrays of group_by positions'
+      )
+      unless ref($sets) eq 'ARRAY'
+      && @$sets
+      && @$sets <= $Selecto::Query::MAX_GROUPING_SETS
+      && !grep { ref($_) ne 'ARRAY' } @$sets;
+    my ( %seen, %used );
     for my $set (@$sets) {
         my %members;
         $invalid->('A grouping set lists distinct group_by positions')
-            if grep { !defined($_) || ref($_) || !/\A(?:0|[1-9][0-9]*)\z/ || $_ > $#$groups || $members{$_}++ } @$set;
-        $invalid->('grouping_sets must be distinct') if $seen{join ',', sort { $a <=> $b } @$set}++;
+          if grep {
+                !defined($_)
+              || ref($_)
+              || !/\A(?:0|[1-9][0-9]*)\z/
+              || $_ > $#$groups
+              || $members{$_}++
+          } @$set;
+        $invalid->('grouping_sets must be distinct')
+          if $seen{ join ',', sort { $a <=> $b } @$set }++;
         $used{$_} = 1 for @$set;
     }
-    $invalid->('Every group_by entry must appear in a grouping set') unless keys(%used) == @$groups;
-    return $selected->group_by_grouping_sets(map { [@{$groups}[@$_]] } @$sets);
+    $invalid->('Every group_by entry must appear in a grouping set')
+      unless keys(%used) == @$groups;
+    return $selected->group_by_grouping_sets( map { [ @{$groups}[@$_] ] }
+          @$sets );
 }
 
 # One input budget includes all scalar filters, both range endpoints, membership
 # lists, segment parameters and assignments before normalization or callbacks.
 # The compiler separately counts actual emitted occurrences after composition.
-sub _admit_body ($self, $body, $code) {
-    my $budget = Selecto::OperationBudget->new(limits => $self->limits, code => $code);
-    $budget->check_tree($body, label => 'API request');
+sub _admit_body ( $self, $body, $code ) {
+    my $budget =
+      Selecto::OperationBudget->new( limits => $self->limits, code => $code );
+    $budget->check_tree( $body, label => 'API request' );
     my @values;
-    push @values, values %{$body->{assignments}} if ref($body->{assignments}) eq 'HASH';
-    push @values, values %{$body->{parameters}} if ref($body->{parameters}) eq 'HASH';
-    if (ref($body->{filters}) eq 'ARRAY') {
-        my @filters = @{$body->{filters}};
+    push @values, values %{ $body->{assignments} }
+      if ref( $body->{assignments} ) eq 'HASH';
+    push @values, values %{ $body->{parameters} }
+      if ref( $body->{parameters} ) eq 'HASH';
+    if ( ref( $body->{filters} ) eq 'ARRAY' ) {
+        my @filters = @{ $body->{filters} };
         while (@filters) {
             my $filter = shift @filters;
             next unless ref($filter) eq 'HASH';
+
             # Tree admission bounded the nesting; the group's members are
             # validated when the filters are translated.
-            if ($self->filter_groups && _is_filter_group($filter)) {
-                push @filters, @{$filter->{any} // $filter->{all}};
+            if ( $self->filter_groups && _is_filter_group($filter) ) {
+                push @filters, @{ $filter->{any} // $filter->{all} };
                 next;
             }
-            push @values, $filter->{$_} for grep { exists $filter->{$_} } qw(value end);
+            push @values, $filter->{$_}
+              for grep { exists $filter->{$_} } qw(value end);
         }
     }
+
     # Parameter maps may group segment parameters. Tree admission has already
     # checked depth, breadth and cycles, so iterating their leaves is bounded.
     while (@values) {
         my $value = pop @values;
-        if (ref($value) eq 'ARRAY') { push @values, @$value }
-        elsif (ref($value) eq 'HASH') { push @values, values %$value }
-        else { $budget->consume_value($value, label => 'API parameter') }
+        if    ( ref($value) eq 'ARRAY' ) { push @values, @$value }
+        elsif ( ref($value) eq 'HASH' )  { push @values, values %$value }
+        else { $budget->consume_value( $value, label => 'API parameter' ) }
     }
 }
 
-sub _for_engine ($self, $engine) {
-    my $limits = $self->limits->intersect($engine->limits);
+sub _for_engine ( $self, $engine ) {
+    my $limits = $self->limits->intersect( $engine->limits );
+
     # Request-local copy: an engine's tighter trusted policy cannot be widened
     # by a handler, and serving it must not mutate a shared handler instance.
-    return bless {%$self, limits => $limits,
+    return bless {
+        %$self,
+        limits            => $limits,
         max_filter_values => $limits->get('max_filter_values'),
-        max_fields => $limits->get('max_fields'),
-    }, ref($self);
+        max_fields        => $limits->get('max_fields'),
+      },
+      ref($self);
 }
 
 # The generated statement must obey the handler's ceiling as well as the
 # original engine's. Copy request-local state; never mutate a shared engine's
 # policy while a callback or adapter can re-enter it.
-sub _engine_with_limits ($self, $engine) {
-    return $engine->with_limits($self->limits);
+sub _engine_with_limits ( $self, $engine ) {
+    return $engine->with_limits( $self->limits );
 }
 
-sub describe_openapi ($self, $api) {
-    Selecto::Error->throw(
-        'invalid_api_host', 'OpenAPI description requires a Selecto API object',
+sub describe_openapi ( $self, $api ) {
+    Selecto::Error->throw( 'invalid_api_host',
+        'OpenAPI description requires a Selecto API object',
     ) unless blessed($api) && $api->isa('Selecto::API');
-    my $openapi = $api->openapi_document;
+    my $openapi    = $api->openapi_document;
     my $query_path = $api->base_path . '/query';
     $openapi->{paths}{$query_path}{post}{summary} = 'Run a domain read query';
     $openapi->{paths}{$query_path}{post}{parameters} =
-        Selecto::API::ResultFormatter->openapi_parameters;
+      Selecto::API::ResultFormatter->openapi_parameters;
     $openapi->{paths}{$query_path}{post}{responses}{200}{content} =
-        Selecto::API::ResultFormatter->openapi_content;
-    $openapi->{paths}{$query_path}{post}{responses}{200}{content}{'application/json'} = {
-        schema => {'$ref' => '#/components/schemas/SelectoQueryResponse'},
-    };
+      Selecto::API::ResultFormatter->openapi_content;
+    $openapi->{paths}{$query_path}{post}{responses}{200}{content}
+      {'application/json'} =
+      { schema => { '$ref' => '#/components/schemas/SelectoQueryResponse' }, };
     $openapi->{components}{schemas}{SelectoSubtableMetadata} = {
-        type => 'object', additionalProperties => JSON::PP::false,
-        required => [qw(columns limit complete)],
-        properties => {
-            columns => {type => 'array', items => {type => 'string'}},
-            limit => {type => 'integer', minimum => 0},
-            complete => {type => 'boolean', const => JSON::PP::true},
+        type                 => 'object',
+        additionalProperties => JSON::PP::false,
+        required             => [qw(columns limit complete)],
+        properties           => {
+            columns  => { type => 'array',   items   => { type => 'string' } },
+            limit    => { type => 'integer', minimum => 0 },
+            complete => { type => 'boolean', const   => JSON::PP::true },
         },
-        description => 'Complete bounded collection in stable primary-key order; oversized collections refuse the query.',
+        description =>
+'Complete bounded collection in stable primary-key order; oversized collections refuse the query.',
     };
     $openapi->{components}{schemas}{SelectoQueryResponse} = {
-        type => 'object', required => [qw(ok data)],
+        type       => 'object',
+        required   => [qw(ok data)],
         properties => {
-            ok => {type => 'boolean', const => JSON::PP::true},
+            ok   => { type => 'boolean', const => JSON::PP::true },
             data => {
-                type => 'object', required => [qw(columns rows subtables)],
+                type       => 'object',
+                required   => [qw(columns rows subtables)],
                 properties => {
-                    meta => {type => 'object', properties => {as_of => {type => 'string',
-                        description => 'Original as_of read clock, when supplied.'}}},
-                    columns => {type => 'array', items => {type => 'string'}},
-                    rows => {type => 'array', items => {oneOf => [{type => 'array'}, {type => 'object'}]}},
-                    limit => {type => 'integer', minimum => 0},
-                    offset => {type => 'integer', minimum => 0},
-                    has_more => {type => 'boolean', description => 'An additional matching row exists after this page.'},
-                    subtables => {type => 'object', additionalProperties => {
-                        '$ref' => '#/components/schemas/SelectoSubtableMetadata',
-                    }},
+                    meta => {
+                        type       => 'object',
+                        properties => {
+                            as_of => {
+                                type        => 'string',
+                                description =>
+                                  'Original as_of read clock, when supplied.'
+                            }
+                        }
+                    },
+                    columns =>
+                      { type => 'array', items => { type => 'string' } },
+                    rows => {
+                        type  => 'array',
+                        items => {
+                            oneOf =>
+                              [ { type => 'array' }, { type => 'object' } ]
+                        }
+                    },
+                    limit    => { type => 'integer', minimum => 0 },
+                    offset   => { type => 'integer', minimum => 0 },
+                    has_more => {
+                        type        => 'boolean',
+                        description =>
+                          'An additional matching row exists after this page.'
+                    },
+                    subtables => {
+                        type                 => 'object',
+                        additionalProperties => {
+                            '$ref' =>
+                              '#/components/schemas/SelectoSubtableMetadata',
+                        }
+                    },
                 },
             },
         },
     };
     $openapi->{paths}{$query_path}{post}{requestBody} = {
         required => JSON::PP::true,
-        content => {
+        content  => {
             'application/json' => {
-                schema => {'$ref' => '#/components/schemas/SelectoQuery'},
+                schema => { '$ref' => '#/components/schemas/SelectoQuery' },
             },
         },
     };
     $openapi->{components}{schemas}{SelectoQuery} = {
-        type => 'object',
+        type                 => 'object',
         additionalProperties => JSON::PP::false,
         description => 'Choose exactly one of select, projection, or view.',
-        properties => {
+        properties  => {
             select => {
-                type => 'array',
+                type  => 'array',
                 items => {
                     oneOf => [
-                        {type => 'string'},
-                        {'$ref' => '#/components/schemas/SelectoSelection'},
-                        {'$ref' => '#/components/schemas/SelectoSubtableSelection'},
+                        { type   => 'string' },
+                        { '$ref' => '#/components/schemas/SelectoSelection' },
+                        {
+                            '$ref' =>
+                              '#/components/schemas/SelectoSubtableSelection'
+                        },
                     ],
                 },
                 maxItems => $self->max_fields,
             },
             projection => {
                 oneOf => [
-                    {type => 'string'},
+                    { type => 'string' },
                     {
-                        type => 'array', items => {type => 'string'},
+                        type     => 'array',
+                        items    => { type => 'string' },
                         maxItems => $self->max_fields,
                     },
                 ],
             },
-            view => {type => 'string'},
-            segment_choices => {type => 'object', additionalProperties => {type => 'string'},
-                description => 'Segment picker choices by group; empty string means explicit Off.'},
+            view            => { type => 'string' },
+            segment_choices => {
+                type                 => 'object',
+                additionalProperties => { type => 'string' },
+                description          =>
+'Segment picker choices by group; empty string means explicit Off.'
+            },
             segments => {
-                type => 'array', items => {type => 'string'},
+                type     => 'array',
+                items    => { type => 'string' },
                 maxItems => $self->max_segments,
             },
-            parameters => {type => 'object'},
-            filters => {
-                type => 'array', maxItems => $self->max_filters,
-                items => {'$ref' => '#/components/schemas/SelectoFilter'},
+            parameters => { type => 'object' },
+            filters    => {
+                type     => 'array',
+                maxItems => $self->max_filters,
+                items    => { '$ref' => '#/components/schemas/SelectoFilter' },
             },
-            ordering => {type => 'string'},
+            ordering => { type => 'string' },
             order_by => {
-                type => 'array', maxItems => $self->max_orders,
-                items => {'$ref' => '#/components/schemas/SelectoOrder'},
+                type     => 'array',
+                maxItems => $self->max_orders,
+                items    => { '$ref' => '#/components/schemas/SelectoOrder' },
             },
             group_by => {
-                type => 'array', minItems => 1, maxItems => $self->max_fields,
-                items => {type => 'string'},
-                description => 'Public groupable fields. Selected and ordered fields must be grouped.',
+                type        => 'array',
+                minItems    => 1,
+                maxItems    => $self->max_fields,
+                items       => { type => 'string' },
+                description =>
+'Public groupable fields. Selected and ordered fields must be grouped.',
             },
             rollup => {
-                type => 'boolean',
-                description => 'Add a subtotal row for each leading run of group_by and a grand total.',
+                type        => 'boolean',
+                description =>
+'Add a subtotal row for each leading run of group_by and a grand total.',
             },
             cube => {
-                type => 'boolean',
-                description => 'Add a subtotal row for every combination of group_by and a grand total.',
+                type        => 'boolean',
+                description =>
+'Add a subtotal row for every combination of group_by and a grand total.',
             },
             grouping_sets => {
-                type => 'array', minItems => 1,
-                items => {type => 'array', items => {type => 'integer', minimum => 0}},
-                description => 'The grouping sets to return, each a list of positions in group_by; '
-                    . 'an empty list is the grand total. With rollup, cube or grouping_sets the result '
-                    . 'gains a last column, grouping: a bit mask, first group highest, with 1 for each '
-                    . 'group a row leaves out.',
+                type     => 'array',
+                minItems => 1,
+                items    => {
+                    type  => 'array',
+                    items => { type => 'integer', minimum => 0 }
+                },
+                description =>
+'The grouping sets to return, each a list of positions in group_by; '
+                  . 'an empty list is the grand total. With rollup, cube or grouping_sets the result '
+                  . 'gains a last column, grouping: a bit mask, first group highest, with 1 for each '
+                  . 'group a row leaves out.',
             },
             limit => {
-                type => 'integer', minimum => 0, maximum => $self->max_limit,
+                type    => 'integer',
+                minimum => 0,
+                maximum => $self->max_limit,
                 default => $self->default_limit,
             },
-            offset => {type => 'integer', minimum => 0, maximum => $self->max_offset, default => 0},
+            offset => {
+                type    => 'integer',
+                minimum => 0,
+                maximum => $self->max_offset,
+                default => 0
+            },
             as_of => {
-                type => 'string',
-                description => 'ISO date or timestamp replacing now for this read only.',
+                type        => 'string',
+                description =>
+                  'ISO date or timestamp replacing now for this read only.',
                 example => '2026-03-15',
             },
             timezone => {
-                type => 'string',
-                description => 'IANA timezone applied to UTC and epoch datetime fields and filters.',
+                type        => 'string',
+                description =>
+'IANA timezone applied to UTC and epoch datetime fields and filters.',
                 example => 'America/New_York',
             },
             row_format => {
-                type => 'string', enum => [qw(arrays objects)], default => 'arrays',
-                description => 'Shape used for root rows and nested subtable rows.',
+                type        => 'string',
+                enum        => [qw(arrays objects)],
+                default     => 'arrays',
+                description =>
+                  'Shape used for root rows and nested subtable rows.',
             },
         },
     };
     $openapi->{components}{schemas}{SelectoSelection} = {
-        type => 'object', additionalProperties => JSON::PP::false,
-        required => ['field'],
-        properties => {
-            field => {type => 'string'},
+        type                 => 'object',
+        additionalProperties => JSON::PP::false,
+        required             => ['field'],
+        properties           => {
+            field => { type => 'string' },
             alias => {
-                type => 'string', pattern => '^[A-Za-z_][A-Za-z0-9_]*$',
+                type    => 'string',
+                pattern => '^[A-Za-z_][A-Za-z0-9_]*$',
             },
             format => {
                 type => 'string',
-                enum => [map { $_->{id} } @{Selecto::DateFormat->choices}],
+                enum => [ map { $_->{id} } @{ Selecto::DateFormat->choices } ],
             },
         },
     };
     $openapi->{components}{schemas}{SelectoSubtableSelection} = {
-        type => 'array', minItems => 1, maxItems => $self->max_fields,
-        description => 'Stable primary-key order; each collection must fit the configured per-parent limit or the request is refused. Successful subtable metadata includes limit and complete=true.',
-        'x-selecto-max-rows-per-parent' => $self->limits->get('max_collection_rows'),
+        type        => 'array',
+        minItems    => 1,
+        maxItems    => $self->max_fields,
+        description =>
+'Stable primary-key order; each collection must fit the configured per-parent limit or the request is refused. Successful subtable metadata includes limit and complete=true.',
+        'x-selecto-max-rows-per-parent' =>
+          $self->limits->get('max_collection_rows'),
         items => {
             oneOf => [
-                {type => 'string'},
-                {'$ref' => '#/components/schemas/SelectoSelection'},
+                { type   => 'string' },
+                { '$ref' => '#/components/schemas/SelectoSelection' },
             ],
         },
     };
     $openapi->{components}{schemas}{SelectoFilter} = {
-        type => 'object', additionalProperties => JSON::PP::false,
-        required => [qw(field op)],
+        type                       => 'object',
+        additionalProperties       => JSON::PP::false,
+        required                   => [qw(field op)],
         'x-selecto-date-shortcuts' => Selecto::DateShortcut->choices,
-        description => 'on matches an absolute local calendar period with inclusive start and exclusive next start; UTC/epoch fields use the query timezone, or else the database session\'s on PostgreSQL (including its DST gap/fold interpretation); SQLite, DuckDB and MySQL/MariaDB retain UTC defaults; date fields accept year/month/day only; as_of does not move it.',
-        allOf => [{
-            if => {properties => {op => {const => 'on'}}, required => ['op']},
-            then => {required => ['value'], properties => {value => {
-                type => 'string', pattern => '^[0-9]{4}(-[0-9]{2}(-[0-9]{2}([T ][0-9]{2}(:[0-9]{2})?)?)?)?$',
-            }}},
-        }],
+        description                =>
+'on matches an absolute local calendar period with inclusive start and exclusive next start; UTC/epoch fields use the query timezone, or else the database session\'s on PostgreSQL (including its DST gap/fold interpretation); SQLite, DuckDB and MySQL/MariaDB retain UTC defaults; date fields accept year/month/day only; as_of does not move it.',
+        allOf => [
+            {
+                if => {
+                    properties => { op => { const => 'on' } },
+                    required   => ['op']
+                },
+                then => {
+                    required   => ['value'],
+                    properties => {
+                        value => {
+                            type    => 'string',
+                            pattern =>
+'^[0-9]{4}(-[0-9]{2}(-[0-9]{2}([T ][0-9]{2}(:[0-9]{2})?)?)?)?$',
+                        }
+                    }
+                },
+            }
+        ],
         properties => {
-            field => {type => 'string'},
-            op => {
+            field => { type => 'string' },
+            op    => {
                 type => 'string',
-                enum => [qw(eq ne gt gte lt lte between date_shortcut on in not_in is_null not_null
-                    starts_with starts_with_ci text_contains text_contains_ci ends_with ends_with_ci)],
+                enum => [
+                    qw(eq ne gt gte lt lte between date_shortcut on in not_in is_null not_null
+                      starts_with starts_with_ci text_contains text_contains_ci ends_with ends_with_ci)
+                ],
             },
-            value => {}, end => {},
+            value => {},
+            end   => {},
         },
     };
     $openapi->{components}{schemas}{SelectoOrder} = {
-        type => 'object', additionalProperties => JSON::PP::false,
-        required => ['field'],
-        properties => {
-            field => {type => 'string'},
+        type                 => 'object',
+        additionalProperties => JSON::PP::false,
+        required             => ['field'],
+        properties           => {
+            field     => { type => 'string' },
             direction => {
-                type => 'string', enum => [qw(asc desc)], default => 'asc',
+                type    => 'string',
+                enum    => [qw(asc desc)],
+                default => 'asc',
             },
         },
     };
     my $write_path = $api->base_path . '/write';
-    $openapi->{paths}{$write_path}{post}{summary} = 'Run a governed domain write';
+    $openapi->{paths}{$write_path}{post}{summary} =
+      'Run a governed domain write';
     $openapi->{paths}{$write_path}{post}{requestBody} = {
         required => JSON::PP::true,
-        content => {'application/json' => {
-            schema => {'$ref' => '#/components/schemas/SelectoWrite'},
-        }},
+        content  => {
+            'application/json' => {
+                schema => { '$ref' => '#/components/schemas/SelectoWrite' },
+            }
+        },
     };
     $openapi->{components}{schemas}{SelectoWrite} = {
-        type => 'object', additionalProperties => JSON::PP::false,
-        required => ['operation'],
-        properties => {
-            operation => {type => 'string', enum => [qw(insert update upsert delete)]},
+        type                 => 'object',
+        additionalProperties => JSON::PP::false,
+        required             => ['operation'],
+        properties           => {
+            operation =>
+              { type => 'string', enum => [qw(insert update upsert delete)] },
             assignments => {
-                type => 'object',
-                description => 'Root fields and values permitted by writes.fields.',
+                type        => 'object',
+                description =>
+                  'Root fields and values permitted by writes.fields.',
             },
             filters => {
-                type => 'array', maxItems => $self->max_filters,
-                items => {'$ref' => '#/components/schemas/SelectoWriteFilter'},
+                type     => 'array',
+                maxItems => $self->max_filters,
+                items    =>
+                  { '$ref' => '#/components/schemas/SelectoWriteFilter' },
             },
             expected_count => {
-                type => 'integer', minimum => 1, maximum => $self->max_write_count,
+                type    => 'integer',
+                minimum => 1,
+                maximum => $self->max_write_count,
                 default => 1,
             },
-            returning => {type => 'array', items => {type => 'string'}},
-            conflict_target => {type => 'array', minItems => 1, items => {type => 'string'}},
-            upsert_update_fields => {type => 'array', minItems => 1, items => {type => 'string'}},
-            row_revision => {type => ['string', 'number', 'null'],
-                description => 'The row revision returned by a row/resource read. Applies to update and delete.'},
+            returning => { type => 'array', items => { type => 'string' } },
+            conflict_target =>
+              { type => 'array', minItems => 1, items => { type => 'string' } },
+            upsert_update_fields =>
+              { type => 'array', minItems => 1, items => { type => 'string' } },
+            row_revision => {
+                type        => [ 'string', 'number', 'null' ],
+                description =>
+'The row revision returned by a row/resource read. Applies to update and delete.'
+            },
         },
     };
     $openapi->{components}{schemas}{SelectoWriteFilter} = {
-        type => 'object', additionalProperties => JSON::PP::false,
-        required => [qw(field op)],
-        properties => {
-            field => {type => 'string'},
-            op => {type => 'string', enum => [qw(eq ne gt gte lt lte in is_null not_null)]},
+        type                 => 'object',
+        additionalProperties => JSON::PP::false,
+        required             => [qw(field op)],
+        properties           => {
+            field => { type => 'string' },
+            op    => {
+                type => 'string',
+                enum => [qw(eq ne gt gte lt lte in is_null not_null)]
+            },
             value => {},
         },
     };
-    my $row_versioned = $self->_row_versioned($api->{_source_domain});
-    $self->_describe_aggregate_version($api) if $self->versioner || $row_versioned;
+    my $row_versioned = $self->_row_versioned( $api->{_source_domain} );
+    $self->_describe_aggregate_version($api)
+      if $self->versioner || $row_versioned;
+
     if ($row_versioned) {
         my $fields = $openapi->{'x-selecto'}{fields};
-        push @$fields, {path => 'aggregate_version', type => 'string', label => 'Aggregate Version'}
-            unless grep { $_->{path} eq 'aggregate_version' } @$fields;
-        $openapi->{paths}{$write_path}{post}{parameters} = [{
-            in => 'header', name => 'If-Match', required => JSON::PP::false,
-            schema => {type => 'string'},
-            description => 'One strong quoted row_revision for update/delete; must agree with a body token. Wildcards, weak tags and tag lists are refused.',
-        }];
-        $openapi->{paths}{$write_path}{post}{responses}{412} = {description => 'stale_revision: the row changed or is unavailable'};
-        $openapi->{paths}{$write_path}{post}{responses}{428} = {description => 'row_revision_required: supply If-Match or body row_revision'};
-        if ($api->resources) {
-            $openapi->{paths}{$api->base_path . '/resources/{id}'}{get}{responses}{200}{headers}{ETag}{description}
-                = 'The row revision as a strong quoted tag, when its characters are ETag-safe';
+        push @$fields,
+          {
+            path  => 'aggregate_version',
+            type  => 'string',
+            label => 'Aggregate Version'
+          }
+          unless grep { $_->{path} eq 'aggregate_version' } @$fields;
+        $openapi->{paths}{$write_path}{post}{parameters} = [
+            {
+                in          => 'header',
+                name        => 'If-Match',
+                required    => JSON::PP::false,
+                schema      => { type => 'string' },
+                description =>
+'One strong quoted row_revision for update/delete; must agree with a body token. Wildcards, weak tags and tag lists are refused.',
+            }
+        ];
+        $openapi->{paths}{$write_path}{post}{responses}{412} = { description =>
+              'stale_revision: the row changed or is unavailable' };
+        $openapi->{paths}{$write_path}{post}{responses}{428} = { description =>
+              'row_revision_required: supply If-Match or body row_revision' };
+        if ( $api->resources ) {
+            $openapi->{paths}{ $api->base_path . '/resources/{id}' }{get}
+              {responses}{200}{headers}{ETag}{description} =
+'The row revision as a strong quoted tag, when its characters are ETag-safe';
         }
     }
     return $api;
 }
 
 my %GOVERNED_WRITE_PROPERTIES = map { $_ => 1 } qw(
-    operation assignments filters expected_count returning conflict_target
-    upsert_update_fields relationships
+  operation assignments filters expected_count returning conflict_target
+  upsert_update_fields relationships
 );
 my %WRITE_OPERATIONS = map { $_ => 1 } qw(insert update upsert delete);
+
 # Names each SelectoWrite schema received from describe_write_property, so a
 # host may describe its own property again but never replace one the API set.
-Hash::Util::FieldHash::fieldhash(my %HOST_WRITE_PROPERTIES);
+Hash::Util::FieldHash::fieldhash( my %HOST_WRITE_PROPERTIES );
 
 # A host write handler's own request property beside the governed contract
 # (an order's vehicles, say), published on the SelectoWrite schema so API
 # consoles can offer it. The host's handler still owns its validation.
-sub describe_write_property ($self, $api, $name, $schema, %options) {
+sub describe_write_property ( $self, $api, $name, $schema, %options ) {
     my $openapi = $api->openapi_document;
-    my $write = $openapi->{components}{schemas}{SelectoWrite};
-    Selecto::Error->throw('invalid_api_host', 'describe_openapi must run before describe_write_property')
-        unless ref($write) eq 'HASH' && ref($write->{properties}) eq 'HASH';
-    Selecto::Error->throw('invalid_api_host', 'write property name must be an identifier', {name => $name})
-        unless defined($name) && !ref($name) && $name =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
-    Selecto::Error->throw('invalid_api_host', "write property $name is part of the governed request")
-        if $GOVERNED_WRITE_PROPERTIES{$name};
-    Selecto::Error->throw('invalid_api_host', "write property $name is already part of the write schema")
-        if exists $write->{properties}{$name} && !$HOST_WRITE_PROPERTIES{$write}{$name};
-    Selecto::Error->throw('invalid_api_host', 'write property schema must be an object')
-        unless ref($schema) eq 'HASH';
+    my $write   = $openapi->{components}{schemas}{SelectoWrite};
+    Selecto::Error->throw( 'invalid_api_host',
+        'describe_openapi must run before describe_write_property' )
+      unless ref($write) eq 'HASH' && ref( $write->{properties} ) eq 'HASH';
+    Selecto::Error->throw(
+        'invalid_api_host',
+        'write property name must be an identifier',
+        { name => $name }
+      )
+      unless defined($name)
+      && !ref($name)
+      && $name =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+    Selecto::Error->throw( 'invalid_api_host',
+        "write property $name is part of the governed request" )
+      if $GOVERNED_WRITE_PROPERTIES{$name};
+    Selecto::Error->throw( 'invalid_api_host',
+        "write property $name is already part of the write schema" )
+      if exists $write->{properties}{$name}
+      && !$HOST_WRITE_PROPERTIES{$write}{$name};
+    Selecto::Error->throw( 'invalid_api_host',
+        'write property schema must be an object' )
+      unless ref($schema) eq 'HASH';
     my %property = %$schema;
-    if (defined(my $operations = $options{operations})) {
-        Selecto::Error->throw('invalid_api_host', 'write property operations must be write operations')
-            unless ref($operations) eq 'ARRAY' && @$operations
-                && !grep { !defined($_) || ref($_) || !$WRITE_OPERATIONS{$_} } @$operations;
+
+    if ( defined( my $operations = $options{operations} ) ) {
+        Selecto::Error->throw( 'invalid_api_host',
+            'write property operations must be write operations' )
+          unless ref($operations) eq 'ARRAY'
+          && @$operations
+          && !grep { !defined($_) || ref($_) || !$WRITE_OPERATIONS{$_} }
+          @$operations;
         $property{'x-selecto-operations'} = [@$operations];
     }
-    if (defined(my $examples = $options{examples})) {
-        Selecto::Error->throw('invalid_api_host', 'write property examples are keyed by operation')
-            unless ref($examples) eq 'HASH' && !grep { !$WRITE_OPERATIONS{$_} } keys %$examples;
+    if ( defined( my $examples = $options{examples} ) ) {
+        Selecto::Error->throw( 'invalid_api_host',
+            'write property examples are keyed by operation' )
+          unless ref($examples) eq 'HASH' && !grep { !$WRITE_OPERATIONS{$_} }
+          keys %$examples;
         $property{'x-selecto-examples'} = {%$examples};
     }
-    if (defined(my $choices = $options{choices})) {
-        Selecto::Error->throw('invalid_api_host', 'write property choices are {label, value} examples')
-            unless ref($choices) eq 'ARRAY' && !grep {
-                ref($_) ne 'HASH' || !defined($_->{label}) || ref($_->{label}) || !length($_->{label})
-                    || !exists($_->{value}) || keys(%$_) != 2
-            } @$choices;
-        $property{'x-selecto-example-choices'} = [map { +{%$_} } @$choices];
+    if ( defined( my $choices = $options{choices} ) ) {
+        Selecto::Error->throw( 'invalid_api_host',
+            'write property choices are {label, value} examples' )
+          unless ref($choices) eq 'ARRAY' && !grep {
+                 ref($_) ne 'HASH'
+              || !defined( $_->{label} )
+              || ref( $_->{label} )
+              || !length( $_->{label} )
+              || !exists( $_->{value} )
+              || keys(%$_) != 2
+          } @$choices;
+        $property{'x-selecto-example-choices'} = [ map { +{%$_} } @$choices ];
     }
-    if (defined(my $replaces = $options{replaces})) {
-        my $columns = ref($api->domain->{source}) eq 'HASH' ? $api->domain->{source}{columns} : undef;
-        Selecto::Error->throw('invalid_api_host', 'write property replaces root domain fields')
-            unless ref($replaces) eq 'ARRAY' && @$replaces && ref($columns) eq 'HASH'
-                && !grep { !defined($_) || ref($_) || !exists($columns->{$_}) } @$replaces;
+    if ( defined( my $replaces = $options{replaces} ) ) {
+        my $columns =
+          ref( $api->domain->{source} ) eq 'HASH'
+          ? $api->domain->{source}{columns}
+          : undef;
+        Selecto::Error->throw( 'invalid_api_host',
+            'write property replaces root domain fields' )
+          unless ref($replaces) eq 'ARRAY'
+          && @$replaces
+          && ref($columns) eq 'HASH'
+          && !grep { !defined($_) || ref($_) || !exists( $columns->{$_} ) }
+          @$replaces;
+
         # The published document lists only public fields; naming a withheld
         # one here would publish it.
         my $domain = $api->{_source_domain};
-        if (my ($withheld) = grep { !$domain->field_is_public($_) } @$replaces) {
-            Selecto::Error->throw('invalid_api_host', 'write property replaces only public fields',
-                {field => "$withheld"});
+        if (
+            my ($withheld) =
+            grep { !$domain->field_is_public($_) } @$replaces
+          )
+        {
+            Selecto::Error->throw(
+                'invalid_api_host',
+                'write property replaces only public fields',
+                { field => "$withheld" }
+            );
         }
         $property{'x-selecto-replaces'} = [@$replaces];
     }
-    $property{description} = "$options{description}" if defined $options{description};
+    $property{description} = "$options{description}"
+      if defined $options{description};
     $write->{properties}{$name} = \%property;
     $HOST_WRITE_PROPERTIES{$write}{$name} = 1;
     return $api;
@@ -1272,81 +1802,98 @@ sub describe_write_property ($self, $api, $name, $schema, %options) {
 
 # The virtual aggregate_version column: selectable on queries and returned by
 # resource reads, never filterable, sortable or writable.
-sub _describe_aggregate_version ($self, $api) {
+sub _describe_aggregate_version ( $self, $api ) {
     my $source = $api->domain->{source};
-    return unless ref($source) eq 'HASH' && ref($source->{columns}) eq 'HASH'
-        && !exists($source->{columns}{aggregate_version});
-    push @{$source->{fields}}, 'aggregate_version';
+    return
+         unless ref($source) eq 'HASH'
+      && ref( $source->{columns} ) eq 'HASH'
+      && !exists( $source->{columns}{aggregate_version} );
+    push @{ $source->{fields} }, 'aggregate_version';
     $source->{columns}{aggregate_version} = {
-        type => 'string', label => 'Aggregate Version',
-        read_only => JSON::PP::true,
+        type       => 'string',
+        label      => 'Aggregate Version',
+        read_only  => JSON::PP::true,
         filterable => JSON::PP::false,
-        sortable => JSON::PP::false,
+        sortable   => JSON::PP::false,
     };
-    my $hidden = ($api->domain->{components} //= {})->{filter_picker_hidden_paths} //= [];
-    push @$hidden, 'aggregate_version' unless grep { ($_ // '') eq 'aggregate_version' } @$hidden;
+    my $hidden =
+      ( $api->domain->{components} //= {} )->{filter_picker_hidden_paths} //=
+      [];
+    push @$hidden, 'aggregate_version'
+      unless grep { ( $_ // '' ) eq 'aggregate_version' } @$hidden;
 }
 
-sub _write_filters ($self, $domain, $filters) {
-    Selecto::Error->throw('invalid_api_write', 'filters must be an array')
-        unless ref($filters) eq 'ARRAY';
-    Selecto::Error->throw('invalid_api_write', 'Too many filters')
-        if @$filters > $self->max_filters;
+sub _write_filters ( $self, $domain, $filters ) {
+    Selecto::Error->throw( 'invalid_api_write', 'filters must be an array' )
+      unless ref($filters) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_api_write', 'Too many filters' )
+      if @$filters > $self->max_filters;
     my @expressions;
     for my $filter (@$filters) {
-        _write_object($filter, 'write filter');
-        _write_reject_unknown($filter, [qw(field op value)], 'write filter');
-        my $field = _write_required_string($filter->{field}, 'write filter field');
+        _write_object( $filter, 'write filter' );
+        _write_reject_unknown( $filter, [qw(field op value)], 'write filter' );
+        my $field =
+          _write_required_string( $filter->{field}, 'write filter field' );
         Selecto::Error->throw(
-            'invalid_api_write', 'write filters must use root domain fields',
-            {field => $field},
+            'invalid_api_write',
+            'write filters must use root domain fields',
+            { field => $field },
         ) if $field =~ /\./;
-        _public_field_definition($domain, $field);
-        my $operator = lc _write_required_string($filter->{op}, 'write filter operator');
+        _public_field_definition( $domain, $field );
+        my $operator =
+          lc _write_required_string( $filter->{op}, 'write filter operator' );
         my $operand = Selecto::Expression->field($field);
-        if ($operator eq 'is_null' || $operator eq 'not_null') {
-            push @expressions, Selecto::Expression->can($operator)->(
-                'Selecto::Expression', $operand,
-            );
+        if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
+            push @expressions,
+              Selecto::Expression->can($operator)
+              ->( 'Selecto::Expression', $operand, );
             next;
         }
-        if ($operator eq 'in') {
+        if ( $operator eq 'in' ) {
             my $values = $filter->{value};
-            Selecto::Error->throw(
-                'invalid_api_write', 'in filter value must be a non-empty array',
+            Selecto::Error->throw( 'invalid_api_write',
+                'in filter value must be a non-empty array',
             ) unless ref($values) eq 'ARRAY' && @$values;
-            Selecto::Error->throw('invalid_api_write', 'Too many in filter values')
-                if @$values > $self->max_filter_values;
+            Selecto::Error->throw( 'invalid_api_write',
+                'Too many in filter values' )
+              if @$values > $self->max_filter_values;
             my $total = 0;
             for my $value (@$values) {
-                $total += $self->limits->check_bytes('max_value_bytes', _write_value($value, 'in filter item'), 'invalid_api_write', 'in filter item');
-                $self->limits->check_count('max_parameter_bytes', $total, 'invalid_api_write', 'in filter bytes');
+                $total +=
+                  $self->limits->check_bytes( 'max_value_bytes',
+                    _write_value( $value, 'in filter item' ),
+                    'invalid_api_write', 'in filter item' );
+                $self->limits->check_count(
+                    'max_parameter_bytes', $total,
+                    'invalid_api_write',   'in filter bytes'
+                );
             }
-            push @expressions, Selecto::Expression->in(
-                $operand,
-                [map { _write_value($_, 'in filter value') } @$values],
-            );
+            push @expressions,
+              Selecto::Expression->in( $operand,
+                [ map { _write_value( $_, 'in filter value' ) } @$values ],
+              );
             next;
         }
-        Selecto::Error->throw(
-            'invalid_api_write', "Unsupported write filter operator $operator",
+        Selecto::Error->throw( 'invalid_api_write',
+            "Unsupported write filter operator $operator",
         ) unless $operator =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/;
-        push @expressions, Selecto::Expression->can($operator)->(
+        push @expressions,
+          Selecto::Expression->can($operator)->(
             'Selecto::Expression', $operand,
-            _write_value($filter->{value}, 'write filter value'),
-        );
+            _write_value( $filter->{value}, 'write filter value' ),
+          );
     }
     return @expressions;
 }
 
-sub _write_value ($value, $label) {
+sub _write_value ( $value, $label ) {
     return $value ? 1 : 0 if blessed($value) && JSON::PP::is_bool($value);
-    Selecto::Error->throw('invalid_api_write', "$label must be a JSON scalar")
-        if ref($value);
+    Selecto::Error->throw( 'invalid_api_write', "$label must be a JSON scalar" )
+      if ref($value);
     return $value;
 }
 
-sub _required_write_value_missing ($assignments, $field) {
+sub _required_write_value_missing ( $assignments, $field ) {
     return 1 unless exists $assignments->{$field};
     my $value = $assignments->{$field};
     return 1 unless defined $value;
@@ -1354,54 +1901,67 @@ sub _required_write_value_missing ($assignments, $field) {
     return 0;
 }
 
-sub _write_assignment_value ($value, $field, $definition) {
-    my $normalized = _write_value($value, "assignment $field");
+sub _write_assignment_value ( $value, $field, $definition ) {
+    my $normalized = _write_value( $value, "assignment $field" );
     return $normalized unless defined $normalized;
-    my $type = lc($definition->{type} // 'string');
-    if ($type eq 'date') {
-        my ($year, $month, $day) = "$normalized" =~ /\A(\d{4})-(\d{2})-(\d{2})\z/;
-        my @days = (0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31);
-        $days[2] = 29 if defined($year)
-            && ($year % 400 == 0 || ($year % 4 == 0 && $year % 100 != 0));
+    my $type = lc( $definition->{type} // 'string' );
+    if ( $type eq 'date' ) {
+        my ( $year, $month, $day ) =
+          "$normalized" =~ /\A(\d{4})-(\d{2})-(\d{2})\z/;
+        my @days = ( 0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 );
+        $days[2] = 29
+          if defined($year)
+          && ( $year % 400 == 0 || ( $year % 4 == 0 && $year % 100 != 0 ) );
         Selecto::Error->throw(
             'invalid_api_write',
             "assignment $field must be an ISO date (YYYY-MM-DD) or null",
-            {field => $field, type => $type, expected => 'YYYY-MM-DD or null'},
-        ) unless defined($year) && $month >= 1 && $month <= 12
-            && $day >= 1 && $day <= $days[$month];
+            {
+                field    => $field,
+                type     => $type,
+                expected => 'YYYY-MM-DD or null'
+            },
+          )
+          unless defined($year)
+          && $month >= 1
+          && $month <= 12
+          && $day >= 1
+          && $day <= $days[$month];
     }
     return $normalized;
 }
 
-sub _write_object ($value, $label) {
-    Selecto::Error->throw('invalid_api_write', "$label must be an object")
-        unless ref($value) eq 'HASH';
+sub _write_object ( $value, $label ) {
+    Selecto::Error->throw( 'invalid_api_write', "$label must be an object" )
+      unless ref($value) eq 'HASH';
     return $value;
 }
 
-sub _write_reject_unknown ($value, $allowed, $label) {
-    my %allowed = map { $_ => 1 } @$allowed;
+sub _write_reject_unknown ( $value, $allowed, $label ) {
+    my %allowed = map       { $_ => 1 } @$allowed;
     my @unknown = sort grep { !$allowed{$_} } keys %$value;
     Selecto::Error->throw(
-        'invalid_api_write', "$label contains unsupported properties",
-        {properties => \@unknown},
+        'invalid_api_write',
+        "$label contains unsupported properties",
+        { properties => \@unknown },
     ) if @unknown;
 }
 
-sub _write_required_string ($value, $label) {
-    Selecto::Error->throw('invalid_api_write', "$label must be a non-empty string")
-        if !defined($value) || ref($value) || "$value" eq '';
+sub _write_required_string ( $value, $label ) {
+    Selecto::Error->throw( 'invalid_api_write',
+        "$label must be a non-empty string" )
+      if !defined($value) || ref($value) || "$value" eq '';
     return "$value";
 }
 
-sub _write_string_array ($value, $label, $maximum, $required = 0) {
-    Selecto::Error->throw('invalid_api_write', "$label must be an array")
-        unless ref($value) eq 'ARRAY';
-    Selecto::Error->throw('invalid_api_write', "$label must not be empty")
-        if $required && !@$value;
-    Selecto::Error->throw('invalid_api_write', "Too many $label entries")
-        if @$value > $maximum;
-    my @fields = map { _write_required_string($_, "$label entry") } @$value;
+sub _write_string_array ( $value, $label, $maximum, $required = 0 ) {
+    Selecto::Error->throw( 'invalid_api_write', "$label must be an array" )
+      unless ref($value) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_api_write', "$label must not be empty" )
+      if $required && !@$value;
+    Selecto::Error->throw( 'invalid_api_write', "Too many $label entries" )
+      if @$value > $maximum;
+    my @fields = map { _write_required_string( $_, "$label entry" ) } @$value;
+
     # Conflict targets have an exact ordered identity. Preserve duplicates so
     # the common governed-write validator refuses them instead of silently
     # turning the request into a different, declared target.
@@ -1410,341 +1970,455 @@ sub _write_string_array ($value, $label, $maximum, $required = 0) {
     return grep { !$seen{$_}++ } @fields;
 }
 
-sub _write_bounded_integer ($value, $label, $minimum, $maximum) {
-    Selecto::Error->throw('invalid_api_write', "$label must be an integer")
-        unless defined($value) && !ref($value) && "$value" =~ /\A\d+\z/;
+sub _write_bounded_integer ( $value, $label, $minimum, $maximum ) {
+    Selecto::Error->throw( 'invalid_api_write', "$label must be an integer" )
+      unless defined($value) && !ref($value) && "$value" =~ /\A\d+\z/;
     my $integer = int($value);
-    Selecto::Error->throw('invalid_api_write', "$label is below its minimum")
-        if $integer < $minimum;
-    Selecto::Error->throw('invalid_api_write', "$label exceeds its maximum")
-        if defined($maximum) && $integer > $maximum;
+    Selecto::Error->throw( 'invalid_api_write', "$label is below its minimum" )
+      if $integer < $minimum;
+    Selecto::Error->throw( 'invalid_api_write', "$label exceeds its maximum" )
+      if defined($maximum) && $integer > $maximum;
     return $integer;
 }
 
 # Public API write grants. Both fail closed: a missing grant is the strict
 # default (one row, no returning) and a malformed grant admits nothing.
-sub _api_count_granted ($spec, $count) {
+sub _api_count_granted ( $spec, $count ) {
     return $count == 1 unless defined $spec->{expected_cardinality};
     my $bounds = eval {
-        Selecto::Write::Policy->cardinality_bounds($spec->{expected_cardinality});
+        Selecto::Write::Policy->cardinality_bounds(
+            $spec->{expected_cardinality} );
     };
-    Selecto::Error->throw('invalid_api_write', 'operation expected_cardinality grant is invalid')
-        unless ref($bounds) eq 'ARRAY';
-    my ($minimum, $maximum) = @$bounds;
-    return $count >= $minimum && (!defined($maximum) || $count <= $maximum);
+    Selecto::Error->throw( 'invalid_api_write',
+        'operation expected_cardinality grant is invalid' )
+      unless ref($bounds) eq 'ARRAY';
+    my ( $minimum, $maximum ) = @$bounds;
+    return $count >= $minimum && ( !defined($maximum) || $count <= $maximum );
 }
 
-sub _api_returning_ungranted ($spec, $fields) {
+sub _api_returning_ungranted ( $spec, $fields ) {
     return () unless @$fields;
-    my $grant = eval { Selecto::Write::Policy->normalize_returning($spec->{returning}) };
-    Selecto::Error->throw('invalid_api_write', 'operation returning grant is invalid')
-        unless defined $grant;
+    my $grant =
+      eval { Selecto::Write::Policy->normalize_returning( $spec->{returning} ) };
+    Selecto::Error->throw( 'invalid_api_write',
+        'operation returning grant is invalid' )
+      unless defined $grant;
     return () if !ref($grant) && $grant eq 'all';
-    my %granted = ref($grant) eq 'ARRAY' ? map { ($_ => 1) } @$grant : ();
+    my %granted = ref($grant) eq 'ARRAY' ? map { ( $_ => 1 ) } @$grant : ();
     return grep { !$granted{$_} } @$fields;
 }
 
-sub _filters ($self, $domain, $filters) {
-    Selecto::Error->throw('invalid_api_query', 'filters must be an array')
-        unless ref($filters) eq 'ARRAY';
-    Selecto::Error->throw('invalid_api_query', 'Too many filters')
-        if @$filters > $self->max_filters;
+sub _filters ( $self, $domain, $filters ) {
+    Selecto::Error->throw( 'invalid_api_query', 'filters must be an array' )
+      unless ref($filters) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_api_query', 'Too many filters' )
+      if @$filters > $self->max_filters;
     my $leaves = 0;
-    return map { $self->_filter_entry($domain, $_, 0, \$leaves) } @$filters;
+    return map { $self->_filter_entry( $domain, $_, 0, \$leaves ) } @$filters;
 }
 
 # One filter, or (filter_groups) an {any => [...]} or {all => [...]} group of
 # filters and groups. Every leaf counts against max_filters.
-sub _filter_entry ($self, $domain, $filter, $depth, $leaves) {
-    if ($self->filter_groups && _is_filter_group($filter)) {
-        _reject_unknown($filter, [qw(any all)], 'filter group');
+sub _filter_entry ( $self, $domain, $filter, $depth, $leaves ) {
+    if ( $self->filter_groups && _is_filter_group($filter) ) {
+        _reject_unknown( $filter, [qw(any all)], 'filter group' );
         my $conjunction = exists $filter->{any} ? 'any' : 'all';
-        my $members = $filter->{$conjunction};
-        Selecto::Error->throw('invalid_api_query', 'filter group must be a non-empty array')
-            unless ref($members) eq 'ARRAY' && @$members;
-        Selecto::Error->throw('invalid_api_query', 'filter groups are nested too deeply')
-            if $depth >= $self->max_filter_depth;
-        my @expressions = map { $self->_filter_entry($domain, $_, $depth + 1, $leaves) } @$members;
+        my $members     = $filter->{$conjunction};
+        Selecto::Error->throw( 'invalid_api_query',
+            'filter group must be a non-empty array' )
+          unless ref($members) eq 'ARRAY' && @$members;
+        Selecto::Error->throw( 'invalid_api_query',
+            'filter groups are nested too deeply' )
+          if $depth >= $self->max_filter_depth;
+        my @expressions =
+          map { $self->_filter_entry( $domain, $_, $depth + 1, $leaves ) }
+          @$members;
         return $expressions[0] if @expressions == 1;
-        return Selecto::Expression->$conjunction(\@expressions);
+        return Selecto::Expression->$conjunction( \@expressions );
     }
-    Selecto::Error->throw('invalid_api_query', 'Too many filters')
-        if ++$$leaves > $self->max_filters;
-    return $self->_filter_leaf($domain, $filter);
+    Selecto::Error->throw( 'invalid_api_query', 'Too many filters' )
+      if ++$$leaves > $self->max_filters;
+    return $self->_filter_leaf( $domain, $filter );
 }
 
-sub _filter_leaf ($self, $domain, $filter) {
-    _object($filter, 'filter');
-    return $self->_derived_group_leaf($domain, $filter)
-        if $self->explorer_extensions && exists $filter->{format};
-    _reject_unknown($filter, [qw(field op value end)], 'filter');
-    my $field = _required_string($filter->{field}, 'filter field');
-    my $operator = lc _required_string($filter->{op}, 'filter operator');
-    my $choice = $domain->components->{filter_choices}{$field};
+sub _filter_leaf ( $self, $domain, $filter ) {
+    _object( $filter, 'filter' );
+    return $self->_derived_group_leaf( $domain, $filter )
+      if $self->explorer_extensions && exists $filter->{format};
+    _reject_unknown( $filter, [qw(field op value end)], 'filter' );
+    my $field       = _required_string( $filter->{field}, 'filter field' );
+    my $operator    = lc _required_string( $filter->{op}, 'filter operator' );
+    my $choice      = $domain->components->{filter_choices}{$field};
     my $conditional = ref($choice) eq 'HASH' ? $choice->{conditional} : undef;
-    if (ref($conditional) eq 'HASH') {
-        Selecto::Error->throw('invalid_api_query',
-            "Unsupported filter operator $operator")
-            unless $operator =~ /\A(?:eq|ne|in|not_in|is_null|not_null)\z/;
-        my $definition = $domain->resolve($conditional->{present_field});
-        my $present = $self->_query_filter_expression(
-            $filter, $operator, $definition,
-            Selecto::Expression->field($conditional->{present_field}),
-        );
-        my $absent = $self->_query_filter_expression(
-            $filter, $operator, $definition,
-            Selecto::Expression->field($conditional->{absent_field}),
-        );
+    if ( ref($conditional) eq 'HASH' ) {
+        Selecto::Error->throw( 'invalid_api_query',
+            "Unsupported filter operator $operator" )
+          unless $operator =~ /\A(?:eq|ne|in|not_in|is_null|not_null)\z/;
+        my $definition = $domain->resolve( $conditional->{present_field} );
+        my $present =
+          $self->_query_filter_expression( $filter, $operator, $definition,
+            Selecto::Expression->field( $conditional->{present_field} ),
+          );
+        my $absent =
+          $self->_query_filter_expression( $filter, $operator, $definition,
+            Selecto::Expression->field( $conditional->{absent_field} ),
+          );
+
         # A choice filter may read internal fields, but only through the
         # choices the domain declares: any other value, or a null test,
         # would probe their values.
-        if (grep { !$domain->field_is_public($conditional->{$_}) }
-            qw(when_field present_field absent_field)) {
-            my %declared = map { ("$_->{value}" => 1) } @{$choice->{choices} // []};
-            my @values = $operator =~ /\A(?:in|not_in)\z/
-                ? @{$filter->{value}} : ($filter->{value});
+        if ( grep { !$domain->field_is_public( $conditional->{$_} ) }
+            qw(when_field present_field absent_field) )
+        {
+            my %declared =
+              map { ( "$_->{value}" => 1 ) } @{ $choice->{choices} // [] };
+            my @values =
+              $operator =~ /\A(?:in|not_in)\z/
+              ? @{ $filter->{value} }
+              : ( $filter->{value} );
             Selecto::Error->throw(
-                'field_not_public', 'Filter value is not a declared choice',
-                {field => "$field"},
-            ) if $operator =~ /\A(?:is_null|not_null)\z/
-                || grep { !defined($_) || ref($_) || !$declared{"$_"} } @values;
+                'field_not_public',
+                'Filter value is not a declared choice',
+                { field => "$field" },
+              )
+              if $operator =~ /\A(?:is_null|not_null)\z/
+              || grep { !defined($_) || ref($_) || !$declared{"$_"} } @values;
         }
-        my $when = Selecto::Expression->field($conditional->{when_field});
-        return Selecto::Expression->any([
-            Selecto::Expression->all([
-                Selecto::Expression->not_null($when), $present,
-            ]),
-            Selecto::Expression->all([
-                Selecto::Expression->is_null($when), $absent,
-            ]),
-        ]);
+        my $when = Selecto::Expression->field( $conditional->{when_field} );
+        return Selecto::Expression->any(
+            [
+                Selecto::Expression->all(
+                    [ Selecto::Expression->not_null($when), $present, ]
+                ),
+                Selecto::Expression->all(
+                    [ Selecto::Expression->is_null($when), $absent, ]
+                ),
+            ]
+        );
     }
-    my $definition = _visible_field_definition($domain, $field, 'filter');
-    my $operand = $definition->{type} eq 'epoch_datetime' && $operator ne 'on'
-        ? Selecto::Expression->epoch_datetime($field)
-        : Selecto::Expression->field($field);
-    return $self->_query_filter_expression(
-        $filter, $operator, $definition, $operand,
-    );
+    my $definition = _visible_field_definition( $domain, $field, 'filter' );
+    my $operand =
+      $definition->{type} eq 'epoch_datetime' && $operator ne 'on'
+      ? Selecto::Expression->epoch_datetime($field)
+      : Selecto::Expression->field($field);
+    return $self->_query_filter_expression( $filter, $operator, $definition,
+        $operand, );
 }
 
 # explorer_extensions: {field, format, op => eq|is_null, value}, the field's
 # value in a group format (Selecto::DateFormat) equals value, or is null.
-sub _derived_group_leaf ($self, $domain, $filter) {
-    _reject_unknown($filter, [qw(field format op value)], 'filter');
-    my $field = _required_string($filter->{field}, 'filter field');
-    my $operator = lc _required_string($filter->{op}, 'filter operator');
-    my $definition = _visible_field_definition($domain, $field, 'filter');
-    my $expression = $self->_formatted_field($definition, $field,
-        _required_string($filter->{format}, 'filter format'));
-    if ($operator eq 'is_null') {
-        Selecto::Error->throw('invalid_api_query', 'is_null takes no value') if exists $filter->{value};
+sub _derived_group_leaf ( $self, $domain, $filter ) {
+    _reject_unknown( $filter, [qw(field format op value)], 'filter' );
+    my $field      = _required_string( $filter->{field}, 'filter field' );
+    my $operator   = lc _required_string( $filter->{op}, 'filter operator' );
+    my $definition = _visible_field_definition( $domain, $field, 'filter' );
+    my $expression = $self->_formatted_field( $definition, $field,
+        _required_string( $filter->{format}, 'filter format' ) );
+    if ( $operator eq 'is_null' ) {
+        Selecto::Error->throw( 'invalid_api_query', 'is_null takes no value' )
+          if exists $filter->{value};
         return Selecto::Expression->is_null($expression);
     }
-    Selecto::Error->throw('invalid_api_query', 'derived group filters use eq or is_null')
-        unless $operator eq 'eq';
+    Selecto::Error->throw( 'invalid_api_query',
+        'derived group filters use eq or is_null' )
+      unless $operator eq 'eq';
     my $value = $filter->{value};
-    Selecto::Error->throw('invalid_api_query', 'derived group filter value must be a string')
-        if !defined($value) || ref($value);
-    return Selecto::Expression->eq($expression, "$value");
+    Selecto::Error->throw( 'invalid_api_query',
+        'derived group filter value must be a string' )
+      if !defined($value) || ref($value);
+    return Selecto::Expression->eq( $expression, "$value" );
 }
 
 # datetime_format of a temporal field; instants convert to the explorer zone.
-sub _formatted_field ($self, $definition, $field, $format) {
-    Selecto::Error->throw('invalid_api_query', 'format is not available', {format => $format})
-        unless Selecto::DateFormat::valid($format);
+sub _formatted_field ( $self, $definition, $field, $format ) {
+    Selecto::Error->throw(
+        'invalid_api_query',
+        'format is not available',
+        { format => $format }
+    ) unless Selecto::DateFormat::valid($format);
     my $type = $definition->{type} // '';
-    Selecto::Error->throw('invalid_api_query', 'format requires a date or time field',
-        {field => $field, format => $format}) unless $type =~ /(?:date|time)/i;
+    Selecto::Error->throw(
+        'invalid_api_query',
+        'format requires a date or time field',
+        { field => $field, format => $format }
+    ) unless $type =~ /(?:date|time)/i;
     my $expression = Selecto::Expression->field($field);
-    $expression = Selecto::Expression->epoch_datetime($expression) if $type eq 'epoch_datetime';
-    return Selecto::Expression->datetime_format($expression, $format,
-        ($type =~ /\A(?:utc_datetime|epoch_datetime)\z/ && defined($self->explorer_timezone)
-            ? (timezone => $self->explorer_timezone) : ()));
+    $expression = Selecto::Expression->epoch_datetime($expression)
+      if $type eq 'epoch_datetime';
+    return Selecto::Expression->datetime_format(
+        $expression,
+        $format,
+        (
+            $type =~ /\A(?:utc_datetime|epoch_datetime)\z/
+              && defined( $self->explorer_timezone )
+            ? ( timezone => $self->explorer_timezone )
+            : ()
+        )
+    );
 }
 
 # explorer_extensions group_by entries: a field path, or an object with an
 # alias and one of format (a Selecto::DateFormat), ranges ([{where =>
 # [[op, value], ...], label}], first match wins, else 'Other') or step with
 # kind numeric or year (the bucket increments).
-my %RANGE_OPERATOR = map { ($_ => 1) } qw(eq gt gte lt lte);
-sub _explorer_groups ($self, $domain, $entries) {
-    Selecto::Error->throw('invalid_api_query', 'group_by must be a non-empty array')
-        unless ref($entries) eq 'ARRAY' && @$entries;
-    Selecto::Error->throw('invalid_api_query', 'Too many group_by entries')
-        if @$entries > $self->max_fields;
-    my (@expressions, %aliases, %plain, %selected, %seen);
+my %RANGE_OPERATOR = map { ( $_ => 1 ) } qw(eq gt gte lt lte);
+
+sub _explorer_groups ( $self, $domain, $entries ) {
+    Selecto::Error->throw( 'invalid_api_query',
+        'group_by must be a non-empty array' )
+      unless ref($entries) eq 'ARRAY' && @$entries;
+    Selecto::Error->throw( 'invalid_api_query', 'Too many group_by entries' )
+      if @$entries > $self->max_fields;
+    my ( @expressions, %aliases, %plain, %selected, %seen );
     for my $entry (@$entries) {
-        if (!ref($entry)) {
-            my $field = _required_string($entry, 'group_by entry');
-            _visible_field_definition($domain, $field, 'group');
-            Selecto::Error->throw('invalid_api_query', 'group_by entries must be distinct')
-                if $seen{"field:$field"}++;
+        if ( !ref($entry) ) {
+            my $field = _required_string( $entry, 'group_by entry' );
+            _visible_field_definition( $domain, $field, 'group' );
+            Selecto::Error->throw( 'invalid_api_query',
+                'group_by entries must be distinct' )
+              if $seen{"field:$field"}++;
             $plain{$field} = 1;
             push @expressions, Selecto::Expression->field($field);
             next;
         }
-        _object($entry, 'group_by entry');
-        _reject_unknown($entry, [qw(field alias format ranges step kind)], 'group_by entry');
-        my $field = _required_string($entry->{field}, 'group_by field');
-        my $alias = _required_string($entry->{alias}, 'group_by alias');
-        Selecto::Error->throw('invalid_api_query', 'group_by alias must be a valid identifier')
-            unless Selecto::Identifier::valid($alias);
-        Selecto::Error->throw('invalid_api_query', 'group_by aliases must be distinct')
-            if exists $aliases{$alias};
-        my $definition = _visible_field_definition($domain, $field, 'group');
-        my $kinds = grep { exists $entry->{$_} } qw(format ranges step);
-        Selecto::Error->throw('invalid_api_query', 'group_by entry needs one of format, ranges or step')
-            unless $kinds == 1;
+        _object( $entry, 'group_by entry' );
+        _reject_unknown(
+            $entry,
+            [qw(field alias format ranges step kind)],
+            'group_by entry'
+        );
+        my $field = _required_string( $entry->{field}, 'group_by field' );
+        my $alias = _required_string( $entry->{alias}, 'group_by alias' );
+        Selecto::Error->throw( 'invalid_api_query',
+            'group_by alias must be a valid identifier' )
+          unless Selecto::Identifier::valid($alias);
+        Selecto::Error->throw( 'invalid_api_query',
+            'group_by aliases must be distinct' )
+          if exists $aliases{$alias};
+        my $definition = _visible_field_definition( $domain, $field, 'group' );
+        my $kinds      = grep { exists $entry->{$_} } qw(format ranges step);
+        Selecto::Error->throw( 'invalid_api_query',
+            'group_by entry needs one of format, ranges or step' )
+          unless $kinds == 1;
         my $expression;
-        if (exists $entry->{format}) {
-            $expression = $self->_formatted_field($definition, $field,
-                _required_string($entry->{format}, 'group_by format'));
-        } elsif (exists $entry->{ranges}) {
+
+        if ( exists $entry->{format} ) {
+            $expression = $self->_formatted_field( $definition, $field,
+                _required_string( $entry->{format}, 'group_by format' ) );
+        }
+        elsif ( exists $entry->{ranges} ) {
             my $ranges = $entry->{ranges};
-            Selecto::Error->throw('invalid_api_query', 'group_by ranges must be a non-empty array')
-                unless ref($ranges) eq 'ARRAY' && @$ranges;
+            Selecto::Error->throw( 'invalid_api_query',
+                'group_by ranges must be a non-empty array' )
+              unless ref($ranges) eq 'ARRAY' && @$ranges;
             my @branches = map {
                 my $range = $_;
-                _object($range, 'group_by range');
-                _reject_unknown($range, [qw(where label)], 'group_by range');
-                my $label = _required_string($range->{label}, 'group_by range label');
-                [_range_condition($field, $range->{where}), ['literal', $label, 'string']];
+                _object( $range, 'group_by range' );
+                _reject_unknown( $range, [qw(where label)], 'group_by range' );
+                my $label =
+                  _required_string( $range->{label}, 'group_by range label' );
+                [
+                    _range_condition( $field, $range->{where} ),
+                    [ 'literal', $label, 'string' ]
+                ];
             } @$ranges;
-            $expression = Selecto::Expression->value(['case', @branches,
-                ['else', ['literal', 'Other', 'string']]], limits => $self->limits);
-        } else {
-            my $kind = _required_string($entry->{kind} // '', 'group_by step kind');
-            Selecto::Error->throw('invalid_api_query', 'group_by step kind must be numeric or year')
-                unless $kind eq 'numeric' || $kind eq 'year';
+            $expression = Selecto::Expression->value(
+                [
+                    'case', @branches,
+                    [ 'else', [ 'literal', 'Other', 'string' ] ]
+                ],
+                limits => $self->limits
+            );
+        }
+        else {
+            my $kind =
+              _required_string( $entry->{kind} // '', 'group_by step kind' );
+            Selecto::Error->throw( 'invalid_api_query',
+                'group_by step kind must be numeric or year' )
+              unless $kind eq 'numeric' || $kind eq 'year';
             my $step = $entry->{step};
-            Selecto::Error->throw('invalid_api_query', 'group_by step must be a positive integer')
-                unless defined($step) && !ref($step) && "$step" =~ /\A[1-9][0-9]{0,8}\z/;
-            $expression = Selecto::Expression->bucket(Selecto::Expression->field($field),
-                {kind => "${kind}_increment", increment => 0 + $step});
+            Selecto::Error->throw( 'invalid_api_query',
+                'group_by step must be a positive integer' )
+              unless defined($step)
+              && !ref($step)
+              && "$step" =~ /\A[1-9][0-9]{0,8}\z/;
+            $expression =
+              Selecto::Expression->bucket( Selecto::Expression->field($field),
+                { kind => "${kind}_increment", increment => 0 + $step } );
         }
         $aliases{$alias} = $expression;
-        $selected{_expression_identity($expression->as($alias))} = 1;
+        $selected{ _expression_identity( $expression->as($alias) ) } = 1;
         push @expressions, $expression;
     }
-    return {expressions => \@expressions, aliases => \%aliases, plain => \%plain, selected => \%selected};
+    return {
+        expressions => \@expressions,
+        aliases     => \%aliases,
+        plain       => \%plain,
+        selected    => \%selected
+    };
 }
 
 # A filter AST conjunction of [operator, value] bounds on one field.
-sub _range_condition ($field, $where) {
-    Selecto::Error->throw('invalid_api_query', 'range bounds must be a non-empty array')
-        unless ref($where) eq 'ARRAY' && @$where;
+sub _range_condition ( $field, $where ) {
+    Selecto::Error->throw( 'invalid_api_query',
+        'range bounds must be a non-empty array' )
+      unless ref($where) eq 'ARRAY' && @$where;
     my @conditions = map {
         my $bound = $_;
-        Selecto::Error->throw('invalid_api_query', 'range bound must be [operator, value]')
-            unless ref($bound) eq 'ARRAY' && @$bound == 2 && defined($bound->[0]) && !ref($bound->[0])
-                && $RANGE_OPERATOR{$bound->[0]} && defined($bound->[1]) && !ref($bound->[1]);
-        [$bound->[0], $field, $bound->[1]];
+        Selecto::Error->throw( 'invalid_api_query',
+            'range bound must be [operator, value]' )
+          unless ref($bound) eq 'ARRAY'
+          && @$bound == 2
+          && defined( $bound->[0] )
+          && !ref( $bound->[0] )
+          && $RANGE_OPERATOR{ $bound->[0] }
+          && defined( $bound->[1] )
+          && !ref( $bound->[1] );
+        [ $bound->[0], $field, $bound->[1] ];
     } @$where;
+
     # A one-member ['and', X] would read X as its member list.
-    return @conditions == 1 ? $conditions[0] : ['and', @conditions];
+    return @conditions == 1 ? $conditions[0] : [ 'and', @conditions ];
 }
 
 sub _expression_identity ($expression) {
-    return Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1)->encode(_plain_expression($expression));
+    return Cpanel::JSON::XS->new->canonical(1)
+      ->allow_nonref(1)
+      ->encode( _plain_expression($expression) );
 }
 
 sub _plain_expression ($value) {
-    return {kind => $value->kind, alias => $value->alias_name,
-        arguments => [map { _plain_expression($_) } @{$value->arguments}]}
-        if blessed($value) && $value->isa('Selecto::Expression');
-    return [map { _plain_expression($_) } @$value] if ref($value) eq 'ARRAY';
-    return {map { ($_ => _plain_expression($value->{$_})) } keys %$value} if ref($value) eq 'HASH';
+    return {
+        kind      => $value->kind,
+        alias     => $value->alias_name,
+        arguments => [ map { _plain_expression($_) } @{ $value->arguments } ]
+      }
+      if blessed($value) && $value->isa('Selecto::Expression');
+    return [ map { _plain_expression($_) } @$value ] if ref($value) eq 'ARRAY';
+    return { map { ( $_ => _plain_expression( $value->{$_} ) ) } keys %$value }
+      if ref($value) eq 'HASH';
     return $value;
 }
 
 sub _is_filter_group ($filter) {
-    return ref($filter) eq 'HASH' && (exists($filter->{any}) xor exists($filter->{all}))
-        && !exists($filter->{field}) ? 1 : 0;
+    return
+         ref($filter) eq 'HASH'
+      && ( exists( $filter->{any} ) xor exists( $filter->{all} ) )
+      && !exists( $filter->{field} ) ? 1 : 0;
 }
 
-sub _query_filter_expression ($self, $filter, $operator, $definition, $operand) {
-    if ($operator =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/) {
-        Selecto::Error->throw('invalid_api_query', "$operator requires a text field")
-            unless ($definition->{type} // '') =~ /\A(?:string|text)\z/;
-        return Selecto::Expression->can($operator)->(
-            'Selecto::Expression', $operand, _literal_value($filter->{value}, 'text filter value'),
-        );
-    }
-    if ($operator eq 'is_null' || $operator eq 'not_null') {
+sub _query_filter_expression ( $self, $filter, $operator, $definition,
+    $operand )
+{
+    if ( $operator =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
+        Selecto::Error->throw( 'invalid_api_query',
+            "$operator requires a text field" )
+          unless ( $definition->{type} // '' ) =~ /\A(?:string|text)\z/;
         return Selecto::Expression->can($operator)->(
             'Selecto::Expression', $operand,
+            _literal_value( $filter->{value}, 'text filter value' ),
         );
     }
-    if ($operator eq 'in' || $operator eq 'not_in') {
+    if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
+        return Selecto::Expression->can($operator)
+          ->( 'Selecto::Expression', $operand, );
+    }
+    if ( $operator eq 'in' || $operator eq 'not_in' ) {
         my $values = $filter->{value};
-        Selecto::Error->throw('invalid_api_query',
-            "$operator filter value must be a non-empty array")
-            unless ref($values) eq 'ARRAY' && @$values;
-        Selecto::Error->throw('invalid_api_query', 'Too many in filter values')
-            if @$values > $self->max_filter_values;
+        Selecto::Error->throw( 'invalid_api_query',
+            "$operator filter value must be a non-empty array" )
+          unless ref($values) eq 'ARRAY' && @$values;
+        Selecto::Error->throw( 'invalid_api_query',
+            'Too many in filter values' )
+          if @$values > $self->max_filter_values;
         my $total = 0;
         for my $value (@$values) {
-            $total += $self->limits->check_bytes('max_value_bytes', _literal_value($value, 'in filter item'), 'invalid_api_query', 'in filter item');
-            $self->limits->check_count('max_parameter_bytes', $total, 'invalid_api_query', 'in filter bytes');
+            $total +=
+              $self->limits->check_bytes( 'max_value_bytes',
+                _literal_value( $value, 'in filter item' ),
+                'invalid_api_query', 'in filter item' );
+            $self->limits->check_count(
+                'max_parameter_bytes', $total,
+                'invalid_api_query',   'in filter bytes'
+            );
         }
-        my @values = map { _literal_value($_, 'in filter value') } @$values;
-        my $expression = Selecto::Expression->in($operand, \@values);
-        return $operator eq 'not_in' ? Selecto::Expression->not($expression) : $expression;
+        my @values = map { _literal_value( $_, 'in filter value' ) } @$values;
+        my $expression = Selecto::Expression->in( $operand, \@values );
+        return $operator eq 'not_in'
+          ? Selecto::Expression->not($expression)
+          : $expression;
     }
-    if ($operator eq 'between') {
+    if ( $operator eq 'between' ) {
         return Selecto::Expression->between(
             $operand,
-            _literal_value($filter->{value}, 'between start'),
-            _literal_value($filter->{end}, 'between end'),
+            _literal_value( $filter->{value}, 'between start' ),
+            _literal_value( $filter->{end},   'between end' ),
         );
     }
-    if ($operator eq 'on') {
-        Selecto::Error->throw('invalid_api_query', 'on requires a temporal field')
-            unless ($definition->{type} // '')
-                =~ /\A(?:date|datetime|naive_datetime|utc_datetime|epoch_datetime)\z/;
-        my $expression = eval { Selecto::Expression->on($operand, $filter->{value}) };
-        Selecto::Error->throw('invalid_api_query', "$@") unless $expression;
-        return defined($self->explorer_timezone)
-            ? Selecto::Expression->new('on', @{$expression->arguments}, $self->explorer_timezone)
-            : $expression;
+    if ( $operator eq 'on' ) {
+        Selecto::Error->throw( 'invalid_api_query',
+            'on requires a temporal field' )
+          unless ( $definition->{type} // '' ) =~
+          /\A(?:date|datetime|naive_datetime|utc_datetime|epoch_datetime)\z/;
+        my $expression =
+          eval { Selecto::Expression->on( $operand, $filter->{value} ) };
+        Selecto::Error->throw( 'invalid_api_query', "$@" ) unless $expression;
+        return
+          defined( $self->explorer_timezone )
+          ? Selecto::Expression->new( 'on', @{ $expression->arguments },
+            $self->explorer_timezone )
+          : $expression;
     }
-    if ($operator eq 'date_shortcut') {
-        Selecto::Error->throw('invalid_api_query',
-            'date_shortcut requires a temporal field')
-            unless ($definition->{type} // '')
-                =~ /\A(?:date|datetime|naive_datetime|utc_datetime|epoch_datetime)\z/;
-        my $shortcut = _required_string($filter->{value}, 'date shortcut value');
-        Selecto::Error->throw('invalid_api_query', 'Date shortcut is not available',
-            {value => $shortcut}) unless Selecto::DateShortcut->valid($shortcut);
+    if ( $operator eq 'date_shortcut' ) {
+        Selecto::Error->throw( 'invalid_api_query',
+            'date_shortcut requires a temporal field' )
+          unless ( $definition->{type} // '' ) =~
+          /\A(?:date|datetime|naive_datetime|utc_datetime|epoch_datetime)\z/;
+        my $shortcut =
+          _required_string( $filter->{value}, 'date shortcut value' );
+        Selecto::Error->throw(
+            'invalid_api_query',
+            'Date shortcut is not available',
+            { value => $shortcut }
+        ) unless Selecto::DateShortcut->valid($shortcut);
+
         # A trusted today binds the shortcut's bounds; instants are measured
         # in the explorer zone.
-        return Selecto::DateShortcut->expression($operand, $shortcut, $self->today,
-            (defined($self->today) && defined($self->explorer_timezone)
-                && ($definition->{type} // '') eq 'utc_datetime'
-                ? (timezone => $self->explorer_timezone) : ()));
+        return Selecto::DateShortcut->expression(
+            $operand,
+            $shortcut,
+            $self->today,
+            (
+                defined( $self->today )
+                  && defined( $self->explorer_timezone )
+                  && ( $definition->{type} // '' ) eq 'utc_datetime'
+                ? ( timezone => $self->explorer_timezone )
+                : ()
+            )
+        );
     }
-    Selecto::Error->throw('invalid_api_query',
-        "Unsupported filter operator $operator")
-        unless $operator =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/;
+    Selecto::Error->throw( 'invalid_api_query',
+        "Unsupported filter operator $operator" )
+      unless $operator =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/;
     return Selecto::Expression->can($operator)->(
         'Selecto::Expression', $operand,
-        _literal_value($filter->{value}, 'filter value'),
+        _literal_value( $filter->{value}, 'filter value' ),
     );
 }
 
-sub _literal_value ($value, $label) {
+sub _literal_value ( $value, $label ) {
     return $value ? 1 : 0 if blessed($value) && JSON::PP::is_bool($value);
-    Selecto::Error->throw('invalid_api_query', "$label must be a JSON scalar")
-        if !defined($value) || ref($value);
+    Selecto::Error->throw( 'invalid_api_query', "$label must be a JSON scalar" )
+      if !defined($value) || ref($value);
     return $value;
 }
 
-sub _public_field_definition ($domain, $field) {
+sub _public_field_definition ( $domain, $field ) {
     my $definition = $domain->resolve($field);
     Selecto::Error->throw(
-        'field_not_public', 'Field is an internal domain dependency',
-        {field => "$field"},
+        'field_not_public',
+        'Field is an internal domain dependency',
+        { field => "$field" },
     ) unless $domain->field_is_public($field);
     return $definition;
 }
@@ -1752,156 +2426,195 @@ sub _public_field_definition ($domain, $field) {
 # A query that names, or reaches through the query library, an existing field
 # the domain withholds is refused as hidden_field (403 through Selecto::API,
 # as in the other runtimes). An unknown field still fails in resolve first.
-sub _visible_field_definition ($domain, $field, $role = undef) {
+sub _visible_field_definition ( $domain, $field, $role = undef ) {
     my $definition = $domain->resolve($field);
     _throw_hidden_field($field) unless $domain->field_is_public($field);
-    if (defined $role) {
-        my %flags = (filter => [qw(filterable filterable? query_filterable query_filterable?)],
-            sort => [qw(sortable sortable?)], group => [qw(groupable groupable?)]);
+    if ( defined $role ) {
+        my %flags = (
+            filter =>
+              [qw(filterable filterable? query_filterable query_filterable?)],
+            sort  => [qw(sortable sortable?)],
+            group => [qw(groupable groupable?)]
+        );
         my $metadata = $domain->field_metadata($field);
-        my ($flag) = grep { exists $metadata->{$_} } @{$flags{$role}};
-        Selecto::Error->throw('invalid_field', 'Field is unavailable.')
-            if defined($flag) && !$metadata->{$flag};
+        my ($flag) = grep { exists $metadata->{$_} } @{ $flags{$role} };
+        Selecto::Error->throw( 'invalid_field', 'Field is unavailable.' )
+          if defined($flag) && !$metadata->{$flag};
     }
     return $definition;
 }
 
 sub _throw_hidden_field ($field) {
-    Selecto::Error->throw('hidden_field', 'Field is not exposed.', {field => "$field"});
+    Selecto::Error->throw(
+        'hidden_field',
+        'Field is not exposed.',
+        { field => "$field" }
+    );
 }
 
-sub _object ($value, $label) {
-    Selecto::Error->throw('invalid_api_query', "$label must be an object")
-        unless ref($value) eq 'HASH';
+sub _object ( $value, $label ) {
+    Selecto::Error->throw( 'invalid_api_query', "$label must be an object" )
+      unless ref($value) eq 'HASH';
     return $value;
 }
 
-sub _reject_unknown ($value, $allowed, $label) {
-    my %allowed = map { $_ => 1 } @$allowed;
+sub _reject_unknown ( $value, $allowed, $label ) {
+    my %allowed = map       { $_ => 1 } @$allowed;
     my @unknown = sort grep { !$allowed{$_} } keys %$value;
     Selecto::Error->throw(
-        'invalid_api_query', "$label contains unsupported properties",
-        {properties => \@unknown},
+        'invalid_api_query',
+        "$label contains unsupported properties",
+        { properties => \@unknown },
     ) if @unknown;
 }
 
-sub _required_string ($value, $label) {
-    Selecto::Error->throw(
-        'invalid_api_query', "$label must be a non-empty string",
+sub _required_string ( $value, $label ) {
+    Selecto::Error->throw( 'invalid_api_query',
+        "$label must be a non-empty string",
     ) if !defined($value) || ref($value) || "$value" eq '';
     return "$value";
 }
 
 sub _selection_options ($self) {
-    return {aggregates => $self->aggregate_selections, explorer => $self->explorer_extensions,
-        handler => $self, groups => $self->{_group_aliases}};
+    return {
+        aggregates => $self->aggregate_selections,
+        explorer   => $self->explorer_extensions,
+        handler    => $self,
+        groups     => $self->{_group_aliases}
+    };
 }
 
-my %AGGREGATE_KIND = map { ($_ => 1) } qw(count count_field count_distinct sum avg min max
-    sum_zero true_count false_count true_percentage ratio_of_sums);
+my %AGGREGATE_KIND = map { ( $_ => 1 ) }
+  qw(count count_field count_distinct sum avg min max
+  sum_zero true_count false_count true_percentage ratio_of_sums);
+
 sub _is_aggregate_expression ($expression) {
-    return blessed($expression) && $expression->isa('Selecto::Expression')
-        && $AGGREGATE_KIND{$expression->kind} ? 1 : 0;
+    return
+         blessed($expression)
+      && $expression->isa('Selecto::Expression')
+      && $AGGREGATE_KIND{ $expression->kind } ? 1 : 0;
 }
 
-sub _api_selections ($domain, $value, $maximum, $limits, $adapter, $options = {}) {
+sub _api_selections ( $domain, $value, $maximum, $limits, $adapter,
+    $options = {} )
+{
     my $adapter_name = $adapter->name;
-    Selecto::Error->throw('invalid_api_query', 'select must be an array')
-        unless ref($value) eq 'ARRAY';
-    Selecto::Error->throw('invalid_api_query', 'select must not be empty')
-        unless @$value;
-    my (@expressions, @subtables, %column_names, @hidden);
+    Selecto::Error->throw( 'invalid_api_query', 'select must be an array' )
+      unless ref($value) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_api_query', 'select must not be empty' )
+      unless @$value;
+    my ( @expressions, @subtables, %column_names, @hidden );
     my $field_count = 0;
     for my $entry (@$value) {
-        if (ref($entry) ne 'ARRAY') {
-            my $selection = $options->{explorer} && ref($entry) eq 'HASH' && exists($entry->{group})
-                ? _api_group_selection($entry, $options)
-                : $options->{aggregates} && ref($entry) eq 'HASH' && exists($entry->{aggregate})
-                ? _api_aggregate_entry($domain, $entry, 'select entry', \@hidden, $options)
-                : _api_selection_entry($domain, $entry, 'select entry', \@hidden, $options);
+        if ( ref($entry) ne 'ARRAY' ) {
+            my $selection =
+              $options->{explorer}
+              && ref($entry) eq 'HASH' && exists( $entry->{group} )
+              ? _api_group_selection( $entry, $options )
+              : $options->{aggregates}
+              && ref($entry) eq 'HASH' && exists( $entry->{aggregate} )
+              ? _api_aggregate_entry( $domain, $entry, 'select entry',
+                \@hidden, $options )
+              : _api_selection_entry( $domain, $entry, 'select entry',
+                \@hidden, $options );
             $field_count++;
             next unless $selection;
             Selecto::Error->throw(
                 'invalid_api_query',
-                'select entries produce duplicate result column names; provide distinct aliases',
-                {column => $selection->{result_name}},
-            ) if $column_names{$selection->{result_name}}++;
+'select entries produce duplicate result column names; provide distinct aliases',
+                { column => $selection->{result_name} },
+            ) if $column_names{ $selection->{result_name} }++;
             push @expressions, $selection->{flat_expression};
             next;
         }
-        Selecto::Error->throw('invalid_api_query', 'subtable selection must not be empty')
-            unless @$entry;
-        Selecto::Error->throw('unsupported_feature', 'bounded API collections require a certified dialect')
-            unless $adapter_name eq 'postgresql' || $adapter_name eq 'sqlite'
-                || $adapter->supports('bounded_related_collections');
-        my (@fields, %nested_names, $association);
+        Selecto::Error->throw( 'invalid_api_query',
+            'subtable selection must not be empty' )
+          unless @$entry;
+        Selecto::Error->throw( 'unsupported_feature',
+            'bounded API collections require a certified dialect' )
+          unless $adapter_name eq 'postgresql'
+          || $adapter_name eq 'sqlite'
+          || $adapter->supports('bounded_related_collections');
+        my ( @fields, %nested_names, $association );
         for my $nested_entry (@$entry) {
-            Selecto::Error->throw(
-                'invalid_api_query', 'subtable selections cannot contain another array',
+            Selecto::Error->throw( 'invalid_api_query',
+                'subtable selections cannot contain another array',
             ) if ref($nested_entry) eq 'ARRAY';
-            my $selection = _api_selection_entry(
-                $domain, $nested_entry, 'subtable select entry', \@hidden,
-            );
+            my $selection = _api_selection_entry( $domain, $nested_entry,
+                'subtable select entry', \@hidden, );
             $field_count++;
             next unless $selection;
             my $definition = $selection->{definition};
             Selecto::Error->throw(
                 'invalid_api_query',
                 'subtable fields must belong to a direct to-many association',
-                {field => $selection->{field}},
-            ) unless $definition->{association}
-                && @{$definition->{associations}} == 1
-                && $definition->{association}->cardinality eq 'many';
+                { field => $selection->{field} },
+              )
+              unless $definition->{association}
+              && @{ $definition->{associations} } == 1
+              && $definition->{association}->cardinality eq 'many';
             $association //= $definition->{association_path};
             Selecto::Error->throw(
                 'invalid_api_query',
                 'all fields in a subtable must belong to the same association',
-                {association => $association, field => $selection->{field}},
+                { association => $association, field => $selection->{field} },
             ) unless $definition->{association_path} eq $association;
             Selecto::Error->throw(
                 'invalid_api_query',
-                'subtable fields produce duplicate names; provide distinct aliases',
-                {column => $selection->{result_name}},
-            ) if $nested_names{$selection->{result_name}}++;
+'subtable fields produce duplicate names; provide distinct aliases',
+                { column => $selection->{result_name} },
+            ) if $nested_names{ $selection->{result_name} }++;
             push @fields, {
-                key => $selection->{result_name}, expression => $selection->{expression},
-                # JSON decoders turn numeric literals into inexact native floats.
-                # Preserve the database's decimal text before JSON aggregation.
-                ($definition->{type} =~ /\A(?:decimal|numeric|number|float|double|real)\z/i
-                    ? (stringify => 1) : ()),
+                key        => $selection->{result_name},
+                expression => $selection->{expression},
+
+               # JSON decoders turn numeric literals into inexact native floats.
+               # Preserve the database's decimal text before JSON aggregation.
+                (
+                    $definition->{type} =~
+                      /\A(?:decimal|numeric|number|float|double|real)\z/i
+                    ? ( stringify => 1 )
+                    : ()
+                ),
             };
         }
-        next unless defined $association; # every field in it is hidden
+        next unless defined $association;    # every field in it is hidden
         Selecto::Error->throw(
             'invalid_api_query',
             'a subtable association collides with another result column',
-            {column => $association},
+            { column => $association },
         ) if $column_names{$association}++;
         my $related = $domain->resolve_association($association)->{association};
         my $primary_key = $related->target_primary_key;
+
         # The key only orders the bounded collection and is never returned, so
         # an internal key serves this internal use.
-        Selecto::Error->throw('invalid_api_query', 'bounded collection requires a target primary key')
-            unless defined($primary_key);
+        Selecto::Error->throw( 'invalid_api_query',
+            'bounded collection requires a target primary key' )
+          unless defined($primary_key);
         my $child_limit = $limits->get('max_collection_rows');
-        push @subtables, {
-            limit => $child_limit,
-            column => $association,
-            columns => [map { $_->{key} } @fields],
-        };
-        push @expressions, Selecto::Expression->related_collection(
-            $association, \@fields, limit => $child_limit + 1,
-            order_by => [[$primary_key, 'asc']],
-        )->as($association);
+        push @subtables,
+          {
+            limit   => $child_limit,
+            column  => $association,
+            columns => [ map { $_->{key} } @fields ],
+          };
+        push @expressions,
+          Selecto::Expression->related_collection(
+            $association, \@fields,
+            limit    => $child_limit + 1,
+            order_by => [ [ $primary_key, 'asc' ] ],
+          )->as($association);
     }
-    Selecto::Error->throw('invalid_api_query', 'Too many select entries')
-        if $field_count > $maximum;
+    Selecto::Error->throw( 'invalid_api_query', 'Too many select entries' )
+      if $field_count > $maximum;
+
     # As in the reference handler, every other selection error (an unknown
     # field, an invalid entry) takes precedence over a hidden field.
-    _throw_hidden_field($hidden[0]) if @hidden;
+    _throw_hidden_field( $hidden[0] ) if @hidden;
     return {
         expressions => \@expressions,
-        subtables => \@subtables,
+        subtables   => \@subtables,
     };
 }
 
@@ -1909,183 +2622,296 @@ sub _api_selections ($domain, $value, $maximum, $limits, $adapter, $options = {}
 # field => ..., alias => ...}. Only count may omit the field (COUNT(*)); the
 # alias is required, so a summary column is always named by the caller.
 my %AGGREGATE_FUNCTION = (
-    count => 'count_field', count_distinct => 'count_distinct',
-    sum => 'sum', avg => 'avg', min => 'min', max => 'max',
+    count          => 'count_field',
+    count_distinct => 'count_distinct',
+    sum            => 'sum',
+    avg            => 'avg',
+    min            => 'min',
+    max            => 'max',
 );
+
 # explorer_extensions: {group => alias} selects an object group entry.
-sub _api_group_selection ($entry, $options) {
-    _reject_unknown($entry, ['group'], 'select entry');
-    my $alias = _required_string($entry->{group}, 'select group');
-    my $expression = ref($options->{groups}) eq 'HASH' ? $options->{groups}{$alias} : undef;
-    Selecto::Error->throw('invalid_api_query', 'select group names no group_by entry',
-        {group => $alias}) unless $expression;
-    return {result_name => $alias, expression => $expression, flat_expression => $expression->as($alias)};
+sub _api_group_selection ( $entry, $options ) {
+    _reject_unknown( $entry, ['group'], 'select entry' );
+    my $alias = _required_string( $entry->{group}, 'select group' );
+    my $expression =
+      ref( $options->{groups} ) eq 'HASH' ? $options->{groups}{$alias} : undef;
+    Selecto::Error->throw(
+        'invalid_api_query',
+        'select group names no group_by entry',
+        { group => $alias }
+    ) unless $expression;
+    return {
+        result_name     => $alias,
+        expression      => $expression,
+        flat_expression => $expression->as($alias)
+    };
 }
 
-my %EXPLORER_AGGREGATE = map { ($_ => 1) } qw(true_count false_count true_percentage count_where);
-sub _api_aggregate_entry ($domain, $entry, $label, $hidden, $options = {}) {
-    _reject_unknown($entry, [qw(aggregate field alias), ($options->{explorer} ? qw(ignore_nulls where) : ())], $label);
-    my $function = _required_string($entry->{aggregate}, "$label aggregate");
-    Selecto::Error->throw('invalid_api_query', 'select aggregate is not available',
-        {aggregate => $function})
-        unless $AGGREGATE_FUNCTION{$function} || ($options->{explorer} && $EXPLORER_AGGREGATE{$function});
-    Selecto::Error->throw('invalid_api_query', 'ignore_nulls is only available as auto on sum')
-        if exists($entry->{ignore_nulls})
-            && ($function ne 'sum' || !defined($entry->{ignore_nulls}) || ref($entry->{ignore_nulls})
-                || $entry->{ignore_nulls} ne 'auto');
-    Selecto::Error->throw('invalid_api_query', 'where is only available on count_where')
-        if exists($entry->{where}) xor $function eq 'count_where';
-    my $alias = _required_string($entry->{alias}, "$label alias");
-    Selecto::Error->throw('invalid_api_query', 'select alias must be a valid identifier',
-        {alias => $alias}) unless Selecto::Identifier::valid($alias);
-    if (!exists $entry->{field}) {
-        Selecto::Error->throw('invalid_api_query', "$label aggregate requires a field",
-            {aggregate => $function}) unless $function eq 'count';
+my %EXPLORER_AGGREGATE =
+  map { ( $_ => 1 ) } qw(true_count false_count true_percentage count_where);
+
+sub _api_aggregate_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
+    _reject_unknown(
+        $entry,
+        [
+            qw(aggregate field alias),
+            ( $options->{explorer} ? qw(ignore_nulls where) : () )
+        ],
+        $label
+    );
+    my $function = _required_string( $entry->{aggregate}, "$label aggregate" );
+    Selecto::Error->throw(
+        'invalid_api_query',
+        'select aggregate is not available',
+        { aggregate => $function }
+      )
+      unless $AGGREGATE_FUNCTION{$function}
+      || ( $options->{explorer} && $EXPLORER_AGGREGATE{$function} );
+    Selecto::Error->throw( 'invalid_api_query',
+        'ignore_nulls is only available as auto on sum' )
+      if exists( $entry->{ignore_nulls} )
+      && ( $function ne 'sum'
+        || !defined( $entry->{ignore_nulls} )
+        || ref( $entry->{ignore_nulls} )
+        || $entry->{ignore_nulls} ne 'auto' );
+    Selecto::Error->throw( 'invalid_api_query',
+        'where is only available on count_where' )
+      if exists( $entry->{where} )
+      xor $function eq 'count_where';
+    my $alias = _required_string( $entry->{alias}, "$label alias" );
+    Selecto::Error->throw(
+        'invalid_api_query',
+        'select alias must be a valid identifier',
+        { alias => $alias }
+    ) unless Selecto::Identifier::valid($alias);
+    if ( !exists $entry->{field} ) {
+        Selecto::Error->throw(
+            'invalid_api_query',
+            "$label aggregate requires a field",
+            { aggregate => $function }
+        ) unless $function eq 'count';
         my $expression = Selecto::Expression->count;
-        return {result_name => $alias, expression => $expression, flat_expression => $expression->as($alias)};
+        return {
+            result_name     => $alias,
+            expression      => $expression,
+            flat_expression => $expression->as($alias)
+        };
     }
-    my $field = _required_string($entry->{field}, "$label field");
+    my $field      = _required_string( $entry->{field}, "$label field" );
     my $definition = $domain->resolve($field);
-    unless ($domain->field_is_public($field)) {
+    unless ( $domain->field_is_public($field) ) {
         push @$hidden, $field;
         return undef;
     }
+
     # A to-many path would multiply the root rows each aggregate summarises.
     my $grain_definition = $definition;
-    if ($options->{handler} && defined(my $path = $options->{handler}->explorer_retarget)) {
+    if ( $options->{handler}
+        && defined( my $path = $options->{handler}->explorer_retarget ) )
+    {
         require Selecto::Retarget;
-        Selecto::Error->throw('invalid_api_query', 'aggregate field is outside the target')
-            unless index($field, "$path.") == 0;
-        my $target = Selecto::Retarget->target($domain, $path);
-        $grain_definition = Selecto::Retarget->relation_domain($domain, $target)
-            ->resolve(substr($field, length($path) + 1));
+        Selecto::Error->throw( 'invalid_api_query',
+            'aggregate field is outside the target' )
+          unless index( $field, "$path." ) == 0;
+        my $target = Selecto::Retarget->target( $domain, $path );
+        $grain_definition =
+          Selecto::Retarget->relation_domain( $domain, $target )
+          ->resolve( substr( $field, length($path) + 1 ) );
     }
-    Selecto::Error->throw('invalid_api_query', 'aggregate fields cannot cross a to-many association',
-        {field => $field}) if grep { $_->cardinality eq 'many' } @{$grain_definition->{associations} // []};
-    Selecto::Error->throw('invalid_api_query', "$function requires a numeric field",
-        {field => $field, aggregate => $function})
-        if ($function eq 'sum' || $function eq 'avg')
-            && ($definition->{type} // '') !~ /\A(?:integer|bigint|smallint|decimal|numeric|number|float|double|real)\z/i;
-    Selecto::Error->throw('invalid_api_query', "$function requires a boolean field",
-        {field => $field, aggregate => $function})
-        if $function =~ /\A(?:true_count|false_count|true_percentage)\z/
-            && ($definition->{type} // '') ne 'boolean';
+    Selecto::Error->throw(
+        'invalid_api_query',
+        'aggregate fields cannot cross a to-many association',
+        { field => $field }
+      )
+      if grep { $_->cardinality eq 'many' }
+      @{ $grain_definition->{associations} // [] };
+    Selecto::Error->throw(
+        'invalid_api_query',
+        "$function requires a numeric field",
+        { field => $field, aggregate => $function }
+      )
+      if ( $function eq 'sum' || $function eq 'avg' )
+      && ( $definition->{type} // '' ) !~
+/\A(?:integer|bigint|smallint|decimal|numeric|number|float|double|real)\z/i;
+    Selecto::Error->throw(
+        'invalid_api_query',
+        "$function requires a boolean field",
+        { field => $field, aggregate => $function }
+      )
+      if $function =~ /\A(?:true_count|false_count|true_percentage)\z/
+      && ( $definition->{type} // '' ) ne 'boolean';
     my $expression;
-    if ($function eq 'count_where') {
+    if ( $function eq 'count_where' ) {
+
         # COUNT of a CASE that is 1 when every bound holds: nulls count in none.
-        $expression = Selecto::Expression->count_field(Selecto::Expression->value(
-            ['case', [_range_condition($field, $entry->{where}), ['literal', 1, 'integer']]],
-            ($options->{handler} ? (limits => $options->{handler}->limits) : ())));
-    } else {
-        my $method = exists($entry->{ignore_nulls}) ? 'sum_zero' : $AGGREGATE_FUNCTION{$function} // $function;
-        $expression = Selecto::Expression->$method(Selecto::Expression->field($field));
+        $expression = Selecto::Expression->count_field(
+            Selecto::Expression->value(
+                [
+                    'case',
+                    [
+                        _range_condition( $field, $entry->{where} ),
+                        [ 'literal', 1, 'integer' ]
+                    ]
+                ],
+                (
+                    $options->{handler}
+                    ? ( limits => $options->{handler}->limits )
+                    : ()
+                )
+            )
+        );
+    }
+    else {
+        my $method =
+          exists( $entry->{ignore_nulls} )
+          ? 'sum_zero'
+          : $AGGREGATE_FUNCTION{$function} // $function;
+        $expression =
+          Selecto::Expression->$method( Selecto::Expression->field($field) );
     }
     return {
-        field => $field, definition => $definition,
-        result_name => $alias, expression => $expression,
+        field           => $field,
+        definition      => $definition,
+        result_name     => $alias,
+        expression      => $expression,
         flat_expression => $expression->as($alias),
     };
 }
 
-sub _api_selection_entry ($domain, $entry, $label, $hidden, $options = {}) {
-    my ($field, $alias, $format);
-    if (ref($entry) eq 'HASH') {
-        _reject_unknown($entry, [qw(field alias format)], $label);
-        $field = _required_string($entry->{field}, "$label field");
-        if (exists $entry->{alias}) {
-            $alias = _required_string($entry->{alias}, "$label alias");
+sub _api_selection_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
+    my ( $field, $alias, $format );
+    if ( ref($entry) eq 'HASH' ) {
+        _reject_unknown( $entry, [qw(field alias format)], $label );
+        $field = _required_string( $entry->{field}, "$label field" );
+        if ( exists $entry->{alias} ) {
+            $alias = _required_string( $entry->{alias}, "$label alias" );
             Selecto::Error->throw(
-                'invalid_api_query', 'select alias must be a valid identifier',
-                {alias => $alias},
+                'invalid_api_query',
+                'select alias must be a valid identifier',
+                { alias => $alias },
             ) unless Selecto::Identifier::valid($alias);
         }
-        if (exists $entry->{format}) {
-            $format = _required_string($entry->{format}, "$label format");
+        if ( exists $entry->{format} ) {
+            $format = _required_string( $entry->{format}, "$label format" );
             Selecto::Error->throw(
-                'invalid_api_query', 'select format is not available',
-                {format => $format},
+                'invalid_api_query',
+                'select format is not available',
+                { format => $format },
             ) unless Selecto::DateFormat::valid($format);
         }
-    } else {
-        $field = _required_string($entry, $label);
+    }
+    else {
+        $field = _required_string( $entry, $label );
     }
     my $definition = $domain->resolve($field);
+
     # Nothing about a hidden field (its type, its association) is checked or
     # reported; the caller refuses it once the other entries are validated.
-    unless ($domain->field_is_public($field)) {
+    unless ( $domain->field_is_public($field) ) {
         push @$hidden, $field;
         return undef;
     }
     Selecto::Error->throw(
-        'invalid_api_query', 'select format requires a date or time field',
-        {field => $field, format => $format},
+        'invalid_api_query',
+        'select format requires a date or time field',
+        { field => $field, format => $format },
     ) if defined($format) && $definition->{type} !~ /(?:date|time)/i;
-    my $result_name = defined($alias)
-        ? $alias : Selecto::Identifier::result_name($field);
+    my $result_name =
+      defined($alias) ? $alias : Selecto::Identifier::result_name($field);
     my $expression = Selecto::Expression->field($field);
-    if (defined($format) && $options->{explorer} && $options->{handler}) {
+    if ( defined($format) && $options->{explorer} && $options->{handler} ) {
+
         # Explorer formats convert instants to the explorer zone.
-        $expression = $options->{handler}->_formatted_field($definition, $field, $format);
-    } elsif (defined $format) {
+        $expression =
+          $options->{handler}->_formatted_field( $definition, $field, $format );
+    }
+    elsif ( defined $format ) {
         $expression = Selecto::Expression->epoch_datetime($expression)
-            if $definition->{type} eq 'epoch_datetime';
-        $expression = Selecto::Expression->datetime_format($expression, $format);
+          if $definition->{type} eq 'epoch_datetime';
+        $expression =
+          Selecto::Expression->datetime_format( $expression, $format );
     }
     return {
-        field => $field, definition => $definition,
-        result_name => $result_name, expression => $expression,
-        flat_expression => defined($alias) || defined($format)
-            ? $expression->as($result_name) : $expression,
+        field           => $field,
+        definition      => $definition,
+        result_name     => $result_name,
+        expression      => $expression,
+        flat_expression => defined($alias)
+          || defined($format) ? $expression->as($result_name) : $expression,
     };
 }
 
-sub _shape_result_rows ($result, $subtables, $row_format, $limits) {
-    _check_result_cells($result, $limits);
+sub _shape_result_rows ( $result, $subtables, $row_format, $limits ) {
+    _check_result_cells( $result, $limits );
     my $total_children = 0;
-    my %subtable = map { $_->{column} => $_ } @$subtables;
-    for my $index (0 .. $#{$result->{columns}}) {
-        my $specification = $subtable{$result->{columns}[$index]};
+    my %subtable       = map { $_->{column} => $_ } @$subtables;
+    for my $index ( 0 .. $#{ $result->{columns} } ) {
+        my $specification = $subtable{ $result->{columns}[$index] };
         next unless $specification;
-        for my $row (@{$result->{rows}}) {
-            Selecto::Error->throw(
-                'invalid_api_host', 'Selecto adapter returned an invalid row',
+        for my $row ( @{ $result->{rows} } ) {
+            Selecto::Error->throw( 'invalid_api_host',
+                'Selecto adapter returned an invalid row',
             ) unless ref($row) eq 'ARRAY';
             my $decoded = $row->[$index];
-            my $ok = ref($decoded) eq 'ARRAY';
-            $ok = defined($decoded) && !ref($decoded)
-                && eval { $decoded = Cpanel::JSON::XS->new->max_depth($limits->get('max_response_depth'))->decode($decoded); 1 }
-                unless $ok;
+            my $ok      = ref($decoded) eq 'ARRAY';
+            $ok =
+                 defined($decoded)
+              && !ref($decoded)
+              && eval {
+                $decoded = Cpanel::JSON::XS->new->max_depth(
+                    $limits->get('max_response_depth') )->decode($decoded);
+                1;
+              }
+              unless $ok;
             Selecto::Error->throw(
-                'invalid_api_host', 'Selecto adapter returned an invalid related collection',
-                {column => $result->{columns}[$index]},
-            ) unless $ok && ref($decoded) eq 'ARRAY'
-                && !grep { ref($_) ne 'HASH' } @$decoded;
-            Selecto::Error->throw('related_collection_limit_exceeded',
-                'related collection exceeds its per-parent limit; use a separately paged child query',
-                {maximum => $specification->{limit}}) if @$decoded > $specification->{limit};
+                'invalid_api_host',
+                'Selecto adapter returned an invalid related collection',
+                { column => $result->{columns}[$index] },
+              )
+              unless $ok
+              && ref($decoded) eq 'ARRAY'
+              && !grep { ref($_) ne 'HASH' } @$decoded;
+            Selecto::Error->throw(
+                'related_collection_limit_exceeded',
+'related collection exceeds its per-parent limit; use a separately paged child query',
+                { maximum => $specification->{limit} }
+            ) if @$decoded > $specification->{limit};
             $total_children += @$decoded;
-            $limits->check_count('max_total_collection_rows', $total_children,
-                'api_result_limit_exceeded', 'related collection rows');
-            Selecto::OperationBudget->new(limits => $limits, code => 'api_result_limit_exceeded')->check_tree(
-                $decoded, label => 'decoded collection', bytes_limit => 'max_response_bytes');
+            $limits->check_count(
+                'max_total_collection_rows', $total_children,
+                'api_result_limit_exceeded', 'related collection rows'
+            );
+            Selecto::OperationBudget->new(
+                limits => $limits,
+                code   => 'api_result_limit_exceeded'
+            )->check_tree(
+                $decoded,
+                label       => 'decoded collection',
+                bytes_limit => 'max_response_bytes'
+            );
             $decoded = _collection_json_value($decoded);
-            $row->[$index] = $row_format eq 'objects' ? $decoded : [map {
-                my $record = $_;
-                [map { $record->{$_} } @{$specification->{columns}}]
-            } @$decoded];
+            $row->[$index] = $row_format eq 'objects' ? $decoded : [
+                map {
+                    my $record = $_;
+                    [ map { $record->{$_} } @{ $specification->{columns} } ]
+                } @$decoded
+            ];
         }
     }
     return if $row_format eq 'arrays';
-    my @columns = @{$result->{columns}};
-    $result->{rows} = [map {
-        my $row = $_;
-        Selecto::Error->throw(
-            'invalid_api_host', 'Selecto adapter returned an invalid row',
-        ) unless ref($row) eq 'ARRAY' && @$row == @columns;
-        my %record;
-        @record{@columns} = @$row;
-        \%record;
-    } @{$result->{rows}}];
+    my @columns = @{ $result->{columns} };
+    $result->{rows} = [
+        map {
+            my $row = $_;
+            Selecto::Error->throw( 'invalid_api_host',
+                'Selecto adapter returned an invalid row',
+            ) unless ref($row) eq 'ARRAY' && @$row == @columns;
+            my %record;
+            @record{@columns} = @$row;
+            \%record;
+        } @{ $result->{rows} }
+    ];
 }
 
 # The adapter result's traversal limits, then each cell's bytes and their
@@ -2093,63 +2919,82 @@ sub _shape_result_rows ($result, $subtables, $row_format, $limits) {
 # limit holds: each compares a total that only grows, so its final value
 # decides it. Otherwise the checks run one by one and raise the same error as
 # before.
-sub _check_result_cells ($result, $limits) {
-    return if ref($result) eq 'HASH' && ref($result->{rows}) eq 'ARRAY'
-        && Selecto::API::ResponsePolicy::_tree_within($result, $limits, $result->{rows});
-    return _check_result_cells_exact($result, $limits);
+sub _check_result_cells ( $result, $limits ) {
+    return
+         if ref($result) eq 'HASH'
+      && ref( $result->{rows} ) eq 'ARRAY'
+      && Selecto::API::ResponsePolicy::_tree_within( $result, $limits,
+        $result->{rows} );
+    return _check_result_cells_exact( $result, $limits );
 }
 
-sub _check_result_cells_exact ($result, $limits) {
-    Selecto::OperationBudget->new(limits => $limits, code => 'api_result_limit_exceeded')->check_tree(
-        $result, label => 'adapter result', bytes_limit => 'max_response_bytes');
+sub _check_result_cells_exact ( $result, $limits ) {
+    Selecto::OperationBudget->new(
+        limits => $limits,
+        code   => 'api_result_limit_exceeded'
+    )->check_tree(
+        $result,
+        label       => 'adapter result',
+        bytes_limit => 'max_response_bytes'
+    );
     my $total_bytes = 0;
-    for my $row (@{$result->{rows}}) {
+    for my $row ( @{ $result->{rows} } ) {
         for my $value (@$row) {
-            $total_bytes += ref($value)
-                ? Selecto::API::ResponsePolicy->check_json($value, $limits)
-                : $limits->check_bytes('max_response_bytes', $value, 'api_result_limit_exceeded', 'result cell');
-            $limits->check_count('max_response_bytes', $total_bytes, 'api_result_limit_exceeded', 'result bytes');
+            $total_bytes +=
+              ref($value)
+              ? Selecto::API::ResponsePolicy->check_json( $value, $limits )
+              : $limits->check_bytes(
+                'max_response_bytes',        $value,
+                'api_result_limit_exceeded', 'result cell'
+              );
+            $limits->check_count(
+                'max_response_bytes',        $total_bytes,
+                'api_result_limit_exceeded', 'result bytes'
+            );
         }
     }
     return;
 }
 
 sub _collection_json_value ($value) {
-    return [map { _collection_json_value($_) } @$value] if ref($value) eq 'ARRAY';
-    return {map { $_ => _collection_json_value($value->{$_}) } keys %$value}
-        if ref($value) eq 'HASH';
+    return [ map { _collection_json_value($_) } @$value ]
+      if ref($value) eq 'ARRAY';
+    return { map { $_ => _collection_json_value( $value->{$_} ) } keys %$value }
+      if ref($value) eq 'HASH';
     return $value unless defined($value) && !ref($value);
+
     # Preserve strings and safe numeric JSON types. Comparing decimal digits
     # avoids routing exact 64-bit IDs through floating-point arithmetic.
     my $wire = Cpanel::JSON::XS->new->allow_nonref(1)->encode($value);
-    if ($wire =~ /\A-?([0-9]+)\z/) {
+    if ( $wire =~ /\A-?([0-9]+)\z/ ) {
         my $digits = $1;
-        return substr($wire, 0) if length($digits) > 16
-            || (length($digits) == 16 && $digits gt '9007199254740991');
+        return substr( $wire, 0 )
+          if length($digits) > 16
+          || ( length($digits) == 16 && $digits gt '9007199254740991' );
     }
     return $value;
 }
 
-sub _string_array ($value, $label, $maximum, $required = 0) {
-    Selecto::Error->throw('invalid_api_query', "$label must be an array")
-        unless ref($value) eq 'ARRAY';
-    Selecto::Error->throw('invalid_api_query', "$label must not be empty")
-        if $required && !@$value;
-    Selecto::Error->throw('invalid_api_query', "Too many $label entries")
-        if @$value > $maximum;
+sub _string_array ( $value, $label, $maximum, $required = 0 ) {
+    Selecto::Error->throw( 'invalid_api_query', "$label must be an array" )
+      unless ref($value) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_api_query', "$label must not be empty" )
+      if $required && !@$value;
+    Selecto::Error->throw( 'invalid_api_query', "Too many $label entries" )
+      if @$value > $maximum;
     my %seen;
     return grep { !$seen{$_}++ }
-        map { _required_string($_, "$label entry") } @$value;
+      map { _required_string( $_, "$label entry" ) } @$value;
 }
 
-sub _bounded_integer ($value, $label, $minimum, $maximum) {
-    Selecto::Error->throw('invalid_api_query', "$label must be an integer")
-        unless defined($value) && !ref($value) && "$value" =~ /\A\d+\z/;
+sub _bounded_integer ( $value, $label, $minimum, $maximum ) {
+    Selecto::Error->throw( 'invalid_api_query', "$label must be an integer" )
+      unless defined($value) && !ref($value) && "$value" =~ /\A\d+\z/;
     my $integer = int($value);
-    Selecto::Error->throw('invalid_api_query', "$label is below its minimum")
-        if $integer < $minimum;
-    Selecto::Error->throw('invalid_api_query', "$label exceeds its maximum")
-        if defined($maximum) && $integer > $maximum;
+    Selecto::Error->throw( 'invalid_api_query', "$label is below its minimum" )
+      if $integer < $minimum;
+    Selecto::Error->throw( 'invalid_api_query', "$label exceeds its maximum" )
+      if defined($maximum) && $integer > $maximum;
     return $integer;
 }
 

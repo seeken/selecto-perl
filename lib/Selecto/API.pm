@@ -3,45 +3,53 @@ package Selecto::API;
 use 5.034;
 use utf8;
 use Mojo::Base -base, -signatures;
-use JSON::PP ();
-use Cpanel::JSON::XS ();
-use Selecto::CanonicalJSON ();
-use Scalar::Util qw(blessed looks_like_number);
-use Storable qw(dclone);
+use JSON::PP                      ();
+use Cpanel::JSON::XS              ();
+use Selecto::CanonicalJSON        ();
+use Scalar::Util                  qw(blessed looks_like_number);
+use Storable                      qw(dclone);
 use Selecto::API::ResultFormatter ();
-use Selecto::API::ResponsePolicy ();
-use Selecto::Limits ();
-use Selecto::Domain ();
-use Selecto::Error ();
+use Selecto::API::ResponsePolicy  ();
+use Selecto::Limits               ();
+use Selecto::Domain               ();
+use Selecto::Error                ();
 
-our $CANONICAL_JSON = 'selecto.canonical-json.v1';
-our $DEFAULT_PATH = '/api/v1/selecto';
-our $JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
+our $CANONICAL_JSON       = 'selecto.canonical-json.v1';
+our $DEFAULT_PATH         = '/api/v1/selecto';
+our $JSON_CONTENT_TYPE    = 'application/json; charset=utf-8';
 our $OPENAPI_CONTENT_TYPE = 'application/vnd.oai.openapi+json;version=3.1';
 
 has [qw(domain base_path)];
-# Built when first asked for: a query, write or resource request needs neither.
-has manifest => sub ($self) { _manifest($self->{_identity}, $self->base_path, $self->resources) };
-has openapi => sub ($self) {
-    _openapi($self->{_identity}, $self->base_path, $self->resources, _public_fields($self->{_source_domain}));
-};
-has limits => sub { Selecto::Limits->new };
-has debug_sql => 0;
-has publish_domain => 0;
-has resources => 0;
 
-sub new ($class, @args) {
+# Built when first asked for: a query, write or resource request needs neither.
+has manifest => sub ($self) {
+    _manifest( $self->{_identity}, $self->base_path, $self->resources );
+};
+has openapi => sub ($self) {
+    _openapi( $self->{_identity}, $self->base_path, $self->resources,
+        _public_fields( $self->{_source_domain} ) );
+};
+has limits         => sub { Selecto::Limits->new };
+has debug_sql      => 0;
+has publish_domain => 0;
+has resources      => 0;
+
+sub new ( $class, @args ) {
     my $self = $class->SUPER::new(@args);
-    Selecto::Error->throw('invalid_api_host', 'API limits must be a Selecto::Limits')
-        unless blessed($self->limits) && $self->limits->isa('Selecto::Limits');
+    Selecto::Error->throw( 'invalid_api_host',
+        'API limits must be a Selecto::Limits' )
+      unless blessed( $self->limits ) && $self->limits->isa('Selecto::Limits');
     for my $name (qw(debug_sql publish_domain)) {
         my $option = $self->$name;
-        Selecto::Error->throw('invalid_api_host', "$name must be a trusted boolean or callback")
-            unless ref($option) eq 'CODE' || (!ref($option) && defined($option) && "$option" =~ /\A[01]\z/);
+        Selecto::Error->throw( 'invalid_api_host',
+            "$name must be a trusted boolean or callback" )
+          unless ref($option) eq 'CODE'
+          || ( !ref($option) && defined($option) && "$option" =~ /\A[01]\z/ );
     }
-    Selecto::Error->throw('invalid_api_host', 'resources must be a boolean')
-        unless !ref($self->resources) && defined($self->resources)
-            && "@{[$self->resources]}" =~ /\A[01]\z/;
+    Selecto::Error->throw( 'invalid_api_host', 'resources must be a boolean' )
+      unless !ref( $self->resources )
+      && defined( $self->resources )
+      && "@{[$self->resources]}" =~ /\A[01]\z/;
     my $domain = $self->domain;
     Selecto::Error->throw(
         'canonical_api_requires_domain_contract',
@@ -53,214 +61,276 @@ sub new ($class, @args) {
         'canonical API hosting requires a canonical domain contract',
     ) unless defined $contract;
 
-    my $base_path = _normalize_base_path($self->base_path // $DEFAULT_PATH);
-    $self->{_identity} = _domain_identity($contract);
+    my $base_path = _normalize_base_path( $self->base_path // $DEFAULT_PATH );
+    $self->{_identity}      = _domain_identity($contract);
     $self->{_source_domain} = $domain;
     canonical_json($contract);
     $self->domain($contract);
-    my $bindings = ref($contract->{writes}) eq 'HASH' ? $contract->{writes}{host_bound_fields} // {} : {};
-    for my $field (keys %$bindings) {
+    my $bindings =
+      ref( $contract->{writes} ) eq 'HASH'
+      ? $contract->{writes}{host_bound_fields} // {}
+      : {};
+
+    for my $field ( keys %$bindings ) {
         $contract->{source}{columns}{$field}{read_only} = JSON::PP::true;
     }
     $self->base_path($base_path);
-    delete @{$self}{qw(manifest openapi)};   # (always generated, from the domain)
+    delete @{$self}{qw(manifest openapi)}; # (always generated, from the domain)
     return $self;
 }
 
 sub openapi_document ($self) { return $self->openapi; }
 
-sub request ($self, $request, $handlers = {}) {
-    Selecto::Error->throw('invalid_request', 'canonical API request must be an object')
-        unless ref($request) eq 'HASH';
-    Selecto::Error->throw('invalid_handlers', 'canonical API handlers must be an object')
-        unless ref($handlers) eq 'HASH';
+sub request ( $self, $request, $handlers = {} ) {
+    Selecto::Error->throw( 'invalid_request',
+        'canonical API request must be an object' )
+      unless ref($request) eq 'HASH';
+    Selecto::Error->throw( 'invalid_handlers',
+        'canonical API handlers must be an object' )
+      unless ref($handlers) eq 'HASH';
 
     my $method = $request->{method};
-    my $path = $request->{path};
-    my $body = $request->{body};
-    my $route = $self->_route($method, $path);
-    if (ref($route) eq 'ARRAY' && $route->[0] eq 'resource') {
+    my $path   = $request->{path};
+    my $body   = $request->{body};
+    my $route  = $self->_route( $method, $path );
+    if ( ref($route) eq 'ARRAY' && $route->[0] eq 'resource' ) {
         $route->[1]{fields} = $request->{fields} if defined $request->{fields};
-        $route->[1]{date_format} = $request->{date_format} if defined $request->{date_format};
+        $route->[1]{date_format} = $request->{date_format}
+          if defined $request->{date_format};
     }
-    if ($route eq 'domain') {
-        return $self->_bounded_error_response(403, 'domain_publication_denied',
-            'Full domain publication is not enabled for this request')
-            unless $self->_permits('publish_domain', $request);
-        return $self->_bounded_error_response(422, 'api_result_limit_exceeded', 'The response exceeds its resource limit')
-            unless eval { Selecto::API::ResponsePolicy->check_json($self->domain, $self->limits); 1 };
-        return $self->_bounded_response(_response(200, $self->domain, $JSON_CONTENT_TYPE), $self->limits);
+    if ( $route eq 'domain' ) {
+        return $self->_bounded_error_response( 403, 'domain_publication_denied',
+            'Full domain publication is not enabled for this request' )
+          unless $self->_permits( 'publish_domain', $request );
+        return $self->_bounded_error_response( 422, 'api_result_limit_exceeded',
+            'The response exceeds its resource limit' )
+          unless eval {
+            Selecto::API::ResponsePolicy->check_json( $self->domain,
+                $self->limits );
+            1;
+          };
+        return $self->_bounded_response(
+            _response( 200, $self->domain, $JSON_CONTENT_TYPE ),
+            $self->limits );
     }
-    return _response(200, $self->openapi, $OPENAPI_CONTENT_TYPE) if $route eq 'openapi';
-    return $self->_dispatch($route->[0], $route->[1], $body, $request, $handlers)
-        if ref($route) eq 'ARRAY';
+    return _response( 200, $self->openapi, $OPENAPI_CONTENT_TYPE )
+      if $route eq 'openapi';
+    return $self->_dispatch( $route->[0], $route->[1], $body, $request,
+        $handlers )
+      if ref($route) eq 'ARRAY';
     return $self->_bounded_error_response(
-        404,
-        'route_not_found',
+        404, 'route_not_found',
         'Canonical API route not found',
         { method => $method, path => $path },
     );
 }
 
-sub _permits ($self, $name, $request) {
+sub _permits ( $self, $name, $request ) {
     my $option = $self->$name;
     return $option ? 1 : 0 unless ref($option) eq 'CODE';
     my $granted = eval { $option->($request) };
-    return !$@ && defined($granted) && !ref($granted) && "$granted" eq '1' ? 1 : 0;
+    return
+         !$@
+      && defined($granted)
+      && !ref($granted)
+      && "$granted" eq '1' ? 1 : 0;
 }
 
-sub _route ($self, $method, $path) {
+sub _route ( $self, $method, $path ) {
     my $base = $self->base_path;
-    return 'domain' if defined($method) && defined($path)
-        && $method eq 'GET' && $path eq "$base/domain";
-    return 'openapi' if defined($method) && defined($path)
-        && $method eq 'GET' && $path eq "$base/openapi.json";
-    return ['query', {}] if defined($method) && defined($path)
-        && $method eq 'POST' && $path eq "$base/query";
-    return ['write', {}] if defined($method) && defined($path)
-        && $method eq 'POST' && $path eq "$base/write";
-    if ($self->resources && defined($method) && defined($path) && $method eq 'GET'
-        && index($path, "$base/resources/") == 0) {
-        my $id = substr($path, length("$base/resources/"));
-        return ['resource', { id => $id }] if $id ne '' && index($id, '/') < 0;
+    return 'domain'
+      if defined($method)
+      && defined($path)
+      && $method eq 'GET'
+      && $path eq "$base/domain";
+    return 'openapi'
+      if defined($method)
+      && defined($path)
+      && $method eq 'GET'
+      && $path eq "$base/openapi.json";
+    return [ 'query', {} ]
+      if defined($method)
+      && defined($path)
+      && $method eq 'POST'
+      && $path eq "$base/query";
+    return [ 'write', {} ]
+      if defined($method)
+      && defined($path)
+      && $method eq 'POST'
+      && $path eq "$base/write";
+    if (   $self->resources
+        && defined($method)
+        && defined($path)
+        && $method eq 'GET'
+        && index( $path, "$base/resources/" ) == 0 )
+    {
+        my $id = substr( $path, length("$base/resources/") );
+        return [ 'resource', { id => $id } ]
+          if $id ne '' && index( $id, '/' ) < 0;
     }
     my $prefix = "$base/actions/";
-    if (defined($method) && defined($path) && $method eq 'POST'
-        && index($path, $prefix) == 0) {
-        my $action = substr($path, length($prefix));
-        return ['action', { action => $action }]
-            if $action ne '' && index($action, '/') < 0;
+    if (   defined($method)
+        && defined($path)
+        && $method eq 'POST'
+        && index( $path, $prefix ) == 0 )
+    {
+        my $action = substr( $path, length($prefix) );
+        return [ 'action', { action => $action } ]
+          if $action ne '' && index( $action, '/' ) < 0;
     }
     return 'not_found';
 }
 
-sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
+sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
     my $format;
     my $format_ok = eval {
-        $format = Selecto::API::ResultFormatter->negotiate(
-            $request->{response_format}, $request->{accept},
-        );
+        $format =
+          Selecto::API::ResultFormatter->negotiate( $request->{response_format},
+            $request->{accept}, );
         1;
     };
     unless ($format_ok) {
         my $error = $@;
         return $self->_bounded_error_response(
-            blessed($error) && $error->isa('Selecto::Error')
-                && $error->code eq 'response_format_not_acceptable' ? 406
-                : blessed($error) && $error->isa('Selecto::Error')
-                    && $error->code eq 'missing_optional_feature' ? 501 : 400,
-            blessed($error) && $error->isa('Selecto::Error')
-                ? $error->code : 'invalid_response_format',
-            blessed($error) && $error->isa('Selecto::Error')
-                ? $error->message : 'Response format is invalid',
-            blessed($error) && $error->isa('Selecto::Error')
-                ? $error->details : {},
+            blessed($error)
+              && $error->isa('Selecto::Error')
+              && $error->code eq 'response_format_not_acceptable' ? 406
+            : blessed($error)
+              && $error->isa('Selecto::Error')
+              && $error->code eq 'missing_optional_feature' ? 501
+            : 400,
+            blessed($error) && $error->isa('Selecto::Error') ? $error->code
+            : 'invalid_response_format',
+            blessed($error) && $error->isa('Selecto::Error') ? $error->message
+            : 'Response format is invalid',
+            blessed($error)
+              && $error->isa('Selecto::Error') ? $error->details : {},
         );
     }
-    if ($operation ne 'query' && $format ne 'json') {
+    if ( $operation ne 'query' && $format ne 'json' ) {
         return $self->_bounded_error_response(
-            406, 'response_format_not_acceptable',
+            406,
+            'response_format_not_acceptable',
             'CSV, TSV, and XLSX responses are available only for queries',
-            {operation => $operation, format => $format},
+            { operation => $operation, format => $format },
         );
     }
     my $download_filename;
-    if (defined $request->{download_filename} && "$request->{download_filename}" ne '') {
+    if ( defined $request->{download_filename}
+        && "$request->{download_filename}" ne '' )
+    {
         my $filename_ok = eval {
-            $download_filename = _validate_download_filename(
-                $request->{download_filename}, $format,
-            );
+            $download_filename =
+              _validate_download_filename( $request->{download_filename},
+                $format, );
             1;
         };
         unless ($filename_ok) {
             my $error = $@;
             return $self->_bounded_error_response(
                 400,
-                blessed($error) && $error->isa('Selecto::Error')
-                    ? $error->code : 'invalid_response_filename',
-                blessed($error) && $error->isa('Selecto::Error')
-                    ? $error->message : 'Response filename is invalid',
-                blessed($error) && $error->isa('Selecto::Error')
-                    ? $error->details : {},
+                blessed($error) && $error->isa('Selecto::Error') ? $error->code
+                : 'invalid_response_filename',
+                blessed($error)
+                  && $error->isa('Selecto::Error') ? $error->message
+                : 'Response filename is invalid',
+                blessed($error)
+                  && $error->isa('Selecto::Error') ? $error->details : {},
             );
         }
     }
     my $handler = $handlers->{$operation};
     return $self->_bounded_error_response(
-        501,
-        'operation_not_implemented',
+        501, 'operation_not_implemented',
         'Canonical API operation is not implemented',
         { operation => $operation },
     ) unless ref($handler) eq 'CODE';
 
-    if ($operation eq 'query' && ref($body) eq 'HASH' && exists $body->{as_of}) {
+    if (   $operation eq 'query'
+        && ref($body) eq 'HASH'
+        && exists $body->{as_of} )
+    {
         require Selecto::AsOf;
-        my $valid = eval { Selecto::AsOf->validate($body->{as_of}); 1 };
-        return $self->_bounded_error_response(422, 'invalid_query', 'as_of must be a valid ISO date or timestamp')
-            unless $valid;
+        my $valid = eval { Selecto::AsOf->validate( $body->{as_of} ); 1 };
+        return $self->_bounded_error_response( 422, 'invalid_query',
+            'as_of must be a valid ISO date or timestamp' )
+          unless $valid;
     }
+
     # Keep transport preconditions separate from the JSON write body. Hosts
     # forward these parameters to EngineHandler->write/write_command.
-    if ($operation eq 'write' && exists $request->{headers}) {
-        return $self->_bounded_error_response(422, 'invalid_if_match', 'Request headers must be an object')
-            unless ref($request->{headers}) eq 'HASH';
-        my @names = grep { lc($_) eq 'if-match' } keys %{$request->{headers}};
-        return $self->_bounded_error_response(422, 'invalid_if_match', 'If-Match must occur once') if @names > 1;
-        $params->{if_match} = $request->{headers}{$names[0]} if @names;
+    if ( $operation eq 'write' && exists $request->{headers} ) {
+        return $self->_bounded_error_response( 422, 'invalid_if_match',
+            'Request headers must be an object' )
+          unless ref( $request->{headers} ) eq 'HASH';
+        my @names = grep { lc($_) eq 'if-match' } keys %{ $request->{headers} };
+        return $self->_bounded_error_response( 422, 'invalid_if_match',
+            'If-Match must occur once' )
+          if @names > 1;
+        $params->{if_match} = $request->{headers}{ $names[0] } if @names;
     }
     my $result;
-    my $ok = eval { $result = $handler->($body, $params); 1 };
+    my $ok = eval { $result = $handler->( $body, $params ); 1 };
     return $self->_bounded_error_response(
-        500,
-        'handler_failed',
+        500, 'handler_failed',
         'Canonical API handler failed',
         { operation => $operation },
     ) unless $ok;
 
-    return $self->_bounded_error_response(
-        500,
-        'invalid_handler_result',
+    return $self->_bounded_error_response( 500, 'invalid_handler_result',
         'Canonical API handler returned an invalid result',
-    ) unless ref($result) eq 'ARRAY' && @$result == 2
-        && ($result->[0] eq 'ok' || $result->[0] eq 'error');
+      )
+      unless ref($result) eq 'ARRAY'
+      && @$result == 2
+      && ( $result->[0] eq 'ok' || $result->[0] eq 'error' );
 
-    if ($result->[0] eq 'ok') {
-        my $limits = Selecto::API::ResponsePolicy->limits_for($result->[1], $self->limits);
+    if ( $result->[0] eq 'ok' ) {
+        my $limits = Selecto::API::ResponsePolicy->limits_for( $result->[1],
+            $self->limits );
         my $data;
         my $safe = eval {
-            $data = Selecto::API::ResponsePolicy->public_data(
-                $result->[1], $self->_permits('debug_sql', $request), $limits);
+            $data = Selecto::API::ResponsePolicy->public_data( $result->[1],
+                $self->_permits( 'debug_sql', $request ), $limits );
             1;
         };
-        return $self->_bounded_error_response(422, 'api_result_limit_exceeded',
-            'The response exceeds its resource limit') unless $safe;
-        return _query_success($self, $data, $format, $download_filename, $limits)
-            if $operation eq 'query';
-        my $response = $self->_bounded_success($data, $limits);
+        return $self->_bounded_error_response( 422, 'api_result_limit_exceeded',
+            'The response exceeds its resource limit' )
+          unless $safe;
+        return _query_success( $self, $data, $format, $download_filename,
+            $limits )
+          if $operation eq 'query';
+        my $response = $self->_bounded_success( $data, $limits );
+
         # A resource's aggregate version doubles as its entity tag.
         $response->{headers}{etag} = qq{"$data->{aggregate_version}"}
-            if $operation eq 'resource' && $response->{status} == 200 && ref($data) eq 'HASH'
-                && defined($data->{aggregate_version}) && !ref($data->{aggregate_version})
-                && $data->{aggregate_version} =~ /\A[\x21\x23-\x7e]+\z/;
+          if $operation eq 'resource'
+          && $response->{status} == 200
+          && ref($data) eq 'HASH'
+          && defined( $data->{aggregate_version} )
+          && !ref( $data->{aggregate_version} )
+          && $data->{aggregate_version} =~ /\A[\x21\x23-\x7e]+\z/;
         return $response;
     }
     my $error = $result->[1];
-    return $self->_bounded_error_response(
-        500,
-        'invalid_handler_result',
+    return $self->_bounded_error_response( 500, 'invalid_handler_result',
         'Canonical API handler returned an invalid result',
     ) unless ref($error) eq 'HASH';
 
-    my $debug = $self->_permits('debug_sql', $request);
-    my $details = eval { Selecto::API::ResponsePolicy->error_details(
-        $error->{details}, $debug, $self->limits) } // {};
-    my $code = _error_string($error, 'code', 'operation_rejected');
+    my $debug   = $self->_permits( 'debug_sql', $request );
+    my $details = eval {
+        Selecto::API::ResponsePolicy->error_details( $error->{details}, $debug,
+            $self->limits );
+    } // {};
+    my $code = _error_string( $error, 'code', 'operation_rejected' );
     $code = 'operation_rejected' unless $code =~ /\A[a-z][a-z0-9_]{0,127}\z/;
     return $self->_bounded_error_response(
-        _error_integer($error, 'status', error_status($code)),
+        _error_integer( $error, 'status', error_status($code) ),
         $code,
-        $debug ? _error_string($error, 'message', 'Canonical API operation rejected')
-            : 'Canonical API operation rejected',
+        $debug
+        ? _error_string(
+            $error, 'message', 'Canonical API operation rejected'
+          )
+        : 'Canonical API operation rejected',
         $details,
     );
 }
@@ -268,92 +338,117 @@ sub _dispatch ($self, $operation, $params, $body, $request, $handlers) {
 # Details and message have independent admission. Never substitute a different
 # refusal code when either exceeds a host's response budget. As with the existing
 # emergency refusal, a minimal envelope may exceed an impossibly small budget.
-sub _bounded_error_response ($self, $status, $code, $message, $details = {}) {
-    my $error = {code => $code, details => $details, message => ''};
-    my $envelope = {error => $error, ok => JSON::PP::false};
-    my $fits = sub {
-        return eval { Selecto::API::ResponsePolicy->check_json($envelope, $self->limits); 1 };
+sub _bounded_error_response ( $self, $status, $code, $message, $details = {} ) {
+    my $error    = { code  => $code,  details => $details, message => '' };
+    my $envelope = { error => $error, ok => JSON::PP::false };
+    my $fits     = sub {
+        return eval {
+            Selecto::API::ResponsePolicy->check_json( $envelope,
+                $self->limits );
+            1;
+        };
     };
     $error->{details} = {} unless $fits->();
     $error->{message} = $message;
     $error->{message} = 'Canonical API operation rejected' unless $fits->();
-    $error->{message} = '' unless $fits->();
-    return _error_response($status, $code, $error->{message}, $error->{details});
+    $error->{message} = ''                                 unless $fits->();
+    return _error_response( $status, $code, $error->{message},
+        $error->{details} );
 }
 
-sub _bounded_success ($self, $data, $limits) {
-    return $self->_bounded_error_response(422, 'api_result_limit_exceeded', 'The response exceeds its resource limit')
-        unless eval { Selecto::API::ResponsePolicy->check_json({data => $data, ok => JSON::PP::true}, $limits); 1 };
-    return $self->_bounded_response(_success($data), $limits);
+sub _bounded_success ( $self, $data, $limits ) {
+    return $self->_bounded_error_response( 422, 'api_result_limit_exceeded',
+        'The response exceeds its resource limit' )
+      unless eval {
+        Selecto::API::ResponsePolicy->check_json(
+            { data => $data, ok => JSON::PP::true }, $limits );
+        1;
+      };
+    return $self->_bounded_response( _success($data), $limits );
 }
 
-sub _bounded_response ($self, $response, $limits) {
-    return $self->_bounded_error_response(422, 'api_result_limit_exceeded',
-        'The response exceeds its resource limit')
-        if length($response->{body}) > $limits->get('max_response_bytes');
+sub _bounded_response ( $self, $response, $limits ) {
+    return $self->_bounded_error_response( 422, 'api_result_limit_exceeded',
+        'The response exceeds its resource limit' )
+      if length( $response->{body} ) > $limits->get('max_response_bytes');
     return $response;
 }
 
-sub _query_success ($self, $data, $format, $download_filename = undef, $limits = undef) {
+sub _query_success (
+    $self, $data, $format,
+    $download_filename = undef,
+    $limits = undef
+  )
+{
     $limits //= $self->limits;
     my $response;
-    if ($format eq 'json') {
-        $response = $self->_bounded_success($data, $limits);
-    } else {
+    if ( $format eq 'json' ) {
+        $response = $self->_bounded_success( $data, $limits );
+    }
+    else {
         my $body;
         my $ok = eval {
-            $body = Selecto::API::ResultFormatter->encode_result($format, $data, limits => $limits);
+            $body =
+              Selecto::API::ResultFormatter->encode_result( $format, $data,
+                limits => $limits );
             1;
         };
         unless ($ok) {
             my $error = $@;
-            return $self->_bounded_error_response(422, 'api_result_limit_exceeded',
-                'The response exceeds its resource limit')
-                if blessed($error) && $error->isa('Selecto::Error')
-                    && $error->code eq 'api_result_limit_exceeded';
+            return $self->_bounded_error_response( 422,
+                'api_result_limit_exceeded',
+                'The response exceeds its resource limit' )
+              if blessed($error)
+              && $error->isa('Selecto::Error')
+              && $error->code eq 'api_result_limit_exceeded';
             return $self->_bounded_error_response(
-                500, 'response_encoding_failed',
-                'The query succeeded but its requested response could not be encoded',
+                500,
+                'response_encoding_failed',
+'The query succeeded but its requested response could not be encoded',
             );
         }
-        my $specification = Selecto::API::ResultFormatter->specification($format);
+        my $specification =
+          Selecto::API::ResultFormatter->specification($format);
         my $filename = $download_filename
-            // _download_filename($self->domain->{name}, $specification->{extension});
+          // _download_filename( $self->domain->{name},
+            $specification->{extension} );
         $response = {
-            status => 200,
+            status  => 200,
             headers => {
                 'content-disposition' => qq{attachment; filename="$filename"},
-                'content-length' => '' . length($body),
-                'content-type' => $specification->{content_type},
+                'content-length'      => '' . length($body),
+                'content-type'        => $specification->{content_type},
                 'x-content-type-options' => 'nosniff',
             },
             body => $body,
         };
     }
     $response->{headers}{vary} = 'Accept';
-    return $self->_bounded_response($response, $limits);
+    return $self->_bounded_response( $response, $limits );
 }
 
-sub _validate_download_filename ($filename, $format) {
+sub _validate_download_filename ( $filename, $format ) {
     Selecto::Error->throw(
         'invalid_response_filename',
         'download filename is available only for CSV, TSV, and XLSX responses',
-        {format => $format},
+        { format => $format },
     ) if $format eq 'json';
-    my $extension = Selecto::API::ResultFormatter->specification($format)->{extension};
+    my $extension =
+      Selecto::API::ResultFormatter->specification($format)->{extension};
     Selecto::Error->throw(
         'invalid_response_filename',
         "download filename must be a safe filename ending in .$extension",
-        {expected_extension => ".$extension"},
-    ) if ref($filename)
-        || length("$filename") > 160
-        || "$filename" !~ /\A[A-Za-z0-9][A-Za-z0-9._ ()-]*\.\Q$extension\E\z/i
-        || "$filename" =~ /\.\./;
+        { expected_extension => ".$extension" },
+      )
+      if ref($filename)
+      || length("$filename") > 160
+      || "$filename" !~ /\A[A-Za-z0-9][A-Za-z0-9._ ()-]*\.\Q$extension\E\z/i
+      || "$filename" =~ /\.\./;
     return "$filename";
 }
 
-sub _download_filename ($name, $extension) {
-    $name = lc($name // 'selecto');
+sub _download_filename ( $name, $extension ) {
+    $name = lc( $name // 'selecto' );
     $name =~ s/[^a-z0-9]+/-/g;
     $name =~ s/\A-+|-+\z//g;
     $name = 'selecto' unless length $name;
@@ -371,29 +466,42 @@ my %FORBIDDEN_CODES = map { $_ => 1 } qw(hidden_field missing_tenant_scope);
 # unique key): the backend cannot do it, so it is 501 in every runtime, not a 422 request error.
 sub error_status ($code) {
     return 412 if defined($code) && !ref($code) && $code eq 'stale_revision';
-    return 428 if defined($code) && !ref($code) && $code eq 'row_revision_required';
-    return 404 if defined($code) && !ref($code) && $code eq 'resource_not_found';
-    return 501 if defined($code) && !ref($code)
-        && ($code eq 'unsupported_scope_predicate' || $code eq 'missing_optional_feature');
-    # A deadlock victim or lock-wait timeout is retryable server state, not a bad request.
-    return 503 if defined($code) && !ref($code) && ($code eq 'database_deadlock_detected' || $code eq 'database_lock_timeout');
+    return 428
+      if defined($code) && !ref($code) && $code eq 'row_revision_required';
+    return 404
+      if defined($code) && !ref($code) && $code eq 'resource_not_found';
+    return 501
+      if defined($code)
+      && !ref($code)
+      && ( $code eq 'unsupported_scope_predicate'
+        || $code eq 'missing_optional_feature' );
+
+# A deadlock victim or lock-wait timeout is retryable server state, not a bad request.
+    return 503
+      if defined($code)
+      && !ref($code)
+      && ( $code eq 'database_deadlock_detected'
+        || $code eq 'database_lock_timeout' );
+
     # A connection whose session breaks the adapter's contract is host
     # misconfiguration, not a bad request (lesson 16; R and Haskell agree).
-    return 500 if defined($code) && !ref($code) && $code eq 'invalid_connection';
+    return 500
+      if defined($code) && !ref($code) && $code eq 'invalid_connection';
     return defined($code) && !ref($code) && $FORBIDDEN_CODES{$code} ? 403 : 422;
 }
 
 sub canonical_json ($value) {
+
     # The check below refuses non-canonical values; a value it cannot refuse
     # (_canonical_values_ok) is not walked twice.
-    _validate_canonical_value($value, '$')
-        unless Selecto::API::ResponsePolicy::_canonical_values_ok($value);
+    _validate_canonical_value( $value, '$' )
+      unless Selecto::API::ResponsePolicy::_canonical_values_ok($value);
     return Selecto::CanonicalJSON->encode_utf8($value);
 }
 
-sub _validate_canonical_value ($value, $path) {
+sub _validate_canonical_value ( $value, $path ) {
     return unless defined $value;
-    if (blessed($value)) {
+    if ( blessed($value) ) {
         return if JSON::PP::is_bool($value);
         Selecto::Error->throw(
             'non_canonical_value',
@@ -401,15 +509,15 @@ sub _validate_canonical_value ($value, $path) {
             { path => $path, type => ref($value) },
         );
     }
-    if (ref($value) eq 'HASH') {
-        for my $key (keys %$value) {
-            _validate_canonical_value($value->{$key}, "$path\[$key\]");
+    if ( ref($value) eq 'HASH' ) {
+        for my $key ( keys %$value ) {
+            _validate_canonical_value( $value->{$key}, "$path\[$key\]" );
         }
         return;
     }
-    if (ref($value) eq 'ARRAY') {
-        for my $index (0 .. $#$value) {
-            _validate_canonical_value($value->[$index], "$path\[$index\]");
+    if ( ref($value) eq 'ARRAY' ) {
+        for my $index ( 0 .. $#$value ) {
+            _validate_canonical_value( $value->[$index], "$path\[$index\]" );
         }
         return;
     }
@@ -418,14 +526,16 @@ sub _validate_canonical_value ($value, $path) {
         'references are outside Selecto Canonical JSON v1',
         { path => $path, type => ref($value) },
     ) if ref($value);
+
     # Perl scalars can be numeric-looking strings while still carrying an
     # intentional JSON string type (notably exact NUMERIC/DECIMAL values from
     # DBI adapters). Use JSON::PP's scalar typing decision before rejecting a
     # native non-integer number from Canonical JSON v1.
     my $encoded_scalar = Cpanel::JSON::XS->new->allow_nonref(1)->encode($value);
-    if ($encoded_scalar !~ /\A"/
+    if (   $encoded_scalar !~ /\A"/
         && looks_like_number($value)
-        && "$value" !~ /\A-?(?:0|[1-9][0-9]*)\z/) {
+        && "$value" !~ /\A-?(?:0|[1-9][0-9]*)\z/ )
+    {
         Selecto::Error->throw(
             'non_canonical_value',
             'floats are outside Selecto Canonical JSON v1',
@@ -435,39 +545,50 @@ sub _validate_canonical_value ($value, $path) {
     return;
 }
 
-sub _success ($data, $status = 200) {
-    return _response($status, { data => $data, ok => JSON::PP::true }, $JSON_CONTENT_TYPE);
+sub _success ( $data, $status = 200 ) {
+    return _response( $status, { data => $data, ok => JSON::PP::true },
+        $JSON_CONTENT_TYPE );
 }
 
-sub _error_response ($status, $code, $message, $details = {}) {
+sub _error_response ( $status, $code, $message, $details = {} ) {
+
     # The affected-row count of a rolled-back write tells a client how many
     # rows matched a predicate it could not otherwise run, so it stays
     # server-side.
-    if ($code eq 'cardinality_mismatch' && ref($details) eq 'HASH' && exists $details->{actual}) {
-        $details = { %$details };
+    if (   $code eq 'cardinality_mismatch'
+        && ref($details) eq 'HASH'
+        && exists $details->{actual} )
+    {
+        $details = {%$details};
         delete $details->{actual};
     }
-    return _response($status, {
-        error => { code => $code, details => $details, message => $message },
-        ok => JSON::PP::false,
-    }, $JSON_CONTENT_TYPE);
+    return _response(
+        $status,
+        {
+            error =>
+              { code => $code, details => $details, message => $message },
+            ok => JSON::PP::false,
+        },
+        $JSON_CONTENT_TYPE
+    );
 }
 
-sub _response ($status, $value, $content_type) {
+sub _response ( $status, $value, $content_type ) {
     my $body;
     my $ok = eval { $body = canonical_json($value); 1 };
     unless ($ok) {
-        $status = 500;
+        $status       = 500;
         $content_type = $JSON_CONTENT_TYPE;
-        $body = '{"error":{"code":"non_canonical_value","details":{},'
-            . '"message":"Response contains a value outside Selecto Canonical JSON v1"},'
-            . '"ok":false}';
+        $body =
+            '{"error":{"code":"non_canonical_value","details":{},'
+          . '"message":"Response contains a value outside Selecto Canonical JSON v1"},'
+          . '"ok":false}';
     }
     return {
-        status => $status,
+        status  => $status,
         headers => {
             'content-length' => '' . length($body),
-            'content-type' => $content_type,
+            'content-type'   => $content_type,
         },
         body => $body,
     };
@@ -475,127 +596,188 @@ sub _response ($status, $value, $content_type) {
 
 sub _domain_identity ($domain) {
     my $identity = {
-        fingerprint => $domain->{domain_fingerprint},
-        name => $domain->{name},
+        fingerprint    => $domain->{domain_fingerprint},
+        name           => $domain->{name},
         schema_version => $domain->{schema_version},
-        version => $domain->{domain_version},
+        version        => $domain->{domain_version},
     };
     Selecto::Error->throw(
         'canonical_api_requires_domain_identity',
         'canonical API hosting requires complete domain identity',
-    ) unless defined($identity->{fingerprint}) && !ref($identity->{fingerprint})
-        && $identity->{fingerprint} ne ''
-        && defined($identity->{name}) && !ref($identity->{name}) && $identity->{name} ne ''
-        && defined($identity->{schema_version}) && !ref($identity->{schema_version})
-        && "$identity->{schema_version}" =~ /\A[1-9][0-9]*\z/
-        && defined($identity->{version}) && !ref($identity->{version})
-        && $identity->{version} ne '';
-    $identity->{schema_version} = int($identity->{schema_version});
+      )
+      unless defined( $identity->{fingerprint} )
+      && !ref( $identity->{fingerprint} )
+      && $identity->{fingerprint} ne ''
+      && defined( $identity->{name} )
+      && !ref( $identity->{name} )
+      && $identity->{name} ne ''
+      && defined( $identity->{schema_version} )
+      && !ref( $identity->{schema_version} )
+      && "$identity->{schema_version}" =~ /\A[1-9][0-9]*\z/
+      && defined( $identity->{version} )
+      && !ref( $identity->{version} )
+      && $identity->{version} ne '';
+    $identity->{schema_version} = int( $identity->{schema_version} );
     return $identity;
 }
 
 sub _normalize_base_path ($path) {
-    Selecto::Error->throw('invalid_canonical_api_path', 'canonical API path must be a string')
-        if !defined($path) || ref($path);
+    Selecto::Error->throw( 'invalid_canonical_api_path',
+        'canonical API path must be a string' )
+      if !defined($path) || ref($path);
     $path =~ s{/+\z}{};
-    Selecto::Error->throw('invalid_canonical_api_path', 'canonical API path is invalid')
-        if $path eq '' || index($path, '/') != 0
-        || index($path, '?') >= 0 || index($path, '#') >= 0 || index($path, '//') >= 0;
+    Selecto::Error->throw( 'invalid_canonical_api_path',
+        'canonical API path is invalid' )
+      if $path eq ''
+      || index( $path, '/' ) != 0
+      || index( $path, '?' ) >= 0
+      || index( $path, '#' ) >= 0
+      || index( $path, '//' ) >= 0;
     return $path;
 }
 
-sub _routes ($base_path, $resources = 0) {
+sub _routes ( $base_path, $resources = 0 ) {
     return [
-        { method => 'GET', operation_id => 'getDomain', path => "$base_path/domain" },
-        { method => 'GET', operation_id => 'getOpenApi', path => "$base_path/openapi.json" },
-        { method => 'POST', operation_id => 'queryDomain', path => "$base_path/query" },
-        { method => 'POST', operation_id => 'writeDomain', path => "$base_path/write" },
         {
-            method => 'POST',
-            operation_id => 'executeAction',
-            path => "$base_path/actions/{action}",
+            method       => 'GET',
+            operation_id => 'getDomain',
+            path         => "$base_path/domain"
         },
-        ($resources
-            ? { method => 'GET', operation_id => 'getResource', path => "$base_path/resources/{id}" }
-            : ()),
+        {
+            method       => 'GET',
+            operation_id => 'getOpenApi',
+            path         => "$base_path/openapi.json"
+        },
+        {
+            method       => 'POST',
+            operation_id => 'queryDomain',
+            path         => "$base_path/query"
+        },
+        {
+            method       => 'POST',
+            operation_id => 'writeDomain',
+            path         => "$base_path/write"
+        },
+        {
+            method       => 'POST',
+            operation_id => 'executeAction',
+            path         => "$base_path/actions/{action}",
+        },
+        (
+            $resources
+            ? {
+                method       => 'GET',
+                operation_id => 'getResource',
+                path         => "$base_path/resources/{id}"
+              }
+            : ()
+        ),
     ];
 }
 
-sub _manifest ($identity, $base_path, $resources = 0) {
+sub _manifest ( $identity, $base_path, $resources = 0 ) {
     return {
         canonical_json => $CANONICAL_JSON,
-        domain => $identity,
-        format => 'selecto.canonical-domain-api',
+        domain         => $identity,
+        format         => 'selecto.canonical-domain-api',
         format_version => 1,
-        routes => _routes($base_path, $resources),
+        routes         => _routes( $base_path, $resources ),
     };
 }
 
-sub _openapi ($identity, $base_path, $resources = 0, $fields = []) {
+sub _openapi ( $identity, $base_path, $resources = 0, $fields = [] ) {
     my %paths;
-    for my $route (@{_routes($base_path, $resources)}) {
+    for my $route ( @{ _routes( $base_path, $resources ) } ) {
         my $operation = {
             operationId => $route->{operation_id},
-            responses => {
-                200 => { description => _response_description($route->{operation_id}) },
+            responses   => {
+                200 => {
+                    description =>
+                      _response_description( $route->{operation_id} )
+                },
             },
         };
-        if ($route->{operation_id} eq 'executeAction') {
-            $operation->{parameters} = [{
-                in => 'path',
-                name => 'action',
-                required => JSON::PP::true,
-                schema => { type => 'string' },
-            }];
-        }
-        if ($route->{operation_id} eq 'getResource') {
-            $operation->{summary} = 'Read one resource by primary key';
+        if ( $route->{operation_id} eq 'executeAction' ) {
             $operation->{parameters} = [
-                { in => 'path', name => 'id', required => JSON::PP::true, schema => { type => 'string' } },
                 {
-                    in => 'query', name => 'fields', required => JSON::PP::false,
-                    description => 'Comma-separated public scalar or to-one field paths. The primary '
-                        . 'key is always returned. Request aggregate_version, when the domain '
-                        . 'publishes it, for the resource version and its ETag. Temporal fields '
-                        . 'are returned in the date_format.',
-                    style => 'form', explode => JSON::PP::false,
-                    schema => { type => 'array', items => { type => 'string' } },
+                    in       => 'path',
+                    name     => 'action',
+                    required => JSON::PP::true,
+                    schema   => { type => 'string' },
+                }
+            ];
+        }
+        if ( $route->{operation_id} eq 'getResource' ) {
+            $operation->{summary}    = 'Read one resource by primary key';
+            $operation->{parameters} = [
+                {
+                    in       => 'path',
+                    name     => 'id',
+                    required => JSON::PP::true,
+                    schema   => { type => 'string' }
                 },
                 {
-                    in => 'query', name => 'date_format', required => JSON::PP::false,
-                    description => 'Format of every temporal field, in UTC. iso8601 (default): '
-                        . 'YYYY-MM-DDTHH:MM:SSZ for instants, YYYY-MM-DDTHH:MM:SS for naive '
-                        . 'datetimes, YYYY-MM-DD for dates. rfc3339_millis: '
-                        . 'YYYY-MM-DDTHH:MM:SS.sssZ. epoch_seconds, epoch_milliseconds: integers '
-                        . 'since 1970-01-01T00:00:00Z, rounded down. Except under iso8601, a naive '
-                        . 'datetime is read as UTC and a date as midnight UTC. Null stays null.',
-                    schema => { type => 'string', enum => [qw(iso8601 rfc3339_millis epoch_seconds epoch_milliseconds)],
-                        default => 'iso8601' },
+                    in          => 'query',
+                    name        => 'fields',
+                    required    => JSON::PP::false,
+                    description =>
+'Comma-separated public scalar or to-one field paths. The primary '
+                      . 'key is always returned. Request aggregate_version, when the domain '
+                      . 'publishes it, for the resource version and its ETag. Temporal fields '
+                      . 'are returned in the date_format.',
+                    style   => 'form',
+                    explode => JSON::PP::false,
+                    schema  =>
+                      { type => 'array', items => { type => 'string' } },
+                },
+                {
+                    in          => 'query',
+                    name        => 'date_format',
+                    required    => JSON::PP::false,
+                    description =>
+'Format of every temporal field, in UTC. iso8601 (default): '
+                      . 'YYYY-MM-DDTHH:MM:SSZ for instants, YYYY-MM-DDTHH:MM:SS for naive '
+                      . 'datetimes, YYYY-MM-DD for dates. rfc3339_millis: '
+                      . 'YYYY-MM-DDTHH:MM:SS.sssZ. epoch_seconds, epoch_milliseconds: integers '
+                      . 'since 1970-01-01T00:00:00Z, rounded down. Except under iso8601, a naive '
+                      . 'datetime is read as UTC and a date as midnight UTC. Null stays null.',
+                    schema => {
+                        type => 'string',
+                        enum => [
+                            qw(iso8601 rfc3339_millis epoch_seconds epoch_milliseconds)
+                        ],
+                        default => 'iso8601'
+                    },
                 },
             ];
             $operation->{responses}{200}{headers} = {
-                ETag => { description => 'The aggregate version, when requested', schema => { type => 'string' } },
+                ETag => {
+                    description => 'The aggregate version, when requested',
+                    schema      => { type => 'string' }
+                },
             };
-            $operation->{responses}{404} = { description => 'Resource unavailable' };
+            $operation->{responses}{404} =
+              { description => 'Resource unavailable' };
         }
-        if ($route->{operation_id} eq 'queryDomain') {
-            $operation->{parameters} = Selecto::API::ResultFormatter->openapi_parameters;
+        if ( $route->{operation_id} eq 'queryDomain' ) {
+            $operation->{parameters} =
+              Selecto::API::ResultFormatter->openapi_parameters;
             $operation->{responses}{200}{content} =
-                Selecto::API::ResultFormatter->openapi_content;
+              Selecto::API::ResultFormatter->openapi_content;
         }
-        $paths{$route->{path}} = { lc($route->{method}) => $operation };
+        $paths{ $route->{path} } = { lc( $route->{method} ) => $operation };
     }
     return {
         info => { title => $identity->{name}, version => $identity->{version} },
         jsonSchemaDialect => 'https://json-schema.org/draft/2020-12/schema',
-        openapi => '3.1.0',
-        paths => \%paths,
-        'x-selecto' => {
-            canonicalJson => $CANONICAL_JSON,
-            domainFingerprint => $identity->{fingerprint},
+        openapi           => '3.1.0',
+        paths             => \%paths,
+        'x-selecto'       => {
+            canonicalJson       => $CANONICAL_JSON,
+            domainFingerprint   => $identity->{fingerprint},
             domainSchemaVersion => $identity->{schema_version},
-            domainVersion => $identity->{version},
-            fields => $fields,
+            domainVersion       => $identity->{version},
+            fields              => $fields,
         },
     };
 }
@@ -605,31 +787,47 @@ sub _openapi ($identity, $base_path, $resources = 0, $fields = []) {
 # unit?}] (unit as Selecto::Analytics::UnitRegistry normalizes it, other than a
 # plain scalar). Internal and redacted fields are never listed.
 sub _public_fields ($domain) {
-    my $fields = $domain->fields;
+    my $fields       = $domain->fields;
     my $associations = $domain->associations;
-    my @paths = (
-        (sort keys %$fields),
+    my @paths        = (
+        ( sort keys %$fields ),
         map {
             my $name = $_;
-            map { "$name.$_" } sort keys %{$associations->{$name}->fields}
+            map { "$name.$_" } sort keys %{ $associations->{$name}->fields }
         } sort keys %$associations,
     );
     my @described;
-    for my $path (grep { $domain->field_is_public($_) } @paths) {
+    for my $path ( grep { $domain->field_is_public($_) } @paths ) {
         my $metadata = $domain->field_metadata($path);
-        my $type = $path =~ /\A([^.]+)\.(.+)\z/
-            ? $associations->{$1}->fields->{$2} : $fields->{$path};
-        my $unit = $domain->field_unit($path);
+        my $type =
+            $path =~ /\A([^.]+)\.(.+)\z/
+          ? $associations->{$1}->fields->{$2}
+          : $fields->{$path};
+        my $unit        = $domain->field_unit($path);
         my $description = $domain->field_description($path);
-        push @described, {
+        push @described,
+          {
             path => $path,
             type => "$type",
-            (exists(($domain->_writes_view->{host_bound_fields} // {})->{$path})
-                ? (read_only => JSON::PP::true) : ()),
-            (defined($metadata->{label}) && !ref($metadata->{label}) ? (label => "$metadata->{label}") : ()),
-            (defined($description) ? (description => $description) : ()),
-            (ref($unit) eq 'HASH' && ($unit->{kind} // '') ne 'scalar' ? (unit => dclone($unit)) : ()),
-        };
+            (
+                exists(
+                    ( $domain->_writes_view->{host_bound_fields} // {} )
+                    ->{$path}
+                ) ? ( read_only => JSON::PP::true ) : ()
+            ),
+            (
+                defined( $metadata->{label} )
+                  && !ref( $metadata->{label} )
+                ? ( label => "$metadata->{label}" )
+                : ()
+            ),
+            ( defined($description) ? ( description => $description ) : () ),
+            (
+                ref($unit) eq 'HASH' && ( $unit->{kind} // '' ) ne 'scalar'
+                ? ( unit => dclone($unit) )
+                : ()
+            ),
+          };
     }
     return \@described;
 }
@@ -637,20 +835,25 @@ sub _public_fields ($domain) {
 sub _response_description ($operation_id) {
     return 'Canonical domain' if $operation_id eq 'getDomain';
     return 'OpenAPI document' if $operation_id eq 'getOpenApi';
-    return 'Resource' if $operation_id eq 'getResource';
+    return 'Resource'         if $operation_id eq 'getResource';
     return 'Canonical response';
 }
 
-sub _error_integer ($value, $key, $default) {
+sub _error_integer ( $value, $key, $default ) {
     my $candidate = $value->{$key};
-    return $default if !defined($candidate) || ref($candidate)
-        || "$candidate" !~ /\A[1-9][0-9]*\z/;
+    return $default
+      if !defined($candidate)
+      || ref($candidate)
+      || "$candidate" !~ /\A[1-9][0-9]*\z/;
     return int($candidate);
 }
 
-sub _error_string ($value, $key, $default) {
+sub _error_string ( $value, $key, $default ) {
     my $candidate = $value->{$key};
-    return defined($candidate) && !ref($candidate) && $candidate ne '' ? "$candidate" : $default;
+    return
+         defined($candidate)
+      && !ref($candidate)
+      && $candidate ne '' ? "$candidate" : $default;
 }
 
 1;

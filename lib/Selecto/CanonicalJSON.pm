@@ -14,35 +14,41 @@ use warnings;
 no warnings 'recursion';
 use Cpanel::JSON::XS 4.38 ();
 
-my $TEXT = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1);
-my $BYTES = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1)->utf8(1);
+my $TEXT   = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1);
+my $BYTES  = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1)->utf8(1);
 my $SCALAR = Cpanel::JSON::XS->new->allow_nonref(1);
 
 # Canonical JSON text (characters).
 sub encode {
-    my ($class, $value) = @_;
-    return _encode($TEXT, $value);
+    my ( $class, $value ) = @_;
+    return _encode( $TEXT, $value );
 }
 
 # Canonical JSON as UTF-8 bytes.
 sub encode_utf8 {
-    my ($class, $value) = @_;
-    return _encode($BYTES, $value);
+    my ( $class, $value ) = @_;
+    return _encode( $BYTES, $value );
 }
 
 sub _encode {
-    my ($json, $value) = @_;
+    my ( $json, $value ) = @_;
     my $text = $json->encode($value);
+
     # A number written N.0; the same text inside a string only costs the copy.
     return $text unless $text =~ /\.0(?:[,\]}]|\z)/;
-    return $json->encode(_whole_floats_as_integers($value));
+    return $json->encode( _whole_floats_as_integers($value) );
 }
 
 sub _whole_floats_as_integers {
     my ($value) = @_;
     my $type = ref($value);
-    return [map { _whole_floats_as_integers($_) } @$value] if $type eq 'ARRAY';
-    return {map { ($_ => _whole_floats_as_integers($value->{$_})) } keys %$value} if $type eq 'HASH';
+    return [ map { _whole_floats_as_integers($_) } @$value ]
+      if $type eq 'ARRAY';
+    return {
+        map { ( $_ => _whole_floats_as_integers( $value->{$_} ) ) }
+          keys %$value
+      }
+      if $type eq 'HASH';
     return $value if $type || !defined($value);
     return $value unless $SCALAR->encode($value) =~ /\A(-?[0-9]+)\.0\z/;
     return $1 eq '-0' ? 0 : 0 + $1;

@@ -3,33 +3,38 @@ package Selecto::Action::Plan;
 use 5.034;
 use Mojo::Base -base, -signatures;
 
-has [qw(
-    action type operation scope capability target filters changes expected_cardinality
-    transition preconditions inputs variant execution_case collection_patches conflict_target system_values
-)];
+has [
+    qw(
+      action type operation scope capability target filters changes expected_cardinality
+      transition preconditions inputs variant execution_case collection_patches conflict_target system_values
+    )
+];
 
 sub to_hash ($self) {
     require Selecto::Action::Planner;
     Selecto::Action::Planner->_admit_provenance_tree($self);
-    return Selecto::Action::Planner->_copy_values({
-        action               => $self->action,
-        type                 => $self->type,
-        operation            => $self->operation,
-        scope                => $self->scope,
-        capability           => $self->capability,
-        target               => $self->target,
-        filters              => $self->filters,
-        changes              => $self->changes,
-        expected_cardinality => $self->expected_cardinality,
-        transition           => $self->transition,
-        preconditions        => $self->preconditions,
-        inputs               => $self->inputs,
-        variant              => $self->variant,
-        execution_case       => $self->execution_case,
-        collection_patches   => $self->collection_patches,
-        conflict_target      => $self->conflict_target,
-        system_values        => $self->system_values,
-    }, code => 'invalid_action_plan');
+    return Selecto::Action::Planner->_copy_values(
+        {
+            action               => $self->action,
+            type                 => $self->type,
+            operation            => $self->operation,
+            scope                => $self->scope,
+            capability           => $self->capability,
+            target               => $self->target,
+            filters              => $self->filters,
+            changes              => $self->changes,
+            expected_cardinality => $self->expected_cardinality,
+            transition           => $self->transition,
+            preconditions        => $self->preconditions,
+            inputs               => $self->inputs,
+            variant              => $self->variant,
+            execution_case       => $self->execution_case,
+            collection_patches   => $self->collection_patches,
+            conflict_target      => $self->conflict_target,
+            system_values        => $self->system_values,
+        },
+        code => 'invalid_action_plan'
+    );
 }
 
 1;

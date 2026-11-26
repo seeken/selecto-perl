@@ -4,9 +4,9 @@ use 5.034;
 use strict;
 use warnings;
 no overloading;
-use Hash::Util::FieldHash qw(fieldhash);
-use Scalar::Util qw(blessed reftype);
-use Selecto::Error ();
+use Hash::Util::FieldHash          qw(fieldhash);
+use Scalar::Util                   qw(blessed reftype);
+use Selecto::Error                 ();
 use Selecto::Domain::QueryContract ();
 
 # Portable authored intent is separate from an executable native command.
@@ -15,101 +15,151 @@ fieldhash my %STATE;
 my %OP = map { $_ => 1 } qw(insert update upsert delete);
 
 sub _copy {
-    return Selecto::Domain::QueryContract->copy_declaration({value => $_[0]})->{value};
+    return Selecto::Domain::QueryContract->copy_declaration(
+        { value => $_[0] } )->{value};
 }
+
 sub _seal {
     my ($state) = @_;
-    my $token = 0;
-    my $object = bless \$token, __PACKAGE__;
+    my $token   = 0;
+    my $object  = bless \$token, __PACKAGE__;
     $STATE{$object} = _copy($state);
     return $object;
 }
+
 sub snapshot {
     my ($self) = @_;
-    Selecto::Error->throw('invalid_write_operation', 'portable operation must be constructed by its public API')
-        unless (blessed($self) // '') eq __PACKAGE__
-            && (reftype($self) // '') eq 'SCALAR' && exists $STATE{$self};
-    return _copy($STATE{$self});
+    Selecto::Error->throw( 'invalid_write_operation',
+        'portable operation must be constructed by its public API' )
+      unless ( blessed($self) // '' ) eq __PACKAGE__
+      && ( reftype($self) // '' ) eq 'SCALAR'
+      && exists $STATE{$self};
+    return _copy( $STATE{$self} );
 }
+
 sub new {
-    my ($class, $domain, $opts) = @_;
-    Selecto::Error->throw('invalid_write_operation', 'portable operation class is fixed')
-        unless defined($class) && !ref($class) && $class eq __PACKAGE__;
-    my $state = _copy({domain => $domain, opts => $opts // {}, filters => []});
-    Selecto::Error->throw('invalid_domain', 'portable write domain must be a plain object')
-        unless ref($state->{domain}) eq 'HASH';
+    my ( $class, $domain, $opts ) = @_;
+    Selecto::Error->throw( 'invalid_write_operation',
+        'portable operation class is fixed' )
+      unless defined($class) && !ref($class) && $class eq __PACKAGE__;
+    my $state =
+      _copy( { domain => $domain, opts => $opts // {}, filters => [] } );
+    Selecto::Error->throw( 'invalid_domain',
+        'portable write domain must be a plain object' )
+      unless ref( $state->{domain} ) eq 'HASH';
     my $input = $state->{domain};
     $state->{domain} = $input->{domain}
-        if exists($input->{schema_version}) && ref($input->{domain}) eq 'HASH'
-            && ref($input->{query}) eq 'HASH' && ref($input->{projection}) eq 'HASH';
+      if exists( $input->{schema_version} )
+      && ref( $input->{domain} ) eq 'HASH'
+      && ref( $input->{query} ) eq 'HASH'
+      && ref( $input->{projection} ) eq 'HASH';
     return _seal($state);
 }
+
 sub _with {
-    my ($self, %changes) = @_;
-    return _seal({%{$self->snapshot}, %changes});
+    my ( $self, %changes ) = @_;
+    return _seal( { %{ $self->snapshot }, %changes } );
 }
+
 sub operation {
-    my ($self, $type, $values) = @_;
-    my $input = _copy({type => $type, values => $values});
-    Selecto::Error->throw('invalid_write_operation', 'unsupported portable write operation')
-        unless defined($input->{type}) && !ref($input->{type}) && $OP{$input->{type}};
-    Selecto::Error->throw('invalid_write_operation', 'write values must be an object or ordered field/value pairs')
-        unless $type eq 'delete' || ref($input->{values}) eq 'HASH' || ref($input->{values}) eq 'ARRAY';
-    return $self->_with(type => $input->{type}, values => $type eq 'delete' ? {} : $input->{values});
+    my ( $self, $type, $values ) = @_;
+    my $input = _copy( { type => $type, values => $values } );
+    Selecto::Error->throw( 'invalid_write_operation',
+        'unsupported portable write operation' )
+      unless defined( $input->{type} )
+      && !ref( $input->{type} )
+      && $OP{ $input->{type} };
+    Selecto::Error->throw( 'invalid_write_operation',
+        'write values must be an object or ordered field/value pairs' )
+      unless $type eq 'delete'
+      || ref( $input->{values} ) eq 'HASH'
+      || ref( $input->{values} ) eq 'ARRAY';
+    return $self->_with(
+        type   => $input->{type},
+        values => $type eq 'delete' ? {} : $input->{values}
+    );
 }
-sub insert { return $_[0]->operation('insert', $_[1]); }
-sub update { return $_[0]->operation('update', $_[1]); }
-sub upsert { return $_[0]->operation('upsert', $_[1]); }
-sub delete { return $_[0]->operation('delete', {}); }
+sub insert { return $_[0]->operation( 'insert', $_[1] ); }
+sub update { return $_[0]->operation( 'update', $_[1] ); }
+sub upsert { return $_[0]->operation( 'upsert', $_[1] ); }
+sub delete { return $_[0]->operation( 'delete', {} ); }
+
 sub filter {
-    my ($self, $condition) = @_;
-    return $self->filters([$condition]);
+    my ( $self, $condition ) = @_;
+    return $self->filters( [$condition] );
 }
+
 sub filters {
-    my ($self, $conditions) = @_;
+    my ( $self, $conditions ) = @_;
     $conditions = _copy($conditions);
-    Selecto::Error->throw('invalid_write_filter', 'portable filters must be an array')
-        unless ref($conditions) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_write_filter',
+        'portable filters must be an array' )
+      unless ref($conditions) eq 'ARRAY';
     my $state = $self->snapshot;
-    return $self->_with(filters => [@{$state->{filters}}, @$conditions]);
+    return $self->_with( filters => [ @{ $state->{filters} }, @$conditions ] );
 }
-sub with_tenant { return $_[0]->_with(tenant => _copy($_[1])); }
-sub returning { return $_[0]->_with(returning => _copy($_[1])); }
-sub row_revision { return $_[0]->_with(row_revision => _copy($_[1])); }
-sub expected_cardinality { return $_[0]->_with(expected_cardinality => _copy($_[1])); }
-sub conflict_target { return $_[0]->_with(conflict_target => _copy($_[1])); }
-sub upsert_update_fields { return $_[0]->_with(upsert_update_fields => _copy($_[1])); }
+sub with_tenant  { return $_[0]->_with( tenant       => _copy( $_[1] ) ); }
+sub returning    { return $_[0]->_with( returning    => _copy( $_[1] ) ); }
+sub row_revision { return $_[0]->_with( row_revision => _copy( $_[1] ) ); }
+
+sub expected_cardinality {
+    return $_[0]->_with( expected_cardinality => _copy( $_[1] ) );
+}
+
+sub conflict_target {
+    return $_[0]->_with( conflict_target => _copy( $_[1] ) );
+}
+
+sub upsert_update_fields {
+    return $_[0]->_with( upsert_update_fields => _copy( $_[1] ) );
+}
+
 sub enforce_query {
-    my ($self, @query) = @_;
+    my ( $self, @query ) = @_;
     $self->snapshot;
     require Selecto::Write::QueryEnforcement;
-    return $self->_with(query_enforcement => Selecto::Write::QueryEnforcement->capture(@query));
+    return $self->_with(
+        query_enforcement => Selecto::Write::QueryEnforcement->capture(@query)
+    );
 }
-sub with_execution_scope { return $_[0]->_with(execution_scope => _copy($_[1])); }
-sub has_filters { return scalar(@{$_[0]->snapshot->{filters}}) ? 1 : 0; }
+
+sub with_execution_scope {
+    return $_[0]->_with( execution_scope => _copy( $_[1] ) );
+}
+sub has_filters { return scalar( @{ $_[0]->snapshot->{filters} } ) ? 1 : 0; }
+
 sub apply_execution_scope {
-    my ($self, @options) = @_;
-    Selecto::Error->throw('invalid_write_context', 'execution scope options must be key/value pairs')
-        if @options != 1 && @options % 2;
-    my $options = @options == 1 && ref($options[0]) ? _copy($options[0]) : _copy({@options});
+    my ( $self, @options ) = @_;
+    Selecto::Error->throw( 'invalid_write_context',
+        'execution scope options must be key/value pairs' )
+      if @options != 1 && @options % 2;
+    my $options = @options == 1
+      && ref( $options[0] ) ? _copy( $options[0] ) : _copy( {@options} );
     require Selecto::Write::Context;
-    return _seal(Selecto::Write::Context->apply_execution_scope($self->snapshot, $options));
+    return _seal(
+        Selecto::Write::Context->apply_execution_scope(
+            $self->snapshot, $options
+        )
+    );
 }
+
 sub validate_tenant_scope {
     my ($self) = @_;
     require Selecto::Write::Context;
-    return Selecto::Write::Context->validate_tenant_scope($self->snapshot);
+    return Selecto::Write::Context->validate_tenant_scope( $self->snapshot );
 }
-sub applied_scope { return _copy($_[0]->snapshot->{applied_scope}); }
+sub applied_scope { return _copy( $_[0]->snapshot->{applied_scope} ); }
+
 sub compile {
-    my ($self, %options) = @_;
+    my ( $self, %options ) = @_;
     require Selecto::Write::PortableCommand;
-    return Selecto::Write::PortableCommand->compile($self, %options);
+    return Selecto::Write::PortableCommand->compile( $self, %options );
 }
+
 sub compile_flat {
-    my ($self, %options) = @_;
+    my ( $self, %options ) = @_;
     require Selecto::Write::PortableCommand;
-    return Selecto::Write::PortableCommand->compile_flat($self, %options);
+    return Selecto::Write::PortableCommand->compile_flat( $self, %options );
 }
 
 1;

@@ -3,229 +3,352 @@ package Selecto::Domain::DSL;
 use 5.034;
 use strict;
 use warnings;
-use Cpanel::JSON::XS ();
-use Storable qw(dclone);
-use Selecto::Domain ();
+use Cpanel::JSON::XS   ();
+use Storable           qw(dclone);
+use Selecto::Domain    ();
 use Selecto::DataRules ();
-use Selecto::Limits ();
-use Selecto::Error ();
+use Selecto::Limits    ();
+use Selecto::Error     ();
 
 sub new {
     my ($class) = @_;
-    return bless {fragment => {}}, $class;
+    return bless { fragment => {} }, $class;
 }
 
 sub define {
-    my ($class, $callback) = @_;
-    Selecto::Error->throw('invalid_domain_overlay', 'overlay DSL requires a callback')
-        unless ref($callback) eq 'CODE';
+    my ( $class, $callback ) = @_;
+    Selecto::Error->throw( 'invalid_domain_overlay',
+        'overlay DSL requires a callback' )
+      unless ref($callback) eq 'CODE';
     my $dsl = $class->new;
     $callback->($dsl);
     return $dsl->overlay;
 }
 
-sub overlay { return Selecto::Domain::_clone_with_rules($_[0]->{fragment}); }
+sub overlay { return Selecto::Domain::_clone_with_rules( $_[0]->{fragment} ); }
 sub build   { return $_[0]->overlay; }
 
 sub section {
-    my ($self, $name, $value) = @_;
-    $name = _name($name, 'section');
-    $self->{fragment}{$name} = _clone($value, $name eq 'writes' || $name eq 'rules' || $name eq 'actions');
+    my ( $self, $name, $value ) = @_;
+    $name = _name( $name, 'section' );
+    $self->{fragment}{$name} = _clone( $value,
+        $name eq 'writes' || $name eq 'rules' || $name eq 'actions' );
     return $self;
 }
 
 sub source {
-    my ($self, @config) = @_;
-    return $self->_merge_path(['source'], _config('source', @config));
+    my ( $self, @config ) = @_;
+    return $self->_merge_path( ['source'], _config( 'source', @config ) );
 }
 
-sub source_column      { my $self = shift; return $self->_named_path(['source', 'columns'], @_); }
-sub source_association { my $self = shift; return $self->_named_path(['source', 'associations'], @_); }
-sub column             { my $self = shift; return $self->_named_path(['columns'], @_); }
-sub filter             { my $self = shift; return $self->_named_path(['filters'], @_); }
-sub function           { my $self = shift; return $self->_named_path(['functions'], @_); }
-sub detail_action      { my $self = shift; return $self->_named_path(['detail_actions'], @_); }
-sub join               { my $self = shift; return $self->_named_path(['joins'], @_); }
-sub schema             { my $self = shift; return $self->_named_path(['schemas'], @_); }
-sub source_relationship { my $self = shift; return $self->_named_path(['source_relationships'], @_); }
-sub choice_source      { my $self = shift; return $self->_named_path(['choice_sources'], @_); }
-sub action             { my $self = shift; return $self->_named_path(['actions'], @_); }
-sub capability         { my $self = shift; return $self->_named_path(['capabilities'], @_); }
-sub jsonb_schema       { my $self = shift; return $self->_named_path(['jsonb_schemas'], @_); }
+sub source_column {
+    my $self = shift;
+    return $self->_named_path( [ 'source', 'columns' ], @_ );
+}
+
+sub source_association {
+    my $self = shift;
+    return $self->_named_path( [ 'source', 'associations' ], @_ );
+}
+sub column { my $self = shift; return $self->_named_path( ['columns'], @_ ); }
+sub filter { my $self = shift; return $self->_named_path( ['filters'], @_ ); }
+
+sub function {
+    my $self = shift;
+    return $self->_named_path( ['functions'], @_ );
+}
+
+sub detail_action {
+    my $self = shift;
+    return $self->_named_path( ['detail_actions'], @_ );
+}
+sub join   { my $self = shift; return $self->_named_path( ['joins'],   @_ ); }
+sub schema { my $self = shift; return $self->_named_path( ['schemas'], @_ ); }
+
+sub source_relationship {
+    my $self = shift;
+    return $self->_named_path( ['source_relationships'], @_ );
+}
+
+sub choice_source {
+    my $self = shift;
+    return $self->_named_path( ['choice_sources'], @_ );
+}
+sub action { my $self = shift; return $self->_named_path( ['actions'], @_ ); }
+
+sub capability {
+    my $self = shift;
+    return $self->_named_path( ['capabilities'], @_ );
+}
+
+sub jsonb_schema {
+    my $self = shift;
+    return $self->_named_path( ['jsonb_schemas'], @_ );
+}
+
 sub component {
-    my ($self, $name, $value) = @_;
-    $name = _name($name, 'component');
-    my $components = $self->_hash_path(['components']);
+    my ( $self, $name, $value ) = @_;
+    $name = _name( $name, 'component' );
+    my $components = $self->_hash_path( ['components'] );
     $components->{$name} = _clone($value);
     return $self;
 }
 
 sub schema_association {
-    my ($self, $schema, $name, @config) = @_;
-    return $self->_named_path(['schemas', _name($schema, 'schema'), 'associations'], $name, @config);
+    my ( $self, $schema, $name, @config ) = @_;
+    return $self->_named_path(
+        [ 'schemas', _name( $schema, 'schema' ), 'associations' ],
+        $name, @config );
 }
 
 sub query_member {
-    my ($self, $kind, $name, @config) = @_;
-    return $self->_named_path(['query_members', _name($kind, 'query member kind')], $name, @config);
+    my ( $self, $kind, $name, @config ) = @_;
+    return $self->_named_path(
+        [ 'query_members', _name( $kind, 'query member kind' ) ],
+        $name, @config );
 }
 
-sub query_segment    { my $self = shift; return $self->_named_path(['query_library', 'segments'], @_); }
-sub query_projection { my $self = shift; return $self->_named_path(['query_library', 'projections'], @_); }
-sub query_ordering   { my $self = shift; return $self->_named_path(['query_library', 'orderings'], @_); }
-sub query_view       { my $self = shift; return $self->_named_path(['query_library', 'views'], @_); }
-sub co_domain        { my $self = shift; return $self->_named_path(['co_domains'], @_); }
-sub imports          { my $self = shift; return $self->_merge_path(['imports'], _config('imports', @_)); }
+sub query_segment {
+    my $self = shift;
+    return $self->_named_path( [ 'query_library', 'segments' ], @_ );
+}
 
-sub write_operation    { my $self = shift; return $self->_named_path(['writes', 'operations'], @_); }
-sub write_field        { my $self = shift; return $self->_named_path(['writes', 'fields'], @_); }
-sub write_relationship { my $self = shift; return $self->_named_path(['writes', 'relationships'], @_); }
-sub write_transition   { my $self = shift; return $self->_named_path(['writes', 'transitions'], @_); }
-sub write_hook         { my $self = shift; return $self->_named_path(['writes', 'hooks'], @_); }
+sub query_projection {
+    my $self = shift;
+    return $self->_named_path( [ 'query_library', 'projections' ], @_ );
+}
+
+sub query_ordering {
+    my $self = shift;
+    return $self->_named_path( [ 'query_library', 'orderings' ], @_ );
+}
+
+sub query_view {
+    my $self = shift;
+    return $self->_named_path( [ 'query_library', 'views' ], @_ );
+}
+
+sub co_domain {
+    my $self = shift;
+    return $self->_named_path( ['co_domains'], @_ );
+}
+
+sub imports {
+    my $self = shift;
+    return $self->_merge_path( ['imports'], _config( 'imports', @_ ) );
+}
+
+sub write_operation {
+    my $self = shift;
+    return $self->_named_path( [ 'writes', 'operations' ], @_ );
+}
+
+sub write_field {
+    my $self = shift;
+    return $self->_named_path( [ 'writes', 'fields' ], @_ );
+}
+
+sub write_relationship {
+    my $self = shift;
+    return $self->_named_path( [ 'writes', 'relationships' ], @_ );
+}
+
+sub write_transition {
+    my $self = shift;
+    return $self->_named_path( [ 'writes', 'transitions' ], @_ );
+}
+
+sub write_hook {
+    my $self = shift;
+    return $self->_named_path( [ 'writes', 'hooks' ], @_ );
+}
 
 sub write_tenant_scope {
-    my ($self, @config) = @_;
-    return $self->_merge_path(['writes', 'scope', 'tenant'], _policy_config('tenant scope', @config));
+    my ( $self, @config ) = @_;
+    return $self->_merge_path( [ 'writes', 'scope', 'tenant' ],
+        _policy_config( 'tenant scope', @config ) );
 }
 
 sub write_validation {
-    my ($self, $rule) = @_;
-    return $self->_append_path(['writes', 'validations'], $rule, 'write validation');
+    my ( $self, $rule ) = @_;
+    return $self->_append_path( [ 'writes', 'validations' ],
+        $rule, 'write validation' );
 }
 
 sub write_constraint {
-    my ($self, $rule) = @_;
-    return $self->_append_path(['writes', 'constraints'], $rule, 'write constraint');
+    my ( $self, $rule ) = @_;
+    return $self->_append_path( [ 'writes', 'constraints' ],
+        $rule, 'write constraint' );
 }
 
-sub redact_fields        { my $self = shift; return $self->_unique_list_path(['redact_fields'], @_); }
-sub source_redact_fields { my $self = shift; return $self->_unique_list_path(['source', 'redact_fields'], @_); }
-sub extensions           { my $self = shift; return $self->_unique_list_path(['extensions'], @_); }
-sub default_selected     { my $self = shift; return $self->_list_path(['default_selected'], @_); }
-sub required_selected    { my $self = shift; return $self->_list_path(['required_selected'], @_); }
-sub required_order_by    { my $self = shift; return $self->_list_path(['required_order_by'], @_); }
+sub redact_fields {
+    my $self = shift;
+    return $self->_unique_list_path( ['redact_fields'], @_ );
+}
+
+sub source_redact_fields {
+    my $self = shift;
+    return $self->_unique_list_path( [ 'source', 'redact_fields' ], @_ );
+}
+
+sub extensions {
+    my $self = shift;
+    return $self->_unique_list_path( ['extensions'], @_ );
+}
+
+sub default_selected {
+    my $self = shift;
+    return $self->_list_path( ['default_selected'], @_ );
+}
+
+sub required_selected {
+    my $self = shift;
+    return $self->_list_path( ['required_selected'], @_ );
+}
+
+sub required_order_by {
+    my $self = shift;
+    return $self->_list_path( ['required_order_by'], @_ );
+}
 
 sub _named_path {
-    my ($self, $path, $name, @config) = @_;
-    $name = _name($name, 'entry');
+    my ( $self, $path, $name, @config ) = @_;
+    $name = _name( $name, 'entry' );
     my $target = $self->_hash_path($path);
-    $target->{$name} = $path->[0] eq 'writes' || $path->[0] eq 'actions'
-        ? _policy_config($name, @config) : _config($name, @config);
+    $target->{$name} =
+      $path->[0] eq 'writes' || $path->[0] eq 'actions'
+      ? _policy_config( $name, @config )
+      : _config( $name, @config );
     return $self;
 }
 
 sub _merge_path {
-    my ($self, $path, $config) = @_;
+    my ( $self, $path, $config ) = @_;
     my $target = $self->_hash_path($path);
-    _deep_merge_into($target, $config, $path->[0] eq 'writes' || $path->[0] eq 'actions');
+    _deep_merge_into( $target, $config,
+        $path->[0] eq 'writes' || $path->[0] eq 'actions' );
     return $self;
 }
 
 sub _append_path {
-    my ($self, $path, $value, $label) = @_;
-    Selecto::Error->throw('invalid_domain_overlay', "$label must be an object")
-        unless ref($value) eq 'HASH';
+    my ( $self, $path, $value, $label ) = @_;
+    Selecto::Error->throw( 'invalid_domain_overlay',
+        "$label must be an object" )
+      unless ref($value) eq 'HASH';
     my @parent_path = @$path;
-    my $key = pop @parent_path;
-    my $parent = $self->_hash_path(\@parent_path);
+    my $key         = pop @parent_path;
+    my $parent      = $self->_hash_path( \@parent_path );
     $parent->{$key} //= [];
-    Selecto::Error->throw('invalid_domain_overlay', "$label list is not an array")
-        unless ref($parent->{$key}) eq 'ARRAY';
-    push @{$parent->{$key}}, _clone($value, $path->[0] eq 'writes' || $path->[0] eq 'actions');
+    Selecto::Error->throw( 'invalid_domain_overlay',
+        "$label list is not an array" )
+      unless ref( $parent->{$key} ) eq 'ARRAY';
+    push @{ $parent->{$key} },
+      _clone( $value, $path->[0] eq 'writes' || $path->[0] eq 'actions' );
     return $self;
 }
 
 sub _list_path {
-    my ($self, $path, @values) = @_;
-    @values = @{$values[0]} if @values == 1 && ref($values[0]) eq 'ARRAY';
+    my ( $self, $path, @values ) = @_;
+    @values = @{ $values[0] } if @values == 1 && ref( $values[0] ) eq 'ARRAY';
     my @parent_path = @$path;
-    my $key = pop @parent_path;
-    my $parent = $self->_hash_path(\@parent_path);
-    $parent->{$key} = [map { _clone($_) } @values];
+    my $key         = pop @parent_path;
+    my $parent      = $self->_hash_path( \@parent_path );
+    $parent->{$key} = [ map { _clone($_) } @values ];
     return $self;
 }
 
 sub _unique_list_path {
-    my ($self, $path, @values) = @_;
-    @values = @{$values[0]} if @values == 1 && ref($values[0]) eq 'ARRAY';
+    my ( $self, $path, @values ) = @_;
+    @values = @{ $values[0] } if @values == 1 && ref( $values[0] ) eq 'ARRAY';
     my @parent_path = @$path;
-    my $key = pop @parent_path;
-    my $parent = $self->_hash_path(\@parent_path);
+    my $key         = pop @parent_path;
+    my $parent      = $self->_hash_path( \@parent_path );
     $parent->{$key} //= [];
-    Selecto::Error->throw('invalid_domain_overlay', "overlay path $key must be an array")
-        unless ref($parent->{$key}) eq 'ARRAY';
-    my %seen = map { _value_key($_) => 1 } @{$parent->{$key}};
+    Selecto::Error->throw( 'invalid_domain_overlay',
+        "overlay path $key must be an array" )
+      unless ref( $parent->{$key} ) eq 'ARRAY';
+    my %seen = map { _value_key($_) => 1 } @{ $parent->{$key} };
+
     for my $value (@values) {
         my $value_key = _value_key($value);
         next if $seen{$value_key}++;
-        push @{$parent->{$key}}, _clone($value);
+        push @{ $parent->{$key} }, _clone($value);
     }
     return $self;
 }
 
 sub _hash_path {
-    my ($self, $path) = @_;
+    my ( $self, $path ) = @_;
     my $target = $self->{fragment};
     for my $part (@$path) {
-        $part = _name($part, 'path');
+        $part = _name( $part, 'path' );
         $target->{$part} //= {};
-        Selecto::Error->throw('invalid_domain_overlay', "overlay path $part must be an object")
-            unless ref($target->{$part}) eq 'HASH';
+        Selecto::Error->throw( 'invalid_domain_overlay',
+            "overlay path $part must be an object" )
+          unless ref( $target->{$part} ) eq 'HASH';
         $target = $target->{$part};
     }
     return $target;
 }
 
 sub _config {
-    my ($label, @config) = @_;
-    return _configured($label, 0, @config);
+    my ( $label, @config ) = @_;
+    return _configured( $label, 0, @config );
 }
 
 sub _policy_config {
-    my ($label, @config) = @_;
-    return _configured($label, 1, @config);
+    my ( $label, @config ) = @_;
+    return _configured( $label, 1, @config );
 }
 
 sub _configured {
-    my ($label, $policy, @config) = @_;
-    if (@config == 1 && ref($config[0]) eq 'HASH') {
-        return _clone($config[0], $policy);
+    my ( $label, $policy, @config ) = @_;
+    if ( @config == 1 && ref( $config[0] ) eq 'HASH' ) {
+        return _clone( $config[0], $policy );
     }
-    Selecto::Error->throw('invalid_domain_overlay', "$label configuration must be an object")
-        if @config % 2;
+    Selecto::Error->throw( 'invalid_domain_overlay',
+        "$label configuration must be an object" )
+      if @config % 2;
     my %config = @config;
-    return _clone(\%config, $policy);
+    return _clone( \%config, $policy );
 }
 
 sub _deep_merge_into {
-    my ($target, $overlay, $policy) = @_;
-    for my $key (keys %$overlay) {
-        if (ref($target->{$key}) eq 'HASH' && ref($overlay->{$key}) eq 'HASH') {
-            _deep_merge_into($target->{$key}, $overlay->{$key}, $policy);
-        } else {
-            $target->{$key} = _clone($overlay->{$key}, $policy);
+    my ( $target, $overlay, $policy ) = @_;
+    for my $key ( keys %$overlay ) {
+        if (   ref( $target->{$key} ) eq 'HASH'
+            && ref( $overlay->{$key} ) eq 'HASH' )
+        {
+            _deep_merge_into( $target->{$key}, $overlay->{$key}, $policy );
+        }
+        else {
+            $target->{$key} = _clone( $overlay->{$key}, $policy );
         }
     }
 }
 
 sub _name {
-    my ($value, $label) = @_;
-    Selecto::Error->throw('invalid_domain_overlay', "$label name must be a non-empty string")
-        if !defined($value) || ref($value) || "$value" !~ /\S/;
+    my ( $value, $label ) = @_;
+    Selecto::Error->throw( 'invalid_domain_overlay',
+        "$label name must be a non-empty string" )
+      if !defined($value) || ref($value) || "$value" !~ /\S/;
     return "$value";
 }
 
 sub _clone {
-    my ($value, $policy) = @_;
-    return Selecto::DataRules::_copy_plain($value, Selecto::Limits->new,
-        'invalid_domain_overlay', 'policy overlay') if $policy;
+    my ( $value, $policy ) = @_;
+    return Selecto::DataRules::_copy_plain( $value, Selecto::Limits->new,
+        'invalid_domain_overlay', 'policy overlay' )
+      if $policy;
     return ref($value) ? dclone($value) : $value;
 }
 
 sub _value_key {
     my ($value) = @_;
-    my $key = eval { Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1)->encode($value) };
-    return defined($key) ? $key : (ref($value) || 'scalar') . ':' . "$value";
+    my $key = eval {
+        Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1)->encode($value);
+    };
+    return defined($key) ? $key : ( ref($value) || 'scalar' ) . ':' . "$value";
 }
 
 1;

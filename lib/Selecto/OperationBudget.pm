@@ -3,12 +3,12 @@ package Selecto::OperationBudget;
 use 5.034;
 use strict;
 use warnings;
-use bytes ();
+use bytes                 ();
 use Hash::Util::FieldHash qw(fieldhash);
-use JSON::PP ();
-use Scalar::Util qw(blessed refaddr reftype);
-use Selecto::Error ();
-use Selecto::Limits ();
+use JSON::PP              ();
+use Scalar::Util          qw(blessed refaddr reftype);
+use Selecto::Error        ();
+use Selecto::Limits       ();
 
 # The default policy, built once. Limits objects are immutable and budgets
 # only read them; each budget still has its own counters.
@@ -23,15 +23,21 @@ fieldhash my %MEASURED;
 # JSON::PP::is_bool for a value that is not a blessed reference: true only for
 # Perl core booleans, and only when this JSON::PP recognises them (CORE_BOOL,
 # JSON::PP 4.11+ on Perl 5.36+). Blessed references still call is_bool itself.
-use constant _CORE_BOOL => defined(&JSON::PP::CORE_BOOL) && JSON::PP::CORE_BOOL() ? 1 : 0;
+use constant _CORE_BOOL => defined(&JSON::PP::CORE_BOOL)
+  && JSON::PP::CORE_BOOL() ? 1 : 0;
 BEGIN { _CORE_BOOL and warnings->unimport('experimental::builtin') }
 
 sub new {
-    my ($class, %args) = @_;
-    my $limits = $args{limits} // ($DEFAULT_LIMITS //= Selecto::Limits->new);
-    Selecto::Error->throw('invalid_limits', 'operation budget requires Selecto::Limits')
-        unless blessed($limits) && $limits->isa('Selecto::Limits');
-    return bless {limits => $limits, code => $args{code} // 'resource_limit_exceeded', counts => {}}, $class;
+    my ( $class, %args ) = @_;
+    my $limits = $args{limits} // ( $DEFAULT_LIMITS //= Selecto::Limits->new );
+    Selecto::Error->throw( 'invalid_limits',
+        'operation budget requires Selecto::Limits' )
+      unless blessed($limits) && $limits->isa('Selecto::Limits');
+    return bless {
+        limits => $limits,
+        code   => $args{code} // 'resource_limit_exceeded',
+        counts => {}
+    }, $class;
 }
 sub limits { $_[0]->{limits} }
 
@@ -40,65 +46,89 @@ sub limits { $_[0]->{limits} }
 # messages and details are unchanged. The comparisons are inlined because
 # admission runs per node and per parameter on every operation.
 sub _check {
-    my ($self, $limit, $count, $label) = @_;
-    return $self->{limits}->check_count($limit, $count, $self->{code}, $label);
+    my ( $self, $limit, $count, $label ) = @_;
+    return $self->{limits}
+      ->check_count( $limit, $count, $self->{code}, $label );
 }
+
 sub consume_count {
-    my ($self, $limit, $count, %options) = @_;
+    my ( $self, $limit, $count, %options ) = @_;
     my $total = $self->{counts}{$limit} += $count;
-    $self->_check($limit, $total, $options{label} // $limit)
-        if $total > $self->{limits}->get($limit);
+    $self->_check( $limit, $total, $options{label} // $limit )
+      if $total > $self->{limits}->get($limit);
     return $total;
 }
+
 sub consume_value {
-    my ($self, $value, %options) = @_;
-    return $self->_consume_values([$value], $options{label} // 'parameter');
+    my ( $self, $value, %options ) = @_;
+    return $self->_consume_values( [$value], $options{label} // 'parameter' );
 }
+
 # consume_value for each value in turn, in order, with the same checks,
 # thresholds, errors and counters; each maximum is looked up once per call.
 # Returns the last admitted value (booleans as 1 or 0), as consume_value did.
 sub _consume_values {
-    my ($self, $values, $label) = @_;
+    my ( $self, $values, $label ) = @_;
     my $limits = $self->{limits};
     my $counts = $self->{counts};
-    my ($value_max, $total_max, $value);
+    my ( $value_max, $total_max, $value );
     for my $item (@$values) {
         $value = $item;
-        if (ref($value) ? blessed($value) && JSON::PP::is_bool($value) : _CORE_BOOL && builtin::is_bool($value)) {
+        if (
+            ref($value)
+            ? blessed($value)
+              && JSON::PP::is_bool($value)
+            : _CORE_BOOL
+            && builtin::is_bool($value)
+          )
+        {
             $value = $value ? 1 : 0;
         }
+
         # check_bytes refuses references; keep its exact refusal on that path.
-        if (ref($value)) { $self->_consume_value_slow($value, $label); next }
+        if ( ref($value) ) {
+            $self->_consume_value_slow( $value, $label );
+            next;
+        }
         my $bytes = defined($value) ? do { use bytes; length($value) } : 0;
-        $limits->check_count('max_value_bytes', $bytes, $self->{code}, $label)
-            if $bytes > ($value_max //= $limits->get('max_value_bytes'));
+        $limits->check_count( 'max_value_bytes', $bytes, $self->{code}, $label )
+          if $bytes > ( $value_max //= $limits->get('max_value_bytes') );
         my $total = $counts->{max_parameter_bytes} += $bytes;
-        $self->_check('max_parameter_bytes', $total, 'operation parameter bytes')
-            if $total > ($total_max //= $limits->get('max_parameter_bytes'));
+        $self->_check( 'max_parameter_bytes', $total,
+            'operation parameter bytes' )
+          if $total > ( $total_max //= $limits->get('max_parameter_bytes') );
     }
     return $value;
 }
+
 sub _consume_value_slow {
-    my ($self, $value, $label) = @_;
-    my $bytes = $self->{limits}->check_bytes('max_value_bytes', $value, $self->{code}, $label);
-    $self->consume_count('max_parameter_bytes', $bytes, label => 'operation parameter bytes');
+    my ( $self, $value, $label ) = @_;
+    my $bytes = $self->{limits}
+      ->check_bytes( 'max_value_bytes', $value, $self->{code}, $label );
+    $self->consume_count( 'max_parameter_bytes', $bytes,
+        label => 'operation parameter bytes' );
     return $value;
 }
+
 sub consume_parameters {
-    my ($self, $values, %options) = @_;
-    Selecto::Error->throw($self->{code}, 'parameters must be an array') unless ref($values) eq 'ARRAY';
-    $self->consume_count('max_generated_parameters', scalar(@$values), label => 'generated parameters');
+    my ( $self, $values, %options ) = @_;
+    Selecto::Error->throw( $self->{code}, 'parameters must be an array' )
+      unless ref($values) eq 'ARRAY';
+    $self->consume_count( 'max_generated_parameters', scalar(@$values),
+        label => 'generated parameters' );
     my $label = $options{label} // 'parameter';
-    if ($options{allow_flat_array_parameters}) {
+    if ( $options{allow_flat_array_parameters} ) {
         for my $value (@$values) {
-            if (ref($value) eq 'ARRAY' && !blessed($value)) {
-                $self->_consume_flat_array($value, $label);
-            } else {
-                $self->_consume_values([$value], $label);
+            if ( ref($value) eq 'ARRAY' && !blessed($value) ) {
+                $self->_consume_flat_array( $value, $label );
+            }
+            else {
+                $self->_consume_values( [$value], $label );
             }
         }
-    } else {
-        $self->_consume_values($values, $label);
+    }
+    else {
+        $self->_consume_values( $values, $label );
     }
     return $values;
 }
@@ -107,18 +137,25 @@ sub consume_parameters {
 # Account for a conservative wire size without constructing or changing it:
 # braces, commas, quoted strings with doubled escaping, and unquoted NULL.
 sub _consume_flat_array {
-    my ($self, $values, $label) = @_;
+    my ( $self, $values, $label ) = @_;
     my $count = scalar @$values;
-    $self->consume_count('max_expression_nodes', $count, label => 'array parameter elements');
-    my $bytes = 2 + ($count ? $count - 1 : 0);
+    $self->consume_count( 'max_expression_nodes', $count,
+        label => 'array parameter elements' );
+    my $bytes   = 2 + ( $count ? $count - 1 : 0 );
     my $maximum = $self->{limits}->get('max_value_bytes');
-    $self->_check('max_value_bytes', $bytes, $label) if $bytes > $maximum;
+    $self->_check( 'max_value_bytes', $bytes, $label ) if $bytes > $maximum;
     for my $value (@$values) {
-        Selecto::Error->throw($self->{code}, 'array parameter elements must be scalars') if ref($value);
-        $bytes += defined($value) ? 2 * do { use bytes; length($value) } + 2 : 4;
-        $self->_check('max_value_bytes', $bytes, $label) if $bytes > $maximum;
+        Selecto::Error->throw( $self->{code},
+            'array parameter elements must be scalars' )
+          if ref($value);
+        $bytes += defined($value)
+          ? 2 * do { use bytes; length($value) }
+          + 2
+          : 4;
+        $self->_check( 'max_value_bytes', $bytes, $label ) if $bytes > $maximum;
     }
-    $self->consume_count('max_parameter_bytes', $bytes, label => 'operation parameter bytes');
+    $self->consume_count( 'max_parameter_bytes', $bytes,
+        label => 'operation parameter bytes' );
     return $values;
 }
 
@@ -127,73 +164,96 @@ sub _consume_flat_array {
 # accounting. Only cycles on the active path are rejected. Tree accounting is
 # independent of scalar-to-parameter accounting, which belongs to a later stage.
 sub check_tree {
-    my ($self, $value, %options) = @_;
-    my $label = $options{label} // 'input';
+    my ( $self, $value, %options ) = @_;
+    my $label      = $options{label}       // 'input';
     my $byte_limit = $options{bytes_limit} // 'max_state_bytes';
-    my $response = $byte_limit eq 'max_response_bytes' || $byte_limit eq 'max_import_preview_bytes';
-    my $nodes_limit = $options{nodes_limit} // ($response ? 'max_response_nodes' : 'max_expression_nodes');
-    my $depth_limit = $options{depth_limit} // ($response ? 'max_response_depth' : 'max_expression_depth');
-    my $scalar_limit = $options{scalar_limit};
-    my %allowed = map { $_ => 1 } @{$options{allowed_classes} // []};
-    my @allowed_bases = @{$options{allowed_base_classes} // []};
+    my $response   = $byte_limit eq 'max_response_bytes'
+      || $byte_limit eq 'max_import_preview_bytes';
+    my $nodes_limit = $options{nodes_limit}
+      // ( $response ? 'max_response_nodes' : 'max_expression_nodes' );
+    my $depth_limit = $options{depth_limit}
+      // ( $response ? 'max_response_depth' : 'max_expression_depth' );
+    my $scalar_limit  = $options{scalar_limit};
+    my %allowed       = map { $_ => 1 } @{ $options{allowed_classes} // [] };
+    my @allowed_bases = @{ $options{allowed_base_classes} // [] };
+
     # A flat stack of (node, depth, leave) triples, visited in the same order
     # as before, without allocating a record per node.
-    my (%active, @stack);
+    my ( %active, @stack );
     push @stack, $value, 0, 0;
-    $self->consume_count($nodes_limit, 1, label => "$label nodes");
+    $self->consume_count( $nodes_limit, 1, label => "$label nodes" );
     my $limits = $self->{limits};
     my $counts = $self->{counts};
+
     # The same maxima the per-node checks read, each looked up when its first
     # check runs (as before) and then reused for the rest of the call.
     my $nodes_max = $limits->get($nodes_limit);
-    my ($depth_max, $bytes_max, $scalar_max);
+    my ( $depth_max, $bytes_max, $scalar_max );
     my $bytes_base = $counts->{"tree_bytes:$byte_limit"} // 0;
-    my $bytes = 0;
+    my $bytes      = 0;
     while (@stack) {
         my $leave = pop @stack;
         my $depth = pop @stack;
-        my $node = pop @stack;
+        my $node  = pop @stack;
         if ($leave) { delete $active{$leave}; next }
-        $self->_check($depth_limit, $depth, "$label depth")
-            if $depth > ($depth_max //= $limits->get($depth_limit));
+        $self->_check( $depth_limit, $depth, "$label depth" )
+          if $depth > ( $depth_max //= $limits->get($depth_limit) );
+
         # JSON::PP::is_bool is false for every unblessed reference.
-        my $is_bool = ref($node) ? blessed($node) && JSON::PP::is_bool($node) : _CORE_BOOL && builtin::is_bool($node);
-        if (!ref($node) || $is_bool) {
-            my $scalar = $is_bool ? ($node ? 1 : 0) : $node;
+        my $is_bool =
+          ref($node)
+          ? blessed($node) && JSON::PP::is_bool($node)
+          : _CORE_BOOL && builtin::is_bool($node);
+        if ( !ref($node) || $is_bool ) {
+            my $scalar = $is_bool       ? ( $node ? 1 : 0 ) : $node;
             my $size = defined($scalar) ? do { use bytes; length($scalar) } : 0;
-            if (defined $scalar_limit) {
+            if ( defined $scalar_limit ) {
                 $scalar_max //= $limits->get($scalar_limit);
-                $self->_check($scalar_limit, $size, "$label value bytes") if $size > $scalar_max;
+                $self->_check( $scalar_limit, $size, "$label value bytes" )
+                  if $size > $scalar_max;
             }
             $bytes += $size;
-        } else {
-            my $type = reftype($node) // '';
+        }
+        else {
+            my $type  = reftype($node) // '';
             my $class = blessed($node);
-            my $class_allowed = !$class || $allowed{$class}
-                || grep { UNIVERSAL::isa($node, $_) } @allowed_bases;
-            Selecto::Error->throw($self->{code}, "$label contains an unsupported reference")
-                if ($type ne 'ARRAY' && $type ne 'HASH') || !$class_allowed;
+            my $class_allowed =
+                !$class
+              || $allowed{$class}
+              || grep { UNIVERSAL::isa( $node, $_ ) } @allowed_bases;
+            Selecto::Error->throw( $self->{code},
+                "$label contains an unsupported reference" )
+              if ( $type ne 'ARRAY' && $type ne 'HASH' ) || !$class_allowed;
             my $id = refaddr($node);
-            Selecto::Error->throw($self->{code}, "$label contains a cycle") if $active{$id};
+            Selecto::Error->throw( $self->{code}, "$label contains a cycle" )
+              if $active{$id};
             $active{$id} = 1;
             push @stack, undef, 0, $id;
-            my $count = $type eq 'ARRAY' ? scalar(@$node) : scalar(keys %$node);
+            my $count =
+              $type eq 'ARRAY' ? scalar(@$node) : scalar( keys %$node );
+
             # Refuse broad inputs before allocating a traversal stack of them.
             my $nodes = $counts->{$nodes_limit} += $count;
-            $self->_check($nodes_limit, $nodes, "$label nodes") if $nodes > $nodes_max;
-            if ($type eq 'ARRAY') {
-                push @stack, $node->[$_], $depth + 1, 0 for reverse 0 .. $#$node;
-            } else {
-                for my $key (keys %$node) {
+            $self->_check( $nodes_limit, $nodes, "$label nodes" )
+              if $nodes > $nodes_max;
+            if ( $type eq 'ARRAY' ) {
+                push @stack, $node->[$_], $depth + 1, 0
+                  for reverse 0 .. $#$node;
+            }
+            else {
+                for my $key ( keys %$node ) {
                     $bytes += do { use bytes; length($key) };
-                    $self->_check($byte_limit, $bytes_base + $bytes, "$label bytes")
-                        if $bytes_base + $bytes > ($bytes_max //= $limits->get($byte_limit));
+                    $self->_check( $byte_limit, $bytes_base + $bytes,
+                        "$label bytes" )
+                      if $bytes_base + $bytes >
+                      ( $bytes_max //= $limits->get($byte_limit) );
                     push @stack, $node->{$key}, $depth + 1, 0;
                 }
             }
         }
-        $self->_check($byte_limit, $bytes_base + $bytes, "$label bytes")
-            if $bytes_base + $bytes > ($bytes_max //= $limits->get($byte_limit));
+        $self->_check( $byte_limit, $bytes_base + $bytes, "$label bytes" )
+          if $bytes_base + $bytes >
+          ( $bytes_max //= $limits->get($byte_limit) );
     }
     $counts->{"tree_bytes:$byte_limit"} += $bytes;
     return $bytes;
@@ -208,82 +268,104 @@ sub check_tree {
 # whole tree and refuses it exactly as before. Returns the bytes, the node
 # occurrences and the deepest level charged, for the caller to record.
 sub check_composed_tree {
-    my ($self, $value, %options) = @_;
-    my @measured = defined($options{scalar_limit}) ? () : $self->_measure_composed($value, \%options);
+    my ( $self, $value, %options ) = @_;
+    my @measured =
+      defined( $options{scalar_limit} )
+      ? ()
+      : $self->_measure_composed( $value, \%options );
     return @measured if @measured;
-    return scalar $self->check_tree($value, %options);
+    return scalar $self->check_tree( $value, %options );
 }
 
 # Records what check_tree charges for $record when it meets it inside a tree:
 # the node occurrences and bytes below it and the levels it adds. Only for a
 # record no caller can change afterwards, measured by check_composed_tree.
 sub remember_tree {
-    my ($class, $record, $nodes, $bytes, $height) = @_;
-    $MEASURED{$record} = [$nodes, $bytes, $height];
+    my ( $class, $record, $nodes, $bytes, $height ) = @_;
+    $MEASURED{$record} = [ $nodes, $bytes, $height ];
     return $record;
 }
 
 # The measure check_tree would take, or nothing when it would refuse the tree
 # or the tree is not a plain one. Changes no counter unless it succeeds.
 sub _measure_composed {
-    my ($self, $value, $options) = @_;
+    my ( $self, $value, $options ) = @_;
     my $byte_limit = $options->{bytes_limit} // 'max_state_bytes';
-    my $response = $byte_limit eq 'max_response_bytes' || $byte_limit eq 'max_import_preview_bytes';
-    my $nodes_limit = $options->{nodes_limit} // ($response ? 'max_response_nodes' : 'max_expression_nodes');
-    my $depth_limit = $options->{depth_limit} // ($response ? 'max_response_depth' : 'max_expression_depth');
-    my %allowed = map { $_ => 1 } @{$options->{allowed_classes} // []};
-    return if @{$options->{allowed_base_classes} // []};
-    my $limits = $self->{limits};
-    my $counts = $self->{counts};
+    my $response   = $byte_limit eq 'max_response_bytes'
+      || $byte_limit eq 'max_import_preview_bytes';
+    my $nodes_limit = $options->{nodes_limit}
+      // ( $response ? 'max_response_nodes' : 'max_expression_nodes' );
+    my $depth_limit = $options->{depth_limit}
+      // ( $response ? 'max_response_depth' : 'max_expression_depth' );
+    my %allowed = map { $_ => 1 } @{ $options->{allowed_classes} // [] };
+    return if @{ $options->{allowed_base_classes} // [] };
+    my $limits    = $self->{limits};
+    my $counts    = $self->{counts};
     my $nodes_max = $limits->get($nodes_limit);
     my $depth_max = $limits->get($depth_limit);
-    my $bytes_max = $limits->get($byte_limit) - ($counts->{"tree_bytes:$byte_limit"} // 0);
+    my $bytes_max =
+      $limits->get($byte_limit) - ( $counts->{"tree_bytes:$byte_limit"} // 0 );
     my $nodes_base = $counts->{$nodes_limit} // 0;
-    my ($nodes, $bytes, $deepest) = (1, 0, 0);
-    my (%active, @stack);
+    my ( $nodes, $bytes, $deepest ) = ( 1, 0, 0 );
+    my ( %active, @stack );
     push @stack, $value, 0, 0;
+
     while (@stack) {
         my $leave = pop @stack;
         my $depth = pop @stack;
-        my $node = pop @stack;
+        my $node  = pop @stack;
         if ($leave) { delete $active{$leave}; next }
         $deepest = $depth if $depth > $deepest;
-        if (!ref($node)) {
+        if ( !ref($node) ) {
+
             # A boolean is charged as the 1 or 0 it stands for.
-            $bytes += _CORE_BOOL && builtin::is_bool($node) ? 1 : defined($node) ? do { use bytes; length($node) } : 0;
+            $bytes +=
+                _CORE_BOOL && builtin::is_bool($node) ? 1
+              : defined($node) ? do { use bytes; length($node) }
+              :                  0;
             next;
         }
         my $class = blessed($node);
-        if ($class && $allowed{$class} && (my $measured = $MEASURED{$node})) {
+        if ( $class && $allowed{$class} && ( my $measured = $MEASURED{$node} ) )
+        {
             $nodes += $measured->[0];
             $bytes += $measured->[1];
-            $deepest = $depth + $measured->[2] if $depth + $measured->[2] > $deepest;
+            $deepest = $depth + $measured->[2]
+              if $depth + $measured->[2] > $deepest;
             return if $nodes_base + $nodes > $nodes_max || $bytes > $bytes_max;
             next;
         }
+
         # JSON::PP::is_bool is false for every unblessed reference.
-        if ($class && JSON::PP::is_bool($node)) { $bytes += 1; next }
+        if ( $class && JSON::PP::is_bool($node) ) { $bytes += 1; next }
         my $type = reftype($node) // '';
-        return if ($type ne 'ARRAY' && $type ne 'HASH') || ($class && !$allowed{$class});
+        return
+          if ( $type ne 'ARRAY' && $type ne 'HASH' )
+          || ( $class && !$allowed{$class} );
         my $id = refaddr($node);
         return if $active{$id};
         $active{$id} = 1;
         push @stack, undef, 0, $id;
-        $nodes += $type eq 'ARRAY' ? scalar(@$node) : scalar(keys %$node);
+        $nodes += $type eq 'ARRAY' ? scalar(@$node) : scalar( keys %$node );
         return if $nodes_base + $nodes > $nodes_max || $bytes > $bytes_max;
-        if ($type eq 'ARRAY') {
+
+        if ( $type eq 'ARRAY' ) {
             push @stack, $node->[$_], $depth + 1, 0 for reverse 0 .. $#$node;
-        } else {
-            for my $key (keys %$node) {
+        }
+        else {
+            for my $key ( keys %$node ) {
                 $bytes += do { use bytes; length($key) };
                 push @stack, $node->{$key}, $depth + 1, 0;
             }
         }
     }
-    return if $nodes_base + $nodes > $nodes_max || $bytes > $bytes_max || $deepest > $depth_max;
+    return
+         if $nodes_base + $nodes > $nodes_max
+      || $bytes > $bytes_max
+      || $deepest > $depth_max;
     $counts->{$nodes_limit} = $nodes_base + $nodes;
     $counts->{"tree_bytes:$byte_limit"} += $bytes;
-    return ($bytes, $nodes, $deepest);
+    return ( $bytes, $nodes, $deepest );
 }
 
 1;

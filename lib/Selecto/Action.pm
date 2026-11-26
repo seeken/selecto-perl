@@ -4,90 +4,110 @@ use 5.034;
 use strict;
 use warnings;
 use Selecto::Action::Capability ();
-use Selecto::Action::Planner ();
-use Selecto::Error ();
+use Selecto::Action::Planner    ();
+use Selecto::Error              ();
 
 sub plan {
-    my ($class, $domain, $intent, %options) = @_;
-    return Selecto::Action::Planner->plan($domain, $intent, %options);
+    my ( $class, $domain, $intent, %options ) = @_;
+    return Selecto::Action::Planner->plan( $domain, $intent, %options );
 }
 
 # An opaque handle for a genuine planned action is deliberately not a portable
 # authored Operation. Execute an accepted plan through the native action path.
 sub planned_operation {
-    my ($class, $domain, $intent, %options) = @_;
+    my ( $class, $domain, $intent, %options ) = @_;
     require Scalar::Util;
     require Selecto::Domain::QueryContract;
     require Selecto::ConfiguredDomain;
     require Selecto::OperationBudget;
-    my $plain_intent = Selecto::Domain::QueryContract->copy_declaration($intent);
-    if ((Scalar::Util::blessed($domain) // '') eq 'Selecto::Domain') {
-        Selecto::ConfiguredDomain->digest($domain, {});
-    } else {
+    my $plain_intent =
+      Selecto::Domain::QueryContract->copy_declaration($intent);
+    if ( ( Scalar::Util::blessed($domain) // '' ) eq 'Selecto::Domain' ) {
+        Selecto::ConfiguredDomain->digest( $domain, {} );
+    }
+    else {
         $domain = Selecto::Domain::QueryContract->copy_declaration($domain);
     }
-    Selecto::Error->throw('invalid_argument', 'unknown planned operation option')
-        if grep { $_ ne 'limits' } keys %options;
-    Selecto::Action::Planner->_admit_provenance_tree(\%options, 1);
-    my $plan = $class->plan($domain, $plain_intent, %options);
+    Selecto::Error->throw( 'invalid_argument',
+        'unknown planned operation option' )
+      if grep { $_ ne 'limits' } keys %options;
+    Selecto::Action::Planner->_admit_provenance_tree( \%options, 1 );
+    my $plan = $class->plan( $domain, $plain_intent, %options );
     require Selecto::Write::PlannedOperation;
     return Selecto::Write::PlannedOperation->_from_plan($plan);
 }
 
 sub validate_provenance {
-    my ($class, $plan) = @_;
+    my ( $class, $plan ) = @_;
     return Selecto::Action::Planner->validate_provenance($plan);
 }
 
 sub authorize_and_issue {
-    my ($class, $plan, $phase, %options) = @_;
+    my ( $class, $plan, $phase, %options ) = @_;
+
     # Provenance comes before resolver lookup or invocation, including for an
     # unregistered plan whose authored fields otherwise look legitimate.
     $class->validate_provenance($plan);
-    my $engine = delete $options{engine};
+    my $engine   = delete $options{engine};
     my $resolver = delete $options{resolver};
     require Scalar::Util;
-    Selecto::Error->throw('invalid_action_engine', 'issuing an action grant requires a configured native engine')
-        unless (Scalar::Util::blessed($engine) // '') eq 'Selecto::Engine';
-    Selecto::Error->throw('invalid_argument', 'unknown planned action authorization option')
-        if grep { $_ ne 'context' && $_ ne 'expires_in' } keys %options;
+    Selecto::Error->throw( 'invalid_action_engine',
+        'issuing an action grant requires a configured native engine' )
+      unless ( Scalar::Util::blessed($engine) // '' ) eq 'Selecto::Engine';
+    Selecto::Error->throw( 'invalid_argument',
+        'unknown planned action authorization option' )
+      if grep { $_ ne 'context' && $_ ne 'expires_in' } keys %options;
     require Selecto::Domain::QueryContract;
-    my $plain = Selecto::Domain::QueryContract->copy_declaration({phase => $phase, options => \%options});
-    Selecto::Error->throw('invalid_action_phase', 'action phase must be preview or execute')
-        unless defined($plain->{phase}) && !ref($plain->{phase})
-            && $plain->{phase} =~ /\A(?:preview|execute)\z/;
-    Selecto::Error->throw('invalid_capability_decision', 'capability resolver must be explicit host code')
-        if defined($resolver) && ref($resolver) ne 'CODE';
-    return $engine->grant_action($plan, phase => $plain->{phase},
-        resolver => $resolver, %{$plain->{options}});
+    my $plain = Selecto::Domain::QueryContract->copy_declaration(
+        { phase => $phase, options => \%options } );
+    Selecto::Error->throw( 'invalid_action_phase',
+        'action phase must be preview or execute' )
+      unless defined( $plain->{phase} )
+      && !ref( $plain->{phase} )
+      && $plain->{phase} =~ /\A(?:preview|execute)\z/;
+    Selecto::Error->throw( 'invalid_capability_decision',
+        'capability resolver must be explicit host code' )
+      if defined($resolver) && ref($resolver) ne 'CODE';
+    return $engine->grant_action(
+        $plan,
+        phase    => $plain->{phase},
+        resolver => $resolver,
+        %{ $plain->{options} }
+    );
 }
 
 # Resolve conditional input specifications without requiring a write executor
 # or a complete submission. Hosts use this for forms and lookup discovery;
 # execution must still go through plan/authorize/execute.
 sub input_form {
-    my ($class, $action, $inputs) = @_;
-    return Selecto::Action::Planner->input_form($action, $inputs);
+    my ( $class, $action, $inputs ) = @_;
+    return Selecto::Action::Planner->input_form( $action, $inputs );
 }
 
 # The row-state guards of a declared action, without a target or inputs.
 sub prerequisites {
-    my ($class, $domain, $action_id) = @_;
+    my ( $class, $domain, $action_id ) = @_;
     my $contract = Selecto::Action::Planner::_contract($domain);
-    my $action = ref($contract->{actions}) eq 'HASH' ? $contract->{actions}{$action_id} : undef;
-    Selecto::Error->throw('invalid_action_intent', 'action is not exposed by this domain contract',
-        {action => $action_id}) unless ref($action) eq 'HASH';
-    return Selecto::Action::Planner->prerequisites($contract, $action);
+    my $action =
+      ref( $contract->{actions} ) eq 'HASH'
+      ? $contract->{actions}{$action_id}
+      : undef;
+    Selecto::Error->throw(
+        'invalid_action_intent',
+        'action is not exposed by this domain contract',
+        { action => $action_id }
+    ) unless ref($action) eq 'HASH';
+    return Selecto::Action::Planner->prerequisites( $contract, $action );
 }
 
 sub authorize {
-    my ($class, $plan, $phase, %options) = @_;
-    return Selecto::Action::Capability->authorize($plan, $phase, %options);
+    my ( $class, $plan, $phase, %options ) = @_;
+    return Selecto::Action::Capability->authorize( $plan, $phase, %options );
 }
 
 sub capability_request {
-    my ($class, $plan, $phase) = @_;
-    return Selecto::Action::Capability->request($plan, $phase);
+    my ( $class, $plan, $phase ) = @_;
+    return Selecto::Action::Capability->request( $plan, $phase );
 }
 
 1;

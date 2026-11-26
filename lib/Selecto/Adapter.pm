@@ -1,7 +1,7 @@
 package Selecto::Adapter;
 
 use Mojo::Base -base, -signatures;
-use Scalar::Util qw(blessed);
+use Scalar::Util   qw(blessed);
 use Selecto::Error ();
 
 our $CONTRACT_VERSION = 1;
@@ -12,55 +12,62 @@ our $CONTRACT_VERSION = 1;
 # Selecto::Write::Authorization->require_for before running anything, so a raw
 # command cannot skip domain governance. preview_write compiles only.
 our @REQUIRED_METHODS = qw(
-    name dialect compile execute_query preview_write execute_write execute_batch
+  name dialect compile execute_query preview_write execute_write execute_batch
 );
 
 has 'dbh';
 
-sub new ($class, @args) {
+sub new ( $class, @args ) {
     my $self = $class->SUPER::new(@args);
-    Selecto::Error->throw('invalid_adapter', 'database adapter requires a DBI-compatible handle')
-        if $self->requires_dbh && !blessed($self->dbh);
+    Selecto::Error->throw( 'invalid_adapter',
+        'database adapter requires a DBI-compatible handle' )
+      if $self->requires_dbh && !blessed( $self->dbh );
     return $self->assert_contract;
 }
 
 sub requires_dbh ($self_or_class) { return 1; }
 
 sub contract_version ($self_or_class) { return $CONTRACT_VERSION; }
-sub required_methods ($self) { return [@REQUIRED_METHODS]; }
+sub required_methods ($self)          { return [@REQUIRED_METHODS]; }
 
 sub assert_contract ($self) {
     my $class = ref($self);
     for my $method (@REQUIRED_METHODS) {
         my $implementation = $class->can($method);
-        my $abstract = __PACKAGE__->can($method);
-        Selecto::Error->throw('invalid_adapter', "$class must implement adapter method $method")
-            unless $implementation && $implementation != $abstract;
+        my $abstract       = __PACKAGE__->can($method);
+        Selecto::Error->throw( 'invalid_adapter',
+            "$class must implement adapter method $method" )
+          unless $implementation && $implementation != $abstract;
     }
     return $self;
 }
 
-sub feature_inventory ($self) { return []; }
+sub feature_inventory  ($self) { return []; }
 sub write_capabilities ($self) { return {}; }
-sub edit_transaction_identity ($self) {
-    Selecto::Error->throw('write_capability_missing', 'adapter does not support transaction-scoped editable rows');
-}
-sub supports ($self, $feature) { return 0; }
-sub text_search_rank_direction ($self) { return 'desc'; }
-sub capability ($self, $feature) { return { supported => $self->supports($feature) ? 1 : 0 }; }
 
-sub normalize_execution_result ($self, $result) {
+sub edit_transaction_identity ($self) {
+    Selecto::Error->throw( 'write_capability_missing',
+        'adapter does not support transaction-scoped editable rows' );
+}
+sub supports                   ( $self, $feature ) { return 0; }
+sub text_search_rank_direction ($self)             { return 'desc'; }
+
+sub capability ( $self, $feature ) {
+    return { supported => $self->supports($feature) ? 1 : 0 };
+}
+
+sub normalize_execution_result ( $self, $result ) {
     return {
-        status => 'ok',
-        columns => [map { "$_" } @{$result->{columns} // []}],
-        rows => [map { [@$_] } @{$result->{rows} // []}],
+        status  => 'ok',
+        columns => [ map { "$_" } @{ $result->{columns} // [] } ],
+        rows    => [ map { [@$_] } @{ $result->{rows}   // [] } ],
     };
 }
 
 # A trusted adapter may opt into a supported native parameter representation.
 # The default contract remains scalar-only, with all ordinary budget checks.
-sub admit_parameters ($self, $budget, $parameters, %options) {
-    return $budget->consume_parameters($parameters, %options);
+sub admit_parameters ( $self, $budget, $parameters, %options ) {
+    return $budget->consume_parameters( $parameters, %options );
 }
 
 # Driver SQLSTATEs with a stable category, as in the Elixir library's
@@ -81,18 +88,20 @@ our %SQLSTATE_CATEGORIES = (
 # tell a lock timeout (55P03), deadlock (40P01) or serialization failure
 # (40001) apart and decide whether to retry. Callers must normalize before
 # anything else runs on the handle (rollback, finish), which clears it.
-sub normalize_error ($self, $error) {
+sub normalize_error ( $self, $error ) {
+
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
     return $error if blessed($error);
-    my $cause = blessed($error) ? ref($error) : 'database_error';
-    my %details = (cause => $cause);
-    if (defined(my $sqlstate = $self->driver_sqlstate)) {
+    my $cause   = blessed($error) ? ref($error) : 'database_error';
+    my %details = ( cause => $cause );
+    if ( defined( my $sqlstate = $self->driver_sqlstate ) ) {
         $details{sqlstate} = $sqlstate;
-        $details{category} = $SQLSTATE_CATEGORIES{$sqlstate} // 'database_error';
+        $details{category} = $SQLSTATE_CATEGORIES{$sqlstate}
+          // 'database_error';
     }
     return Selecto::Error->new(
-        code => 'query_error',
+        code    => 'query_error',
         message => 'Execution failed',
         details => \%details,
     );
@@ -106,18 +115,49 @@ sub driver_sqlstate ($self) {
     return undef unless blessed($dbh) && $dbh->can('state');
     my $state = eval { $dbh->state } // '';
     return undef unless "$state" =~ /\A[0-9A-Z]{5}\z/;
-    return undef if "$state" eq '00000' || "$state" eq 'S1000' || "$state" eq 'HY000';
+    return undef
+      if "$state" eq '00000' || "$state" eq 'S1000' || "$state" eq 'HY000';
     return "$state";
 }
 
-sub name ($self) { Selecto::Error->throw('invalid_adapter', 'adapter must implement name'); }
-sub dialect ($self) { Selecto::Error->throw('invalid_adapter', 'adapter must implement dialect'); }
-sub compile ($self, @args) { Selecto::Error->throw('invalid_adapter', 'adapter must implement compile'); }
-sub execute_query ($self, @args) { Selecto::Error->throw('invalid_adapter', 'adapter must implement execute_query'); }
-sub preview_write ($self, @args) { Selecto::Error->throw('invalid_adapter', 'adapter must implement preview_write'); }
-sub execute_write ($self, @args) { Selecto::Error->throw('invalid_adapter', 'adapter must implement execute_write'); }
-sub execute_batch ($self, @args) { Selecto::Error->throw('invalid_adapter', 'adapter must implement execute_batch'); }
-sub execute_graph ($self, @args) { Selecto::Error->throw('write_capability_missing', 'adapter does not support write graphs'); }
+sub name ($self) {
+    Selecto::Error->throw( 'invalid_adapter', 'adapter must implement name' );
+}
+
+sub dialect ($self) {
+    Selecto::Error->throw( 'invalid_adapter',
+        'adapter must implement dialect' );
+}
+
+sub compile ( $self, @args ) {
+    Selecto::Error->throw( 'invalid_adapter',
+        'adapter must implement compile' );
+}
+
+sub execute_query ( $self, @args ) {
+    Selecto::Error->throw( 'invalid_adapter',
+        'adapter must implement execute_query' );
+}
+
+sub preview_write ( $self, @args ) {
+    Selecto::Error->throw( 'invalid_adapter',
+        'adapter must implement preview_write' );
+}
+
+sub execute_write ( $self, @args ) {
+    Selecto::Error->throw( 'invalid_adapter',
+        'adapter must implement execute_write' );
+}
+
+sub execute_batch ( $self, @args ) {
+    Selecto::Error->throw( 'invalid_adapter',
+        'adapter must implement execute_batch' );
+}
+
+sub execute_graph ( $self, @args ) {
+    Selecto::Error->throw( 'write_capability_missing',
+        'adapter does not support write graphs' );
+}
 
 1;
 

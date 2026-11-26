@@ -2,67 +2,90 @@ package Selecto::PostgreSQL;
 
 use Mojo::Base 'Selecto::SQL';
 use Hash::Util::FieldHash ();
-use JSON::PP ();
-use Mojo::JSON ();
-use Scalar::Util qw(blessed refaddr);
-use Selecto::Error ();
-use Selecto::Expression ();
-use Selecto::Identifier ();
-use Selecto::Statement ();
+use JSON::PP              ();
+use Mojo::JSON            ();
+use Scalar::Util          qw(blessed refaddr);
+use Selecto::Error        ();
+use Selecto::Expression   ();
+use Selecto::Identifier   ();
+use Selecto::Statement    ();
 
 has rollup_sort_fix => 'auto';
+
 # Perl 5.36 and newer tell a value made as a number from a string.
 use constant CREATED_AS_NUMBER => $] >= 5.036 ? 1 : 0;
+
 BEGIN {
-    # This local block installs trusted method names in the package symbol table.
-    no strict 'refs'; ## no critic (TestingAndDebugging::ProhibitNoStrict)
-    *_created_as_number = CREATED_AS_NUMBER ? \&{'builtin::created_as_number'} : sub { 0 };
+   # This local block installs trusted method names in the package symbol table.
+    no strict 'refs';    ## no critic (TestingAndDebugging::ProhibitNoStrict)
+    *_created_as_number =
+      CREATED_AS_NUMBER ? \&{'builtin::created_as_number'} : sub { 0 };
 }
+
 # Result values are the driver's unless canonical values are asked for: see
 # RESULT VALUES below.
 has canonical_values => 0;
+
 # Canonical values are decoded in Perl unless canonical_sql => 1 asks
 # PostgreSQL to format them: see Canonical values in SQL.
 has canonical_sql => 0;
+
 # Each compiled statement's outermost SELECT list: see Canonical values in SQL.
-Hash::Util::FieldHash::fieldhash(my %PROJECTION);
+Hash::Util::FieldHash::fieldhash( my %PROJECTION );
+
 # Accepted and ignored since 0.5.0: relations resolve through the
 # connection's search_path, temporary relations included, and no read checks
 # the catalog. See ATTRIBUTES.
 has temporary_relations => 0;
-has catalog_trust => '';
+has catalog_trust       => '';
 
 sub new {
-    my ($class, @args) = @_;
+    my ( $class, @args ) = @_;
     my $self = $class->SUPER::new(@args);
+
     # Removed in 0.5.0. Refused rather than ignored: a host that declared a
     # schema off its search_path would otherwise read a namesake on the path.
-    Selecto::Error->throw('invalid_adapter', q{the schemas option was removed: put the schemas on the connection's }
-        . q{search_path (or use the engine's tenant prefix)}) if exists $self->{schemas};
+    Selecto::Error->throw( 'invalid_adapter',
+        q{the schemas option was removed: put the schemas on the connection's }
+          . q{search_path (or use the engine's tenant prefix)} )
+      if exists $self->{schemas};
     return $self;
 }
 
 sub name    { return 'postgresql'; }
 sub dialect { return __PACKAGE__; }
+
 sub edit_transaction_identity {
     my ($self) = @_;
     my $dbh = $self->dbh;
-    Selecto::Error->throw('write_capability_missing', 'editable rows require a native PostgreSQL connection')
-        unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' };
-    Selecto::Error->throw('edit_handle_expired', 'editable rows require an active PostgreSQL transaction')
-        unless $dbh->{Active} && (!$dbh->{AutoCommit} || $dbh->pg_ping == 3);
-    my $identity = eval { $dbh->selectrow_array("SELECT CAST(pg_catalog.pg_backend_pid() AS pg_catalog.text) OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) CAST(pg_catalog.txid_current() AS pg_catalog.text)") };
+    Selecto::Error->throw( 'write_capability_missing',
+        'editable rows require a native PostgreSQL connection' )
+      unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' };
+    Selecto::Error->throw( 'edit_handle_expired',
+        'editable rows require an active PostgreSQL transaction' )
+      unless $dbh->{Active} && ( !$dbh->{AutoCommit} || $dbh->pg_ping == 3 );
+    my $identity = eval {
+        $dbh->selectrow_array(
+"SELECT CAST(pg_catalog.pg_backend_pid() AS pg_catalog.text) OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) CAST(pg_catalog.txid_current() AS pg_catalog.text)"
+        );
+    };
     die $self->normalize_error($@) if $@;
-    Selecto::Error->throw('edit_handle_expired', 'transaction identity is unavailable') unless defined $identity;
-    Selecto::Error->throw('edit_handle_expired', 'editable rows require a pinned PostgreSQL transaction')
-        unless $dbh->pg_ping == 3;
+    Selecto::Error->throw( 'edit_handle_expired',
+        'transaction identity is unavailable' )
+      unless defined $identity;
+    Selecto::Error->throw( 'edit_handle_expired',
+        'editable rows require a pinned PostgreSQL transaction' )
+      unless $dbh->pg_ping == 3;
     return refaddr($dbh) . ':' . $identity;
 }
 sub _reuses_parameter_identity { return 1; }
 
 sub bounded_stream_supported {
     my ($self) = @_;
-    return eval { $self->dbh->isa('DBI::db') && $self->dbh->{Driver}{Name} eq 'Pg' } ? 1 : 0;
+    return
+      eval { $self->dbh->isa('DBI::db') && $self->dbh->{Driver}{Name} eq 'Pg' }
+      ? 1
+      : 0;
 }
 
 # A bounded result that its own LIMIT keeps to one fetch batch can run as a plain
@@ -79,36 +102,52 @@ sub bounded_direct_supported {
 # follow the outer statement's. The outer rows keep their order, as the bounded
 # result guard's own wrapping relies on.
 sub scalar_column_statement {
-    my ($self, $statement, $scalar, $alias) = @_;
-    Selecto::Error->throw('invalid_query', 'scalar columns join two Selecto statements')
-        unless blessed($statement) && $statement->isa('Selecto::Statement')
-            && blessed($scalar) && $scalar->isa('Selecto::Statement')
-            && @{$scalar->columns} == 1;
-    Selecto::Error->throw('invalid_query', 'scalar column alias is invalid or taken')
-        unless defined($alias) && $alias =~ /\A[a-z][a-z0-9_]*\z/
-            && !grep { defined($_) && $_ eq $alias } @{$statement->columns};
-    my $scalar_sql = $self->_renumber_dollar_placeholders($scalar->sql, scalar @{$statement->params});
-    return _with_relations(Selecto::Statement->new(
-        sql => 'SELECT selecto_rows.*, (' . $scalar_sql . ') AS ' . $self->quote_identifier($alias)
-            . ' FROM (' . $statement->sql . ') AS selecto_rows',
-        params => [@{$statement->params}, @{$scalar->params}],
-        columns => [@{$statement->columns}, $alias],
-        adapter_name => $self->name,
-    ), $statement, $scalar);
+    my ( $self, $statement, $scalar, $alias ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'scalar columns join two Selecto statements' )
+      unless blessed($statement)
+      && $statement->isa('Selecto::Statement')
+      && blessed($scalar)
+      && $scalar->isa('Selecto::Statement')
+      && @{ $scalar->columns } == 1;
+    Selecto::Error->throw( 'invalid_query',
+        'scalar column alias is invalid or taken' )
+      unless defined($alias)
+      && $alias =~ /\A[a-z][a-z0-9_]*\z/
+      && !grep { defined($_) && $_ eq $alias } @{ $statement->columns };
+    my $scalar_sql = $self->_renumber_dollar_placeholders( $scalar->sql,
+        scalar @{ $statement->params } );
+    return _with_relations(
+        Selecto::Statement->new(
+            sql => 'SELECT selecto_rows.*, ('
+              . $scalar_sql . ') AS '
+              . $self->quote_identifier($alias)
+              . ' FROM ('
+              . $statement->sql
+              . ') AS selecto_rows',
+            params       => [ @{ $statement->params },  @{ $scalar->params } ],
+            columns      => [ @{ $statement->columns }, $alias ],
+            adapter_name => $self->name,
+        ),
+        $statement,
+        $scalar
+    );
 }
 
 # A statement derived from compiled ones names their relations: it keeps
 # their lists (undef if any source has none, as a hand-built one).
 sub _with_relations {
-    my ($derived, @sources) = @_;
+    my ( $derived, @sources ) = @_;
     my %names;
     for my $source (@sources) {
-        my $list = blessed($source) && $source->can('relations') ? $source->relations : undef;
+        my $list = blessed($source)
+          && $source->can('relations') ? $source->relations : undef;
         return $derived unless ref($list) eq 'ARRAY';
         $names{$_} = 1 for @$list;
     }
-    $derived->{_selecto_relations} = [sort keys %names];
-    $derived->{_selecto_row_lock} = 1 if grep { blessed($_) && $_->{_selecto_row_lock} } @sources;
+    $derived->{_selecto_relations} = [ sort keys %names ];
+    $derived->{_selecto_row_lock}  = 1
+      if grep { blessed($_) && $_->{_selecto_row_lock} } @sources;
     return $derived;
 }
 
@@ -116,100 +155,147 @@ sub _with_relations {
 # server date/interval text. Keep these changes local to an existing host read
 # transaction, so rollback restores even deliberately non-default sessions.
 sub prepare_read_values {
-    my ($self)=@_;
-    Selecto::Error->throw('invalid_transaction','read value formats require an open transaction') unless $self->_transaction_open;
+    my ($self) = @_;
+    Selecto::Error->throw( 'invalid_transaction',
+        'read value formats require an open transaction' )
+      unless $self->_transaction_open;
     $self->dbh->do(q{SET LOCAL DateStyle TO 'ISO, YMD'});
     $self->dbh->do(q{SET LOCAL IntervalStyle TO 'postgres'});
     return $self;
 }
 
 sub stream_query {
-    my ($self, $statement, %options) = @_;
-    unless ($options{bounded}) {
+    my ( $self, $statement, %options ) = @_;
+    unless ( $options{bounded} ) {
+
         # DBD::Pg runs the whole statement and buffers its rows at execute,
         # so the session check right after it covers every row.
         my $source = $statement;
         $statement = $self->_canonical_statement($statement)
-            if blessed($statement) && !$options{export_scalars} && $self->_canonical_requested(%options);
-        return $self->_guarded_read($source, sub { return $self->SUPER::stream_query($statement, %options) });
+          if blessed($statement)
+          && !$options{export_scalars}
+          && $self->_canonical_requested(%options);
+        return $self->_guarded_read( $source,
+            sub { return $self->SUPER::stream_query( $statement, %options ) } );
     }
-    Selecto::Error->throw('unsupported_feature', 'bounded streaming requires a real PostgreSQL DBI handle')
-        unless $self->supports('stream') && $self->bounded_stream_supported;
-    Selecto::Error->throw('invalid_stream', 'stream_query requires a Selecto statement')
-        unless blessed($statement) && $statement->isa('Selecto::Statement');
+    Selecto::Error->throw( 'unsupported_feature',
+        'bounded streaming requires a real PostgreSQL DBI handle' )
+      unless $self->supports('stream') && $self->bounded_stream_supported;
+    Selecto::Error->throw( 'invalid_stream',
+        'stream_query requires a Selecto statement' )
+      unless blessed($statement) && $statement->isa('Selecto::Statement');
     my $size = $options{fetch_size} // 1;
-    Selecto::Error->throw('invalid_stream', 'stream fetch size must be a positive integer')
-        unless !ref($size) && "$size" =~ /\A[1-9]\d*\z/;
+    Selecto::Error->throw( 'invalid_stream',
+        'stream fetch size must be a positive integer' )
+      unless !ref($size) && "$size" =~ /\A[1-9]\d*\z/;
     my $canonical = $self->_canonical_requested(%options);
     require Selecto::PostgreSQL::Stream;
-    return Selecto::PostgreSQL::Stream->new(adapter => $self,
-        statement => $canonical && !$options{export_scalars} ? $self->_canonical_statement($statement) : $statement,
-        fetch_size => $size, canonical_values => $canonical);
+    return Selecto::PostgreSQL::Stream->new(
+        adapter   => $self,
+        statement => $canonical && !$options{export_scalars}
+        ? $self->_canonical_statement($statement)
+        : $statement,
+        fetch_size       => $size,
+        canonical_values => $canonical
+    );
 }
 
 # A stream decodes canonical values in Perl, cell by cell, when they are asked
 # for; otherwise its rows are the driver's values.
 sub _stream_decoder {
-    my ($self, %options) = @_;
+    my ( $self, %options ) = @_;
     return $self->_canonical_requested(%options)
-        ? sub { return $self->_decode(@_); }
-        : sub { return $_[0]; };
+      ? sub { return $self->_decode(@_); }
+      : sub { return $_[0]; };
 }
 
 sub _canonical_requested {
-    my ($self, %options) = @_;
+    my ( $self, %options ) = @_;
     return 1 if $options{export_scalars};
-    return (exists($options{canonical_values}) ? $options{canonical_values} : $self->canonical_values)
-        ? 1 : 0;
+    return (
+        exists( $options{canonical_values} ) ? $options{canonical_values}
+        : $self->canonical_values
+      ) ? 1
+      : 0;
 }
 
 # The guard suppresses an oversized value on the server before DBI receives
 # it, and adds a sentinel that the bounded consumer must reject. No truncation
 # is presented as a successful value. Placeholders and their order are unchanged.
 sub bounded_result_statement {
-    my ($self, $statement, %args) = @_;
-    my ($cap, $rows) = @args{qw(max_cell_bytes max_rows)};
-    Selecto::Error->throw('invalid_query', 'invalid bounded result limits')
-        if grep { !defined($_) || ref($_) || "$_" !~ /\A[1-9][0-9]{0,9}\z/ } ($cap, $rows);
-    my (@values, @overflow, %seen);
-    for my $name (@{$statement->columns}) {
-        Selecto::Error->throw('unsupported_feature', 'bounded results require unique named columns')
-            unless defined($name) && !ref($name) && length($name) && !$seen{$name}++;
+    my ( $self, $statement, %args ) = @_;
+    my ( $cap, $rows ) = @args{qw(max_cell_bytes max_rows)};
+    Selecto::Error->throw( 'invalid_query', 'invalid bounded result limits' )
+      if grep { !defined($_) || ref($_) || "$_" !~ /\A[1-9][0-9]{0,9}\z/ }
+      ( $cap, $rows );
+    my ( @values, @overflow, %seen );
+    for my $name ( @{ $statement->columns } ) {
+        Selecto::Error->throw( 'unsupported_feature',
+            'bounded results require unique named columns' )
+          unless defined($name)
+          && !ref($name)
+          && length($name)
+          && !$seen{$name}++;
         my $column = 'selecto_bounded.' . $self->quote_identifier($name);
-        my $large = "octet_length(CAST($column AS TEXT)) > " . int($cap);
-        push @values, "CASE WHEN $large THEN NULL ELSE $column END AS " . $self->quote_identifier($name);
+        my $large  = "octet_length(CAST($column AS TEXT)) > " . int($cap);
+        push @values, "CASE WHEN $large THEN NULL ELSE $column END AS "
+          . $self->quote_identifier($name);
         push @overflow, "($large)";
     }
-    Selecto::Error->throw('invalid_query', 'bounded results need columns') unless @values;
-    push @values, 'CASE WHEN ' . join(' OR ', @overflow) . ' THEN 1 ELSE 0 END AS selecto_transfer_overflow';
+    Selecto::Error->throw( 'invalid_query', 'bounded results need columns' )
+      unless @values;
+    push @values,
+        'CASE WHEN '
+      . join( ' OR ', @overflow )
+      . ' THEN 1 ELSE 0 END AS selecto_transfer_overflow';
+
     # Fence the computed projection: volatile expressions must be evaluated
     # once, so the size predicate and emitted cell inspect the same value.
     # Cap materialization at the finite transfer row allowance.
-    my $prefix = 'WITH selecto_bounded AS MATERIALIZED (SELECT * FROM (';
-    my $guarded = Selecto::Statement->new(sql => $prefix
-        . $statement->sql . ') AS selecto_source LIMIT ' . int($rows) . ') SELECT '
-        . join(', ', @values) . ' FROM selecto_bounded LIMIT ' . int($rows),
-        params => $statement->params, columns => [@{$statement->columns}, 'selecto_transfer_overflow'],
-        adapter_name => $self->name);
-    _with_relations($guarded, $statement);
+    my $prefix  = 'WITH selecto_bounded AS MATERIALIZED (SELECT * FROM (';
+    my $guarded = Selecto::Statement->new(
+        sql => $prefix
+          . $statement->sql
+          . ') AS selecto_source LIMIT '
+          . int($rows)
+          . ') SELECT '
+          . join( ', ', @values )
+          . ' FROM selecto_bounded LIMIT '
+          . int($rows),
+        params  => $statement->params,
+        columns => [ @{ $statement->columns }, 'selecto_transfer_overflow' ],
+        adapter_name => $self->name
+    );
+    _with_relations( $guarded, $statement );
+
     # Canonical values are formatted in the wrapped statement's SELECT list,
     # so the size guard measures the canonical text.
     my $plan = $PROJECTION{$statement};
-    $PROJECTION{$guarded} = {%$plan, sql => $guarded->sql, start => length($prefix) + $plan->{start},
-        formatted => undef} if $plan && $plan->{sql} eq $statement->sql;
+    $PROJECTION{$guarded} = {
+        %$plan,
+        sql       => $guarded->sql,
+        start     => length($prefix) + $plan->{start},
+        formatted => undef
+      }
+      if $plan && $plan->{sql} eq $statement->sql;
     return $guarded;
 }
 
 sub placeholder {
-    my ($self, $index) = @_;
-    Selecto::Error->throw('invalid_query', 'placeholder index must be positive')
-        unless defined($index) && "$index" =~ /\A[1-9]\d*\z/;
+    my ( $self, $index ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'placeholder index must be positive' )
+      unless defined($index) && "$index" =~ /\A[1-9]\d*\z/;
     return '$' . int($index);
 }
 
 sub normalize_type {
-    my ($self, $name) = @_;
-    return { int4 => 'integer', numeric => 'decimal', timestamptz => 'utc_datetime' }->{"$name"} // 'unknown';
+    my ( $self, $name ) = @_;
+    return {
+        int4        => 'integer',
+        numeric     => 'decimal',
+        timestamptz => 'utc_datetime'
+    }->{"$name"} // 'unknown';
 }
 
 # A managed transaction begins READ COMMITTED explicitly, so a session or
@@ -231,8 +317,13 @@ sub _begin_transaction {
     my ($self) = @_;
     my $dbh = $self->{dbh};
     return $self->_begin_transaction_through_dbi
-        unless $self->{_selecto_library_transaction} && $self->_pg_session_checked && eval { $dbh->{AutoCommit} };
-    $self->_transaction_text('BEGIN ISOLATION LEVEL READ COMMITTED', 'database transaction could not begin');
+      unless $self->{_selecto_library_transaction}
+      && $self->_pg_session_checked
+      && eval { $dbh->{AutoCommit} };
+    $self->_transaction_text(
+        'BEGIN ISOLATION LEVEL READ COMMITTED',
+        'database transaction could not begin'
+    );
     $self->{_selecto_pg_own_transaction} = 1;
     return;
 }
@@ -253,29 +344,41 @@ sub _begin_transaction {
 # reads the isolation level: when a session default other than READ COMMITTED
 # gave the new transaction another one, it is rolled back and begun again with
 # the level, and this adapter asks pg_ping first from then on.
-my $BEGIN_OR_JOIN = q{BEGIN; SELECT pg_catalog.statement_timestamp() OPERATOR(pg_catalog.=) }
-    . q{pg_catalog.transaction_timestamp(), pg_catalog.current_setting('transaction_isolation')};
+my $BEGIN_OR_JOIN =
+    q{BEGIN; SELECT pg_catalog.statement_timestamp() OPERATOR(pg_catalog.=) }
+  . q{pg_catalog.transaction_timestamp(), pg_catalog.current_setting('transaction_isolation')};
 
 sub _managed_transaction {
-    my ($self, $operation) = @_;
+    my ( $self, $operation ) = @_;
     my $dbh = $self->{dbh};
     return $self->SUPER::_managed_transaction($operation)
-        unless $self->{_selecto_library_transaction} && !$self->{_selecto_pg_own_transaction}
-            && !$self->{_selecto_pg_isolation_default} && $self->_pg_session_checked
-            && !$dbh->can('pg_transaction_status') && eval { $dbh->{AutoCommit} };
+      unless $self->{_selecto_library_transaction}
+      && !$self->{_selecto_pg_own_transaction}
+      && !$self->{_selecto_pg_isolation_default}
+      && $self->_pg_session_checked
+      && !$dbh->can('pg_transaction_status')
+      && eval { $dbh->{AutoCommit} };
     $self->_refuse_pending_result;
-    my @row = eval { local $dbh->{PrintWarn} = 0; $dbh->selectrow_array($BEGIN_OR_JOIN) };
-    return $self->_unjoined_transaction($operation, $@ || Selecto::SQL::_dbi_error($dbh,
-        'database transaction could not begin')) unless @row == 2;
-    my ($first, $isolation) = @row;
+    my @row = eval {
+        local $dbh->{PrintWarn} = 0;
+        $dbh->selectrow_array($BEGIN_OR_JOIN);
+    };
+    return $self->_unjoined_transaction(
+        $operation,
+        $@ || Selecto::SQL::_dbi_error(
+            $dbh, 'database transaction could not begin'
+        )
+    ) unless @row == 2;
+    my ( $first, $isolation ) = @row;
     return $self->_savepoint_transaction($operation) unless $first;
     $self->{_selecto_pg_own_transaction} = 1;
-    if (($isolation // '') ne 'read committed') {
+    if ( ( $isolation // '' ) ne 'read committed' ) {
         $self->{_selecto_pg_isolation_default} = 1;
-        eval { $self->_rollback_transaction; 1 } or die $self->_transaction_control_error($@);
+        eval { $self->_rollback_transaction; 1 }
+          or die $self->_transaction_control_error($@);
         return $self->_own_transaction($operation);
     }
-    return $self->_own_transaction($operation, 1);
+    return $self->_own_transaction( $operation, 1 );
 }
 
 # The BEGIN and its SELECT failed. With a failed host transaction (25P02) the
@@ -284,11 +387,12 @@ sub _managed_transaction {
 # fails at the write's own BEGIN, idle means nothing ran, and an open
 # transaction whose owner cannot be told is not used again.
 sub _unjoined_transaction {
-    my ($self, $operation, $error) = @_;
-    die $self->_transaction_control_error($error) if (eval { $self->{dbh}->state } // '') eq '25P02';
+    my ( $self, $operation, $error ) = @_;
+    die $self->_transaction_control_error($error)
+      if ( eval { $self->{dbh}->state } // '' ) eq '25P02';
     my $status = $self->_pg_transaction_status;
-    return $self->_own_transaction($operation) if $status == 4;
-    _refuse_connection_state('active') if $status == 1;
+    return $self->_own_transaction($operation)    if $status == 4;
+    _refuse_connection_state('active')            if $status == 1;
     die $self->_transaction_control_error($error) if $status == 0;
     eval { local $self->{dbh}{PrintError} = 0; $self->{dbh}->disconnect };
     _refuse_connection_state('unknown');
@@ -298,16 +402,19 @@ sub _unjoined_transaction {
 # as begin_work and commit do: with the driver's error, whether or not the
 # handle raises errors by itself.
 sub _transaction_text {
-    my ($self, $sql, $failure) = @_;
+    my ( $self, $sql, $failure ) = @_;
     my $dbh = $self->{dbh};
-    return if defined(eval { $dbh->do($sql) });
-    die($@ || Selecto::SQL::_dbi_error($dbh, $failure));
+    return if defined( eval { $dbh->do($sql) } );
+    die( $@ || Selecto::SQL::_dbi_error( $dbh, $failure ) );
 }
 
 sub _begin_transaction_through_dbi {
     my ($self) = @_;
     $self->SUPER::_begin_transaction;
-    my $ok = eval { $self->dbh->do('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'); 1 };
+    my $ok = eval {
+        $self->dbh->do('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        1;
+    };
     unless ($ok) {
         my $error = $@;
         die $error if eval { $self->_rollback_transaction; 1 };
@@ -318,46 +425,65 @@ sub _begin_transaction_through_dbi {
 
 sub _commit_transaction {
     my ($self) = @_;
-    return $self->SUPER::_commit_transaction unless $self->{_selecto_pg_own_transaction};
-    $self->_transaction_text('COMMIT', 'database transaction could not commit');
+    return $self->SUPER::_commit_transaction
+      unless $self->{_selecto_pg_own_transaction};
+    $self->_transaction_text( 'COMMIT',
+        'database transaction could not commit' );
     delete $self->{_selecto_pg_own_transaction};
     return;
 }
 
 sub _rollback_transaction {
-    my ($self, @context) = @_;
-    return $self->SUPER::_rollback_transaction(@context) unless delete $self->{_selecto_pg_own_transaction};
+    my ( $self, @context ) = @_;
+    return $self->SUPER::_rollback_transaction(@context)
+      unless delete $self->{_selecto_pg_own_transaction};
     my $dbh = $self->{dbh};
+
     # (After a COMMIT that failed the server has already ended the transaction;
     # its "no transaction in progress" warning is not the host's to see.)
     return if eval {
-        local $dbh->{PrintError} = 0; local $dbh->{PrintWarn} = 0; local $dbh->{RaiseError} = 1;
-        defined($dbh->do('ROLLBACK'));
+        local $dbh->{PrintError} = 0;
+        local $dbh->{PrintWarn}  = 0;
+        local $dbh->{RaiseError} = 1;
+        defined( $dbh->do('ROLLBACK') );
     };
-    # A transaction that cannot be ended is not left open for the host to commit.
+
+   # A transaction that cannot be ended is not left open for the host to commit.
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-    Selecto::Error->throw('transaction_state_unsafe', 'the write could not be rolled back: the connection was closed',
-        {state => 'unknown', reason => 'session_not_restored'});
+    Selecto::Error->throw(
+        'transaction_state_unsafe',
+        'the write could not be rolled back: the connection was closed',
+        { state => 'unknown', reason => 'session_not_restored' }
+    );
 }
 
 sub insert_admission_storage {
-    my ($self, $command, $types) = @_;
-    my $dbh = $self->dbh;
-    my $fail = sub { Selecto::Error->throw('query_rule_not_evaluable',
-        'PostgreSQL cannot establish the guarded insert storage contract'); };
-    $fail->() unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' };
-    my $table = $self->quote_identifier(Selecto::Identifier::checked($command->relation));
+    my ( $self, $command, $types ) = @_;
+    my $dbh  = $self->dbh;
+    my $fail = sub {
+        Selecto::Error->throw( 'query_rule_not_evaluable',
+            'PostgreSQL cannot establish the guarded insert storage contract' );
+    };
+    $fail->()
+      unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' };
+    my $table = $self->quote_identifier(
+        Selecto::Identifier::checked( $command->relation ) );
+
     # Storage typing needs only the target oid. TA005's transforming
     # BEFORE INSERT trigger is classified only if RETURNING fails its guard.
-    my $relation = $dbh->selectrow_hashref(q{
+    my $relation = $dbh->selectrow_hashref(
+        q{
         SELECT CAST(pg_catalog.to_regclass(CAST(? AS pg_catalog.text)) AS pg_catalog.oid) AS oid
-    }, undef, $table);
-    $fail->() unless $relation && defined($relation->{oid});
+    }, undef, $table
+    );
+    $fail->() unless $relation && defined( $relation->{oid} );
+
     # Each column's type, and its base type through any domain chain (a
     # cast to the domain enforces its CHECK constraints, as PostgreSQL does
     # natively), with whether that base is the citext extension's own type
     # (a member of the citext extension in the extension's own schema).
-    my $rows = $dbh->selectall_arrayref(q{
+    my $rows = $dbh->selectall_arrayref(
+        q{
         WITH RECURSIVE b(att, oid, depth) AS (
           SELECT a.attname, a.atttypid, 0 FROM pg_catalog.pg_attribute a
           WHERE a.attrelid OPERATOR(pg_catalog.=) CAST(? AS pg_catalog.oid) AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
@@ -382,125 +508,196 @@ sub insert_admission_storage {
         LEFT JOIN pg_catalog.pg_collation col ON col.oid OPERATOR(pg_catalog.=) a.attcollation
         LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid OPERATOR(pg_catalog.=) col.collnamespace
         WHERE a.attrelid OPERATOR(pg_catalog.=) CAST(? AS pg_catalog.oid) AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
-    }, {Slice => {}}, $relation->{oid}, $relation->{oid});
+    }, { Slice => {} }, $relation->{oid}, $relation->{oid}
+    );
     my %columns = map { $_->{attname} => $_ } @$rows;
     my %storage;
-    for my $field (keys %$types) {
+    for my $field ( keys %$types ) {
         my $column = $columns{$field};
         $fail->() unless $column && !$column->{attgenerated};
         my $domain = $column->{typtype} eq 'd';
+
         # A domain is cast to itself (qualified), its base checked below.
-        my $qualified = $self->quote_identifier($column->{type_schema}) . '.' . $self->quote_identifier($column->{typname});
-        my ($name, $declaration) = @{$column}{qw(base_name base_declaration)};
-        my $builtin = $column->{base_schema} eq 'pg_catalog' && $column->{base_typtype} eq 'b';
-        $fail->() unless $domain || $column->{type_schema} eq 'pg_catalog' || $column->{base_citext};
+        my $qualified = $self->quote_identifier( $column->{type_schema} ) . '.'
+          . $self->quote_identifier( $column->{typname} );
+        my ( $name, $declaration ) = @{$column}{qw(base_name base_declaration)};
+        my $builtin = $column->{base_schema} eq 'pg_catalog'
+          && $column->{base_typtype} eq 'b';
+        $fail->()
+          unless $domain
+          || $column->{type_schema} eq 'pg_catalog'
+          || $column->{base_citext};
         my $type = $types->{$field};
-        my ($cast, $collation, $profile);
-        if ($type eq 'integer') {
+        my ( $cast, $collation, $profile );
+        if ( $type eq 'integer' ) {
             $fail->() unless $builtin && $name =~ /\A(?:int2|int4|int8)\z/;
-            $cast = $domain ? $qualified : {int2 => 'SMALLINT', int4 => 'INTEGER', int8 => 'BIGINT'}->{$name};
-        } elsif ($type eq 'boolean') {
+            $cast =
+                $domain
+              ? $qualified
+              : { int2 => 'SMALLINT', int4 => 'INTEGER', int8 => 'BIGINT' }
+              ->{$name};
+        }
+        elsif ( $type eq 'boolean' ) {
             $fail->() unless $builtin && $name eq 'bool';
             $cast = $domain ? $qualified : 'BOOLEAN';
-        } elsif ($type eq 'decimal') {
-            $fail->() unless !$domain && $builtin && $name eq 'numeric' && $column->{declaration} =~ /\Anumeric(?:\(\d+,-?\d+\))?\z/;
+        }
+        elsif ( $type eq 'decimal' ) {
+            $fail->()
+              unless !$domain
+              && $builtin
+              && $name eq 'numeric'
+              && $column->{declaration} =~ /\Anumeric(?:\(\d+,-?\d+\))?\z/;
             $cast = $column->{declaration};
-        } elsif ($type eq 'uuid') {
+        }
+        elsif ( $type eq 'uuid' ) {
             $fail->() unless $builtin && $name eq 'uuid';
-            $cast = $domain ? $qualified : 'pg_catalog.uuid';
+            $cast    = $domain ? $qualified : 'pg_catalog.uuid';
             $profile = 'uuid';
-        } elsif ($builtin && $name eq 'uuid') {
+        }
+        elsif ( $builtin && $name eq 'uuid' ) {
+
             # uuid compares canonically; a candidate must already be in
             # canonical text form (checked against the cast's output).
-            $cast = $domain ? $qualified : 'pg_catalog.uuid';
+            $cast    = $domain ? $qualified : 'pg_catalog.uuid';
             $profile = 'uuid';
-        } else {
-            if ($column->{base_citext}) {
+        }
+        else {
+            if ( $column->{base_citext} ) {
+
                 # citext: compared with the extension's own operators, which
                 # PostgreSQL chooses for the citext-typed cast.
                 $cast = $qualified;
-            } else {
-                $fail->() unless $builtin && $name =~ /\A(?:text|varchar)\z/
-                    && $declaration =~ /\A(?:text|character varying(?:\(\d+\))?)\z/;
+            }
+            else {
+                $fail->()
+                  unless $builtin
+                  && $name =~ /\A(?:text|varchar)\z/
+                  && $declaration =~
+                  /\A(?:text|character varying(?:\(\d+\))?)\z/;
                 $cast = $domain ? $qualified : $column->{declaration};
             }
-            $fail->() unless defined($column->{collname}) && defined($column->{collation_schema});
-            $collation = $self->quote_identifier($column->{collation_schema}) . '.' . $self->quote_identifier($column->{collname});
+            $fail->()
+              unless defined( $column->{collname} )
+              && defined( $column->{collation_schema} );
+            $collation =
+                $self->quote_identifier( $column->{collation_schema} ) . '.'
+              . $self->quote_identifier( $column->{collname} );
         }
-        $storage{$field} = {cast => $cast, defined($collation) ? (collation => $collation) : (), defined($profile) ? (profile => $profile) : ()};
+        $storage{$field} = {
+            cast => $cast,
+            defined($collation) ? ( collation => $collation ) : (),
+            defined($profile)   ? ( profile   => $profile )   : ()
+        };
     }
     return \%storage;
 }
 
 sub normalize_error {
-    my ($self, $error) = @_;
+    my ( $self, $error ) = @_;
+
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
     return $error if blessed($error);
 
-    my $text = eval { "$error" } // '';
+    my $text  = eval { "$error" }          // '';
     my $state = eval { $self->dbh->state } // '';
-    return Selecto::Error->new(code => 'stale_revision', message => 'the row revision is no longer current',
-        details => {reason => 'changed'}) if $state eq '40001' && $self->{_selecto_revision_write};
-    # (DBI's restore after a failed rollback clears the handle: the text is what is left.)
-    return Selecto::Error->new(code => 'query_error', message => 'Execution failed',
-        details => {cause => 'database_error', sqlstate => '57014', category => 'query_canceled'})
-        if $state eq '' && $text =~ /\ADBD::Pg::\w+ \w+ failed: ERROR:\s+canceling statement due to (?:user request|statement timeout)\b/;
-    if ($state eq '23502' || $text =~ /null value in column "[^"]+"[^\n]*violates not-null constraint/i) {
-        my ($field) = $text =~ /null value in column "([A-Za-z_][A-Za-z0-9_]*)"/i;
+    return Selecto::Error->new(
+        code    => 'stale_revision',
+        message => 'the row revision is no longer current',
+        details => { reason => 'changed' }
+    ) if $state eq '40001' && $self->{_selecto_revision_write};
+
+# (DBI's restore after a failed rollback clears the handle: the text is what is left.)
+    return Selecto::Error->new(
+        code    => 'query_error',
+        message => 'Execution failed',
+        details => {
+            cause    => 'database_error',
+            sqlstate => '57014',
+            category => 'query_canceled'
+        }
+      )
+      if $state eq ''
+      && $text =~
+/\ADBD::Pg::\w+ \w+ failed: ERROR:\s+canceling statement due to (?:user request|statement timeout)\b/;
+    if (   $state eq '23502'
+        || $text =~
+        /null value in column "[^"]+"[^\n]*violates not-null constraint/i )
+    {
+        my ($field) =
+          $text =~ /null value in column "([A-Za-z_][A-Za-z0-9_]*)"/i;
         my ($relation) = $text =~ /relation "([A-Za-z_][A-Za-z0-9_]*)"/i;
-        my %details = (constraint => 'not_null');
-        $details{field} = $field if defined $field;
+        my %details = ( constraint => 'not_null' );
+        $details{field}    = $field    if defined $field;
         $details{relation} = $relation if defined $relation;
         return Selecto::Error->new(
-            code => 'database_not_null_violation',
+            code    => 'database_not_null_violation',
             message => defined($field)
-                ? "Required field $field was not provided."
-                : 'A required database field was not provided.',
+            ? "Required field $field was not provided."
+            : 'A required database field was not provided.',
             details => \%details,
         );
     }
-    if ($state eq '23505' || $text =~ /duplicate key value violates unique constraint/i) {
-        my ($field_list) = $text =~ /Key \(([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\)=/i;
-        my @fields = defined($field_list) ? split(/\s*,\s*/, $field_list) : ();
-        my ($key) = $text =~ /violates unique constraint "([A-Za-z_][A-Za-z0-9_]*)"/;
-        return $self->_unique_violation(\@fields, $key);
+    if (   $state eq '23505'
+        || $text =~ /duplicate key value violates unique constraint/i )
+    {
+        my ($field_list) = $text =~
+/Key \(([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\)=/i;
+        my @fields =
+          defined($field_list) ? split( /\s*,\s*/, $field_list ) : ();
+        my ($key) =
+          $text =~ /violates unique constraint "([A-Za-z_][A-Za-z0-9_]*)"/;
+        return $self->_unique_violation( \@fields, $key );
     }
-    if ($state eq '23503' || $text =~ /violates foreign key constraint/i) {
+    if ( $state eq '23503' || $text =~ /violates foreign key constraint/i ) {
         return Selecto::Error->new(
-            code => 'database_foreign_key_violation',
-            message => 'A referenced record does not exist or is not available.',
-            details => {constraint => 'foreign_key'},
+            code    => 'database_foreign_key_violation',
+            message =>
+              'A referenced record does not exist or is not available.',
+            details => { constraint => 'foreign_key' },
         );
     }
-    if ($state eq '23514' || $text =~ /violates check constraint/i) {
+    if ( $state eq '23514' || $text =~ /violates check constraint/i ) {
         return Selecto::Error->new(
-            code => 'database_check_violation',
+            code    => 'database_check_violation',
             message => 'A database validation constraint was not satisfied.',
-            details => {constraint => 'check'},
+            details => { constraint => 'check' },
         );
     }
     return $self->SUPER::normalize_error($error);
 }
 
 sub supports {
-    my ($self, $feature) = @_;
+    my ( $self, $feature ) = @_;
+
     # A subclass that replaces execute_query keeps its own signature: engines
     # send it canonical_values only if it says so by overriding supports.
     return $self->can('execute_query') == \&execute_query ? 1 : 0
-        if "$feature" eq 'canonical_values';
-    return "$feature" eq 'transactions' || "$feature" eq 'returning'
-        || "$feature" eq 'rollup' || "$feature" eq 'set_operations'
-        || "$feature" eq 'cube' || "$feature" eq 'grouping_sets'
-        || "$feature" eq 'window_functions' || "$feature" eq 'text_search'
-        || "$feature" eq 'cte' || "$feature" eq 'recursive_cte'
-        || "$feature" eq 'lateral_join' || "$feature" eq 'json_rowset'
-        || "$feature" eq 'right_join' || "$feature" eq 'full_join'
-        || "$feature" eq 'stream' || "$feature" eq 'projection_sum'
-        || "$feature" eq 'row_locks' || "$feature" eq 'value_expressions'
-        || "$feature" eq 'json_text' || "$feature" eq 'array_rowset'
-        || "$feature" eq 'array_predicates' || "$feature" eq 'json_contains'
-        || "$feature" eq 'export_scalars' ? 1 : 0;
+      if "$feature" eq 'canonical_values';
+    return
+         "$feature" eq 'transactions'
+      || "$feature" eq 'returning'
+      || "$feature" eq 'rollup'
+      || "$feature" eq 'set_operations'
+      || "$feature" eq 'cube'
+      || "$feature" eq 'grouping_sets'
+      || "$feature" eq 'window_functions'
+      || "$feature" eq 'text_search'
+      || "$feature" eq 'cte'
+      || "$feature" eq 'recursive_cte'
+      || "$feature" eq 'lateral_join'
+      || "$feature" eq 'json_rowset'
+      || "$feature" eq 'right_join'
+      || "$feature" eq 'full_join'
+      || "$feature" eq 'stream'
+      || "$feature" eq 'projection_sum'
+      || "$feature" eq 'row_locks'
+      || "$feature" eq 'value_expressions'
+      || "$feature" eq 'json_text'
+      || "$feature" eq 'array_rowset'
+      || "$feature" eq 'array_predicates'
+      || "$feature" eq 'json_contains'
+      || "$feature" eq 'export_scalars' ? 1 : 0;
 }
 
 # Without canonical_values (the default) rows hold exactly what DBD::Pg
@@ -510,75 +707,100 @@ sub supports {
 # scale), a boolean is a JSON::PP boolean and json/jsonb is the decoded JSON
 # value; every other value is canonical. Export scalars are decoded in Perl.
 sub execute_query {
-    my ($self, $statement, %options) = @_;
+    my ( $self, $statement, %options ) = @_;
+
     # Only ordinary materialized reads can supply the entire frame upfront.
     local $self->{_selecto_pg_pipeline_eligible} = 1;
+
     # See READS in the POD.
-    return $self->_guarded_read($statement, sub { return $self->_execute_raw($statement, %options) });
+    return $self->_guarded_read( $statement,
+        sub { return $self->_execute_raw( $statement, %options ) } );
 }
 
 sub _execute_raw {
-    my ($self, $statement, %options) = @_;
-    if ($options{export_scalars}) {
+    my ( $self, $statement, %options ) = @_;
+    if ( $options{export_scalars} ) {
         local $self->{_selecto_export_scalars} = 1;
         return $self->_execute_read_rows($statement);
     }
-    unless ($self->_canonical_requested(%options)) {
+    unless ( $self->_canonical_requested(%options) ) {
         local $self->{_selecto_raw_values} = 1;
         return $self->_execute_read_rows($statement);
     }
-    return $self->_execute_read_rows($self->_canonical_statement($statement));
+    return $self->_execute_read_rows( $self->_canonical_statement($statement) );
 }
 
 # Keep the usual canonical/export transformations and decoder around the
 # driver's materialized result. Streams and host-owned transactions use DBI.
 sub _execute_read_rows {
-    my ($self, $statement) = @_;
-    return $self->SUPER::execute_query($statement) unless $self->{_selecto_pg_pipeline_frame};
+    my ( $self, $statement ) = @_;
+    return $self->SUPER::execute_query($statement)
+      unless $self->{_selecto_pg_pipeline_frame};
     my $dbh = $self->{dbh};
-    my ($frame, $error);
+    my ( $frame, $error );
     {
         local $dbh->{RaiseError} = 0;
         local $dbh->{PrintError} = 0;
         my $ok = eval {
-            $frame = $dbh->pg_pipeline([
-                {sql => 'BEGIN READ ONLY NOT DEFERRABLE'},
-                {sql => $self->_query_transport_sql($statement), params => $statement->params, sync => 1},
-                {sql => 'ROLLBACK'},
-            ]);
+            $frame = $dbh->pg_pipeline(
+                [
+                    { sql => 'BEGIN READ ONLY NOT DEFERRABLE' },
+                    {
+                        sql    => $self->_query_transport_sql($statement),
+                        params => $statement->params,
+                        sync   => 1
+                    },
+                    { sql => 'ROLLBACK' },
+                ]
+            );
             1;
         };
-        $error = $self->normalize_error($ok ? ($dbh->errstr || 'query execution failed') : $@)
-            if !$ok || !$frame || $frame->[0]{error} || $frame->[1]{error};
+        $error = $self->normalize_error(
+            $ok ? ( $dbh->errstr || 'query execution failed' ) : $@ )
+          if !$ok || !$frame || $frame->[0]{error} || $frame->[1]{error};
     }
+
     # A rollback result and idle status are both required. A read may change
     # session state; never return its answer while its frame remains open.
-    unless ($frame && @$frame == 3 && !$frame->[2]{error}
+    unless ( $frame
+        && @$frame == 3
+        && !$frame->[2]{error}
         && $frame->[2]{status} eq 'PGRES_COMMAND_OK'
-        && eval { $dbh->pg_transaction_status == 0 }) {
-        my $ending = $self->_transaction_control_error('the pipelined read could not be ended');
+        && eval { $dbh->pg_transaction_status == 0 } )
+    {
+        my $ending = $self->_transaction_control_error(
+            'the pipelined read could not be ended');
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-        die($error || $ending);
+        die( $error || $ending );
     }
     die $error if $error;
-    my $rows = $frame->[1]{rows};
-    my $decoded = eval { $self->_decode_rows($rows, $frame->[1]{types}); 1 };
+    my $rows    = $frame->[1]{rows};
+    my $decoded = eval { $self->_decode_rows( $rows, $frame->[1]{types} ); 1 };
     die $self->normalize_error($@) unless $decoded;
-    return {columns => $statement->columns, rows => $rows};
+    return { columns => $statement->columns, rows => $rows };
 }
 
 sub _pg_pipeline_available {
     my ($self) = @_;
     my $dbh = $self->{dbh};
+
     # Host callbacks and handle/adapter subclasses can change execute's
     # behavior. The frame API has no per-command DBI execute dispatch, so
     # preserve those hooks through the existing path.
-    return 0 if ref($self) ne __PACKAGE__ || ref($dbh) ne 'DBI::db'
-        || keys %{$dbh->{Callbacks} // {}} || $dbh->{HandleError} || $dbh->{HandleSetErr}
-        || $SIG{__WARN__};
-    return 0 if $self->can('_execute_statement') != Selecto::SQL->can('_execute_statement');
-    return $dbh->can('pg_pipeline') && $dbh->can('pg_transaction_status')
-        && (!$dbh->can('pg_can_pipeline') || $dbh->pg_can_pipeline);
+    return 0
+      if ref($self) ne __PACKAGE__
+      || ref($dbh) ne 'DBI::db'
+      || keys %{ $dbh->{Callbacks} // {} }
+      || $dbh->{HandleError}
+      || $dbh->{HandleSetErr}
+      || $SIG{__WARN__};
+    return 0
+      if $self->can('_execute_statement') !=
+      Selecto::SQL->can('_execute_statement');
+    return
+         $dbh->can('pg_pipeline')
+      && $dbh->can('pg_transaction_status')
+      && ( !$dbh->can('pg_can_pipeline') || $dbh->pg_can_pipeline );
 }
 
 # Use libpq's local transaction state when supported, otherwise retain the
@@ -586,9 +808,10 @@ sub _pg_pipeline_available {
 sub _pg_transaction_status {
     my ($self) = @_;
     my $dbh = $self->{dbh};
-    return eval { $dbh->pg_transaction_status } // 4 if $dbh->can('pg_transaction_status');
+    return eval { $dbh->pg_transaction_status } // 4
+      if $dbh->can('pg_transaction_status');
     my $ping = eval { $dbh->pg_ping } // 0;
-    return {1 => 0, 2 => 1, 3 => 2, 4 => 3}->{$ping} // 4;
+    return { 1 => 0, 2 => 1, 3 => 2, 4 => 3 }->{$ping} // 4;
 }
 
 # ---- Canonical values in SQL ------------------------------------------------
@@ -625,54 +848,78 @@ sub _pg_transaction_status {
 # Set operations, projection sums and statements built outside compile carry
 # no projection and decode in Perl.
 
-my %CANONICAL_KIND = (decimal => 'numeric', date => 'date', naive_datetime => 'datetime',
-    utc_datetime => 'datetime');
+my %CANONICAL_KIND = (
+    decimal        => 'numeric',
+    date           => 'date',
+    naive_datetime => 'datetime',
+    utc_datetime   => 'datetime'
+);
 
 # The declared type of a selected stored field, as _field_sql read it while
 # compiling the selection (computed, query-source and star-dimension fallback
 # fields have none).
 sub _canonical_kind {
-    my ($self, $domain, $selection) = @_;
+    my ( $self, $domain, $selection ) = @_;
+
     # Without canonical_sql nothing is formatted, so compile records nothing.
-    return undef unless $self->canonical_sql
-        && $selection->kind eq 'field' && ref($self->{_field_types}) eq 'HASH';
-    my $type = $self->{_field_types}{$selection->arguments->[0]};
+    return undef
+      unless $self->canonical_sql
+      && $selection->kind eq 'field'
+      && ref( $self->{_field_types} ) eq 'HASH';
+    my $type = $self->{_field_types}{ $selection->arguments->[0] };
     return defined($type) && !ref($type) ? $CANONICAL_KIND{$type} : undef;
 }
 
 sub _note_projection {
-    my ($self, $statement, %projection) = @_;
-    return unless grep { defined $_->[2] } @{$projection{items}};
+    my ( $self, $statement, %projection ) = @_;
+    return unless grep { defined $_->[2] } @{ $projection{items} };
+
     # A formatted selection keeps its output name (a wrapping statement, such
     # as the bounded-result guard, selects the columns by name).
-    $PROJECTION{$statement} = {sql => $statement->{sql}, start => $projection{start},
-        items => $projection{items}, columns => $statement->{columns}};
+    $PROJECTION{$statement} = {
+        sql     => $statement->{sql},
+        start   => $projection{start},
+        items   => $projection{items},
+        columns => $statement->{columns}
+    };
     return;
 }
 
 # The statement to run for canonical values: a copy whose outermost SELECT
 # list formats the canonical columns, or the statement itself.
 sub _canonical_statement {
-    my ($self, $statement) = @_;
+    my ( $self, $statement ) = @_;
     return $statement unless $self->canonical_sql;
     my $plan = $PROJECTION{$statement};
     return $statement unless $plan && $plan->{sql} eq $statement->sql;
     my $version = $self->_canonical_server_version or return $statement;
     my $numeric = $version >= 130000 ? 1 : 0;
-    my $sql = $plan->{formatted}[$numeric] //= $self->_canonical_sql($plan, $numeric) // '';
+    my $sql     = $plan->{formatted}[$numeric] //=
+      $self->_canonical_sql( $plan, $numeric ) // '';
     return $statement if $sql eq '';
-    return _with_relations(Selecto::Statement->new(sql => $sql, params => $statement->params,
-        columns => $statement->columns, adapter_name => $statement->adapter_name), $statement);
+    return _with_relations(
+        Selecto::Statement->new(
+            sql          => $sql,
+            params       => $statement->params,
+            columns      => $statement->columns,
+            adapter_name => $statement->adapter_name
+        ),
+        $statement
+    );
 }
 
 # The result columns _canonical_statement formats (for tests and diagnostics).
 sub _canonical_columns {
-    my ($self, $statement) = @_;
+    my ( $self, $statement ) = @_;
     my $plan = $PROJECTION{$statement};
-    return () unless $self->canonical_sql && $plan && $plan->{sql} eq $statement->sql;
+    return ()
+      unless $self->canonical_sql && $plan && $plan->{sql} eq $statement->sql;
     my $version = $self->_canonical_server_version or return ();
-    my $items = $plan->{items};
-    return grep { defined($items->[$_][2]) && ($items->[$_][2] ne 'numeric' || $version >= 130000) } 0 .. $#$items;
+    my $items   = $plan->{items};
+    return grep {
+        defined( $items->[$_][2] )
+          && ( $items->[$_][2] ne 'numeric' || $version >= 130000 )
+    } 0 .. $#$items;
 }
 
 # The server version of a DBD::Pg handle (libpq reads it once, at connect), or
@@ -680,30 +927,45 @@ sub _canonical_columns {
 sub _canonical_server_version {
     my ($self) = @_;
     my $dbh = $self->{dbh};
-    return eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' } ? $dbh->{pg_server_version} : undef;
+    return
+      eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' }
+      ? $dbh->{pg_server_version}
+      : undef;
 }
 
 sub _canonical_sql {
-    my ($self, $plan, $numeric) = @_;
-    my ($sql, $position) = ($plan->{sql}, $plan->{start});
-    my $text = substr($sql, 0, $position);
+    my ( $self, $plan, $numeric ) = @_;
+    my ( $sql, $position ) = ( $plan->{sql}, $plan->{start} );
+    my $text      = substr( $sql, 0, $position );
     my $formatted = 0;
-    for my $index (0 .. $#{$plan->{items}}) {
-        my ($expression_length, $item_length, $kind) = @{$plan->{items}[$index]};
+    for my $index ( 0 .. $#{ $plan->{items} } ) {
+        my ( $expression_length, $item_length, $kind ) =
+          @{ $plan->{items}[$index] };
         $text .= ', ' if $index;
         $kind = undef if defined($kind) && $kind eq 'numeric' && !$numeric;
-        if (defined $kind) {
-            $text .= _canonical_format($kind, '(' . substr($sql, $position, $expression_length) . ')')
-                . ($item_length == $expression_length ? ' AS ' . $self->quote_identifier($plan->{columns}[$index])
-                    : substr($sql, $position + $expression_length, $item_length - $expression_length));
+        if ( defined $kind ) {
+            $text .=
+              _canonical_format( $kind,
+                '(' . substr( $sql, $position, $expression_length ) . ')' )
+              . (
+                $item_length == $expression_length
+                ? ' AS '
+                  . $self->quote_identifier( $plan->{columns}[$index] )
+                : substr(
+                    $sql,
+                    $position + $expression_length,
+                    $item_length - $expression_length
+                )
+              );
             $formatted++;
-        } else {
-            $text .= substr($sql, $position, $item_length);
+        }
+        else {
+            $text .= substr( $sql, $position, $item_length );
         }
         $position += $item_length + 2;
     }
     return undef unless $formatted;
-    return $text . substr($sql, $position - 2);
+    return $text . substr( $sql, $position - 2 );
 }
 
 # The canonical text of one value, given the SQL expression x. The declared
@@ -716,37 +978,49 @@ sub _canonical_sql {
 # type; the timestamptz ones carry an explicit +00, so they do not depend on
 # the session TimeZone.
 sub _canonical_format {
-    my ($kind, $x) = @_;
+    my ( $kind, $x ) = @_;
     my $type = "CAST(pg_catalog.pg_typeof(CASE WHEN FALSE THEN $x END) AS OID)";
     my $text = "CAST($x AS TEXT)";
-    return "CASE WHEN $type = 1700 THEN CAST(pg_catalog.trim_scale(CAST($x AS NUMERIC)) AS TEXT) ELSE $text END"
-        if $kind eq 'numeric';
-    return "CASE WHEN $type = 1082 THEN " . _canonical_date("CAST($x AS DATE)") . " ELSE $text END"
-        if $kind eq 'date';
+    return
+"CASE WHEN $type = 1700 THEN CAST(pg_catalog.trim_scale(CAST($x AS NUMERIC)) AS TEXT) ELSE $text END"
+      if $kind eq 'numeric';
+    return
+        "CASE WHEN $type = 1082 THEN "
+      . _canonical_date("CAST($x AS DATE)")
+      . " ELSE $text END"
+      if $kind eq 'date';
+
     # A naive_datetime may be a timestamptz column, a utc_datetime a naive
     # one (stored naive_utc, localized by a query timezone, or undeclared).
-    return "CASE $type WHEN 1114 THEN " . _canonical_timestamp("CAST($x AS TIMESTAMP)")
-        . " WHEN 1184 THEN " . _canonical_timestamptz("CAST($x AS TIMESTAMPTZ)") . " ELSE $text END";
+    return
+        "CASE $type WHEN 1114 THEN "
+      . _canonical_timestamp("CAST($x AS TIMESTAMP)")
+      . " WHEN 1184 THEN "
+      . _canonical_timestamptz("CAST($x AS TIMESTAMPTZ)")
+      . " ELSE $text END";
 }
 
 # Each formatter names as few functions as it can: parsing and planning a
 # function call costs more than running it for a page of rows.
 sub _canonical_date {
     my ($x) = @_;
-    return "CASE WHEN pg_catalog.isfinite($x) THEN pg_catalog.to_char(CAST($x AS TIMESTAMP), 'YYYY-MM-DD')"
-        . " || CASE WHEN $x < '0001-01-01' THEN ' BC' ELSE '' END ELSE CAST($x AS TEXT) END";
+    return
+"CASE WHEN pg_catalog.isfinite($x) THEN pg_catalog.to_char(CAST($x AS TIMESTAMP), 'YYYY-MM-DD')"
+      . " || CASE WHEN $x < '0001-01-01' THEN ' BC' ELSE '' END ELSE CAST($x AS TEXT) END";
 }
 
 sub _canonical_local {
     my ($x) = @_;
     return q{pg_catalog.rtrim(pg_catalog.rtrim(pg_catalog.to_char(} . $x
-        . q{, 'YYYY-MM-DD"T"HH24:MI:SS.US'), '0'), '.')};
+      . q{, 'YYYY-MM-DD"T"HH24:MI:SS.US'), '0'), '.')};
 }
 
 sub _canonical_timestamp {
     my ($x) = @_;
-    return "CASE WHEN pg_catalog.isfinite($x) THEN " . _canonical_local($x)
-        . " || CASE WHEN $x < '0001-01-01' THEN 'TBC' ELSE '' END ELSE CAST($x AS TEXT) END";
+    return
+        "CASE WHEN pg_catalog.isfinite($x) THEN "
+      . _canonical_local($x)
+      . " || CASE WHEN $x < '0001-01-01' THEN 'TBC' ELSE '' END ELSE CAST($x AS TEXT) END";
 }
 
 # TO_CHAR's OF has no seconds. The last tz database offset with seconds
@@ -756,282 +1030,395 @@ sub _canonical_timestamp {
 sub _canonical_timestamptz {
     my ($x) = @_;
     my $seconds = "CAST(pg_catalog.date_part('timezone', $x) AS INTEGER) % 60";
-    my $exact = "pg_catalog.to_char($x, 'OF') || CASE WHEN $seconds = 0 THEN ''"
-        . " ELSE pg_catalog.to_char(pg_catalog.abs($seconds), '\":\"FM00') END"
-        . " || CASE WHEN $x < '0001-01-02 00:00:00+00' AND pg_catalog.to_char($x, 'BC') = 'BC' THEN 'TBC' ELSE '' END";
-    return "CASE WHEN pg_catalog.isfinite($x) THEN " . _canonical_local($x)
-        . " || COALESCE(NULLIF(CASE WHEN $x >= '1972-01-08 00:00:00+00' THEN pg_catalog.to_char($x, 'OF')"
-        . " ELSE $exact END, '+00'), '') ELSE CAST($x AS TEXT) END";
+    my $exact =
+        "pg_catalog.to_char($x, 'OF') || CASE WHEN $seconds = 0 THEN ''"
+      . " ELSE pg_catalog.to_char(pg_catalog.abs($seconds), '\":\"FM00') END"
+      . " || CASE WHEN $x < '0001-01-02 00:00:00+00' AND pg_catalog.to_char($x, 'BC') = 'BC' THEN 'TBC' ELSE '' END";
+    return
+        "CASE WHEN pg_catalog.isfinite($x) THEN "
+      . _canonical_local($x)
+      . " || COALESCE(NULLIF(CASE WHEN $x >= '1972-01-08 00:00:00+00' THEN pg_catalog.to_char($x, 'OF')"
+      . " ELSE $exact END, '+00'), '') ELSE CAST($x AS TEXT) END";
 }
 
 my %ARRAY_SQL_TYPE = (
-    string => 'TEXT', integer => 'BIGINT', decimal => 'NUMERIC',
-    boolean => 'BOOLEAN', date => 'DATE', uuid => 'UUID',
+    string  => 'TEXT',
+    integer => 'BIGINT',
+    decimal => 'NUMERIC',
+    boolean => 'BOOLEAN',
+    date    => 'DATE',
+    uuid    => 'UUID',
 );
-my %ARRAY_OPERATOR = (array_contains => '@>', array_contained => '<@', array_overlap => '&&');
+my %ARRAY_OPERATOR =
+  ( array_contains => '@>', array_contained => '<@', array_overlap => '&&' );
 
 # Each value is its own bound parameter; the list is cast to the declared
 # element type, so no driver array encoding is involved.
 sub _compile_array_predicate {
-    my ($self, $kind, $field_sql, $element, $values, $params) = @_;
+    my ( $self, $kind, $field_sql, $element, $values, $params ) = @_;
     my $type = $ARRAY_SQL_TYPE{$element};
-    my @markers = map { push @$params, $_; $self->placeholder(scalar @$params) } @$values;
-    return "$field_sql $ARRAY_OPERATOR{$kind} CAST(ARRAY[" . join(', ', @markers) . "] AS $type\[\])";
+    my @markers =
+      map { push @$params, $_; $self->placeholder( scalar @$params ) } @$values;
+    return
+        "$field_sql $ARRAY_OPERATOR{$kind} CAST(ARRAY["
+      . join( ', ', @markers )
+      . "] AS $type\[\])";
 }
 
 sub _compile_json_contains {
-    my ($self, $field_sql, $placeholder) = @_;
+    my ( $self, $field_sql, $placeholder ) = @_;
     return "CAST($field_sql AS JSONB)" . ' @> ' . "CAST($placeholder AS JSONB)";
 }
 
 sub _compile_array_rowset_join {
-    my ($self, $spec, $source_sql) = @_;
+    my ( $self, $spec, $source_sql ) = @_;
     my $columns = $self->quote_identifier('value')
-        . (defined($spec->{ordinality}) ? ', ' . $self->quote_identifier($spec->{ordinality}) : '');
-    my $keyword = $spec->{type} eq 'cross' ? 'CROSS JOIN LATERAL'
-        : $spec->{type} eq 'inner' ? 'INNER JOIN LATERAL' : 'LEFT JOIN LATERAL';
-    return "$keyword UNNEST($source_sql)"
-        . (defined($spec->{ordinality}) ? ' WITH ORDINALITY' : '')
-        . ' AS ' . $self->quote_identifier($spec->{name}) . " ($columns)"
-        . ($spec->{type} eq 'cross' ? '' : ' ON TRUE');
+      . (
+        defined( $spec->{ordinality} )
+        ? ', ' . $self->quote_identifier( $spec->{ordinality} )
+        : ''
+      );
+    my $keyword =
+        $spec->{type} eq 'cross' ? 'CROSS JOIN LATERAL'
+      : $spec->{type} eq 'inner' ? 'INNER JOIN LATERAL'
+      :                            'LEFT JOIN LATERAL';
+    return
+        "$keyword UNNEST($source_sql)"
+      . ( defined( $spec->{ordinality} ) ? ' WITH ORDINALITY' : '' )
+      . ' AS '
+      . $self->quote_identifier( $spec->{name} )
+      . " ($columns)"
+      . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
 }
 
 sub _values_cast_types {
     return {
-        integer => 'BIGINT', int => 'BIGINT', bigint => 'BIGINT',
-        decimal => 'NUMERIC', numeric => 'NUMERIC',
-        string => 'TEXT', text => 'TEXT', boolean => 'BOOLEAN',
-        date => 'DATE', datetime => 'TIMESTAMP', naive_datetime => 'TIMESTAMP',
-        utc_datetime => 'TIMESTAMPTZ',
+        integer        => 'BIGINT',
+        int            => 'BIGINT',
+        bigint         => 'BIGINT',
+        decimal        => 'NUMERIC',
+        numeric        => 'NUMERIC',
+        string         => 'TEXT',
+        text           => 'TEXT',
+        boolean        => 'BOOLEAN',
+        date           => 'DATE',
+        datetime       => 'TIMESTAMP',
+        naive_datetime => 'TIMESTAMP',
+        utc_datetime   => 'TIMESTAMPTZ',
     };
 }
 
 sub _compile_json_text {
-    my ($self, $field_sql, $segments, $params) = @_;
-    my @markers = map { push @$params, $_; $self->placeholder(scalar @$params) } @$segments;
-    return 'JSONB_EXTRACT_PATH_TEXT(CAST(' . $field_sql . ' AS JSONB), ' . join(', ', @markers) . ')';
+    my ( $self, $field_sql, $segments, $params ) = @_;
+    my @markers =
+      map { push @$params, $_; $self->placeholder( scalar @$params ) }
+      @$segments;
+    return
+        'JSONB_EXTRACT_PATH_TEXT(CAST('
+      . $field_sql
+      . ' AS JSONB), '
+      . join( ', ', @markers ) . ')';
 }
 
 sub _compile_row_lock {
-    my ($self, $mode) = @_;
-    Selecto::Error->throw('invalid_query', 'unsupported row lock mode')
-        unless $mode eq 'share' || $mode eq 'update';
-    return ($mode eq 'update' ? ' FOR UPDATE OF ' : ' FOR SHARE OF ') . $self->quote_identifier($self->_root_alias);
+    my ( $self, $mode ) = @_;
+    Selecto::Error->throw( 'invalid_query', 'unsupported row lock mode' )
+      unless $mode eq 'share' || $mode eq 'update';
+    return ( $mode eq 'update' ? ' FOR UPDATE OF ' : ' FOR SHARE OF ' )
+      . $self->quote_identifier( $self->_root_alias );
 }
 
 sub projection_sum_statement {
-    my ($self, $statement, $column) = @_;
-    Selecto::Error->throw('invalid_query', 'projection sum requires a compiled Selecto statement')
-        unless blessed($statement) && $statement->isa('Selecto::Statement');
+    my ( $self, $statement, $column ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'projection sum requires a compiled Selecto statement' )
+      unless blessed($statement) && $statement->isa('Selecto::Statement');
     Selecto::Identifier::checked($column);
-    Selecto::Error->throw('invalid_query', 'projection sum requires a selected result column')
-        unless grep { $_ eq $column } @{$statement->columns};
-    my $source = $self->quote_identifier('selecto_projection_source');
+    Selecto::Error->throw( 'invalid_query',
+        'projection sum requires a selected result column' )
+      unless grep { $_ eq $column } @{ $statement->columns };
+    my $source        = $self->quote_identifier('selecto_projection_source');
     my $quoted_column = $self->quote_identifier($column);
-    my $sql = 'SELECT COALESCE(SUM(' . $source . '.' . $quoted_column .
-        '), 0) AS "selecto_projection_sum" FROM (' . $statement->sql . ') AS ' . $source;
-    return _with_relations(Selecto::Statement->new(
-        sql => $sql,
-        params => $statement->params,
-        columns => ['selecto_projection_sum'],
-        adapter_name => $self->name,
-    ), $statement);
+    my $sql =
+        'SELECT COALESCE(SUM('
+      . $source . '.'
+      . $quoted_column
+      . '), 0) AS "selecto_projection_sum" FROM ('
+      . $statement->sql . ') AS '
+      . $source;
+    return _with_relations(
+        Selecto::Statement->new(
+            sql          => $sql,
+            params       => $statement->params,
+            columns      => ['selecto_projection_sum'],
+            adapter_name => $self->name,
+        ),
+        $statement
+    );
 }
 
 sub _rollup_sort_fix_enabled {
     my ($self) = @_;
     my $setting = $self->rollup_sort_fix;
-    Selecto::Error->throw('invalid_adapter', 'rollup_sort_fix must be auto, true, or false')
-        unless defined($setting) && !ref($setting)
-            && ("$setting" eq 'auto' || "$setting" eq '1' || "$setting" eq '0');
+    Selecto::Error->throw( 'invalid_adapter',
+        'rollup_sort_fix must be auto, true, or false' )
+      unless defined($setting)
+      && !ref($setting)
+      && ( "$setting" eq 'auto' || "$setting" eq '1' || "$setting" eq '0' );
     return $setting ? 1 : 0 unless "$setting" eq 'auto';
     return $self->{_rollup_sort_fix_enabled}
-        if exists $self->{_rollup_sort_fix_enabled};
-    my $version = eval { ($self->dbh->selectrow_array('SHOW server_version_num'))[0] };
-    my $major = defined($version) && "$version" =~ /\A\d+\z/
-        ? int($version / 10_000) : undef;
+      if exists $self->{_rollup_sort_fix_enabled};
+    my $version =
+      eval { ( $self->dbh->selectrow_array('SHOW server_version_num') )[0] };
+    my $major = defined($version)
+      && "$version" =~ /\A\d+\z/ ? int( $version / 10_000 ) : undef;
+
     # (A failed read is no answer to keep.)
     return 1 unless defined $major;
     return $self->{_rollup_sort_fix_enabled} = $major >= 18 ? 0 : 1;
 }
 
 sub write_capabilities {
-    return { %{$_[0]->SUPER::write_capabilities}, returning => 1, generated_keys => 1, write_graph => 1,
-        transaction_edit_handles => 1 };
+    return {
+        %{ $_[0]->SUPER::write_capabilities },
+        returning                => 1,
+        generated_keys           => 1,
+        write_graph              => 1,
+        transaction_edit_handles => 1
+    };
 }
 
 sub _renumber_placeholders {
-    my ($self, $sql, $offset) = @_;
-    return $self->_renumber_dollar_placeholders($sql, $offset);
+    my ( $self, $sql, $offset ) = @_;
+    return $self->_renumber_dollar_placeholders( $sql, $offset );
 }
 
 sub _compile_related_collection_sql {
-    my ($self, $spec) = @_;
-    my @pairs = $self->_related_collection_json_pairs($spec->{fields}, $spec->{quoted_alias}, 1);
-    my $aggregate = 'JSON_AGG(JSON_BUILD_OBJECT(' . join(', ', @pairs) . ')' .
-        (defined($spec->{order}) ? " ORDER BY $spec->{order}" : '') . ')';
-    my $sql = $self->_related_collection_aggregate_sql(
-        $aggregate, $spec->{from}, $spec->{where}, q{'[]'::json},
-    );
-    return $self->_guard_collection_json($sql, $spec);
+    my ( $self, $spec ) = @_;
+    my @pairs = $self->_related_collection_json_pairs( $spec->{fields},
+        $spec->{quoted_alias}, 1 );
+    my $aggregate =
+        'JSON_AGG(JSON_BUILD_OBJECT('
+      . join( ', ', @pairs ) . ')'
+      . ( defined( $spec->{order} ) ? " ORDER BY $spec->{order}" : '' ) . ')';
+    my $sql =
+      $self->_related_collection_aggregate_sql( $aggregate, $spec->{from},
+        $spec->{where}, q{'[]'::json}, );
+    return $self->_guard_collection_json( $sql, $spec );
 }
 
 sub _compile_dialect_expression {
-    my ($self, $domain, $expression, $params) = @_;
-    my $kind = $expression->kind;
+    my ( $self, $domain, $expression, $params ) = @_;
+    my $kind      = $expression->kind;
     my $arguments = $expression->arguments;
-    return $self->_compile_count_bucket($domain, $arguments->[0], $arguments->[1], $params)
-        if $kind eq 'count_bucket';
-    return $self->_compile_bucket($domain, $arguments->[0], $arguments->[1], $params)
-        if $kind eq 'bucket';
-    if ($kind eq 'epoch_datetime') {
+    return $self->_compile_count_bucket( $domain, $arguments->[0],
+        $arguments->[1], $params )
+      if $kind eq 'count_bucket';
+    return $self->_compile_bucket( $domain, $arguments->[0], $arguments->[1],
+        $params )
+      if $kind eq 'bucket';
+    if ( $kind eq 'epoch_datetime' ) {
         my ($field) = @$arguments;
-        Selecto::Error->throw('invalid_query', 'epoch datetime requires a governed field')
-            unless blessed($field) && $field->isa('Selecto::Expression') && $field->kind eq 'field';
-        my ($path) = @{$field->arguments};
+        Selecto::Error->throw( 'invalid_query',
+            'epoch datetime requires a governed field' )
+          unless blessed($field)
+          && $field->isa('Selecto::Expression')
+          && $field->kind eq 'field';
+        my ($path) = @{ $field->arguments };
         my $resolved = $domain->resolve($path);
-        Selecto::Error->throw('invalid_query', 'epoch datetime requires an epoch datetime field')
-            unless $resolved->{type} eq 'epoch_datetime';
+        Selecto::Error->throw( 'invalid_query',
+            'epoch datetime requires an epoch datetime field' )
+          unless $resolved->{type} eq 'epoch_datetime';
         local $self->{_suppress_field_timezone} = 1;
-        my $sql = 'TO_TIMESTAMP(' . $self->_compile_expression($domain, $field, $params) . ')';
-        return defined($self->{_timezone})
-            ? $self->_compile_timezone_sql($sql, 'utc_datetime', $self->{_timezone}, $params)
-            : $sql;
+        my $sql = 'TO_TIMESTAMP('
+          . $self->_compile_expression( $domain, $field, $params ) . ')';
+        return
+          defined( $self->{_timezone} )
+          ? $self->_compile_timezone_sql( $sql, 'utc_datetime',
+            $self->{_timezone}, $params )
+          : $sql;
     }
-    if ($kind eq 'datetime_format') {
+    if ( $kind eq 'datetime_format' ) {
         my %formats = (
-            day => 'YYYY-MM-DD',
-            time => 'HH24:MI:SS',
-            day_hour => 'YYYY-MM-DD HH24',
-            day_minute => 'YYYY-MM-DD HH24:MI',
-            week => 'IYYY-"W"IW',
-            iso_week => 'IYYY-"W"IW',
-            iso_week_date => 'IYYY-"W"IW-ID',
-            month => 'YYYY-MM',
-            quarter => 'YYYY-"Q"Q',
-            year => 'YYYY',
-            month_of_year => 'MM',
-            month_day => 'MM-DD',
-            day_of_month => 'DD',
-            day_of_week => 'FMDay',
+            day             => 'YYYY-MM-DD',
+            time            => 'HH24:MI:SS',
+            day_hour        => 'YYYY-MM-DD HH24',
+            day_minute      => 'YYYY-MM-DD HH24:MI',
+            week            => 'IYYY-"W"IW',
+            iso_week        => 'IYYY-"W"IW',
+            iso_week_date   => 'IYYY-"W"IW-ID',
+            month           => 'YYYY-MM',
+            quarter         => 'YYYY-"Q"Q',
+            year            => 'YYYY',
+            month_of_year   => 'MM',
+            month_day       => 'MM-DD',
+            day_of_month    => 'DD',
+            day_of_week     => 'FMDay',
             day_of_week_num => 'ID',
-            day_of_year => 'DDD',
-            hour => 'HH24',
-            us_date => 'MM/DD/YYYY',
-            us_datetime => 'MM/DD/YYYY FMHH12:MI AM',
+            day_of_year     => 'DDD',
+            hour            => 'HH24',
+            us_date         => 'MM/DD/YYYY',
+            us_datetime     => 'MM/DD/YYYY FMHH12:MI AM',
         );
-        my ($field, $format, $timezone) = @$arguments;
+        my ( $field, $format, $timezone ) = @$arguments;
         local $self->{_timezone} = $timezone // $self->{_timezone};
-        Selecto::Error->throw('invalid_query', 'datetime format field must be a governed temporal field')
-            unless blessed($field) && $field->isa('Selecto::Expression')
-                && ($field->kind eq 'field' || $field->kind eq 'epoch_datetime');
-        Selecto::Error->throw('invalid_query', 'datetime format is not available')
-            unless $format =~ /\A(?:iso8601|rfc3339_millis|epoch_seconds|epoch_milliseconds|timezone_offset)\z/
-                || exists $formats{$format};
-        my $source = $field->kind eq 'epoch_datetime' ? $field->arguments->[0] : $field;
-        Selecto::Error->throw('invalid_query', 'datetime format field must be a governed field')
-            unless blessed($source) && $source->isa('Selecto::Expression') && $source->kind eq 'field';
-        my ($path) = @{$source->arguments};
+        Selecto::Error->throw( 'invalid_query',
+            'datetime format field must be a governed temporal field' )
+          unless blessed($field)
+          && $field->isa('Selecto::Expression')
+          && ( $field->kind eq 'field' || $field->kind eq 'epoch_datetime' );
+        Selecto::Error->throw( 'invalid_query',
+            'datetime format is not available' )
+          unless $format =~
+/\A(?:iso8601|rfc3339_millis|epoch_seconds|epoch_milliseconds|timezone_offset)\z/
+          || exists $formats{$format};
+        my $source =
+          $field->kind eq 'epoch_datetime' ? $field->arguments->[0] : $field;
+        Selecto::Error->throw( 'invalid_query',
+            'datetime format field must be a governed field' )
+          unless blessed($source)
+          && $source->isa('Selecto::Expression')
+          && $source->kind eq 'field';
+        my ($path) = @{ $source->arguments };
         my $resolved = $domain->resolve($path);
-        Selecto::Error->throw('invalid_query', 'datetime format requires a date or time field')
-            unless $resolved->{type} =~ /(?:date|time)/i;
-        if ($format eq 'iso8601') {
-            if ($resolved->{type} eq 'date') {
-                return 'TO_CHAR(' . $self->_compile_expression($domain, $field, $params) .
-                    q{, 'YYYY-MM-DD')};
+        Selecto::Error->throw( 'invalid_query',
+            'datetime format requires a date or time field' )
+          unless $resolved->{type} =~ /(?:date|time)/i;
+
+        if ( $format eq 'iso8601' ) {
+            if ( $resolved->{type} eq 'date' ) {
+                return
+                    'TO_CHAR('
+                  . $self->_compile_expression( $domain, $field, $params )
+                  . q{, 'YYYY-MM-DD')};
             }
-            if ($resolved->{type} eq 'utc_datetime' || $resolved->{type} eq 'epoch_datetime') {
+            if (   $resolved->{type} eq 'utc_datetime'
+                || $resolved->{type} eq 'epoch_datetime' )
+            {
                 my $timezone = $self->{_timezone};
                 local $self->{_suppress_field_timezone} = 1;
                 local $self->{_timezone};
-                my $instant_sql = $self->_compile_expression($domain, $field, $params);
-                return $self->_compile_iso8601_instant_sql(
-                    $instant_sql, $timezone, $params,
-                );
+                my $instant_sql =
+                  $self->_compile_expression( $domain, $field, $params );
+                return $self->_compile_iso8601_instant_sql( $instant_sql,
+                    $timezone, $params, );
             }
-            return 'TO_CHAR(' . $self->_compile_expression($domain, $field, $params) .
-                q{, 'YYYY-MM-DD"T"HH24:MI:SS')};
+            return
+                'TO_CHAR('
+              . $self->_compile_expression( $domain, $field, $params )
+              . q{, 'YYYY-MM-DD"T"HH24:MI:SS')};
         }
-        if ($format =~ /\A(?:rfc3339_millis|epoch_seconds|epoch_milliseconds|timezone_offset)\z/) {
+        if ( $format =~
+/\A(?:rfc3339_millis|epoch_seconds|epoch_milliseconds|timezone_offset)\z/
+          )
+        {
             my $timezone = $self->{_timezone};
             local $self->{_suppress_field_timezone} = 1;
             local $self->{_timezone};
-            my $instant_sql = $self->_compile_expression($domain, $field, $params);
-            if ($resolved->{type} ne 'utc_datetime' && $resolved->{type} ne 'epoch_datetime') {
+            my $instant_sql =
+              $self->_compile_expression( $domain, $field, $params );
+            if (   $resolved->{type} ne 'utc_datetime'
+                && $resolved->{type} ne 'epoch_datetime' )
+            {
                 # DATE has no time or zone. PostgreSQL otherwise resolves its
                 # AT TIME ZONE overload through a session-dependent timestamptz.
                 $instant_sql = 'CAST(' . $instant_sql . ' AS TIMESTAMP)'
-                    if $resolved->{type} eq 'date';
-                if (defined($timezone) && $timezone ne 'UTC') {
+                  if $resolved->{type} eq 'date';
+                if ( defined($timezone) && $timezone ne 'UTC' ) {
                     push @$params, $timezone;
-                    $instant_sql = '(' . $instant_sql . ' AT TIME ZONE ' .
-                        $self->placeholder(scalar @$params) . ')';
-                } else {
+                    $instant_sql = '('
+                      . $instant_sql
+                      . ' AT TIME ZONE '
+                      . $self->placeholder( scalar @$params ) . ')';
+                }
+                else {
                     $instant_sql = '(' . $instant_sql . q{ AT TIME ZONE 'UTC')};
                 }
             }
-            return 'CAST(FLOOR(EXTRACT(EPOCH FROM ' . $instant_sql . ')) AS BIGINT)'
-                if $format eq 'epoch_seconds';
-            return 'CAST(FLOOR(EXTRACT(EPOCH FROM ' . $instant_sql . ') * 1000) AS BIGINT)'
-                if $format eq 'epoch_milliseconds';
-            return $self->_compile_timezone_offset_sql($instant_sql, $timezone, $params)
-                if $format eq 'timezone_offset';
-            return $self->_compile_rfc3339_instant_sql(
-                $instant_sql, $timezone, $params, 1,
-            );
+            return
+                'CAST(FLOOR(EXTRACT(EPOCH FROM '
+              . $instant_sql
+              . ')) AS BIGINT)'
+              if $format eq 'epoch_seconds';
+            return
+                'CAST(FLOOR(EXTRACT(EPOCH FROM '
+              . $instant_sql
+              . ') * 1000) AS BIGINT)'
+              if $format eq 'epoch_milliseconds';
+            return $self->_compile_timezone_offset_sql( $instant_sql,
+                $timezone, $params )
+              if $format eq 'timezone_offset';
+            return $self->_compile_rfc3339_instant_sql( $instant_sql,
+                $timezone, $params, 1, );
         }
-        return 'TO_CHAR(' . $self->_compile_expression($domain, $field, $params) .
-            ", '" . $formats{$format} . "')";
+        return
+            'TO_CHAR('
+          . $self->_compile_expression( $domain, $field, $params ) . ", '"
+          . $formats{$format} . "')";
     }
-    if ($kind eq 'text_search' || $kind eq 'text_rank') {
-        my ($fields, $query, $options) = @$arguments;
-        Selecto::Error->throw('invalid_query', 'text search requires at least one governed field')
-            unless ref($fields) eq 'ARRAY' && @$fields;
-        Selecto::Error->throw('invalid_query', 'text search options must be an object')
-            unless ref($options) eq 'HASH';
-        Selecto::Error->throw('invalid_query', 'text search query must be a non-empty scalar')
-            unless blessed($query) && $query->isa('Selecto::Expression')
-                && $query->kind eq 'literal'
-                && defined($query->arguments->[0]) && !ref($query->arguments->[0])
-                && "$query->arguments->[0]" ne '';
+    if ( $kind eq 'text_search' || $kind eq 'text_rank' ) {
+        my ( $fields, $query, $options ) = @$arguments;
+        Selecto::Error->throw( 'invalid_query',
+            'text search requires at least one governed field' )
+          unless ref($fields) eq 'ARRAY' && @$fields;
+        Selecto::Error->throw( 'invalid_query',
+            'text search options must be an object' )
+          unless ref($options) eq 'HASH';
+        Selecto::Error->throw( 'invalid_query',
+            'text search query must be a non-empty scalar' )
+          unless blessed($query)
+          && $query->isa('Selecto::Expression')
+          && $query->kind eq 'literal'
+          && defined( $query->arguments->[0] )
+          && !ref( $query->arguments->[0] )
+          && "$query->arguments->[0]" ne '';
         my %configurations = map { $_ => 1 } qw(
-            simple english danish dutch finnish french german hungarian italian
-            norwegian portuguese romanian russian spanish swedish turkish
+          simple english danish dutch finnish french german hungarian italian
+          norwegian portuguese romanian russian spanish swedish turkish
         );
-        my $configuration = lc($options->{configuration} // 'simple');
-        Selecto::Error->throw('invalid_query', 'text search configuration is not available')
-            unless $configurations{$configuration};
+        my $configuration = lc( $options->{configuration} // 'simple' );
+        Selecto::Error->throw( 'invalid_query',
+            'text search configuration is not available' )
+          unless $configurations{$configuration};
         my %modes = (
-            plain => 'PLAINTO_TSQUERY',
-            phrase => 'PHRASETO_TSQUERY',
+            plain     => 'PLAINTO_TSQUERY',
+            phrase    => 'PHRASETO_TSQUERY',
             websearch => 'WEBSEARCH_TO_TSQUERY',
-            prefix => 'TO_TSQUERY',
+            prefix    => 'TO_TSQUERY',
         );
-        my $mode = lc($options->{mode} // 'plain');
-        Selecto::Error->throw('invalid_query', 'text search mode is not available')
-            unless $modes{$mode};
-        my $document = join(" || ' ' || ", map {
-            'COALESCE(CAST(' . $self->_compile_expression($domain, $_, $params) . " AS TEXT), '')"
-        } @$fields);
-        my $query_sql = $self->_compile_expression($domain, $query, $params);
-        my $vector = "TO_TSVECTOR('$configuration', $document)";
-        my $tsquery = "$modes{$mode}('$configuration', $query_sql)";
+        my $mode = lc( $options->{mode} // 'plain' );
+        Selecto::Error->throw( 'invalid_query',
+            'text search mode is not available' )
+          unless $modes{$mode};
+        my $document = join(
+            " || ' ' || ",
+            map {
+                    'COALESCE(CAST('
+                  . $self->_compile_expression( $domain, $_, $params )
+                  . " AS TEXT), '')"
+            } @$fields
+        );
+        my $query_sql = $self->_compile_expression( $domain, $query, $params );
+        my $vector    = "TO_TSVECTOR('$configuration', $document)";
+        my $tsquery   = "$modes{$mode}('$configuration', $query_sql)";
         return "$vector @@ $tsquery" if $kind eq 'text_search';
         return "TS_RANK($vector, $tsquery)";
     }
-    return $self->SUPER::_compile_dialect_expression($domain, $expression, $params);
+    return $self->SUPER::_compile_dialect_expression( $domain, $expression,
+        $params );
 }
 
 # A naive timestamp holding UTC becomes timestamptz.
 sub _compile_naive_utc_instant_sql {
-    my ($self, $sql) = @_;
+    my ( $self, $sql ) = @_;
     return '(' . $sql . q{ AT TIME ZONE 'UTC')};
 }
 
 sub _current_date_shortcuts { return 1 }
 
 sub _compile_date_shortcut {
-    my ($self, @args) = @_;
+    my ( $self, @args ) = @_;
+
     # Session dates must compare against instants even when UTC is stored as
     # a naive timestamp, so today and on agree for this storage form too.
     local $self->{_instant_fields} = 1;
@@ -1039,266 +1426,397 @@ sub _compile_date_shortcut {
 }
 
 sub _on_session_bounds { return 1 }
+
 sub _on_session_bound_sql {
-    my ($self, $placeholder, $type, $storage) = @_;
+    my ( $self, $placeholder, $type, $storage ) = @_;
+
     # Offset-free text is interpreted at execution in the session's zone.
     my $instant = 'CAST(' . $placeholder . ' AS TIMESTAMPTZ)';
+
     # EXTRACT returns numeric; a bigint bound avoids coercing an indexed
     # bigint epoch column to numeric. Period starts have whole-second precision.
-    return 'CAST(EXTRACT(EPOCH FROM ' . $instant . ') AS BIGINT)' if $type eq 'epoch_datetime';
+    return 'CAST(EXTRACT(EPOCH FROM ' . $instant . ') AS BIGINT)'
+      if $type eq 'epoch_datetime';
+
     # Keep UTC wall-time storage sargable by converting only the bound.
-    return '(' . $instant . q{ AT TIME ZONE 'UTC')} if ($storage // '') eq 'naive_utc';
+    return '(' . $instant . q{ AT TIME ZONE 'UTC')}
+      if ( $storage // '' ) eq 'naive_utc';
     return $instant;
 }
 
-sub _months_interval_sql { return 'MAKE_INTERVAL(months => ' . int($_[1]) . ')' }
+sub _months_interval_sql {
+    return 'MAKE_INTERVAL(months => ' . int( $_[1] ) . ')';
+}
 sub _month_day_sql { return "TO_CHAR($_[1], 'MM-DD')" }
 
 sub _compile_timezone_sql {
-    my ($self, $sql, $type, $timezone, $params) = @_;
+    my ( $self, $sql, $type, $timezone, $params ) = @_;
+
     # Raw epoch fields are numbers; explicit epoch_datetime expressions have
     # already become instants and call this hook with utc_datetime instead.
     $sql = 'TO_TIMESTAMP(' . $sql . ')' if $type eq 'epoch_datetime';
     push @$params, $timezone;
-    return '(' . $sql . ' AT TIME ZONE ' . $self->placeholder(scalar @$params) . ')';
+    return
+        '('
+      . $sql
+      . ' AT TIME ZONE '
+      . $self->placeholder( scalar @$params ) . ')';
 }
 
 sub _compile_iso8601_instant_sql {
-    my ($self, $sql, $timezone, $params) = @_;
-    return $self->_compile_rfc3339_instant_sql($sql, $timezone, $params, 0);
+    my ( $self, $sql, $timezone, $params ) = @_;
+    return $self->_compile_rfc3339_instant_sql( $sql, $timezone, $params, 0 );
 }
 
 sub _compile_rfc3339_instant_sql {
-    my ($self, $sql, $timezone, $params, $milliseconds) = @_;
-    my $pattern = $milliseconds
-        ? 'YYYY-MM-DD"T"HH24:MI:SS.MS'
-        : 'YYYY-MM-DD"T"HH24:MI:SS';
-    return q{TO_CHAR((} . $sql . q{ AT TIME ZONE 'UTC'), '} . $pattern . q{') || 'Z'}
-        unless defined($timezone) && $timezone ne 'UTC';
+    my ( $self, $sql, $timezone, $params, $milliseconds ) = @_;
+    my $pattern =
+      $milliseconds
+      ? 'YYYY-MM-DD"T"HH24:MI:SS.MS'
+      : 'YYYY-MM-DD"T"HH24:MI:SS';
+    return
+        q{TO_CHAR((}
+      . $sql
+      . q{ AT TIME ZONE 'UTC'), '}
+      . $pattern
+      . q{') || 'Z'}
+      unless defined($timezone) && $timezone ne 'UTC';
     push @$params, $timezone;
-    my $placeholder = $self->placeholder(scalar @$params);
-    my $local = '(' . $sql . ' AT TIME ZONE ' . $placeholder . ')';
-    return q{TO_CHAR(} . $local . q{, '} . $pattern . q{') || } .
-        $self->_compile_timezone_offset_sql($sql, $timezone, $params, $placeholder);
+    my $placeholder = $self->placeholder( scalar @$params );
+    my $local       = '(' . $sql . ' AT TIME ZONE ' . $placeholder . ')';
+    return
+        q{TO_CHAR(}
+      . $local . q{, '}
+      . $pattern
+      . q{') || }
+      . $self->_compile_timezone_offset_sql( $sql, $timezone, $params,
+        $placeholder );
 }
 
 sub _compile_timezone_offset_sql {
-    my ($self, $sql, $timezone, $params, $placeholder) = @_;
-    return q{CASE WHEN } . $sql . q{ IS NULL THEN NULL ELSE CAST('+00:00' AS TEXT) END}
-        unless defined($timezone) && $timezone ne 'UTC';
-    unless (defined $placeholder) {
+    my ( $self, $sql, $timezone, $params, $placeholder ) = @_;
+    return
+        q{CASE WHEN }
+      . $sql
+      . q{ IS NULL THEN NULL ELSE CAST('+00:00' AS TEXT) END}
+      unless defined($timezone) && $timezone ne 'UTC';
+    unless ( defined $placeholder ) {
         push @$params, $timezone;
-        $placeholder = $self->placeholder(scalar @$params);
+        $placeholder = $self->placeholder( scalar @$params );
     }
     my $local = '(' . $sql . ' AT TIME ZONE ' . $placeholder . ')';
-    my $offset = 'CAST(EXTRACT(EPOCH FROM (' . $local . ' - (' . $sql .
-        q{ AT TIME ZONE 'UTC'))) AS INTEGER)};
+    my $offset =
+        'CAST(EXTRACT(EPOCH FROM ('
+      . $local . ' - ('
+      . $sql
+      . q{ AT TIME ZONE 'UTC'))) AS INTEGER)};
     return
-        q{CASE WHEN } . $offset . q{ >= 0 THEN '+' ELSE '-' END || } .
-        q{LPAD(CAST(FLOOR(ABS(} . $offset . q{) / 3600) AS TEXT), 2, '0') || ':' || } .
-        q{LPAD(CAST(FLOOR(MOD(ABS(} . $offset . q{), 3600) / 60) AS TEXT), 2, '0')};
+        q{CASE WHEN }
+      . $offset
+      . q{ >= 0 THEN '+' ELSE '-' END || }
+      . q{LPAD(CAST(FLOOR(ABS(}
+      . $offset
+      . q{) / 3600) AS TEXT), 2, '0') || ':' || }
+      . q{LPAD(CAST(FLOOR(MOD(ABS(}
+      . $offset
+      . q{), 3600) / 60) AS TEXT), 2, '0')};
 }
 
 sub _compile_json_rowset_join {
-    my ($self, $domain, $spec, $params) = @_;
-    my $resolved = $domain->resolve($spec->{source_field});
-    Selecto::Error->throw('invalid_query', 'JSON rowset source must be a JSON field')
-        unless $resolved->{type} =~ /json/i;
-    my $source = $self->_compile_expression(
-        $domain,
-        Selecto::Expression->field($spec->{source_field}),
-        $params,
-    ) . '::jsonb';
-    if (exists($spec->{path})) {
+    my ( $self, $domain, $spec, $params ) = @_;
+    my $resolved = $domain->resolve( $spec->{source_field} );
+    Selecto::Error->throw( 'invalid_query',
+        'JSON rowset source must be a JSON field' )
+      unless $resolved->{type} =~ /json/i;
+    my $source =
+      $self->_compile_expression( $domain,
+        Selecto::Expression->field( $spec->{source_field} ), $params, )
+      . '::jsonb';
+    if ( exists( $spec->{path} ) ) {
         my $path = $spec->{path};
-        Selecto::Error->throw('invalid_query', 'JSON rowset path must be a non-empty string')
-            unless defined($path) && !ref($path) && "$path" ne '';
+        Selecto::Error->throw( 'invalid_query',
+            'JSON rowset path must be a non-empty string' )
+          unless defined($path) && !ref($path) && "$path" ne '';
         push @$params, "$path";
-        $source = 'JSONB_PATH_QUERY_ARRAY(' . $source . ', ' .
-            $self->placeholder(scalar @$params) . '::jsonpath)';
+        $source =
+            'JSONB_PATH_QUERY_ARRAY('
+          . $source . ', '
+          . $self->placeholder( scalar @$params )
+          . '::jsonpath)';
     }
     my %types = (
-        integer => 'BIGINT', int => 'BIGINT', bigint => 'BIGINT',
-        decimal => 'NUMERIC', numeric => 'NUMERIC', number => 'NUMERIC',
-        string => 'TEXT', text => 'TEXT', boolean => 'BOOLEAN',
-        date => 'DATE', datetime => 'TIMESTAMP', utc_datetime => 'TIMESTAMPTZ',
-        json => 'JSONB', jsonb => 'JSONB',
+        integer      => 'BIGINT',
+        int          => 'BIGINT',
+        bigint       => 'BIGINT',
+        decimal      => 'NUMERIC',
+        numeric      => 'NUMERIC',
+        number       => 'NUMERIC',
+        string       => 'TEXT',
+        text         => 'TEXT',
+        boolean      => 'BOOLEAN',
+        date         => 'DATE',
+        datetime     => 'TIMESTAMP',
+        utc_datetime => 'TIMESTAMPTZ',
+        json         => 'JSONB',
+        jsonb        => 'JSONB',
     );
     my @columns = map {
         my $type = lc("$spec->{columns}{$_}");
-        Selecto::Error->throw('invalid_query', "JSON rowset type $type is not portable")
-            unless exists $types{$type};
+        Selecto::Error->throw( 'invalid_query',
+            "JSON rowset type $type is not portable" )
+          unless exists $types{$type};
         $self->quote_identifier($_) . ' ' . $types{$type};
-    } sort keys %{$spec->{columns}};
-    my $keyword = $spec->{type} eq 'cross' ? 'CROSS JOIN LATERAL'
-        : $spec->{type} eq 'inner' ? 'INNER JOIN LATERAL' : 'LEFT JOIN LATERAL';
-    return $keyword . ' JSONB_TO_RECORDSET(' . $source . ') AS ' .
-        $self->quote_identifier($spec->{name}) . ' (' . join(', ', @columns) . ')' .
-        ($spec->{type} eq 'cross' ? '' : ' ON TRUE');
+    } sort keys %{ $spec->{columns} };
+    my $keyword =
+        $spec->{type} eq 'cross' ? 'CROSS JOIN LATERAL'
+      : $spec->{type} eq 'inner' ? 'INNER JOIN LATERAL'
+      :                            'LEFT JOIN LATERAL';
+    return
+        $keyword
+      . ' JSONB_TO_RECORDSET('
+      . $source . ') AS '
+      . $self->quote_identifier( $spec->{name} ) . ' ('
+      . join( ', ', @columns ) . ')'
+      . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
 }
 
 sub _compile_count_bucket {
-    my ($self, $domain, $field, $specification, $params) = @_;
-    Selecto::Error->throw('invalid_query', 'bucket count specification must be an object')
-        unless ref($specification) eq 'HASH';
+    my ( $self, $domain, $field, $specification, $params ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'bucket count specification must be an object' )
+      unless ref($specification) eq 'HASH';
     my $mode = $specification->{mode} // 'numeric';
-    Selecto::Error->throw('invalid_query', 'bucket count mode is not available')
-        unless $mode eq 'numeric' || $mode eq 'elapsed_days';
-    my $field_sql = $self->_compile_expression($domain, $field, $params);
-    my $value_sql = $mode eq 'elapsed_days'
-        ? $self->_read_date_sql($params) . " - DATE($field_sql)"
-        : $field_sql;
-    my ($minimum, $maximum) = @{$specification}{qw(minimum maximum)};
-    Selecto::Error->throw('invalid_query', 'bucket count requires at least one boundary')
-        unless defined($minimum) || defined($maximum);
-    Selecto::Error->throw('invalid_query', 'bucket count boundaries must be integers')
-        if (defined($minimum) && "$minimum" !~ /\A\d+\z/)
-        || (defined($maximum) && "$maximum" !~ /\A\d+\z/);
+    Selecto::Error->throw( 'invalid_query',
+        'bucket count mode is not available' )
+      unless $mode eq 'numeric' || $mode eq 'elapsed_days';
+    my $field_sql = $self->_compile_expression( $domain, $field, $params );
+    my $value_sql =
+        $mode eq 'elapsed_days'
+      ? $self->_read_date_sql($params) . " - DATE($field_sql)"
+      : $field_sql;
+    my ( $minimum, $maximum ) = @{$specification}{qw(minimum maximum)};
+    Selecto::Error->throw( 'invalid_query',
+        'bucket count requires at least one boundary' )
+      unless defined($minimum) || defined($maximum);
+    Selecto::Error->throw( 'invalid_query',
+        'bucket count boundaries must be integers' )
+      if ( defined($minimum) && "$minimum" !~ /\A\d+\z/ )
+      || ( defined($maximum) && "$maximum" !~ /\A\d+\z/ );
     my @predicates;
-    if (defined($minimum)) {
+
+    if ( defined($minimum) ) {
         push @$params, int($minimum);
-        push @predicates, $value_sql . ' >= ' . $self->placeholder(scalar @$params);
+        push @predicates,
+          $value_sql . ' >= ' . $self->placeholder( scalar @$params );
     }
-    if (defined($maximum)) {
+    if ( defined($maximum) ) {
         push @$params, int($maximum);
-        push @predicates, $value_sql . ' <= ' . $self->placeholder(scalar @$params);
+        push @predicates,
+          $value_sql . ' <= ' . $self->placeholder( scalar @$params );
     }
-    return 'COUNT(CASE WHEN ' . join(' AND ', @predicates) . ' THEN 1 END)';
+    return 'COUNT(CASE WHEN ' . join( ' AND ', @predicates ) . ' THEN 1 END)';
 }
 
 sub _compile_bucket {
-    my ($self, $domain, $field, $specification, $params) = @_;
-    Selecto::Error->throw('invalid_query', 'bucket specification must be an object')
-        unless ref($specification) eq 'HASH';
-    my $kind = $specification->{kind} // '';
-    my $field_sql = $self->_compile_expression($domain, $field, $params);
-    my ($path) = @{$field->arguments};
-    my $resolved = $domain->resolve($path);
+    my ( $self, $domain, $field, $specification, $params ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'bucket specification must be an object' )
+      unless ref($specification) eq 'HASH';
+    my $kind      = $specification->{kind} // '';
+    my $field_sql = $self->_compile_expression( $domain, $field, $params );
+    my ($path)    = @{ $field->arguments };
+    my $resolved  = $domain->resolve($path);
 
-    if ($kind eq 'numeric_increment' || $kind eq 'year_increment') {
-        Selecto::Error->throw('invalid_query', 'bucket increment must be a positive integer')
-            unless defined($specification->{increment})
-            && "$specification->{increment}" =~ /\A[1-9]\d*\z/;
-        Selecto::Error->throw('invalid_query', 'numeric buckets require a numeric field')
-            if $kind eq 'numeric_increment' && $resolved->{type} !~ /(?:int|decimal|number|numeric|float|double|real)/i;
-        Selecto::Error->throw('invalid_query', 'year buckets require a date or time field')
-            if $kind eq 'year_increment' && $resolved->{type} !~ /(?:date|time)/i;
-        my $value_sql = $kind eq 'year_increment' ? "EXTRACT(YEAR FROM $field_sql)" : $field_sql;
-        my $increment = int($specification->{increment});
-        my $start = "CAST(FLOOR(CAST($value_sql AS NUMERIC) / $increment) AS BIGINT) * $increment";
-        return "CASE WHEN $field_sql IS NULL THEN 'Other' ELSE CAST(($start) AS TEXT) || '-' || " .
-            'CAST(((' . $start . ') + ' . ($increment - 1) . ') AS TEXT) END';
+    if ( $kind eq 'numeric_increment' || $kind eq 'year_increment' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'bucket increment must be a positive integer' )
+          unless defined( $specification->{increment} )
+          && "$specification->{increment}" =~ /\A[1-9]\d*\z/;
+        Selecto::Error->throw( 'invalid_query',
+            'numeric buckets require a numeric field' )
+          if $kind eq 'numeric_increment'
+          && $resolved->{type} !~
+          /(?:int|decimal|number|numeric|float|double|real)/i;
+        Selecto::Error->throw( 'invalid_query',
+            'year buckets require a date or time field' )
+          if $kind eq 'year_increment' && $resolved->{type} !~ /(?:date|time)/i;
+        my $value_sql =
+          $kind eq 'year_increment'
+          ? "EXTRACT(YEAR FROM $field_sql)"
+          : $field_sql;
+        my $increment = int( $specification->{increment} );
+        my $start =
+"CAST(FLOOR(CAST($value_sql AS NUMERIC) / $increment) AS BIGINT) * $increment";
+        return
+"CASE WHEN $field_sql IS NULL THEN 'Other' ELSE CAST(($start) AS TEXT) || '-' || "
+          . 'CAST((('
+          . $start . ') + '
+          . ( $increment - 1 )
+          . ') AS TEXT) END';
     }
 
-    if ($kind eq 'text_prefix') {
-        Selecto::Error->throw('invalid_query', 'text prefix bucket requires a text field')
-            unless $resolved->{type} =~ /(?:string|text|char|citext)/i;
+    if ( $kind eq 'text_prefix' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'text prefix bucket requires a text field' )
+          unless $resolved->{type} =~ /(?:string|text|char|citext)/i;
         my $length = $specification->{prefix_length} // 2;
-        Selecto::Error->throw('invalid_query', 'text prefix length must be between 1 and 10')
-            unless "$length" =~ /\A\d+\z/ && $length >= 1 && $length <= 10;
+        Selecto::Error->throw( 'invalid_query',
+            'text prefix length must be between 1 and 10' )
+          unless "$length" =~ /\A\d+\z/ && $length >= 1 && $length <= 10;
         my $normalized = "BTRIM(COALESCE(CAST($field_sql AS TEXT), ''))";
-        if ($specification->{exclude_articles}) {
-            $normalized = "REGEXP_REPLACE($normalized, '^(a|an|the)([[:space:]]+|\$)', '', 'i')";
+        if ( $specification->{exclude_articles} ) {
+            $normalized =
+"REGEXP_REPLACE($normalized, '^(a|an|the)([[:space:]]+|\$)', '', 'i')";
         }
-        $normalized = "LOWER($normalized)" unless exists($specification->{ignore_case}) && !$specification->{ignore_case};
-        return "CASE WHEN $normalized = '' THEN 'Other' ELSE UPPER(LEFT($normalized, " . int($length) . ')) END';
+        $normalized = "LOWER($normalized)"
+          unless exists( $specification->{ignore_case} )
+          && !$specification->{ignore_case};
+        return
+"CASE WHEN $normalized = '' THEN 'Other' ELSE UPPER(LEFT($normalized, "
+          . int($length)
+          . ')) END';
     }
 
     my %range_kinds = map { $_ => 1 } qw(
-        numeric_ranges elapsed_days_ranges date_relative_ranges year_ranges month_ranges
+      numeric_ranges elapsed_days_ranges date_relative_ranges year_ranges month_ranges
     );
-    Selecto::Error->throw('invalid_query', 'bucket kind is not available') unless $range_kinds{$kind};
-    Selecto::Error->throw('invalid_query', 'numeric buckets require a numeric field')
-        if $kind eq 'numeric_ranges' && $resolved->{type} !~ /(?:int|decimal|number|numeric|float|double|real)/i;
-    Selecto::Error->throw('invalid_query', 'temporal buckets require a date or time field')
-        if $kind ne 'numeric_ranges' && $resolved->{type} !~ /(?:date|time)/i;
+    Selecto::Error->throw( 'invalid_query', 'bucket kind is not available' )
+      unless $range_kinds{$kind};
+    Selecto::Error->throw( 'invalid_query',
+        'numeric buckets require a numeric field' )
+      if $kind eq 'numeric_ranges'
+      && $resolved->{type} !~
+      /(?:int|decimal|number|numeric|float|double|real)/i;
+    Selecto::Error->throw( 'invalid_query',
+        'temporal buckets require a date or time field' )
+      if $kind ne 'numeric_ranges' && $resolved->{type} !~ /(?:date|time)/i;
     my $ranges = $specification->{ranges};
-    Selecto::Error->throw('invalid_query', 'bucket ranges must be a non-empty array')
-        unless ref($ranges) eq 'ARRAY' && @$ranges;
-    my $value_sql = $kind eq 'elapsed_days_ranges' ? $self->_read_date_sql($params) . " - DATE($field_sql)"
-        : $kind eq 'year_ranges' ? "EXTRACT(YEAR FROM $field_sql)"
-        # Calendar months ago: 0 is this month, 1 last month.
-        : $kind eq 'month_ranges' ? "((EXTRACT(YEAR FROM " . $self->_read_date_sql($params) . ") * 12 + EXTRACT(MONTH FROM " . $self->_read_date_sql($params) . "))" .
-            " - (EXTRACT(YEAR FROM $field_sql) * 12 + EXTRACT(MONTH FROM $field_sql)))"
-        : $kind eq 'date_relative_ranges' ? "DATE($field_sql)"
-        : $field_sql;
+    Selecto::Error->throw( 'invalid_query',
+        'bucket ranges must be a non-empty array' )
+      unless ref($ranges) eq 'ARRAY' && @$ranges;
+    my $value_sql =
+        $kind eq 'elapsed_days_ranges'
+      ? $self->_read_date_sql($params) . " - DATE($field_sql)"
+      : $kind eq 'year_ranges' ? "EXTRACT(YEAR FROM $field_sql)"
+
+      # Calendar months ago: 0 is this month, 1 last month.
+      : $kind eq 'month_ranges' ? "((EXTRACT(YEAR FROM "
+      . $self->_read_date_sql($params)
+      . ") * 12 + EXTRACT(MONTH FROM "
+      . $self->_read_date_sql($params) . "))"
+      . " - (EXTRACT(YEAR FROM $field_sql) * 12 + EXTRACT(MONTH FROM $field_sql)))"
+      : $kind eq 'date_relative_ranges' ? "DATE($field_sql)"
+      :                                   $field_sql;
     my @clauses;
     for my $range (@$ranges) {
-        Selecto::Error->throw('invalid_query', 'bucket range must be an object')
-            unless ref($range) eq 'HASH';
-        my ($minimum, $maximum, $label) = @{$range}{qw(minimum maximum label)};
-        Selecto::Error->throw('invalid_query', 'bucket range label is required')
-            unless defined($label) && !ref($label) && length("$label") <= 80;
+        Selecto::Error->throw( 'invalid_query',
+            'bucket range must be an object' )
+          unless ref($range) eq 'HASH';
+        my ( $minimum, $maximum, $label ) =
+          @{$range}{qw(minimum maximum label)};
+        Selecto::Error->throw( 'invalid_query',
+            'bucket range label is required' )
+          unless defined($label) && !ref($label) && length("$label") <= 80;
         my $predicate;
-        if ($kind eq 'date_relative_ranges' && defined($minimum) && "$minimum" =~ /\A(?:today|yesterday|tomorrow)\z/) {
-            Selecto::Error->throw('invalid_query', 'date keyword bucket boundaries must match')
-                unless defined($maximum) && "$maximum" eq "$minimum";
+        if (   $kind eq 'date_relative_ranges'
+            && defined($minimum)
+            && "$minimum" =~ /\A(?:today|yesterday|tomorrow)\z/ )
+        {
+            Selecto::Error->throw( 'invalid_query',
+                'date keyword bucket boundaries must match' )
+              unless defined($maximum) && "$maximum" eq "$minimum";
             my $today = $self->_read_date_sql($params);
-            $predicate = $minimum eq 'today' ? "$value_sql = $today"
-                : $minimum eq 'yesterday' ? "$value_sql = $today - INTERVAL '1 day'"
-                : "$value_sql = $today + INTERVAL '1 day'";
-        } else {
-            Selecto::Error->throw('invalid_query', 'bucket range requires at least one boundary')
-                unless defined($minimum) || defined($maximum);
-            Selecto::Error->throw('invalid_query', 'bucket range boundaries must be integers')
-                if (defined($minimum) && "$minimum" !~ /\A\d+\z/)
-                || (defined($maximum) && "$maximum" !~ /\A\d+\z/);
+            $predicate =
+                $minimum eq 'today' ? "$value_sql = $today"
+              : $minimum eq 'yesterday'
+              ? "$value_sql = $today - INTERVAL '1 day'"
+              : "$value_sql = $today + INTERVAL '1 day'";
+        }
+        else {
+            Selecto::Error->throw( 'invalid_query',
+                'bucket range requires at least one boundary' )
+              unless defined($minimum) || defined($maximum);
+            Selecto::Error->throw( 'invalid_query',
+                'bucket range boundaries must be integers' )
+              if ( defined($minimum) && "$minimum" !~ /\A\d+\z/ )
+              || ( defined($maximum) && "$maximum" !~ /\A\d+\z/ );
             my @predicates;
-            if (defined($minimum)) {
+            if ( defined($minimum) ) {
                 push @$params, int($minimum);
-                my $marker = $self->placeholder(scalar @$params);
-                push @predicates, $kind eq 'date_relative_ranges'
-                    ? "$value_sql <= " . $self->_read_date_sql($params) . " - ($marker * INTERVAL '1 day')"
-                    : "$value_sql >= $marker";
+                my $marker = $self->placeholder( scalar @$params );
+                push @predicates,
+                  $kind eq 'date_relative_ranges'
+                  ? "$value_sql <= "
+                  . $self->_read_date_sql($params)
+                  . " - ($marker * INTERVAL '1 day')"
+                  : "$value_sql >= $marker";
             }
-            if (defined($maximum)) {
+            if ( defined($maximum) ) {
                 push @$params, int($maximum);
-                my $marker = $self->placeholder(scalar @$params);
-                push @predicates, $kind eq 'date_relative_ranges'
-                    ? "$value_sql >= " . $self->_read_date_sql($params) . " - ($marker * INTERVAL '1 day')"
-                    : "$value_sql <= $marker";
+                my $marker = $self->placeholder( scalar @$params );
+                push @predicates,
+                  $kind eq 'date_relative_ranges'
+                  ? "$value_sql >= "
+                  . $self->_read_date_sql($params)
+                  . " - ($marker * INTERVAL '1 day')"
+                  : "$value_sql <= $marker";
             }
-            $predicate = join(' AND ', @predicates);
+            $predicate = join( ' AND ', @predicates );
         }
         push @$params, "$label";
-        push @clauses, 'WHEN ' . $predicate . ' THEN ' . $self->placeholder(scalar @$params);
+        push @clauses,
+            'WHEN '
+          . $predicate
+          . ' THEN '
+          . $self->placeholder( scalar @$params );
     }
     push @$params, 'Other';
-    return 'CASE ' . join(' ', @clauses) . ' ELSE ' . $self->placeholder(scalar @$params) . ' END';
+    return
+        'CASE '
+      . join( ' ', @clauses )
+      . ' ELSE '
+      . $self->placeholder( scalar @$params ) . ' END';
 }
 
 sub _row_revision_value_sql {
-    my ($self, $sql, $type) = @_;
-    return "pg_catalog.to_char($sql, 'YYYY-MM-DD')" if ($type // '') eq 'date';
-    if (($type // '') =~ /\A(?:utc_datetime|timestamptz|naive_datetime|datetime|timestamp)\z/) {
-        return "CASE WHEN pg_catalog.pg_typeof($sql) = 'pg_catalog.timestamptz'::pg_catalog.regtype"
-            . " THEN (pg_catalog.to_char($sql AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') || 'Z')"
-            . " ELSE pg_catalog.to_char($sql, 'YYYY-MM-DD\"T\"HH24:MI:SS.US') END";
+    my ( $self, $sql, $type ) = @_;
+    return "pg_catalog.to_char($sql, 'YYYY-MM-DD')"
+      if ( $type // '' ) eq 'date';
+    if ( ( $type // '' ) =~
+        /\A(?:utc_datetime|timestamptz|naive_datetime|datetime|timestamp)\z/ )
+    {
+        return
+"CASE WHEN pg_catalog.pg_typeof($sql) = 'pg_catalog.timestamptz'::pg_catalog.regtype"
+          . " THEN (pg_catalog.to_char($sql AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') || 'Z')"
+          . " ELSE pg_catalog.to_char($sql, 'YYYY-MM-DD\"T\"HH24:MI:SS.US') END";
     }
     return "CAST($sql AS pg_catalog.text)";
 }
 
 sub _column_types {
-    my ($self, $sth) = @_;
-    return eval { @{$sth->{pg_type} // []} };
+    my ( $self, $sth ) = @_;
+    return eval { @{ $sth->{pg_type} // [] } };
 }
 
 sub _decode {
-    my ($self, $value, $type) = @_;
+    my ( $self, $value, $type ) = @_;
     return undef unless defined $value;
     $type //= '';
-    return _export_scalar($value, $type)
-        if $self->{_selecto_export_scalars} && $type =~ /\A(?:numeric|bool|json|jsonb)\z/;
-    return ($value eq 't' || "$value" eq '1') ? 1 : 0 if $type eq 'bool';
-    return int($value) if $type =~ /\A(?:int2|int4|int8)\z/ && "$value" =~ /\A-?\d+\z/;
-    if ($type =~ /\A(?:numeric|float4|float8)\z/) {
+    return _export_scalar( $value, $type )
+      if $self->{_selecto_export_scalars}
+      && $type =~ /\A(?:numeric|bool|json|jsonb)\z/;
+    return ( $value eq 't' || "$value" eq '1' ) ? 1 : 0 if $type eq 'bool';
+    return int($value)
+      if $type =~ /\A(?:int2|int4|int8)\z/ && "$value" =~ /\A-?\d+\z/;
+    if ( $type =~ /\A(?:numeric|float4|float8)\z/ ) {
         my $normalized = "$value";
         $normalized =~ s/(\.\d*?)0+\z/$1/;
         $normalized =~ s/\.\z//;
         return $normalized eq '-0' ? '0' : $normalized;
     }
-    _require_iso_dates($value) if $type eq 'date' || $type eq 'timestamp' || $type eq 'timestamptz';
-    if ($type eq 'timestamp' || $type eq 'timestamptz') {
+    _require_iso_dates($value)
+      if $type eq 'date' || $type eq 'timestamp' || $type eq 'timestamptz';
+    if ( $type eq 'timestamp' || $type eq 'timestamptz' ) {
         my $normalized = "$value";
         $normalized =~ tr/ /T/;
         $normalized =~ s/(?:\.0+)?(?:\+00(?::00)?|Z)\z//;
@@ -1316,8 +1834,11 @@ sub _decode {
 sub _require_iso_dates {
     my ($value) = @_;
     return 0 if "$value" =~ /\A(?:-?infinity)?\z/;
-    Selecto::Error->throw('query_rule_not_evaluable', "canonical values need the session's DateStyle to be ISO",
-        {reason => 'date_style'}) unless "$value" =~ /\A\d{4,}-/;
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+        "canonical values need the session's DateStyle to be ISO",
+        { reason => 'date_style' }
+    ) unless "$value" =~ /\A\d{4,}-/;
     return 1;
 }
 
@@ -1325,71 +1846,87 @@ sub _require_iso_dates {
 # once per cell, and each cell gets exactly the transformation _decode gives
 # it. A subclass that redefines _decode keeps the per-cell path.
 sub _decode_rows {
-    my ($self, $rows, $types) = @_;
+    my ( $self, $rows, $types ) = @_;
     return if $self->{_selecto_raw_values};
-    return $self->SUPER::_decode_rows($rows, $types)
-        unless $self->can('_decode') == \&_decode;
+    return $self->SUPER::_decode_rows( $rows, $types )
+      unless $self->can('_decode') == \&_decode;
     my $export = $self->{_selecto_export_scalars};
     my $driver_numbers;
-    for my $i (0 .. $#$types) {
+    for my $i ( 0 .. $#$types ) {
         my $type = $types->[$i] // '';
-        if ($export && $type =~ /\A(?:numeric|bool|json|jsonb)\z/) {
+        if ( $export && $type =~ /\A(?:numeric|bool|json|jsonb)\z/ ) {
             for my $row (@$rows) {
-                $row->[$i] = _export_scalar($row->[$i], $type) if defined $row->[$i];
+                $row->[$i] = _export_scalar( $row->[$i], $type )
+                  if defined $row->[$i];
             }
-        } elsif ($type eq 'bool') {
+        }
+        elsif ( $type eq 'bool' ) {
             for my $row (@$rows) {
                 my $value = $row->[$i];
-                $row->[$i] = ($value eq 't' || "$value" eq '1') ? 1 : 0 if defined $value;
+                $row->[$i] = ( $value eq 't' || "$value" eq '1' ) ? 1 : 0
+                  if defined $value;
             }
-        } elsif ($type eq 'int2' || $type eq 'int4' || $type eq 'int8') {
+        }
+        elsif ( $type eq 'int2' || $type eq 'int4' || $type eq 'int8' ) {
+
             # DBD::Pg fetches integers as Perl integers (IVs), for which int()
             # returns the same IV, so a value it made as a number is kept.
             # It never makes one any other way, but other handles (and Perl
             # before 5.36, without builtin::created_as_number) take the
             # check below.
-            BEGIN { warnings->unimport('experimental::builtin') if CREATED_AS_NUMBER }
-            $driver_numbers //= CREATED_AS_NUMBER && defined($self->_canonical_server_version) ? 1 : 0;
+            BEGIN {
+                warnings->unimport('experimental::builtin')
+                  if CREATED_AS_NUMBER;
+            }
+            $driver_numbers //= CREATED_AS_NUMBER
+              && defined( $self->_canonical_server_version ) ? 1 : 0;
             for my $row (@$rows) {
-                next unless defined(my $value = $row->[$i]);
+                next unless defined( my $value = $row->[$i] );
                 next if $driver_numbers && _created_as_number($value);
-                if (ref $value) {
+                if ( ref $value ) {
                     $row->[$i] = int($value) if "$value" =~ /\A-?\d+\z/;
                     next;
                 }
+
                 # $value is a private copy, so reading it as a string reads
                 # what "$value" would. A non-empty run of ASCII digits (what
                 # DBD::Pg's integers stringify to) matches /\A-?\d+\z/
                 # without starting the regex engine; anything else asks the
                 # regex itself.
                 $row->[$i] = int($value)
-                    if (($value =~ tr/0-9//) == length($value) && length($value))
-                    || $value =~ /\A-?\d+\z/;
+                  if ( ( $value =~ tr/0-9// ) == length($value)
+                    && length($value) )
+                  || $value =~ /\A-?\d+\z/;
             }
-        } elsif ($type eq 'numeric' || $type eq 'float4' || $type eq 'float8') {
+        }
+        elsif ( $type eq 'numeric' || $type eq 'float4' || $type eq 'float8' ) {
             for my $row (@$rows) {
-                next unless defined(my $value = $row->[$i]);
+                next unless defined( my $value = $row->[$i] );
                 my $normalized = "$value";
                 $normalized =~ s/(\.\d*?)0+\z/$1/;
                 $normalized =~ s/\.\z//;
                 $row->[$i] = $normalized eq '-0' ? '0' : $normalized;
             }
-        } elsif ($type eq 'date') {
+        }
+        elsif ( $type eq 'date' ) {
             for my $row (@$rows) {
                 next unless defined $row->[$i];
-                last if _require_iso_dates($row->[$i]);
+                last if _require_iso_dates( $row->[$i] );
             }
-        } elsif ($type eq 'timestamp' || $type eq 'timestamptz') {
+        }
+        elsif ( $type eq 'timestamp' || $type eq 'timestamptz' ) {
             my $checked;
             for my $row (@$rows) {
-                next unless defined(my $value = $row->[$i]);
+                next unless defined( my $value = $row->[$i] );
                 $checked = _require_iso_dates($value) unless $checked;
                 my $normalized = "$value";
                 $normalized =~ tr/ /T/;
+
                 # The suffix pattern cannot match without a '+' or a 'Z', and
                 # its alternation defeats the regex optimizer, so a value
                 # holding neither (a timestamp without time zone) skips it.
-                $normalized =~ s/(?:\.0+)?(?:\+00(?::00)?|Z)\z// if $normalized =~ tr/+Z//;
+                $normalized =~ s/(?:\.0+)?(?:\+00(?::00)?|Z)\z//
+                  if $normalized =~ tr/+Z//;
                 $row->[$i] = $normalized;
             }
         }
@@ -1401,9 +1938,12 @@ sub _decode_rows {
 # is decoded with Mojo::JSON (JSON::PP::Boolean booleans, as JSON::PP gives),
 # which is several times faster than JSON::PP on wide exports.
 sub _export_scalar {
-    my ($value, $type) = @_;
+    my ( $value, $type ) = @_;
     return "$value" if $type eq 'numeric';
-    return ($value eq 't' || "$value" eq '1') ? JSON::PP::true : JSON::PP::false if $type eq 'bool';
+    return ( $value eq 't' || "$value" eq '1' )
+      ? JSON::PP::true
+      : JSON::PP::false
+      if $type eq 'bool';
     return $value if ref $value;
     return Mojo::JSON::from_json("$value");
 }
@@ -1416,7 +1956,7 @@ sub _export_scalar {
 sub _server_transaction_open {
     my ($self) = @_;
     my $status = $self->_pg_transaction_status;
-    return undef if $status == 4;
+    return undef                       if $status == 4;
     _refuse_connection_state('active') if $status == 1;
     return $status >= 2 ? 1 : 0;
 }
@@ -1427,6 +1967,7 @@ sub _server_transaction_open {
 sub _transaction_open {
     my ($self) = @_;
     $self->_refuse_pending_result;
+
     # The adapter's own write transaction, opened as text (_begin_transaction):
     # AutoCommit is on, and the server need not be asked.
     return 1 if $self->{_selecto_pg_own_transaction};
@@ -1435,7 +1976,8 @@ sub _transaction_open {
 
 sub _refuse_pending_result {
     my ($self) = @_;
-    _refuse_connection_state('active') if eval { $self->{dbh}{pg_async_status} };
+    _refuse_connection_state('active')
+      if eval { $self->{dbh}{pg_async_status} };
     return;
 }
 
@@ -1449,21 +1991,28 @@ sub _refuse_pending_result {
 sub _read_guard_scope {
     my ($self) = @_;
     my $dbh = $self->{dbh};
-    Selecto::Error->throw('handle_owned_by_stream',
-        'the handle belongs to an open bounded stream until it closes: call begin_work before the stream to use the '
-        . 'handle between fetches', {method => 'selecto'})
-        if $Selecto::PostgreSQL::Stream::OWNED{Scalar::Util::refaddr($dbh) // 0};
+    Selecto::Error->throw(
+        'handle_owned_by_stream',
+'the handle belongs to an open bounded stream until it closes: call begin_work before the stream to use the '
+          . 'handle between fetches',
+        { method => 'selecto' }
+      )
+      if $Selecto::PostgreSQL::Stream::OWNED{ Scalar::Util::refaddr($dbh)
+          // 0 };
     $self->_refuse_pending_result;
+
     # The first read right under a savepoint budget opened with nothing sent
     # since (_under_new_savepoint) is in the host's healthy transaction: that
     # SAVEPOINT succeeded in it. Any later read asks again.
     return 'host' if delete $self->{_selecto_pg_new_savepoint};
     my $status = $self->_pg_transaction_status;
-    # (AutoCommit off and nothing sent yet: DBD::Pg begins the host's transaction
-    # with the read's first statement.)
+
+   # (AutoCommit off and nothing sent yet: DBD::Pg begins the host's transaction
+   # with the read's first statement.)
     return eval { $dbh->{AutoCommit} } ? 'own' : 'host' if $status == 0;
-    return 'host' if $status == 2;
-    _refuse_connection_state({1 => 'active', 3 => 'inerror'}->{$status} // 'unknown');
+    return 'host'                                       if $status == 2;
+    _refuse_connection_state( { 1 => 'active', 3 => 'inerror' }->{$status}
+          // 'unknown' );
 }
 
 # Runs $work, a read, right after a savepoint budget opened on this handle
@@ -1471,7 +2020,7 @@ sub _read_guard_scope {
 # the code between them may call this: it tells the read's guard where it runs
 # instead of the guard asking with pg_ping, one round trip fewer.
 sub _under_new_savepoint {
-    my ($self, $work) = @_;
+    my ( $self, $work ) = @_;
     local $self->{_selecto_pg_new_savepoint} = 1;
     return $work->();
 }
@@ -1479,13 +2028,16 @@ sub _under_new_savepoint {
 sub _refuse_connection_state {
     my ($state) = @_;
     my %reason = (
-        active => 'the database connection is busy with another statement or a pending result',
+        active =>
+'the database connection is busy with another statement or a pending result',
         inerror => 'the host transaction has already failed',
     );
-    Selecto::Error->throw('transaction_state_unsafe',
-        ($reason{$state} // 'the database connection state is unknown')
-            . '; Selecto will not open a transaction or savepoint on it',
-        {state => exists($reason{$state}) ? $state : 'unknown'});
+    Selecto::Error->throw(
+        'transaction_state_unsafe',
+        ( $reason{$state} // 'the database connection state is unknown' )
+          . '; Selecto will not open a transaction or savepoint on it',
+        { state => exists( $reason{$state} ) ? $state : 'unknown' }
+    );
 }
 
 # True when the handle is a live DBD::Pg handle (adapter tests with other
@@ -1493,7 +2045,8 @@ sub _refuse_connection_state {
 sub _pg_session_checked {
     my ($self) = @_;
     my $dbh = $self->{dbh};
-    return eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' } ? 1 : 0;
+    return
+      eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' } ? 1 : 0;
 }
 
 # Bound values are sent as UTF-8; another encoding can name another tenant.
@@ -1508,26 +2061,29 @@ sub _pg_require_utf8 {
     $self->_refuse_pending_result;
     _refuse_connection_state('unknown') unless $dbh->{Active};
     my $mode = $dbh->{pg_enable_utf8};
-    my ($utf8, $error);
+    my ( $utf8, $error );
     my $ok = eval {
         $dbh->{pg_enable_utf8} = -1;
         $utf8 = $dbh->{pg_utf8_flag};
         1;
     };
     $error = $@ unless $ok;
-    unless (eval { $dbh->{pg_enable_utf8} = $mode; 1 }) {
+    unless ( eval { $dbh->{pg_enable_utf8} = $mode; 1 } ) {
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         _refuse_connection_state('unknown');
     }
     die $self->normalize_error($error) unless $ok;
-    _pg_utf8_encoding($dbh, $utf8 ? 'UTF8' : undef);
+    _pg_utf8_encoding( $dbh, $utf8 ? 'UTF8' : undef );
     return;
 }
 
 sub _pg_utf8_encoding {
-    my ($dbh, $encoding) = @_;
-    Selecto::Error->throw('query_rule_not_evaluable', "the session's client_encoding must be UTF8",
-        {reason => 'client_encoding'}) unless uc($encoding // '') =~ /\A(?:UTF8|UNICODE)\z/;
+    my ( $dbh, $encoding ) = @_;
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+        "the session's client_encoding must be UTF8",
+        { reason => 'client_encoding' }
+    ) unless uc( $encoding // '' ) =~ /\A(?:UTF8|UNICODE)\z/;
     $dbh->{private_selecto_utf8} = 1;
     return;
 }
@@ -1536,17 +2092,22 @@ sub _pg_utf8_encoding {
 # Ordinary reads can open READ ONLY in one command while AutoCommit remains
 # on; their matching explicit ROLLBACK is below. No SQL values are interpolated.
 sub _pg_begin_read {
-    my ($self, $locks, $explicit) = @_;
+    my ( $self, $locks, $explicit ) = @_;
     my $dbh = $self->{dbh};
     $self->_pg_require_utf8 unless $explicit;
     local $dbh->{RaiseError} = 1;
     local $dbh->{PrintError} = 0;
+
     # Previously the first SELECT took a read-write snapshot before setting
     # READ ONLY, so a host's default DEFERRABLE never made our reads wait for
     # a safe snapshot. Preserve that behavior without changing session defaults.
-    my $sql = $explicit ? ($locks ? 'BEGIN' : 'BEGIN READ ONLY NOT DEFERRABLE')
-        : 'SET TRANSACTION READ ONLY, NOT DEFERRABLE';
-    defined($dbh->do($sql)) or die Selecto::SQL::_dbi_error($dbh, 'read transaction control failed');
+    my $sql =
+      $explicit
+      ? ( $locks ? 'BEGIN' : 'BEGIN READ ONLY NOT DEFERRABLE' )
+      : 'SET TRANSACTION READ ONLY, NOT DEFERRABLE';
+    defined( $dbh->do($sql) )
+      or
+      die Selecto::SQL::_dbi_error( $dbh, 'read transaction control failed' );
     return;
 }
 
@@ -1554,15 +2115,22 @@ sub _pg_begin_read {
 sub _write_uses_physical_ids { return $_[0]->_pg_session_checked; }
 
 sub _insert_scope_failure {
-    my ($self, $command) = @_;
-    my ($trigger) = $self->dbh->selectrow_array(q{SELECT CAST(EXISTS(SELECT 1 FROM pg_catalog.pg_trigger t
+    my ( $self, $command ) = @_;
+    my ($trigger) = $self->dbh->selectrow_array(
+        q{SELECT CAST(EXISTS(SELECT 1 FROM pg_catalog.pg_trigger t
         WHERE t.tgrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass(CAST(? AS pg_catalog.text))
           AND NOT t.tgisinternal AND t.tgenabled OPERATOR(pg_catalog.<>) 'D'
           AND (t.tgtype OPERATOR(pg_catalog.&) CAST(7 AS pg_catalog.int2)) OPERATOR(pg_catalog.=) CAST(7 AS pg_catalog.int2)) AS pg_catalog.int4)},
-        undef, $self->quote_identifier(Selecto::Identifier::checked($command->relation)));
-    Selecto::Error->throw('query_rule_not_evaluable',
-        'a BEFORE INSERT trigger rewrote the guarded row; the insert admission cannot be evaluated',
-        {reason => 'transforming_trigger', relation => $command->relation}) if $trigger;
+        undef,
+        $self->quote_identifier(
+            Selecto::Identifier::checked( $command->relation )
+        )
+    );
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+'a BEFORE INSERT trigger rewrote the guarded row; the insert admission cannot be evaluated',
+        { reason => 'transforming_trigger', relation => $command->relation }
+    ) if $trigger;
 }
 
 # Reads. With no transaction open, a generated read is one autocommit
@@ -1575,43 +2143,60 @@ sub _insert_scope_failure {
 # end with it). In the host's transaction a read runs as written: the host
 # owns that transaction. Nested reads run under the outer one.
 sub _guarded_read {
-    my ($self, $source, $work) = @_;
-    return $work->() if !$self->_pg_session_checked || $self->{_selecto_pg_read_guard};
+    my ( $self, $source, $work ) = @_;
+    return $work->()
+      if !$self->_pg_session_checked || $self->{_selecto_pg_read_guard};
     local $self->{_selecto_pg_read_guard} = 1;
-    return $self->_generated_read_unasked($source, $work) if $self->_reads_unasked($source);
+    return $self->_generated_read_unasked( $source, $work )
+      if $self->_reads_unasked($source);
     my $scope = $self->_read_guard_scope;
     $self->_admit_hand_built($source);
-    if ($scope eq 'host') {
+    if ( $scope eq 'host' ) {
         $self->_refuse_hand_built_write($source);
         $self->_pg_require_utf8;
         return $work->();
     }
-    my $dbh = $self->{dbh};
+    my $dbh   = $self->{dbh};
     my $locks = blessed($source) && $source->{_selecto_row_lock};
+
     # Check before opening anything; an invalid encoding must not touch the
     # host's session, even when a transaction-control statement would fail.
     $self->_pg_require_utf8;
+
     # Only a statement compile vouches for runs bare; anything else is
     # hand-built and keeps the frame.
     return $work->() if !$locks && _generated($source);
-    if (!$locks && $self->{_selecto_pg_pipeline_eligible} && $self->_pg_pipeline_available) {
+    if (  !$locks
+        && $self->{_selecto_pg_pipeline_eligible}
+        && $self->_pg_pipeline_available )
+    {
         local $self->{_selecto_pg_pipeline_frame} = 1;
         return $work->();
     }
     my $result;
     my $ok = eval {
-        $self->_pg_begin_read($locks, 1);
+        $self->_pg_begin_read( $locks, 1 );
         $result = $work->();
         1;
     };
     my $error = $ok ? undef : $@;
+
     # (Read at once: the rollback clears the handle's error.)
-    $error = $self->normalize_error($error) if !$ok && !blessed($error) && "$error" =~ /\ADBD::/;
-    unless (eval { local $dbh->{PrintError} = 0; local $dbh->{RaiseError} = 1; defined($dbh->do('ROLLBACK')) }) {
+    $error = $self->normalize_error($error)
+      if !$ok && !blessed($error) && "$error" =~ /\ADBD::/;
+    unless (
+        eval {
+            local $dbh->{PrintError} = 0;
+            local $dbh->{RaiseError} = 1;
+            defined( $dbh->do('ROLLBACK') );
+        }
+      )
+    {
         # A read that cannot be ended is not left open for the host to commit.
-        my $ending = $self->_transaction_control_error($@ || 'the read could not be ended');
+        my $ending = $self->_transaction_control_error( $@
+              || 'the read could not be ended' );
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-        die($ok ? $ending : $error);
+        die( $ok ? $ending : $error );
     }
     die $error unless $ok;
     return $result;
@@ -1625,19 +2210,24 @@ sub _guarded_read {
 # (the host's transaction had already failed; the server ran nothing) or a
 # lost connection. A driver with a local pg_transaction_status keeps the check.
 sub _reads_unasked {
-    my ($self, $source) = @_;
+    my ( $self, $source ) = @_;
     return 0 if $self->{dbh}->can('pg_transaction_status');
     return _generated($source) && !$source->{_selecto_row_lock} ? 1 : 0;
 }
 
 sub _generated_read_unasked {
-    my ($self, $source, $work) = @_;
+    my ( $self, $source, $work ) = @_;
     my $dbh = $self->{dbh};
+
     # The local refusals of _read_guard_scope, in its order.
-    Selecto::Error->throw('handle_owned_by_stream',
-        'the handle belongs to an open bounded stream until it closes: call begin_work before the stream to use the '
-        . 'handle between fetches', {method => 'selecto'})
-        if $Selecto::PostgreSQL::Stream::OWNED{Scalar::Util::refaddr($dbh) // 0};
+    Selecto::Error->throw(
+        'handle_owned_by_stream',
+'the handle belongs to an open bounded stream until it closes: call begin_work before the stream to use the '
+          . 'handle between fetches',
+        { method => 'selecto' }
+      )
+      if $Selecto::PostgreSQL::Stream::OWNED{ Scalar::Util::refaddr($dbh)
+          // 0 };
     $self->_refuse_pending_result;
     delete $self->{_selecto_pg_new_savepoint};
     $self->_admit_hand_built($source);
@@ -1645,19 +2235,31 @@ sub _generated_read_unasked {
     my $wantarray = wantarray;
     my @result;
     return $wantarray ? @result : $result[0]
-        if eval { if ($wantarray) { @result = $work->() } else { $result[0] = $work->() } 1 };
+      if eval {
+        if   ($wantarray) { @result    = $work->() }
+        else              { $result[0] = $work->() }
+        1;
+      };
     my $error = $@;
-    my $state = (blessed($error) && $error->can('details') ? ($error->details // {})->{sqlstate} : undef)
-        // eval { $dbh->state } // '';
+    my $state = (
+        blessed($error)
+          && $error->can('details')
+        ? ( $error->details // {} )->{sqlstate}
+        : undef
+    ) // eval { $dbh->state } // '';
     _refuse_connection_state('inerror') if $state eq '25P02';
-    _refuse_connection_state('unknown') if $state =~ /\A08/ || !eval { $dbh->{Active} };
+    _refuse_connection_state('unknown')
+      if $state =~ /\A08/ || !eval { $dbh->{Active} };
     die $error;
 }
 
 # A statement the adapter compiled, or derived from one it compiled.
 sub _generated {
     my ($statement) = @_;
-    return blessed($statement) && $statement->can('relations') && defined($statement->relations) ? 1 : 0;
+    return
+         blessed($statement)
+      && $statement->can('relations')
+      && defined( $statement->relations ) ? 1 : 0;
 }
 
 sub _identity_correlation_sql { return "$_[1] IS NOT DISTINCT FROM $_[2]"; }
@@ -1668,17 +2270,22 @@ sub _identity_correlation_sql { return "$_[1] IS NOT DISTINCT FROM $_[2]"; }
 # host wrote is the host's, as a view's is; a row lock or a sequence's next value
 # in the host's transaction is the host's to take.
 sub _refuse_hand_built_write {
-    my ($self, $statement) = @_;
+    my ( $self, $statement ) = @_;
     return unless Selecto::SQL::_hand_built($statement);
-    Selecto::Error->throw('query_rule_not_evaluable', 'a hand-built statement that may write cannot run inside a host transaction here',
-        {reason => 'hand_built_in_host_transaction'}) if $self->_hand_built_may_write($statement->sql // '');
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+'a hand-built statement that may write cannot run inside a host transaction here',
+        { reason => 'hand_built_in_host_transaction' }
+    ) if $self->_hand_built_may_write( $statement->sql // '' );
     return;
 }
 
 sub _hand_built_may_write {
-    my ($self, $sql) = @_;
-    # (Literals are blanked where they read one way only; '#' is an operator here.)
-    my $text = Selecto::SQL::_hand_built_text($sql) =~ s{/\*.*?\*/|--[^\n]*}{ }gsr;
+    my ( $self, $sql ) = @_;
+
+ # (Literals are blanked where they read one way only; '#' is an operator here.)
+    my $text =
+      Selecto::SQL::_hand_built_text($sql) =~ s{/\*.*?\*/|--[^\n]*}{ }gsr;
     $text =~ s/"[^"]*"/ /g;
     my $start = Selecto::SQL::_hand_built_start($text);
     return 0 if $start =~ /\ASHOW\b/i;
@@ -1689,14 +2296,17 @@ sub _hand_built_may_write {
 
 # Before a write sends anything, refresh the session's local UTF-8 status.
 # A busy connection is the write's own guard to refuse.
-for my $method (qw(execute_write execute_batch execute_graph execute_transaction
-    execute_write_unsafe execute_batch_unsafe execute_graph_unsafe)) {
-    # This local block installs trusted method names in the package symbol table.
-    no strict 'refs'; ## no critic (TestingAndDebugging::ProhibitNoStrict)
+for my $method (
+    qw(execute_write execute_batch execute_graph execute_transaction
+    execute_write_unsafe execute_batch_unsafe execute_graph_unsafe)
+  )
+{
+   # This local block installs trusted method names in the package symbol table.
+    no strict 'refs';    ## no critic (TestingAndDebugging::ProhibitNoStrict)
     my $inherited = Selecto::SQL->can($method) or next;
     next if defined &{"Selecto::PostgreSQL::$method"};
     *{"Selecto::PostgreSQL::$method"} = sub {
-        my ($self, @args) = @_;
+        my ( $self, @args ) = @_;
         $self->_pg_require_utf8 unless eval { $self->{dbh}{pg_async_status} };
         return $self->$inherited(@args);
     };

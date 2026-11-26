@@ -3,378 +3,634 @@ package Selecto::Expression;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed);
-use Selecto::Error ();
+use Scalar::Util             qw(blessed);
+use Selecto::Error           ();
 use Selecto::OperationBudget ();
-use Cpanel::JSON::XS ();
+use Cpanel::JSON::XS         ();
 our $_CONSTRUCTION_LIMITS;
 
 sub new {
-    my ($class, $kind, @arguments) = @_;
-    Selecto::Error->throw('raw_sql_forbidden', 'raw SQL is outside governed expressions', {path => []})
-        if defined($kind) && !ref($kind) && $kind eq 'raw_sql';
+    my ( $class, $kind, @arguments ) = @_;
+    Selecto::Error->throw(
+        'raw_sql_forbidden',
+        'raw SQL is outside governed expressions',
+        { path => [] }
+    ) if defined($kind) && !ref($kind) && $kind eq 'raw_sql';
     my $budget = Selecto::OperationBudget->new(
-        (defined($_CONSTRUCTION_LIMITS) ? (limits => $_CONSTRUCTION_LIMITS) : ()), code => 'invalid_query');
-    # Argument expressions were measured when they were built and cannot change
-    # since, so they are charged from that measure instead of being walked again.
-    my ($bytes, $nodes, $depth) = $budget->check_composed_tree(
-        \@arguments, label => 'expression arguments', allowed_classes => ['Selecto::Expression']);
-    if ($kind eq 'literal') {
+        (
+            defined($_CONSTRUCTION_LIMITS)
+            ? ( limits => $_CONSTRUCTION_LIMITS )
+            : ()
+        ),
+        code => 'invalid_query'
+    );
+
+   # Argument expressions were measured when they were built and cannot change
+   # since, so they are charged from that measure instead of being walked again.
+    my ( $bytes, $nodes, $depth ) = $budget->check_composed_tree(
+        \@arguments,
+        label           => 'expression arguments',
+        allowed_classes => ['Selecto::Expression']
+    );
+    if ( $kind eq 'literal' ) {
+
         # Preserve the semantic validators' existing handling of bounded JSON
         # containers (for example an invalid tenant-scope operand). Resource
         # admission must not replace that later type/authority decision.
         my $value = $arguments[0];
-        if (ref($value) && !JSON::PP::is_bool($value)) {
-            $value = Cpanel::JSON::XS->new->allow_nonref(1)->canonical->utf8->encode($value);
+        if ( ref($value) && !JSON::PP::is_bool($value) ) {
+            $value = Cpanel::JSON::XS->new->allow_nonref(1)
+              ->canonical->utf8->encode($value);
         }
-        $budget->consume_value($value, label => 'expression literal');
-    } elsif ($kind =~ /\A(?:in|array_contains|array_contained|array_overlap)\z/ && ref($arguments[1]) eq 'ARRAY') {
-        $budget->limits->check_count('max_filter_values', scalar(@{$arguments[1]}), 'invalid_query', 'expression members');
-        $budget->_consume_values($arguments[1], 'expression member');
-    } elsif (($kind eq 'and' || $kind eq 'or') && ref($arguments[0]) eq 'ARRAY') {
-        $budget->limits->check_count('max_expression_arity', scalar(@{$arguments[0]}), 'invalid_query', 'expression fan-out');
+        $budget->consume_value( $value, label => 'expression literal' );
     }
-    my $self = bless { kind => "$kind", arguments => [map { ref($_) ? _clone($_) : $_ } @arguments], alias_name => undef }, $class;
-    return defined($depth) ? _measured($self, $nodes, $bytes, $depth + 1) : $self;
+    elsif ( $kind =~ /\A(?:in|array_contains|array_contained|array_overlap)\z/
+        && ref( $arguments[1] ) eq 'ARRAY' )
+    {
+        $budget->limits->check_count(
+            'max_filter_values', scalar( @{ $arguments[1] } ),
+            'invalid_query',     'expression members'
+        );
+        $budget->_consume_values( $arguments[1], 'expression member' );
+    }
+    elsif ( ( $kind eq 'and' || $kind eq 'or' )
+        && ref( $arguments[0] ) eq 'ARRAY' )
+    {
+        $budget->limits->check_count(
+            'max_expression_arity', scalar( @{ $arguments[0] } ),
+            'invalid_query',        'expression fan-out'
+        );
+    }
+    my $self = bless {
+        kind       => "$kind",
+        arguments  => [ map { ref($_) ? _clone($_) : $_ } @arguments ],
+        alias_name => undef
+    }, $class;
+    return
+      defined($depth) ? _measured( $self, $nodes, $bytes, $depth + 1 ) : $self;
 }
 
 # Records what a tree check charges for this expression inside a larger tree,
 # from the measure of its argument list (or of the expression it copies): the
 # record's three keys and their names, its kind and its alias on top of the
 # arguments. Only for the exact class; a subclass is never admitted as one.
-use constant _KEY_BYTES => length('kind') + length('arguments') + length('alias_name');
+use constant _KEY_BYTES => length('kind') + length('arguments') +
+  length('alias_name');
+
 sub _measured {
-    my ($self, $nodes, $bytes, $height) = @_;
+    my ( $self, $nodes, $bytes, $height ) = @_;
     return $self unless ref($self) eq __PACKAGE__;
     use bytes;
-    return Selecto::OperationBudget->remember_tree($self, $nodes + 2,
-        $bytes + _KEY_BYTES + length($self->{kind}) + length($self->{alias_name} // ''), $height);
+    return Selecto::OperationBudget->remember_tree(
+        $self,
+        $nodes + 2,
+        $bytes +
+          _KEY_BYTES +
+          length( $self->{kind} ) +
+          length( $self->{alias_name} // '' ),
+        $height
+    );
 }
 
-sub field   { my ($class, $name) = @_; return $class->new('field', "$name"); }
-sub literal { my ($class, $value) = @_; return $class->new('literal', $value); }
-sub count   { my ($class) = @_; return $class->new('count'); }
-sub count_field { my ($class, $field) = @_; return $class->new('count_field', $class->_operand($field)); }
-sub count_distinct { my ($class, $field) = @_; return $class->new('count_distinct', $class->_operand($field)); }
+sub field { my ( $class, $name ) = @_; return $class->new( 'field', "$name" ); }
+
+sub literal {
+    my ( $class, $value ) = @_;
+    return $class->new( 'literal', $value );
+}
+sub count { my ($class) = @_; return $class->new('count'); }
+
+sub count_field {
+    my ( $class, $field ) = @_;
+    return $class->new( 'count_field', $class->_operand($field) );
+}
+
+sub count_distinct {
+    my ( $class, $field ) = @_;
+    return $class->new( 'count_distinct', $class->_operand($field) );
+}
+
 # Typed JSON/array comparison. Field metadata determines storage and casts;
 # only finite comparators and bound plain values are accepted.
 sub structured_compare {
-    my ($class, $field, $operator, $value) = @_;
-    Selecto::Error->throw('invalid_query', 'unsupported structured comparator')
-        unless defined($operator) && $operator =~ /\A(?:eq|neq|in|not_in)\z/;
-    return $class->new('structured_compare', $class->field($field), $operator, $value);
+    my ( $class, $field, $operator, $value ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'unsupported structured comparator' )
+      unless defined($operator) && $operator =~ /\A(?:eq|neq|in|not_in)\z/;
+    return $class->new( 'structured_compare', $class->field($field),
+        $operator, $value );
 }
-sub trim { my ($class, $field) = @_; return $class->new('trim', $class->_operand($field)); }
-sub avg     { my ($class, $field) = @_; return $class->new('avg', $class->_operand($field)); }
-sub sum     { my ($class, $field) = @_; return $class->new('sum', $class->_operand($field)); }
-sub sum_zero { my ($class, $field) = @_; return $class->new('sum_zero', $class->_operand($field)); }
-sub min     { my ($class, $field) = @_; return $class->new('min', $class->_operand($field)); }
-sub max     { my ($class, $field) = @_; return $class->new('max', $class->_operand($field)); }
-sub true_count { my ($class, $field) = @_; return $class->new('true_count', $class->_operand($field)); }
-sub false_count { my ($class, $field) = @_; return $class->new('false_count', $class->_operand($field)); }
+
+sub trim {
+    my ( $class, $field ) = @_;
+    return $class->new( 'trim', $class->_operand($field) );
+}
+
+sub avg {
+    my ( $class, $field ) = @_;
+    return $class->new( 'avg', $class->_operand($field) );
+}
+
+sub sum {
+    my ( $class, $field ) = @_;
+    return $class->new( 'sum', $class->_operand($field) );
+}
+
+sub sum_zero {
+    my ( $class, $field ) = @_;
+    return $class->new( 'sum_zero', $class->_operand($field) );
+}
+
+sub min {
+    my ( $class, $field ) = @_;
+    return $class->new( 'min', $class->_operand($field) );
+}
+
+sub max {
+    my ( $class, $field ) = @_;
+    return $class->new( 'max', $class->_operand($field) );
+}
+
+sub true_count {
+    my ( $class, $field ) = @_;
+    return $class->new( 'true_count', $class->_operand($field) );
+}
+
+sub false_count {
+    my ( $class, $field ) = @_;
+    return $class->new( 'false_count', $class->_operand($field) );
+}
+
 sub ratio_of_sums {
-    my ($class, $numerator, $denominator) = @_;
-    return $class->new('ratio_of_sums', $class->_operand($numerator), $class->_operand($denominator));
+    my ( $class, $numerator, $denominator ) = @_;
+    return $class->new(
+        'ratio_of_sums',
+        $class->_operand($numerator),
+        $class->_operand($denominator)
+    );
 }
-sub true_percentage { my ($class, $field) = @_; return $class->new('true_percentage', $class->_operand($field)); }
+
+sub true_percentage {
+    my ( $class, $field ) = @_;
+    return $class->new( 'true_percentage', $class->_operand($field) );
+}
+
 sub grouping {
-    my ($class, @fields) = @_;
-    @fields = @{$fields[0]} if @fields == 1 && ref($fields[0]) eq 'ARRAY';
-    return $class->new('grouping', [map {
-        $class->_operand($_)
-    } @fields]);
+    my ( $class, @fields ) = @_;
+    @fields = @{ $fields[0] } if @fields == 1 && ref( $fields[0] ) eq 'ARRAY';
+    return $class->new( 'grouping', [ map { $class->_operand($_) } @fields ] );
 }
+
 sub window {
-    my ($class, $function, $arguments, %over) = @_;
-    _known_options(\%over, [qw(partition_by order_by frame)], 'window');
+    my ( $class, $function, $arguments, %over ) = @_;
+    _known_options( \%over, [qw(partition_by order_by frame)], 'window' );
     $function = defined($function) ? lc("$function") : '';
     $arguments //= [];
     $arguments = [$arguments] unless ref($arguments) eq 'ARRAY';
     my %field_arguments = map { $_ => 1 } qw(
-        sum avg min max count first_value last_value nth_value lag lead
+      sum avg min max count first_value last_value nth_value lag lead
     );
     my @arguments = map {
         my $index = $_;
         my $value = $arguments->[$index];
-        blessed($value) && $value->isa(__PACKAGE__) ? $value
-            : $field_arguments{$function} && $index == 0 ? $class->field($value)
-            : $class->literal($value)
+        blessed($value)                 && $value->isa(__PACKAGE__) ? $value
+          : $field_arguments{$function} && $index == 0 ? $class->field($value)
+          : $class->literal($value)
     } 0 .. $#$arguments;
     my $partition = $over{partition_by} // [];
     $partition = [$partition] unless ref($partition) eq 'ARRAY';
     my $orders = $over{order_by} // [];
     $orders = [$orders] unless ref($orders) eq 'ARRAY';
     my @orders = map {
-        my ($field, $direction) = ref($_) eq 'ARRAY' ? @$_ : ($_, 'asc');
-        [$class->_operand($field), defined($direction) ? lc("$direction") : 'asc']
+        my ( $field, $direction ) = ref($_) eq 'ARRAY' ? @$_ : ( $_, 'asc' );
+        [
+            $class->_operand($field),
+            defined($direction) ? lc("$direction") : 'asc'
+        ]
     } @$orders;
-    return $class->new('window', $function, \@arguments, {
-        partition_by => [map { $class->_operand($_) } @$partition],
-        order_by => \@orders,
-        (exists($over{frame}) ? (frame => $over{frame}) : ()),
-    });
+    return $class->new(
+        'window',
+        $function,
+        \@arguments,
+        {
+            partition_by => [ map { $class->_operand($_) } @$partition ],
+            order_by     => \@orders,
+            ( exists( $over{frame} ) ? ( frame => $over{frame} ) : () ),
+        }
+    );
 }
-sub row_number { my ($class, %over) = @_; return $class->window('row_number', [], %over); }
-sub rank { my ($class, %over) = @_; return $class->window('rank', [], %over); }
-sub dense_rank { my ($class, %over) = @_; return $class->window('dense_rank', [], %over); }
-sub window_sum { my ($class, $field, %over) = @_; return $class->window('sum', [$field], %over); }
-sub window_avg { my ($class, $field, %over) = @_; return $class->window('avg', [$field], %over); }
+
+sub row_number {
+    my ( $class, %over ) = @_;
+    return $class->window( 'row_number', [], %over );
+}
+
+sub rank {
+    my ( $class, %over ) = @_;
+    return $class->window( 'rank', [], %over );
+}
+
+sub dense_rank {
+    my ( $class, %over ) = @_;
+    return $class->window( 'dense_rank', [], %over );
+}
+
+sub window_sum {
+    my ( $class, $field, %over ) = @_;
+    return $class->window( 'sum', [$field], %over );
+}
+
+sub window_avg {
+    my ( $class, $field, %over ) = @_;
+    return $class->window( 'avg', [$field], %over );
+}
+
 sub lag {
-    my ($class, $field, $offset, $default, %over) = @_;
+    my ( $class, $field, $offset, $default, %over ) = @_;
     $offset //= 1;
-    my @arguments = ($field, $offset);
+    my @arguments = ( $field, $offset );
     push @arguments, $default if defined $default;
-    return $class->window('lag', \@arguments, %over);
+    return $class->window( 'lag', \@arguments, %over );
 }
+
 sub lead {
-    my ($class, $field, $offset, $default, %over) = @_;
+    my ( $class, $field, $offset, $default, %over ) = @_;
     $offset //= 1;
-    my @arguments = ($field, $offset);
+    my @arguments = ( $field, $offset );
     push @arguments, $default if defined $default;
-    return $class->window('lead', \@arguments, %over);
+    return $class->window( 'lead', \@arguments, %over );
 }
+
 sub dimension_display {
-    my ($class, $display_field, $dimension_key) = @_;
+    my ( $class, $display_field, $dimension_key ) = @_;
     return $class->new(
         'dimension_display',
         $class->_operand($display_field),
         $class->_operand($dimension_key),
     );
 }
+
 # Bounded rows also serve a declared to-one relationship; consumers check
 # cardinality using a second row instead of silently choosing one.
 sub related_rows {
-    my ($class, $association, $fields, %options) = @_;
-    my $expr = $class->related_collection($association, $fields, %options);
-    return $class->new('related_rows', @{$expr->arguments});
+    my ( $class, $association, $fields, %options ) = @_;
+    my $expr = $class->related_collection( $association, $fields, %options );
+    return $class->new( 'related_rows', @{ $expr->arguments } );
 }
+
 sub related_collection {
-    my ($class, $association, $fields, %options) = @_;
-    _known_options(\%options, [qw(filters order_by limit after aggregate)], 'related collection');
-    Selecto::Error->throw('invalid_query', 'related collection association is invalid')
-        unless defined($association) && !ref($association)
-        && "$association" =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-    Selecto::Error->throw('invalid_query', 'related collection fields must be an array')
-        unless ref($fields) eq 'ARRAY';
+    my ( $class, $association, $fields, %options ) = @_;
+    _known_options(
+        \%options,
+        [qw(filters order_by limit after aggregate)],
+        'related collection'
+    );
+    Selecto::Error->throw( 'invalid_query',
+        'related collection association is invalid' )
+      unless defined($association)
+      && !ref($association)
+      && "$association" =~
+      /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+    Selecto::Error->throw( 'invalid_query',
+        'related collection fields must be an array' )
+      unless ref($fields) eq 'ARRAY';
     my @fields = map {
-        if (!ref($_)) {
+        if ( !ref($_) ) {
             "$_";
-        } elsif (ref($_) eq 'HASH') {
-            Selecto::Error->throw(
-                'invalid_query', 'related collection field requires key and expression',
-            ) unless defined($_->{key}) && !ref($_->{key}) && length("$_->{key}")
-                && blessed($_->{expression}) && $_->{expression}->isa(__PACKAGE__)
-                && !grep { $_ ne 'key' && $_ ne 'expression' && $_ ne 'stringify' } keys %$_;
+        }
+        elsif ( ref($_) eq 'HASH' ) {
+            Selecto::Error->throw( 'invalid_query',
+                'related collection field requires key and expression',
+              )
+              unless defined( $_->{key} )
+              && !ref( $_->{key} )
+              && length("$_->{key}")
+              && blessed( $_->{expression} )
+              && $_->{expression}->isa(__PACKAGE__)
+              && !
+              grep { $_ ne 'key' && $_ ne 'expression' && $_ ne 'stringify' }
+              keys %$_;
+
             # Keys become JSON object keys in SQL text; only identifier paths
             # are accepted so no quoting rule of any dialect is relied upon.
-            Selecto::Error->throw(
-                'invalid_query', 'related collection key must be an identifier path',
-            ) unless "$_->{key}" =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-            Selecto::Error->throw(
-                'invalid_query', 'related collection stringify must be boolean',
-            ) if exists($_->{stringify}) && ref($_->{stringify});
-            {key => "$_->{key}", expression => $_->{expression},
-                (exists($_->{stringify}) ? (stringify => !!$_->{stringify}) : ())};
-        } else {
-            Selecto::Error->throw('invalid_query', 'related collection field is invalid');
+            Selecto::Error->throw( 'invalid_query',
+                'related collection key must be an identifier path',
+              )
+              unless "$_->{key}" =~
+              /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+            Selecto::Error->throw( 'invalid_query',
+                'related collection stringify must be boolean',
+            ) if exists( $_->{stringify} ) && ref( $_->{stringify} );
+            {
+                key        => "$_->{key}",
+                expression => $_->{expression},
+                (
+                    exists( $_->{stringify} )
+                    ? ( stringify => !!$_->{stringify} )
+                    : ()
+                )
+            };
+        }
+        else {
+            Selecto::Error->throw( 'invalid_query',
+                'related collection field is invalid' );
         }
     } @$fields;
     my $filters = $options{filters} // [];
-    Selecto::Error->throw('invalid_query', 'related collection filters must be an array')
-        unless ref($filters) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_query',
+        'related collection filters must be an array' )
+      unless ref($filters) eq 'ARRAY';
     my @filters = map {
-        my ($field, $value) = ref($_) eq 'ARRAY' ? @$_ : ();
-        Selecto::Error->throw('invalid_query', 'related collection filter is invalid')
-            unless ref($_) eq 'ARRAY' && @$_ == 2
-            && defined($field) && !ref($field)
-            && "$field" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
-        ["$field", $value];
+        my ( $field, $value ) = ref($_) eq 'ARRAY' ? @$_ : ();
+        Selecto::Error->throw( 'invalid_query',
+            'related collection filter is invalid' )
+          unless ref($_) eq 'ARRAY'
+          && @$_ == 2
+          && defined($field)
+          && !ref($field)
+          && "$field" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+        [ "$field", $value ];
     } @$filters;
     my $orders = $options{order_by} // [];
-    Selecto::Error->throw('invalid_query', 'related collection ordering must be an array')
-        unless ref($orders) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_query',
+        'related collection ordering must be an array' )
+      unless ref($orders) eq 'ARRAY';
     my @orders = map {
-        my ($field, $direction) = ref($_) eq 'ARRAY' ? @$_ : ();
-        Selecto::Error->throw('invalid_query', 'related collection ordering is invalid')
-            unless ref($_) eq 'ARRAY' && @$_ == 2
-            && defined($field) && !ref($field)
-            && "$field" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
-            && defined($direction) && !ref($direction)
-            && "$direction" =~ /\A(?:asc|desc)\z/i;
-        ["$field", lc("$direction")];
+        my ( $field, $direction ) = ref($_) eq 'ARRAY' ? @$_ : ();
+        Selecto::Error->throw( 'invalid_query',
+            'related collection ordering is invalid' )
+          unless ref($_) eq 'ARRAY'
+          && @$_ == 2
+          && defined($field)
+          && !ref($field)
+          && "$field" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
+          && defined($direction)
+          && !ref($direction)
+          && "$direction" =~ /\A(?:asc|desc)\z/i;
+        [ "$field", lc("$direction") ];
     } @$orders;
     my $limit = $options{limit};
-    if (defined $limit) {
-        Selecto::Error->throw('invalid_query', 'per-parent collection limit is invalid')
-            unless !ref($limit) && "$limit" =~ /\A[1-9][0-9]*\z/;
-        Selecto::Error->throw('invalid_query', 'per-parent collection limit requires ordering')
-            unless @orders;
+    if ( defined $limit ) {
+        Selecto::Error->throw( 'invalid_query',
+            'per-parent collection limit is invalid' )
+          unless !ref($limit) && "$limit" =~ /\A[1-9][0-9]*\z/;
+        Selecto::Error->throw( 'invalid_query',
+            'per-parent collection limit requires ordering' )
+          unless @orders;
         $limit = int($limit);
     }
     my $after = $options{after};
-    if (defined $after) {
-        Selecto::Error->throw('invalid_query', 'per-parent collection cursor requires a limit, parent key, and ordering values')
-            unless defined($limit) && ref($after) eq 'HASH'
-            && keys(%$after) == 2 && exists($after->{parent_key}) && exists($after->{values})
-            && defined($after->{parent_key}) && !ref($after->{parent_key})
-            && ref($after->{values}) eq 'ARRAY';
+    if ( defined $after ) {
+        Selecto::Error->throw( 'invalid_query',
+'per-parent collection cursor requires a limit, parent key, and ordering values'
+          )
+          unless defined($limit)
+          && ref($after) eq 'HASH'
+          && keys(%$after) == 2
+          && exists( $after->{parent_key} )
+          && exists( $after->{values} )
+          && defined( $after->{parent_key} )
+          && !ref( $after->{parent_key} )
+          && ref( $after->{values} ) eq 'ARRAY';
         $after = {
             parent_key => $after->{parent_key},
-            values => [@{$after->{values}}],
+            values     => [ @{ $after->{values} } ],
         };
     }
     my $aggregate = $options{aggregate};
-    if (defined $aggregate) {
-        Selecto::Error->throw('invalid_query', 'related aggregate requires one scalar field and no ordering or limit')
-            unless !ref($aggregate) && ($aggregate eq 'sum' || $aggregate eq 'count')
-            && @fields == 1 && !ref($fields[0]) && !@orders && !defined($limit)
-            && !defined($after);
+    if ( defined $aggregate ) {
+        Selecto::Error->throw( 'invalid_query',
+'related aggregate requires one scalar field and no ordering or limit'
+          )
+          unless !ref($aggregate)
+          && ( $aggregate eq 'sum' || $aggregate eq 'count' )
+          && @fields == 1
+          && !ref( $fields[0] )
+          && !@orders
+          && !defined($limit)
+          && !defined($after);
     }
-    return @filters || @orders || defined($limit) || defined($after) || defined($aggregate)
-        ? $class->new('related_collection', "$association", \@fields, {
-            (@filters ? (filters => \@filters) : ()),
-            (@orders ? (order_by => \@orders) : ()),
-            (defined($limit) ? (limit => $limit) : ()),
-            (defined($after) ? (after => $after) : ()),
-            (defined($aggregate) ? (aggregate => $aggregate) : ()),
-        })
-        : $class->new('related_collection', "$association", \@fields);
+    return
+         @filters
+      || @orders
+      || defined($limit)
+      || defined($after)
+      || defined($aggregate)
+      ? $class->new(
+        'related_collection',
+        "$association",
+        \@fields,
+        {
+            ( @filters            ? ( filters   => \@filters )  : () ),
+            ( @orders             ? ( order_by  => \@orders )   : () ),
+            ( defined($limit)     ? ( limit     => $limit )     : () ),
+            ( defined($after)     ? ( after     => $after )     : () ),
+            ( defined($aggregate) ? ( aggregate => $aggregate ) : () ),
+        }
+      )
+      : $class->new( 'related_collection', "$association", \@fields );
 }
 
 sub related_sum {
-    my ($class, $association, $field, %options) = @_;
-    return $class->related_collection($association, [$field], %options, aggregate => 'sum');
+    my ( $class, $association, $field, %options ) = @_;
+    return $class->related_collection( $association, [$field], %options,
+        aggregate => 'sum' );
 }
+
 sub related_count {
-    my ($class, $association, $field, %options) = @_;
-    return $class->related_collection($association, [$field], %options, aggregate => 'count');
+    my ( $class, $association, $field, %options ) = @_;
+    return $class->related_collection( $association, [$field], %options,
+        aggregate => 'count' );
 }
+
 sub text_search {
-    my ($class, $fields, $query, %options) = @_;
-    _known_options(\%options, [qw(configuration mode)], 'text search');
+    my ( $class, $fields, $query, %options ) = @_;
+    _known_options( \%options, [qw(configuration mode)], 'text search' );
     $fields = [$fields] unless ref($fields) eq 'ARRAY';
     return $class->new(
         'text_search',
-        [map { $class->_operand($_) } @$fields],
+        [ map { $class->_operand($_) } @$fields ],
         $class->literal($query),
         {
             configuration => $options{configuration} // 'simple',
-            mode => $options{mode} // 'plain',
+            mode          => $options{mode}          // 'plain',
         },
     );
 }
+
 sub text_rank {
-    my ($class, $fields, $query, %options) = @_;
-    _known_options(\%options, [qw(configuration mode)], 'text rank');
+    my ( $class, $fields, $query, %options ) = @_;
+    _known_options( \%options, [qw(configuration mode)], 'text rank' );
     $fields = [$fields] unless ref($fields) eq 'ARRAY';
     return $class->new(
         'text_rank',
-        [map { $class->_operand($_) } @$fields],
+        [ map { $class->_operand($_) } @$fields ],
         $class->literal($query),
         {
             configuration => $options{configuration} // 'simple',
-            mode => $options{mode} // 'plain',
+            mode          => $options{mode}          // 'plain',
         },
     );
 }
+
 sub bucket {
-    my ($class, $field, $specification) = @_;
-    return $class->new('bucket', $class->_operand($field), $specification);
+    my ( $class, $field, $specification ) = @_;
+    return $class->new( 'bucket', $class->_operand($field), $specification );
 }
+
 sub count_bucket {
-    my ($class, $field, $minimum, $maximum, $mode) = @_;
+    my ( $class, $field, $minimum, $maximum, $mode ) = @_;
     return $class->new(
         'count_bucket',
         $class->_operand($field),
-        { minimum => $minimum, maximum => $maximum, mode => $mode // 'numeric' },
+        {
+            minimum => $minimum,
+            maximum => $maximum,
+            mode    => $mode // 'numeric'
+        },
     );
 }
+
 sub datetime_format {
-    my ($class, $field, $format, %options) = @_;
-    _known_options(\%options, [qw(timezone)], 'datetime format');
+    my ( $class, $field, $format, %options ) = @_;
+    _known_options( \%options, [qw(timezone)], 'datetime format' );
     my $timezone = $options{timezone};
-    if (defined $timezone) {
+    if ( defined $timezone ) {
         require DateTime::TimeZone;
-        Selecto::Error->throw('invalid_query', 'timezone must be a valid IANA timezone name')
-            if ref($timezone) || !DateTime::TimeZone->is_valid_name("$timezone");
+        Selecto::Error->throw( 'invalid_query',
+            'timezone must be a valid IANA timezone name' )
+          if ref($timezone) || !DateTime::TimeZone->is_valid_name("$timezone");
     }
-    return $class->new('datetime_format', $class->_operand($field), "$format",
-        (defined($timezone) ? "$timezone" : ()));
+    return $class->new( 'datetime_format', $class->_operand($field),
+        "$format", ( defined($timezone) ? "$timezone" : () ) );
 }
+
 sub date_shortcut {
-    my ($class, $field, $shortcut) = @_;
+    my ( $class, $field, $shortcut ) = @_;
     require Selecto::DateShortcut;
-    Selecto::Error->throw('invalid_query', 'date shortcut is not available')
-        unless Selecto::DateShortcut->valid($shortcut);
-    return $class->new('date_shortcut', $class->_operand($field), "$shortcut");
+    Selecto::Error->throw( 'invalid_query', 'date shortcut is not available' )
+      unless Selecto::DateShortcut->valid($shortcut);
+    return $class->new( 'date_shortcut', $class->_operand($field),
+        "$shortcut" );
 }
+
 sub on {
-    my ($class, $field, $value) = @_;
+    my ( $class, $field, $value ) = @_;
     require Selecto::DateShortcut;
     Selecto::DateShortcut->period($value);
-    return $class->new('on', $class->_operand($field), $value);
+    return $class->new( 'on', $class->_operand($field), $value );
 }
+
 sub epoch_datetime {
-    my ($class, $field) = @_;
-    return $class->new('epoch_datetime', $class->_operand($field));
+    my ( $class, $field ) = @_;
+    return $class->new( 'epoch_datetime', $class->_operand($field) );
 }
+
 # A governed computed value built from the closed Selecto::ValueExpression AST,
 # for example ['divide', ['field', 'hourly_rate_cents'], ['literal', 100]].
 sub value {
-    my ($class, $ast, %options) = @_;
+    my ( $class, $ast, %options ) = @_;
     require Selecto::ValueExpression;
-    local $_CONSTRUCTION_LIMITS = $options{limits} // (defined($options{budget}) ? $options{budget}->limits : $_CONSTRUCTION_LIMITS);
-    return $class->new('value', Selecto::ValueExpression->parse($ast, %options));
+    local $_CONSTRUCTION_LIMITS = $options{limits} // (
+        defined( $options{budget} )
+        ? $options{budget}->limits
+        : $_CONSTRUCTION_LIMITS
+    );
+    return $class->new( 'value',
+        Selecto::ValueExpression->parse( $ast, %options ) );
 }
-sub is_null { my ($class, $field) = @_; return $class->new('is_null', $class->_operand($field)); }
-sub not_null { my ($class, $field) = @_; return $class->new('not_null', $class->_operand($field)); }
 
-sub eq  { my ($class, $field, $value) = @_; return $class->_binary('eq',  $field, $value); }
-sub ne  { my ($class, $field, $value) = @_; return $class->_binary('ne',  $field, $value); }
-sub gt  { my ($class, $field, $value) = @_; return $class->_binary('gt',  $field, $value); }
-sub gte { my ($class, $field, $value) = @_; return $class->_binary('gte', $field, $value); }
-sub lt  { my ($class, $field, $value) = @_; return $class->_binary('lt',  $field, $value); }
-sub lte { my ($class, $field, $value) = @_; return $class->_binary('lte', $field, $value); }
+sub is_null {
+    my ( $class, $field ) = @_;
+    return $class->new( 'is_null', $class->_operand($field) );
+}
+
+sub not_null {
+    my ( $class, $field ) = @_;
+    return $class->new( 'not_null', $class->_operand($field) );
+}
+
+sub eq {
+    my ( $class, $field, $value ) = @_;
+    return $class->_binary( 'eq', $field, $value );
+}
+
+sub ne {
+    my ( $class, $field, $value ) = @_;
+    return $class->_binary( 'ne', $field, $value );
+}
+
+sub gt {
+    my ( $class, $field, $value ) = @_;
+    return $class->_binary( 'gt', $field, $value );
+}
+
+sub gte {
+    my ( $class, $field, $value ) = @_;
+    return $class->_binary( 'gte', $field, $value );
+}
+
+sub lt {
+    my ( $class, $field, $value ) = @_;
+    return $class->_binary( 'lt', $field, $value );
+}
+
+sub lte {
+    my ( $class, $field, $value ) = @_;
+    return $class->_binary( 'lte', $field, $value );
+}
+
 sub starts_with {
-    my ($class, $field, $prefix) = @_;
-    Selecto::Error->throw('invalid_query', 'starts_with requires a string prefix')
-        if !defined($prefix) || ref($prefix);
-    return $class->_binary('starts_with', $field, "$prefix");
+    my ( $class, $field, $prefix ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'starts_with requires a string prefix' )
+      if !defined($prefix) || ref($prefix);
+    return $class->_binary( 'starts_with', $field, "$prefix" );
 }
+
 sub starts_with_ci {
-    my ($class, $field, $prefix) = @_;
-    Selecto::Error->throw('invalid_query', 'starts_with_ci requires a string prefix')
-        if !defined($prefix) || ref($prefix);
-    return $class->_binary('starts_with_ci', $field, "$prefix");
+    my ( $class, $field, $prefix ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'starts_with_ci requires a string prefix' )
+      if !defined($prefix) || ref($prefix);
+    return $class->_binary( 'starts_with_ci', $field, "$prefix" );
 }
+
 # Literal substring and suffix matches; LIKE wildcards in the value are escaped.
 sub text_contains {
-    my ($class, $field, $text) = @_;
-    Selecto::Error->throw('invalid_query', 'text_contains requires a string value')
-        if !defined($text) || ref($text);
-    return $class->_binary('text_contains', $field, "$text");
+    my ( $class, $field, $text ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'text_contains requires a string value' )
+      if !defined($text) || ref($text);
+    return $class->_binary( 'text_contains', $field, "$text" );
 }
+
 sub text_contains_ci {
-    my ($class, $field, $text) = @_;
-    Selecto::Error->throw('invalid_query', 'text_contains_ci requires a string value')
-        if !defined($text) || ref($text);
-    return $class->_binary('text_contains_ci', $field, "$text");
+    my ( $class, $field, $text ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'text_contains_ci requires a string value' )
+      if !defined($text) || ref($text);
+    return $class->_binary( 'text_contains_ci', $field, "$text" );
 }
+
 sub ends_with {
-    my ($class, $field, $suffix) = @_;
-    Selecto::Error->throw('invalid_query', 'ends_with requires a string suffix')
-        if !defined($suffix) || ref($suffix);
-    return $class->_binary('ends_with', $field, "$suffix");
+    my ( $class, $field, $suffix ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'ends_with requires a string suffix' )
+      if !defined($suffix) || ref($suffix);
+    return $class->_binary( 'ends_with', $field, "$suffix" );
 }
+
 sub ends_with_ci {
-    my ($class, $field, $suffix) = @_;
-    Selecto::Error->throw('invalid_query', 'ends_with_ci requires a string suffix')
-        if !defined($suffix) || ref($suffix);
-    return $class->_binary('ends_with_ci', $field, "$suffix");
+    my ( $class, $field, $suffix ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'ends_with_ci requires a string suffix' )
+      if !defined($suffix) || ref($suffix);
+    return $class->_binary( 'ends_with_ci', $field, "$suffix" );
 }
 
 sub between {
-    my ($class, $field, $start, $end) = @_;
+    my ( $class, $field, $start, $end ) = @_;
     return $class->new(
         'between',
         $class->_operand($field),
@@ -384,164 +640,241 @@ sub between {
 }
 
 sub in {
-    my ($class, $field, @values) = @_;
-    @values = @{$values[0]} if @values == 1 && ref($values[0]) eq 'ARRAY';
-    return $class->new('in', $class->_operand($field), [@values]);
+    my ( $class, $field, @values ) = @_;
+    @values = @{ $values[0] } if @values == 1 && ref( $values[0] ) eq 'ARRAY';
+    return $class->new( 'in', $class->_operand($field), [@values] );
 }
 
 # Array predicates compare an array field with a bound, element-typed list:
 # contains (field has every value), contained (every element is a value), and
 # overlap (field has at least one value). NULL arrays never match.
-sub array_contains  { my ($class, $field, @values) = @_; return $class->_array_predicate('array_contains', $field, @values); }
-sub array_contained { my ($class, $field, @values) = @_; return $class->_array_predicate('array_contained', $field, @values); }
-sub array_overlap   { my ($class, $field, @values) = @_; return $class->_array_predicate('array_overlap', $field, @values); }
+sub array_contains {
+    my ( $class, $field, @values ) = @_;
+    return $class->_array_predicate( 'array_contains', $field, @values );
+}
+
+sub array_contained {
+    my ( $class, $field, @values ) = @_;
+    return $class->_array_predicate( 'array_contained', $field, @values );
+}
+
+sub array_overlap {
+    my ( $class, $field, @values ) = @_;
+    return $class->_array_predicate( 'array_overlap', $field, @values );
+}
 
 sub _array_predicate {
-    my ($class, $kind, $field, @values) = @_;
-    @values = @{$values[0]} if @values == 1 && ref($values[0]) eq 'ARRAY';
-    Selecto::Error->throw('invalid_query', "$kind requires a non-empty list of scalar values")
-        unless @values && !grep { !defined($_) || ref($_) } @values;
-    return $class->new($kind, $class->_operand($field), [@values]);
+    my ( $class, $kind, $field, @values ) = @_;
+    @values = @{ $values[0] } if @values == 1 && ref( $values[0] ) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_query',
+        "$kind requires a non-empty list of scalar values" )
+      unless @values && !grep { !defined($_) || ref($_) } @values;
+    return $class->new( $kind, $class->_operand($field), [@values] );
 }
 
 # JSON containment: the field's document contains the bound document.
 sub json_contains {
-    my ($class, $field, $document) = @_;
+    my ( $class, $field, $document ) = @_;
     require JSON::PP;
-    Selecto::Error->throw('invalid_query', 'json_contains requires a JSON value')
-        unless !ref($document) || ref($document) eq 'HASH' || ref($document) eq 'ARRAY' || JSON::PP::is_bool($document);
-    return $class->new('json_contains', $class->_operand($field), $document);
+    Selecto::Error->throw( 'invalid_query',
+        'json_contains requires a JSON value' )
+      unless !ref($document)
+      || ref($document) eq 'HASH'
+      || ref($document) eq 'ARRAY'
+      || JSON::PP::is_bool($document);
+    return $class->new( 'json_contains', $class->_operand($field), $document );
 }
 
 sub all {
-    my ($class, @expressions) = @_;
-    @expressions = @{$expressions[0]} if @expressions == 1 && ref($expressions[0]) eq 'ARRAY';
-    return $class->new('and', [@expressions]);
+    my ( $class, @expressions ) = @_;
+    @expressions = @{ $expressions[0] }
+      if @expressions == 1 && ref( $expressions[0] ) eq 'ARRAY';
+    return $class->new( 'and', [@expressions] );
 }
 
 sub any {
-    my ($class, @expressions) = @_;
-    @expressions = @{$expressions[0]} if @expressions == 1 && ref($expressions[0]) eq 'ARRAY';
-    return $class->new('or', [@expressions]);
+    my ( $class, @expressions ) = @_;
+    @expressions = @{ $expressions[0] }
+      if @expressions == 1 && ref( $expressions[0] ) eq 'ARRAY';
+    return $class->new( 'or', [@expressions] );
 }
 
-sub not { my ($class, $expression) = @_; return $class->new('not', $expression); }
+sub not {
+    my ( $class, $expression ) = @_;
+    return $class->new( 'not', $expression );
+}
 
 # Nesting beyond 64 levels is refused, as in the Go core: compile time grows
 # with depth, and no authored filter needs more.
 sub from_filter_ast {
-    my ($class, $filter, $depth, $budget) = @_;
-    $budget //= Selecto::OperationBudget->new(code => 'invalid_query');
+    my ( $class, $filter, $depth, $budget ) = @_;
+    $budget //= Selecto::OperationBudget->new( code => 'invalid_query' );
     local $_CONSTRUCTION_LIMITS = $budget->limits;
-    $budget->check_tree($filter, label => 'filter expression');
-    return $class->_from_filter_ast($filter, $depth // 0, $budget);
+    $budget->check_tree( $filter, label => 'filter expression' );
+    return $class->_from_filter_ast( $filter, $depth // 0, $budget );
 }
 
 sub _from_filter_ast {
-    my ($class, $filter, $depth, $budget) = @_;
+    my ( $class, $filter, $depth, $budget ) = @_;
     $depth //= 0;
-    Selecto::Error->throw('invalid_query', 'filter expression is nested too deeply')
-        if $depth > $budget->limits->get('max_expression_depth');
-    Selecto::Error->throw('invalid_query', 'filter expression must be a non-empty array')
-        unless ref($filter) eq 'ARRAY' && @$filter;
-    my ($operator, @arguments) = @$filter;
-    Selecto::Error->throw('invalid_query', 'filter operator must be a scalar')
-        if !defined($operator) || ref($operator);
+    Selecto::Error->throw( 'invalid_query',
+        'filter expression is nested too deeply' )
+      if $depth > $budget->limits->get('max_expression_depth');
+    Selecto::Error->throw( 'invalid_query',
+        'filter expression must be a non-empty array' )
+      unless ref($filter) eq 'ARRAY' && @$filter;
+    my ( $operator, @arguments ) = @$filter;
+    Selecto::Error->throw( 'invalid_query', 'filter operator must be a scalar' )
+      if !defined($operator) || ref($operator);
     $operator = lc "$operator";
 
-    if ($operator eq 'and' || $operator eq 'or') {
-        my $items = @arguments == 1 && ref($arguments[0]) eq 'ARRAY'
-            ? $arguments[0] : \@arguments;
-        Selecto::Error->throw('invalid_query', "$operator filter requires expressions")
-            unless @$items;
-        $budget->limits->check_count('max_expression_arity', scalar(@$items), 'invalid_query', 'filter fan-out');
-        my @expressions = map { $class->_from_filter_ast($_, $depth + 1, $budget) } @$items;
-        return $operator eq 'and' ? $class->all(\@expressions) : $class->any(\@expressions);
+    if ( $operator eq 'and' || $operator eq 'or' ) {
+        my $items = @arguments == 1
+          && ref( $arguments[0] ) eq 'ARRAY' ? $arguments[0] : \@arguments;
+        Selecto::Error->throw( 'invalid_query',
+            "$operator filter requires expressions" )
+          unless @$items;
+        $budget->limits->check_count(
+            'max_expression_arity', scalar(@$items),
+            'invalid_query',        'filter fan-out'
+        );
+        my @expressions =
+          map { $class->_from_filter_ast( $_, $depth + 1, $budget ) } @$items;
+        return $operator eq 'and'
+          ? $class->all( \@expressions )
+          : $class->any( \@expressions );
     }
-    if ($operator eq 'not') {
-        Selecto::Error->throw('invalid_query', 'not filter requires one expression')
-            unless @arguments == 1;
-        return $class->not($class->_from_filter_ast($arguments[0], $depth + 1, $budget));
+    if ( $operator eq 'not' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'not filter requires one expression' )
+          unless @arguments == 1;
+        return $class->not(
+            $class->_from_filter_ast( $arguments[0], $depth + 1, $budget ) );
     }
 
-    my ($field, $value, $end) = @arguments;
-    if ($operator =~ /\A(?:array_contains|array_contained|array_overlap)\z/) {
-        Selecto::Error->throw('invalid_query', "$operator filter requires a field and a value list")
-            unless @arguments == 2 && ref($value) eq 'ARRAY';
-        $budget->limits->check_count('max_filter_values', scalar(@$value), 'invalid_query', 'array members');
-        $budget->_consume_values($value, 'array member');
-        return $class->can($operator)->($class, _filter_field($field), $value);
+    my ( $field, $value, $end ) = @arguments;
+    if ( $operator =~ /\A(?:array_contains|array_contained|array_overlap)\z/ ) {
+        Selecto::Error->throw( 'invalid_query',
+            "$operator filter requires a field and a value list" )
+          unless @arguments == 2 && ref($value) eq 'ARRAY';
+        $budget->limits->check_count(
+            'max_filter_values', scalar(@$value),
+            'invalid_query',     'array members'
+        );
+        $budget->_consume_values( $value, 'array member' );
+        return $class->can($operator)
+          ->( $class, _filter_field($field), $value );
     }
-    if ($operator eq 'json_contains') {
-        Selecto::Error->throw('invalid_query', 'json_contains filter requires a field and a document')
-            unless @arguments == 2;
+    if ( $operator eq 'json_contains' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'json_contains filter requires a field and a document' )
+          unless @arguments == 2;
+
         # The whole document was admitted before cloning; charge its exact JSON
         # parameter now, after a bounded traversal made encoding safe.
-        $budget->consume_value(Cpanel::JSON::XS->new->canonical->allow_nonref(1)->utf8->encode($value), label => 'JSON containment value');
-        return $class->json_contains(_filter_field($field), $value);
+        $budget->consume_value(
+            Cpanel::JSON::XS->new->canonical->allow_nonref(1)
+              ->utf8->encode($value),
+            label => 'JSON containment value'
+        );
+        return $class->json_contains( _filter_field($field), $value );
     }
-    Selecto::Error->throw('invalid_query', 'filter field must be a governed field name')
-        unless defined($field) && !ref($field)
-            && "$field" =~ /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
-    if ($operator eq 'is_null' || $operator eq 'not_null') {
-        Selecto::Error->throw('invalid_query', "$operator filter accepts only a field")
-            unless @arguments == 1;
-        return $operator eq 'is_null' ? $class->is_null($field) : $class->not_null($field);
+    Selecto::Error->throw( 'invalid_query',
+        'filter field must be a governed field name' )
+      unless defined($field)
+      && !ref($field)
+      && "$field" =~ /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
+    if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
+        Selecto::Error->throw( 'invalid_query',
+            "$operator filter accepts only a field" )
+          unless @arguments == 1;
+        return $operator eq 'is_null'
+          ? $class->is_null($field)
+          : $class->not_null($field);
     }
-    if ($operator eq 'in') {
-        Selecto::Error->throw('invalid_query', 'in filter requires a non-empty literal list')
-            unless @arguments == 2 && ref($value) eq 'ARRAY' && @$value
-                && !grep { ref($_) && !_is_json_boolean($_) } @$value;
-        $budget->limits->check_count('max_filter_values', scalar(@$value), 'invalid_query', 'in members');
+    if ( $operator eq 'in' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'in filter requires a non-empty literal list' )
+          unless @arguments == 2
+          && ref($value) eq 'ARRAY'
+          && @$value
+          && !grep { ref($_) && !_is_json_boolean($_) } @$value;
+        $budget->limits->check_count(
+            'max_filter_values', scalar(@$value),
+            'invalid_query',     'in members'
+        );
+
         # _filter_literal, inline: only a reference can be a JSON boolean.
-        my @members = map { ref($_) && _is_json_boolean($_) ? ($_ ? 1 : 0) : $_ } @$value;
-        $budget->_consume_values(\@members, 'in member');
-        return $class->in($field, \@members);
+        my @members =
+          map { ref($_) && _is_json_boolean($_) ? ( $_ ? 1 : 0 ) : $_ } @$value;
+        $budget->_consume_values( \@members, 'in member' );
+        return $class->in( $field, \@members );
     }
-    if ($operator eq 'on') {
-        Selecto::Error->throw('invalid_query', 'on filter requires a field and a period string')
-            unless @arguments == 2;
-        my $expression = $class->on($field, $value);
-        $budget->consume_value($value, label => 'on period');
+    if ( $operator eq 'on' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'on filter requires a field and a period string' )
+          unless @arguments == 2;
+        my $expression = $class->on( $field, $value );
+        $budget->consume_value( $value, label => 'on period' );
         return $expression;
     }
-    if ($operator eq 'between') {
-        Selecto::Error->throw('invalid_query', 'between filter requires two literal bounds')
-            unless @arguments == 3 && !ref($value) && !ref($end);
-        $budget->consume_value($_, label => 'between bound') for ($value, $end);
-        return $class->between($field, $value, $end);
+    if ( $operator eq 'between' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'between filter requires two literal bounds' )
+          unless @arguments == 3 && !ref($value) && !ref($end);
+        $budget->consume_value( $_, label => 'between bound' )
+          for ( $value, $end );
+        return $class->between( $field, $value, $end );
     }
-    Selecto::Error->throw('invalid_query', "unsupported filter operator $operator")
-        unless $operator =~ /\A(?:eq|ne|gt|gte|lt|lte|(?:starts_with|text_contains|ends_with)(?:_ci)?)\z/;
-    Selecto::Error->throw('invalid_query', "$operator filter requires a value")
-        unless @arguments == 2;
-    if ($operator =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/) {
-        Selecto::Error->throw('invalid_query', "$operator requires a string value")
-            if !defined($value) || ref($value);
-        $budget->consume_value($value, label => 'text filter value');
-        return $class->$operator($field, $value);
+    Selecto::Error->throw( 'invalid_query',
+        "unsupported filter operator $operator" )
+      unless $operator =~
+/\A(?:eq|ne|gt|gte|lt|lte|(?:starts_with|text_contains|ends_with)(?:_ci)?)\z/;
+    Selecto::Error->throw( 'invalid_query',
+        "$operator filter requires a value" )
+      unless @arguments == 2;
+    if ( $operator =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
+        Selecto::Error->throw( 'invalid_query',
+            "$operator requires a string value" )
+          if !defined($value) || ref($value);
+        $budget->consume_value( $value, label => 'text filter value' );
+        return $class->$operator( $field, $value );
     }
     my $right;
-    if (ref($value) eq 'ARRAY' && @$value == 2
-        && defined($value->[0]) && !ref($value->[0]) && "$value->[0]" eq 'field') {
-        Selecto::Error->throw('invalid_query', 'field reference requires a governed field name')
-            unless defined($value->[1]) && !ref($value->[1])
-                && "$value->[1]" =~ /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
-        $right = $class->field($value->[1]);
-    } else {
-        Selecto::Error->throw('invalid_query', "$operator filter value must be a literal or field reference")
-            if ref($value) && !_is_json_boolean($value);
+    if (   ref($value) eq 'ARRAY'
+        && @$value == 2
+        && defined( $value->[0] )
+        && !ref( $value->[0] )
+        && "$value->[0]" eq 'field' )
+    {
+        Selecto::Error->throw( 'invalid_query',
+            'field reference requires a governed field name' )
+          unless defined( $value->[1] )
+          && !ref( $value->[1] )
+          && "$value->[1]" =~
+          /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
+        $right = $class->field( $value->[1] );
+    }
+    else {
+        Selecto::Error->throw( 'invalid_query',
+            "$operator filter value must be a literal or field reference" )
+          if ref($value) && !_is_json_boolean($value);
         $value = _filter_literal($value);
-        $budget->consume_value($value, label => 'filter value');
+        $budget->consume_value( $value, label => 'filter value' );
         $right = $class->literal($value);
     }
-    return $class->can($operator)->($class, $field, $right);
+    return $class->can($operator)->( $class, $field, $right );
 }
 
 # A decoded JSON boolean in a filter AST is the literal 1 or 0, as domain
 # defaults and query-library parameters already read it.
-sub _is_json_boolean { return blessed($_[0]) && $_[0]->isa('JSON::PP::Boolean') ? 1 : 0; }
-sub _filter_literal { return _is_json_boolean($_[0]) ? ($_[0] ? 1 : 0) : $_[0]; }
+sub _is_json_boolean {
+    return blessed( $_[0] ) && $_[0]->isa('JSON::PP::Boolean') ? 1 : 0;
+}
+
+sub _filter_literal {
+    return _is_json_boolean( $_[0] ) ? ( $_[0] ? 1 : 0 ) : $_[0];
+}
 
 # Every field path an expression reads, in argument order: field operands,
 # value-expression dependencies and related-collection children (whose
@@ -549,107 +882,158 @@ sub _filter_literal { return _is_json_boolean($_[0]) ? ($_[0] ? 1 : 0) : $_[0]; 
 # expression fields carry full paths). Arrays and hashes of expressions are
 # walked in order.
 sub field_references {
-    my ($class, $value) = @_;
-    if (blessed($value) && $value->isa('Selecto::Expression')) {
-        my ($kind, $arguments) = ($value->kind, $value->arguments);
-        return ($arguments->[0]) if $kind eq 'field';
-        return () if $kind eq 'literal';
-        if ($kind eq 'value') {
+    my ( $class, $value ) = @_;
+    if ( blessed($value) && $value->isa('Selecto::Expression') ) {
+        my ( $kind, $arguments ) = ( $value->kind, $value->arguments );
+        return ( $arguments->[0] ) if $kind eq 'field';
+        return ()                  if $kind eq 'literal';
+        if ( $kind eq 'value' ) {
             require Selecto::ValueExpression;
-            return Selecto::ValueExpression->dependencies($arguments->[0]);
+            return Selecto::ValueExpression->dependencies( $arguments->[0] );
         }
-        if ($kind eq 'related_rows') {
-            my ($association, $fields, $options) = @$arguments;
+        if ( $kind eq 'related_rows' ) {
+            my ( $association, $fields, $options ) = @$arguments;
             $options //= {};
             return (
-                (map { !ref($_) ? "$association.$_" : $class->field_references($_->{expression}) } @$fields),
-                (map { "$association.$_->[0]" } @{$options->{filters} // []}, @{$options->{order_by} // []}),
+                (
+                    map {
+                        !ref($_)
+                          ? "$association.$_"
+                          : $class->field_references( $_->{expression} )
+                    } @$fields
+                ),
+                (
+                    map { "$association.$_->[0]" }
+                      @{ $options->{filters} // [] },
+                    @{ $options->{order_by} // [] }
+                ),
             );
         }
-        if ($kind eq 'related_collection') {
-            my ($association, $fields, $options) = @$arguments;
+        if ( $kind eq 'related_collection' ) {
+            my ( $association, $fields, $options ) = @$arguments;
             $options = {} unless ref($options) eq 'HASH';
             return (
-                (map {
-                    !ref($_) ? "$association.$_"
-                        # A nested collection's association is relative to this one.
-                        : $_->{expression}->kind eq 'related_collection'
-                            ? (map { "$association.$_" } $class->field_references($_->{expression}))
-                        : $class->field_references($_->{expression})
-                } @{ref($fields) eq 'ARRAY' ? $fields : []}),
-                (map { "$association.$_->[0]" }
-                    @{$options->{filters} // []}, @{$options->{order_by} // []}),
+                (
+                    map {
+                        !ref($_)
+                          ? "$association.$_"
+
+                    # A nested collection's association is relative to this one.
+                          : $_->{expression}->kind eq 'related_collection'
+                          ? ( map { "$association.$_" }
+                              $class->field_references( $_->{expression} ) )
+                          : $class->field_references( $_->{expression} )
+                    } @{ ref($fields) eq 'ARRAY' ? $fields : [] }
+                ),
+                (
+                    map { "$association.$_->[0]" }
+                      @{ $options->{filters} // [] },
+                    @{ $options->{order_by} // [] }
+                ),
             );
         }
         return map { $class->field_references($_) } @$arguments;
     }
-    return map { $class->field_references($_) } @$value if ref($value) eq 'ARRAY';
-    return map { $class->field_references($value->{$_}) } sort keys %$value if ref($value) eq 'HASH';
+    return map { $class->field_references($_) } @$value
+      if ref($value) eq 'ARRAY';
+    return map { $class->field_references( $value->{$_} ) } sort keys %$value
+      if ref($value) eq 'HASH';
     return ();
 }
 
 sub _filter_field {
     my ($field) = @_;
-    Selecto::Error->throw('invalid_query', 'filter field must be a governed field name')
-        unless defined($field) && !ref($field)
-            && "$field" =~ /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
+    Selecto::Error->throw( 'invalid_query',
+        'filter field must be a governed field name' )
+      unless defined($field)
+      && !ref($field)
+      && "$field" =~ /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
     return "$field";
 }
 
 sub _binary {
-    my ($class, $kind, $field, $value) = @_;
+    my ( $class, $kind, $field, $value ) = @_;
+
     # A binary comparison normally binds its right-hand value as a literal.
     # Preserve an explicit expression there, though, so domains can safely
     # compare two governed fields (for example, id <> parent_id).
-    my $right = blessed($value) && $value->isa(__PACKAGE__)
-        ? $value
-        : $class->literal($value);
-    return $class->new($kind, $class->_operand($field), $right);
+    my $right =
+      blessed($value) && $value->isa(__PACKAGE__)
+      ? $value
+      : $class->literal($value);
+    return $class->new( $kind, $class->_operand($field), $right );
 }
 
 sub _operand {
-    my ($class, $value) = @_;
+    my ( $class, $value ) = @_;
     return $value if blessed($value) && $value->isa('Selecto::Expression');
     return $class->field($value);
 }
 
 sub _known_options {
-    my ($options, $allowed, $label) = @_;
-    my %allowed = map { $_ => 1 } @$allowed;
+    my ( $options, $allowed, $label ) = @_;
+    my %allowed = map       { $_ => 1 } @$allowed;
     my @unknown = sort grep { !$allowed{$_} } keys %$options;
     Selecto::Error->throw(
         'invalid_query',
         "$label contains unsupported options",
-        {keys => \@unknown},
+        { keys => \@unknown },
     ) if @unknown;
 }
 
 sub as {
-    my ($self, $name) = @_;
-    my ($bytes, $nodes, $depth) = Selecto::OperationBudget->new(code => 'invalid_query')->check_composed_tree(
-        $self, label => 'expression alias', allowed_classes => ['Selecto::Expression']);
+    my ( $self, $name ) = @_;
+    my ( $bytes, $nodes, $depth ) =
+      Selecto::OperationBudget->new( code => 'invalid_query' )
+      ->check_composed_tree(
+        $self,
+        label           => 'expression alias',
+        allowed_classes => ['Selecto::Expression']
+      );
     my $copy = bless {
         kind       => $self->{kind},
-        arguments  => [map { _clone($_) } @{$self->{arguments}}],
+        arguments  => [ map { _clone($_) } @{ $self->{arguments} } ],
         alias_name => "$name",
-    }, ref($self);
+      },
+      ref($self);
     return $copy unless defined $depth;
+
     # The same record under another alias: the argument list's share of the
     # measure just taken, which counted this expression as the tree's root.
     use bytes;
-    return _measured($copy, $nodes - 3,
-        $bytes - _KEY_BYTES - length($self->{kind}) - length($self->{alias_name} // ''), $depth);
+    return _measured(
+        $copy,
+        $nodes - 3,
+        $bytes -
+          _KEY_BYTES -
+          length( $self->{kind} ) -
+          length( $self->{alias_name} // '' ),
+        $depth
+    );
 }
 
-sub kind       { return $_[0]->{kind}; }
-sub arguments  { return [map { ref($_) ? _clone($_) : $_ } @{$_[0]->{arguments}}]; }
+sub kind { return $_[0]->{kind}; }
+
+sub arguments {
+    return [ map { ref($_) ? _clone($_) : $_ } @{ $_[0]->{arguments} } ];
+}
 sub alias_name { return $_[0]->{alias_name}; }
 
 sub _clone {
     my ($value) = @_;
+
     # Scalars are copied inline; only references recurse.
-    return [map { ref($_) ? _clone($_) : $_ } @$value] if ref($value) eq 'ARRAY';
-    return { map { ($_ => ref($value->{$_}) ? _clone($value->{$_}) : $value->{$_}) } keys %$value } if ref($value) eq 'HASH';
+    return [ map { ref($_) ? _clone($_) : $_ } @$value ]
+      if ref($value) eq 'ARRAY';
+    return {
+        map {
+            (
+                $_ => ref( $value->{$_} )
+                ? _clone( $value->{$_} )
+                : $value->{$_}
+            )
+        } keys %$value
+    } if ref($value) eq 'HASH';
     return $value;
 }
 

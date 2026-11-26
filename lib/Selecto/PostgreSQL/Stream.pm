@@ -4,65 +4,91 @@ use 5.034;
 use strict;
 use warnings;
 use parent 'Selecto::Stream';
-use JSON::PP ();
-use Scalar::Util ();
+use JSON::PP       ();
+use Scalar::Util   ();
 use Selecto::Error ();
 
 my $SERIAL = 0;
+
 # Handles a stream holds in a read-only transaction of its own (AutoCommit was
 # on), and handles with a stream open at all, by the handle's identity: a clone
 # copies a handle's attributes and is not held for that. Selecto's own reads,
 # writes and streams on a held handle refuse (handle_owned_by_stream); hosts
 # such as selecto-perl-kit read %OWNED without sending anything.
-our (%OWNED, %STREAMING);
+our ( %OWNED, %STREAMING );
 
 sub new {
-    my ($class, %args) = @_;
+    my ( $class, %args ) = @_;
     my $adapter = $args{adapter};
-    my $dbh = $adapter->dbh;
-    my $key = Scalar::Util::refaddr($dbh);
-    Selecto::Error->throw('stream_busy', 'database handle already has an active bounded stream') if $STREAMING{$key};
-    # 'own' (AutoCommit on): a READ ONLY transaction of the stream's, rolled back
-    # at the close. 'host': the host's transaction, which the cursor ends with.
+    my $dbh     = $adapter->dbh;
+    my $key     = Scalar::Util::refaddr($dbh);
+    Selecto::Error->throw( 'stream_busy',
+        'database handle already has an active bounded stream' )
+      if $STREAMING{$key};
+
+   # 'own' (AutoCommit on): a READ ONLY transaction of the stream's, rolled back
+   # at the close. 'host': the host's transaction, which the cursor ends with.
     my $scope = $adapter->_read_guard_scope;
-    $adapter->_admit_hand_built($args{statement});
-    if ($scope eq 'host') {
-        $adapter->_refuse_hand_built_write($args{statement});
+    $adapter->_admit_hand_built( $args{statement} );
+    if ( $scope eq 'host' ) {
+        $adapter->_refuse_hand_built_write( $args{statement} );
         $adapter->_pg_require_utf8;
     }
-    my $locks = Scalar::Util::blessed($args{statement}) && $args{statement}{_selecto_row_lock} ? 1 : 0;
-    # Locks taken in a transaction rolled back at the close would protect nothing.
-    Selecto::Error->throw('query_rule_not_evaluable',
-        "a bounded stream that locks rows needs the host's transaction: begin one, then stream",
-        {reason => 'row_lock_needs_transaction'}) if $locks && $scope ne 'host';
-    my $fetch_size = int($args{fetch_size} // 1);
-    my $self = bless {adapter => $adapter, dbh => $dbh, key => $key, scope => $scope, pid => $$,
-        name => Selecto::SQL::_savepoint_name('selecto_stream_' . $$ . '_' . ++$SERIAL),
-        columns => $args{statement}->columns, closed => 0, buffer => [],
-        canonical_values => $args{canonical_values} ? 1 : 0}, $class;
+    my $locks = Scalar::Util::blessed( $args{statement} )
+      && $args{statement}{_selecto_row_lock} ? 1 : 0;
+
+  # Locks taken in a transaction rolled back at the close would protect nothing.
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+"a bounded stream that locks rows needs the host's transaction: begin one, then stream",
+        { reason => 'row_lock_needs_transaction' }
+    ) if $locks && $scope ne 'host';
+    my $fetch_size = int( $args{fetch_size} // 1 );
+    my $self       = bless {
+        adapter => $adapter,
+        dbh     => $dbh,
+        key     => $key,
+        scope   => $scope,
+        pid     => $$,
+        name    => Selecto::SQL::_savepoint_name(
+            'selecto_stream_' . $$ . '_' . ++$SERIAL
+        ),
+        columns          => $args{statement}->columns,
+        closed           => 0,
+        buffer           => [],
+        canonical_values => $args{canonical_values} ? 1 : 0
+    }, $class;
     $STREAMING{$key} = $self->{name};
     my $ok = eval {
-        if ($scope eq 'own') {
+        if ( $scope eq 'own' ) {
             $dbh->begin_work;
             $self->{began} = 1;
             $adapter->_pg_begin_read(0);
         }
-        my $declaration = $dbh->prepare("DECLARE $self->{name} NO SCROLL CURSOR WITHOUT HOLD FOR "
-            . $adapter->_query_transport_sql($args{statement}));
+        my $declaration = $dbh->prepare(
+            "DECLARE $self->{name} NO SCROLL CURSOR WITHOUT HOLD FOR "
+              . $adapter->_query_transport_sql( $args{statement} ) );
         die 'cursor declaration could not be prepared' unless $declaration;
-        defined($adapter->_execute_statement($declaration, $args{statement}->params)) or die 'cursor declaration failed';
+        defined(
+            $adapter->_execute_statement(
+                $declaration, $args{statement}->params
+            )
+        ) or die 'cursor declaration failed';
         $declaration->finish;
         $self->{declared} = 1;
-        # One FETCH result is all that libpq buffers, so fetch_size rows (default
-        # 1) bound DBD::Pg's result allocation. RowCacheSize alone cannot.
-        $self->{sth} = $dbh->prepare("FETCH FORWARD $fetch_size FROM $self->{name}")
-            or die 'cursor fetch could not be prepared';
+
+       # One FETCH result is all that libpq buffers, so fetch_size rows (default
+       # 1) bound DBD::Pg's result allocation. RowCacheSize alone cannot.
+        $self->{sth} =
+          $dbh->prepare("FETCH FORWARD $fetch_size FROM $self->{name}")
+          or die 'cursor fetch could not be prepared';
         1;
     };
     unless ($ok) {
         my $error = $adapter->normalize_error($@);
+
         # (Nothing but the stream's own statements ran since it began.)
-        $self->_finish(0, 'opening');
+        $self->_finish( 0, 'opening' );
         die $error;
     }
     $OWNED{$key} = 1 if $scope eq 'own';
@@ -71,37 +97,39 @@ sub new {
 
 sub next {
     my ($self) = @_;
-    return undef if $self->{closed};
-    return shift @{$self->{buffer}} if @{$self->{buffer}};
+    return undef                      if $self->{closed};
+    return shift @{ $self->{buffer} } if @{ $self->{buffer} };
     $self->_refuse_host_state;
     my $rows;
     my $ok = eval {
         require Selecto::QueryBudget;
-        Selecto::QueryBudget->before_blocking($self->{dbh});
+        Selecto::QueryBudget->before_blocking( $self->{dbh} );
         my $sth = $self->{sth};
-        defined($sth->execute) or die 'cursor fetch failed';
-        $self->{types} //= [$self->{adapter}->_column_types($sth)];
+        defined( $sth->execute ) or die 'cursor fetch failed';
+        $self->{types} //= [ $self->{adapter}->_column_types($sth) ];
         $rows = $sth->fetchall_arrayref;
         die 'cursor row fetch failed' if !$rows || $sth->err;
         $sth->finish;
-        $self->{adapter}->_decode_rows($rows, $self->{types}) if $self->{canonical_values};
+        $self->{adapter}->_decode_rows( $rows, $self->{types} )
+          if $self->{canonical_values};
         1;
     };
     unless ($ok) {
-        # (Read first, the failure before the handle's state: an eval resets $@, and
-        # the cleanup clears the handle's error.)
+
+    # (Read first, the failure before the handle's state: an eval resets $@, and
+    # the cleanup clears the handle's error.)
         my $error = $self->{adapter}->normalize_error($@);
         $self->{on_failure}->($error) if $self->{on_failure};
         my $state = eval { $self->{dbh}->state } // '';
-        $self->_finish(0, $state);
+        $self->_finish( 0, $state );
         die $error;
     }
-    if (!@$rows) {
+    if ( !@$rows ) {
         $self->close;
         return undef;
     }
     $self->{buffer} = $rows;
-    return shift @{$self->{buffer}};
+    return shift @{ $self->{buffer} };
 }
 
 sub close {
@@ -139,37 +167,63 @@ sub _refuse_host_state {
 # transaction is the host's to roll back). $failed is the SQLSTATE of the
 # stream's own failure, if any. Returns an error, or undef.
 sub _finish {
-    my ($self, $close_cursor, $failed) = @_;
+    my ( $self, $close_cursor, $failed ) = @_;
     $self->{closed} = 1;
     my $dbh = $self->{dbh};
-    my $statement_error = Selecto::Stream::_finish_statement($self->{sth}, $dbh);
-    delete $OWNED{$self->{key}};
-    delete $STREAMING{$self->{key}};
+    my $statement_error =
+      Selecto::Stream::_finish_statement( $self->{sth}, $dbh );
+    delete $OWNED{ $self->{key} };
+    delete $STREAMING{ $self->{key} };
     return $statement_error if $statement_error;
     return undef unless eval { $dbh->{Active} };
-    if ($self->{scope} eq 'own') {
+
+    if ( $self->{scope} eq 'own' ) {
         return undef unless $self->{began};
         my $own = $self->_own_transaction($failed);
-        return Selecto::Error->new(code => 'transaction_state_unsafe',
-            message => 'the host took over the connection while the stream was open; its transaction was left alone',
-            details => {state => 'ownership_lost'}) unless $own;
-        return undef if $own eq '1' && eval { local $dbh->{PrintError} = 0; local $dbh->{RaiseError} = 1; $dbh->rollback; 1 };
-        # A transaction that cannot be ended, or proven its own, is not left for
-        # the host to commit: the connection goes.
-        # (A cancel on the ROLLBACK itself leaves DBI no SQLSTATE: its message says so.)
-        my $cancelled = (grep { ($_ // '') eq '57014' } $failed, $self->{check_state}, eval { $dbh->state })
-            || (eval { $dbh->errstr } // '') =~ /canceling statement due to (?:user request|statement timeout)/;
+        return Selecto::Error->new(
+            code    => 'transaction_state_unsafe',
+            message =>
+'the host took over the connection while the stream was open; its transaction was left alone',
+            details => { state => 'ownership_lost' }
+        ) unless $own;
+        return undef if $own eq '1' && eval {
+            local $dbh->{PrintError} = 0;
+            local $dbh->{RaiseError} = 1;
+            $dbh->rollback;
+            1;
+        };
+
+# A transaction that cannot be ended, or proven its own, is not left for
+# the host to commit: the connection goes.
+# (A cancel on the ROLLBACK itself leaves DBI no SQLSTATE: its message says so.)
+        my $cancelled = (
+            grep { ( $_ // '' ) eq '57014' } $failed,
+            $self->{check_state}, eval { $dbh->state }
+          )
+          || ( eval { $dbh->errstr } // '' ) =~
+          /canceling statement due to (?:user request|statement timeout)/;
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-        return Selecto::Error->new(code => 'stream_cleanup_failed',
-            message => 'the stream could not end its transaction: the connection was closed',
-            details => {connection_closed => JSON::PP::true, ($cancelled ? (category => 'query_canceled') : ())});
+        return Selecto::Error->new(
+            code    => 'stream_cleanup_failed',
+            message =>
+'the stream could not end its transaction: the connection was closed',
+            details => {
+                connection_closed => JSON::PP::true,
+                ( $cancelled ? ( category => 'query_canceled' ) : () )
+            }
+        );
     }
-    return undef unless $close_cursor && $self->{declared} && (eval { $dbh->pg_ping } // 0) == 3;
+    return undef
+      unless $close_cursor
+      && $self->{declared}
+      && ( eval { $dbh->pg_ping } // 0 ) == 3;
     my $ok = eval {
         local $dbh->{PrintError} = 0;
         local $dbh->{RaiseError} = 1;
         my ($open) = $dbh->selectrow_array(
-            q{SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_catalog.=) $1}, undef, $self->{name});
+q{SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_catalog.=) $1},
+            undef, $self->{name}
+        );
         $dbh->do("CLOSE $self->{name}") if $open;
         1;
     };
@@ -183,7 +237,7 @@ sub _finish {
 # during the opening nothing else can have run. 'unknown' when the check itself
 # fails (a cancel landing on it).
 sub _own_transaction {
-    my ($self, $failed) = @_;
+    my ( $self, $failed ) = @_;
     my $dbh = $self->{dbh};
     return 1 if defined($failed) && $failed eq 'opening';
     return 0 if defined($failed) && $failed eq '34000';
@@ -194,12 +248,14 @@ sub _own_transaction {
     my $checked = eval {
         local $dbh->{PrintError} = 0;
         local $dbh->{RaiseError} = 1;
-        ($open) = $dbh->selectrow_array(q{SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_catalog.=) $1},
-            undef, $self->{name});
+        ($open) = $dbh->selectrow_array(
+q{SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_catalog.=) $1},
+            undef, $self->{name}
+        );
         1;
     };
     $self->{check_state} = eval { $dbh->state } unless $checked;
-    return 'unknown' unless $checked;
+    return 'unknown'                            unless $checked;
     return $open ? 1 : 0;
 }
 
@@ -208,9 +264,9 @@ sub _own_transaction {
 sub DESTROY {
     my ($self) = @_;
     return if ${^GLOBAL_PHASE} eq 'DESTRUCT' || $self->{closed};
-    if (defined($self->{pid}) && $self->{pid} != $$) {
-        delete $OWNED{$self->{key}};
-        delete $STREAMING{$self->{key}};
+    if ( defined( $self->{pid} ) && $self->{pid} != $$ ) {
+        delete $OWNED{ $self->{key} };
+        delete $STREAMING{ $self->{key} };
         $self->{closed} = 1;
         return;
     }
@@ -218,7 +274,9 @@ sub DESTROY {
     return if eval { $self->close; 1 };
     my $error = $@;
     warn 'Selecto bounded stream abandoned: '
-        . (Scalar::Util::blessed($error) && $error->can('message') ? $error->message : 'cleanup failed') . "\n";
+      . ( Scalar::Util::blessed($error)
+          && $error->can('message') ? $error->message : 'cleanup failed' )
+      . "\n";
 }
 
 1;

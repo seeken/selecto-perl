@@ -6,7 +6,7 @@ use warnings;
 use Selecto::Write::Expression ();
 
 sub new {
-    my ($class, @args) = @_;
+    my ( $class, @args ) = @_;
     require Selecto::Write::Builder;
     return Selecto::Write::Builder->new(@args);
 }
@@ -18,105 +18,160 @@ package Selecto::Write::Command;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed);
+use Scalar::Util   qw(blessed);
 use Selecto::Error ();
-use JSON::PP ();
+use JSON::PP       ();
 
 my %OPERATIONS = map { $_ => 1 } qw(insert update upsert delete);
 
 sub new {
-    my ($class, %args) = @_;
-    my $operation = defined($args{operation}) ? "$args{operation}" : '';
-    Selecto::Error->throw('invalid_write', "unsupported operation $operation") unless $OPERATIONS{$operation};
-    Selecto::Error->throw('invalid_write', 'relation must be a non-empty string')
-        unless defined($args{relation}) && !ref($args{relation}) && "$args{relation}" ne '';
+    my ( $class, %args ) = @_;
+    my $operation = defined( $args{operation} ) ? "$args{operation}" : '';
+    Selecto::Error->throw( 'invalid_write', "unsupported operation $operation" )
+      unless $OPERATIONS{$operation};
+    Selecto::Error->throw( 'invalid_write',
+        'relation must be a non-empty string' )
+      unless defined( $args{relation} )
+      && !ref( $args{relation} )
+      && "$args{relation}" ne '';
     my $assignments = $args{assignments} // {};
-    my $metadata = $args{metadata} // {};
-    Selecto::Error->throw('invalid_write', 'assignments must be an object') unless ref($assignments) eq 'HASH';
-    Selecto::Error->throw('invalid_write', 'metadata must be an object') unless ref($metadata) eq 'HASH';
+    my $metadata    = $args{metadata}    // {};
+    Selecto::Error->throw( 'invalid_write', 'assignments must be an object' )
+      unless ref($assignments) eq 'HASH';
+    Selecto::Error->throw( 'invalid_write', 'metadata must be an object' )
+      unless ref($metadata) eq 'HASH';
     return bless {
-        operation => $operation,
-        relation => "$args{relation}",
-        assignments => { map { ("$_", ref($assignments->{$_}) ? _clone($assignments->{$_}) : $assignments->{$_}) } keys %$assignments },
-        predicate => $args{predicate},
-        scope_predicate => $args{scope_predicate},
+        operation   => $operation,
+        relation    => "$args{relation}",
+        assignments => {
+            map {
+                (
+                    "$_",
+                    ref( $assignments->{$_} )
+                    ? _clone( $assignments->{$_} )
+                    : $assignments->{$_}
+                )
+            } keys %$assignments
+        },
+        predicate         => $args{predicate},
+        scope_predicate   => $args{scope_predicate},
         query_enforcement => $args{query_enforcement},
-        expected_count => exists($args{expected_count}) ? $args{expected_count} : 1,
-        metadata => { map { ("$_", ref($metadata->{$_}) ? _clone($metadata->{$_}) : $metadata->{$_}) } keys %$metadata },
-        foreign_key_guards => _clone($args{foreign_key_guards} // []),
+        expected_count    => exists( $args{expected_count} )
+        ? $args{expected_count}
+        : 1,
+        metadata => {
+            map {
+                (
+                    "$_",
+                    ref( $metadata->{$_} )
+                    ? _clone( $metadata->{$_} )
+                    : $metadata->{$_}
+                )
+            } keys %$metadata
+        },
+        foreign_key_guards => _clone( $args{foreign_key_guards} // [] ),
     }, $class;
 }
 
-sub operation      { return $_[0]->{operation}; }
-sub relation       { return $_[0]->{relation}; }
-sub assignments    { my $own = $_[0]->{assignments}; return { map { ($_ => ref($own->{$_}) ? _clone($own->{$_}) : $own->{$_}) } keys %$own }; }
-sub predicate      { return $_[0]->{predicate}; }
-sub scope_predicate { return $_[0]->{scope_predicate}; }
+sub operation { return $_[0]->{operation}; }
+sub relation  { return $_[0]->{relation}; }
+
+sub assignments {
+    my $own = $_[0]->{assignments};
+    return {
+        map { ( $_ => ref( $own->{$_} ) ? _clone( $own->{$_} ) : $own->{$_} ) }
+          keys %$own
+    };
+}
+sub predicate         { return $_[0]->{predicate}; }
+sub scope_predicate   { return $_[0]->{scope_predicate}; }
 sub query_enforcement { return $_[0]->{query_enforcement}; }
-sub expected_count { return $_[0]->{expected_count}; }
-sub metadata       { my $own = $_[0]->{metadata}; return { map { ($_ => ref($own->{$_}) ? _clone($own->{$_}) : $own->{$_}) } keys %$own }; }
+sub expected_count    { return $_[0]->{expected_count}; }
+
+sub metadata {
+    my $own = $_[0]->{metadata};
+    return {
+        map { ( $_ => ref( $own->{$_} ) ? _clone( $own->{$_} ) : $own->{$_} ) }
+          keys %$own
+    };
+}
+
 # Existence guards for referenced parent rows. Selecto::Engine sets them while
 # governing a write (TW-05); adapters compile them into the statement.
-sub foreign_key_guards { return _clone($_[0]->{foreign_key_guards}); }
+sub foreign_key_guards { return _clone( $_[0]->{foreign_key_guards} ); }
 
 # A copy with some fields replaced. new() deep-copies every field once, so the
 # copy owns its state exactly as before; reading this object's own fields
 # directly avoids first deep-copying them through the accessors as well.
 sub _with {
-    my ($self, %changes) = @_;
+    my ( $self, %changes ) = @_;
     my $copy = ref($self)->new(
-        operation => $self->{operation},
-        relation => $self->{relation},
-        assignments => $self->{assignments},
-        predicate => $self->{predicate},
-        scope_predicate => $self->{scope_predicate},
-        query_enforcement => $self->{query_enforcement},
-        expected_count => $self->{expected_count},
-        metadata => $self->{metadata},
+        operation          => $self->{operation},
+        relation           => $self->{relation},
+        assignments        => $self->{assignments},
+        predicate          => $self->{predicate},
+        scope_predicate    => $self->{scope_predicate},
+        query_enforcement  => $self->{query_enforcement},
+        expected_count     => $self->{expected_count},
+        metadata           => $self->{metadata},
         foreign_key_guards => $self->{foreign_key_guards},
         %changes,
     );
     require Selecto::Write::HostFields;
-    return Selecto::Write::HostFields->inherit($self, $copy);
+    return Selecto::Write::HostFields->inherit( $self, $copy );
 }
 
-sub row_revision { return $_[0]->with_metadata({%{$_[0]->metadata}, row_revision => $_[1]}); }
+sub row_revision {
+    return $_[0]
+      ->with_metadata( { %{ $_[0]->metadata }, row_revision => $_[1] } );
+}
 
 sub with_query_enforcement {
-    my ($self, $evidence) = @_;
-    return $self->_with(query_enforcement => $evidence);
+    my ( $self, $evidence ) = @_;
+    return $self->_with( query_enforcement => $evidence );
 }
 
 sub with_assignments {
-    my ($self, $assignments) = @_;
-    return $self->_with(assignments => $assignments);
+    my ( $self, $assignments ) = @_;
+    return $self->_with( assignments => $assignments );
 }
 
 sub with_scope_predicate {
-    my ($self, $scope_predicate) = @_;
-    return $self->_with(scope_predicate => $scope_predicate);
+    my ( $self, $scope_predicate ) = @_;
+    return $self->_with( scope_predicate => $scope_predicate );
 }
 
 sub with_metadata {
-    my ($self, $metadata) = @_;
-    Selecto::Error->throw('invalid_write', 'metadata must be an object')
-        unless ref($metadata) eq 'HASH';
-    return $self->_with(metadata => $metadata);
+    my ( $self, $metadata ) = @_;
+    Selecto::Error->throw( 'invalid_write', 'metadata must be an object' )
+      unless ref($metadata) eq 'HASH';
+    return $self->_with( metadata => $metadata );
 }
 
 sub with_foreign_key_guards {
-    my ($self, $guards) = @_;
-    Selecto::Error->throw('invalid_write', 'foreign_key_guards must be an array')
-        unless ref($guards) eq 'ARRAY';
-    return $self->_with(foreign_key_guards => $guards);
+    my ( $self, $guards ) = @_;
+    Selecto::Error->throw( 'invalid_write',
+        'foreign_key_guards must be an array' )
+      unless ref($guards) eq 'ARRAY';
+    return $self->_with( foreign_key_guards => $guards );
 }
 
 sub _clone {
     my ($value) = @_;
+
     # Scalars are copied inline; only references recurse. Same result as
     # cloning every element, without a call per scalar.
-    return [map { ref($_) ? _clone($_) : $_ } @$value] if ref($value) eq 'ARRAY';
-    return { map { ($_ => ref($value->{$_}) ? _clone($value->{$_}) : $value->{$_}) } keys %$value } if ref($value) eq 'HASH';
+    return [ map { ref($_) ? _clone($_) : $_ } @$value ]
+      if ref($value) eq 'ARRAY';
+    return {
+        map {
+            (
+                $_ => ref( $value->{$_} )
+                ? _clone( $value->{$_} )
+                : $value->{$_}
+            )
+        } keys %$value
+    } if ref($value) eq 'HASH';
     return $value;
 }
 
@@ -125,28 +180,30 @@ package Selecto::Write::Batch;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed);
+use Scalar::Util   qw(blessed);
 use Selecto::Error ();
 
 sub new {
-    my ($class, @commands) = @_;
-    @commands = @{$commands[0]} if @commands == 1 && ref($commands[0]) eq 'ARRAY';
-    Selecto::Error->throw('invalid_write', 'batch must contain commands') unless @commands;
-    Selecto::Error->throw('invalid_write', 'batch contains a non-command')
-        if grep { !blessed($_) || !$_->isa('Selecto::Write::Command') } @commands;
+    my ( $class, @commands ) = @_;
+    @commands = @{ $commands[0] }
+      if @commands == 1 && ref( $commands[0] ) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_write', 'batch must contain commands' )
+      unless @commands;
+    Selecto::Error->throw( 'invalid_write', 'batch contains a non-command' )
+      if grep { !blessed($_) || !$_->isa('Selecto::Write::Command') } @commands;
     return bless { commands => [@commands] }, $class;
 }
 
-sub commands { return [@{$_[0]->{commands}}]; }
+sub commands { return [ @{ $_[0]->{commands} } ]; }
 
 package Selecto::Write::Graph;
 
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed reftype);
+use Scalar::Util          qw(blessed reftype);
 use Hash::Util::FieldHash qw(fieldhash);
-use Selecto::Error ();
+use Selecto::Error        ();
 
 # Original caller result intent is kept outside mutable graph metadata. Generated
 # binding keys may be added to native commands, but governance rechecks this
@@ -154,91 +211,132 @@ use Selecto::Error ();
 fieldhash my %PUBLIC_RETURNING;
 
 sub new {
-    my ($class, %args) = @_;
+    my ( $class, %args ) = @_;
     require Selecto::Domain::QueryContract;
-    my $metadata = Selecto::Domain::QueryContract->copy_declaration({value => $args{metadata} // {}})->{value};
-    Selecto::Error->throw('invalid_write_graph', 'graph metadata must be bounded plain informational data')
-        unless ref($metadata) eq 'HASH';
+    my $metadata = Selecto::Domain::QueryContract->copy_declaration(
+        { value => $args{metadata} // {} } )->{value};
+    Selecto::Error->throw( 'invalid_write_graph',
+        'graph metadata must be bounded plain informational data' )
+      unless ref($metadata) eq 'HASH';
     my $nodes = $args{nodes};
-    Selecto::Error->throw('invalid_write_graph', 'graph nodes must be a non-empty array')
-        unless ref($nodes) eq 'ARRAY' && @$nodes && @$nodes <= 1000;
+    Selecto::Error->throw( 'invalid_write_graph',
+        'graph nodes must be a non-empty array' )
+      unless ref($nodes) eq 'ARRAY' && @$nodes && @$nodes <= 1000;
 
-    my (%seen, %required_returning, %required_returning_seen, %public_returning);
+    my ( %seen, %required_returning, %required_returning_seen,
+        %public_returning );
     my @normalized;
-    for my $index (0 .. $#$nodes) {
+    for my $index ( 0 .. $#$nodes ) {
         my $node_spec = $nodes->[$index];
-        Selecto::Error->throw('invalid_write_graph', 'graph node must be an object')
-            unless ref($node_spec) eq 'HASH';
-        my $id = defined($node_spec->{id}) ? "$node_spec->{id}" : '';
-        Selecto::Error->throw('invalid_write_graph', 'graph node id must be unique and non-empty')
-            unless $id ne '' && !$seen{$id}++;
-        Selecto::Error->throw('invalid_write_graph', "graph node $id must contain a write command")
-            unless blessed($node_spec->{command}) && $node_spec->{command}->isa('Selecto::Write::Command');
+        Selecto::Error->throw( 'invalid_write_graph',
+            'graph node must be an object' )
+          unless ref($node_spec) eq 'HASH';
+        my $id = defined( $node_spec->{id} ) ? "$node_spec->{id}" : '';
+        Selecto::Error->throw( 'invalid_write_graph',
+            'graph node id must be unique and non-empty' )
+          unless $id ne '' && !$seen{$id}++;
+        Selecto::Error->throw( 'invalid_write_graph',
+            "graph node $id must contain a write command" )
+          unless blessed( $node_spec->{command} )
+          && $node_spec->{command}->isa('Selecto::Write::Command');
         my $reference = $node_spec->{reference_only} // 0;
-        Selecto::Error->throw('invalid_write_graph', 'reference_only must be an explicit boolean')
-            unless (!ref($reference) || JSON::PP::is_bool($reference)) && "$reference" =~ /\A[01]\z/;
-        Selecto::Error->throw('invalid_write_graph', 'read anchors require one empty update')
-            if $reference && ($node_spec->{command}->operation ne 'update'
-                || keys %{$node_spec->{command}->assignments}
-                || ($node_spec->{command}->expected_count // 0) != 1);
+        Selecto::Error->throw( 'invalid_write_graph',
+            'reference_only must be an explicit boolean' )
+          unless ( !ref($reference) || JSON::PP::is_bool($reference) )
+          && "$reference" =~ /\A[01]\z/;
+        Selecto::Error->throw( 'invalid_write_graph',
+            'read anchors require one empty update' )
+          if $reference
+          && ( $node_spec->{command}->operation ne 'update'
+            || keys %{ $node_spec->{command}->assignments }
+            || ( $node_spec->{command}->expected_count // 0 ) != 1 );
         my $bindings = $node_spec->{bindings} // [];
-        Selecto::Error->throw('invalid_write_graph', "graph node $id bindings must be an array")
-            unless ref($bindings) eq 'ARRAY';
-        Selecto::Error->throw('invalid_write_graph', 'graph root must not contain bindings')
-            if $index == 0 && @$bindings;
+        Selecto::Error->throw( 'invalid_write_graph',
+            "graph node $id bindings must be an array" )
+          unless ref($bindings) eq 'ARRAY';
+        Selecto::Error->throw( 'invalid_write_graph',
+            'graph root must not contain bindings' )
+          if $index == 0 && @$bindings;
+
         # A graph may contain independent writes. Bindings, when present, still
         # have to point to an earlier node and may never overwrite assignments.
         my $assignments = $node_spec->{command}->assignments;
         my %bound_fields;
         my @normalized_bindings = map {
             my $binding_spec = $_;
-            Selecto::Error->throw('invalid_write_graph', "graph node $id binding must be an object")
-                unless ref($binding_spec) eq 'HASH';
-            my $field = defined($binding_spec->{field}) ? "$binding_spec->{field}" : '';
-            my $from = defined($binding_spec->{from}) ? "$binding_spec->{from}" : '';
-            my $key = defined($binding_spec->{key}) ? "$binding_spec->{key}" : '';
-            Selecto::Error->throw('invalid_write_graph', "graph node $id binding requires field, from, and key")
-                unless $field ne '' && $from ne '' && $key ne '';
-            Selecto::Error->throw('invalid_write_graph', "graph node $id binding field and key must be identifiers")
-                unless $field =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
-                    && $key =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
-            Selecto::Error->throw('invalid_write_graph', "graph node $id binding source $from must be an earlier node")
-                unless exists($seen{$from}) && $from ne $id;
-            Selecto::Error->throw('invalid_write_graph', "graph node $id binds field $field more than once")
-                if $bound_fields{$field}++;
-            Selecto::Error->throw('invalid_write_graph', "graph node $id binding would overwrite assignment $field")
-                if exists $assignments->{$field};
-            my $scope_field = defined($binding_spec->{scope_field}) ? "$binding_spec->{scope_field}" : undef;
-            Selecto::Error->throw('invalid_write_graph', "graph node $id binding scope_field must equal field")
-                if defined($scope_field) && $scope_field ne $field;
-            if (!$required_returning_seen{$from}{$key}++) {
-                push @{$required_returning{$from}}, $key;
+            Selecto::Error->throw( 'invalid_write_graph',
+                "graph node $id binding must be an object" )
+              unless ref($binding_spec) eq 'HASH';
+            my $field =
+              defined( $binding_spec->{field} ) ? "$binding_spec->{field}" : '';
+            my $from =
+              defined( $binding_spec->{from} ) ? "$binding_spec->{from}" : '';
+            my $key =
+              defined( $binding_spec->{key} ) ? "$binding_spec->{key}" : '';
+            Selecto::Error->throw( 'invalid_write_graph',
+                "graph node $id binding requires field, from, and key" )
+              unless $field ne '' && $from ne '' && $key ne '';
+            Selecto::Error->throw( 'invalid_write_graph',
+                "graph node $id binding field and key must be identifiers" )
+              unless $field =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
+              && $key =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+            Selecto::Error->throw( 'invalid_write_graph',
+                "graph node $id binding source $from must be an earlier node" )
+              unless exists( $seen{$from} ) && $from ne $id;
+            Selecto::Error->throw( 'invalid_write_graph',
+                "graph node $id binds field $field more than once" )
+              if $bound_fields{$field}++;
+            Selecto::Error->throw( 'invalid_write_graph',
+                "graph node $id binding would overwrite assignment $field" )
+              if exists $assignments->{$field};
+            my $scope_field =
+              defined( $binding_spec->{scope_field} )
+              ? "$binding_spec->{scope_field}"
+              : undef;
+            Selecto::Error->throw( 'invalid_write_graph',
+                "graph node $id binding scope_field must equal field" )
+              if defined($scope_field) && $scope_field ne $field;
+
+            if ( !$required_returning_seen{$from}{$key}++ ) {
+                push @{ $required_returning{$from} }, $key;
             }
-            { field => $field, from => $from, key => $key, (defined($scope_field) ? (scope_field => $scope_field) : ()) };
+            {
+                field => $field,
+                from  => $from,
+                key   => $key,
+                (
+                    defined($scope_field) ? ( scope_field => $scope_field ) : ()
+                )
+            };
         } @$bindings;
         my $original_returning = $node_spec->{command}->metadata;
-        $public_returning{$id} = exists($original_returning->{returning})
-            ? Selecto::Domain::QueryContract->copy_declaration({value => $original_returning->{returning}})->{value}
-            : undef;
-        push @normalized, {
-            id => $id,
-            command => $node_spec->{command},
-            bindings => \@normalized_bindings,
+        $public_returning{$id} =
+          exists( $original_returning->{returning} )
+          ? Selecto::Domain::QueryContract->copy_declaration(
+            { value => $original_returning->{returning} } )->{value}
+          : undef;
+        push @normalized,
+          {
+            id             => $id,
+            command        => $node_spec->{command},
+            bindings       => \@normalized_bindings,
             reference_only => $reference ? 1 : 0,
-        };
+          };
     }
 
     # Every downstream binding key must be materialized by its source write.
     # Add those internal RETURNING fields without mutating the caller's command
     # or discarding explicitly requested result fields.
     for my $node (@normalized) {
-        my $required = $required_returning{$node->{id}} // [];
+        my $required = $required_returning{ $node->{id} } // [];
         next unless @$required;
-        my $metadata = $node->{command}->metadata;
+        my $metadata  = $node->{command}->metadata;
         my $returning = $metadata->{returning} // [];
-        Selecto::Error->throw('invalid_write', 'returning must be an array of field names')
-            unless ref($returning) eq 'ARRAY' && !grep { !defined($_) || ref($_) } @$returning;
-        my %returned = map { ("$_" => 1) } @$returning;
+        Selecto::Error->throw( 'invalid_write',
+            'returning must be an array of field names' )
+          unless ref($returning) eq 'ARRAY' && !grep { !defined($_) || ref($_) }
+          @$returning;
+        my %returned = map { ( "$_" => 1 ) } @$returning;
         $metadata->{returning} = [
             map { "$_" } @$returning,
             map { $returned{"$_"}++ ? () : "$_" } @$required,
@@ -246,72 +344,119 @@ sub new {
         $node->{command} = $node->{command}->with_metadata($metadata);
     }
     my $sets = $args{owned_sets} // [];
-    Selecto::Error->throw('invalid_write_graph', 'owned_sets must be a bounded array')
-        unless ref($sets) eq 'ARRAY' && @$sets <= 1000;
-    my (%set_seen, @sets);
+    Selecto::Error->throw( 'invalid_write_graph',
+        'owned_sets must be a bounded array' )
+      unless ref($sets) eq 'ARRAY' && @$sets <= 1000;
+    my ( %set_seen, @sets );
     for my $set (@$sets) {
-        Selecto::Error->throw('invalid_write_graph', 'owned set must declare parent, relationship, nodes and delete_missing')
-            unless ref($set) eq 'HASH'
-                && !grep { !/\A(?:parent|relationship|nodes|delete_missing)\z/ } keys %$set;
-        my ($parent, $relationship) = @{$set}{qw(parent relationship)};
-        Selecto::Error->throw('invalid_write_graph', 'owned set parent and relationship must be declared names')
-            unless defined($parent) && !ref($parent) && $seen{$parent}
-                && defined($relationship) && !ref($relationship)
-                && $relationship =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
-                && !$set_seen{"$parent/$relationship"}++;
-        Selecto::Error->throw('invalid_write_graph', 'owned set nodes must be distinct existing child ids')
-            unless ref($set->{nodes}) eq 'ARRAY' && @{$set->{nodes}} <= 1000;
+        Selecto::Error->throw( 'invalid_write_graph',
+'owned set must declare parent, relationship, nodes and delete_missing'
+          )
+          unless ref($set) eq 'HASH'
+          && !grep { !/\A(?:parent|relationship|nodes|delete_missing)\z/ }
+          keys %$set;
+        my ( $parent, $relationship ) = @{$set}{qw(parent relationship)};
+        Selecto::Error->throw( 'invalid_write_graph',
+            'owned set parent and relationship must be declared names' )
+          unless defined($parent)
+          && !ref($parent)
+          && $seen{$parent}
+          && defined($relationship)
+          && !ref($relationship)
+          && $relationship =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
+          && !$set_seen{"$parent/$relationship"}++;
+        Selecto::Error->throw( 'invalid_write_graph',
+            'owned set nodes must be distinct existing child ids' )
+          unless ref( $set->{nodes} ) eq 'ARRAY' && @{ $set->{nodes} } <= 1000;
         my %members;
-        Selecto::Error->throw('invalid_write_graph', 'owned set nodes must be distinct existing child ids')
-            if grep { !defined($_) || ref($_) || !$seen{$_} || $_ eq $parent || $members{$_}++ }
-                @{$set->{nodes}};
-        Selecto::Error->throw('invalid_write_graph', 'owned set requires explicit delete_missing')
-            unless defined($set->{delete_missing}) && (!ref($set->{delete_missing})
-                || JSON::PP::is_bool($set->{delete_missing}))
-                && "$set->{delete_missing}" eq '1';
-        push @sets, {parent => "$parent", relationship => "$relationship",
-            nodes => [@{$set->{nodes}}], delete_missing => 1};
+        Selecto::Error->throw( 'invalid_write_graph',
+            'owned set nodes must be distinct existing child ids' )
+          if grep {
+                !defined($_)
+              || ref($_)
+              || !$seen{$_}
+              || $_ eq $parent
+              || $members{$_}++
+          } @{ $set->{nodes} };
+        Selecto::Error->throw( 'invalid_write_graph',
+            'owned set requires explicit delete_missing' )
+          unless defined( $set->{delete_missing} )
+          && ( !ref( $set->{delete_missing} )
+            || JSON::PP::is_bool( $set->{delete_missing} ) )
+          && "$set->{delete_missing}" eq '1';
+        push @sets,
+          {
+            parent         => "$parent",
+            relationship   => "$relationship",
+            nodes          => [ @{ $set->{nodes} } ],
+            delete_missing => 1
+          };
     }
-    my $self = bless { nodes => \@normalized, owned_sets => \@sets, metadata => $metadata }, $class;
+    my $self = bless {
+        nodes      => \@normalized,
+        owned_sets => \@sets,
+        metadata   => $metadata
+    }, $class;
     $PUBLIC_RETURNING{$self} = \%public_returning;
     return $self;
 }
 
 sub public_returning {
-    my ($self, $id) = @_;
-    Selecto::Error->throw('invalid_write_graph', 'public returning requires a constructed graph and declared node')
-        unless exists($PUBLIC_RETURNING{$self}) && defined($id) && !defined(reftype($id))
-            && exists($PUBLIC_RETURNING{$self}{$id});
+    my ( $self, $id ) = @_;
+    Selecto::Error->throw( 'invalid_write_graph',
+        'public returning requires a constructed graph and declared node' )
+      unless exists( $PUBLIC_RETURNING{$self} )
+      && defined($id)
+      && !defined( reftype($id) )
+      && exists( $PUBLIC_RETURNING{$self}{$id} );
     require Selecto::Domain::QueryContract;
-    return Selecto::Domain::QueryContract->copy_declaration({value => $PUBLIC_RETURNING{$self}{$id}})->{value};
+    return Selecto::Domain::QueryContract->copy_declaration(
+        { value => $PUBLIC_RETURNING{$self}{$id} } )->{value};
 }
 
 sub metadata {
     require Selecto::Domain::QueryContract;
-    return Selecto::Domain::QueryContract->copy_declaration({value => $_[0]->{metadata} // {}})->{value};
+    return Selecto::Domain::QueryContract->copy_declaration(
+        { value => $_[0]->{metadata} // {} } )->{value};
 }
+
 sub validate {
     my ($self) = @_;
     my $nodes = $self->nodes;
     for my $node (@$nodes) {
-        my $metadata = $node->{command}->metadata;
-        my $returning = $self->public_returning($node->{id});
-        if (defined($returning)) { $metadata->{returning} = $returning }
-        else { delete $metadata->{returning} }
+        my $metadata  = $node->{command}->metadata;
+        my $returning = $self->public_returning( $node->{id} );
+        if ( defined($returning) ) { $metadata->{returning} = $returning }
+        else                       { delete $metadata->{returning} }
         $node->{command} = $node->{command}->with_metadata($metadata);
     }
-    return __PACKAGE__->new(nodes => $nodes, owned_sets => $self->owned_sets, metadata => $self->metadata);
+    return __PACKAGE__->new(
+        nodes      => $nodes,
+        owned_sets => $self->owned_sets,
+        metadata   => $self->metadata
+    );
 }
 
 sub owned_sets {
-    return [map {{%$_, nodes => [@{$_->{nodes}}]}} @{$_[0]->{owned_sets} // []}];
+    return [
+        map {
+            { %$_, nodes => [ @{ $_->{nodes} } ] }
+        } @{ $_[0]->{owned_sets} // [] }
+    ];
 }
 
 sub nodes {
-    return [map {{
-        %{$_},
-        bindings => [map {{%$_}} @{$_->{bindings}}],
-    }} @{$_[0]->{nodes}}];
+    return [
+        map {
+            {
+                %{$_}, bindings => [
+                    map {
+                        { %$_ }
+                    } @{ $_->{bindings} }
+                ],
+            }
+        } @{ $_[0]->{nodes} }
+    ];
 }
 
 package Selecto::Write::Graph::Result;
@@ -320,10 +465,10 @@ use 5.034;
 use strict;
 use warnings;
 
-sub new { my ($class, %args) = @_; return bless { %args }, $class; }
-sub nodes { return { %{$_[0]->{nodes} // {}} }; }
-sub root  { return $_[0]->{root}; }
-sub metadata { return {%{$_[0]->{metadata} // {}}}; }
+sub new      { my ( $class, %args ) = @_; return bless {%args}, $class; }
+sub nodes    { return { %{ $_[0]->{nodes} // {} } }; }
+sub root     { return $_[0]->{root}; }
+sub metadata { return { %{ $_[0]->{metadata} // {} } }; }
 
 package Selecto::Write::Result;
 
@@ -332,24 +477,33 @@ use strict;
 use warnings;
 
 sub new {
-    my ($class, %args) = @_;
+    my ( $class, %args ) = @_;
     require Selecto::Domain::QueryContract;
-    my $metadata = Selecto::Domain::QueryContract->copy_declaration({value => $args{metadata} // {}})->{value};
-    Selecto::Error->throw('invalid_write', 'result metadata must be a bounded plain object') unless ref($metadata) eq 'HASH';
+    my $metadata = Selecto::Domain::QueryContract->copy_declaration(
+        { value => $args{metadata} // {} } )->{value};
+    Selecto::Error->throw( 'invalid_write',
+        'result metadata must be a bounded plain object' )
+      unless ref($metadata) eq 'HASH';
     return bless { %args, metadata => $metadata }, $class;
 }
+
 sub metadata {
     require Selecto::Domain::QueryContract;
-    return Selecto::Domain::QueryContract->copy_declaration({value => $_[0]->{metadata} // {}})->{value};
+    return Selecto::Domain::QueryContract->copy_declaration(
+        { value => $_[0]->{metadata} // {} } )->{value};
 }
-sub operation { return $_[0]->{operation}; }
+sub operation     { return $_[0]->{operation}; }
 sub affected_rows { return $_[0]->{affected_rows}; }
-sub values { return { %{$_[0]->{values} // {}} }; }
+sub values        { return { %{ $_[0]->{values} // {} } }; }
+
 sub to_hash {
     my ($self) = @_;
-    my $value = { operation => $self->{operation}, affected_rows => $self->{affected_rows} };
-    $value->{values} = $self->values if keys %{$self->{values} // {}};
-    $value->{metadata} = $self->metadata if keys %{$self->{metadata} // {}};
+    my $value = {
+        operation     => $self->{operation},
+        affected_rows => $self->{affected_rows}
+    };
+    $value->{values}   = $self->values   if keys %{ $self->{values}   // {} };
+    $value->{metadata} = $self->metadata if keys %{ $self->{metadata} // {} };
     return $value;
 }
 

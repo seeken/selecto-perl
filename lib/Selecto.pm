@@ -6,51 +6,51 @@ use warnings;
 
 our $VERSION = '0.5.0';
 
-use Selecto::Adapter ();
-use Selecto::Adapter::Registry ();
-use Selecto::Action ();
-use Selecto::API ();
-use Selecto::API::ResultFormatter ();
-use Selecto::CoDomain ();
-use Selecto::DataRules ();
-use Selecto::Domain ();
-use Selecto::Domain::DSL ();
-use Selecto::Domain::Overlay ();
-use Selecto::Domain::Ref ();
-use Selecto::Domain::Registry ();
-use Selecto::Document::Engine ();
-use Selecto::Document::Integer ();
-use Selecto::Document::Missing ();
-use Selecto::Document::Plan ();
+use Selecto::Adapter                ();
+use Selecto::Adapter::Registry      ();
+use Selecto::Action                 ();
+use Selecto::API                    ();
+use Selecto::API::ResultFormatter   ();
+use Selecto::CoDomain               ();
+use Selecto::DataRules              ();
+use Selecto::Domain                 ();
+use Selecto::Domain::DSL            ();
+use Selecto::Domain::Overlay        ();
+use Selecto::Domain::Ref            ();
+use Selecto::Domain::Registry       ();
+use Selecto::Document::Engine       ();
+use Selecto::Document::Integer      ();
+use Selecto::Document::Missing      ();
+use Selecto::Document::Plan         ();
 use Selecto::Document::ShapeRelease ();
-use Selecto::Engine ();
-use Selecto::Error ();
-use Selecto::Expression ();
-use Selecto::FieldPolicy ();
-use Selecto::Files ();
-use Selecto::Query ();
-use Selecto::QueryEnforcement ();
-use Selecto::QueryLibrary ();
-use Selecto::SQL ();
-use Selecto::Statement ();
-use Selecto::Stream ();
-use Selecto::Write ();
-use Selecto::Write::Expression ();
+use Selecto::Engine                 ();
+use Selecto::Error                  ();
+use Selecto::Expression             ();
+use Selecto::FieldPolicy            ();
+use Selecto::Files                  ();
+use Selecto::Query                  ();
+use Selecto::QueryEnforcement       ();
+use Selecto::QueryLibrary           ();
+use Selecto::SQL                    ();
+use Selecto::Statement              ();
+use Selecto::Stream                 ();
+use Selecto::Write                  ();
+use Selecto::Write::Expression      ();
 
 sub adapter {
-    my ($class, $name, %args) = @_;
-    return Selecto::Adapter::Registry->default->build($name, %args);
+    my ( $class, $name, %args ) = @_;
+    return Selecto::Adapter::Registry->default->build( $name, %args );
 }
 
 sub available_adapters { return Selecto::Adapter::Registry->default->names; }
 
 sub domain_registry {
-    my ($class, %args) = @_;
+    my ( $class, %args ) = @_;
     return Selecto::Domain::Registry->new(%args);
 }
 
 sub engine_registered {
-    my ($class, %args) = @_;
+    my ( $class, %args ) = @_;
     return Selecto::Engine->from_registry(%args);
 }
 

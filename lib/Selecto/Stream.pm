@@ -3,65 +3,73 @@ package Selecto::Stream;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed);
-use JSON::PP ();
+use Scalar::Util   qw(blessed);
+use JSON::PP       ();
 use Selecto::Error ();
 
 sub new {
-    my ($class, %args) = @_;
-    Selecto::Error->throw('invalid_stream', 'stream requires a DBI statement handle')
-        unless blessed($args{sth});
-    Selecto::Error->throw('invalid_stream', 'stream columns and types must be arrays')
-        unless ref($args{columns}) eq 'ARRAY' && ref($args{types}) eq 'ARRAY';
-    Selecto::Error->throw('invalid_stream', 'stream decoder and error normalizer must be callbacks')
-        unless ref($args{decode}) eq 'CODE' && ref($args{normalize_error}) eq 'CODE';
+    my ( $class, %args ) = @_;
+    Selecto::Error->throw( 'invalid_stream',
+        'stream requires a DBI statement handle' )
+      unless blessed( $args{sth} );
+    Selecto::Error->throw( 'invalid_stream',
+        'stream columns and types must be arrays' )
+      unless ref( $args{columns} ) eq 'ARRAY' && ref( $args{types} ) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_stream',
+        'stream decoder and error normalizer must be callbacks' )
+      unless ref( $args{decode} ) eq 'CODE'
+      && ref( $args{normalize_error} ) eq 'CODE';
     return bless {
-        sth => $args{sth},
-        dbh => $args{dbh},
-        columns => [@{$args{columns}}],
-        types => [@{$args{types}}],
-        decode => $args{decode},
+        sth             => $args{sth},
+        dbh             => $args{dbh},
+        columns         => [ @{ $args{columns} } ],
+        types           => [ @{ $args{types} } ],
+        decode          => $args{decode},
         normalize_error => $args{normalize_error},
-        closed => 0,
+        closed          => 0,
     }, $class;
 }
 
 sub next {
     my ($self) = @_;
     return undef if $self->{closed};
-    my (@row, $available, $decoded);
+    my ( @row, $available, $decoded );
     my $ok = eval {
         @row = $self->{sth}->fetchrow_array;
-        die 'database stream fetch failed' if !@row && eval { $self->{sth}->err };
+        die 'database stream fetch failed'
+          if !@row && eval { $self->{sth}->err };
         $available = @row ? 1 : 0;
-        $decoded = [map {
-            $self->{decode}->($row[$_], $self->{types}[$_])
-        } 0 .. $#row] if $available;
+        $decoded =
+          [ map { $self->{decode}->( $row[$_], $self->{types}[$_] ) }
+              0 .. $#row ]
+          if $available;
         1;
     };
-    if (!$ok) {
+    if ( !$ok ) {
+
         # Normalize before close, which clears the handle's SQLSTATE.
         my $error = $self->{normalize_error}->($@);
         $self->{on_failure}->($error) if $self->{on_failure};
+
         # A primary exception keeps its identity even if finishing also fails.
         # close quarantines the connection before reporting that second error.
         eval { $self->close };
         die $error;
     }
-    if (!$available) {
+    if ( !$available ) {
         $self->close;
         return undef;
     }
     return $decoded;
 }
 
-sub columns { return [@{$_[0]->{columns}}]; }
+sub columns { return [ @{ $_[0]->{columns} } ]; }
 sub closed  { return $_[0]->{closed} ? 1 : 0; }
 
 sub close {
     my ($self) = @_;
     return $self if $self->{closed};
-    my $error = _finish_statement($self->{sth}, $self->{dbh});
+    my $error = _finish_statement( $self->{sth}, $self->{dbh} );
     $self->{closed} = 1;
     if ($error) {
         $self->{on_failure}->($error) if $self->{on_failure};
@@ -71,16 +79,24 @@ sub close {
 }
 
 sub _finish_statement {
-    my ($sth, $dbh) = @_;
+    my ( $sth, $dbh ) = @_;
     return undef unless $sth && $sth->can('finish');
     return undef if eval { $sth->finish or die 'statement finish failed'; 1 };
+
     # Never hand a connection with a pending or uncertain result back to its
     # owner as usable. Disconnecting also ends any outstanding transaction.
     $dbh //= eval { $sth->{Database} };
-    eval { local $dbh->{PrintError} = 0; $dbh->disconnect } if blessed($dbh) && $dbh->can('disconnect');
-    return Selecto::Error->new(code => 'stream_cleanup_failed',
+    eval { local $dbh->{PrintError} = 0; $dbh->disconnect }
+      if blessed($dbh) && $dbh->can('disconnect');
+    return Selecto::Error->new(
+        code    => 'stream_cleanup_failed',
         message => 'the statement could not be closed; discard its connection',
-        details => {connection_closed => $dbh && !eval { $dbh->{Active} } ? JSON::PP::true : JSON::PP::false});
+        details => {
+              connection_closed => $dbh && !eval { $dbh->{Active} }
+            ? JSON::PP::true
+            : JSON::PP::false
+        }
+    );
 }
 
 sub DESTROY {

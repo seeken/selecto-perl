@@ -3,112 +3,147 @@ package Selecto::InsertAdmission;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed looks_like_number reftype);
+use Scalar::Util   qw(blessed looks_like_number reftype);
 use Selecto::Error ();
 
 # The standalone QueryEnforcement scalar evaluator has a portable, untyped
 # contract. Governed insert admission instead validates domain-typed scalars,
 # then asks an adapter to compare a prospective row using actual storage types.
 sub prepare {
-    my ($class, $predicate, $assignments, $types) = @_;
-    my (%values, %used);
+    my ( $class, $predicate, $assignments, $types ) = @_;
+    my ( %values, %used );
     my @pending = ($predicate);
-    while (my $expression = pop @pending) {
-        _unsupported() unless blessed($expression) && $expression->isa('Selecto::Expression');
+    while ( my $expression = pop @pending ) {
+        _unsupported()
+          unless blessed($expression)
+          && $expression->isa('Selecto::Expression');
         my $kind = $expression->kind;
         my $args = $expression->arguments;
-        if ($kind eq 'and' || $kind eq 'or') {
-            _unsupported() unless ref($args->[0]) eq 'ARRAY' && @{$args->[0]};
-            push @pending, @{$args->[0]};
+        if ( $kind eq 'and' || $kind eq 'or' ) {
+            _unsupported()
+              unless ref( $args->[0] ) eq 'ARRAY' && @{ $args->[0] };
+            push @pending, @{ $args->[0] };
             next;
         }
-        if ($kind eq 'not') { push @pending, $args->[0]; next; }
-        _unsupported() unless $kind =~ /\A(?:eq|ne|gt|gte|lt|lte|in|is_null|not_null)\z/;
+        if ( $kind eq 'not' ) { push @pending, $args->[0]; next; }
+        _unsupported()
+          unless $kind =~ /\A(?:eq|ne|gt|gte|lt|lte|in|is_null|not_null)\z/;
         my $operand = $args->[0];
         _unsupported() unless blessed($operand) && $operand->kind eq 'field';
         my $field = $operand->arguments->[0];
-        _unsupported() unless exists($types->{$field}) && $field !~ /\./;
-        my $type = lc($types->{$field} // '');
+        _unsupported() unless exists( $types->{$field} ) && $field !~ /\./;
+        my $type = lc( $types->{$field} // '' );
         $type = 'string' if $type eq 'text';
-        _unsupported() unless $type =~ /\A(?:integer|decimal|string|boolean|uuid)\z/;
+        _unsupported()
+          unless $type =~ /\A(?:integer|decimal|string|boolean|uuid)\z/;
         _not_evaluable($field) unless exists $assignments->{$field};
         my $value = $assignments->{$field};
-        if (blessed($value) && $value->isa('Selecto::Write::Expression')) {
+
+        if ( blessed($value) && $value->isa('Selecto::Write::Expression') ) {
             _not_evaluable($field) unless $value->kind eq 'literal';
             $value = $value->arguments->[0];
         }
-        $values{$field} = _candidate_value($type, $value, $field);
-        $used{$field} = $type;
+        $values{$field} = _candidate_value( $type, $value, $field );
+        $used{$field}   = $type;
         next if $kind eq 'is_null' || $kind eq 'not_null';
         my @expected;
-        if ($kind eq 'in') {
-            _unsupported() unless ref($args->[1]) eq 'ARRAY' && @{$args->[1]};
-            @expected = @{$args->[1]};
-        } else {
-            _unsupported() unless blessed($args->[1]) && $args->[1]->kind eq 'literal';
-            @expected = ($args->[1]->arguments->[0]);
+        if ( $kind eq 'in' ) {
+            _unsupported()
+              unless ref( $args->[1] ) eq 'ARRAY' && @{ $args->[1] };
+            @expected = @{ $args->[1] };
         }
-        _value($type, $_, $field) for @expected;
+        else {
+            _unsupported()
+              unless blessed( $args->[1] ) && $args->[1]->kind eq 'literal';
+            @expected = ( $args->[1]->arguments->[0] );
+        }
+        _value( $type, $_, $field ) for @expected;
     }
-    return {values => \%values, types => \%used};
+    return { values => \%values, types => \%used };
 }
 
 # A candidate is bound to the storage check exactly as given. An integer
 # candidate may carry a sign or leading zeros ('010', '+10'): it is the same
 # integer (query_enforced_scalar v2), checked for range in its plain form.
 sub _candidate_value {
-    my ($type, $value, $field) = @_;
-    if ($type eq 'integer' && defined($value) && !ref($value) && "$value" =~ /\A([+-]?)0*([0-9]+)\z/) {
-        my $plain = ($1 eq '-' && $2 ne '0' ? '-' : '') . $2;
-        _value($type, $plain, $field);
+    my ( $type, $value, $field ) = @_;
+    if (   $type eq 'integer'
+        && defined($value)
+        && !ref($value)
+        && "$value" =~ /\A([+-]?)0*([0-9]+)\z/ )
+    {
+        my $plain = ( $1 eq '-' && $2 ne '0' ? '-' : '' ) . $2;
+        _value( $type, $plain, $field );
         return $value;
     }
-    return _value($type, $value, $field);
+    return _value( $type, $value, $field );
 }
 
 sub _value {
-    my ($type, $value, $field) = @_;
+    my ( $type, $value, $field ) = @_;
     return undef unless defined $value;
-    if (defined(reftype($value))) {
+    if ( defined( reftype($value) ) ) {
+
         # Read only the canonical Boolean scalar, without overload or tied
         # callbacks. Other domain types still require ordinary scalar values.
         my $class = blessed($value) // '';
-        _not_evaluable($field) unless $type eq 'boolean'
-            && $class =~ /\A(?:JSON::PP::Boolean|JSON::XS::Boolean|Types::Serialiser::Boolean)\z/
-            && (reftype($value) // '') eq 'SCALAR';
+        _not_evaluable($field)
+          unless $type eq 'boolean'
+          && $class =~
+/\A(?:JSON::PP::Boolean|JSON::XS::Boolean|Types::Serialiser::Boolean)\z/
+          && ( reftype($value) // '' ) eq 'SCALAR';
         $value = $$value;
-        _not_evaluable($field) unless defined($value) && !defined(reftype($value));
+        _not_evaluable($field)
+          unless defined($value) && !defined( reftype($value) );
     }
     my $text = "$value";
-    if ($type eq 'integer') {
+    if ( $type eq 'integer' ) {
         _not_evaluable($field) unless $text =~ /\A-?(?:0|[1-9][0-9]*)\z/;
-        my $digits = $text; $digits =~ s/^-//;
-        my $maximum = $text =~ /^-/ ? '9223372036854775808' : '9223372036854775807';
-        _not_evaluable($field) if length($digits) > length($maximum)
-            || (length($digits) == length($maximum) && $digits gt $maximum);
-    } elsif ($type eq 'decimal') {
-        _not_evaluable($field) unless $text =~ /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z/;
-    } elsif ($type eq 'boolean') {
+        my $digits = $text;
+        $digits =~ s/^-//;
+        my $maximum =
+          $text =~ /^-/ ? '9223372036854775808' : '9223372036854775807';
+        _not_evaluable($field)
+          if length($digits) > length($maximum)
+          || ( length($digits) == length($maximum) && $digits gt $maximum );
+    }
+    elsif ( $type eq 'decimal' ) {
+        _not_evaluable($field)
+          unless $text =~
+          /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z/;
+    }
+    elsif ( $type eq 'boolean' ) {
         _not_evaluable($field) unless $text =~ /\A[01]\z/;
-    } elsif ($type eq 'uuid') {
+    }
+    elsif ( $type eq 'uuid' ) {
+
         # Canonical text only (lower-case, hyphenated), as stored.
-        _not_evaluable($field) unless $text =~ /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/;
-    } elsif (looks_like_number($value)) {
+        _not_evaluable($field)
+          unless $text =~
+          /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/;
+    }
+    elsif ( looks_like_number($value) ) {
+
         # Preserve the existing portable refusal of native/non-finite scalars.
-        _not_evaluable($field) unless $text =~ /\A[ \t\r\n\f\x0b]*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[ \t\r\n\f\x0b]*\z/;
+        _not_evaluable($field)
+          unless $text =~
+/\A[ \t\r\n\f\x0b]*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[ \t\r\n\f\x0b]*\z/;
     }
     return $value;
 }
 
 sub _not_evaluable {
     my ($field) = @_;
-    Selecto::Error->throw('query_rule_not_evaluable',
-        'insert policy requires an explicit canonical typed scalar', {field => $field});
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+        'insert policy requires an explicit canonical typed scalar',
+        { field => $field }
+    );
 }
 
 sub _unsupported {
-    Selecto::Error->throw('query_rule_unsupported_predicate',
-        'insert policy is outside the supported typed storage subset');
+    Selecto::Error->throw( 'query_rule_unsupported_predicate',
+        'insert policy is outside the supported typed storage subset' );
 }
 
 1;

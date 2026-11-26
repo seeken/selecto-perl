@@ -2,42 +2,59 @@ package Selecto::Statement;
 
 use Mojo::Base -base, -signatures;
 
-sub new ($class, %args) {
+sub new ( $class, %args ) {
     return $class->SUPER::new(
-        sql => "$args{sql}",
-        params => [@{$args{params} // []}],
-        columns => [@{$args{columns} // []}],
-        adapter_name => defined($args{adapter_name}) ? "$args{adapter_name}" : 'unknown',
+        sql          => "$args{sql}",
+        params       => [ @{ $args{params}  // [] } ],
+        columns      => [ @{ $args{columns} // [] } ],
+        adapter_name => defined( $args{adapter_name} )
+        ? "$args{adapter_name}"
+        : 'unknown',
     );
 }
 
-sub sql ($self) { return $self->{sql}; }
-sub params ($self) { return [@{$self->{params}}]; }
-sub columns ($self) { return [@{$self->{columns}}]; }
+sub sql          ($self) { return $self->{sql}; }
+sub params       ($self) { return [ @{ $self->{params} } ]; }
+sub columns      ($self) { return [ @{ $self->{columns} } ]; }
 sub adapter_name ($self) { return $self->{adapter_name}; }
+
 # The relations the statement names, as its SQL spells them (dialect-quoted,
 # schema-prefixed when the SQL is), recorded by the adapter's compile; undef
 # for a statement a host built by hand.
 sub relations ($self) {
-    return ref($self->{_selecto_relations}) eq 'ARRAY' ? [@{$self->{_selecto_relations}}] : undef;
+    return
+      ref( $self->{_selecto_relations} ) eq 'ARRAY'
+      ? [ @{ $self->{_selecto_relations} } ]
+      : undef;
 }
+
 # A statement wrapped around this one: other SQL, the same relations, declared schemas
 # and row lock, so what was generated stays generated, and what was hand-built stays
 # that. Companions that wrap a compiled statement use this, not new.
-sub derive ($self, %args) {
-    my $derived = (ref $self)->new(sql => $args{sql} // $self->{sql}, params => $args{params} // $self->{params},
-        columns => $args{columns} // $self->{columns}, adapter_name => $args{adapter_name} // $self->{adapter_name});
-    for my $key (qw(_selecto_relations _selecto_row_lock _selecto_recursion_depth)) {
-        $derived->{$key} = ref($self->{$key}) eq 'ARRAY' ? [@{$self->{$key}}] : $self->{$key} if exists $self->{$key};
+sub derive ( $self, %args ) {
+    my $derived = ( ref $self )->new(
+        sql          => $args{sql}          // $self->{sql},
+        params       => $args{params}       // $self->{params},
+        columns      => $args{columns}      // $self->{columns},
+        adapter_name => $args{adapter_name} // $self->{adapter_name}
+    );
+    for my $key (
+        qw(_selecto_relations _selecto_row_lock _selecto_recursion_depth))
+    {
+        $derived->{$key} =
+          ref( $self->{$key} ) eq 'ARRAY'
+          ? [ @{ $self->{$key} } ]
+          : $self->{$key}
+          if exists $self->{$key};
     }
     return $derived;
 }
 
 sub to_hash ($self) {
     return {
-        sql => $self->{sql},
-        params => [@{$self->{params}}],
-        aliases => [@{$self->{columns}}],
+        sql     => $self->{sql},
+        params  => [ @{ $self->{params} } ],
+        aliases => [ @{ $self->{columns} } ],
     };
 }
 
