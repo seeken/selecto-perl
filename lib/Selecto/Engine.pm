@@ -77,7 +77,7 @@ sub _admit_write_contract {
     my $memo = $self->{_admitted_write_contract};
     return $self if $memo && refaddr($memo->[0]) == refaddr($self->{domain})
         && refaddr($memo->[1]) == refaddr($self->{limits});
-    my $writes = $self->{domain}->writes;
+    my $writes = $self->{domain}->_writes_view;
     Selecto::Write::FieldValidators->admit_domain({writes=>$writes},limits=>$self->{limits});
     $self->_validate_adapter_write_domain($writes);
     $self->{_admitted_write_contract} = [$self->{domain}, $self->{limits}];
@@ -89,7 +89,7 @@ sub _admit_write_contract {
 sub _validate_adapter_write_domain {
     my ($self, $writes) = @_;
     return $self unless $self->{adapter}->can('_validate_write_domain');
-    $writes //= $self->{domain}->writes;
+    $writes //= $self->{domain}->_writes_view;
     my $ok = eval { $self->{adapter}->_validate_write_domain($writes); 1 };
     if (!$ok) {
         my $error = $@;
@@ -609,8 +609,7 @@ sub read_domain {
         }
         my $prefix = ($self->{tenant_context} // {})->{prefix};
         if (defined $prefix) {
-            $domain = bless {%$domain, _read_prefix => $prefix}, ref($domain);
-            $domain->_refresh_fingerprint;
+            $domain = $domain->_derive_metadata(_read_prefix => $prefix);
         }
         $domain;
     };
@@ -900,7 +899,7 @@ sub _prepare_graph {
     my $relationship_work=Selecto::OperationBudget->new(limits=>$self->{limits},code=>'invalid_write_graph');
     my %rule_inputs = map { ($_->{id} => Selecto::WriteRules->literal_input($_->{command})) } @nodes;
     $nodes[0]{command} = $self->governed_write($nodes[0]{command}, graph_node => $nodes[0]{id});
-    my $writes = _checked_writes($self->{domain}->writes);
+    my $writes = _checked_writes($self->{domain}->_writes_view);
     my %contexts = ($nodes[0]{id} => {
         table         => $self->{domain}->table,
         primary_key   => $self->{domain}->primary_key,
@@ -1129,14 +1128,14 @@ sub governed_write {
     ) unless $command->relation eq $self->{domain}->table;
     Selecto::Write::PortableCommand->_require_protected_upsert_host($command, $self);
     require Selecto::Write::HostFields;
-    $command = Selecto::Write::HostFields->apply($command, $self->{domain}->writes_shared, $self->{write_context});
+    $command = Selecto::Write::HostFields->apply($command, $self->{domain}->_writes_view, $self->{write_context});
     $command = $self->_materialize_write_context($command);
     $command = $self->_normalize_write_command($command);
     my $required = $self->required_write_guard($command->operation, %details);
     my $trusted;
     ($command, $trusted) = $self->_apply_write_tenant($command, $required, %details);
     $trusted = [Selecto::Write::Policy::_trusted_fields($trusted),
-        keys %{$self->{domain}->writes_shared->{host_bound_fields} // {}}];
+        keys %{$self->{domain}->_writes_view->{host_bound_fields} // {}}];
     # The engine tenant, writes.scope and the host's scope predicate bound
     # the rows an update leaves behind too (TW-09: bound tenant-like scope);
     # the required predicate and query enforcement bound its pre-image only,
@@ -1155,7 +1154,7 @@ sub governed_write {
                 && _has_conjunct($command->query_enforcement->predicate, $required));
     }
     my %returning_fields = map { ($_ => $self->{domain}->_field_metadata_view($_)) } keys %{$self->{domain}->fields};
-    $command = Selecto::Write::Policy->_apply($command, $self->{domain}->writes_shared, \%returning_fields,
+    $command = Selecto::Write::Policy->_apply($command, $self->{domain}->_writes_view, \%returning_fields,
         trusted_field => $trusted);
     $self->_validate_write_command($command, trusted_field => $trusted);
     $self->_check_required_tenant_assignment($command, $required, %details);
@@ -1173,9 +1172,9 @@ sub governed_write {
         _domain_references($self->{domain}), $command, $self->_trusted_tenant_sets($required), %details,
     ));
     require Selecto::RowRevision;
-    $command = Selecto::RowRevision->govern($command, $self->{domain}->writes_shared, $self->{domain}->primary_key);
+    $command = Selecto::RowRevision->govern($command, $self->{domain}->_writes_view, $self->{domain}->primary_key);
     $command = $command->with_metadata({%{$command->metadata},
-        __selecto_unique_keys => $self->{domain}->writes_shared->{unique_keys} // {}});
+        __selecto_unique_keys => $self->{domain}->_writes_view->{unique_keys} // {}});
     return $self->_retain_command_work($command, $accepted_work);
 }
 
@@ -1522,7 +1521,7 @@ sub _tenant_pins {
 # meaning; none can supply a context-owned identity.
 sub _materialize_write_context {
     my ($self,$command)=@_;
-    my $keys=_declared_foreign_keys($self->{domain}->writes_shared);
+    my $keys=_declared_foreign_keys($self->{domain}->_writes_view);
     return $command unless keys %$keys;
     my $assignments=$command->assignments;my (%context_keys,%plain);
     for my $field (sort keys %$keys) {
@@ -2129,7 +2128,7 @@ sub _assert_unique_parent_keys {
     my $bounded = defined($scope->{tenant}) || defined($domain->tenant_field)
         || $domain->write_tenant_scope || defined($domain->required_predicate);
     return unless $bounded;
-    my $writes = $domain->writes;
+    my $writes = $domain->_writes_view;
     return unless ref($writes) eq 'HASH';
     my $work = Selecto::OperationBudget->new(code => 'invalid_domain');
     my @pending = ([$domain->table, $domain->primary_key, $writes, []]);
@@ -2343,7 +2342,7 @@ sub _action_command {
     Selecto::Error->throw('invalid_action_plan', 'action plan is required')
         unless blessed($plan) && $plan->isa('Selecto::Action::Plan');
     Selecto::Error->throw('invalid_action_plan', 'action plan belongs to a different domain')
-        unless ref($self->{domain}->actions) eq 'HASH' && $self->{domain}->actions->{$plan->action};
+        unless ref($self->{domain}->_actions_view) eq 'HASH' && $self->{domain}->_actions_view->{$plan->action};
     my $operation = $plan->operation // '';
     Selecto::Error->throw(
         'unsupported_action_operation',
@@ -2392,7 +2391,7 @@ sub _action_command {
 # contract marks updatable, never the conflict keys.
 sub _action_upsert_metadata {
     my ($self, $plan) = @_;
-    my $writes = _checked_writes($self->{domain}->writes);
+    my $writes = _checked_writes($self->{domain}->_writes_view);
     my $target = Selecto::Write::ConflictTarget->validate(
         $writes, $plan->conflict_target, $self->{domain}->fields);
     my %key = map { ("$_" => 1) } @$target;
@@ -2470,14 +2469,14 @@ sub _validate_selected_action {
     Selecto::Error->throw('invalid_action_plan', 'action plan required')
         unless blessed($plan) && $plan->isa('Selecto::Action::Plan');
     Selecto::Action::Planner->validate_plan_limits($self->{domain}, $plan, limits => $self->{limits});
-    Selecto::Write::FieldValidators->admit($self->{domain}->writes->{fields}//{},
+    Selecto::Write::FieldValidators->admit($self->{domain}->_writes_view->{fields}//{},
         fields=>[sort keys %{$plan->changes // {}}],limits=>$self->{limits});
     return 1 if Selecto::Action::Planner->_accepted_plan($self->{domain}, $plan);
     Selecto::Error->throw('required_data_rule_pending', 'ACTION_INPUT requires an original accepted plan')
         if $self->{domain}->rules && @{$self->{domain}->rules->applicable_paths('action_input', $plan->operation, $plan->action)};
     my $inputs = Selecto::Action::Planner->_copy_values($plan->inputs // {},
         limits => $self->limits, code => 'invalid_action_plan');
-    my $action = $self->domain->actions->{$plan->action};
+    my $action = $self->domain->_actions_view->{$plan->action};
     for my $declared ($action->{inputs} // {},
         Selecto::Action::Planner->input_form($action, $inputs)->{inputs}) {
         for my $name (keys %$inputs) {
@@ -2729,7 +2728,7 @@ sub _validate_write_command {
     return $self->_validate_command_against_contract(
         $command,
         fields      => $self->{domain}->fields,
-        writes      => _checked_writes($self->{domain}->writes_shared),
+        writes      => _checked_writes($self->{domain}->_writes_view),
         values_foreign_keys => $self->{domain}->values_foreign_keys,
         allowed_ops => undef,
         label       => $command->relation,
@@ -2963,7 +2962,7 @@ sub _validate_graph_node {
         Selecto::Error->throw('write_relation_mismatch', 'independent graph row must use the root domain relation')
             unless $command->relation eq $self->{domain}->table;
         $command = $self->governed_write($command, graph_node => $node->{id});
-        my $writes = _checked_writes($self->{domain}->writes);
+        my $writes = _checked_writes($self->{domain}->_writes_view);
         return ({table => $self->{domain}->table, primary_key => $self->{domain}->primary_key,
             fields => $self->{domain}->fields, fields_known => 1, writes => $writes,
             relationships => $writes->{relationships}, tenant_scope => $self->{domain}->write_tenant_scope,
@@ -3024,10 +3023,10 @@ sub _validate_graph_node {
     my $nested_engine = $self->_graph_engine($nested_domain);
     $nested_engine->_validate_adapter_write_domain;
     require Selecto::Write::HostFields;
-    my $host_fields = $nested_domain->writes_shared->{host_bound_fields} // {};
+    my $host_fields = $nested_domain->_writes_view->{host_bound_fields} // {};
     Selecto::Error->throw('host_bound_field', 'a graph binding cannot assign a host-bound field')
         if grep { exists($host_fields->{$_->{field}}) } @$bindings;
-    $command = Selecto::Write::HostFields->apply($command, $nested_domain->writes_shared, $nested_engine->write_context);
+    $command = Selecto::Write::HostFields->apply($command, $nested_domain->_writes_view, $nested_engine->write_context);
     $command=$nested_engine->_materialize_write_context($command);
     $command = $command->with_assignments($nested_domain->normalize_write_assignments($command->assignments));
     if (!$scope && $root_scope) {
@@ -3078,10 +3077,10 @@ sub _validate_graph_node {
         graph_node => $node->{id},
     ));
     require Selecto::RowRevision;
-    $command = Selecto::RowRevision->govern($command, $nested_domain->writes_shared, $edge->{primary_key});
+    $command = Selecto::RowRevision->govern($command, $nested_domain->_writes_view, $edge->{primary_key});
     $command = $command->with_metadata({%{$command->metadata},
         __selecto_primary_key => $edge->{primary_key},
-        __selecto_unique_keys => $nested_domain->writes_shared->{unique_keys} // {},
+        __selecto_unique_keys => $nested_domain->_writes_view->{unique_keys} // {},
         (defined($post_image_scope) ? (__selecto_post_image_scope => $post_image_scope) : ()),
         $nested_engine->_tenant_fields_metadata(grep { exists $edge->{fields}{$_} }
             @{_root_tenant_fields($self->{domain}->tenant_field, $self->{domain}->write_tenant_scope)}),

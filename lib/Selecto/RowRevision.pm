@@ -63,7 +63,7 @@ sub govern {
 # inputs are removed before transport; no second lookup can race this read.
 sub prepare_read {
     my ($class, $engine, $query) = @_;
-    my $spec = $engine->domain->writes_shared->{row_revision};
+    my $spec = $engine->domain->_writes_view->{row_revision};
     return ($query, undef) unless $spec;
     return ($query, undef) if @{$query->groups} || $query->grouping_mode ne 'plain' || $query->retarget_spec
         || grep { @{$query->{$_} // []} } qw(set_operations values_sources subqueries function_laterals);

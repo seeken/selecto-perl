@@ -293,7 +293,7 @@ sub prepare_submitted {
     my ($class,$engine,$command,%options)=@_;
     return Selecto::Write::FieldValidators->with_budget(sub {
         # Read only here; FieldValidators->admit copies the specs it keeps.
-        my $writes=$engine->domain->writes_shared;
+        my $writes=$engine->domain->_writes_view;
         my $fields=ref($writes->{fields}) eq 'HASH' ? $writes->{fields} : {};
         my $assignments=$command->assignments;
         my $rules=$engine->domain->rules;

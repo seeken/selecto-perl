@@ -84,7 +84,7 @@ sub render {
         my $predicate = _predicate($query->{predicate}, \@render_values);
         return unless @render_values == @values;
         my $render_query = bless {%$query, predicate => $predicate}, 'Selecto::Query';
-        my $render_domain = bless {%$domain, required_predicate => $required}, 'Selecto::Domain';
+        my $render_domain = $domain->_with_metadata(required_predicate => $required);
         # Render with opaque slot markers, never request data. The allowed grammar's
         # literal and IN leaves are emitted unchanged into params, so the
         # resulting parameter vector must consist exclusively of those markers.
@@ -182,8 +182,7 @@ sub _domain {
     # of the domain or its request values, in the fieldhash metadata.
     my $render_fingerprint = $domain->fingerprint;
     if (defined($domain->{required_predicate})) {
-        my $render_domain = bless {%$domain, required_predicate => undef}, 'Selecto::Domain';
-        $render_domain->_refresh_fingerprint;
+        my $render_domain = $domain->_derive_metadata(required_predicate => undef);
         $render_fingerprint = $render_domain->fingerprint;
     }
     return {eligible => 1, association_work => $count,

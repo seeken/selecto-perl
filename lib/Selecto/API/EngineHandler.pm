@@ -318,7 +318,7 @@ sub with_versioner ($self, $versioner) {
 }
 
 sub _row_versioned ($self, $domain) {
-    return !$self->versioner && !!$domain->writes_shared->{row_revision};
+    return !$self->versioner && !!$domain->_writes_view->{row_revision};
 }
 
 sub query ($self, $engine, $body, %options) {

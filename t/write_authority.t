@@ -419,6 +419,18 @@ for my $binding (sort keys %mismatch) {
         'action_grant_invalid', "a grant presented for another $binding is revoked");
 }
 
+my $edited_plan = $site10->plan_action({action => 'archive', target => 9});
+my $edited_grant = $site10->grant_action($edited_plan, phase => 'execute',
+    resolver => $resolver, context => $alice);
+$edited_plan->changes->{state} = 'unauthorized';
+is(code_of(sub { $site10->execute_action($edited_plan, grant => $edited_grant, context => $alice) }),
+    'action_grant_mismatch', 'editing a plan after authorization rejects the issued grant');
+$edited_plan->changes->{state} = 'archived';
+is(code_of(sub { $site10->execute_action($edited_plan, grant => $edited_grant, context => $alice) }),
+    'action_grant_invalid', 'a rejected edited plan cannot replay its grant after restoration');
+is($dbh->selectrow_array('SELECT state FROM work_orders WHERE id = 9'), 'done',
+    'authorize-then-edit and replay perform no database write');
+
 my $granted = $site10->execute_action($grant_plan, grant => $grant, context => $alice);
 is($granted->{result}->affected_rows, 1, 'a matching grant executes the plan');
 is($granted->{decision}{grant}, $grant->id, 'the decision names the grant it consumed');

@@ -56,8 +56,12 @@ my $calls=0;
 my $hook=bless {},'LibraryHook';
 for my $bad ($hook,sub{$calls++}) {
  my $mutated=Selecto::Domain->new(name=>'Records',table=>'records',fields=>{id=>'integer'});
- $mutated->{query_library}={segments=>{unsafe=>{parameters=>{p=>$bad}}}};$events=0;
- $error=caught(sub{Selecto::QueryLibrary->parameter_specs($mutated,segments=>['unsafe'])});is($error->code,'invalid_query_library','direct public parameter inspection admits metadata before clone/encode hooks');is($events,0,'malformed direct metadata performs no native work');
+ $events=0;
+ $error=caught(sub{$mutated->{query_library}={segments=>{unsafe=>{parameters=>{p=>$bad}}}}});
+ is($error->code,'immutable_domain','loaded query library cannot be replaced with malformed metadata');
+ is($events,0,'rejected loaded metadata mutation performs no native work');
+ $error=caught(sub{Selecto::Domain->new(name=>'Records',table=>'records',fields=>{id=>'integer'},query_library=>{segments=>{unsafe=>{parameters=>{p=>$bad}}}})});
+ is($error->code,'invalid_query_library','constructor admits authored metadata before clone/encode hooks');
 }
 my $malformed={name=>'Records',source=>{table=>'records',fields=>{id=>'integer'}},query_library=>{segments=>{unsafe=>{extra=>$hook}}}};
 $error=caught(sub{Selecto::Domain->parse($malformed)});is($error->code,'invalid_query_library','domain parsing refuses hooked library metadata before canonical cloning');

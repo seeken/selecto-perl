@@ -614,7 +614,7 @@ sub _public_fields ($domain) {
         push @described, {
             path => $path,
             type => "$type",
-            (exists(($domain->writes_shared->{host_bound_fields} // {})->{$path})
+            (exists(($domain->_writes_view->{host_bound_fields} // {})->{$path})
                 ? (read_only => JSON::PP::true) : ()),
             (defined($metadata->{label}) && !ref($metadata->{label}) ? (label => "$metadata->{label}") : ()),
             (defined($description) ? (description => $description) : ()),

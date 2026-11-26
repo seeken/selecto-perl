@@ -235,8 +235,10 @@ sub _source {
 # built for this expansion alone.
 sub _authored {
     my ($member_domain, @queries) = @_;
-    push @{$member_domain->{_selecto_authored_predicates}}, grep { defined } map { $_->predicate } @queries;
-    $member_domain->_refresh_fingerprint;
+    $_[0] = $member_domain->_derive_metadata(_selecto_authored_predicates => [
+        @{$member_domain->{_selecto_authored_predicates} // []},
+        grep { defined } map { $_->predicate } @queries,
+    ]);
     return;
 }
 
@@ -258,8 +260,7 @@ sub _source_domain {
         joins => {},
     });
     if (defined $domain->{_read_prefix}) {
-        $member = bless {%$member, _read_prefix => $domain->{_read_prefix}}, ref($member);
-        $member->_refresh_fingerprint;
+        $member = $member->_derive_metadata(_read_prefix => $domain->{_read_prefix});
     }
     return __PACKAGE__->bound_source_domain($domain, $member, label => $label, tenant => $tenant);
 }

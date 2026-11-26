@@ -11,7 +11,12 @@ use Selecto::CanonicalJSON ();
 use Hash::Util::FieldHash qw(fieldhash);
 use Scalar::Util qw(blessed refaddr);
 use POSIX ();
-use Storable qw(dclone);
+use Selecto::Domain::Loaded ();
+
+# Detached editable copies, including when the source is a sealed private view.
+sub dclone { return Selecto::Domain::Loaded::snapshot($_[0]); }
+our $BUILDING;
+sub _loaded { return $BUILDING ? $_[0] : Selecto::Domain::Loaded->seal($_[0]); }
 use Selecto::Error ();
 use Selecto::ConfiguredDomain ();
 use Selecto::DataRules ();
@@ -190,7 +195,7 @@ sub new {
     my ($class, %args) = @_;
     my $self = $class->_construct(%args);
     $self->validate_query_library;
-    return $self;
+    return _loaded($self);
 }
 
 # Canonical parsing attaches its full schema graph before library validation.
@@ -376,7 +381,7 @@ sub with_required_predicate {
     _check_predicate_depth($predicate);
     my $copy = bless {%$self}, ref($self);
     $copy->{required_predicate} = $predicate;
-    return $copy->_refresh_fingerprint;
+    return _loaded($copy->_refresh_fingerprint);
 }
 
 # Some hosts have role-dependent ownership boundaries over the same relation.
@@ -389,7 +394,7 @@ sub with_tenant_field {
         unless exists $self->{fields}{$field};
     my $copy = bless {%$self}, ref($self);
     $copy->{tenant_field} = $field;
-    return $copy->_refresh_fingerprint;
+    return _loaded($copy->_refresh_fingerprint);
 }
 
 # Action prerequisite columns (can_<action>) a host must not show this request,
@@ -423,7 +428,7 @@ sub without_action_prerequisites {
         $copy->{components} = dclone($self->{components});
         delete @{$copy->{components}{filter_choices}}{@remove};
     }
-    return $copy->_refresh_fingerprint;
+    return _loaded($copy->_refresh_fingerprint);
 }
 
 # {action id => field} for the action prerequisite columns this domain has.
@@ -443,6 +448,14 @@ sub action_prerequisite_fields {
 }
 
 sub parse {
+    my ($class, @args) = @_;
+    my $nested = $BUILDING;
+    local $BUILDING = 1;
+    my $domain = $class->_parse(@args);
+    return $nested ? $domain : Selecto::Domain::Loaded->seal($domain);
+}
+
+sub _parse {
     my ($class, $document, %options) = @_;
     my $strict = exists($options{strict}) ? $options{strict} : 1;
     my $raw;
@@ -1221,7 +1234,8 @@ sub _canonical_fields {
         }
         $column->{description} = _description($column->{description}, "column $field description")
             if exists $column->{description};
-        $relation->{columns}{$field} = $column;
+        $relation->{columns}{$field} = $column
+            unless Selecto::Domain::Loaded::is_sealed($relation);
         $result{$field} = $column->{type};
     }
     return \%result;
@@ -1732,6 +1746,10 @@ sub resolve {
 # share the graph, and so the cache, which is freed with it.
 fieldhash my %CANONICAL_ASSOCIATIONS;
 
+sub _sealed_canonical_associations {
+    return Selecto::Domain::Loaded->seal(_canonical_associations(@_));
+}
+
 sub resolve_association {
     my ($self, $path) = @_;
     my @segments = split /\./, defined($path) ? "$path" : '', -1;
@@ -1760,7 +1778,7 @@ sub resolve_association {
             my $cache_key = join "\0",
                 map({ defined($_) ? refaddr($_) : '' } $joins, $family),
                 $queryable, $prefix;
-            $associations = $CANONICAL_ASSOCIATIONS{$self->{canonical_schemas}}{$cache_key} //= _canonical_associations(
+            $associations = $CANONICAL_ASSOCIATIONS{$self->{canonical_schemas}}{$cache_key} //= _sealed_canonical_associations(
                 $relation,
                 $self->{canonical_schemas},
                 $self->{canonical_joins} // {},
@@ -3129,8 +3147,8 @@ sub tenant_anchors {
 sub tenant_field { return $_[0]->{tenant_field}; }
 sub tenant_required { return $_[0]->{tenant_required} // 0; }
 sub contract     { return defined($_[0]->{contract}) ? _clone_with_rules($_[0]->{contract}) : undef; }
-# The contract itself, for library code that only reads it; never modify it.
-sub _contract_view { return $_[0]->{contract}; }
+# Sealed private contract reader; ordinary nested writes are rejected.
+sub _contract_view { return Selecto::Domain::Loaded->view($_[0]->{contract}); }
 # The domain_fingerprint its contract publishes (Selecto::API's identity), or undef.
 sub published_fingerprint {
     my $contract = $_[0]->{contract};
@@ -3149,15 +3167,25 @@ sub write_tenant_scope {
 }
 # Each section is deep-copied straight from the contract, rather than from a
 # deep copy of the whole contract; the caller receives the same fresh copy.
-sub writes       { my $contract = $_[0]->{contract} // {}; return Selecto::DataRules::_copy_plain(
-    $contract->{writes} // {}, Selecto::Limits->new, 'invalid_write_contract', 'writes contract'); }
-# The domain's own sealed write contract, not a copy. It was validated and copied when the
-# domain was parsed. Callers must treat it as read-only: use writes() for anything that is
-# kept or changed. It exists so the hot write path does not deep-copy the contract per
-# command.
-sub writes_shared { my $contract = $_[0]->{contract} // {}; return $contract->{writes} // {}; }
-sub actions      { my $contract = $_[0]->{contract} // {}; return Selecto::DataRules::_copy_plain(
-    $contract->{actions} // {}, Selecto::Limits->new, 'invalid_action_contract', 'actions contract'); }
+sub writes       { my $contract = $_[0]->{contract} // {}; return Selecto::Domain::Loaded->exported(Selecto::DataRules::_copy_plain(
+    $contract->{writes} // {}, Selecto::Limits->new, 'invalid_write_contract', 'writes contract')); }
+# Sealed private reader; writes() remains the detached editable public export.
+sub _writes_view { my $contract = $_[0]->{contract} // {}; return Selecto::Domain::Loaded->view($contract->{writes} // {}); }
+sub _actions_view { my $contract = $_[0]->{contract} // {}; return Selecto::Domain::Loaded->view($contract->{actions} // {}); }
+sub _ownership_counters { return Selecto::Domain::Loaded::counters(); }
+# Derive a metadata overlay without copying unchanged sealed sections. For
+# internal render-only changes the fingerprint intentionally remains a label.
+sub _derive_metadata {
+    my ($self, %changes) = @_;
+    my $copy = bless {%$self, %changes}, ref($self);
+    return _loaded($copy->_refresh_fingerprint);
+}
+sub _with_metadata {
+    my ($self, %changes) = @_;
+    return _loaded(bless {%$self, %changes}, ref($self));
+}
+sub actions      { my $contract = $_[0]->{contract} // {}; return Selecto::Domain::Loaded->exported(Selecto::DataRules::_copy_plain(
+    $contract->{actions} // {}, Selecto::Limits->new, 'invalid_action_contract', 'actions contract')); }
 sub imports      { my $contract = $_[0]->{contract} // {}; return dclone($contract->{imports} // {}); }
 sub editors      { return dclone($_[0]->{editors} // {}); }
 sub detail_actions { return dclone($_[0]->{detail_actions} // {}); }
@@ -3510,8 +3538,8 @@ sub fingerprint_value {
         ($self->{cardinality} eq 'many' ? (cardinality => 'many') : ()),
         (defined($self->{target_primary_key}) && $self->{cardinality} eq 'many'
             ? (target_primary_key => $self->{target_primary_key}) : ()),
-        (defined($self->{through}) ? (through => {%{$self->{through}}}) : ()),
-        (defined($self->{where}) ? (where => {%{$self->{where}}}) : ()),
+        (defined($self->{through}) ? (through => $self->through) : ()),
+        (defined($self->{where}) ? (where => $self->where) : ()),
         (defined($self->{conditions}) ? (conditions => $self->conditions) : ()),
         (map { defined($self->{$_}) ? ($_ => $self->{$_}) : () } qw(source_tenant_field target_tenant_field)),
         (defined($self->{source_scope_key}) ? (
@@ -3532,7 +3560,7 @@ sub fingerprint_value {
 sub name        { return $_[0]->{name}; }
 sub table       { return $_[0]->{table}; }
 sub fields      { return { %{$_[0]->{fields}} }; }
-sub values      { return defined($_[0]->{values}) ? [map { {%$_} } @{$_[0]->{values}}] : undef; }
+sub values      { return defined($_[0]->{values}) ? Selecto::Domain::Loaded::snapshot($_[0]->{values}) : undef; }
 sub value_fields { return defined($_[0]->{value_fields}) ? [@{$_[0]->{value_fields}}] : undef; }
 sub associations { return { %{$_[0]->{associations} // {}} }; }
 sub queryable   { return $_[0]->{queryable}; }
@@ -3548,9 +3576,9 @@ sub display_field { return $_[0]->{display_field}; }
 sub dimension_key { return $_[0]->{dimension_key}; }
 sub display_name { return $_[0]->{display_name}; }
 sub display_fallback { return $_[0]->{display_fallback}; }
-sub through { return defined($_[0]->{through}) ? {%{$_[0]->{through}}} : undef; }
-sub where { return defined($_[0]->{where}) ? {%{$_[0]->{where}}} : {}; }
-sub conditions { return defined($_[0]->{conditions}) ? [map { {%$_} } @{$_[0]->{conditions}}] : undef; }
+sub through { return defined($_[0]->{through}) ? Selecto::Domain::Loaded::snapshot($_[0]->{through}) : undef; }
+sub where { return defined($_[0]->{where}) ? Selecto::Domain::Loaded::snapshot($_[0]->{where}) : {}; }
+sub conditions { return defined($_[0]->{conditions}) ? Selecto::Domain::Loaded::snapshot($_[0]->{conditions}) : undef; }
 sub source_scope_key { return $_[0]->{source_scope_key}; }
 sub target_scope_key { return $_[0]->{target_scope_key}; }
 sub source_tenant_field { return $_[0]->{source_tenant_field}; }
@@ -4029,7 +4057,7 @@ Copies of contract sections: C<writes>, C<actions>, C<capabilities>,
 C<imports>, C<editors>, C<detail_actions>, C<components>, C<query_library>,
 C<co_domains>, C<domain_dependencies>, C<operations>, C<experiences>.
 
-C<writes_shared> returns the domain's own sealed C<writes> section, not a
+C<_writes_view> returns the domain's own sealed C<writes> section, not a
 copy, so the write path need not deep-copy it per command. It is read-only:
 never change it or keep a reference you might change; use C<writes> for a
 copy you own.
