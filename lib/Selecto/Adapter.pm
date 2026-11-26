@@ -82,7 +82,9 @@ our %SQLSTATE_CATEGORIES = (
 # (40001) apart and decide whether to retry. Callers must normalize before
 # anything else runs on the handle (rollback, finish), which clears it.
 sub normalize_error ($self, $error) {
-    return $error if blessed($error) && $error->isa('Selecto::Error');
+    # Blessed host exceptions (including signal/timeout objects) are control
+    # flow. DBI driver failures are strings and retain the normal refusal map.
+    return $error if blessed($error);
     my $cause = blessed($error) ? ref($error) : 'database_error';
     my %details = (cause => $cause);
     if (defined(my $sqlstate = $self->driver_sqlstate)) {
@@ -273,10 +275,12 @@ supported).
 
 =head2 normalize_error
 
-Converts any exception into a L<Selecto::Error>. The default wraps
-non-Selecto errors as C<query_error> with the message "Execution failed" and
-only the error class in its details, so driver messages (which may contain
-connection details) are not exposed.
+Preserves blessed host exceptions, including L<Selecto::Error> and signal or
+callback objects, with their original identity. DBI driver failures are strings;
+the default wraps them as C<query_error> with the message "Execution failed" and
+C<cause> set to C<database_error>, so driver messages (which may contain connection
+details) are not exposed. A driver that turns a host callback exception into text
+before returning it cannot preserve that exception's native identity.
 
 When the handle reports a specific SQLSTATE, the details also carry
 C<sqlstate> and a C<category>: C<unique_violation>, C<foreign_key_violation>,

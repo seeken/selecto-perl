@@ -6,6 +6,7 @@ use Cpanel::JSON::XS ();
 use B ();
 use Digest::SHA qw(sha1_hex);
 use Scalar::Util qw(blessed refaddr);
+use Time::HiRes qw(sleep);
 use Selecto::Error ();
 use Selecto::Expression ();
 use Selecto::Identifier ();
@@ -1554,7 +1555,10 @@ sub execute_query {
         $self->_decode_rows($rows, \@types);
         1;
     };
-    die $self->normalize_error($@) unless $ok;
+    my $error = $ok ? undef : $self->normalize_error($@);
+    my $cleanup = Selecto::Stream::_finish_statement($sth, $self->{dbh});
+    die $error if defined $error;
+    die $cleanup if $cleanup;
     return { columns => $statement->columns, rows => $rows };
 }
 
@@ -1598,9 +1602,14 @@ sub stream_query {
         @types = $self->_column_types($sth);
         1;
     };
-    die $self->normalize_error($@) unless $ok;
+    unless ($ok) {
+        my $error = $self->normalize_error($@);
+        Selecto::Stream::_finish_statement($sth, $self->{dbh});
+        die $error;
+    }
     return Selecto::Stream->new(
         sth => $sth,
+        dbh => $self->{dbh},
         columns => $statement->columns,
         types => \@types,
         decode => $self->_stream_decoder(%options),
@@ -1877,6 +1886,7 @@ sub _graph_node_error {
     my ($self, $error, $node_id) = @_;
     $error = $self->normalize_error($error)
         unless blessed($error) && $error->isa('Selecto::Error');
+    return $error unless blessed($error) && $error->isa('Selecto::Error');
     my $details = $error->details;
     $details->{graph_node} = "$node_id" unless exists $details->{graph_node};
     return Selecto::Error->new(
@@ -3145,9 +3155,10 @@ sub _referenced_associations {
     } @{$query->json_rowsets}, @{$query->array_rowsets};
     my %names;
     $names{$_} = 1 for map { $self->_expression_associations($_, $domain) } @expressions;
-    return sort {
+    my @ordered = sort {
         scalar(split(/\./, $a)) <=> scalar(split(/\./, $b)) || $a cmp $b
     } keys %names;
+    return @ordered;
 }
 
 sub _expression_associations {
@@ -4637,7 +4648,7 @@ sub _undo_savepoint {
             eval { $self->_savepoint_command(release => $name) };
             return 1;
         }
-        select(undef, undef, undef, 0.01);
+        sleep(0.01);
     }
     my $dbh = $self->{dbh};
     $self->_forbid_reconnect;

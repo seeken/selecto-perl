@@ -62,7 +62,8 @@ sub new {
     unless ($ok) {
         my $error = $adapter->normalize_error($@);
         # (Nothing but the stream's own statements ran since it began.)
-        die($self->_finish(0, 'opening') // $error);
+        $self->_finish(0, 'opening');
+        die $error;
     }
     $OWNED{$key} = 1 if $scope eq 'own';
     return $self;
@@ -90,8 +91,10 @@ sub next {
         # (Read first, the failure before the handle's state: an eval resets $@, and
         # the cleanup clears the handle's error.)
         my $error = $self->{adapter}->normalize_error($@);
+        $self->{on_failure}->($error) if $self->{on_failure};
         my $state = eval { $self->{dbh}->state } // '';
-        die($self->_finish(0, $state) // $error);
+        $self->_finish(0, $state);
+        die $error;
     }
     if (!@$rows) {
         $self->close;
@@ -106,7 +109,10 @@ sub close {
     return $self if $self->{closed};
     $self->_refuse_host_state;
     my $error = $self->_finish(1);
-    die $error if $error;
+    if ($error) {
+        $self->{on_failure}->($error) if $self->{on_failure};
+        die $error;
+    }
     return $self;
 }
 
@@ -121,6 +127,7 @@ sub _refuse_host_state {
         1;
     } ? undef : $@;
     return unless $refused;
+    $self->{on_failure}->($refused) if $self->{on_failure};
     $self->_finish(0);
     die $refused;
 }
@@ -135,9 +142,10 @@ sub _finish {
     my ($self, $close_cursor, $failed) = @_;
     $self->{closed} = 1;
     my $dbh = $self->{dbh};
-    eval { $self->{sth}->finish } if $self->{sth};
+    my $statement_error = Selecto::Stream::_finish_statement($self->{sth}, $dbh);
     delete $OWNED{$self->{key}};
     delete $STREAMING{$self->{key}};
+    return $statement_error if $statement_error;
     return undef unless eval { $dbh->{Active} };
     if ($self->{scope} eq 'own') {
         return undef unless $self->{began};

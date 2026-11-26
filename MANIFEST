@@ -507,3 +507,4 @@ lib/Selecto/Domain/Loaded.pm
 t/domain_loaded_ownership.t
 t/error_codes.t
 t/optional_xlsx.t
+t/interruption_cleanup.t

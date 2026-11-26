@@ -24,7 +24,15 @@ sub run {
         my ($value, $error);
         my $ok = eval { $value = $work->($tx); 1 };
         $error = $@ unless $ok;
-        if ($ok && $session->{failure}) { $ok = 0; $error = $session->{failure} }
+        if ($ok && exists($session->{failure})) { $ok = 0; $error = $session->{failure} }
+        # Every stream opened in this callback ends before COMMIT/ROLLBACK.
+        # Retain the primary exception if its cleanup also fails.
+        $session->{closing} = 1;
+        for my $stream (reverse @{delete($session->{streams}) // []}) {
+            my $closed = eval { $stream->close unless $stream->closed; 1 };
+            if (!$closed && $ok) { $ok = 0; $error = $@ }
+        }
+        if ($ok && exists($session->{failure})) { $ok = 0; $error = $session->{failure} }
         $session->{active} = 0;
         die $error unless $ok;
         $finished = 1;
@@ -45,6 +53,30 @@ sub run {
     }
     return $result;
 }
+# A failed database operation invalidates the transaction even if its caller
+# catches the exception. Outside a live transaction there is no extra eval.
+sub attempt {
+    my ($class, $engine, $work) = @_;
+    my $session = $SESSION{$engine};
+    return $work->() unless $session;
+    die $session->{failure} if exists $session->{failure};
+    Selecto::Error->throw('edit_handle_expired', 'transaction callback is no longer active')
+        unless $session->{active} && !$session->{closing};
+    my ($result, $error);
+    my $ok = eval { $result = $work->(); 1 };
+    if (!$ok) {
+        $error = $@;
+        $class->poison($engine, $error);
+        die $error;
+    }
+    return $result;
+}
+sub own_stream {
+    my ($class, $engine, $stream) = @_;
+    my $session = $SESSION{$engine};
+    push @{$session->{streams}}, $stream if $session && $session->{active};
+    return $stream;
+}
 sub poison {
     my ($class, $engine, $error) = @_;
     my $session = $SESSION{$engine};
@@ -61,7 +93,7 @@ sub require_live {
     my $session = $SESSION{$engine};
     Selecto::Error->throw('edit_handle_expired', 'editable rows require a live engine transaction callback')
         unless $session && $session->{active} && refaddr($engine->adapter) == refaddr($session->{adapter});
-    die $session->{failure} if $session->{failure};
+    die $session->{failure} if exists $session->{failure};
     # Dialect owns connection and actual server transaction identity. Returning
     # a scalar key or merely seeing AutoCommit disabled is not equivalent.
     my $identity = $engine->adapter->edit_transaction_identity;

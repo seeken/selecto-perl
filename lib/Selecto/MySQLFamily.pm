@@ -1606,7 +1606,9 @@ sub _compile_write_predicate {
 # never reported.
 sub normalize_error {
     my ($self, $error) = @_;
-    return $error if blessed($error) && $error->isa('Selecto::Error');
+    # Blessed host exceptions (including signal/timeout objects) are control
+    # flow. DBI driver failures are strings and retain the normal refusal map.
+    return $error if blessed($error);
     my $dbh = $self->{dbh};
     my $text = eval { "$error" } // '';
     # $dbh->err outlives its statement: it counts only when this error is the

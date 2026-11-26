@@ -16,7 +16,9 @@ Hash::Util::FieldHash::fieldhash(my %STREAM_QUERY_ONLY);
 
 sub normalize_error {
     my ($self, $error) = @_;
-    return $error if blessed($error) && $error->isa('Selecto::Error');
+    # Blessed host exceptions (including signal/timeout objects) are control
+    # flow. DBI driver failures are strings and retain the normal refusal map.
+    return $error if blessed($error);
     my $text = "$error";
     if ($text =~ /UNIQUE constraint failed: ([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*(?:, [A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)*)/) {
         my @fields = map { s/.*\.//r } split /, /, $1;
@@ -380,7 +382,11 @@ sub _read_only {
         1;
     } or $error = $self->normalize_error($@);
     my $restored = eval { defined($dbh->do('PRAGMA query_only = ' . ($prior ? 'ON' : 'OFF'))) };
-    Selecto::Error->throw('query_error', 'SQLite read-only state could not be restored') unless $restored;
+    unless ($restored) {
+        eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+        die $error unless $ok;
+        Selecto::Error->throw('query_error', 'SQLite read-only state could not be restored');
+    }
     die $error unless $ok;
     return $value;
 }
@@ -419,8 +425,9 @@ sub execute_query {
             1;
         };
         my $error = $ok ? undef : $self->normalize_error($@);
-        eval { $sth->finish } if $sth;
+        my $cleanup = Selecto::Stream::_finish_statement($sth, $self->dbh);
         die $error unless $ok;
+        die $cleanup if $cleanup;
         return {columns => $statement->columns, rows => $rows};
     });
 }
@@ -468,7 +475,7 @@ sub stream_query {
     ++$guard->{count};
     my $stream = eval { $self->SUPER::stream_query($statement, @options) };
     my $error = $@;
-    unless ($stream) { _release_stream_guard($dbh); die $error; }
+    unless ($stream) { eval { _release_stream_guard($dbh) }; die $error; }
     $stream->{sqlite_adapter} = $self;
     $stream->{sqlite_query_guard} = 1;
     return bless $stream, 'Selecto::SQLite::Stream';
@@ -479,9 +486,12 @@ sub _release_stream_guard {
     my $guard = $STREAM_QUERY_ONLY{$dbh} // return;
     return if --$guard->{count} > 0;
     delete $STREAM_QUERY_ONLY{$dbh};
-    return if $guard->{prior};
+    return if $guard->{prior} || !eval { $dbh->{Active} };
     my $ok = eval { defined($dbh->do('PRAGMA query_only = OFF')) or die 'guard restoration failed'; 1 };
-    Selecto::Error->throw('query_error', 'SQLite read-only state could not be restored') unless $ok;
+    unless ($ok) {
+        eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+        Selecto::Error->throw('query_error', 'SQLite read-only state could not be restored');
+    }
 }
 
 sub _compile_pagination {
@@ -1128,9 +1138,15 @@ sub next {
 sub close {
     my ($self) = @_;
     return $self if $self->closed;
-    $self->SUPER::close;
-    Selecto::SQLite::_release_stream_guard($self->{sqlite_adapter}->dbh)
-        if delete $self->{sqlite_query_guard};
+    my $ok = eval { $self->SUPER::close; 1 };
+    my $error = $@ unless $ok;
+    my $restored = eval {
+        Selecto::SQLite::_release_stream_guard($self->{sqlite_adapter}->dbh)
+            if delete $self->{sqlite_query_guard};
+        1;
+    };
+    die $error unless $ok;
+    die $@ unless $restored;
     return $self;
 }
 

@@ -14,7 +14,8 @@ has rollup_sort_fix => 'auto';
 # Perl 5.36 and newer tell a value made as a number from a string.
 use constant CREATED_AS_NUMBER => $] >= 5.036 ? 1 : 0;
 BEGIN {
-    no strict 'refs';
+    # This local block installs trusted method names in the package symbol table.
+    no strict 'refs'; ## no critic (TestingAndDebugging::ProhibitNoStrict)
     *_created_as_number = CREATED_AS_NUMBER ? \&{'builtin::created_as_number'} : sub { 0 };
 }
 # Result values are the driver's unless canonical values are asked for: see
@@ -433,7 +434,9 @@ sub insert_admission_storage {
 
 sub normalize_error {
     my ($self, $error) = @_;
-    return $error if blessed($error) && $error->isa('Selecto::Error');
+    # Blessed host exceptions (including signal/timeout objects) are control
+    # flow. DBI driver failures are strings and retain the normal refusal map.
+    return $error if blessed($error);
 
     my $text = eval { "$error" } // '';
     my $state = eval { $self->dbh->state } // '';
@@ -1688,7 +1691,8 @@ sub _hand_built_may_write {
 # A busy connection is the write's own guard to refuse.
 for my $method (qw(execute_write execute_batch execute_graph execute_transaction
     execute_write_unsafe execute_batch_unsafe execute_graph_unsafe)) {
-    no strict 'refs';
+    # This local block installs trusted method names in the package symbol table.
+    no strict 'refs'; ## no critic (TestingAndDebugging::ProhibitNoStrict)
     my $inherited = Selecto::SQL->can($method) or next;
     next if defined &{"Selecto::PostgreSQL::$method"};
     *{"Selecto::PostgreSQL::$method"} = sub {

@@ -4,6 +4,7 @@ use 5.034;
 use strict;
 use warnings;
 use Scalar::Util qw(blessed);
+use JSON::PP ();
 use Selecto::Error ();
 
 sub new {
@@ -16,6 +17,7 @@ sub new {
         unless ref($args{decode}) eq 'CODE' && ref($args{normalize_error}) eq 'CODE';
     return bless {
         sth => $args{sth},
+        dbh => $args{dbh},
         columns => [@{$args{columns}}],
         types => [@{$args{types}}],
         decode => $args{decode},
@@ -40,7 +42,10 @@ sub next {
     if (!$ok) {
         # Normalize before close, which clears the handle's SQLSTATE.
         my $error = $self->{normalize_error}->($@);
-        $self->close;
+        $self->{on_failure}->($error) if $self->{on_failure};
+        # A primary exception keeps its identity even if finishing also fails.
+        # close quarantines the connection before reporting that second error.
+        eval { $self->close };
         die $error;
     }
     if (!$available) {
@@ -56,12 +61,35 @@ sub closed  { return $_[0]->{closed} ? 1 : 0; }
 sub close {
     my ($self) = @_;
     return $self if $self->{closed};
+    my $error = _finish_statement($self->{sth}, $self->{dbh});
     $self->{closed} = 1;
-    eval { $self->{sth}->finish if $self->{sth}->can('finish') };
+    if ($error) {
+        $self->{on_failure}->($error) if $self->{on_failure};
+        die $error;
+    }
     return $self;
 }
 
-sub DESTROY { $_[0]->close if ref($_[0]); }
+sub _finish_statement {
+    my ($sth, $dbh) = @_;
+    return undef unless $sth && $sth->can('finish');
+    return undef if eval { $sth->finish or die 'statement finish failed'; 1 };
+    # Never hand a connection with a pending or uncertain result back to its
+    # owner as usable. Disconnecting also ends any outstanding transaction.
+    $dbh //= eval { $sth->{Database} };
+    eval { local $dbh->{PrintError} = 0; $dbh->disconnect } if blessed($dbh) && $dbh->can('disconnect');
+    return Selecto::Error->new(code => 'stream_cleanup_failed',
+        message => 'the statement could not be closed; discard its connection',
+        details => {connection_closed => $dbh && !eval { $dbh->{Active} } ? JSON::PP::true : JSON::PP::false});
+}
+
+sub DESTROY {
+    my ($self) = @_;
+    return if ${^GLOBAL_PHASE} eq 'DESTRUCT' || $self->{closed};
+    local $@;
+    return if eval { $self->close; 1 };
+    warn "Selecto stream abandoned: statement cleanup failed\n";
+}
 
 1;
 
@@ -88,7 +116,8 @@ DBI driver or server buffers is up to the driver; C<fetch_size> is passed as
 a C<RowCacheSize> hint and defaults to 500.
 
 The stream closes itself when the rows are exhausted, when a fetch or decode
-fails (the error is normalized to a L<Selecto::Error> and thrown), and when
+fails (a driver string is normalized to a L<Selecto::Error>, while a blessed
+host exception is preserved), and when
 it goes out of scope. Close it explicitly when you stop early.
 
 =head1 METHODS
@@ -105,6 +134,8 @@ The result column names.
 =head2 close, closed
 
 Finishes the statement handle; C<closed> reports whether that has happened.
+If finishing fails, the connection is disconnected and C<stream_cleanup_failed>
+is thrown. A primary fetch or decoder exception takes precedence after cleanup.
 
 =head2 new
 

@@ -522,7 +522,18 @@ sub query_filters {
     require Selecto::QueryPolicy;
     return Selecto::QueryPolicy->filters($self->read_domain, $query, $self->{limits});
 }
+# All database entry points share transaction failure ownership. Pure metadata
+# getters/builders keep their existing surface and do not acquire a connection.
+sub _attempt_operation {
+    my ($self, $method, @args) = @_;
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt($self, sub { $self->$method(@args) });
+}
 sub compile {
+    my $self = shift;
+    return $self->_attempt_operation('_compile_operation', @_);
+}
+sub _compile_operation {
     my ($self, $query) = @_;
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
@@ -557,6 +568,10 @@ sub compile {
     return $statement;
 }
 sub all {
+    my $self = shift;
+    return $self->_attempt_operation('_all_operation', @_);
+}
+sub _all_operation {
     my ($self, $query, %options) = @_;
     $self->_check_read_execution_options(\%options);
     require Selecto::RowRevision;
@@ -666,6 +681,10 @@ sub _excludes_tenant {
     return !grep { "$_" eq "$tenant" } @allowed;
 }
 sub projection_sum {
+    my $self = shift;
+    return $self->_attempt_operation('_projection_sum_operation', @_);
+}
+sub _projection_sum_operation {
     my ($self, $query, $column, %options) = @_;
     Selecto::Error->throw('unsupported_feature', 'configured adapter does not support projection sums')
         unless $self->{adapter}->supports('projection_sum')
@@ -680,6 +699,10 @@ sub projection_sum {
     return $rows->[0][0];
 }
 sub stream {
+    my $self = shift;
+    return $self->_attempt_operation('_stream_operation', @_);
+}
+sub _stream_operation {
     my ($self, $query, %options) = @_;
     $self->_check_read_execution_options(\%options);
     Selecto::Error->throw('unsupported_feature', 'configured adapter does not support streaming')
@@ -688,7 +711,9 @@ sub stream {
     delete $options{canonical_values};
     my $statement = $self->compile($query);
     $self->assert_domain_identity;
-    return $self->{adapter}->stream_query($statement, %options, %canonical);
+    my $stream = $self->{adapter}->stream_query($statement, %options, %canonical);
+    $stream->{on_failure} = sub { Selecto::Write::Session->poison($self, $_[0]); };
+    return Selecto::Write::Session->own_stream($self, $stream);
 }
 
 # canonical_values reaches only adapters that choose between driver and
@@ -701,6 +726,10 @@ sub _canonical_option {
     return (canonical_values => $options{canonical_values} ? 1 : 0);
 }
 sub preview_write {
+    my $self = shift;
+    return $self->_attempt_operation('_preview_write_operation', @_);
+}
+sub _preview_write_operation {
     my ($self, $command) = @_;
     $self->assert_domain_identity;
     Selecto::Write::Capabilities->requirements($command);
@@ -724,6 +753,10 @@ sub _preview_write {
     });
 }
 sub execute_write {
+    my $self = shift;
+    return $self->_attempt_operation('_execute_write_operation', @_);
+}
+sub _execute_write_operation {
     my ($self, $command) = @_;
     $self->assert_domain_identity;
     Selecto::Write::Capabilities->requirements($command);
@@ -775,6 +808,10 @@ sub _rules_transaction {
     return $self->_execute_governed(execute_transaction => $request);
 }
 sub execute_batch {
+    my $self = shift;
+    return $self->_attempt_operation('_execute_batch_operation', @_);
+}
+sub _execute_batch_operation {
     my ($self, $batch, @options) = @_;
     $self->assert_domain_identity;
     Selecto::Write::Capabilities->requirements($batch);
@@ -854,6 +891,10 @@ sub _execute_batch {
     });
 }
 sub execute_graph {
+    my $self = shift;
+    return $self->_attempt_operation('_execute_graph_operation', @_);
+}
+sub _execute_graph_operation {
     my ($self,$graph)=@_;
     return Selecto::Write::FieldValidators->with_budget(sub {
         return Selecto::DataRules->_with_proof_budget(sub { $self->_execute_graph($graph) },limits=>$self->{limits});
@@ -2283,7 +2324,8 @@ sub _association_paths {
         }
         push @pending, @$arguments;
     }
-    return sort keys %paths;
+    my @paths = sort keys %paths;
+    return @paths;
 }
 
 # True when $target is $expression itself or a conjunct of its top-level AND
@@ -2406,6 +2448,10 @@ sub _action_upsert_metadata {
 sub _admits_empty_upsert_mask { return 0 }
 
 sub preview_action {
+    my $self = shift;
+    return $self->_attempt_operation('_preview_action_operation', @_);
+}
+sub _preview_action_operation {
     my ($self,$plan,%options)=@_;
     return Selecto::Write::FieldValidators->with_budget(sub {
         return $self->_preview_action($plan,%options);
@@ -2434,6 +2480,10 @@ sub _preview_action {
 }
 
 sub execute_action {
+    my $self = shift;
+    return $self->_attempt_operation('_execute_action_operation', @_);
+}
+sub _execute_action_operation {
     my ($self,$plan,%options)=@_;
     return Selecto::Write::FieldValidators->with_budget(sub {
         return $self->_execute_action($plan,%options);
@@ -2923,7 +2973,8 @@ sub _predicate_fields {
         }
         push @pending, @{$node->arguments};
     }
-    return sort keys %fields;
+    my @fields = sort keys %fields;
+    return @fields;
 }
 
 sub _required_write_value_missing {
@@ -2942,7 +2993,8 @@ sub _mutation_reference_fields {
         next unless blessed($value) && $value->isa('Selecto::Write::Expression');
         $fields{$_} = 1 for @{$value->referenced_fields};
     }
-    return sort keys %fields;
+    my @fields = sort keys %fields;
+    return @fields;
 }
 
 # Bound graph children must follow a declared writable relationship. An

@@ -1,0 +1,263 @@
+use 5.034;
+use strict;
+use warnings;
+use Test::More;
+use Scalar::Util qw(blessed refaddr);
+use Time::HiRes qw(alarm sleep);
+use DBI ();
+use Selecto;
+use Selecto::Stream ();
+use Selecto::PostgreSQL ();
+use Selecto::SQLite ();
+use Selecto::MySQL ();
+use Selecto::MariaDB ();
+use Selecto::DuckDB ();
+use lib 't/lib';
+use TestSelecto;
+use TestPostgreSQL ();
+
+{
+    package Lifecycle::HostInterrupt;
+    use overload '""' => sub { 'synthetic host interruption' }, fallback => 1;
+}
+sub caught {
+    my ($work) = @_;
+    return eval { $work->(); 1 } ? undef : $@;
+}
+sub alarm_during {
+    my ($work, $error) = @_;
+    local $SIG{ALRM} = sub { die $error };
+    alarm(0.03);
+    my $failure = caught($work);
+    alarm(0);
+    return $failure;
+}
+sub statement {
+    my ($backend, $sql) = @_;
+    return Selecto::Statement->new(sql => $sql, params => [], columns => ['id'], adapter_name => $backend);
+}
+
+subtest 'native host errors and cleanup failure precedence' => sub {
+    my $host = bless {}, 'Lifecycle::HostInterrupt';
+    for my $class (qw(Selecto::PostgreSQL Selecto::SQLite Selecto::MySQL Selecto::MariaDB Selecto::DuckDB)) {
+        my $adapter = $class->new(dbh => TestSelecto::DBH->new);
+        is refaddr($adapter->normalize_error($host)), refaddr($host), "$class preserves a host exception";
+        my $future = Selecto::Error->new(code => 'future_refusal', message => 'refused');
+        is refaddr($adapter->normalize_error($future)), refaddr($future), "$class preserves unknown blessed refusals";
+    }
+    {
+        package Lifecycle::Connection;
+        sub disconnect { push @{$_[0]{events}}, 'disconnect'; $_[0]{Active} = 0; return 1; }
+        package Lifecycle::Statement;
+        sub fetchrow_array { return 7; }
+        sub finish { push @{$_[0]{events}}, 'finish'; die 'synthetic finish failure'; }
+    }
+    for my $primary (undef, $host, Selecto::Error->new(code => 'future_refusal', message => 'refused')) {
+        my @events;
+        my $dbh = bless {Active => 1, events => \@events}, 'Lifecycle::Connection';
+        my $sth = bless {events => \@events}, 'Lifecycle::Statement';
+        my $stream = Selecto::Stream->new(sth => $sth, dbh => $dbh, columns => ['id'], types => ['integer'],
+            decode => sub { die $primary if defined $primary; return $_[0] },
+            normalize_error => sub { return $_[0] });
+        my $failure = caught(sub { defined($primary) ? $stream->next : $stream->close });
+        if (defined $primary) {
+            is refaddr($failure), refaddr($primary), 'primary exception takes precedence after cleanup';
+        } else {
+            is eval { $failure->code }, 'stream_cleanup_failed', 'explicit finish failure is typed';
+            ok $failure->details->{connection_closed}, 'cleanup refusal reports successful connection quarantine';
+        }
+        is_deeply \@events, [qw(finish disconnect)], 'statement completion precedes quarantining the connection';
+        ok $stream->closed && !$dbh->{Active}, 'a failed finish cannot return a reusable connection';
+        $stream->close;
+        is_deeply \@events, [qw(finish disconnect)], 'cleanup and quarantine happen exactly once';
+    }
+    done_testing;
+};
+
+subtest 'SQLite signals, decoding and transactions use one connection scope' => sub {
+    plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+    $dbh->do('PRAGMA temp_store=MEMORY');
+    $dbh->do('CREATE TABLE records (id INTEGER PRIMARY KEY, label TEXT)');
+    $dbh->do(q{INSERT INTO records VALUES (1, 'first'), (2, 'second'), (3, 'third')});
+    my $adapter = Selecto::SQLite->new(dbh => $dbh);
+    my $host = bless {}, 'Lifecycle::HostInterrupt';
+    my $entered = 0;
+    $dbh->sqlite_create_function('selecto_lifecycle_pause', 1, sub { ++$entered; sleep(0.15); return $_[0] });
+    my $error = alarm_during(sub { $adapter->execute_query(statement('sqlite', 'SELECT selecto_lifecycle_pause(1)')) }, $host);
+    ok $entered && blessed($error), 'a signal during real SQLite execution produces a blessed refusal';
+    is eval { $error->code }, 'query_error', 'a callback exception converted to text by DBD::SQLite is normalized';
+    is $dbh->{ActiveKids}, 0, 'interrupted query has finished its statement before returning';
+    is $dbh->selectrow_array('PRAGMA query_only'), 0, 'interrupted query restores host read-only state';
+    is $adapter->execute_query(statement('sqlite', 'SELECT 4'))->{rows}[0][0], 4, 'connection is reusable after interrupted query cleanup';
+
+    my $slow_second = 0;
+    $dbh->sqlite_create_function('selecto_lifecycle_fetch', 1, sub {
+        if ($_[0] == 2) { ++$slow_second; sleep(0.15) }
+        return $_[0];
+    });
+    my $stream = $adapter->stream_query(statement('sqlite', 'SELECT selecto_lifecycle_fetch(id) FROM records'), bounded => 1);
+    $error = alarm_during(sub { 1 while $stream->next }, $host);
+    ok $slow_second && blessed($error), 'a signal interrupts actual SQLite streaming work';
+    ok $stream->closed, 'interrupted SQLite stream is closed before returning';
+    is $dbh->{ActiveKids}, 0, 'interrupted stream releases its statement';
+    is $dbh->selectrow_array('PRAGMA query_only'), 0, 'interrupted stream restores its connection guard';
+    is $adapter->execute_query(statement('sqlite', 'SELECT 5'))->{rows}[0][0], 5, 'connection is reusable after stream interruption';
+
+    {
+        package Lifecycle::DecodeSQLite;
+        use Mojo::Base 'Selecto::SQLite';
+        sub _decode { die $_[0]{host_error}; }
+    }
+    my $decoder = Lifecycle::DecodeSQLite->new(dbh => $dbh, host_error => $host);
+    $error = caught(sub { $decoder->execute_query(statement('sqlite', 'SELECT 1')) });
+    is refaddr($error), refaddr($host), 'host decoder exception retains exact identity';
+    is $dbh->{ActiveKids}, 0, 'decoder failure has finished its statement';
+    $stream = $decoder->stream_query(statement('sqlite', 'SELECT id FROM records'));
+    $error = caught(sub { $stream->next });
+    is refaddr($error), refaddr($host), 'stream decoder exception retains exact identity';
+    ok $stream->closed && $dbh->{ActiveKids} == 0, 'decoder failure finishes stream before handle reuse';
+
+    my $domain = TestSelecto::writable_domain(name => 'Records', table => 'records', fields => {id => 'integer', label => 'string'});
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
+    $error = alarm_during(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        $tx->write->insert->assignments({id => 10, label => 'pending'})->execute;
+        sleep(0.15);
+    }) }, $host);
+    is refaddr($error), refaddr($host), 'signal inside a transaction preserves its native object';
+    ok $dbh->{AutoCommit}, 'transaction interruption completes rollback before returning';
+    is $dbh->selectrow_array('SELECT COUNT(*) FROM records WHERE id = 10'), 0, 'interrupted transaction is rolled back';
+    is $engine->all($engine->query->select('id')->where(Selecto::Expression->eq('id', 1)))->{rows}[0][0], 1,
+        'the connection is reusable after transaction cleanup';
+
+    $error = caught(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        $tx->write->insert->assignments({id => 11, label => 'must roll back'})->execute;
+        eval { $tx->all($tx->query->select('missing_field')) };
+        return 'ignored failure';
+    }) });
+    is eval { $error->code }, 'unknown_field', 'an ignored failed read poisons its transaction';
+    is $dbh->selectrow_array('SELECT COUNT(*) FROM records WHERE id = 11'), 0, 'poisoned read transaction never commits';
+
+    my $left_open;
+    $engine->transaction(sub {
+        my ($tx) = @_;
+        $left_open = $tx->stream($tx->query->select('id'));
+        return 'leave stream to its transaction scope';
+    });
+    ok $left_open->closed, 'a stream left open by its callback closes before transaction completion';
+    ok $dbh->{AutoCommit} && $dbh->{ActiveKids} == 0, 'transaction-owned stream cleanup precedes connection reuse';
+    is $dbh->selectrow_array('PRAGMA query_only'), 0, 'transaction stream cleanup restores the SQLite guard';
+
+    my $failing_engine = Selecto::Engine->new(domain => $domain, adapter => $decoder);
+    $error = caught(sub { $failing_engine->transaction(sub {
+        my ($tx) = @_;
+        $tx->write->insert->assignments({id => 13, label => 'must roll back'})->execute;
+        my $failing_stream = $tx->stream($tx->query->select('id'));
+        eval { $failing_stream->next };
+        return 'ignored decoder failure';
+    }) });
+    is refaddr($error), refaddr($host), 'a swallowed stream decoder failure poisons its transaction with the original exception';
+    is $dbh->selectrow_array('SELECT COUNT(*) FROM records WHERE id = 13'), 0, 'a caught stream failure cannot commit earlier writes';
+
+    {
+        package Lifecycle::CloseAfterCleanup;
+        use Mojo::Base 'Selecto::SQLite::Stream';
+        sub close {
+            my ($self) = @_;
+            $self->SUPER::close;
+            Selecto::Error->throw('secondary_close_failure', 'synthetic post-cleanup failure');
+        }
+    }
+    my ($prior, $closing_stream);
+    $error = caught(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        $tx->write->insert->assignments({id => 14, label => 'must roll back'})->execute;
+        $closing_stream = $tx->stream($tx->query->select('id'));
+        bless $closing_stream, 'Lifecycle::CloseAfterCleanup';
+        $prior = caught(sub { $tx->all($tx->query->select('missing_field')) });
+        return 'swallowed primary and left a stream';
+    }) });
+    is refaddr($error), refaddr($prior), 'a prior swallowed primary stays primary when owned-stream close also fails';
+    ok $closing_stream->closed && $dbh->{AutoCommit}, 'secondary close failure still finishes the stream and rolls back';
+    is $dbh->selectrow_array('SELECT COUNT(*) FROM records WHERE id = 14'), 0, 'primary-plus-cleanup failure never commits earlier writes';
+
+    my $unsafe_dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '',
+        {RaiseError => 1, PrintError => 0, PrintWarn => 0, AutoCommit => 1});
+    my $unsafe_adapter = Selecto::SQLite->new(dbh => $unsafe_dbh);
+    my $unsafe_stream = $unsafe_adapter->stream_query(statement('sqlite', 'SELECT 1'));
+    # Deterministic failure injection is scoped to this actual DBI statement.
+    $unsafe_stream->{sth}{Callbacks} = {finish => sub { die 'synthetic DBI finish failure' }};
+    $error = caught(sub { $unsafe_stream->close });
+    is eval { $error->code }, 'stream_cleanup_failed', 'a real DBI finish failure is typed';
+    ok $unsafe_stream->closed && !$unsafe_dbh->{Active}, 'a real DBI finish failure discards its connection';
+
+    {
+        package Lifecycle::CommitSQLite;
+        use Mojo::Base 'Selecto::SQLite';
+        sub _commit_transaction {
+            my ($self) = @_;
+            ++$self->{commit_calls};
+            $self->SUPER::_commit_transaction;
+            Selecto::Error->throw('future_commit_signal', 'synthetic loss of commit acknowledgement');
+        }
+    }
+    my $uncertain = Lifecycle::CommitSQLite->new(dbh => $dbh);
+    my $uncertain_engine = Selecto::Engine->new(domain => $domain, adapter => $uncertain);
+    my $runs = 0;
+    { local $dbh->{PrintWarn} = 0;
+      $error = caught(sub { $uncertain_engine->transaction(sub {
+          ++$runs;
+          $_[0]->write->insert->assignments({id => 12, label => 'commit acknowledgement lost'})->execute;
+      }) });
+    }
+    is eval { $error->code }, 'future_commit_signal', 'uncertain commit retains unknown code';
+    is eval { $error->details->{commit_state} }, 'unknown', 'commit acknowledgement failure reports uncertainty';
+    ok !$error->details->{retryable}, 'uncertain commit is not a retry authorization';
+    is $runs, 1, 'uncertain transaction callback is never replayed';
+    is $uncertain->{commit_calls}, 1, 'COMMIT is attempted only once';
+    is $dbh->selectrow_array('SELECT COUNT(*) FROM records WHERE id = 12'), 1, 'the proof covers a commit that actually took effect';
+    $dbh->disconnect;
+    done_testing;
+};
+
+subtest 'PostgreSQL deadlines clean query, cursor and transaction scopes' => sub {
+    plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless TestPostgreSQL->configured;
+    plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
+    my $dbh = TestPostgreSQL->connect;
+    my $marker = 'selecto_lifecycle_' . $$ . '_' . int(rand(1_000_000));
+    $dbh->do('SET client_min_messages TO error');
+    $dbh->do('CREATE TEMP TABLE ' . $marker . ' (id INTEGER PRIMARY KEY, label TEXT)');
+    my $adapter = Selecto::PostgreSQL->new(dbh => $dbh, temporary_relations => 1);
+    $dbh->do(q{SET statement_timeout = '30ms'});
+    my $error = caught(sub { $adapter->execute_query(statement('postgresql', 'SELECT pg_sleep(0.15)')) });
+    is eval { $error->code }, 'query_error', 'query deadline remains a typed driver refusal';
+    is eval { $error->details->{sqlstate} }, '57014', 'query deadline retains native SQLSTATE';
+    ok $dbh->{AutoCommit} && $dbh->{ActiveKids} == 0, 'query timeout finishes its statement and owned transaction';
+    is $adapter->execute_query(statement('postgresql', 'SELECT 7'))->{rows}[0][0], 7, 'query-timeout connection can be reused';
+
+    my $stream = $adapter->stream_query(statement('postgresql', 'SELECT pg_sleep(0.15)'), bounded => 1);
+    $error = caught(sub { $stream->next });
+    is eval { $error->details->{sqlstate} }, '57014', 'mid-stream timeout retains native SQLSTATE';
+    ok $stream->closed && $dbh->{AutoCommit}, 'timed-out stream rolls back before returning ownership';
+    is $dbh->selectrow_array(q{SELECT COUNT(*) FROM pg_cursors WHERE name LIKE 'selecto_stream_%'}), 0,
+        'timed-out stream leaves no server cursor';
+    is $adapter->execute_query(statement('postgresql', 'SELECT 8'))->{rows}[0][0], 8, 'stream-timeout connection can be reused';
+
+    my $domain = TestSelecto::writable_domain(name => 'Lifecycle', table => $marker, fields => {id => 'integer', label => 'string'});
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
+    $error = caught(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        $tx->write->insert->assignments({id => 1, label => 'pending'})->execute;
+        $adapter->execute_query(statement('postgresql', 'SELECT pg_sleep(0.15)'));
+    }) });
+    is eval { $error->details->{sqlstate} }, '57014', 'mid-transaction query deadline remains identifiable';
+    ok $dbh->{AutoCommit}, 'transaction deadline completes rollback before connection reuse';
+    is $dbh->selectrow_array('SELECT COUNT(*) FROM ' . $marker), 0, 'transaction timeout rolls back earlier writes';
+    is $adapter->execute_query(statement('postgresql', 'SELECT 9'))->{rows}[0][0], 9, 'transaction-timeout connection can be reused';
+    $dbh->disconnect;
+    done_testing;
+};
+
+done_testing;
