@@ -137,7 +137,7 @@ sub close {
     return $self if $self->{closed};
     $self->_refuse_host_state;
     my $error = $self->_finish(1);
-    if ($error) {
+    if ( defined $error ) {
         $self->{on_failure}->($error) if $self->{on_failure};
         die $error;
     }
@@ -154,7 +154,7 @@ sub _refuse_host_state {
         $self->{adapter}->_pg_require_utf8;
         1;
     } ? undef : $@;
-    return unless $refused;
+    return unless defined $refused;
     $self->{on_failure}->($refused) if $self->{on_failure};
     $self->_finish(0);
     die $refused;
@@ -174,7 +174,7 @@ sub _finish {
       Selecto::Stream::_finish_statement( $self->{sth}, $dbh );
     delete $OWNED{ $self->{key} };
     delete $STREAMING{ $self->{key} };
-    return $statement_error if $statement_error;
+    return $statement_error if defined $statement_error;
     return undef unless eval { $dbh->{Active} };
 
     if ( $self->{scope} eq 'own' ) {

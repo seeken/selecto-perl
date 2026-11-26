@@ -92,7 +92,7 @@ sub normalize_error ( $self, $error ) {
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
-    return $error if blessed($error);
+    return $error if defined( blessed($error) );
     my $cause   = blessed($error) ? ref($error) : 'database_error';
     my %details = ( cause => $cause );
     if ( defined( my $sqlstate = $self->driver_sqlstate ) ) {

@@ -597,7 +597,7 @@ sub normalize_error {
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
-    return $error if blessed($error);
+    return $error if defined( blessed($error) );
 
     my $text  = eval { "$error" }          // '';
     my $state = eval { $self->dbh->state } // '';
@@ -773,7 +773,7 @@ sub _execute_read_rows {
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         die( $error || $ending );
     }
-    die $error if $error;
+    die $error if defined $error;
     my $rows    = $frame->[1]{rows};
     my $decoded = eval { $self->_decode_rows( $rows, $frame->[1]{types} ); 1 };
     die $self->normalize_error($@) unless $decoded;

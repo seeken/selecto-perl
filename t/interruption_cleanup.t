@@ -39,9 +39,14 @@ sub statement {
 
 subtest 'native host errors and cleanup failure precedence' => sub {
     my $host = bless {}, 'Lifecycle::HostInterrupt';
+    { package Lifecycle::FalseInterrupt; use overload 'bool' => sub { 0 }, '""' => sub { 'false host interruption' }, fallback => 1; }
+    my $false_host = bless {}, 'Lifecycle::FalseInterrupt';
+    my $zero_class = bless {}, '0';
     for my $class (qw(Selecto::PostgreSQL Selecto::SQLite Selecto::MySQL Selecto::MariaDB Selecto::DuckDB)) {
         my $adapter = $class->new(dbh => TestSelecto::DBH->new);
         is refaddr($adapter->normalize_error($host)), refaddr($host), "$class preserves a host exception";
+        is refaddr($adapter->normalize_error($false_host)), refaddr($false_host), "$class preserves a false-valued host exception";
+        is refaddr($adapter->normalize_error($zero_class)), refaddr($zero_class), "$class preserves an unusual blessed package name";
         my $future = Selecto::Error->new(code => 'future_refusal', message => 'refused');
         is refaddr($adapter->normalize_error($future)), refaddr($future), "$class preserves unknown blessed refusals";
     }
@@ -50,7 +55,7 @@ subtest 'native host errors and cleanup failure precedence' => sub {
         sub disconnect { push @{$_[0]{events}}, 'disconnect'; $_[0]{Active} = 0; return 1; }
         package Lifecycle::Statement;
         sub fetchrow_array { return 7; }
-        sub finish { push @{$_[0]{events}}, 'finish'; die 'synthetic finish failure'; }
+        sub finish { push @{$_[0]{events}}, 'finish'; die($_[0]{finish_error} // 'synthetic finish failure'); }
     }
     for my $primary (undef, $host, Selecto::Error->new(code => 'future_refusal', message => 'refused')) {
         my @events;
@@ -70,6 +75,17 @@ subtest 'native host errors and cleanup failure precedence' => sub {
         ok $stream->closed && !$dbh->{Active}, 'a failed finish cannot return a reusable connection';
         $stream->close;
         is_deeply \@events, [qw(finish disconnect)], 'cleanup and quarantine happen exactly once';
+    }
+    for my $finish_error ($false_host, Selecto::Error->new(code => 'unknown_finish_refusal', message => 'refused')) {
+        my @events;
+        my $dbh = bless {Active => 1, events => \@events}, 'Lifecycle::Connection';
+        my $sth = bless {events => \@events, finish_error => $finish_error}, 'Lifecycle::Statement';
+        my $stream = Selecto::Stream->new(sth => $sth, dbh => $dbh, columns => ['id'], types => ['integer'],
+            decode => sub { return $_[0] }, normalize_error => sub { return $_[0] });
+        my $failure = caught(sub { $stream->close });
+        is refaddr($failure), refaddr($finish_error), 'a blessed cleanup exception retains exact identity, even with false boolean overload';
+        ok $stream->closed && !$dbh->{Active}, 'blessed finish failure still quarantines the connection';
+        is_deeply \@events, [qw(finish disconnect)], 'blessed close errors are thrown only after disconnect';
     }
     done_testing;
 };
@@ -139,6 +155,22 @@ subtest 'SQLite signals, decoding and transactions use one connection scope' => 
     }) });
     is eval { $error->code }, 'unknown_field', 'an ignored failed read poisons its transaction';
     is $dbh->selectrow_array('SELECT COUNT(*) FROM records WHERE id = 11'), 0, 'poisoned read transaction never commits';
+
+    my $nested_runs = 0;
+    $error = caught(sub { $engine->transaction(sub {
+        my ($outer) = @_;
+        $outer->write->insert->assignments({id => 15, label => 'outer pending'})->execute;
+        eval { $outer->transaction(sub {
+            my ($inner) = @_;
+            ++$nested_runs;
+            $inner->write->insert->assignments({id => 16, label => 'inner pending'})->execute;
+            die $host;
+        }) };
+        return 'swallowed nested transaction failure';
+    }) });
+    is refaddr($error), refaddr($host), 'a caught nested transaction failure poisons the outer scope with its original exception';
+    is $nested_runs, 1, 'nested transaction callbacks are never replayed';
+    is $dbh->selectrow_array('SELECT COUNT(*) FROM records WHERE id IN (15, 16)'), 0, 'both inner and outer pending writes roll back';
 
     my $left_open;
     $engine->transaction(sub {

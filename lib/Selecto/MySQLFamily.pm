@@ -2465,7 +2465,7 @@ sub normalize_error {
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
-    return $error if blessed($error);
+    return $error if defined( blessed($error) );
     my $dbh  = $self->{dbh};
     my $text = eval { "$error" } // '';
 

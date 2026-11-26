@@ -71,7 +71,7 @@ sub close {
     return $self if $self->{closed};
     my $error = _finish_statement( $self->{sth}, $self->{dbh} );
     $self->{closed} = 1;
-    if ($error) {
+    if ( defined $error ) {
         $self->{on_failure}->($error) if $self->{on_failure};
         die $error;
     }
@@ -82,12 +82,14 @@ sub _finish_statement {
     my ( $sth, $dbh ) = @_;
     return undef unless $sth && $sth->can('finish');
     return undef if eval { $sth->finish or die 'statement finish failed'; 1 };
+    my $failure = $@;
 
     # Never hand a connection with a pending or uncertain result back to its
     # owner as usable. Disconnecting also ends any outstanding transaction.
     $dbh //= eval { $sth->{Database} };
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect }
-      if blessed($dbh) && $dbh->can('disconnect');
+      if defined( blessed($dbh) ) && $dbh->can('disconnect');
+    return $failure if defined( blessed($failure) );
     return Selecto::Error->new(
         code    => 'stream_cleanup_failed',
         message => 'the statement could not be closed; discard its connection',

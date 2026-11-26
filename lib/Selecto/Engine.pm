@@ -707,6 +707,11 @@ sub action {
 }
 
 sub transaction {
+    my $self = shift;
+    return $self->_attempt_operation( '_transaction_operation', @_ );
+}
+
+sub _transaction_operation {
     my ( $self, @args ) = @_;
     require Selecto::Write::Session;
     return Selecto::Write::Session->run( $self, @args );

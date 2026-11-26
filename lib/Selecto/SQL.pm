@@ -2222,7 +2222,7 @@ sub execute_query {
     my $error   = $ok ? undef : $self->normalize_error($@);
     my $cleanup = Selecto::Stream::_finish_statement( $sth, $self->{dbh} );
     die $error   if defined $error;
-    die $cleanup if $cleanup;
+    die $cleanup if defined $cleanup;
     return { columns => $statement->columns, rows => $rows };
 }
 

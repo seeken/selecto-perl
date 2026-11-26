@@ -19,7 +19,7 @@ sub normalize_error {
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
-    return $error if blessed($error);
+    return $error if defined( blessed($error) );
     my $text = "$error";
     if ( $text =~
 /UNIQUE constraint failed: ([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*(?:, [A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)*)/
@@ -599,7 +599,7 @@ sub execute_query {
             my $cleanup =
               Selecto::Stream::_finish_statement( $sth, $self->dbh );
             die $error unless $ok;
-            die $cleanup if $cleanup;
+            die $cleanup if defined $cleanup;
             return { columns => $statement->columns, rows => $rows };
         }
     );
@@ -1691,7 +1691,7 @@ sub close {
     my ($self) = @_;
     return $self if $self->closed;
     my $ok       = eval { $self->SUPER::close; 1 };
-    my $error    = $@ unless $ok;
+    my $error    = $ok ? undef : $@;
     my $restored = eval {
         Selecto::SQLite::_release_stream_guard( $self->{sqlite_adapter}->dbh )
           if delete $self->{sqlite_query_guard};

@@ -37,9 +37,11 @@ through error normalization. DBI string errors are sanitized as code-bearing
 `Selecto::Error` objects. DBD::SQLite converts exceptions thrown inside its
 `sqlite_create_function` callbacks into strings before returning to Perl;
 Selecto can report a typed `query_error` there, but cannot recover the original
-object. A failed statement finish closes the connection and reports
-`stream_cleanup_failed`; an earlier fetch or decode exception takes precedence
-after cleanup. Destructor cleanup reports a fixed safe warning if it fails.
+object. A failed statement finish closes the connection. Blessed finish
+exceptions keep their original identity and code after disconnect; driver
+strings and false return values become `stream_cleanup_failed`. An earlier
+fetch or decode exception takes precedence after cleanup. Destructor cleanup
+reports a fixed safe warning if it fails.
 
 `$engine->transaction(sub { ... })` owns the transaction it starts and rolls it
 back when its callback or any database operation fails. Catching an operation's
