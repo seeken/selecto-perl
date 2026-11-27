@@ -523,8 +523,9 @@ $handler->describe_openapi($api);
 # Turn a Selecto::Error into the ['error', ...] shape Selecto::API expects.
 my $guard = sub {
     my ($code) = @_;
-    my $data = eval { $code->() };
-    return ['ok', $data] unless $@;
+    my $data;
+    my $ok = eval { $data = $code->(); 1 };
+    return ['ok', $data] if $ok;
     my $e = $@;
     die $e unless blessed($e) && $e->isa('Selecto::Error');
     return ['error', {status => 422, code => $e->code,
