@@ -4379,9 +4379,10 @@ sub _read_transaction {
  # touches no table does not do: the finish runs either way.)
     my $ok = $begun && eval { $value = $work->(); 1 };
     $error = $begun ? $@ : $self->_transaction_control_error($@) unless $ok;
-    my $finished = $self->_finish_read;
-    die( $finished eq '1' ? $error : $self->_undo_failed($error) ) unless $ok;
-    die $finished unless $finished eq '1';
+    my $finished = $self->_finish_read($value);
+    my $ended    = !ref($finished) && $finished eq '1';
+    die( $ended ? $error : $self->_undo_failed($error) ) unless $ok;
+    die $finished                                        unless $ended;
     return $value;
 }
 
@@ -4399,6 +4400,14 @@ sub _claim_read {
         1;
     };
     my $failure = $@;
+    if ( defined( blessed($failure) ) ) {
+
+      # A signal/callback may run after SET TRANSACTION armed the next read.
+      # Its text or a stale errno cannot prove that the host owns a transaction.
+      # Discard the uncertain session without rolling back unproven ownership.
+        $self->_close_session('read transaction admission was interrupted');
+        die $failure;
+    }
     return 0
       if ( eval { $dbh->err } // '' ) eq '1568'
       || "$failure" =~ /\bTransaction characteristics can't be changed\b/;
@@ -4433,21 +4442,33 @@ sub _hand_built_locks_rows {
 # leave the host a connection whose next write is refused or never commits: it is
 # closed instead. Returns 1, or the error.
 sub _finish_read {
-    my ($self) = @_;
-    return 1
-      if $self->_control('ROLLBACK AND NO CHAIN NO RELEASE')
-      && $self->_control('SET autocommit = 1');
-    return $self->_close_session('the read could not be ended');
+    my ( $self, $value ) = @_;
+    my $ok = eval {
+             $self->_control('ROLLBACK AND NO CHAIN NO RELEASE')
+          && $self->_control('SET autocommit = 1');
+    };
+    my $cause = $@;
+    return 1 if $ok;
+
+    # A materialized stream has not reached its caller yet. Finish its result
+    # before disconnecting, and retain the earlier transaction-control failure.
+    eval { $value->close }
+      if defined( blessed($value) ) && $value->isa('Selecto::Stream');
+    my $error = $self->_close_session('the read could not be ended');
+    return defined( blessed($cause) ) ? $cause : $error;
 }
 
 sub _control {
     my ( $self, $sql ) = @_;
     my $dbh = $self->{dbh};
-    return eval {
+    my $ok  = eval {
         local $dbh->{PrintError} = 0;
         local $dbh->{RaiseError} = 1;
         defined( $dbh->do($sql) );
-    } ? 1 : 0;
+    };
+    my $cause = $@;
+    die $cause if defined( blessed($cause) );
+    return $ok ? 1 : 0;
 }
 
 sub _forbid_reconnect {
@@ -4461,7 +4482,8 @@ sub _close_session {
     my ( $self, $message, %details ) = @_;
     my $dbh = $self->{dbh};
     $self->_forbid_reconnect;
-    eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+    eval { local $dbh->{PrintError} = 0; $dbh->disconnect }
+      if eval { $dbh->{Active} };
     return Selecto::Error->new(
         code    => 'transaction_state_unsafe',
         message => "$message: the connection was closed",
@@ -4489,13 +4511,16 @@ sub _begin_transaction {
     return if eval { $self->SUPER::_begin_transaction; 1 };
     my $cause   = $@;
     my $failure = $self->normalize_error(
-        eval { $dbh->err }
-        ? ( $dbh->errstr // $cause )
-        : $cause
+          defined( blessed($cause) ) ? $cause
+        : eval { $dbh->err }         ? ( $dbh->errstr // $cause )
+        :                              $cause
     );
     $self->_close_session('the write could not begin')
-      unless !eval { $dbh->{Active} }
-      || ( $self->_control('SET autocommit = 1') && $self->_leave_transaction );
+      unless eval {
+        !eval { $dbh->{Active} }
+          || ( $self->_control('SET autocommit = 1')
+            && $self->_leave_transaction );
+      };
     die $self->_undo_failed($failure) unless eval { $dbh->{Active} };
     die $failure;
 }
@@ -4513,10 +4538,14 @@ sub _commit_transaction {
           or die Selecto::SQL::_dbi_error( $dbh,
             'database transaction could not commit' );
     }
-    die $self->_close_session(
-        'the write committed, but its session could not be restored',
-        committed => JSON::PP::true )
-      unless $self->_leave_transaction;
+    my $restored = eval { $self->_leave_transaction };
+    my $cause    = $@;
+    unless ($restored) {
+        my $error = $self->_close_session(
+            'the write committed, but its session could not be restored',
+            committed => JSON::PP::true );
+        die defined( blessed($cause) ) ? $cause : $error;
+    }
     return;
 }
 
@@ -4535,23 +4564,29 @@ sub _rollback_transaction {
 
   # Autocommit is restored only after a ROLLBACK that worked: restored after one
   # that did not, it would commit what was refused.
-    return
-      if $self->_control('ROLLBACK AND NO CHAIN NO RELEASE')
-      && $self->_leave_transaction;
-    die $self->_close_session('the write could not be rolled back');
+    my $ok = eval {
+             $self->_control('ROLLBACK AND NO CHAIN NO RELEASE')
+          && $self->_leave_transaction;
+    };
+    my $failure = $@;
+    return if $ok;
+    my $error = $self->_close_session('the write could not be rolled back');
+    die defined( blessed($failure) ) ? $failure : $error;
 }
 
 sub _leave_transaction {
     my ($self) = @_;
-    my $dbh = $self->{dbh};
-    return 0 unless eval {
+    my $dbh    = $self->{dbh};
+    my $ok     = eval {
         local $dbh->{PrintError} = 0;
         local $dbh->{RaiseError} = 1;
         $dbh->{AutoCommit} = 1;
+        $dbh->{BegunWork}  = 0;
         1;
     };
-    $dbh->{BegunWork} = 0;
-    return 1;
+    my $cause = $@;
+    die $cause if defined( blessed($cause) );
+    return $ok ? 1 : 0;
 }
 
 sub _row_revision_value_sql { return 'CAST(' . $_[1] . ' AS CHAR)'; }

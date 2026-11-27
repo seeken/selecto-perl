@@ -204,7 +204,7 @@
   },
   "lib/Selecto/MySQLFamily.pm": {
     "reason": "Identity/numeric/text/timestamp specializers and stored-column/catalog probes decline unsupported shapes with an absent scalar; the SQL tokenizer/view lookup returns no proof for uncertain input; the hand-built-read hook returns no refusal for a proven read; decoder NULL retains one cell; no truncation warning yields no cut descriptor. The return inside map at line 1389 exits its containing specialization, rather than yielding an empty list or a per-element marker.",
-    "sha256": "4d250dd4ae483dda2bd08395f4db22597bacd21cccbb46462fb335a994bdf81c",
+    "sha256": "ec3096f7697561aadc4f7e884b1a036a395000beb7573f1e80b40e7ef07dc1c0",
     "sites": [
       "772:5",
       "777:5",
@@ -255,9 +255,9 @@
       "2110:5",
       "2111:5",
       "2217:5",
-      "4419:5",
-      "4561:5",
-      "4897:5"
+      "4428:5",
+      "4596:5",
+      "4932:5"
     ]
   },
   "lib/Selecto/MySQLFamily/DateFormat.pm": {

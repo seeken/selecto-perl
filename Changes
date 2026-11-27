@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Preserve native MySQL/MariaDB admission and cleanup failures, quarantine
+      uncertain sessions and finish unpublished streams before release. Keep
+      host transaction ownership and avoid duplicate disconnects.
     - Preserve native deadline-guard exceptions through admission, refresh and
       restoration. Complete owned cleanup and disconnect uncertain sessions
       before returning; retain driver-string budget refusal codes.
