@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use Scalar::Util qw(blessed refaddr);
-use Storable qw(dclone);
+use Storable qw(dclone nfreeze thaw);
 use DBI ();
 use Selecto;
 
@@ -21,7 +21,8 @@ my $raw = {
         columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'},
             label => {type => 'string', description => 'A label'}}},
     schemas => {}, joins => {},
-    extensions => {synthetic => {labels => ['first', {text => 'second'}]}},
+    extensions => {synthetic => {labels => ['first', {text => 'second'}],
+        flags => [JSON::PP::true, {enabled => JSON::PP::false, shared => JSON::PP::true}, JSON::PP::true]}},
     writes => {operations => {insert => {enabled => 1}, update => {enabled => 1}},
         fields => {label => {insertable => 1, updatable => 1}},
         constraints => {foreign_keys => {}}},
@@ -57,6 +58,27 @@ refusal(sub { $domain->_field_metadata_view('label')->{type} = 'integer' }, 'pri
 is($view->{absent_optional_key}, undef, 'absent optional keys have normal read semantics');
 my $cloned_view = dclone($view);
 refusal(sub { $cloned_view->{source}{fields}[0] = 'bad' }, 'Storable clone cannot make a mutable loaded view');
+my $view_wire = Selecto::CanonicalJSON->encode($view);
+for my $clone (
+    ['view clone', $cloned_view],
+    ['domain clone', dclone($domain)->_contract_view],
+    ['serialized domain', thaw(nfreeze($domain))->_contract_view],
+) {
+    my ($label, $cloned_contract) = @$clone;
+    my $flags = $cloned_contract->{extensions}{synthetic}{flags};
+    for my $entry (['array Boolean', $flags->[0], 1],
+        ['hash Boolean', $flags->[1]{enabled}, 0]) {
+        my ($kind, $boolean, $expected) = @$entry;
+        my $ok = eval { $$boolean = !$expected; 1 };
+        ok(!$ok, "$label rejects nested $kind scalar mutation");
+        is(0 + $$boolean, $expected, "$label retains $kind value");
+    }
+    is(refaddr($flags->[0]), refaddr($flags->[2]), "$label preserves Boolean aliases");
+    is(refaddr($flags->[0]), refaddr($flags->[1]{shared}),
+        "$label preserves Boolean aliases across containers");
+    is(Selecto::CanonicalJSON->encode($cloned_contract), $view_wire,
+        "$label retains contract bytes after rejected scalar edits");
+}
 
 # Native association records are owned too, including nested returned views.
 my $association_input = {table => 'labels', owner_key => 'id', related_key => 'id',

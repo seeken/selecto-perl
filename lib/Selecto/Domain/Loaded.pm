@@ -104,7 +104,21 @@ sub _immutable {
     );
 }
 sub STORABLE_freeze { return ( '', $DATA{ $_[0] } ); }
-sub STORABLE_thaw   { $DATA{ $_[0] } = $_[3]; return; }
+
+sub STORABLE_thaw {
+    my ( $self, $cloning, $serialized, $data ) = @_;
+    $DATA{$self} = $data;
+
+    # Storable preserves ties but drops scalar read-only flags. Loaded-domain
+    # scalar references are Boolean leaves; nested containers restore their
+    # own leaves. Undefined scalar slots may still await Storable REF fixups;
+    # admitted Booleans always have a defined value.
+    for my $value ( reftype($data) eq 'HASH' ? values %$data : @$data ) {
+        Internals::SvREADONLY( $$value, 1 )
+          if ( reftype($value) // '' ) eq 'SCALAR' && defined $$value;
+    }
+    return;
+}
 
 package Selecto::Domain::Loaded::Hash;
 use parent -norequire, 'Selecto::Domain::Loaded';
@@ -156,11 +170,11 @@ records reuse already sealed sections; mutable request scope and command
 payloads remain separately owned. There is no fingerprint-keyed ownership cache.
 
 Missing optional keys read as undef. Ordinary hash/array/string edits throw
-C<immutable_domain>. Storable clones remain sealed. Public domain exports use a
-recursive detached snapshot so their callers can edit them. Deliberate Perl
-introspection, monkey patching and unsafe runtime primitives are outside this
-boundary. Sharing metadata does not make a DBI connection concurrent or safe to
-share between processes.
+C<immutable_domain>. Storable clones of admitted metadata remain sealed. Public
+domain exports use a recursive detached snapshot so their callers can edit them.
+Deliberate Perl introspection, monkey patching and unsafe runtime primitives are
+outside this boundary. Sharing metadata does not make a DBI connection concurrent
+or safe to share between processes.
 
 Private counters distinguish admissions, newly sealed containers, export
 snapshots and view requests. They diagnose metadata ownership/copy invariants;
