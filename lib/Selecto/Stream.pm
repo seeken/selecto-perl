@@ -70,6 +70,7 @@ sub close {
     my ($self) = @_;
     return $self if $self->{closed};
     my $error = _finish_statement( $self->{sth}, $self->{dbh} );
+    delete $self->{sth};
     $self->{closed} = 1;
     if ( defined $error ) {
         $self->{on_failure}->($error) if $self->{on_failure};
@@ -81,6 +82,11 @@ sub close {
 sub _finish_statement {
     my ( $sth, $dbh ) = @_;
     return undef unless $sth && $sth->can('finish');
+
+    # Native DBI statements become inactive on exhaustion or execute failure.
+    # There are then no pending rows to finish. Some drivers (DBD::DuckDB
+    # 0.16) cannot safely finish a statement whose execute produced no result.
+    return undef if eval { $sth->isa('DBI::st') && !$sth->{Active} };
     return undef if eval { $sth->finish or die 'statement finish failed'; 1 };
     my $failure = $@;
 
@@ -151,9 +157,12 @@ The result column names.
 
 =head2 close, closed
 
-Finishes the statement handle; C<closed> reports whether that has happened.
-If finishing fails, the connection is disconnected and C<stream_cleanup_failed>
-is thrown. A primary fetch or decoder exception takes precedence after cleanup.
+Closes pending statement work and releases the stream's statement reference;
+C<closed> reports whether that has happened. Native DBI statements already
+marked inactive have no pending work to finish. If finishing fails, the
+connection is disconnected. Blessed exceptions keep their identity and code;
+driver strings and false return values become C<stream_cleanup_failed>.
+A primary fetch or decoder exception takes precedence after cleanup.
 
 =head2 new
 

@@ -254,6 +254,33 @@ subtest 'SQLite signals, decoding and transactions use one connection scope' => 
     done_testing;
 };
 
+subtest 'DuckDB inactive statements survive refusal, exhaustion and reuse' => sub {
+    plan skip_all => 'DBD::DuckDB is not installed' unless eval { require DBD::DuckDB; 1 };
+    my $dbh = DBI->connect('dbi:DuckDB:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+    my $adapter = Selecto::DuckDB->new(dbh => $dbh);
+    for my $round (1 .. 3) {
+        # DBD::DuckDB 0.16 finish() can segfault if execute never created its
+        # result. An inactive failed statement has no pending rows to finish.
+        my $error = caught(sub { $adapter->execute_query(statement('duckdb', q{SELECT CAST('not an integer' AS INTEGER)})) });
+        ok blessed($error) && $error->isa('Selecto::Error'), "round $round: actual driver refusal stays blessed";
+        is $adapter->execute_query(statement('duckdb', 'SELECT 7'))->{rows}[0][0], 7,
+            "round $round: connection is reusable after inactive execution failure";
+        my $stream = $adapter->stream_query(statement('duckdb', 'SELECT 1 UNION ALL SELECT 2'));
+        is_deeply $stream->next, [1], "round $round: stream fetches a row";
+        $stream->close;
+        ok $stream->closed, "round $round: early close ends the SDK stream";
+        ok !exists($stream->{sth}), "round $round: close releases the SDK's statement reference";
+        is $stream->next, undef, "round $round: closed stream remains exhausted";
+        $stream = $adapter->stream_query(statement('duckdb', 'SELECT 1 UNION ALL SELECT 2'));
+        is_deeply [map { $stream->next } 1 .. 3], [[1], [2], undef],
+            "round $round: normal exhaustion closes the statement scope";
+        ok $stream->closed, "round $round: exhausted stream is closed";
+        ok !exists($stream->{sth}), "round $round: exhaustion releases the SDK's statement reference";
+    }
+    $dbh->disconnect;
+    done_testing;
+};
+
 subtest 'PostgreSQL deadlines clean query, cursor and transaction scopes' => sub {
     plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless TestPostgreSQL->configured;
     plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };

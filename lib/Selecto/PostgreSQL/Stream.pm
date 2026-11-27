@@ -172,6 +172,7 @@ sub _finish {
     my $dbh = $self->{dbh};
     my $statement_error =
       Selecto::Stream::_finish_statement( $self->{sth}, $dbh );
+    delete $self->{sth};
     delete $OWNED{ $self->{key} };
     delete $STREAMING{ $self->{key} };
     return $statement_error if defined $statement_error;

@@ -43,6 +43,13 @@ strings and false return values become `stream_cleanup_failed`. An earlier
 fetch or decode exception takes precedence after cleanup. Destructor cleanup
 reports a fixed safe warning if it fails.
 
+A native DBI statement already marked inactive has no pending result to finish;
+closing releases the SDK's statement reference. In particular, DBD::DuckDB 0.16
+cannot safely finish an inactive statement whose execute failed without a
+result. Active statements still finish before reuse, and failed cleanup still
+quarantines their connection. This adds no asynchronous or bounded-streaming
+claim for DuckDB.
+
 `$engine->transaction(sub { ... })` owns the transaction it starts and rolls it
 back when its callback or any database operation fails. Catching an operation's
 exception does not make that transaction committable: later work rejects and the
