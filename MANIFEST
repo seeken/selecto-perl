@@ -515,4 +515,6 @@ xt/author-policy.t
 t/interruption_cleanup.t
 t/postgresql_stream_cleanup.t
 t/sqlite_guard_cleanup.t
+t/transaction_admission_cleanup.t
+t/duckdb_read_cleanup.t
 xt/scalar-undef-reviewed.json

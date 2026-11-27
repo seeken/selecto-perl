@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - End DBI transaction state opened during interrupted admission. Quarantine
+      DuckDB connections after failed owned-read rollback, and preserve native
+      exceptions during transaction discovery and cleanup.
     - Restore SQLite stream guards and end owned PostgreSQL cursor transactions
       after interrupted admission. Preserve blessed guard/cursor cleanup and
       transaction-identity errors, with primary failures taking precedence.

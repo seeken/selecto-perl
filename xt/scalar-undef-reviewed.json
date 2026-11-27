@@ -160,7 +160,7 @@
   },
   "lib/Selecto/DuckDB.pm": {
     "reason": "Transport NULL maps to one undef; boolean/integer/decimal recognizers return no valid scalar on invalid input; exact-identity predicate specializers and declared-type/canonical-kind hooks decline unsupported shapes for the general compiler.",
-    "sha256": "f8e9daa2aad2859725e465c92e16707f85c1b093741ea2ddd6586e5e01779e95",
+    "sha256": "c698587d52a4e3a8a09449db7a24344173aafb88a6f6832a6dd0dbce7db9cc0b",
     "sites": [
       "220:13",
       "495:5",
@@ -343,7 +343,7 @@
   },
   "lib/Selecto/SQL.pm": {
     "reason": "Optional member ordering, value cast, query source types, rollup positions, identity bounds, write guards and post-image predicates use no result when inapplicable; canonical-kind/native-budget/read-refusal/server-state hooks deliberately return unknown/no-specialization. Numeric type recognition returns no inferred type for untyped text/references.",
-    "sha256": "10f39728820d81166c48f58171433b0a98a84ab888ce8d44aa6892314ed98b06",
+    "sha256": "c0ce1dac02ab3efdb5f96ed89ed6d0c4263140cdad3b692eb5476834b59a16b9",
     "sites": [
       "876:5",
       "901:24",

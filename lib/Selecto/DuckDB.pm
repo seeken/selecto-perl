@@ -1518,16 +1518,50 @@ sub _read_transaction {
         $self->_refuse_hand_built_write($statement);
         return $work->();
     }
-    eval { $self->_transaction_statement('BEGIN TRANSACTION READ ONLY'); 1 }
-      or die $self->_transaction_control_error($@);
+    unless (
+        eval {
+            $self->_transaction_statement('BEGIN TRANSACTION READ ONLY');
+            1;
+        }
+      )
+    {
+        my $error = $self->_transaction_control_error($@);
+
+        # The earlier identity check established that no host transaction was
+        # open. BEGIN may nevertheless have succeeded before an interruption.
+        my $inside;
+        if ( eval { $inside = $self->_read_inside_transaction; 1 } ) {
+            eval { $self->_end_read_transaction } if $inside;
+        }
+        else {
+            my $dbh = $self->dbh;
+            eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+        }
+        die $error;
+    }
     my $value;
     my $ok     = eval { $value = $work->(); 1 };
     my $error  = $@;
-    my $ended  = eval { $self->_rollback_transaction; 1 };
+    my $ended  = eval { $self->_end_read_transaction($value); 1 };
     my $ending = $@;
     die $error                                     unless $ok;
     die $self->_transaction_control_error($ending) unless $ended;
     return $value;
+}
+
+sub _end_read_transaction {
+    my ( $self, $value ) = @_;
+    return if eval { $self->_rollback_transaction; 1 };
+    my $error = $self->_transaction_control_error($@);
+
+    # A materialized stream has not reached the caller yet. Finish its statement
+    # before discarding the connection whose owned transaction did not end.
+    eval { $value->close }
+      if defined( blessed($value) ) && $value->isa('Selecto::Stream');
+    my $dbh = $self->dbh;
+    eval { local $dbh->{PrintError} = 0; $dbh->disconnect }
+      if eval { $dbh->{Active} };
+    die $error;
 }
 
 sub _read_inside_transaction {
@@ -1547,7 +1581,8 @@ sub _read_inside_transaction {
       )
     {
         my $error = $@;
-        return 1 if "$error" =~ /Current transaction is aborted/;
+        die $error if defined( blessed($error) );
+        return 1   if "$error" =~ /Current transaction is aborted/;
         die $self->normalize_error($error);
     }
     return

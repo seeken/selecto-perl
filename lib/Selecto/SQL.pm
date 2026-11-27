@@ -6659,10 +6659,27 @@ sub _transaction_open {
 sub _server_transaction_open { return undef; }
 
 sub _begin_transaction {
-    my ($self) = @_;
-    $self->{dbh}->begin_work
-      or die _dbi_error( $self->{dbh}, 'database transaction could not begin' );
-    return;
+    my ($self)          = @_;
+    my $dbh             = $self->{dbh};
+    my $was_auto_commit = eval { $dbh->{AutoCommit} };
+    return if eval {
+        $dbh->begin_work
+          or die _dbi_error( $dbh, 'database transaction could not begin' );
+        1;
+    };
+
+    # A signal or DBI callback can fail after begin_work changed the handle.
+    # Capture the refusal before rollback clears the driver's SQLSTATE. Only
+    # the transition from autocommit proves that this admission owns its state;
+    # a pre-existing host transaction is never ended here.
+    my $error = $self->_transaction_control_error($@);
+    if ( $was_auto_commit
+        && eval { !$dbh->{AutoCommit} || $dbh->{BegunWork} } )
+    {
+        die $error if eval { $self->_rollback_transaction($error); 1 };
+        die $self->_undo_failed($error);
+    }
+    die $error;
 }
 
 sub _commit_transaction {
