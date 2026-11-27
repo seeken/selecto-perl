@@ -308,7 +308,7 @@
   },
   "lib/Selecto/QueryEnforcement.pm": {
     "reason": "No combined predicate, absent operand text, and invalid/unrepresentable decimal recognizers use absent scalar results.",
-    "sha256": "35519df267136353a2e79aaad66b82accf302ff9f640f0d39de291caf7ccdc67",
+    "sha256": "77d830b87f2fd465289f125ea0cb20941321aface2c7e71f2997005a9b200f17",
     "sites": [
       "69:5",
       "398:5",

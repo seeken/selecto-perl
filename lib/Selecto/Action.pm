@@ -185,7 +185,7 @@ C<preconditions> are added as filters (see F<docs/action-preconditions.md>).
 
 When the primary key's declared column type is an integer type, as the
 scalar type classifier (L<Selecto::QueryEnforcement> C<classify_type>)
-decides (C<int(11)>, C<bigint unsigned>, C<int8>, C<int64>, C<serial8>,
+decides (C<int(11)>, C<bigint unsigned>, C<int8>, C<int64>, C<serial2>, C<serial8>, C<id>,
 C<hugeint> and the DuckDB unsigned types included), every target
 value (bare, C<< {id => ...} >> or an element of C<ids>) must be a
 canonical base-10 string or an exact C<Math::BigInt> in the signed 64-bit

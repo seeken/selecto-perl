@@ -296,8 +296,8 @@ my %METADATA = map { ( $_ => 1 ) } qw(verified base_verified unverified);
 # identities.
 my %INTEGER_NAME = map { ( $_ => 1 ) } (
     keys(%INTEGER),
-    qw(id int64 serial4 serial8 hugeint utinyint usmallint uinteger ubigint
-      uhugeint)
+    qw(id int64 serial2 serial4 serial8 hugeint utinyint usmallint uinteger
+      ubigint uhugeint)
 );
 
 # A declared type name, parsed: {base, params (array), unbounded, invalid,

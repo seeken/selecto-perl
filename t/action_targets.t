@@ -375,10 +375,11 @@ subtest 'other key types keep their behaviour' => sub {
 
 subtest 'integer type spellings come from the scalar type classifier' => sub {
     my @integer = (
-        qw(integer int int2 int4 int8 int64 smallint bigint tinyint mediumint serial serial4 serial8
+        qw(integer int int2 int4 int8 int64 smallint bigint tinyint mediumint serial serial2 serial4 serial8
           smallserial bigserial id hugeint utinyint usmallint uinteger ubigint uhugeint),
         'BIGINT', ' Integer ', 'int(11)', 'BIGINT(20)', 'bigint unsigned', 'INT(10) UNSIGNED',
-        'int unsigned zerofill', 'tinyint(1)',
+        'int unsigned zerofill', 'tinyint(1)', 'int(10) unsigned zerofill', 'INT(10) ZEROFILL UNSIGNED',
+        'bigint signed', 'INT(11) SIGNED', 'Serial2', 'ID', 'INT64',
     );
     for my $type (@integer) {
         ok( Selecto::QueryEnforcement::classify_type($type)->{integer}, "the classifier treats '$type' as an integer" );
