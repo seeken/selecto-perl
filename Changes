@@ -6,6 +6,8 @@ Revision history for Selecto
       normalize to native integers; booleans, fractions, non-canonical strings,
       references and out-of-range values are refused as invalid_action_target
       before SQL. Bulk duplicates compare normalized keys (D082-D083).
+      Float-form numbers (native floats and Math::BigFloat) are accepted only
+      within +/-(2**53-1); digits-only integers keep the 64-bit range.
     - Leave known aborted PostgreSQL SET LOCAL budget scopes with their host
       for rollback; quarantine only uncertain deadline settings.
     - Preserve native MySQL/MariaDB admission and cleanup failures, quarantine

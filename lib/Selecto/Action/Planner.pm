@@ -1097,19 +1097,26 @@ my $INTEGER_TEXT = qr/\A(-?)(0|[1-9][0-9]*)\z/;
 my $SAFE_INTEGER = 9_007_199_254_740_991;
 
 # One primary-key value of an integer key, normalized to a native integer or
-# refused before any SQL. Accepts an integral number in the signed 64-bit
-# range (2.0 is 2) or a canonical base-10 string in that range. Refuses
-# booleans, fractions, non-canonical strings, out-of-range values and other
-# references. A float beyond 2**53 cannot be known to be exact, so it is
-# refused as a number; its canonical string is accepted.
+# refused before any SQL. Accepts an integer or a canonical base-10 string in
+# the signed 64-bit range, or an integral float-form number (2.0 is 2) within
+# +/-(2**53-1). Refuses booleans, fractions, non-canonical strings,
+# out-of-range values and other references. A float-form number beyond 2**53-1
+# may already have been rounded to a neighbouring row id by a float-based
+# reader, so it is refused even when it was read exactly (a Math::BigFloat);
+# its canonical string is accepted.
 sub _integer_target {
     my ($value) = @_;
     my $text;
     if ( _big_number($value) ) {
 
+        # A BigFloat is a number written with a fraction or exponent part.
         # Compare the magnitude before printing, so the text stays short.
+        my $limit =
+            $value->isa('Math::BigFloat')
+          ? $SAFE_INTEGER
+          : '9223372036854775808';
         $text = $value->as_int->bstr
-          if $value->is_int && $value->bacmp('9223372036854775808') <= 0;
+          if $value->is_int && $value->bacmp($limit) <= 0;
     }
     elsif ( defined($value) && !ref($value) && !JSON::PP::is_bool($value) ) {
 

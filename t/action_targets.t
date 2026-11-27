@@ -103,6 +103,7 @@ my @refused = (
     [ underflow_string          => archive      => '"-9223372036854775809"'  => $invalid ],
     [ overflow_number           => archive      => '9223372036854775808'     => $invalid ],
     [ exponent_number           => archive      => '1.0e20'                  => $invalid ],
+    [ unsafe_float              => archive      => '9.007199254740992e15'    => $invalid ],
     [ boolean_true              => archive      => 'true'                    => $invalid ],
     [ boolean_false_wrapped     => archive      => '{"id":false}'            => $invalid ],
     [ array_wrapped             => archive      => '{"id":[7]}'              => $invalid ],
@@ -229,6 +230,59 @@ subtest 'exact numbers from bignum decoders' => sub {
     }
     is( refusal( sub { plan_target( $domain, bulk_archive => { ids => [ 2, Math::BigFloat->new('2.0') ] } ) } ),
         $invalid, 'an exact number and its native integer are one row' );
+};
+
+subtest 'float-form numbers are bounded to 2**53-1; digits-only numbers keep 64 bits' => sub {
+    my %accepted = (
+        '9007199254740991.0'    => '9007199254740991',
+        '-9.007199254740991e15' => '-9007199254740991',
+        '9007199254740992'      => '9007199254740992',
+        '9007199254740993'      => '9007199254740993',
+        '-9007199254740993'     => '-9007199254740993',
+        '9223372036854775807'   => '9223372036854775807',
+    );
+
+    # 9007199254740993.0 reads as ...992 as a float: it must not act on that row.
+    my @refused = qw(9007199254740992.0 9.007199254740992e15 -9007199254740992.0
+      9007199254740993.0 9223372036854775807.0 9.223372036854775807e18);
+    for my $decoder (
+        [ 'JSON::PP'                      => JSON::PP->new->allow_nonref ],
+        [ 'Cpanel::JSON::XS'              => Cpanel::JSON::XS->new->allow_nonref ],
+        [ 'JSON::PP allow_bignum'         => JSON::PP->new->allow_nonref->allow_bignum ],
+        [ 'Cpanel::JSON::XS allow_bignum' => Cpanel::JSON::XS->new->allow_nonref->allow_bignum ],
+      )
+    {
+        my ( $label, $json ) = @$decoder;
+        for my $text ( sort keys %accepted ) {
+            my $plan = plan_target( $domain, archive => $json->decode($text) );
+            is( "@{[ $plan->target ]}", $accepted{$text}, "$label: $text is exact" );
+            ok( !ref( $plan->target ), "$label: $text normalizes to a native integer" );
+            is_deeply(
+                [ map {"$_"} @{ planned_ids( plan_target( $domain, bulk_archive => $json->decode(qq({"ids":[1,$text]})) ) ) } ],
+                [ 1, $accepted{$text} ],
+                "$label: $text in bulk ids"
+            );
+        }
+        for my $text (@refused) {
+            my $target = $json->decode($text);
+            is( refusal( sub { plan_target( $domain, archive => $target ) } ), $invalid, "$label: $text is refused" );
+            is( refusal( sub { plan_target( $domain, archive => { id => $target } ) } ),
+                $invalid, "$label: wrapped $text is refused" );
+            is( refusal( sub { plan_target( $domain, bulk_archive => { ids => [ 1, $target ] } ) } ),
+                $invalid, "$label: $text is refused in bulk ids" );
+        }
+    }
+    is( plan_target( $domain, archive => Math::BigFloat->new('9007199254740991') )->target,
+        9007199254740991, 'a BigFloat at 2**53-1 is accepted' );
+    is( plan_target( $domain, archive => Math::BigFloat->new('-9007199254740991') )->target,
+        -9007199254740991, 'a BigFloat at -(2**53-1) is accepted' );
+    for my $object ( Math::BigFloat->new('9007199254740992'), Math::BigFloat->new('-9007199254740992') ) {
+        is( refusal( sub { plan_target( $domain, archive => $object ) } ), $invalid, "BigFloat $object is refused" );
+    }
+    is( plan_target( $domain, archive => Math::BigInt->new('9007199254740993') )->target,
+        '9007199254740993', 'a BigInt beyond 2**53 keeps its exact value' );
+    is( refusal( sub { plan_target( $domain, archive => -9007199254740992.0 ) } ),
+        $invalid, 'a native float below -(2**53-1) is refused' );
 };
 
 subtest 'other key types keep their behaviour' => sub {
