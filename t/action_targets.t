@@ -280,4 +280,10 @@ subtest 'compound keys check their integer members' => sub {
         $invalid, 'a non-canonical integer member is refused' );
 };
 
+subtest 'both planning refusals are HTTP 422' => sub {
+    require Selecto::API;
+    is( Selecto::API::error_status($_), 422, "$_ is a 422 semantic refusal" )
+      for qw(invalid_action_target action_scope_mismatch);
+};
+
 done_testing;
