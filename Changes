@@ -1,6 +1,8 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Leave known aborted PostgreSQL SET LOCAL budget scopes with their host
+      for rollback; quarantine only uncertain deadline settings.
     - Preserve native MySQL/MariaDB admission and cleanup failures, quarantine
       uncertain sessions and finish unpublished streams before release. Keep
       host transaction ownership and avoid duplicate disconnects.

@@ -157,6 +157,40 @@ subtest 'PostgreSQL admission, refresh and restoration preserve native exception
     }
 };
 
+subtest 'known transaction-local PostgreSQL budgets leave an aborted host transaction with its host' => sub {
+    plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless TestPostgreSQL->configured;
+    plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
+    for my $cause (undef, causes()) {
+        my $dbh = TestPostgreSQL->connect(PrintWarn => 0);
+        $dbh->do(q{SET statement_timeout = '2s'});
+        $dbh->begin_work;
+        my $adapter = Selecto->adapter(postgresql => (dbh => $dbh));
+        my $guard = $adapter->begin_query_budget(timeout_ms => 1000);
+        caught(sub { $dbh->do('SELECT 1/0') });
+        is $dbh->pg_ping, 4, 'the database error leaves the host transaction aborted';
+        $dbh->{Callbacks} = {do => sub { die $cause }} if defined $cause;
+        my $error = caught(sub { $guard->close });
+        if (defined $cause) {
+            is refaddr($error), refaddr($cause), 'failed local restoration preserves the exact native error';
+        } else {
+            is $error->code, 'query_budget_restore_failed', 'failed local restoration retains its driver-string refusal';
+        }
+        ok $dbh->{Active} && !$dbh->{AutoCommit}, 'the known aborted transaction remains owned by the host';
+        ok $dbh->{private_selecto_query_budget_poisoned}, 'later budgets require deliberate host recovery';
+        next unless $dbh->{Active};
+        $dbh->{Callbacks} = {};
+        $guard->close;
+        $dbh->rollback;
+        is $dbh->selectrow_array('SHOW statement_timeout'), '2s', 'host rollback removes the local timeout without changing the session ceiling';
+        is $dbh->selectrow_array('SELECT 7'), 7, 'ordinary reads can safely reuse the connection after host rollback';
+        delete $dbh->{private_selecto_query_budget_poisoned};
+        my $next = $adapter->begin_query_budget(timeout_ms => 1000);
+        $next->close;
+        is $dbh->selectrow_array('SHOW statement_timeout'), '2s', 'explicitly recovered budget ownership restores the same host timeout';
+        $dbh->disconnect;
+    }
+};
+
 {
     package BudgetCleanup::FamilyHandle;
     sub isa { return $_[1] eq 'DBI::db' ? 1 : UNIVERSAL::isa(@_); }

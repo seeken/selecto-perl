@@ -193,7 +193,8 @@ q{SELECT pg_catalog.set_config('statement_timeout', ?, true)},
                     )
                 ) or die 'query timeout restoration failed';
             };
-            $self->{rearm} = _transaction_rearm($dbh);
+            $self->{pg_transaction_local} = 1;
+            $self->{rearm}                = _transaction_rearm($dbh);
         }
         elsif ( $name eq 'postgresql' ) {
             my ( $prior, $prior_ms ) =
@@ -403,12 +404,22 @@ sub close {
         my $error = $@;
         $self->{dbh}{private_selecto_query_budget_poisoned} = 1;
         my $adapter = $self->{adapter};
-        eval { $adapter->_forbid_reconnect }
-          if $adapter->can('_forbid_reconnect');
-        eval {
-            local $self->{dbh}{PrintError} = 0;
-            $self->{dbh}->disconnect;
+
+        # A known SET LOCAL scope cannot escape an aborted host transaction:
+        # its host's rollback restores the session state. Keep that ownership.
+        # An interrupted admission with an unknown prior value is not marked
+        # transaction-local and must still discard its uncertain connection.
+        my $host_aborted = $self->{pg_transaction_local} && eval {
+            $self->{dbh}{Active} && $adapter->_pg_transaction_status == 3;
         };
+        unless ($host_aborted) {
+            eval { $adapter->_forbid_reconnect }
+              if $adapter->can('_forbid_reconnect');
+            eval {
+                local $self->{dbh}{PrintError} = 0;
+                $self->{dbh}->disconnect;
+            };
+        }
         die $error if defined blessed($error);
         Selecto::Error->throw( 'query_budget_restore_failed',
             'database query deadline could not be restored' );
@@ -417,7 +428,7 @@ sub close {
 }
 
 # Destruction cannot raise: a failed restore is reported as a warning and
-# discards the handle, so it never looks clean.
+# retains the recovery requirement, so the handle never looks clean.
 sub DESTROY {
     my ($self) = @_;
     return if $self->{closed};
@@ -472,9 +483,12 @@ Supported drivers configure a database interruption mechanism in addition to
 the monotonic application deadline. A capability does not promise that the
 driver incrementally buffers results; use C<bounded_stream_supported> for that.
 An overlapping guard on the same handle is refused. Failed restoration poisons
-and disconnects the handle before returning; replace the connection. Blessed
-host exceptions and Selecto refusals retain their identity through admission,
-refresh and cleanup. Driver-string failures retain their typed budget errors.
+the handle for future budgets and disconnects an uncertain session. A successfully
+admitted PostgreSQL transaction-local budget in a known aborted host transaction
+leaves rollback with its host: rollback removes its local timeout. Deliberately
+recover that handle before starting another budget, or replace it. Blessed host
+exceptions and Selecto refusals retain their identity through admission, refresh
+and cleanup. Driver-string failures retain their typed budget errors.
 
 SQLite hosts with an existing progress callback must register it through the
 adapter's C<query_budget_progress_handler> option or use a dedicated handle.
