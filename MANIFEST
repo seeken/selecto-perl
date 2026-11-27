@@ -513,3 +513,4 @@ t/error_codes.t
 t/optional_xlsx.t
 xt/author-policy.t
 t/interruption_cleanup.t
+xt/scalar-undef-reviewed.json

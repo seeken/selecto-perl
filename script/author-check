@@ -2,7 +2,10 @@
 use 5.034;
 use strict;
 use warnings;
+use Digest::SHA            qw(sha256_hex);
 use File::Find             qw(find);
+use File::Spec             ();
+use FindBin                qw($RealBin);
 use Getopt::Long           qw(GetOptions);
 use JSON::PP               ();
 use Perl::Critic           ();
@@ -16,6 +19,13 @@ die "Perl::Tidy 20260826 required (install develop dependencies)\n"
   unless $Perl::Tidy::VERSION eq '20260826';
 die "Perl::Critic 1.156 required (install develop dependencies)\n"
   unless $Perl::Critic::VERSION eq '1.156';
+
+my $repository = File::Spec->rel2abs( File::Spec->catdir( $RealBin, '..' ) );
+my $review_path =
+  File::Spec->catfile( $repository, 'xt', 'scalar-undef-reviewed.json' );
+open my $review_handle, '<:raw', $review_path or die "read $review_path: $!\n";
+my $scalar_reviews = JSON::PP->new->decode( do { local $/; <$review_handle> } );
+close $review_handle or die "close $review_path: $!\n";
 
 my @paths = @ARGV ? @ARGV : qw(lib bin script xt);
 my @files;
@@ -61,13 +71,21 @@ my %result = (
         native_signatures =>
 'Named signature parameters are not Perl prototypes; genuine prototypes still fail.',
         scalar_undef =>
-'lib/*.pm returns one scalar value, including undef for SQL NULL or absent optional values.',
+'Only audited source hashes and exact sites in xt/scalar-undef-reviewed.json preserve scalar undef sentinels.',
     },
 );
 for my $file (@files) {
     open my $handle, '<:raw', $file or die "read $file: $!\n";
     my $source = do { local $/; <$handle> };
     close $handle or die "close $file: $!\n";
+    my $relative =
+      File::Spec->abs2rel( File::Spec->rel2abs($file), $repository );
+    $relative =~ s{\\}{/}g;
+    my $review = $scalar_reviews->{$relative};
+    my %scalar_sites =
+      $review && $review->{sha256} eq sha256_hex($source)
+      ? map { $_ => 1 } @{ $review->{sites} }
+      : ();
     my ( $formatted, $stderr ) = ( '', '' );
     my $status = Perl::Tidy::perltidy(
         argv        => '-npro',
@@ -75,6 +93,7 @@ for my $file (@files) {
         destination => \$formatted,
         stderr      => \$stderr,
     );
+
     if ($status) {
         push @{ $result{tidy_errors} },
           { file => $file, status => $status, message => $stderr };
@@ -111,7 +130,7 @@ for my $file (@files) {
         }
         elsif ( $policy eq
             'Perl::Critic::Policy::Subroutines::ProhibitExplicitReturnUndef'
-            && File::Spec->abs2rel($file) =~ m{\Alib[\\/].*[.]pm\z} )
+            && $scalar_sites{ join ':', $entry->{line}, $entry->{column} } )
         {
             $reason = 'scalar_undef';
         }
