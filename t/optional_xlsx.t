@@ -8,11 +8,42 @@ use Selecto::Error ();
 use Selecto::Domain ();
 use Selecto::API ();
 use Selecto::API::ResultFormatter ();
+use Selecto::API::Explorer ();
+use Selecto;
+use lib 't/lib';
+use TestSelecto;
 
 my $installed = Selecto::API::ResultFormatter->capabilities;
 ok $installed->{json} && $installed->{csv} && $installed->{tsv}, 'core representations are always available';
 $installed->{csv} = 0;
 ok(Selecto::API::ResultFormatter->capabilities->{csv}, 'capabilities are detached');
+
+my $domain = Selecto::Domain->parse({schema_version => 1, domain_version => '1.0.0',
+    domain_fingerprint => 'sha256:optional-xlsx', name => 'Optional export',
+    source => {source_table => 'records', primary_key => 'id', fields => ['id'],
+        columns => {id => {type => 'integer'}}, associations => {}}, schemas => {}, joins => {}});
+my $engine = Selecto::Engine->new(domain => $domain,
+    adapter => Selecto->adapter(postgresql => dbh => TestSelecto::DBH->new));
+my %host = (base_path => '/optional', id => 'optional', publication => 'pub-1',
+    clock => '2026-05-10T02:00:00Z');
+my $explorer = Selecto::API::Explorer->new(%host);
+
+sub explorer_formats {
+    my ($explorer, $expected, $label) = @_;
+    my $features = $explorer->request($engine, {method => 'GET', path => '/optional/explorer-features'});
+    is $features->{status}, 200, "$label features are available";
+    is_deeply(JSON::PP->new->decode($features->{body})->{supports}{export}, $expected,
+        "$label features list only available permitted formats");
+    my $openapi = $explorer->request($engine, {method => 'GET', path => '/optional/openapi.json'});
+    is $openapi->{status}, 200, "$label OpenAPI is available";
+    is_deeply(JSON::PP->new->decode($openapi->{body})->{'x-selecto-explorer-supports'}{export}, $expected,
+        "$label OpenAPI lists only available permitted formats");
+}
+
+explorer_formats($explorer, $installed->{xlsx} ? [qw(csv tsv json xlsx)] : [qw(csv tsv json)],
+    'installed dependencies');
+explorer_formats(Selecto::API::Explorer->new(%host, supports => {export => ['csv']}), ['csv'],
+    'host restriction');
 
 # A loader refusal exercises an omitted module even when the author has XLSX
 # installed. The fresh-distribution gate separately runs with no Excel tree in
@@ -32,6 +63,11 @@ ok(Selecto::API::ResultFormatter->capabilities->{csv}, 'capabilities are detache
     ok !exists(Selecto::API::ResultFormatter->openapi_content->{
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),
         'OpenAPI does not claim an unavailable binary response';
+    explorer_formats($explorer, [qw(csv tsv json)], 'omitted XLSX');
+    explorer_formats(Selecto::API::Explorer->new(%host, supports => {export => [qw(xlsx csv)]}), ['csv'],
+        'host cannot enable omitted XLSX');
+    explorer_formats(Selecto::API::Explorer->new(%host, supports => {export => ['xlsx']}), [],
+        'host permits only omitted XLSX');
     my $result = {columns => ['label'], rows => [['Synthetic']]};
     is(Selecto::API::ResultFormatter->encode_result('csv', $result), "label\r\nSynthetic\r\n",
         'CSV export works without XLSX');
@@ -49,10 +85,6 @@ ok(Selecto::API::ResultFormatter->capabilities->{csv}, 'capabilities are detache
             {feature => 'xlsx', module => 'Excel::Writer::XLSX', minimum_version => '1.10'},
             'missing feature explains what to install';
     }
-    my $domain = Selecto::Domain->parse({schema_version => 1, domain_version => '1.0.0',
-        domain_fingerprint => 'sha256:optional-xlsx', name => 'Optional export',
-        source => {source_table => 'records', primary_key => 'id', fields => ['id'],
-            columns => {id => {type => 'integer'}}, associations => {}}, schemas => {}, joins => {}});
     my $api = Selecto::API->new(domain => $domain);
     my $ran = 0;
     my $response = $api->request({method => 'POST', path => '/api/v1/selecto/query', body => {},

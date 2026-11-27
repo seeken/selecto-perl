@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Publish only installed export formats in Explorer features and OpenAPI.
+      Host export permissions may narrow availability but cannot enable an
+      absent optional XLSX writer.
     - Make domain fingerprint pins optional in Explorer, remote-query and nested
       detail envelopes. Validate and enforce supplied pins, preserve nested
       context binding and optional Explorer revision checks, advertise

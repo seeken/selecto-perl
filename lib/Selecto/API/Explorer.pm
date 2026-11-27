@@ -585,7 +585,8 @@ sub _supports ( $self, $engine ) {
     # Only adapters that convert instants to any zone advertise iana.
     $supports{timezones} =
       $engine->adapter->name eq 'postgresql' ? 'iana' : 'utc';
-    $supports{export} = [@EXPORT_FORMATS];
+    my $formats = Selecto::API::ResultFormatter->capabilities;
+    $supports{export} = [ grep { $formats->{$_} } @EXPORT_FORMATS ];
     my $overrides = $self->supports;
     for my $name ( keys %$overrides ) {
         if ( $name eq 'export' ) {
@@ -593,7 +594,7 @@ sub _supports ( $self, $engine ) {
                 grep {
                     my $f = $_;
                     grep { $_ eq $f } @{ $overrides->{export} }
-                } @EXPORT_FORMATS
+                } @{ $supports{export} }
             ];
         }
         elsif ( $name eq 'timezones' ) {
@@ -3316,6 +3317,8 @@ C<supports.export> lists the export formats; C<[]> refuses every export with
 501 C<operation_unsupported> among the member C<supports> checks, and a format
 the list omits is refused with 501 after the shape checks, before the query
 runs. A host that grants export per actor passes that actor's formats here.
+The published list also excludes formats whose optional dependencies are
+unavailable; listing C<xlsx> cannot enable it without Excel::Writer::XLSX.
 
 C<export_guard> is an optional code reference that wraps an accepted export,
 for example to hold a concurrency slot and audit the result. It is called as
