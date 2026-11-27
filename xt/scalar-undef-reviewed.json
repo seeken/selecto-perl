@@ -63,9 +63,9 @@
   },
   "lib/Selecto/Action/Planner.pm": {
     "reason": "Nested path lookup returns an absent scalar when traversal reaches a non-object.",
-    "sha256": "623ec75718ca2f2d092bb2937969d8ea947fa771a491d3d0f2d963dd51e0d3df",
+    "sha256": "d5c6305833b6b9a47df421589fa097cc0d9edfd9309ff7aaa2440f38c5412bd4",
     "sites": [
-      "1130:9"
+      "1222:9"
     ]
   },
   "lib/Selecto/Adapter.pm": {

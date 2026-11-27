@@ -183,10 +183,23 @@ C<< bulk => {enabled => 1} >>). Transitions add a
 source-state filter and must be allowed by C<writes.transitions>. Declared
 C<preconditions> are added as filters (see F<docs/action-preconditions.md>).
 
+When the primary key's declared column type is an integer type, every target
+value (bare, C<< {id => ...} >> or an element of C<ids>) must be an integral
+number in the signed 64-bit range (C<2.0> is 2) or a canonical base-10 string
+in that range (C<"42">, not C<"042">, C<"+42"> or C<" 42">). It is normalized
+to a native integer before the plan is built, so C<[2, "2"]> is a duplicate.
+Booleans, fractions, other strings, references and out-of-range values are
+refused with C<invalid_action_target> before any SQL. A float beyond 2**53
+cannot be known to be exact and is refused; pass such an integer as its
+string. Exact C<Math::BigInt> and C<Math::BigFloat> values (from a decoder with
+C<allow_bignum>) are read by value. The check does not apply to other key
+types.
+
 Common errors: C<invalid_action_intent> (unknown action),
-C<action_scope_mismatch> (wrong target shape), C<unknown_action_input>,
-C<missing_action_input>, C<action_operation_not_enabled>,
-C<unsupported_action_executor>.
+C<action_scope_mismatch> (wrong target shape or a missing target),
+C<invalid_action_target> (an invalid key value, an empty or duplicate C<ids>
+list), C<unknown_action_input>, C<missing_action_input>,
+C<action_operation_not_enabled>, C<unsupported_action_executor>.
 
 Bulk plans always have a finite target ceiling: 1,000 raw ID occurrences by
 default, reduced by C<selection.max_rows> when smaller. Standalone planning

@@ -207,8 +207,10 @@ subtest 'R04 bulk ceilings apply before normalization and authorization' => sub 
         is(error_code(sub {Selecto::Action->plan($limited->domain, $intent, limits => $limits)}),
             'action_cardinality_mismatch', 'standalone planner uses the same trusted limit');
     }
-    is(error_code(sub {$engine->plan_action({action => 'bulk', target => {ids => [1, '01']}})}),
+    is(error_code(sub {$engine->plan_action({action => 'bulk', target => {ids => [1, '1']}})}),
         'invalid_action_target', 'duplicates are checked after bounded ID normalization');
+    is(error_code(sub {$engine->plan_action({action => 'bulk', target => {ids => [1, '01']}})}),
+        'invalid_action_target', 'a non-canonical integer ID is refused, not normalized');
     my $limited = engine(undef, 'sqlite', limits => Selecto::Limits->new(max_action_targets => 3));
     my $safe = $limited->governed_write(Selecto::Write::Command->new(operation => 'update',
         relation => 'security_actions', assignments => {name => 'x'},

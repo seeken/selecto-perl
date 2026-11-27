@@ -141,6 +141,7 @@ t/common_native_api.t
 t/action.t
 t/action_prerequisite_columns.t
 t/action_forms.t
+t/action_targets.t
 t/adapter.t
 t/advanced_query.t
 t/adversarial_hardening.t

@@ -3,6 +3,7 @@ package Selecto::Action::Planner;
 use 5.034;
 use strict;
 use warnings;
+use B                              ();
 use bytes                          ();
 use JSON::PP                       ();
 use Cpanel::JSON::XS               ();
@@ -397,6 +398,9 @@ sub _check_target_limit {
             },
         ) if @{ $target->{ids} } > $maximum;
         for my $id ( @{ $target->{ids} } ) {
+
+            # An exact big number is bounded by value at the key check.
+            next if _big_number($id);
             Selecto::Error->throw( 'invalid_action_target',
                 'target IDs must be nonempty scalars' )
               unless defined($id) && !ref($id) && length("$id");
@@ -984,14 +988,21 @@ sub _target {
             'max_value_bytes',       $target->{$_},
             'invalid_action_target', 'target ID'
         ) for @$primary_key;
+        my %identity = map {
+            (
+                $_ => _integer_key( $contract, $_ )
+                ? _integer_target( $target->{$_} )
+                : $target->{$_}
+            )
+        } @$primary_key;
         return (
             'row',
-            [ map { [ $_, $target->{$_} ] } @$primary_key ],
-            [ 'exactly', 1 ],
-            {%$target}
+            [ map { [ $_, $identity{$_} ] } @$primary_key ],
+            [ 'exactly', 1 ], \%identity
         );
     }
     $primary_key = 'id' if $primary_key eq '';
+    my $integer        = _integer_key( $contract, $primary_key );
     my $declared_scope = _id( $action->{scope} )
       || ( _id( $action->{type} ) eq 'bulk_action' ? 'bulk' : 'row' );
 
@@ -1007,7 +1018,9 @@ sub _target {
         Selecto::Error->throw( 'bulk_action_operation_not_enabled',
             'bulk action requires a bulk-enabled write operation' )
           unless $operation_spec->{bulk};
-        my @normalized = map { _target_value($_) } @$ids;
+        my @normalized = map { _target_value( $integer, $_ ) } @$ids;
+
+        # Compare normalized keys: [2, "2"] names one row twice.
         my %seen;
         Selecto::Error->throw( 'invalid_action_target',
             'bulk target ids must not contain duplicates' )
@@ -1037,6 +1050,8 @@ sub _target {
         );
     }
 
+    # A bare scalar is the key value. So is any other bare value for an
+    # integer key (a JSON boolean or array), which the key check refuses.
     my $value;
     if ( ref($target) eq 'HASH' ) {
         $value =
@@ -1044,7 +1059,7 @@ sub _target {
           ? $target->{$primary_key}
           : $target->{id};
     }
-    elsif ( defined($target) && !ref($target) ) {
+    elsif ( !ref($target) || $integer ) {
         $value = $target;
     }
     Selecto::Error->throw( 'action_scope_mismatch',
@@ -1053,8 +1068,85 @@ sub _target {
     Selecto::Error->throw( 'action_scope_mismatch',
         'bulk action requires a concrete ids selection' )
       if $declared_scope eq 'bulk';
-    $value = _target_value($value);
+    $value = _target_value( $integer, $value );
     return ( 'row', [ [ $primary_key, $value ] ], [ 'exactly', 1 ], $value );
+}
+
+# Integer column types whose action targets are checked as signed 64-bit
+# integers. The range does not narrow with the declared width: the database
+# still decides whether such a row exists.
+my %INTEGER_KEY_TYPES = map { ( $_ => 1 ) }
+  qw(tinyint smallint mediumint int integer bigint int2 int4 int8
+  smallserial serial bigserial);
+
+# Whether $field's declared column type is an integer type. MySQL spellings
+# such as int(11) and bigint unsigned name the same type.
+sub _integer_key {
+    my ( $contract, $field ) = @_;
+    my $column = _lookup( $contract, 'source', 'columns', $field );
+    my $type   = ref($column) eq 'HASH' ? $column->{type} : $column;
+    return 0 unless defined($type) && !ref($type);
+    my $name = lc "$type";
+    $name =~ s/\(\s*[0-9]+\s*\)//;
+    $name =~ s/\s+(?:un)?signed\z//;
+    $name =~ s/\A\s+|\s+\z//g;
+    return $INTEGER_KEY_TYPES{$name} ? 1 : 0;
+}
+
+my $INTEGER_TEXT = qr/\A(-?)(0|[1-9][0-9]*)\z/;
+my $SAFE_INTEGER = 9_007_199_254_740_991;
+
+# One primary-key value of an integer key, normalized to a native integer or
+# refused before any SQL. Accepts an integral number in the signed 64-bit
+# range (2.0 is 2) or a canonical base-10 string in that range. Refuses
+# booleans, fractions, non-canonical strings, out-of-range values and other
+# references. A float beyond 2**53 cannot be known to be exact, so it is
+# refused as a number; its canonical string is accepted.
+sub _integer_target {
+    my ($value) = @_;
+    my $text;
+    if ( _big_number($value) ) {
+
+        # Compare the magnitude before printing, so the text stays short.
+        $text = $value->as_int->bstr
+          if $value->is_int && $value->bacmp('9223372036854775808') <= 0;
+    }
+    elsif ( defined($value) && !ref($value) && !JSON::PP::is_bool($value) ) {
+
+        # A decoded JSON string keeps its public string flag and a number
+        # has only numeric flags: since Perl 5.36, printing a number no longer
+        # sets the string flag. On older Perls a printed number is checked by
+        # its printed text, which is canonical for integers below 1e15.
+        my $flags = B::svref_2object( \$value )->FLAGS;
+        if ( $flags & B::SVf_POK ) {
+            $text = $value;
+        }
+        elsif ( $flags & B::SVf_NOK ) {
+            $text = sprintf '%.0f', $value
+              if $value == int($value) && abs($value) <= $SAFE_INTEGER;
+        }
+        elsif ( $flags & B::SVf_IOK ) {
+            $text = "$value";
+        }
+    }
+    my ( $sign, $digits ) =
+      defined($text) ? $text =~ $INTEGER_TEXT : ();
+    Selecto::Error->throw( 'invalid_action_target',
+        'integer key target must be an integer or canonical integer string' )
+      unless defined($digits)
+      && ( length($digits) < 19
+        || length($digits) == 19
+        && $digits le( $sign ? '9223372036854775808' : '9223372036854775807' )
+      );
+    return $digits eq '0' ? 0 : 0 + $text;
+}
+
+# An exact number from a decoder with allow_bignum: JSON::PP decodes every
+# fraction this way, 2.0 included.
+sub _big_number {
+    my ($value) = @_;
+    return blessed($value)
+      && ( $value->isa('Math::BigInt') || $value->isa('Math::BigFloat') );
 }
 
 sub _transition {
@@ -1133,8 +1225,14 @@ sub _lookup {
     return $value;
 }
 
+# One primary-key value of a row or bulk target. Integer keys take the
+# action-target check; other keys keep their historical normalization.
 sub _target_value {
-    my ($value) = @_;
+    my ( $integer, $value ) = @_;
+    return _integer_target($value) if $integer;
+    Selecto::Error->throw( 'invalid_action_target',
+        'only an integer key takes a numeric object target' )
+      if _big_number($value);
     return int($value)
       if defined($value) && !ref($value) && "$value" =~ /\A-?\d+\z/;
     return $value;
