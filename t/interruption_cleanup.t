@@ -254,6 +254,64 @@ subtest 'SQLite signals, decoding and transactions use one connection scope' => 
     done_testing;
 };
 
+subtest 'fluent dispatch failures poison transactions before adapter execution' => sub {
+    plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '',
+        {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+    $dbh->do('CREATE TABLE records (id INTEGER PRIMARY KEY, label TEXT)');
+    my $contract = TestSelecto::writable_domain(name => 'Dispatch lifecycle', table => 'records',
+        fields => {id => 'integer', label => 'string'})->contract;
+    $contract->{actions} = {relabel => {type => 'bulk_action', scope => 'bulk',
+        inputs => {reason => {type => 'string', required => JSON::PP::true}},
+        execution => {kind => 'updato', operation => 'update', set => {label => ['input', 'reason']}}}};
+    my $domain = Selecto::Domain->parse($contract);
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto::SQLite->new(dbh => $dbh));
+    my @failures = (
+        ['scalar admission', 'undeclared_write_identifier', sub {
+            $_[0]->write->insert->assignments({missing_field => 'refused'})->execute;
+        }],
+        ['action planning', 'missing_action_input', sub { $_[0]->action('relabel')->target({ids => [1]})->execute }],
+        ['scalar dispatch options', 'invalid_write_builder', sub {
+            $_[0]->write->insert->assignments({id => 100, label => 'refused'})->execute(unexpected => 1);
+        }],
+        ['consumed builder', 'invalid_write_builder', sub {
+            my $builder = $_[0]->write->insert->assignments({id => 100, label => 'also pending'});
+            $builder->execute;
+            $builder->execute;
+        }],
+        ['preview admission', 'undeclared_write_identifier', sub {
+            $_[0]->write->insert->assignments({missing_field => 'refused'})->preview;
+        }],
+    );
+    my $id = 1;
+    for my $failure (@failures) {
+        my ($name, $code, $fail) = @$failure;
+        subtest $name => sub {
+            my $primary;
+            my $error = caught(sub { $engine->transaction(sub {
+                my ($tx) = @_;
+                $tx->write->insert->assignments({id => $id, label => 'must roll back'})->execute;
+                $primary = caught(sub { $fail->($tx) });
+                return 'swallowed fluent dispatch failure';
+            }) });
+            is eval { $primary->code }, $code, 'dispatch preserves its native refusal';
+            is refaddr($error), refaddr($primary), 'the transaction raises the same swallowed error';
+            is $dbh->selectrow_array('SELECT COUNT(*) FROM records'), 0,
+                'all earlier writes roll back before the connection returns';
+            ok $dbh->{AutoCommit}, 'rollback ends the transaction before reuse';
+            ++$id;
+            done_testing;
+        };
+    }
+    my $saved;
+    $engine->transaction(sub { $saved = $_[0]->write->insert->assignments({id => 200, label => 'expired'}) });
+    my $error = caught(sub { $saved->execute });
+    is eval { $error->code }, 'edit_handle_expired', 'a saved builder cannot dispatch after its callback';
+    is $dbh->selectrow_array('SELECT COUNT(*) FROM records'), 0, 'an expired builder never writes';
+    $dbh->disconnect;
+    done_testing;
+};
+
 subtest 'public engine derivations retain transaction failure and stream ownership' => sub {
     plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
     {

@@ -18,13 +18,18 @@ sub _copy {
       ->{value};
 }
 
-sub _state {
+sub _record {
     my ($self) = @_;
     _fail('an original native write builder is required')
       unless ( blessed($self) // '' ) eq __PACKAGE__
       && ( reftype($self) // '' ) eq 'SCALAR'
       && exists $STATE{$self};
-    my $s = $STATE{$self};
+    return $STATE{$self};
+}
+
+sub _state {
+    my ($self) = @_;
+    my $s = _record($self);
     $s->{engine}->assert_domain_identity;
     _fail('write builder has already been consumed') if $s->{consumed};
     if ( $s->{row} ) {
@@ -344,6 +349,14 @@ sub _command {
 
 sub _dispatch {
     my ( $self, $phase, @options ) = @_;
+    my $s = _record($self);
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt( $s->{engine},
+        sub { $self->_dispatch_operation( $phase, @options ) } );
+}
+
+sub _dispatch_operation {
+    my ( $self, $phase, @options ) = @_;
     my $s = _state($self);
     _fail('select an operation or action before dispatch')
       unless defined $s->{mode};
@@ -369,44 +382,18 @@ sub _dispatch {
         return $s->{engine}->$method( $plan, %options );
     }
     _fail('scalar dispatch takes no options') if @options;
-    if ( $s->{row} ) {
-        my ( $result, $error );
-        my $ok = eval {
-            my $command = _command($s);
-            if ( defined $s->{edge} ) {
-                if ( $phase eq 'preview' ) {
-                    require Selecto::Action::Graph;
-                    $result = $s->{engine}->_rules_transaction(
-                        sub {
-                            Selecto::Action::Graph->preview( $s->{engine},
-                                $command );
-                        }
-                    );
-                }
-                else {
-                    $result =
-                      $s->{engine}->execute_graph($command)->nodes->{child};
-                }
-            }
-            else {
-                my $method = $phase . '_write';
-                $result =
-                  ( $s->{result_mode} // '' ) eq 'editable'
-                  ? Selecto::Write::Editable->dispatch( $s->{engine}, $command,
-                    $phase )
-                  : $s->{engine}->$method($command);
-            }
-            1;
-        };
-        if ( !$ok ) {
-            $error = $@;
-            Selecto::Write::Session->poison( $s->{engine}, $error )
-              if $phase eq 'execute';
-            die $error;
-        }
-        return $result;
-    }
     my $command = _command($s);
+    if ( $s->{row} && defined $s->{edge} ) {
+        if ( $phase eq 'preview' ) {
+            require Selecto::Action::Graph;
+            return $s->{engine}->_rules_transaction(
+                sub {
+                    Selecto::Action::Graph->preview( $s->{engine}, $command );
+                }
+            );
+        }
+        return $s->{engine}->execute_graph($command)->nodes->{child};
+    }
     if ( ( $s->{result_mode} // '' ) eq 'editable' ) {
         require Selecto::Write::Editable;
         return Selecto::Write::Editable->dispatch( $s->{engine}, $command,

@@ -64,6 +64,12 @@ An error while COMMIT is in progress can leave the outcome unknown; never retry
 the callback or replay its writes automatically. Reconcile the outcome using an
 application operation identity before deciding whether another attempt is safe.
 
+Fluent `preview` and `execute` own their complete dispatch, including command
+admission, action planning and dispatch validation. Catching one of those
+failures inside the callback also requires rollback, even when SQL execution
+has not started. Builder setters only describe intent; use `preview` to admit
+that intent before execution.
+
 ## Mojolicious hosts
 
 Keep DBI work off `Mojo::IOLoop`. Run the complete connection, query/stream,
