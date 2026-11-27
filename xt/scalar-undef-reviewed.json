@@ -48,9 +48,9 @@
   },
   "lib/Selecto/API/ResultFormatter.pm": {
     "reason": "No supplied representation stays absent so negotiation can apply the default/Accept behavior.",
-    "sha256": "82b384ac25f0e8d245821fe8955dd2c1a016b877f5860f74f574acc78c6d3745",
+    "sha256": "0248d91d6b2b5a2f2d1cfe2c520b8b85ff8469bb69f1c30685346b90c28ecffa",
     "sites": [
-      "141:5"
+      "149:5"
     ]
   },
   "lib/Selecto/API/Spa.pm": {

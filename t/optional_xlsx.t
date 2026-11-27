@@ -45,6 +45,32 @@ explorer_formats($explorer, $installed->{xlsx} ? [qw(csv tsv json xlsx)] : [qw(c
 explorer_formats(Selecto::API::Explorer->new(%host, supports => {export => ['csv']}), ['csv'],
     'host restriction');
 
+sub formatter_filenames {
+    my ($xlsx, $label) = @_;
+    subtest "$label filename metadata" => sub {
+        my ($filename) = grep { $_->{name} eq 'filename' }
+            @{Selecto::API::ResultFormatter->openapi_parameters};
+        my $pattern = $filename->{schema}{pattern};
+        is $pattern, $xlsx
+            ? '^[A-Za-z0-9][A-Za-z0-9._ ()-]*\\.(csv|tsv|xlsx)$'
+            : '^[A-Za-z0-9][A-Za-z0-9._ ()-]*\\.(csv|tsv)$',
+            'filename extensions follow available downloads';
+        is $filename->{description}, 'Safe download filename for '
+            . ($xlsx ? 'CSV, TSV, or XLSX' : 'CSV or TSV')
+            . '; the matching extension is required.',
+            'filename description follows available downloads';
+        like 'records.csv', qr/$pattern/, 'CSV filename is advertised';
+        like 'records.tsv', qr/$pattern/, 'TSV filename is advertised';
+        is scalar('records.xlsx' =~ /$pattern/), $xlsx ? 1 : '',
+            'XLSX filename is advertised only when available';
+        unlike 'records.json', qr/$pattern/, 'JSON is not a download filename format';
+        unlike '../records.csv', qr/$pattern/, 'unsafe filename remains excluded';
+        done_testing;
+    };
+}
+
+formatter_filenames($installed->{xlsx}, 'installed dependencies');
+
 # A loader refusal exercises an omitted module even when the author has XLSX
 # installed. The fresh-distribution gate separately runs with no Excel tree in
 # its dependency path. No process-global switch is added to production code.
@@ -60,6 +86,7 @@ explorer_formats(Selecto::API::Explorer->new(%host, supports => {export => ['csv
         'unavailable XLSX is excluded from format descriptors';
     is_deeply(Selecto::API::ResultFormatter->openapi_parameters->[0]{schema}{enum}, [qw(json csv tsv)],
         'OpenAPI advertises only installed formats');
+    formatter_filenames(0, 'omitted XLSX');
     ok !exists(Selecto::API::ResultFormatter->openapi_content->{
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),
         'OpenAPI does not claim an unavailable binary response';

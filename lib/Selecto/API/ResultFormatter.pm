@@ -94,6 +94,13 @@ sub formats ($class) {
 }
 
 sub openapi_parameters ($class) {
+    my $formats    = $class->formats;
+    my @extensions = map { $_->{extension} }
+      grep { $_->{id} ne 'json' } @{$formats};
+    my $format_names = join ', ', map { uc($_) } @extensions;
+    $format_names =~ s/, ([^,]+)\z/(@extensions > 2 ? ', or ' : ' or ') . $1/e;
+    my $filename_pattern = '^[A-Za-z0-9][A-Za-z0-9._ ()-]*\\.('
+      . join( '|', map { quotemeta($_) } @extensions ) . ')$';
     return [
         {
             in          => 'query',
@@ -103,7 +110,7 @@ sub openapi_parameters ($class) {
               'Response representation. The Accept header may be used instead.',
             schema => {
                 type    => 'string',
-                enum    => [ map { $_->{id} } @{ $class->formats } ],
+                enum    => [ map { $_->{id} } @{$formats} ],
                 default => 'json'
             },
         },
@@ -111,12 +118,13 @@ sub openapi_parameters ($class) {
             in          => 'query',
             name        => 'filename',
             required    => JSON::PP::false,
-            description =>
-'Safe download filename for CSV, TSV, or XLSX; the matching extension is required.',
+            description => 'Safe download filename for '
+              . $format_names
+              . '; the matching extension is required.',
             schema => {
                 type      => 'string',
                 maxLength => 160,
-                pattern   => '^[A-Za-z0-9][A-Za-z0-9._ ()-]*\\.(csv|tsv|xlsx)$'
+                pattern   => $filename_pattern
             },
         },
     ];
