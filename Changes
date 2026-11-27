@@ -18,6 +18,8 @@ Revision history for Selecto
       9007199254740992 and 1e17 as a plain integer, so flags cannot tell a
       digits-only number from a rounded float form; canonical strings and
       exact Math::BigInt values keep the signed 64-bit range.
+    - Accept exact bignum values for the integer members of compound action
+      targets, as for a single key ({"id":2.0,...} under allow_bignum).
     - Leave known aborted PostgreSQL SET LOCAL budget scopes with their host
       for rollback; quarantine only uncertain deadline settings.
     - Preserve native MySQL/MariaDB admission and cleanup failures, quarantine

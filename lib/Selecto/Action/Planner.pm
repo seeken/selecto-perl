@@ -978,20 +978,25 @@ sub _target {
           )
           if keys(%$target) != @$primary_key
           || grep { !$keys{$_} } keys %$target;
-        Selecto::Error->throw( 'invalid_action_target',
-            'compound identity values must be non-null scalars' )
-          if grep {
-                !defined( $target->{$_} )
-              || ref( $target->{$_} )
-              || !length("$target->{$_}")
-          } @$primary_key;
-        $limits->check_bytes(
-            'max_value_bytes',       $target->{$_},
-            'invalid_action_target', 'target ID'
-        ) for @$primary_key;
+        my %integer =
+          map { ( $_ => _integer_key( $contract, $_ ) ) } @$primary_key;
+        for my $key (@$primary_key) {
+            my $value = $target->{$key};
+
+            # An exact big number is bounded by value at the key check, as
+            # for a single key.
+            next if $integer{$key} && _big_number($value);
+            Selecto::Error->throw( 'invalid_action_target',
+                'compound identity values must be non-null scalars' )
+              unless defined($value) && !ref($value) && length("$value");
+            $limits->check_bytes(
+                'max_value_bytes',       $value,
+                'invalid_action_target', 'target ID'
+            );
+        }
         my %identity = map {
             (
-                $_ => _integer_key( $contract, $_ )
+                $_ => $integer{$_}
                 ? _integer_target( $target->{$_} )
                 : $target->{$_}
             )

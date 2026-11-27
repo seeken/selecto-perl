@@ -393,6 +393,40 @@ subtest 'compound keys check their integer members' => sub {
     is_deeply( $plan->filters->[1], [ 'id', 7 ], 'the identity filter uses the normalized integer' );
     is( refusal( sub { plan_target( $compound, archive => { tenant_id => 'a', id => '07' } ) } ),
         $invalid, 'a non-canonical integer member is refused' );
+
+    # Exact numbers from bignum decoders are accepted as for a single key.
+    for my $decoder (
+        [ 'JSON::PP allow_bignum'         => JSON::PP->new->allow_bignum ],
+        [ 'Cpanel::JSON::XS allow_bignum' => Cpanel::JSON::XS->new->allow_bignum ],
+      )
+    {
+        my ( $label, $json ) = @$decoder;
+        my %accepted = (
+            '{"id":2.0,"tenant_id":"x"}'                 => 2,
+            '{"id":-3.0e0,"tenant_id":"x"}'              => -3,
+        );
+        for my $text ( sort keys %accepted ) {
+            my $plan = plan_target( $compound, archive => $json->decode($text) );
+            is( "@{[ $plan->target->{id} ]}", $accepted{$text}, "$label: $text plans" );
+            ok( !ref( $plan->target->{id} ), "$label: $text normalizes to a native integer" );
+        }
+        for my $text ( '{"id":1.5,"tenant_id":"x"}', '{"id":9007199254740992.0,"tenant_id":"x"}',
+            '{"id":9223372036854775808,"tenant_id":"x"}' )
+        {
+            my $target = $json->decode($text);
+            is( refusal( sub { plan_target( $compound, archive => $target ) } ), $invalid, "$label: $text is refused" );
+        }
+    }
+    is( plan_target( $compound, archive => { tenant_id => 'x', id => Math::BigInt->new(7) } )->target->{id},
+        7, 'a Math::BigInt integer member is exact' );
+    is( "@{[ plan_target( $compound, archive => { tenant_id => 'x', id => Math::BigInt->new('9223372036854775807') } )->target->{id} ]}",
+        '9223372036854775807', 'a Math::BigInt integer member keeps the 64-bit range' );
+    for my $target ( { tenant_id => Math::BigInt->new(7), id => 7 }, { tenant_id => 'x', id => JSON::PP::true },
+        { tenant_id => 'x', id => undef }, { tenant_id => 'x', id => [7] } )
+    {
+        is( refusal( sub { plan_target( $compound, archive => $target ) } ),
+            $invalid, 'a reference, boolean or null member is refused' );
+    }
 };
 
 subtest 'both planning refusals are HTTP 422' => sub {
