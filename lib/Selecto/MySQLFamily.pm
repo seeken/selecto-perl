@@ -86,6 +86,7 @@ sub _query_transport_sql {
 # or sql_mode, with no relation guard. Only whose transaction this is matters to it.
 sub _hand_built_session {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     my $dbh = $self->{dbh};
     my $autocommit;
     my $ok = eval {
@@ -159,6 +160,7 @@ my %FEATURE_VERSIONS = (
 
 sub supports {
     my ( $self, $feature ) = @_;
+    $self->_assert_connection_usable;
     return 1
       if "$feature" eq 'transactions'
       || "$feature" eq 'stream'
@@ -172,6 +174,7 @@ sub supports {
 # closed when it cannot be read or does not belong to this adapter's server.
 sub _server_version {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     my $dbh = $self->{dbh};
     return $self->{_selecto_server_version}
       if $self->{_selecto_server_version}
@@ -392,6 +395,7 @@ sub _apply_formatters {
 
 sub stream_query {
     my ( $self, $statement, %options ) = @_;
+    $self->_assert_connection_usable;
     local $self->{_selecto_operation} = 1;
     Selecto::Error->throw( 'unsupported_feature',
         'MySQL-family date formats cannot be streamed' )
@@ -4172,6 +4176,7 @@ sub _rechecks_stored_row {
 # column cannot hold fails the INSERT instead of being stored altered.
 sub insert_admission_storage {
     my ( $self, $command, $types ) = @_;
+    $self->_assert_connection_usable;
     my $fail = sub {
         Selecto::Error->throw( 'query_rule_not_evaluable',
 'MySQL-family adapter cannot establish the guarded insert storage contract'
@@ -4321,6 +4326,7 @@ sub _column_types {
 # canonical as usual.
 sub execute_query {
     my ( $self, $statement, %options ) = @_;
+    $self->_assert_connection_usable;
     local $self->{_selecto_operation} = 1;
     my $hand = Selecto::SQL::_hand_built($statement);
     local $self->{_selecto_host_text} = $hand;
@@ -4480,10 +4486,12 @@ sub _forbid_reconnect {
 
 sub _close_session {
     my ( $self, $message, %details ) = @_;
-    my $dbh = $self->{dbh};
+    my $dbh       = $self->{dbh};
+    my $discarded = $dbh->{private_selecto_quarantined};
+    Selecto::Adapter::_quarantine_handle($dbh);
     $self->_forbid_reconnect;
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect }
-      if eval { $dbh->{Active} };
+      if !$discarded && eval { $dbh->{Active} };
     return Selecto::Error->new(
         code    => 'transaction_state_unsafe',
         message => "$message: the connection was closed",
@@ -4744,6 +4752,7 @@ my %UTC_ZONES = map { ( $_ => 1 ) } ( 'UTC', '+00:00', 'Etc/UTC' );
 
 sub _require_session {
     my ( $self, %options ) = @_;
+    $self->_assert_connection_usable;
     return $self->{_selecto_session_verified}
       if $self->{_selecto_session_verified};
     my $dbh        = $self->{dbh};

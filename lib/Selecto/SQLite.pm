@@ -68,11 +68,13 @@ sub _reserve_row_revision {
 
 sub ownership_storage {
     my ( $self, @edge ) = @_;
+    $self->_assert_connection_usable;
     return Selecto::SQLite::Ownership->verify( $self, @edge );
 }
 
 sub rule_candidate_storage {
     my ( $self, $command ) = @_;
+    $self->_assert_connection_usable;
     return Selecto::SQLite::Ownership->rules_storage( $self, $command );
 }
 
@@ -100,6 +102,7 @@ sub _admit_plan_storage {
 
 sub rule_project_subject {
     my ( $self, $command, $values ) = @_;
+    $self->_assert_connection_usable;
     return $values unless $command->operation eq 'insert';
     my $table = Selecto::SQLite::Ownership->table( $self, $command->relation );
     my $alias = Selecto::SQLite::Ownership->rowid_alias( $self, $table );
@@ -232,6 +235,7 @@ sub normalize_type {
 
 sub insert_admission_storage {
     my ( $self, $command, $types, %opts ) = @_;
+    $self->_assert_connection_usable;
     my $dbh  = $self->dbh;
     my $fail = sub {
         Selecto::Error->throw( 'query_rule_not_evaluable',
@@ -323,6 +327,7 @@ sub insert_admission_storage {
 
 sub supports {
     my ( $self, $feature ) = @_;
+    $self->_assert_connection_usable;
     return $self->_returning_available if "$feature" eq 'returning';
     return $self->_sqlite_version_at_least( 3, 28, 0 )
       if "$feature" eq 'window_functions';
@@ -465,6 +470,7 @@ sub _value_type_sql {
 
 sub write_capabilities {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     my $capabilities = $self->SUPER::write_capabilities;
     $capabilities->{typed_insert_admission} = 1;
     if ( $self->_returning_available ) {
@@ -487,6 +493,7 @@ sub _returning_available {
 
 sub _sqlite_version_at_least {
     my ( $self, $required_major, $required_minor, $required_patch ) = @_;
+    $self->_assert_connection_usable;
     $required_patch //= 0;
     my $key =
       "_sqlite_version_${required_major}_${required_minor}_${required_patch}";
@@ -523,6 +530,7 @@ sub _server_transaction_open {
 # covers SELECT functions that attempt database writes while rows are fetched.
 sub _read_only {
     my ( $self, $operation ) = @_;
+    $self->_assert_connection_usable;
     my $dbh = $self->dbh;
     return $operation->()
       unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'SQLite' };
@@ -544,6 +552,7 @@ sub _read_only {
     };
     unless ($restored) {
         my $restore_error = $@;
+        Selecto::Adapter::_quarantine_handle($dbh);
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         die $error unless $ok;
         die $restore_error if defined blessed($restore_error);
@@ -649,6 +658,7 @@ sub _execute_statement {
 
 sub stream_query {
     my ( $self, $statement, @options ) = @_;
+    $self->_assert_connection_usable;
     $self->_query_transport_sql($statement);
     my $dbh       = $self->dbh;
     my $guard     = $STREAM_QUERY_ONLY{$dbh};
@@ -688,7 +698,10 @@ sub _release_stream_guard {
     my $guard = $STREAM_QUERY_ONLY{$dbh} // return;
     return if --$guard->{count} > 0;
     delete $STREAM_QUERY_ONLY{$dbh};
-    return if $guard->{prior} || !eval { $dbh->{Active} };
+    return
+         if $guard->{prior}
+      || $dbh->{private_selecto_quarantined}
+      || !eval { $dbh->{Active} };
     my $ok = eval {
         defined( $dbh->do('PRAGMA query_only = OFF') )
           or die 'guard restoration failed';
@@ -696,6 +709,7 @@ sub _release_stream_guard {
     };
     unless ($ok) {
         my $error = $@;
+        Selecto::Adapter::_quarantine_handle($dbh);
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         die $error if defined blessed($error);
         Selecto::Error->throw( 'query_error',
@@ -725,6 +739,7 @@ sub explain_query {
 
 sub introspect_schema {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     Selecto::Error->throw( 'unsupported_feature',
         'SQLite schema introspection requires SQLite 3.26.0' )
       unless $self->supports('schema_introspection');
@@ -773,6 +788,7 @@ sub feature_inventory {
 
 sub _json_available {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     return $self->{_sqlite_json_available}
       if exists $self->{_sqlite_json_available};
     my $available = eval {
@@ -1185,6 +1201,7 @@ sub _compile_dialect_expression {
 
 sub _fts5_available {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     return $self->{_sqlite_fts5_available}
       if exists $self->{_sqlite_fts5_available};
     my $available = eval {

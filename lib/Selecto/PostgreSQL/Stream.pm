@@ -20,8 +20,9 @@ our ( %OWNED, %STREAMING );
 sub new {
     my ( $class, %args ) = @_;
     my $adapter = $args{adapter};
-    my $dbh     = $adapter->dbh;
-    my $key     = Scalar::Util::refaddr($dbh);
+    $adapter->_assert_connection_usable;
+    my $dbh = $adapter->dbh;
+    my $key = Scalar::Util::refaddr($dbh);
     Selecto::Error->throw( 'stream_busy',
         'database handle already has an active bounded stream' )
       if $STREAMING{$key};
@@ -102,7 +103,13 @@ sub new {
 
 sub next {
     my ($self) = @_;
-    return undef                      if $self->{closed};
+    return undef if $self->{closed};
+    unless ( eval { $self->{adapter}->_assert_connection_usable; 1 } ) {
+        my $error = $@;
+        $self->{on_failure}->($error) if $self->{on_failure};
+        eval { $self->_finish(0) };
+        die $error;
+    }
     return shift @{ $self->{buffer} } if @{ $self->{buffer} };
     $self->_refuse_host_state;
     my $rows;
@@ -181,6 +188,7 @@ sub _finish {
     delete $OWNED{ $self->{key} };
     delete $STREAMING{ $self->{key} };
     return $statement_error if defined $statement_error;
+    return                  if $dbh->{private_selecto_quarantined};
     return undef unless eval { $dbh->{Active} };
 
     if ( $self->{scope} eq 'own' ) {
@@ -213,6 +221,7 @@ sub _finish {
           )
           || ( eval { $dbh->errstr } // '' ) =~
           /canceling statement due to (?:user request|statement timeout)/;
+        Selecto::Adapter::_quarantine_handle($dbh);
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         return $failure if defined Scalar::Util::blessed($failure);
         return Selecto::Error->new(

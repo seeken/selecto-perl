@@ -3,9 +3,10 @@ package Selecto::QueryBudget;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util   qw(blessed refaddr weaken);
-use Time::HiRes    qw(clock_gettime CLOCK_MONOTONIC sleep);
-use Selecto::Error ();
+use Scalar::Util     qw(blessed refaddr weaken);
+use Time::HiRes      qw(clock_gettime CLOCK_MONOTONIC sleep);
+use Selecto::Error   ();
+use Selecto::Adapter ();
 
 my %ACTIVE;
 my $SERIAL = 0;
@@ -54,6 +55,7 @@ sub supported {
 
 sub begin {
     my ( $class, $adapter, %options ) = @_;
+    Selecto::Adapter::_assert_handle_usable( $adapter->dbh );
     my $ms = $options{timeout_ms};
     Selecto::Error->throw( 'invalid_query_budget',
         'query timeout must be a positive bounded integer' )
@@ -332,6 +334,7 @@ sub install_rearm {
 
 sub check {
     my ( $self, %options ) = @_;
+    Selecto::Adapter::_assert_handle_usable( $self->{dbh} );
     my $remaining = $self->{deadline} - _now();
     Selecto::Error->throw( 'query_budget_exceeded',
         'query time budget exceeded' )
@@ -355,6 +358,7 @@ sub check {
 # a blocking operation. The deadline is checked again at that moment.
 sub before_blocking {
     my ( $class, $dbh ) = @_;
+    Selecto::Adapter::_assert_handle_usable($dbh);
     my $self = $ACTIVE{ refaddr($dbh) };
     return 1 unless ref($self) && $self->{rearm_pending};
     my $remaining = $self->{deadline} - _now();
@@ -398,6 +402,10 @@ sub close {
     my ($self) = @_;
     return if $self->{closed};
     $self->{closed} = 1;
+    if ( $self->{dbh}{private_selecto_quarantined} ) {
+        delete $ACTIVE{ $self->{identity} };
+        return;
+    }
     my $ok = eval { $self->{restore}->(); 1 };
     delete $ACTIVE{ $self->{identity} };
     if ( !$ok ) {
@@ -413,6 +421,7 @@ sub close {
             $self->{dbh}{Active} && $adapter->_pg_transaction_status == 3;
         };
         unless ($host_aborted) {
+            Selecto::Adapter::_quarantine_handle( $self->{dbh} );
             eval { $adapter->_forbid_reconnect }
               if $adapter->can('_forbid_reconnect');
             eval {
@@ -483,7 +492,9 @@ Supported drivers configure a database interruption mechanism in addition to
 the monotonic application deadline. A capability does not promise that the
 driver incrementally buffers results; use C<bounded_stream_supported> for that.
 An overlapping guard on the same handle is refused. Failed restoration poisons
-the handle for future budgets and disconnects an uncertain session. A successfully
+the handle for future budgets and quarantines an uncertain session before
+attempting disconnect. A quarantined handle refuses all subsequent SDK database
+operations even if disconnect fails; replace it. A successfully
 admitted PostgreSQL transaction-local budget in a known aborted host transaction
 leaves rollback with its host: rollback removes its local timeout. Deliberately
 recover that handle before starting another budget, or replace it. Blessed host

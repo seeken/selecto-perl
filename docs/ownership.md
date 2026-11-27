@@ -32,12 +32,21 @@ server timeouts can interrupt work where supported, but the connection remains
 owned until statement cleanup and rollback finish. If cleanup cannot establish
 safe state, discard the connection instead of returning it to a pool.
 
+Selecto marks a discarded handle permanently unusable before attempting
+disconnect. If disconnect throws or returns false, SDK operations still refuse
+with `transaction_state_unsafe` (`reason: connection_quarantined`), including
+through a new adapter over that same handle. Replace the connection; a raw host
+rollback does not clear this discard marker. Raw DBI access remains available
+for deliberate host cleanup. The separate query-budget recovery marker on a
+known aborted PostgreSQL `SET LOCAL` scope remains recoverable by its host after
+rollback, as documented by `Selecto::QueryBudget`.
+
 Blessed host exceptions, including cancellation objects, retain their identity
 through error normalization. DBI string errors are sanitized as code-bearing
 `Selecto::Error` objects. DBD::SQLite converts exceptions thrown inside its
 `sqlite_create_function` callbacks into strings before returning to Perl;
 Selecto can report a typed `query_error` there, but cannot recover the original
-object. A failed statement finish closes the connection. Blessed finish
+object. A failed statement finish quarantines the connection and attempts to close it. Blessed finish
 exceptions keep their original identity and code after disconnect; driver
 strings and false return values become `stream_cleanup_failed`. An earlier
 fetch or decode exception takes precedence after cleanup. Destructor cleanup

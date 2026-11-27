@@ -3,9 +3,10 @@ package Selecto::Stream;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util   qw(blessed);
-use JSON::PP       ();
-use Selecto::Error ();
+use Scalar::Util     qw(blessed);
+use JSON::PP         ();
+use Selecto::Error   ();
+use Selecto::Adapter ();
 
 sub new {
     my ( $class, %args ) = @_;
@@ -21,7 +22,7 @@ sub new {
       && ref( $args{normalize_error} ) eq 'CODE';
     return bless {
         sth             => $args{sth},
-        dbh             => $args{dbh},
+        dbh             => $args{dbh} // eval { $args{sth}{Database} },
         columns         => [ @{ $args{columns} } ],
         types           => [ @{ $args{types} } ],
         decode          => $args{decode},
@@ -35,6 +36,7 @@ sub next {
     return undef if $self->{closed};
     my ( @row, $available, $decoded );
     my $ok = eval {
+        Selecto::Adapter::_assert_handle_usable( $self->{dbh} );
         @row = $self->{sth}->fetchrow_array;
         die 'database stream fetch failed'
           if !@row && eval { $self->{sth}->err };
@@ -93,8 +95,11 @@ sub _finish_statement {
     # Never hand a connection with a pending or uncertain result back to its
     # owner as usable. Disconnecting also ends any outstanding transaction.
     $dbh //= eval { $sth->{Database} };
+    my $discarded =
+      defined( blessed($dbh) ) && $dbh->{private_selecto_quarantined};
+    Selecto::Adapter::_quarantine_handle($dbh);
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect }
-      if defined( blessed($dbh) ) && $dbh->can('disconnect');
+      if !$discarded && defined( blessed($dbh) ) && $dbh->can('disconnect');
     return $failure if defined( blessed($failure) );
     return Selecto::Error->new(
         code    => 'stream_cleanup_failed',
@@ -160,14 +165,17 @@ The result column names.
 Closes pending statement work and releases the stream's statement reference;
 C<closed> reports whether that has happened. Native DBI statements already
 marked inactive have no pending work to finish. If finishing fails, the
-connection is disconnected. Blessed exceptions keep their identity and code;
+connection is quarantined before disconnect is attempted. SDK database access
+refuses that handle even if disconnect throws or returns false. Blessed
+exceptions keep their identity and code;
 driver strings and false return values become C<stream_cleanup_failed>.
 A primary fetch or decoder exception takes precedence after cleanup.
 
 =head2 new
 
 Called by adapters with C<sth>, C<columns>, C<types>, C<decode> and
-C<normalize_error>.
+C<normalize_error>. C<dbh> may be supplied explicitly; otherwise it is derived
+from the statement's C<Database> handle when available.
 
 =head1 SEE ALSO
 

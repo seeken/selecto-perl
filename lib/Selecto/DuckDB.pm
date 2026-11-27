@@ -1513,6 +1513,7 @@ sub _transaction_statement {
 # that two statements share a transaction id.
 sub _read_transaction {
     my ( $self, $statement, $work ) = @_;
+    $self->_assert_connection_usable;
     $self->_admit_hand_built($statement);
     if ( $self->_read_inside_transaction ) {
         $self->_refuse_hand_built_write($statement);
@@ -1535,6 +1536,7 @@ sub _read_transaction {
         }
         else {
             my $dbh = $self->dbh;
+            Selecto::Adapter::_quarantine_handle($dbh);
             eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         }
         die $error;
@@ -1558,9 +1560,11 @@ sub _end_read_transaction {
     # before discarding the connection whose owned transaction did not end.
     eval { $value->close }
       if defined( blessed($value) ) && $value->isa('Selecto::Stream');
-    my $dbh = $self->dbh;
+    my $dbh       = $self->dbh;
+    my $discarded = $dbh->{private_selecto_quarantined};
+    Selecto::Adapter::_quarantine_handle($dbh);
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect }
-      if eval { $dbh->{Active} };
+      if !$discarded && eval { $dbh->{Active} };
     die $error;
 }
 
@@ -1782,6 +1786,7 @@ sub _refuse_unverifiable_external {
 
 sub execute_write_unsafe {
     my ( $self, $command ) = @_;
+    $self->_assert_connection_usable;
     $self->_refuse_unverifiable_external($command)
       if blessed($command) && $command->isa('Selecto::Write::Command');
     return $self->SUPER::execute_write_unsafe($command);
@@ -1789,6 +1794,7 @@ sub execute_write_unsafe {
 
 sub execute_batch_unsafe {
     my ( $self, $batch ) = @_;
+    $self->_assert_connection_usable;
     $self->_refuse_unverifiable_external( @{ $batch->commands } )
       if blessed($batch) && $batch->can('commands');
     return $self->SUPER::execute_batch_unsafe($batch);
@@ -1796,6 +1802,7 @@ sub execute_batch_unsafe {
 
 sub execute_graph_unsafe {
     my ( $self, $graph ) = @_;
+    $self->_assert_connection_usable;
     if (   blessed($graph)
         && $graph->can('nodes')
         && $self->_writes_without_savepoint )

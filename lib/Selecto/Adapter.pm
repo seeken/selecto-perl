@@ -17,6 +17,27 @@ our @REQUIRED_METHODS = qw(
 
 has 'dbh';
 
+# Discard is permanent for this handle, even if the driver's disconnect fails.
+# Keep the raw dbh accessor available for deliberate host rollback/cleanup.
+sub _quarantine_handle ($dbh) {
+    $dbh->{private_selecto_quarantined} = 1 if defined blessed($dbh);
+    return;
+}
+
+sub _assert_handle_usable ($dbh) {
+    Selecto::Error->throw(
+        'transaction_state_unsafe',
+        'database handle was quarantined after uncertain cleanup; replace it',
+        { reason => 'connection_quarantined' }
+    ) if defined blessed($dbh) && $dbh->{private_selecto_quarantined};
+    return;
+}
+
+sub _assert_connection_usable ($self) {
+    _assert_handle_usable( $self->dbh );
+    return;
+}
+
 sub new ( $class, @args ) {
     my $self = $class->SUPER::new(@args);
     Selecto::Error->throw( 'invalid_adapter',

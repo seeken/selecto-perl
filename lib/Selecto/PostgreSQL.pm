@@ -57,6 +57,7 @@ sub dialect { return __PACKAGE__; }
 
 sub edit_transaction_identity {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     my $dbh = $self->dbh;
     Selecto::Error->throw( 'write_capability_missing',
         'editable rows require a native PostgreSQL connection' )
@@ -95,6 +96,7 @@ sub bounded_stream_supported {
 # Selecto::QueryBudget): no cursor and no extra FETCH.
 sub bounded_direct_supported {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     return $self->bounded_stream_supported && $self->_transaction_open ? 1 : 0;
 }
 
@@ -158,6 +160,7 @@ sub _with_relations {
 # transaction, so rollback restores even deliberately non-default sessions.
 sub prepare_read_values {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     Selecto::Error->throw( 'invalid_transaction',
         'read value formats require an open transaction' )
       unless $self->_transaction_open;
@@ -168,6 +171,7 @@ sub prepare_read_values {
 
 sub stream_query {
     my ( $self, $statement, %options ) = @_;
+    $self->_assert_connection_usable;
     unless ( $options{bounded} ) {
 
         # DBD::Pg runs the whole statement and buffers its rows at execute,
@@ -400,13 +404,19 @@ sub _unjoined_transaction {
     # An interrupted BEGIN may have reached the server. Never retry native
     # control flow; keep its identity after discarding any non-idle connection.
     if ( defined blessed($error) ) {
-        eval { local $self->{dbh}{PrintError} = 0; $self->{dbh}->disconnect }
-          if $status != 0;
+        if ( $status != 0 ) {
+            Selecto::Adapter::_quarantine_handle( $self->{dbh} );
+            eval {
+                local $self->{dbh}{PrintError} = 0;
+                $self->{dbh}->disconnect;
+            };
+        }
         die $error;
     }
     return $self->_own_transaction($operation)    if $status == 4;
     _refuse_connection_state('active')            if $status == 1;
     die $self->_transaction_control_error($error) if $status == 0;
+    Selecto::Adapter::_quarantine_handle( $self->{dbh} );
     eval { local $self->{dbh}{PrintError} = 0; $self->{dbh}->disconnect };
     _refuse_connection_state('unknown');
 }
@@ -464,6 +474,7 @@ sub _rollback_transaction {
     };
 
    # A transaction that cannot be ended is not left open for the host to commit.
+    Selecto::Adapter::_quarantine_handle($dbh);
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
     Selecto::Error->throw(
         'transaction_state_unsafe',
@@ -474,6 +485,7 @@ sub _rollback_transaction {
 
 sub insert_admission_storage {
     my ( $self, $command, $types ) = @_;
+    $self->_assert_connection_usable;
     my $dbh  = $self->dbh;
     my $fail = sub {
         Selecto::Error->throw( 'query_rule_not_evaluable',
@@ -723,6 +735,7 @@ sub supports {
 # value; every other value is canonical. Export scalars are decoded in Perl.
 sub execute_query {
     my ( $self, $statement, %options ) = @_;
+    $self->_assert_connection_usable;
 
     # Only ordinary materialized reads can supply the entire frame upfront.
     local $self->{_selecto_pg_pipeline_eligible} = 1;
@@ -785,6 +798,7 @@ sub _execute_read_rows {
     {
         my $ending = $self->_transaction_control_error(
             'the pipelined read could not be ended');
+        Selecto::Adapter::_quarantine_handle($dbh);
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         die( defined($error) ? $error : $ending );
     }
@@ -2005,6 +2019,7 @@ sub _refuse_pending_result {
 # aborted or unknown states are refused before read or transaction control.
 sub _read_guard_scope {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     my $dbh = $self->{dbh};
     Selecto::Error->throw(
         'handle_owned_by_stream',
@@ -2071,6 +2086,7 @@ sub _pg_session_checked {
 # mode (forced byte strings, forced Unicode, or automatic) on both outcomes.
 sub _pg_require_utf8 {
     my ($self) = @_;
+    $self->_assert_connection_usable;
     my $dbh = $self->{dbh};
     return unless $self->_pg_session_checked;
     $self->_refuse_pending_result;
@@ -2084,6 +2100,7 @@ sub _pg_require_utf8 {
     };
     $error = $@ unless $ok;
     unless ( eval { $dbh->{pg_enable_utf8} = $mode; 1 } ) {
+        Selecto::Adapter::_quarantine_handle($dbh);
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         _refuse_connection_state('unknown');
     }
@@ -2159,6 +2176,7 @@ sub _insert_scope_failure {
 # owns that transaction. Nested reads run under the outer one.
 sub _guarded_read {
     my ( $self, $source, $work ) = @_;
+    $self->_assert_connection_usable;
     return $work->()
       if !$self->_pg_session_checked || $self->{_selecto_pg_read_guard};
     local $self->{_selecto_pg_read_guard} = 1;
@@ -2211,6 +2229,7 @@ sub _guarded_read {
         # A read that cannot be ended is not left open for the host to commit.
         my $ending = $self->_transaction_control_error(
             $ending_ok ? 'the read could not be ended' : $@ );
+        Selecto::Adapter::_quarantine_handle($dbh);
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         die( $ok ? $ending : $error );
     }

@@ -746,8 +746,13 @@ sub query_filters {
 sub _attempt_operation {
     my ( $self, $method, @args ) = @_;
     require Selecto::Write::Session;
-    return Selecto::Write::Session->attempt( $self,
-        sub { $self->$method(@args) } );
+    return Selecto::Write::Session->attempt(
+        $self,
+        sub {
+            $self->adapter->_assert_connection_usable;
+            return $self->$method(@args);
+        }
+    );
 }
 
 sub compile {

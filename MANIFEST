@@ -521,3 +521,5 @@ t/sqlite_guard_cleanup.t
 t/transaction_admission_cleanup.t
 t/duckdb_read_cleanup.t
 xt/scalar-undef-reviewed.json
+t/backend_quarantine.t
+t/connection_quarantine.t

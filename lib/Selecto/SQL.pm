@@ -78,6 +78,7 @@ sub quote_identifier {
 
 sub compile {
     my ( $self, $domain, $query ) = @_;
+    $self->_assert_connection_usable;
     local $self->{_source_expansions} = $self->{_source_expansions} // {};
     local $self->{_source_budget}     = $self->{_source_budget}
       // Selecto::OperationBudget->new(
@@ -2097,6 +2098,7 @@ sub _hand_built {
 
 sub _admit_hand_built {
     my ( $self, $statement ) = @_;
+    $self->_assert_connection_usable;
     return if !_hand_built($statement) || $self->{_sqlite_query_unsafe};
     my $sql    = _hand_built_text( $statement->sql // '' );
     my $refuse = sub {
@@ -2203,6 +2205,7 @@ sub _hand_built_may_write {
 
 sub execute_query {
     my ( $self, $statement ) = @_;
+    $self->_assert_connection_usable;
     $self->_admit_hand_built($statement);
     my ( $sth, $rows );
     my $ok = eval {
@@ -2250,6 +2253,7 @@ sub bounded_stream_supported {
 
 sub stream_query {
     my ( $self, $statement, %options ) = @_;
+    $self->_assert_connection_usable;
     Selecto::Error->throw( 'unsupported_feature',
         'adapter does not support streaming' )
       unless $self->supports('stream');
@@ -2306,6 +2310,7 @@ sub _execute_statement { return $_[1]->execute( @{ $_[2] } ); }
 
 sub preview_write {
     my ( $self, $command ) = @_;
+    $self->_assert_connection_usable;
     Selecto::Write::Capabilities->preflight( $self, $command );
     $self->_validate_write_cardinality($command);
     my $statement = $self->_compile_write($command);
@@ -2331,6 +2336,7 @@ sub _write_uses_physical_ids { return 0; }
 # and exist for trusted internal tooling and adapter tests only.
 sub execute_write {
     my ( $self, $command, $authorization ) = @_;
+    $self->_assert_connection_usable;
     Selecto::Write::Authorization->require_for( $command, $authorization );
 
     # The engine issues an authorization only for an object it has just
@@ -2342,18 +2348,21 @@ sub execute_write {
 
 sub execute_batch {
     my ( $self, $batch, $authorization ) = @_;
+    $self->_assert_connection_usable;
     Selecto::Write::Authorization->require_for( $batch, $authorization );
     return $self->execute_batch_unsafe($batch);
 }
 
 sub execute_graph {
     my ( $self, $graph, $authorization ) = @_;
+    $self->_assert_connection_usable;
     Selecto::Write::Authorization->require_for( $graph, $authorization );
     return $self->execute_graph_unsafe($graph);
 }
 
 sub execute_transaction {
     my ( $self, $request, $authorization ) = @_;
+    $self->_assert_connection_usable;
     Selecto::Write::Authorization->require_for( $request, $authorization );
     Selecto::Error->throw( 'invalid_write',
         'transaction work requires engine authority' )
@@ -2373,6 +2382,7 @@ sub execute_transaction {
 
 sub execute_write_unsafe {
     my ( $self, $command ) = @_;
+    $self->_assert_connection_usable;
     my $preflighted = $self->{_selecto_preflighted_write};
     Selecto::Write::Capabilities->preflight( $self, $command )
       unless defined($preflighted)
@@ -2397,6 +2407,7 @@ sub execute_write_unsafe {
 
 sub execute_batch_unsafe {
     my ( $self, $batch ) = @_;
+    $self->_assert_connection_usable;
     Selecto::Write::Capabilities->preflight( $self, $batch );
     my @commands = @{ $batch->commands };
     $self->_validate_write_cardinality($_) for @commands;
@@ -2418,6 +2429,7 @@ sub execute_batch_unsafe {
 
 sub execute_graph_unsafe {
     my ( $self, $graph ) = @_;
+    $self->_assert_connection_usable;
     Selecto::Write::Capabilities->preflight( $self, $graph );
     local $self->{_selecto_row_revision_transaction} = grep {
         exists( ( $_->{command}->metadata->{__selecto_row_revision} // {} )
@@ -6416,6 +6428,7 @@ sub _guarded_cardinality {
 
 sub _transaction {
     my ( $self, $operation ) = @_;
+    $self->_assert_connection_usable;
     my $mode = $self->transaction_mode;
     Selecto::Error->throw( 'invalid_adapter',
         'transaction_mode must be managed or external' )
@@ -6564,6 +6577,7 @@ sub _undo_savepoint {
         sleep(0.01);
     }
     my $dbh = $self->{dbh};
+    Selecto::Adapter::_quarantine_handle($dbh);
     $self->_forbid_reconnect;
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
     return 0;
@@ -6706,6 +6720,7 @@ sub _rollback_transaction {
 
  # DBI turns AutoCommit back on after any rollback of begin_work, failed or not,
  # and that can commit: a connection in this state is not used again.
+    Selecto::Adapter::_quarantine_handle($dbh);
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
     Selecto::Error->throw(
         'transaction_state_unsafe',
@@ -7053,7 +7068,10 @@ state. The default returns false and leaves bundled backends unchanged.
 
 =head2 dbh
 
-The DBI handle. Selecto never connects, reconnects or disconnects it.
+The host-supplied DBI handle. Selecto never connects or reconnects it. If cleanup
+cannot establish safe state, Selecto quarantines the handle before attempting
+disconnect; subsequent SDK database operations refuse even if disconnect fails.
+The raw accessor remains available for deliberate host cleanup.
 
 =head2 transaction_mode
 
