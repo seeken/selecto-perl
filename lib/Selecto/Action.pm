@@ -187,18 +187,21 @@ When the primary key's declared column type is an integer type, as the
 scalar type classifier (L<Selecto::QueryEnforcement> C<classify_type>)
 decides (C<int(11)>, C<bigint unsigned>, C<int8>, C<int64>, C<serial8>,
 C<hugeint> and the DuckDB unsigned types included), every target
-value (bare, C<< {id => ...} >> or an element of C<ids>) must be an integer
-or a canonical base-10 string in the signed 64-bit range (C<"42">, not
-C<"042">, C<"+42"> or C<" 42">), or an integral float-form number (C<2.0> is
-2) within +/-(2**53-1). It is normalized to a native integer before the plan
+value (bare, C<< {id => ...} >> or an element of C<ids>) must be a
+canonical base-10 string or an exact C<Math::BigInt> in the signed 64-bit
+range (C<"42">, not C<"042">, C<"+42"> or C<" 42">), or a native integral
+number (C<2.0> is 2) within +/-(2**53-1). It is normalized to a native integer before the plan
 is built, so C<[2, "2"]> is a duplicate. Booleans, fractions, other strings,
 references and out-of-range values are refused with C<invalid_action_target>
 before any SQL. A number written with a fraction or exponent part beyond
 2**53-1 (C<9007199254740992.0>, C<9.007199254740992e15>) may already have been
 rounded to a neighbouring row id by a float-based reader, so it is refused,
-including as an exact C<Math::BigFloat> from a decoder with C<allow_bignum>;
-pass such an integer as digits or as its string. Exact C<Math::BigInt> values
-keep the 64-bit range. The check does not apply to other key types.
+including as an exact C<Math::BigFloat> from a decoder with C<allow_bignum>.
+A native integer beyond 2**53-1 is refused too: its flags do not say how it
+was written, and JSON::PP decodes C<9007199254740993e0> and C<1e17> as plain
+integers. Pass such an integer as its canonical string. Exact
+C<Math::BigInt> values keep the 64-bit range. The check does not apply to
+other key types.
 
 Common errors: C<invalid_action_intent> (unknown action),
 C<action_scope_mismatch> (wrong target shape or a missing target),

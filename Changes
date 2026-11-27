@@ -13,6 +13,11 @@ Revision history for Selecto
       bigint unsigned, int2/4/8, int64, serial4/8, id, hugeint and the DuckDB
       unsigned types), and the planner's separate type list is gone. The
       accepted range stays signed 64-bit for every integer type.
+    - Refuse native integers beyond +/-(2**53-1) as integer action targets.
+      JSON::PP decodes 9007199254740993e0 as the plain integer
+      9007199254740992 and 1e17 as a plain integer, so flags cannot tell a
+      digits-only number from a rounded float form; canonical strings and
+      exact Math::BigInt values keep the signed 64-bit range.
     - Leave known aborted PostgreSQL SET LOCAL budget scopes with their host
       for rollback; quarantine only uncertain deadline settings.
     - Preserve native MySQL/MariaDB admission and cleanup failures, quarantine

@@ -1089,13 +1089,16 @@ my $INTEGER_TEXT = qr/\A(-?)(0|[1-9][0-9]*)\z/;
 my $SAFE_INTEGER = 9_007_199_254_740_991;
 
 # One primary-key value of an integer key, normalized to a native integer or
-# refused before any SQL. Accepts an integer or a canonical base-10 string in
-# the signed 64-bit range, or an integral float-form number (2.0 is 2) within
-# +/-(2**53-1). Refuses booleans, fractions, non-canonical strings,
-# out-of-range values and other references. A float-form number beyond 2**53-1
-# may already have been rounded to a neighbouring row id by a float-based
-# reader, so it is refused even when it was read exactly (a Math::BigFloat);
-# its canonical string is accepted.
+# refused before any SQL. Accepts a canonical base-10 string or an exact
+# Math::BigInt in the signed 64-bit range, or a native integral number (2.0 is
+# 2) or Math::BigFloat within +/-(2**53-1). Refuses booleans, fractions,
+# non-canonical strings, out-of-range values and other references.
+#
+# A native number beyond 2**53-1 is refused whatever its flags: a decoder may
+# already have rounded it to a neighbouring row id, and its flags do not say
+# how it was written (JSON::PP decodes 9007199254740993e0 and 1e17 as plain
+# integers). A float-form number read exactly (a Math::BigFloat) is refused
+# there too. Its canonical string is accepted.
 sub _integer_target {
     my ($value) = @_;
     my $text;
@@ -1125,7 +1128,8 @@ sub _integer_target {
               if $value == int($value) && abs($value) <= $SAFE_INTEGER;
         }
         elsif ( $flags & B::SVf_IOK ) {
-            $text = "$value";
+            $text = "$value"
+              if $value <= $SAFE_INTEGER && $value >= -$SAFE_INTEGER;
         }
     }
     my ( $sign, $digits ) =

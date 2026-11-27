@@ -177,10 +177,20 @@ subtest 'native Perl values' => sub {
     is( plan_target( $domain, archive => 9007199254740991.0 )->target, 9007199254740991, 'the largest safe float' );
     is( refusal( sub { plan_target( $domain, archive => 9007199254740992.0 ) } ),
         $invalid, 'a float beyond 2**53 is refused as a number' );
-    is( plan_target( $domain, archive => 9223372036854775807 )->target, '9223372036854775807',
-        'a native 64-bit integer is exact' );
-    is( plan_target( $domain, archive => -9223372036854775808 )->target, '-9223372036854775808',
-        'the native 64-bit minimum is exact' );
+    is( plan_target( $domain, archive => 9007199254740991 )->target, '9007199254740991',
+        'a native integer at 2**53-1 is accepted' );
+    is( plan_target( $domain, archive => -9007199254740991 )->target, '-9007199254740991',
+        'a native integer at -(2**53-1) is accepted' );
+
+    # Flags do not say how a number was written: beyond 2**53-1 send a string.
+    for my $number ( 9007199254740992, -9007199254740992, 9007199254740993, 9223372036854775807,
+        -9223372036854775808 )
+    {
+        is( refusal( sub { plan_target( $domain, archive => $number ) } ),
+            $invalid, "a native integer $number beyond 2**53-1 is refused" );
+        is( refusal( sub { plan_target( $domain, bulk_archive => { ids => [ 1, $number ] } ) } ),
+            $invalid, "a native integer $number beyond 2**53-1 is refused in bulk ids" );
+    }
     is( refusal( sub { plan_target( $domain, archive => 18446744073709551615 ) } ),
         $invalid, 'an unsigned native integer beyond the signed range is refused' );
     my $printed = 2.0;
@@ -232,19 +242,39 @@ subtest 'exact numbers from bignum decoders' => sub {
         $invalid, 'an exact number and its native integer are one row' );
 };
 
-subtest 'float-form numbers are bounded to 2**53-1; digits-only numbers keep 64 bits' => sub {
+# Whether a decoder handed over a native number (not a string or an object).
+sub native_number {
+    my ($value) = @_;
+    return 0 if ref($value);
+    return !( B::svref_2object( \$value )->FLAGS & B::SVf_POK );
+}
+
+subtest 'numbers are bounded to 2**53-1 unless a string or an exact BigInt carries them' => sub {
     my %accepted = (
+        '9007199254740991'      => '9007199254740991',
+        '-9007199254740991'     => '-9007199254740991',
         '9007199254740991.0'    => '9007199254740991',
         '-9.007199254740991e15' => '-9007199254740991',
-        '9007199254740992'      => '9007199254740992',
-        '9007199254740993'      => '9007199254740993',
-        '-9007199254740993'     => '-9007199254740993',
-        '9223372036854775807'   => '9223372036854775807',
     );
 
     # 9007199254740993.0 reads as ...992 as a float: it must not act on that row.
+    # JSON::PP reads 9007199254740993e0 as the plain integer 9007199254740992
+    # and 1e17 as a plain integer, so a native number's flags cannot be trusted
+    # beyond 2**53-1.
     my @refused = qw(9007199254740992.0 9.007199254740992e15 -9007199254740992.0
-      9007199254740993.0 9223372036854775807.0 9.223372036854775807e18);
+      9007199254740993.0 9223372036854775807.0 9.223372036854775807e18
+      9007199254740993e0 1e17 -1e17 9.007199254740993e15);
+
+    # Digits-only numbers beyond 2**53-1: exact when the decoder hands over a
+    # string or a Math::BigInt (JSON::PP above 18 digits), refused when it
+    # hands over a native number.
+    my %digits = (
+        '9007199254740992'     => '9007199254740992',
+        '9007199254740993'     => '9007199254740993',
+        '-9007199254740993'    => '-9007199254740993',
+        '9223372036854775807'  => '9223372036854775807',
+        '-9223372036854775808' => '-9223372036854775808',
+    );
     for my $decoder (
         [ 'JSON::PP'                      => JSON::PP->new->allow_nonref ],
         [ 'Cpanel::JSON::XS'              => Cpanel::JSON::XS->new->allow_nonref ],
@@ -270,6 +300,19 @@ subtest 'float-form numbers are bounded to 2**53-1; digits-only numbers keep 64 
                 $invalid, "$label: wrapped $text is refused" );
             is( refusal( sub { plan_target( $domain, bulk_archive => { ids => [ 1, $target ] } ) } ),
                 $invalid, "$label: $text is refused in bulk ids" );
+        }
+        for my $text ( sort keys %digits ) {
+            my $target = $json->decode($text);
+            if ( native_number($target) ) {
+                is( refusal( sub { plan_target( $domain, archive => $target ) } ),
+                    $invalid, "$label: $text as a native number is refused" );
+                is( refusal( sub { plan_target( $domain, bulk_archive => { ids => [ 1, $target ] } ) } ),
+                    $invalid, "$label: $text as a native number is refused in bulk ids" );
+            }
+            else {
+                is( "@{[ plan_target( $domain, archive => $target )->target ]}",
+                    $digits{$text}, "$label: $text as @{[ ref($target) || 'a string' ]} is exact" );
+            }
         }
     }
     is( plan_target( $domain, archive => Math::BigFloat->new('9007199254740991') )->target,
