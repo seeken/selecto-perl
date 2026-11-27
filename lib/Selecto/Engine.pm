@@ -331,8 +331,6 @@ sub with_write_context {
       ref($self);
     $copy->{scope}{tenant} = $next->{tenant_id} if defined $next->{tenant_id};
     delete $copy->{_read_domain};
-    require Selecto::Write::Session;
-    Selecto::Write::Session->inherit( $self, $copy );
     return $seal_domain->(
         Selecto::QueryBinding->inherit_engine( $self, $copy, flat_input => 1 )
     );

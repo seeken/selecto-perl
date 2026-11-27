@@ -54,9 +54,11 @@ claim for DuckDB.
 back when its callback or any database operation fails. Catching an operation's
 exception does not make that transaction committable: later work rejects and the
 scope rolls back with the original error. Streams opened through the callback's
-engine close before COMMIT or ROLLBACK, including abandoned streams. That scoped
-engine expires when the callback ends. A transaction already opened by the host remains
-host-owned; follow the adapter's savepoint contract. Preserve blessed
+engine close before COMMIT or ROLLBACK, including abandoned streams. Engines
+derived through limits, scope, tenant or context methods share those failure
+and stream ownership rules and expire with the callback's engine. A transaction
+already opened by the host remains host-owned; follow the adapter's savepoint
+contract. Preserve blessed
 `Selecto::Error` objects and host exceptions when adding application cleanup.
 An error while COMMIT is in progress can leave the outcome unknown; never retry
 the callback or replay its writes automatically. Reconcile the outcome using an

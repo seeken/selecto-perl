@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Keep every derived transaction engine in its callback's failure and
+      resource scope. Caught failures roll back pending writes, derived
+      streams close before commit, and derived engines expire with the scope.
     - Publish only installed export formats in Explorer features and OpenAPI.
       Host export permissions may narrow availability but cannot enable an
       absent optional XLSX writer.

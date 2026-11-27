@@ -37,6 +37,8 @@ sub inherit_engine {
     my ( $class, $from, $to, %options ) = @_;
     $BUILDERS{$to}     = $BUILDERS{$from} // {};
     $INPUT_PARENT{$to} = $from if $options{flat_input};
+    require Selecto::Write::Session;
+    Selecto::Write::Session->inherit( $from, $to );
     return $to;
 }
 sub bind { $OWNER{ $_[2] } = $_[1]; return $_[2] }

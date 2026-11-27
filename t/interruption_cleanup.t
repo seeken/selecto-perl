@@ -254,6 +254,85 @@ subtest 'SQLite signals, decoding and transactions use one connection scope' => 
     done_testing;
 };
 
+subtest 'public engine derivations retain transaction failure and stream ownership' => sub {
+    plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
+    {
+        package Lifecycle::DerivationSQLite;
+        use Mojo::Base 'Selecto::SQLite';
+        sub _commit_transaction {
+            my ($self) = @_;
+            my $stream = delete $self->{watch_stream};
+            $self->{stream_closed_at_commit} = $stream->closed if $stream;
+            return $self->SUPER::_commit_transaction;
+        }
+    }
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '',
+        {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+    $dbh->do('CREATE TABLE records (id INTEGER PRIMARY KEY, tenant_id INTEGER, label TEXT)');
+    $dbh->do(q{INSERT INTO records VALUES (1, 7, 'ready')});
+    my $contract = TestSelecto::writable_domain(name => 'Derived lifecycle', table => 'records',
+        tenant_field => 'tenant_id', fields => {id => 'integer', tenant_id => 'integer', label => 'string'})->contract;
+    $contract->{actions} = {finish => {label => 'Finish', type => 'bulk_action', scope => 'bulk',
+        preconditions => [['label', 'ready']],
+        execution => {kind => 'updato', operation => 'update', set => {label => 'done'}}}};
+    my $domain = Selecto::Domain->parse($contract);
+    my $adapter = Lifecycle::DerivationSQLite->new(dbh => $dbh);
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter)->with_tenant(7);
+    my @derivations = (
+        ['with_limits', sub { $_[0]->with_limits($_[0]->limits) }],
+        ['with_scope', sub { $_[0]->with_scope(tenant => 7) }],
+        ['with_read_context', sub { $_[0]->with_read_context({tenant_id => 7}) }],
+        ['require_tenant_filter', sub { $_[0]->require_tenant_filter('tenant_id', 7) }],
+        ['without_action_prerequisites', sub { $_[0]->without_action_prerequisites('finish') }],
+        ['with_write_context', sub { $_[0]->with_write_context({tenant_id => 7}) }],
+        ['with_tenant', sub { $_[0]->with_tenant(7) }],
+        ['apply_tenant_scope', sub { $_[0]->with_read_context({tenant_id => 7})->apply_tenant_scope }],
+    );
+    my $id = 10;
+    for my $derivation (@derivations) {
+        my ($name, $derive) = @$derivation;
+        subtest $name => sub {
+            my ($derived, $primary);
+            my $error = caught(sub { $engine->transaction(sub {
+                my ($tx) = @_;
+                $derived = $derive->($tx);
+                isnt refaddr($derived), refaddr($tx), 'the public method makes an engine copy';
+                $tx->write->insert->assignments({id => $id, label => 'must roll back'})->execute;
+                $primary = caught(sub { $derived->all($derived->query->select('missing_field')) });
+                return 'ignored derived-engine failure';
+            }) });
+            is eval { $primary->code }, 'unknown_field', 'the derived read fails before execution';
+            is refaddr($error), refaddr($primary), 'a swallowed derived failure poisons the transaction with its original error';
+            is $dbh->selectrow_array('SELECT COUNT(*) FROM records WHERE id = ?', undef, $id), 0,
+                'earlier pending writes are rolled back';
+            ok $dbh->{AutoCommit}, 'rollback completes before the host regains its connection';
+
+            my $stream;
+            delete $adapter->{stream_closed_at_commit};
+            $engine->transaction(sub {
+                my ($tx) = @_;
+                $derived = $derive->($tx);
+                $stream = $derived->stream($derived->query->select('id')->where(Selecto::Expression->eq('id', 1)));
+                is_deeply $stream->next, [1], 'a derived engine reads through the active transaction';
+                $adapter->{watch_stream} = $stream;
+                return 'leave the derived stream to its transaction';
+            });
+            ok $adapter->{stream_closed_at_commit}, 'the derived stream is already closed when COMMIT starts';
+            ok $stream->closed && $dbh->{ActiveKids} == 0 && $dbh->{AutoCommit},
+                'transaction completion releases all derived-stream statement work';
+            $error = caught(sub { $derived->all($derived->query->select('id')) });
+            is eval { $error->code }, 'edit_handle_expired', 'a saved derived engine cannot execute after its callback';
+            my $later = $derived->with_limits($derived->limits);
+            $error = caught(sub { $later->compile($later->query->select('id')) });
+            is eval { $error->code }, 'edit_handle_expired', 'another copy cannot revive an expired transaction';
+            ++$id;
+            done_testing;
+        };
+    }
+    $dbh->disconnect;
+    done_testing;
+};
+
 subtest 'DuckDB inactive statements survive refusal, exhaustion and reuse' => sub {
     plan skip_all => 'DBD::DuckDB is not installed' unless eval { require DBD::DuckDB; 1 };
     my $dbh = DBI->connect('dbi:DuckDB:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
