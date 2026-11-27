@@ -290,11 +290,24 @@ my %MYSQL_CHARSETS = map { ( $_ => 1 ) }
   latin2 latin5 latin7 macce macroman sjis swe7 tis620 ucs2 ujis utf16 utf16le utf32 utf8 utf8mb3 utf8mb4);
 my %METADATA = map { ( $_ => 1 ) } qw(verified base_verified unverified);
 
+# Every spelling of an integer type, whatever its width or signedness. The
+# ranged spellings above are a subset: the others (64-bit and 128-bit aliases,
+# DuckDB unsigned types) are integers that scalar admission compares as
+# identities.
+my %INTEGER_NAME = map { ( $_ => 1 ) } (
+    keys(%INTEGER),
+    qw(id int64 serial4 serial8 hugeint utinyint usmallint uinteger ubigint
+      uhugeint)
+);
+
 # A declared type name, parsed: {base, params (array), unbounded, invalid,
-# collation, class ('text' | 'numeric' | 'identity'), undeclared}.
+# collation, class ('text' | 'numeric' | 'identity'), integer, undeclared}.
+# integer is true for every integer type: case, surrounding space, a length
+# or display-width group and a signed, unsigned or zerofill modifier are
+# ignored, so int(11) and bigint unsigned are integer types.
 sub classify_type {
     my ( $type, %options ) = @_;
-    return { class => 'identity', undeclared => 1, params => [] }
+    return { class => 'identity', integer => 0, undeclared => 1, params => [] }
       unless defined($type) && !ref($type);
     my $name = lc("$type");
     $name =~ s/\A\s+|\s+\z//g;
@@ -345,6 +358,8 @@ sub classify_type {
       : $TEXT{$name}                           ? 'text'
       : ( $INTEGER{$name} || $DECIMAL{$name} ) ? 'numeric'
       :                                          'identity';
+    my $integer = $name =~ s/(?:\s+(?:un)?signed|\s+zerofill)+\z//r;
+    $spec{integer} = !$spec{invalid} && $INTEGER_NAME{$integer} ? 1 : 0;
     return \%spec;
 }
 

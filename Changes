@@ -8,6 +8,11 @@ Revision history for Selecto
       before SQL. Bulk duplicates compare normalized keys (D082-D083).
       Float-form numbers (native floats and Math::BigFloat) are accepted only
       within +/-(2**53-1); digits-only integers keep the 64-bit range.
+    - Decide integer action-target keys with the scalar type classifier:
+      classify_type now reports integer for every integer spelling (int(11),
+      bigint unsigned, int2/4/8, int64, serial4/8, id, hugeint and the DuckDB
+      unsigned types), and the planner's separate type list is gone. The
+      accepted range stays signed 64-bit for every integer type.
     - Leave known aborted PostgreSQL SET LOCAL budget scopes with their host
       for rollback; quarantine only uncertain deadline settings.
     - Preserve native MySQL/MariaDB admission and cleanup failures, quarantine

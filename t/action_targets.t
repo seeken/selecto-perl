@@ -305,14 +305,32 @@ subtest 'other key types keep their behaviour' => sub {
     is( plan_target( $untyped, archive => 'abc' )->target, 'abc', 'a raw contract without a key type is not checked' );
 };
 
-subtest 'integer type spellings' => sub {
-    for my $type ( 'bigint', 'BIGINT', 'int(11)', 'bigint unsigned', 'smallint', 'serial', 'int8' ) {
+subtest 'integer type spellings come from the scalar type classifier' => sub {
+    my @integer = (
+        qw(integer int int2 int4 int8 int64 smallint bigint tinyint mediumint serial serial4 serial8
+          smallserial bigserial id hugeint utinyint usmallint uinteger ubigint uhugeint),
+        'BIGINT', ' Integer ', 'int(11)', 'BIGINT(20)', 'bigint unsigned', 'INT(10) UNSIGNED',
+        'int unsigned zerofill', 'tinyint(1)',
+    );
+    for my $type (@integer) {
+        ok( Selecto::QueryEnforcement::classify_type($type)->{integer}, "the classifier treats '$type' as an integer" );
         my $raw = contract();
         $raw->{source}{columns}{id}{type} = $type;
         my $typed = Selecto::Domain->parse( $raw, strict => 1 );
-        is( refusal( sub { plan_target( $typed, archive => '01' ) } ), $invalid, "$type is checked" );
-        is( plan_target( $typed, archive => '7' )->target, 7, "$type normalizes" );
+        is( refusal( sub { plan_target( $typed, archive => '01' ) } ), $invalid, "'$type' is checked" );
+        is( refusal( sub { plan_target( $typed, archive => JSON::PP::true ) } ), $invalid, "'$type' refuses true" );
+        is( plan_target( $typed, archive => '7' )->target, 7, "'$type' normalizes" );
+        is( plan_target( $typed, archive => '9223372036854775807' )->target,
+            '9223372036854775807', "'$type' keeps the signed 64-bit range" );
+        is( refusal( sub { plan_target( $typed, archive => '9223372036854775808' ) } ),
+            $invalid, "'$type' does not widen beyond signed 64 bits" );
     }
+    for my $type ( 'string', 'uuid', 'decimal', 'numeric(10,0)', 'text', 'int(abc)', undef ) {
+        my $label = $type // 'undeclared';
+        ok( !Selecto::QueryEnforcement::classify_type($type)->{integer}, "'$label' is not an integer type" );
+    }
+    is( Selecto::QueryEnforcement::classify_type('bigint unsigned')->{class},
+        'identity', 'scalar admission still compares an unsigned bigint as an identity' );
 };
 
 subtest 'compound keys check their integer members' => sub {

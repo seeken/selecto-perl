@@ -13,6 +13,7 @@ use Selecto::Domain                ();
 use Selecto::Error                 ();
 use Selecto::Limits                ();
 use Selecto::OperationBudget       ();
+use Selecto::QueryEnforcement      ();
 use Selecto::Write::ConflictTarget ();
 use Selecto::Write::Expression     ();
 use Selecto::WriteRules            ();
@@ -1072,25 +1073,16 @@ sub _target {
     return ( 'row', [ [ $primary_key, $value ] ], [ 'exactly', 1 ], $value );
 }
 
-# Integer column types whose action targets are checked as signed 64-bit
-# integers. The range does not narrow with the declared width: the database
-# still decides whether such a row exists.
-my %INTEGER_KEY_TYPES = map { ( $_ => 1 ) }
-  qw(tinyint smallint mediumint int integer bigint int2 int4 int8
-  smallserial serial bigserial);
-
-# Whether $field's declared column type is an integer type. MySQL spellings
-# such as int(11) and bigint unsigned name the same type.
+# Whether $field's declared column type is an integer type, as the scalar
+# type classifier decides (int(11), bigint unsigned, serial8, hugeint ...).
+# Its targets are checked as signed 64-bit integers: the range does not
+# narrow or widen with the declared width, and the database still decides
+# whether such a row exists.
 sub _integer_key {
     my ( $contract, $field ) = @_;
     my $column = _lookup( $contract, 'source', 'columns', $field );
     my $type   = ref($column) eq 'HASH' ? $column->{type} : $column;
-    return 0 unless defined($type) && !ref($type);
-    my $name = lc "$type";
-    $name =~ s/\(\s*[0-9]+\s*\)//;
-    $name =~ s/\s+(?:un)?signed\z//;
-    $name =~ s/\A\s+|\s+\z//g;
-    return $INTEGER_KEY_TYPES{$name} ? 1 : 0;
+    return Selecto::QueryEnforcement::classify_type($type)->{integer} ? 1 : 0;
 }
 
 my $INTEGER_TEXT = qr/\A(-?)(0|[1-9][0-9]*)\z/;

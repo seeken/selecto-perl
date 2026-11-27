@@ -183,7 +183,10 @@ C<< bulk => {enabled => 1} >>). Transitions add a
 source-state filter and must be allowed by C<writes.transitions>. Declared
 C<preconditions> are added as filters (see F<docs/action-preconditions.md>).
 
-When the primary key's declared column type is an integer type, every target
+When the primary key's declared column type is an integer type, as the
+scalar type classifier (L<Selecto::QueryEnforcement> C<classify_type>)
+decides (C<int(11)>, C<bigint unsigned>, C<int8>, C<int64>, C<serial8>,
+C<hugeint> and the DuckDB unsigned types included), every target
 value (bare, C<< {id => ...} >> or an element of C<ids>) must be an integer
 or a canonical base-10 string in the signed 64-bit range (C<"42">, not
 C<"042">, C<"+42"> or C<" 42">), or an integral float-form number (C<2.0> is

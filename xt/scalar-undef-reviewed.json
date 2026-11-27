@@ -63,9 +63,9 @@
   },
   "lib/Selecto/Action/Planner.pm": {
     "reason": "Nested path lookup returns an absent scalar when traversal reaches a non-object.",
-    "sha256": "2ab7174a950da00cd5d581c54632ac34317b6511e4f5e3028739ce2e712fe68c",
+    "sha256": "54271d597ed8e09a1df2ff14e0eac26a4d1d97ca5dceb652d5669ebedd4cd94c",
     "sites": [
-      "1229:9"
+      "1221:9"
     ]
   },
   "lib/Selecto/Adapter.pm": {
@@ -308,12 +308,12 @@
   },
   "lib/Selecto/QueryEnforcement.pm": {
     "reason": "No combined predicate, absent operand text, and invalid/unrepresentable decimal recognizers use absent scalar results.",
-    "sha256": "28e14b6199529ee0ac00ac71041859dca6625ea549c92fa3d2dcd6d27455481f",
+    "sha256": "35519df267136353a2e79aaad66b82accf302ff9f640f0d39de291caf7ccdc67",
     "sites": [
       "69:5",
-      "383:5",
-      "485:5",
-      "486:5"
+      "398:5",
+      "500:5",
+      "501:5"
     ]
   },
   "lib/Selecto/QueryPolicy.pm": {
