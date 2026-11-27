@@ -90,9 +90,10 @@ our %SQLSTATE_CATEGORIES = (
 # anything else runs on the handle (rollback, finish), which clears it.
 sub normalize_error ( $self, $error ) {
 
-    # Blessed host exceptions (including signal/timeout objects) are control
-    # flow. DBI driver failures are strings and retain the normal refusal map.
-    return $error if defined( blessed($error) );
+    # External adapters can raise blessed driver failures too. Only native
+    # Selecto errors pass through this default boundary; concrete DBI adapters
+    # separately preserve blessed host exceptions before invoking it.
+    return $error if blessed($error) && $error->isa('Selecto::Error');
     my $cause   = blessed($error) ? ref($error) : 'database_error';
     my %details = ( cause => $cause );
     if ( defined( my $sqlstate = $self->driver_sqlstate ) ) {
@@ -315,12 +316,17 @@ supported).
 
 =head2 normalize_error
 
-Preserves blessed host exceptions, including L<Selecto::Error> and signal or
-callback objects, with their original identity. DBI driver failures are strings;
-the default wraps them as C<query_error> with the message "Execution failed" and
-C<cause> set to C<database_error>, so driver messages (which may contain connection
-details) are not exposed. A driver that turns a host callback exception into text
-before returning it cannot preserve that exception's native identity.
+The default preserves L<Selecto::Error> objects, including unknown codes, with
+original identity. Other exceptions become C<query_error> with the message
+"Execution failed". Details carry the driver object's class as C<cause>, or
+C<database_error> for a string, so driver messages (which may contain connection
+details) are not exposed. This also supports external adapters whose drivers
+raise blessed exceptions.
+
+The concrete DBI adapters preserve blessed host signal and callback exceptions
+before invoking this default boundary; DBI driver errors are strings. A driver
+that turns a host callback exception into text before returning it cannot
+preserve that exception's native identity.
 
 When the handle reports a specific SQLSTATE, the details also carry
 C<sqlstate> and a C<category>: C<unique_violation>, C<foreign_key_violation>,
