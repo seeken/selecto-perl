@@ -64,12 +64,14 @@ sub edit_transaction_identity {
     Selecto::Error->throw( 'edit_handle_expired',
         'editable rows require an active PostgreSQL transaction' )
       unless $dbh->{Active} && ( !$dbh->{AutoCommit} || $dbh->pg_ping == 3 );
-    my $identity = eval {
-        $dbh->selectrow_array(
+    my $identity;
+    my $identified = eval {
+        $identity = $dbh->selectrow_array(
 "SELECT CAST(pg_catalog.pg_backend_pid() AS pg_catalog.text) OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) CAST(pg_catalog.txid_current() AS pg_catalog.text)"
         );
+        1;
     };
-    die $self->normalize_error($@) if $@;
+    die $self->normalize_error($@) unless $identified;
     Selecto::Error->throw( 'edit_handle_expired',
         'transaction identity is unavailable' )
       unless defined $identity;

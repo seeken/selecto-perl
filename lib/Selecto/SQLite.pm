@@ -543,8 +543,10 @@ sub _read_only {
             $dbh->do( 'PRAGMA query_only = ' . ( $prior ? 'ON' : 'OFF' ) ) );
     };
     unless ($restored) {
+        my $restore_error = $@;
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         die $error unless $ok;
+        die $restore_error if defined blessed($restore_error);
         Selecto::Error->throw( 'query_error',
             'SQLite read-only state could not be restored' );
     }
@@ -648,20 +650,31 @@ sub _execute_statement {
 sub stream_query {
     my ( $self, $statement, @options ) = @_;
     $self->_query_transport_sql($statement);
-    my $dbh   = $self->dbh;
-    my $guard = $STREAM_QUERY_ONLY{$dbh};
+    my $dbh       = $self->dbh;
+    my $guard     = $STREAM_QUERY_ONLY{$dbh};
+    my $new_guard = !$guard;
     unless ($guard) {
         my ($prior) = $dbh->selectrow_array('PRAGMA query_only');
         Selecto::Error->throw( 'query_error',
             'SQLite read-only state is unavailable' )
           unless defined $prior;
-        $dbh->do('PRAGMA query_only = ON') unless $prior;
         $guard = $STREAM_QUERY_ONLY{$dbh} = { prior => $prior, count => 0 };
     }
     ++$guard->{count};
-    my $stream = eval { $self->SUPER::stream_query( $statement, @options ) };
-    my $error  = $@;
-    unless ($stream) {
+    my $stream;
+    my $opened = eval {
+
+        # Own the restoration before enabling: a host interruption can land
+        # after the PRAGMA took effect but before DBI returns.
+        if ( $new_guard && !$guard->{prior} ) {
+            defined( $dbh->do('PRAGMA query_only = ON') )
+              or die 'read-only guard failed';
+        }
+        $stream = $self->SUPER::stream_query( $statement, @options );
+        1;
+    };
+    unless ($opened) {
+        my $error = $self->normalize_error($@);
         eval { _release_stream_guard($dbh) };
         die $error;
     }
@@ -682,7 +695,9 @@ sub _release_stream_guard {
         1;
     };
     unless ($ok) {
+        my $error = $@;
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+        die $error if defined blessed($error);
         Selecto::Error->throw( 'query_error',
             'SQLite read-only state could not be restored' );
     }

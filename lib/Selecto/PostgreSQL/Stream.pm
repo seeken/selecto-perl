@@ -61,6 +61,11 @@ sub new {
     $STREAMING{$key} = $self->{name};
     my $ok = eval {
         if ( $scope eq 'own' ) {
+
+            # A signal can arrive after the driver opens the transaction but
+            # before begin_work returns. Nothing else can have run here, so
+            # cleanup must end even an interrupted BEGIN before returning it.
+            $self->{begin_attempted} = 1;
             $dbh->begin_work;
             $self->{began} = 1;
             $adapter->_pg_begin_read(0);
@@ -179,7 +184,7 @@ sub _finish {
     return undef unless eval { $dbh->{Active} };
 
     if ( $self->{scope} eq 'own' ) {
-        return undef unless $self->{began};
+        return undef unless $self->{began} || $self->{begin_attempted};
         my $own = $self->_own_transaction($failed);
         return Selecto::Error->new(
             code    => 'transaction_state_unsafe',
@@ -187,12 +192,17 @@ sub _finish {
 'the host took over the connection while the stream was open; its transaction was left alone',
             details => { state => 'ownership_lost' }
         ) unless $own;
-        return undef if $own eq '1' && eval {
-            local $dbh->{PrintError} = 0;
-            local $dbh->{RaiseError} = 1;
-            $dbh->rollback;
-            1;
-        };
+        my $failure = delete $self->{check_error};
+        if ( $own eq '1' ) {
+            my $rolled_back = eval {
+                local $dbh->{PrintError} = 0;
+                local $dbh->{RaiseError} = 1;
+                $dbh->rollback;
+                1;
+            };
+            return undef if $rolled_back;
+            $failure = $@;
+        }
 
 # A transaction that cannot be ended, or proven its own, is not left for
 # the host to commit: the connection goes.
@@ -204,6 +214,7 @@ sub _finish {
           || ( eval { $dbh->errstr } // '' ) =~
           /canceling statement due to (?:user request|statement timeout)/;
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+        return $failure if defined Scalar::Util::blessed($failure);
         return Selecto::Error->new(
             code    => 'stream_cleanup_failed',
             message =>
@@ -214,10 +225,11 @@ sub _finish {
             }
         );
     }
-    return undef
-      unless $close_cursor
-      && $self->{declared}
-      && ( eval { $dbh->pg_ping } // 0 ) == 3;
+    return undef unless $close_cursor && $self->{declared};
+    my $status;
+    my $pinged = eval { $status = $dbh->pg_ping; 1 };
+    return $@ if !$pinged && defined Scalar::Util::blessed($@);
+    return undef unless ( $status // 0 ) == 3;
     my $ok = eval {
         local $dbh->{PrintError} = 0;
         local $dbh->{RaiseError} = 1;
@@ -242,7 +254,13 @@ sub _own_transaction {
     my $dbh = $self->{dbh};
     return 1 if defined($failed) && $failed eq 'opening';
     return 0 if defined($failed) && $failed eq '34000';
-    my $status = eval { $dbh->pg_ping } // 0;
+    my $status;
+    my $pinged = eval { $status = $dbh->pg_ping; 1 };
+    if ( !$pinged && defined Scalar::Util::blessed($@) ) {
+        $self->{check_error} = $@;
+        return 'unknown';
+    }
+    $status //= 0;
     return 1 if $status == 4 && defined $failed;
     return 0 unless $status == 3;
     my $open;
@@ -255,8 +273,11 @@ q{SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_c
         );
         1;
     };
-    $self->{check_state} = eval { $dbh->state } unless $checked;
-    return 'unknown'                            unless $checked;
+    unless ($checked) {
+        $self->{check_error} = $@;
+        $self->{check_state} = eval { $dbh->state };
+        return 'unknown';
+    }
     return $open ? 1 : 0;
 }
 
@@ -318,5 +339,13 @@ destruction; call C<close> explicitly on early termination. A stream whose own
 transaction cannot be rolled back closes the connection (C<stream_cleanup_failed>,
 details C<connection_closed>), so a later C<COMMIT> fails rather than reports success.
 A forked child's copy of the stream ends nothing on the server.
+
+An interrupted owned C<BEGIN> is cleaned up before returning the original
+exception. If an owned transaction's ownership check or rollback raises a
+blessed host exception, the connection is discarded and that same exception is
+raised. Inside a host transaction, a native failure of the final state check
+is raised without ending the host's transaction. Driver-string refusal handling
+stays unchanged. A primary fetch or decoder failure takes precedence over a
+later cleanup failure.
 
 =cut

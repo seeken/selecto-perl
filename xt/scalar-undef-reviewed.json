@@ -278,24 +278,25 @@
   },
   "lib/Selecto/PostgreSQL.pm": {
     "reason": "Optional canonical-format expansion and unknown server transaction status remain absent; decode NULL retains one cell.",
-    "sha256": "4a2b8ad70d63b2cc29b86d249aef7158c6ae1fc1eb91159656f12a1e4b7906d5",
+    "sha256": "fb1a5fd7dca7c140bf44fa3273c22ed0d17e4d981bfbe56afe1f914ab61b0f67",
     "sites": [
-      "878:5",
-      "980:5",
-      "1816:5",
-      "1972:5"
+      "880:5",
+      "982:5",
+      "1818:5",
+      "1974:5"
     ]
   },
   "lib/Selecto/PostgreSQL/Stream.pm": {
     "reason": "next returns the exhaustion scalar after close; cleanup returns no error when the connection is inactive or required rollback/ownership/cursor work has completed or does not apply.",
-    "sha256": "86417cfecc10d970f93131b82d7be1418c6166c5655cf8d54c8d27952fb729f8",
+    "sha256": "fc218b8e17a3ad9edc91876b2f61dec31e7a53aa9c2883ddef3d4d3d30c2211c",
     "sites": [
-      "100:5",
-      "129:9",
-      "179:5",
-      "182:9",
-      "190:9",
-      "217:5"
+      "105:5",
+      "134:9",
+      "184:5",
+      "187:9",
+      "203:13",
+      "228:5",
+      "232:5"
     ]
   },
   "lib/Selecto/Query.pm": {
@@ -378,11 +379,11 @@
   },
   "lib/Selecto/SQLite.pm": {
     "reason": "Registered SQL functions return one SQL NULL for NULL operands; the closed bounded stream returns the exhaustion scalar.",
-    "sha256": "29071c04571206642ac3ccb495bfa3a75c4d216c2c16384ca92e34e2d8746007",
+    "sha256": "d5f16f64d44f8541a29888c06bf3936d536e45433452431c0139a0c54d7dce14",
     "sites": [
-      "774:17",
-      "794:17",
-      "1686:5"
+      "789:17",
+      "809:17",
+      "1701:5"
     ]
   },
   "lib/Selecto/Stream.pm": {

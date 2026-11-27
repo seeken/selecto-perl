@@ -513,4 +513,6 @@ t/error_codes.t
 t/optional_xlsx.t
 xt/author-policy.t
 t/interruption_cleanup.t
+t/postgresql_stream_cleanup.t
+t/sqlite_guard_cleanup.t
 xt/scalar-undef-reviewed.json
