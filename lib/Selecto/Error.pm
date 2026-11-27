@@ -446,13 +446,19 @@ Selecto::Error - structured exceptions with stable codes
 
 =head1 DESCRIPTION
 
-Every failure raised by Selecto is a C<Selecto::Error>. Match on C<code>:
+Selecto refusals are C<Selecto::Error> exceptions. Match on C<code>:
 codes are stable and shared with the other Selecto implementations, while
-messages are meant for people and may change. Messages and details never
-contain connection strings, credentials or raw driver errors; a database
-failure is reported as C<query_error> (or, on PostgreSQL, a
-C<database_*_violation> code for constraint failures) with only the error
-class in its details.
+messages are meant for people and may change. Plain DBI driver failures are
+sanitized as C<query_error> or a C<database_*_violation> code for supported
+constraint failures, without connection strings, credentials or raw driver
+messages. Safe SQLSTATE/category details may be retained. Host-supplied messages
+and details remain the host's responsibility.
+
+Concrete DBI adapters preserve blessed host exceptions, including cancellation
+objects, after cleanup. Those exceptions need not implement C<code>; check the
+exception class before handling a Selecto refusal and rethrow other objects
+unchanged, as in the synopsis. An earlier operation exception takes precedence
+over a later cleanup failure.
 
 The object stringifies to its message. Constants use uppercase code names, such
 as C<Selecto::Error::MISSING_TENANT_SCOPE()> or C<Selecto::Error::QUERY_ERROR()>.

@@ -379,20 +379,26 @@ for input boundaries, resource limits and explicit SQLite refusals.
 
 ### Errors
 
-Every failure Selecto raises is a `Selecto::Error` exception with a stable
+Selecto refusals are `Selecto::Error` exceptions with a stable
 `code`, a human-readable `message` and a `details` hash. Match on `code`, not
 on the message text.
 
 ```perl
+use Scalar::Util qw(blessed);
+
 my $ok = eval { $engine->all($engine->query->select('cost_price')); 1 };
 if (!$ok) {
     my $error = $@;
+    die $error unless blessed($error) && $error->isa('Selecto::Error');
     print $error->code, ': ', $error->message, "\n";   # unknown_field: ...
 }
 ```
 
-Database errors are wrapped as `query_error` without the driver's message, so
-connection strings and SQL fragments do not leak into responses.
+Plain DBI driver errors are sanitized as `query_error` or a specific
+`database_*_violation` code, without the driver's message. Concrete DBI adapters
+preserve blessed host exceptions, including cancellation objects, after cleanup;
+rethrow those unchanged as in the example. See [ownership](docs/ownership.md)
+for driver limits and cleanup error precedence.
 
 ## Database notes
 
