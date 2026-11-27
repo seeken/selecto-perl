@@ -90,6 +90,165 @@ subtest 'native host errors and cleanup failure precedence' => sub {
     done_testing;
 };
 
+subtest 'PostgreSQL control and read cleanup retain false-valued host exceptions' => sub {
+    {
+        package Lifecycle::InjectedPgHandle;
+        our @ISA = ('TestSelecto::DBH');
+        sub do {
+            my ($self, $sql) = @_;
+            push @{$self->{events}}, $sql;
+            die $self->{failure} if $sql eq ($self->{fail_sql} // '');
+            return '0E0';
+        }
+        sub selectrow_array { die $_[0]{failure}; }
+        sub state { return $_[0]{state}; }
+        sub disconnect { push @{$_[0]{events}}, 'disconnect'; $_[0]{Active} = 0; return 1; }
+        package Lifecycle::InjectedPipelineHandle;
+        our @ISA = ('Lifecycle::InjectedPgHandle');
+        sub pg_pipeline { push @{$_[0]{events}}, 'pipeline'; die $_[0]{failure}; }
+        package Lifecycle::InjectedPg;
+        use Mojo::Base 'Selecto::PostgreSQL';
+        sub _pg_session_checked { return 1; }
+        sub _refuse_pending_result { return; }
+        sub _pg_transaction_status { return $_[0]{transaction_status} // 0; }
+        sub _read_guard_scope { return 'own'; }
+        sub _pg_require_utf8 { return; }
+        sub _reads_unasked { return 0; }
+        sub _pg_pipeline_available { return $_[0]{pipeline} ? 1 : 0; }
+    }
+    my $host = bless {}, 'Lifecycle::FalseInterrupt';
+    for my $phase ('begin', 'commit') {
+        my $dbh = Lifecycle::InjectedPgHandle->new;
+        $dbh->{AutoCommit} = 1;
+        $dbh->{failure} = $host;
+        $dbh->{fail_sql} = $phase eq 'begin' ? 'BEGIN ISOLATION LEVEL READ COMMITTED' : 'COMMIT';
+        my $adapter = Lifecycle::InjectedPg->new(dbh => $dbh);
+        $adapter->{_selecto_library_transaction} = 1;
+        $adapter->{_selecto_pg_own_transaction} = $phase eq 'commit' ? 1 : 0;
+        my $method = '_' . $phase . '_transaction';
+        my $error = caught(sub { $adapter->$method });
+        is refaddr($error), refaddr($host), "$phase retains the exact false-valued interruption";
+        is_deeply $dbh->events, [$dbh->{fail_sql}], "$phase is attempted once without replay";
+    }
+    for my $status (0 .. 4) {
+        my $dbh = Lifecycle::InjectedPgHandle->new;
+        $dbh->{AutoCommit} = 1;
+        $dbh->{Active} = 1;
+        $dbh->{failure} = $host;
+        my $adapter = Lifecycle::InjectedPg->new(dbh => $dbh, transaction_status => $status);
+        $adapter->{_selecto_library_transaction} = 1;
+        my $runs = 0;
+        my $error = caught(sub { $adapter->_managed_transaction(sub { ++$runs }) });
+        is refaddr($error), refaddr($host), "legacy BEGIN status $status retains the exact false-valued interruption";
+        is $runs, 0, "legacy BEGIN status $status never runs transaction work after interruption";
+        is scalar(grep { $_ eq 'disconnect' } @{$dbh->events}), $status ? 1 : 0,
+            "legacy BEGIN status $status quarantines non-idle connections exactly once";
+        is $dbh->{Active}, $status ? 0 : 1, "legacy BEGIN status $status returns ownership only after cleanup";
+    }
+    {
+        my $dbh = Lifecycle::InjectedPgHandle->new;
+        $dbh->{AutoCommit} = 1;
+        $dbh->{failure} = $host;
+        $dbh->{state} = '25P02';
+        my $adapter = Lifecycle::InjectedPg->new(dbh => $dbh, transaction_status => 3);
+        $adapter->{_selecto_library_transaction} = 1;
+        my $runs = 0;
+        my $error = caught(sub { $adapter->_managed_transaction(sub { ++$runs }) });
+        is refaddr($error), refaddr($host), 'an aborted host transaction retains its original interruption';
+        is $runs, 0, 'an aborted host transaction never replays interrupted work';
+        is_deeply $dbh->events, [], 'the already aborted host transaction remains owned by its host';
+    }
+    {
+        my $dbh = Lifecycle::InjectedPgHandle->new;
+        $dbh->{AutoCommit} = 1;
+        $dbh->{failure} = 'synthetic driver BEGIN failure';
+        my $adapter = Lifecycle::InjectedPg->new(dbh => $dbh, transaction_status => 4);
+        $adapter->{_selecto_library_transaction} = 1;
+        my $runs = 0;
+        my $value = $adapter->_managed_transaction(sub { ++$runs; return 'driver fallback'; });
+        is $value, 'driver fallback', 'a raw driver-string failure retains the legacy fallback';
+        is $runs, 1, 'the raw-driver fallback still runs its work once';
+    }
+
+    for my $pipeline (0, 1) {
+        my $dbh = ($pipeline ? 'Lifecycle::InjectedPipelineHandle' : 'Lifecycle::InjectedPgHandle')->new(
+            {rows => [[7]], types => ['integer']});
+        $dbh->{Active} = 1;
+        $dbh->{failure} = $host;
+        $dbh->{fail_sql} = 'ROLLBACK';
+        my $adapter = Lifecycle::InjectedPg->new(dbh => $dbh, pipeline => $pipeline);
+        my $error = caught(sub { $adapter->execute_query(statement('postgresql', 'SELECT 7')) });
+        is refaddr($error), refaddr($host), ($pipeline ? 'pipeline primary' : 'read rollback') . ' retains its false-valued host exception';
+        is scalar(grep { $_ eq 'disconnect' } @{$dbh->events}), 1, 'uncertain read cleanup disconnects exactly once';
+        ok !$dbh->{Active}, 'the exception is returned after quarantining the connection';
+    }
+    done_testing;
+};
+
+subtest 'bounded execution preserves primary and cleanup exceptions independently of boolean value' => sub {
+    require Selecto::BoundedQuery;
+    {
+        package Lifecycle::BoundedDeadline;
+        sub check { return; }
+        sub close {
+            my ($self) = @_;
+            push @{$self->{events}}, 'deadline';
+            die $self->{error} if exists $self->{error};
+            return;
+        }
+        package Lifecycle::BoundedStream;
+        sub next {
+            my ($self) = @_;
+            die $self->{error} if exists $self->{error};
+            return $self->{read}++ ? undef : [7, 0];
+        }
+        sub close {
+            my ($self) = @_;
+            push @{$self->{events}}, 'stream';
+            die $self->{close_error} if exists $self->{close_error};
+            return;
+        }
+        package Lifecycle::BoundedAdapter;
+        use Mojo::Base 'Selecto::SQLite';
+        sub bounded_stream_supported { return 1; }
+        sub query_budget_supported { return 1; }
+        sub bounded_direct_supported { return $_[0]{direct} ? 1 : 0; }
+        sub bounded_result_statement { return $_[1]; }
+        sub begin_query_budget { return $_[0]{deadline}; }
+        sub stream_query { return $_[0]{stream}; }
+        sub execute_query {
+            my ($self) = @_;
+            die $self->{error} if exists $self->{error};
+            return {columns => ['id', 'guard'], rows => [[7, 0]]};
+        }
+    }
+    my $host = bless {}, 'Lifecycle::FalseInterrupt';
+    my $secondary = Selecto::Error->new(code => 'future_cleanup_refusal', message => 'synthetic cleanup refusal');
+    my @cases = (
+        ['primary before stream cleanup', 0, $host, $secondary, undef],
+        ['primary before deadline cleanup', 0, $host, undef, $secondary],
+        ['stream cleanup alone', 0, undef, $host, undef],
+        ['deadline cleanup alone', 0, undef, undef, $host],
+        ['first cleanup before later cleanup', 0, undef, $host, $secondary],
+        ['direct primary before cleanup', 1, $host, undef, $secondary],
+        ['direct cleanup alone', 1, undef, undef, $host],
+    );
+    for my $case (@cases) {
+        my ($name, $direct, $primary, $stream_error, $deadline_error) = @$case;
+        my @events;
+        my $deadline = bless {events => \@events, defined($deadline_error) ? (error => $deadline_error) : ()}, 'Lifecycle::BoundedDeadline';
+        my $stream = bless {events => \@events, defined($primary) ? (error => $primary) : (),
+            defined($stream_error) ? (close_error => $stream_error) : ()}, 'Lifecycle::BoundedStream';
+        my $adapter = Lifecycle::BoundedAdapter->new(dbh => TestSelecto::DBH->new, deadline => $deadline,
+            stream => $stream, direct => $direct, defined($primary) ? (error => $primary) : ());
+        my $engine = Selecto::Engine->new(domain => TestSelecto::people_domain(), adapter => $adapter);
+        my $error = caught(sub { Selecto::BoundedQuery->execute($engine, statement('sqlite', 'SELECT 7'), max_rows => 1) });
+        is refaddr($error), refaddr($host), "$name: preserves the exact false-valued exception";
+        is_deeply \@events, $direct ? ['deadline'] : ['stream', 'deadline'], "$name: all cleanup runs once in ownership order";
+    }
+    done_testing;
+};
+
 subtest 'SQLite signals, decoding and transactions use one connection scope' => sub {
     plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
     my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});

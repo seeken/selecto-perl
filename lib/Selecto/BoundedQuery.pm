@@ -323,10 +323,11 @@ sub execute {
         }
         1;
     };
-    my $error = $@;
-    eval { $stream->close   if $stream;   1 } or $error ||= $@;
-    eval { $deadline->close if $deadline; 1 } or $error ||= $@;
-    die $error unless $ok && !$error;
+    my $error;
+    $error = $@ unless $ok;
+    eval { $stream->close   if $stream;   1 } or $error //= $@;
+    eval { $deadline->close if $deadline; 1 } or $error //= $@;
+    die $error if defined $error;
     return { columns => \@columns, rows => \@rows };
 }
 

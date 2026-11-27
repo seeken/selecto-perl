@@ -278,12 +278,12 @@
   },
   "lib/Selecto/PostgreSQL.pm": {
     "reason": "Optional canonical-format expansion and unknown server transaction status remain absent; decode NULL retains one cell.",
-    "sha256": "ec788ed95c5106b2117ee11ca7a36412cd786efc16c2251c5b44d9b47f9f7aeb",
+    "sha256": "4a2b8ad70d63b2cc29b86d249aef7158c6ae1fc1eb91159656f12a1e4b7906d5",
     "sites": [
-      "865:5",
-      "967:5",
-      "1803:5",
-      "1959:5"
+      "878:5",
+      "980:5",
+      "1816:5",
+      "1972:5"
     ]
   },
   "lib/Selecto/PostgreSQL/Stream.pm": {

@@ -359,16 +359,19 @@ sub _managed_transaction {
       && !$dbh->can('pg_transaction_status')
       && eval { $dbh->{AutoCommit} };
     $self->_refuse_pending_result;
-    my @row = eval {
+    my @row;
+    my $ok = eval {
         local $dbh->{PrintWarn} = 0;
-        $dbh->selectrow_array($BEGIN_OR_JOIN);
+        @row = $dbh->selectrow_array($BEGIN_OR_JOIN);
+        1;
     };
     return $self->_unjoined_transaction(
         $operation,
-        $@ || Selecto::SQL::_dbi_error(
-            $dbh, 'database transaction could not begin'
-        )
-    ) unless @row == 2;
+        $ok
+        ? Selecto::SQL::_dbi_error( $dbh,
+            'database transaction could not begin' )
+        : $@
+    ) unless $ok && @row == 2;
     my ( $first, $isolation ) = @row;
     return $self->_savepoint_transaction($operation) unless $first;
     $self->{_selecto_pg_own_transaction} = 1;
@@ -391,6 +394,14 @@ sub _unjoined_transaction {
     die $self->_transaction_control_error($error)
       if ( eval { $self->{dbh}->state } // '' ) eq '25P02';
     my $status = $self->_pg_transaction_status;
+
+    # An interrupted BEGIN may have reached the server. Never retry native
+    # control flow; keep its identity after discarding any non-idle connection.
+    if ( defined blessed($error) ) {
+        eval { local $self->{dbh}{PrintError} = 0; $self->{dbh}->disconnect }
+          if $status != 0;
+        die $error;
+    }
     return $self->_own_transaction($operation)    if $status == 4;
     _refuse_connection_state('active')            if $status == 1;
     die $self->_transaction_control_error($error) if $status == 0;
@@ -404,8 +415,10 @@ sub _unjoined_transaction {
 sub _transaction_text {
     my ( $self, $sql, $failure ) = @_;
     my $dbh = $self->{dbh};
-    return if defined( eval { $dbh->do($sql) } );
-    die( $@ || Selecto::SQL::_dbi_error( $dbh, $failure ) );
+    my $result;
+    my $ok = eval { $result = $dbh->do($sql); 1 };
+    return if $ok && defined $result;
+    die( $ok ? Selecto::SQL::_dbi_error( $dbh, $failure ) : $@ );
 }
 
 sub _begin_transaction_through_dbi {
@@ -771,7 +784,7 @@ sub _execute_read_rows {
         my $ending = $self->_transaction_control_error(
             'the pipelined read could not be ended');
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-        die( $error || $ending );
+        die( defined($error) ? $error : $ending );
     }
     die $error if defined $error;
     my $rows    = $frame->[1]{rows};
@@ -2184,17 +2197,18 @@ sub _guarded_read {
     # (Read at once: the rollback clears the handle's error.)
     $error = $self->normalize_error($error)
       if !$ok && !blessed($error) && "$error" =~ /\ADBD::/;
-    unless (
-        eval {
-            local $dbh->{PrintError} = 0;
-            local $dbh->{RaiseError} = 1;
-            defined( $dbh->do('ROLLBACK') );
-        }
-      )
-    {
+    my $ended;
+    my $ending_ok = eval {
+        local $dbh->{PrintError} = 0;
+        local $dbh->{RaiseError} = 1;
+        $ended = defined( $dbh->do('ROLLBACK') );
+        1;
+    };
+    unless ( $ending_ok && $ended ) {
+
         # A read that cannot be ended is not left open for the host to commit.
-        my $ending = $self->_transaction_control_error( $@
-              || 'the read could not be ended' );
+        my $ending = $self->_transaction_control_error(
+            $ending_ok ? 'the read could not be ended' : $@ );
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
         die( $ok ? $ending : $error );
     }
