@@ -88,6 +88,7 @@ sub begin {
         $adapter->_refuse_pending_result;
     }
     my $self = bless {
+        adapter  => $adapter,
         dbh      => $dbh,
         identity => $identity,
         deadline => _now() + $ms / 1000,
@@ -113,11 +114,18 @@ sub begin {
                 || !defined( $prior->{opcodes} )
                 || "$prior->{opcodes}" !~ /\A[1-9]\d{0,8}\z/ );
             $self->{restore} = sub {
-                $dbh->sqlite_progress_handler(
-                    $prior ? $prior->{opcodes}  : 0,
-                    $prior ? $prior->{callback} : undef
-                );
-                $dbh->sqlite_busy_timeout($busy);
+                my $progress_ok = eval {
+                    $dbh->sqlite_progress_handler(
+                        $prior ? $prior->{opcodes}  : 0,
+                        $prior ? $prior->{callback} : undef
+                    );
+                    1;
+                };
+                my $progress_error = $@;
+                my $busy_ok    = eval { $dbh->sqlite_busy_timeout($busy); 1 };
+                my $busy_error = $@;
+                die $progress_error unless $progress_ok;
+                die $busy_error     unless $busy_ok;
             };
             my $deadline = $self->{deadline};
             my $callback = $prior ? $prior->{callback} : undef;
@@ -145,28 +153,19 @@ sub begin {
             my $savepoint = 'selecto_budget_' . $$ . '_' . ++$SERIAL;
             my $rollback =
               "ROLLBACK TO SAVEPOINT $savepoint; RELEASE SAVEPOINT $savepoint";
-            my $opened = eval {
-                defined(
-                    $dbh->do(
-                        "SAVEPOINT $savepoint; "
-                          . _transaction_timeout_sql( 0 + $ms )
-                    )
-                ) or die;
-                1;
-            };
-            if ( !$opened ) {
 
-               # The savepoint may exist with the timeout statement failed after
-               # it. Rolling back to it undoes only that; when it was never
-               # created the unique name matches nothing and the transaction
-               # stays as the failure left it.
-                eval { $dbh->do($rollback) };
-                die 'query timeout configuration failed';
-            }
+            # Own cleanup before the admission round trip: a DBI callback or
+            # signal may fail after the savepoint and timeout were installed.
             $self->{restore} = sub {
                 defined( $dbh->do($rollback) )
                   or die 'query timeout restoration failed';
             };
+            defined(
+                $dbh->do(
+                    "SAVEPOINT $savepoint; "
+                      . _transaction_timeout_sql( 0 + $ms )
+                )
+            ) or die 'query timeout configuration failed';
             $self->{rearm} = _transaction_rearm($dbh);
         }
         elsif ( $name eq 'postgresql' && !$dbh->{AutoCommit} ) {
@@ -178,6 +177,10 @@ sub begin {
    # stricter host ceiling is never replaced, and returns that setting; closing
    # sets it back, so the rest of the host's transaction (its writes after a
    # bounded probe, a later budget) runs under its own timeout again.
+   # The round trip both reads and changes the timeout. If admission
+   # is interrupted after the change, its prior value is unknown.
+            $self->{restore} =
+              sub { die 'query timeout configuration incomplete'; };
             my ($prior) =
               $dbh->selectrow_array( TRANSACTION_TIMEOUT_SQL, undef, $ms );
             die 'query timeout configuration failed' unless defined $prior;
@@ -252,7 +255,7 @@ q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
 # A KILL QUERY can land here as on anything else: tried again, not left in force.
             $self->{restore} = sub {
                 for my $attempt ( 1 .. 5 ) {
-                    return if eval {
+                    my $restored = eval {
                         local $dbh->{PrintError} = 0;
                         defined(
                             $dbh->do(
@@ -262,6 +265,9 @@ q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
                             )
                         );
                     };
+                    return if $restored;
+                    my $error = $@;
+                    die $error if defined blessed($error);
                     sleep(0.01);
                 }
                 die 'query timeout restoration failed';
@@ -277,6 +283,13 @@ q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
     };
     if ( !$ok ) {
         my $cause = $@;
+
+        # Cleanup completes before a native host exception or refusal returns.
+        # Its boolean/string overload must not select a replacement error.
+        if ( defined blessed($cause) ) {
+            eval { $self->close };
+            die $cause;
+        }
 
         # MySQL family: a statement killed here is cancelled, as anywhere, and a
         # host's exception is the host's.
@@ -372,11 +385,7 @@ sub _rearm {
     unless ( eval { $self->{rearm}->($ms); 1 } ) {
         my $error = $@;
 
-# A handle a bounded stream holds says so itself: the deadline is not unavailable.
-        die $error
-          if Scalar::Util::blessed($error)
-          && $error->isa('Selecto::Error')
-          && $error->code eq 'handle_owned_by_stream';
+        die $error if defined blessed($error);
         Selecto::Error->throw( 'query_budget_unavailable',
             'database query deadline could not be refreshed' );
     }
@@ -391,7 +400,16 @@ sub close {
     my $ok = eval { $self->{restore}->(); 1 };
     delete $ACTIVE{ $self->{identity} };
     if ( !$ok ) {
+        my $error = $@;
         $self->{dbh}{private_selecto_query_budget_poisoned} = 1;
+        my $adapter = $self->{adapter};
+        eval { $adapter->_forbid_reconnect }
+          if $adapter->can('_forbid_reconnect');
+        eval {
+            local $self->{dbh}{PrintError} = 0;
+            $self->{dbh}->disconnect;
+        };
+        die $error if defined blessed($error);
         Selecto::Error->throw( 'query_budget_restore_failed',
             'database query deadline could not be restored' );
     }
@@ -399,7 +417,7 @@ sub close {
 }
 
 # Destruction cannot raise: a failed restore is reported as a warning and
-# poisons the handle for later budgets, so it never looks clean.
+# discards the handle, so it never looks clean.
 sub DESTROY {
     my ($self) = @_;
     return if $self->{closed};
@@ -454,7 +472,9 @@ Supported drivers configure a database interruption mechanism in addition to
 the monotonic application deadline. A capability does not promise that the
 driver incrementally buffers results; use C<bounded_stream_supported> for that.
 An overlapping guard on the same handle is refused. Failed restoration poisons
-the handle for future budgets, requiring deliberate host recovery or replacement.
+and disconnects the handle before returning; replace the connection. Blessed
+host exceptions and Selecto refusals retain their identity through admission,
+refresh and cleanup. Driver-string failures retain their typed budget errors.
 
 SQLite hosts with an existing progress callback must register it through the
 adapter's C<query_budget_progress_handler> option or use a dedicated handle.

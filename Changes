@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Preserve native deadline-guard exceptions through admission, refresh and
+      restoration. Complete owned cleanup and disconnect uncertain sessions
+      before returning; retain driver-string budget refusal codes.
     - End DBI transaction state opened during interrupted admission. Quarantine
       DuckDB connections after failed owned-read rollback, and preserve native
       exceptions during transaction discovery and cleanup.
