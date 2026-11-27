@@ -126,7 +126,7 @@
   },
   "lib/Selecto/Domain.pm": {
     "reason": "Computed-column type lookup, action prerequisite recognition, expression identity, storage lookup, and optional FTS5 normalization all use an absent scalar when no supported declaration/value exists.",
-    "sha256": "41345ad4a3d4eae7bb0ca9f70b4988b6b4a8b0a03d4fac20bffd4ec5988cc58c",
+    "sha256": "452b889878bfe3cd01d84fda03d1ab9bdbb514c4e81729f3b15e819ffecc8e7c",
     "sites": [
       "1737:25",
       "2273:9",
