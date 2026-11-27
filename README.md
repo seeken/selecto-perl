@@ -807,8 +807,11 @@ ordinary nested hash, array and string edits. To edit a domain, change a detache
 section getters remain editable. The old `writes_shared` escape is removed;
 applications use `writes`. Underscore-prefixed views and copy counters are private.
 
-Use `Selecto::Error::MISSING_TENANT_SCOPE()` and the other code constants when
-matching refusals. `Selecto::Error->is_known_code($code)` discovers known codes;
+Import code constants with `use Selecto::Error qw(MISSING_TENANT_SCOPE);` and
+match refusals with `$error->code eq MISSING_TENANT_SCOPE`. Use `:codes` to import
+the entire catalog; no symbols are exported by default. Fully qualified names
+such as `Selecto::Error::MISSING_TENANT_SCOPE()` also work.
+`Selecto::Error->is_known_code($code)` discovers known codes;
 unknown codes remain exact strings. Blessed host exceptions propagate after
 cleanup, so rethrow application cancellation objects unchanged. Transactions
 roll back after a caught operation failure, close their streams before teardown,

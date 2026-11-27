@@ -3,6 +3,7 @@ package Selecto::Error;
 use 5.034;
 use strict;
 use warnings;
+use Exporter qw(import);
 use overload '""' => 'as_string', bool => sub { 1 }, fallback => 1;
 
 # The native code vocabulary is data, not a closed validation rule: an adapter
@@ -378,6 +379,9 @@ BEGIN {
     constant->import( { map { uc($_) => $_ } keys %KNOWN } );
 }
 
+our @EXPORT_OK   = map { uc } sort keys %KNOWN;
+our %EXPORT_TAGS = ( codes => \@EXPORT_OK );
+
 sub known_codes { return [ sort keys %KNOWN ]; }
 
 sub is_known_code {
@@ -430,13 +434,14 @@ Selecto::Error - structured exceptions with stable codes
 
 =head1 SYNOPSIS
 
+  use Selecto::Error qw(CARDINALITY_MISMATCH);
   use Scalar::Util qw(blessed);
 
   my $ok = eval { $engine->execute_write($command); 1 };
   if (!$ok) {
       my $error = $@;
       die $error unless blessed($error) && $error->isa('Selecto::Error');
-      if ($error->code eq Selecto::Error::CARDINALITY_MISMATCH()) { ... }
+      if ($error->code eq CARDINALITY_MISMATCH) { ... }
       warn $error->message;           # also what "$error" stringifies to
       my $details = $error->details;  # e.g. {expected => 1}
       my $json    = $error->to_hash;  # {type => ..., message => ..., details => {...}}
@@ -460,8 +465,15 @@ exception class before handling a Selecto refusal and rethrow other objects
 unchanged, as in the synopsis. An earlier operation exception takes precedence
 over a later cleanup failure.
 
-The object stringifies to its message. Constants use uppercase code names, such
-as C<Selecto::Error::MISSING_TENANT_SCOPE()> or C<Selecto::Error::QUERY_ERROR()>.
+The object stringifies to its message and is always true in boolean context.
+Constants use uppercase code names and can be imported individually or together:
+
+  use Selecto::Error qw(MISSING_TENANT_SCOPE);
+  # Or: use Selecto::Error qw(:codes);
+  if ($error->code eq MISSING_TENANT_SCOPE) { ... }
+
+Nothing is exported by default. Fully qualified constants such as
+C<Selecto::Error::MISSING_TENANT_SCOPE()> remain available.
 The published catalog includes native refusal and contract diagnostic codes.
 It does not restrict adapters to those codes: unknown codes remain exact strings
 in C<code> and C<to_hash>.

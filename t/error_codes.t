@@ -57,4 +57,44 @@ subtest 'errors stay true even when their messages are false strings' => sub {
     }
 };
 
+subtest 'code constants support explicit Perl imports' => sub {
+    my $named = eval q{
+        package Local::NamedErrorCode;
+        use Selecto::Error qw(MISSING_TENANT_SCOPE);
+        MISSING_TENANT_SCOPE();
+    };
+    is $@, '', 'an individual constant imports successfully';
+    is $named, 'missing_tenant_scope', 'the imported constant retains its wire spelling';
+
+    my $tagged = eval q{
+        package Local::AllErrorCodes;
+        use Selecto::Error qw(:codes);
+        1;
+    };
+    ok $tagged, 'the codes tag imports successfully';
+    is $@, '', 'the codes tag has no import error';
+    for my $code (@{Selecto::Error->known_codes}) {
+        my $constant = Local::AllErrorCodes->can(uc($code));
+        ok $constant, "the codes tag imports $code";
+        is $constant->(), $code, 'the tag preserves the exact spelling' if $constant;
+    }
+
+    my $default = eval q{
+        package Local::DefaultErrorCodes;
+        use Selecto::Error;
+        1;
+    };
+    ok $default, 'loading without imports succeeds';
+    ok !Local::DefaultErrorCodes->can('QUERY_ERROR'), 'no constants are exported by default';
+    my $unknown_import = eval q{
+        package Local::UnknownErrorCode;
+        use Selecto::Error qw(UNKNOWN_FUTURE_CODE);
+        1;
+    };
+    ok !$unknown_import, 'an unknown import is rejected';
+    like $@, qr/not exported/, 'unknown imports have the standard Exporter diagnostic';
+    is Selecto::Error::MISSING_TENANT_SCOPE(), 'missing_tenant_scope',
+        'fully qualified constants remain available';
+};
+
 done_testing;
