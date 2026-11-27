@@ -409,6 +409,14 @@ sub _row_versioned ( $self, $domain ) {
 }
 
 sub query ( $self, $engine, $body, %options ) {
+    return $self->_query_operation( $engine, $body, %options )
+      unless blessed($engine) && $engine->isa('Selecto::Engine');
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt( $engine,
+        sub { $self->_query_operation( $engine, $body, %options ) } );
+}
+
+sub _query_operation ( $self, $engine, $body, %options ) {
     return $self->_query( $engine, $body, %options )
       unless ( $self->versioner
         || blessed($engine)
@@ -472,6 +480,14 @@ sub query ( $self, $engine, $body, %options ) {
 # or to-one fields. Row-derived aggregate_version is automatic; a host
 # versioner remains opt-in.
 sub resource ( $self, $engine, $params ) {
+    return $self->_resource_operation( $engine, $params )
+      unless blessed($engine) && $engine->isa('Selecto::Engine');
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt( $engine,
+        sub { $self->_resource_operation( $engine, $params ) } );
+}
+
+sub _resource_operation ( $self, $engine, $params ) {
     Selecto::Error->throw( 'invalid_api_host',
         'API resource handler requires a Selecto engine',
     ) unless blessed($engine) && $engine->isa('Selecto::Engine');

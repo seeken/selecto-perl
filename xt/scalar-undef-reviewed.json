@@ -1,11 +1,11 @@
 {
   "lib/Selecto/API/EngineHandler.pm": {
     "reason": "Field-identity callback has no simple identity for derived selections; aggregate/selection admission records hidden fields then returns an absent entry pending the caller's consolidated refusal.",
-    "sha256": "c4ae50f6b4c7cec5c8afda2f62383d216abd53cb23fb2b36a1ecfde48bffc992",
+    "sha256": "07e709d8dc1cec52f34360a8339ffe5f2732d418fc137b255466c2a49ea86a89",
     "sites": [
-      "768:13",
-      "2705:9",
-      "2813:9"
+      "784:13",
+      "2721:9",
+      "2829:9"
     ]
   },
   "lib/Selecto/API/Explorer.pm": {
@@ -104,9 +104,9 @@
   },
   "lib/Selecto/CannedPage.pm": {
     "reason": "A selection without a field/format shape has no formatted field descriptor.",
-    "sha256": "75ecb526a650d4609bf30cd728fc4b3f5dc5e6c6ffd8ed53dc459ebac496a7a5",
+    "sha256": "4af230f9a0b265f0472eb9a231c25f2706db164876a76b6684ad2c5a239f2ef4",
     "sites": [
-      "785:5"
+      "794:5"
     ]
   },
   "lib/Selecto/CompileCache.pm": {

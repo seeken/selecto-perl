@@ -305,6 +305,7 @@ script/verify-rules-package
 t/security_boundaries_live.t
 lib/Selecto/PostgreSQL/Stream.pm
 t/bounded_stream.t
+t/bounded_transaction_session.t
 docs/typed-insert-admission.md
 lib/Selecto/API/ResponsePolicy.pm
 lib/Selecto/API/RemoteQuery.pm

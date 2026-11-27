@@ -530,6 +530,15 @@ sub plan {
 }
 
 sub run {
+    my ( $self, $engine, @args ) = @_;
+    return $self->_run_operation( $engine, @args )
+      unless blessed($engine) && $engine->isa('Selecto::Engine');
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt( $engine,
+        sub { $self->_run_operation( $engine, @args ) } );
+}
+
+sub _run_operation {
     my ( $self, $engine, $input, $scope, $execution_options ) = @_;
     _fail('page engine uses a different domain')
       unless blessed($engine)

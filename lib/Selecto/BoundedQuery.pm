@@ -35,7 +35,16 @@ sub _assert_prepared_policy {
 # HTTP-neutral finite result consumption. Dialects own transfer guards; a host
 # adapter must explicitly implement that capability, bounded streaming and a
 # real database deadline. A post-fetch byte check is not a buffering capability.
+# Keep admission, result processing and cleanup in the engine transaction's
+# session too; compiling a statement alone cannot own those later failures.
 sub prepare {
+    my ( $class, $engine, @args ) = @_;
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt( $engine,
+        sub { $class->_prepare_operation( $engine, @args ) } );
+}
+
+sub _prepare_operation {
     my ( $class, $engine, $query, %args ) = @_;
     $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
@@ -169,6 +178,13 @@ sub _formatted_child {
 # policy evidence; the combined bundle then carries it too, so explicit read
 # tenant policy still admits it at execution.
 sub prepare_scalar_column {
+    my ( $class, $engine, @args ) = @_;
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt( $engine,
+        sub { $class->_prepare_scalar_column_operation( $engine, @args ) } );
+}
+
+sub _prepare_scalar_column_operation {
     my ( $class, $engine, $prepared, $scalar, $alias ) = @_;
     $engine->assert_domain_identity;
     Selecto::Error->throw( 'invalid_query',
@@ -195,6 +211,13 @@ sub prepare_scalar_column {
 }
 
 sub all {
+    my ( $class, $engine, @args ) = @_;
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt( $engine,
+        sub { $class->_all_operation( $engine, @args ) } );
+}
+
+sub _all_operation {
     my ( $class, $engine, $query, %args ) = @_;
     require Selecto::RowRevision;
     my ( $read, $plan ) = Selecto::RowRevision->prepare_read( $engine, $query );
@@ -207,6 +230,13 @@ sub all {
 }
 
 sub execute {
+    my ( $class, $engine, @args ) = @_;
+    require Selecto::Write::Session;
+    return Selecto::Write::Session->attempt( $engine,
+        sub { $class->_execute_operation( $engine, @args ) } );
+}
+
+sub _execute_operation {
     my ( $class, $engine, $prepared, %args ) = @_;
     $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;

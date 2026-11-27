@@ -64,6 +64,12 @@ An error while COMMIT is in progress can leave the outcome unknown; never retry
 the callback or replay its writes automatically. Reconcile the outcome using an
 application operation identity before deciding whether another attempt is safe.
 
+Bounded reads own admission, execution, result admission and deadline/stream
+cleanup in the same transaction session. Prepared bundles execute only while
+the callback's engine remains active. API query/resource handlers and canned
+page runs also keep their request admission and result processing in that
+session, so catching one of their failures cannot commit earlier writes.
+
 Fluent `preview` and `execute` own their complete dispatch, including command
 admission, action planning and dispatch validation. Catching one of those
 failures inside the callback also requires rollback, even when SQL execution
