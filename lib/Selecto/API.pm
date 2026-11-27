@@ -970,11 +970,14 @@ If a handler dies, the response is a 500 C<handler_failed> without the
 exception text, so convert expected L<Selecto::Error>s into
 C<['error', ...]> yourself:
 
+  use Scalar::Util qw(blessed);
+
   my $guard = sub {
       my ($code) = @_;
-      my $data = eval { $code->() };
-      return ['ok', $data] unless $@;
+      my $data;
+      my $ok = eval { $data = $code->(); 1 };
       my $e = $@;
+      return ['ok', $data] if $ok;
       die $e unless blessed($e) && $e->isa('Selecto::Error');
       return ['error', {status => Selecto::API::error_status($e->code), code => $e->code,
           message => $e->message, details => $e->details}];

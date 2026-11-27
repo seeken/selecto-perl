@@ -70,7 +70,7 @@
   },
   "lib/Selecto/Adapter.pm": {
     "reason": "driver_sqlstate returns no actionable SQLState when DBI/state support is missing, malformed, successful, or merely generic.",
-    "sha256": "05f160af2bfd738736476209eb02e185c98ad9686a8838786e5e463820d813a6",
+    "sha256": "882637b2f98e44fce481ab90f70dd079426396623a974c61c0308ef94cda87c3",
     "sites": [
       "114:5",
       "116:5",

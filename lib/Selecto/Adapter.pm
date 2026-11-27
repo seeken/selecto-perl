@@ -335,9 +335,20 @@ C<serialization_failure>, C<deadlock_detected>, or C<database_error> for any
 other code. A host can retry on C<40001>, C<40P01> or a lock timeout
 (C<55P03>) without parsing messages:
 
+  use Scalar::Util qw(blessed);
+
   my $ok = eval { $engine->execute_write($command); 1 };
-  my $state = !$ok && ref $@ ? $@->details->{sqlstate} // '' : '';
-  retry() if $state =~ /\A(?:40001|40P01|55P03)\z/;
+  unless ($ok) {
+      my $error = $@;
+      die $error unless blessed($error) && $error->isa('Selecto::Error');
+      my $state = $error->details->{sqlstate} // '';
+      die $error unless $state =~ /\A(?:40001|40P01|55P03)\z/;
+      retry();
+  }
+
+Retry only after the failed transaction has been rolled back. An uncertain
+COMMIT outcome requires application reconciliation before any replay; see
+C<docs/ownership.md>.
 
 Adapters must normalize before running anything else on the handle (a
 rollback or C<finish> clears the SQLSTATE). C<driver_sqlstate> returns the
