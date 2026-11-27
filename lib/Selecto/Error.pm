@@ -3,7 +3,7 @@ package Selecto::Error;
 use 5.034;
 use strict;
 use warnings;
-use overload '""' => 'as_string', fallback => 1;
+use overload '""' => 'as_string', bool => sub { 1 }, fallback => 1;
 
 # The native code vocabulary is data, not a closed validation rule: an adapter
 # may supply a future code and new()/to_hash() preserve it unchanged. Constants

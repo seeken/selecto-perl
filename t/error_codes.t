@@ -42,4 +42,19 @@ is refaddr($caught), refaddr($unknown), 'throwing preserves the blessed error id
 my $known_error = Selecto::Error->new(code => Selecto::Error::QUERY_ERROR(), message => 'Execution failed');
 ok $known_error->is_known_code, 'the predicate can inspect an error object';
 
+subtest 'errors stay true even when their messages are false strings' => sub {
+    for my $message ('', '0') {
+        my $error = Selecto::Error->new(code => 'vendor.future-refusal.v2', message => $message);
+        ok $error, 'an error is true in boolean context';
+        is "$error", $message, 'stringification retains the exact message';
+        is $error->to_hash->{type}, 'vendor.future-refusal.v2', 'the unknown code is preserved';
+        my $caught;
+        eval { die $error };
+        if ($@) {
+            $caught = $@;
+        }
+        is refaddr($caught), refaddr($error), 'the common eval/if ($@) guard catches the same object';
+    }
+};
+
 done_testing;
