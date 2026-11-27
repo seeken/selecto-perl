@@ -1234,16 +1234,20 @@ sub _lookup {
 }
 
 # One primary-key value of a row or bulk target. Integer keys take the
-# action-target check; other keys keep their historical normalization.
+# action-target check. Other keys keep a string exactly as sent, so "007" is
+# not 7 and ["007", "7"] names two rows; an integral native number is still
+# written as an integer.
 sub _target_value {
     my ( $integer, $value ) = @_;
     return _integer_target($value) if $integer;
     Selecto::Error->throw( 'invalid_action_target',
         'only an integer key takes a numeric object target' )
       if _big_number($value);
-    return int($value)
-      if defined($value) && !ref($value) && "$value" =~ /\A-?\d+\z/;
-    return $value;
+    return $value
+      if !defined($value)
+      || ref($value)
+      || B::svref_2object( \$value )->FLAGS & B::SVf_POK;
+    return "$value" =~ /\A-?[0-9]+\z/ ? int($value) : $value;
 }
 
 sub _clone {

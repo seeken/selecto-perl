@@ -20,6 +20,9 @@ Revision history for Selecto
       exact Math::BigInt values keep the signed 64-bit range.
     - Accept exact bignum values for the integer members of compound action
       targets, as for a single key ({"id":2.0,...} under allow_bignum).
+    - Keep action-target strings exactly as sent on keys that are not
+      integers: "007" no longer becomes 7 (nor Unicode digits an integer), and
+      bulk ["007", "7"] names two rows instead of one duplicate.
     - Leave known aborted PostgreSQL SET LOCAL budget scopes with their host
       for rollback; quarantine only uncertain deadline settings.
     - Preserve native MySQL/MariaDB admission and cleanup failures, quarantine

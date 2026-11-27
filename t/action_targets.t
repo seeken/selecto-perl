@@ -346,6 +346,31 @@ subtest 'other key types keep their behaviour' => sub {
     my $untyped = contract();
     delete $untyped->{source}{columns}{id};
     is( plan_target( $untyped, archive => 'abc' )->target, 'abc', 'a raw contract without a key type is not checked' );
+
+    # Digit strings stay strings on keys that are not integers.
+    my $uuid_key = Selecto::Domain->parse(
+        contract(
+            primary_key => 'code',
+            fields      => [qw(code state)],
+            columns     => { code => { type => 'uuid' }, state => { type => 'string' } },
+        ),
+        strict => 1
+    );
+    for my $case ( [ 'string key' => $string_key ], [ 'uuid key' => $uuid_key ], [ 'untyped key' => $untyped ] ) {
+        my ( $label, $keyed ) = @$case;
+        for my $text ( '007', '7', '-0', "7\n", "\x{0667}", "\x{0663}" ) {
+            my $plan = plan_target( $keyed, archive => $text );
+            is( $plan->target, $text, "$label keeps the string as sent" );
+            ok( B::svref_2object( \( $plan->target ) )->FLAGS & B::SVf_POK, "$label target is still a string" );
+            is_deeply( $plan->filters->[0], [ ( $label eq 'untyped key' ? 'id' : 'code' ), $text ],
+                "$label filter keeps the string" );
+        }
+        my $bulk = plan_target( $keyed, bulk_archive => { ids => [ '007', '7' ] } );
+        is_deeply( $bulk->target->{ids}, [ '007', '7' ], "$label: ['007', '7'] names two rows" );
+        is( refusal( sub { plan_target( $keyed, bulk_archive => { ids => [ '7', '7' ] } ) } ),
+            $invalid, "$label: an exact repeat is still a duplicate" );
+        is( plan_target( $keyed, archive => 7.0 )->target, 7, "$label: an integral number is still an integer" );
+    }
 };
 
 subtest 'integer type spellings come from the scalar type classifier' => sub {
