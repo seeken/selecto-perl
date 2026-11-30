@@ -154,6 +154,25 @@ is($after->{snapshots}, $before->{snapshots}, 'shared readers take no export cop
 is($after->{sealed_nodes}, $before->{sealed_nodes}, 'shared readers never recursively reseal the core');
 is($after->{admissions}, $before->{admissions}, 'shared readers do not readmit loaded metadata');
 
+# The public read-only view: no copy, shared identity, sealed at every depth.
+{
+    my $before_view = $domain->_ownership_counters;
+    $domain->contract_view for 1 .. 100;
+    my $after_view = $domain->_ownership_counters;
+    is($after_view->{snapshots}, $before_view->{snapshots}, 'contract_view takes no copies however often it is read');
+    my $public_view = $domain->contract_view;
+    is(refaddr($public_view), refaddr($domain->_contract_view), 'contract_view is the shared loaded contract');
+    refusal(sub { $public_view->{extensions}{synthetic}{labels}[1]{text} = 'bad' }, 'contract_view nested hash is sealed');
+    refusal(sub { $public_view->{name} = 'Renamed' }, 'contract_view top level is sealed');
+    refusal(sub { my $x = $public_view->{absent_section}{child} }, 'contract_view refuses autovivifying a missing section');
+    is(Selecto::CanonicalJSON->encode($domain->contract_json), $wire, 'rejected view edits leave the contract unchanged');
+    my $copy = $domain->contract;
+    $copy->{extensions}{synthetic}{labels}[1]{text} = 'edited';
+    is($domain->contract_view->{extensions}{synthetic}{labels}[1]{text}, 'second', 'editing a detached copy never reaches the view');
+    is(Selecto::Domain->new(name => 'Bare', table => 'bare', fields => {id => 'integer'})->contract_view,
+        undef, 'a domain without a contract has no view');
+}
+
 SKIP: {
     skip 'DBD::SQLite is not installed', 4 unless eval { require DBD::SQLite; 1 };
     my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});

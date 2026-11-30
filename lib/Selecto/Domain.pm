@@ -2888,8 +2888,9 @@ sub field_storage {
 sub field_unit {
     my ( $self, $path ) = @_;
     require Selecto::Analytics::UnitRegistry;
+    # It reads the column and returns fresh values, so no copy is needed.
     return Selecto::Analytics::UnitRegistry->column_unit(
-        $self->field_metadata($path), );
+        $self->_field_metadata_view($path) );
 }
 
 # The field's description (column metadata), for people choosing or reading
@@ -2903,8 +2904,9 @@ sub field_description {
 sub field_behavior {
     my ( $self, $path ) = @_;
     require Selecto::Analytics::UnitRegistry;
+    # It reads the column and returns fresh values, so no copy is needed.
     return Selecto::Analytics::UnitRegistry->column_behavior(
-        $self->field_metadata($path), );
+        $self->_field_metadata_view($path) );
 }
 
 sub field_is_public {
@@ -4238,10 +4240,12 @@ sub contract {
       : undef;
 }
 
-# Sealed private contract reader; ordinary nested writes are rejected.
-sub _contract_view {
+# The loaded contract itself, read-only and uncopied. Edits throw
+# immutable_domain; use contract for an editable detached copy.
+sub contract_view {
     return Selecto::Domain::Loaded->view( $_[0]->{contract} );
 }
+sub _contract_view { return $_[0]->contract_view; }
 
 # The domain_fingerprint its contract publishes (Selecto::API's identity), or undef.
 sub published_fingerprint {
@@ -5379,6 +5383,19 @@ contract.
 Copies of contract sections: C<writes>, C<actions>, C<capabilities>,
 C<imports>, C<editors>, C<detail_actions>, C<components>, C<query_library>,
 C<co_domains>, C<domain_dependencies>, C<operations>, C<experiences>.
+
+=head2 contract_view
+
+    my $contract   = $domain->contract_view // {};
+    my $extensions = $contract->{extensions};
+    my $i18n       = ref($extensions) eq 'HASH' ? $extensions->{i18n} : undef;
+
+Returns the loaded contract itself, or C<undef>, without copying it. The view
+is read-only at every depth: any edit, including autovivifying a missing nested
+key, throws C<immutable_domain>, so check C<ref> before descending into an
+optional section. Repeated calls return the same view. Use it to read metadata
+in hot paths, such as once per field or label; use C<contract> when you need a
+document you can edit.
 
 =head1 CANONICAL FORMAT
 

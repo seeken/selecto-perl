@@ -1,6 +1,10 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Add Selecto::Domain::contract_view: the loaded contract itself,
+      read-only and uncopied. contract still returns a detached editable
+      copy; read metadata in hot paths through contract_view instead.
+      field_unit and field_behavior no longer copy the column they read.
     - Preserve action_scope_mismatch when a row action without bulk metadata
       receives a bulk selection; optional metadata reads never autovivify the
       sealed action declaration.
