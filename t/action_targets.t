@@ -109,6 +109,7 @@ my @refused = (
     [ array_wrapped             => archive      => '{"id":[7]}'              => $invalid ],
     [ null_bare                 => archive      => 'null'                    => 'action_scope_mismatch' ],
     [ null_wrapped              => archive      => '{"id":null}'             => 'action_scope_mismatch' ],
+    [ row_bulk_without_metadata => archive      => '{"ids":[1]}'             => 'action_scope_mismatch' ],
     [ bulk_null                 => bulk_archive => '{"ids":[1,null]}'        => $invalid ],
     [ bulk_boolean              => bulk_archive => '{"ids":[1,true]}'        => $invalid ],
     [ bulk_fraction             => bulk_archive => '{"ids":[1,"1.5"]}'       => $invalid ],

@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Preserve action_scope_mismatch when a row action without bulk metadata
+      receives a bulk selection; optional metadata reads never autovivify the
+      sealed action declaration.
     - Check action targets on integer primary keys at planning: integral
       numbers and canonical integer strings in the signed 64-bit range
       normalize to native integers; booleans, fractions, non-canonical strings,

@@ -1020,7 +1020,8 @@ sub _target {
         my $maximum = _check_target_limit( $action, $target, $limits );
         Selecto::Error->throw( 'action_scope_mismatch',
             'row action cannot target a bulk selection' )
-          unless $declared_scope eq 'bulk' || $action->{bulk}{enabled};
+          unless $declared_scope eq 'bulk'
+          || ( ref( $action->{bulk} ) eq 'HASH' && $action->{bulk}{enabled} );
         Selecto::Error->throw( 'bulk_action_operation_not_enabled',
             'bulk action requires a bulk-enabled write operation' )
           unless $operation_spec->{bulk};
