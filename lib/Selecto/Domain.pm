@@ -34,7 +34,7 @@ my %TOP_LEVEL = map { $_ => 1 } qw(
   source_relationships choice_sources writes actions imports editors extensions columns custom_columns
   jsonb_schemas subfilters window_functions pagination retarget redact_fields components
   query_library ratio_measures co_domains domain_dependencies operations experiences rules tenant_required require_tenant
-  domain_data events json_schemas
+  domain_data events json_schemas synonyms
 );
 my %SIMPLE_SOURCE = map { $_ => 1 } qw(table fields fts5_index);
 my %RELATION      = map { $_ => 1 } qw(
@@ -47,7 +47,7 @@ my %RELATION      = map { $_ => 1 } qw(
 my %ROOT_SOURCE = ( %RELATION, fts5_index => 1 );
 my %ASSOCIATION = map { $_ => 1 } qw(
   queryable field owner_key related_key cardinality through source_scope_key target_scope_key where
-  join_strategy conditions
+  join_strategy conditions synonyms
 );
 
 # Join conditions: each compares an owner field with a target field after the
@@ -820,6 +820,7 @@ sub _parse_canonical {
         require Selecto::RatioMeasures;
         Selecto::RatioMeasures->definitions($domain);
     }
+    _validate_synonyms( $raw, $domain );
     my $fingerprint_document = _clone_with_rules($raw);
     delete $fingerprint_document->{domain_fingerprint};
     $domain->{fingerprint} =
@@ -1642,6 +1643,9 @@ sub _canonical_fields {
         $column->{description} =
           _description( $column->{description}, "column $field description" )
           if exists $column->{description};
+        $column->{synonyms} =
+          _synonym_list( $column->{synonyms}, "column $field synonyms" )
+          if exists $column->{synonyms};
         $relation->{columns}{$field} = $column
           unless Selecto::Domain::Loaded::is_sealed($relation);
         $result{$field} = $column->{type};
@@ -2901,6 +2905,73 @@ sub field_description {
     return defined($description) && !ref($description) ? "$description" : undef;
 }
 
+# Declared synonyms, in authored order; an empty list when there are none.
+# Like field_description, these read what is declared and apply no redaction.
+sub field_synonyms {
+    my ( $self, $path ) = @_;
+    return _synonym_copy( $self->_field_metadata_view($path)->{synonyms} );
+}
+
+sub association_synonyms {
+    my ( $self, $name ) = @_;
+    my $contract = $self->{contract};
+    my $associations =
+         ref($contract) eq 'HASH'
+      && ref( $contract->{source} ) eq 'HASH'
+      ? $contract->{source}{associations}
+      : undef;
+    my $association =
+      ref($associations) eq 'HASH' ? $associations->{$name} : undef;
+    return _synonym_copy(
+        ref($association) eq 'HASH' ? $association->{synonyms} : undef );
+}
+
+sub synonyms {
+    my ($self) = @_;
+    my $contract = $self->{contract};
+    return _synonym_copy(
+        ref($contract) eq 'HASH' ? $contract->{synonyms} : undef );
+}
+
+sub _synonym_copy {
+    my ($synonyms) = @_;
+    return ref($synonyms) eq 'ARRAY' ? [ map {"$_"} @$synonyms ] : [];
+}
+
+# The public fields and root associations a person's or agent's word names, by
+# name, path or synonym compared by match key: [{kind => 'association', name}
+# ..., {kind => 'field', path} ...], each kind sorted. A related column's
+# synonym names every association path that reaches it. Internal and redacted
+# fields never match.
+sub resolve_term {
+    my ( $self, $term ) = @_;
+    return [] unless defined($term) && !ref($term);
+    my $key          = _synonym_key($term);
+    my $named        = sub {
+        my ( $name, $synonyms ) = @_;
+        return _synonym_key($name) eq $key
+          || grep { _synonym_key($_) eq $key } @$synonyms;
+    };
+    my $associations = $self->{associations};
+    my @matches      = map { { kind => 'association', name => $_ } }
+      grep { $named->( $_, $self->association_synonyms($_) ) }
+      sort keys %$associations;
+    my @paths = (
+        keys %{ $self->{fields} },
+        map {
+            my $association = $_;
+            map { "$association.$_" }
+              keys %{ $associations->{$association}->fields }
+        } keys %$associations
+    );
+    push @matches, map { { kind => 'field', path => $_ } }
+      grep {
+             $self->field_is_public($_)
+          && $named->( $_, $self->field_synonyms($_) )
+      } sort @paths;
+    return \@matches;
+}
+
 sub field_behavior {
     my ( $self, $path ) = @_;
     require Selecto::Analytics::UnitRegistry;
@@ -4139,6 +4210,121 @@ sub _description {
     return "$value";
 }
 
+# A synonym's match key: ASCII letters lower-cased, nothing else changed (no
+# Unicode case folding or normalization), so every runtime computes it alike.
+sub _synonym_key {
+    my ($text) = @_;
+    return "$text" =~ tr/A-Z/a-z/r;
+}
+
+# Other words for a field, association or domain: 1-20 one-line strings of
+# 1-100 characters, no space at either end or two in a row, distinct by match
+# key. Returns a copy.
+sub _synonym_list {
+    my ( $value, $label ) = @_;
+    Selecto::Error->throw( 'invalid_domain',
+        "$label must be a list of 1 to 20 strings" )
+      unless ref($value) eq 'ARRAY' && @$value >= 1 && @$value <= 20;
+    my %seen;
+    for my $synonym (@$value) {
+        Selecto::Error->throw( 'invalid_domain',
+            "$label must contain non-empty strings" )
+          if !defined($synonym)
+          || ref($synonym)
+          || _json_number($synonym)
+          || !length("$synonym");
+        Selecto::Error->throw( 'invalid_domain',
+            "$label entries must be at most 100 characters" )
+          if length("$synonym") > 100;
+        Selecto::Error->throw( 'invalid_domain',
+            "$label entries cannot contain control characters" )
+          if "$synonym" =~ /[\x00-\x1f\x7f]/;
+        Selecto::Error->throw( 'invalid_domain',
+            "$label entries cannot begin or end with a space or repeat one" )
+          if "$synonym" =~ /\A | \z|  /;
+        Selecto::Error->throw( 'invalid_domain',
+            "$label repeats '$synonym'" )
+          if $seen{ _synonym_key($synonym) }++;
+    }
+    return [ map {"$_"} @$value ];
+}
+
+# Every synonym names one thing: no two declarations in the domain's columns
+# and root associations share a match key, and none is a root field, a root
+# association or a one-hop path. Internal and redacted columns count, so
+# redaction never changes validity. The domain's own list is a separate
+# namespace and must not repeat its name.
+sub _validate_synonyms {
+    my ( $raw, $domain ) = @_;
+    if ( exists $raw->{synonyms} ) {
+        my $list = _synonym_list( $raw->{synonyms}, 'domain synonyms' );
+        my $name = _synonym_key( $raw->{name} );
+        Selecto::Error->throw( 'invalid_domain',
+            'domain synonyms cannot repeat the domain name' )
+          if grep { _synonym_key($_) eq $name } @$list;
+    }
+    my %owner;
+    my $claim = sub {
+        my ( $value, $where ) = @_;
+        for my $synonym ( @{ _synonym_list( $value, "$where synonyms" ) } ) {
+            my $key = _synonym_key($synonym);
+            Selecto::Error->throw( 'invalid_domain',
+                "$where synonym '$synonym' already names $owner{$key}" )
+              if exists $owner{$key};
+            $owner{$key} = $where;
+        }
+    };
+    my $schemas = ref( $raw->{schemas} ) eq 'HASH' ? $raw->{schemas} : {};
+    my @relations = (
+        [ 'source', $raw->{source} ],
+        map { [ "schema $_", $schemas->{$_} ] } sort keys %$schemas
+    );
+    for my $entry (@relations) {
+        my ( $label, $relation ) = @$entry;
+        next unless ref($relation) eq 'HASH';
+        my $root    = $label eq 'source';
+        my $columns = $relation->{columns};
+        if ( ref($columns) eq 'HASH' ) {
+            for my $field ( sort keys %$columns ) {
+                my $column = $columns->{$field};
+                $claim->( $column->{synonyms},
+                    $root ? "column $field" : "$label column $field" )
+                  if ref($column) eq 'HASH' && exists $column->{synonyms};
+            }
+        }
+        my $associations = $relation->{associations};
+        next unless ref($associations) eq 'HASH';
+        for my $name ( sort keys %$associations ) {
+            my $association = $associations->{$name};
+            next
+              unless ref($association) eq 'HASH'
+              && exists $association->{synonyms};
+            Selecto::Error->throw( 'invalid_domain',
+                "$label association $name: synonyms are available only on root associations"
+            ) unless $root;
+            $claim->( $association->{synonyms}, "association $name" );
+        }
+    }
+    return unless %owner;
+    my $associations = $domain->associations;
+    for my $name (
+        keys %{ $domain->fields },
+        map {
+            my $association = $_;
+            ( $association,
+                map { "$association.$_" }
+                  keys %{ $associations->{$association}->fields } )
+        } keys %$associations
+      )
+    {
+        my $key = _synonym_key($name);
+        Selecto::Error->throw( 'invalid_domain',
+            "$owner{$key} synonym is the name of $name" )
+          if exists $owner{$key};
+    }
+    return;
+}
+
 sub _required_string {
     my ( $value, $label ) = @_;
     Selecto::Error->throw( 'invalid_domain',
@@ -5365,6 +5551,28 @@ L<Selecto::Analytics::UnitRegistry> and F<docs/analytics-units.md>.
 The column's C<description>, or C<undef>. Like every field metadata, a caller
 showing it to someone should check L</field_is_public> first.
 
+=head2 field_synonyms, association_synonyms, synonyms
+
+  my $words = $domain->field_synonyms('customer.name');   # ['Trading name']
+  my $words = $domain->association_synonyms('customer');  # ['Client', 'Buyer']
+  my $words = $domain->synonyms;                          # the domain's own
+
+The declared synonyms in authored order, as a new array reference (empty when
+there are none). They report what is declared and apply no redaction.
+
+=head2 resolve_term
+
+  my $matches = $domain->resolve_term('client');
+  # [{kind => 'association', name => 'customer'}]
+
+The public fields and root associations a word names. The word is compared, by
+match key, with each public field's path and synonyms and with each root
+association's name and synonyms. Associations come first, then fields, each
+sorted by name. A related column's synonym names every association path that
+reaches that column, so C<Trading name> can return both C<billing_customer.name>
+and C<customer.name>; the caller picks one. Internal and redacted fields never
+match, by name or synonym. The domain's own synonyms are not resolved here.
+
 =head2 values_foreign_keys
 
 Returns, per root field, the allowed values of a one-to-one association to an
@@ -5452,6 +5660,21 @@ C<description> is plain text for people choosing or reading the field (1-1000
 characters, line breaks allowed); L</field_description> returns it, and the
 Explorer and the API show it beside the label. Associated schemas' columns
 take it too.
+
+C<synonyms> lists other words people use for the field (certification profile
+C<domain_synonyms>). It is a list of 1 to 20 strings, each 1 to 100
+characters, one line, with no space at either end and never two spaces in a
+row. Synonyms and names are compared by match key, which lower-cases A-Z and
+changes nothing else. Root associations, and the domain itself at the top
+level, take C<synonyms> by the same rule. An association declared inside a
+C<schemas> relation does not.
+
+Within a domain, no two synonyms on columns or root associations may share a
+match key, and none may equal a root field name, a root association name or a
+one-hop path such as C<customer.name>. Internal and redacted columns count
+toward this, so redacting a field never makes a domain invalid. The domain's
+own synonyms are a separate list: they must be distinct from each other and
+from the domain's C<name>. See L</field_synonyms> and L</resolve_term>.
 
 C<storage> is available only on C<utc_datetime> columns that are not
 computed, and its only value is C<naive_utc>: the column is a time-zone-less

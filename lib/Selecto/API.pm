@@ -27,7 +27,7 @@ has manifest => sub ($self) {
 };
 has openapi => sub ($self) {
     _openapi( $self->{_identity}, $self->base_path, $self->resources,
-        _public_fields( $self->{_source_domain} ) );
+        _published_vocabulary( $self->{_source_domain} ) );
 };
 has limits         => sub { Selecto::Limits->new };
 has debug_sql      => 0;
@@ -685,7 +685,9 @@ sub _manifest ( $identity, $base_path, $resources = 0 ) {
     };
 }
 
-sub _openapi ( $identity, $base_path, $resources = 0, $fields = [] ) {
+sub _openapi ( $identity, $base_path, $resources = 0,
+    $published = { fields => [] } )
+{
     my %paths;
     for my $route ( @{ _routes( $base_path, $resources ) } ) {
         my $operation = {
@@ -777,7 +779,7 @@ sub _openapi ( $identity, $base_path, $resources = 0, $fields = [] ) {
             domainFingerprint   => $identity->{fingerprint},
             domainSchemaVersion => $identity->{schema_version},
             domainVersion       => $identity->{version},
-            fields              => $fields,
+            %$published,
         },
     };
 }
@@ -805,6 +807,7 @@ sub _public_fields ($domain) {
           : $fields->{$path};
         my $unit        = $domain->field_unit($path);
         my $description = $domain->field_description($path);
+        my $synonyms    = $domain->field_synonyms($path);
         push @described,
           {
             path => $path,
@@ -822,6 +825,7 @@ sub _public_fields ($domain) {
                 : ()
             ),
             ( defined($description) ? ( description => $description ) : () ),
+            ( @$synonyms ? ( synonyms => $synonyms ) : () ),
             (
                 ref($unit) eq 'HASH' && ( $unit->{kind} // '' ) ne 'scalar'
                 ? ( unit => dclone($unit) )
@@ -830,6 +834,24 @@ sub _public_fields ($domain) {
           };
     }
     return \@described;
+}
+
+# What x-selecto publishes about the domain's vocabulary: the public fields,
+# then associations (root associations that declare synonyms, by name) and the
+# domain's own synonyms, each only when declared, so a domain without
+# synonyms publishes exactly what it did before.
+sub _published_vocabulary ($domain) {
+    my $associations = $domain->associations;
+    my @associations =
+      map { { name => $_, synonyms => $domain->association_synonyms($_) } }
+      grep { @{ $domain->association_synonyms($_) } }
+      sort keys %$associations;
+    my $synonyms = $domain->synonyms;
+    return {
+        fields => _public_fields($domain),
+        ( @associations ? ( associations => \@associations ) : () ),
+        ( @$synonyms    ? ( synonyms     => $synonyms )       : () ),
+    };
 }
 
 sub _response_description ($operation_id) {
@@ -1022,9 +1044,12 @@ route list), built from the domain the first time each is asked for, so a
 request that serves neither (a query, write or resource) does not pay for
 them. A host that adds to them changes the copy this object then keeps. The document's C<x-selecto.fields> lists the public fields a query
 may name, root fields and one association hop, by path: each C<path> and
-C<type>, and the column's C<label>, C<description> and C<unit> when it has
-them. Internal and redacted fields are never listed, so a governed domain
-publishes only what its caller may use.
+C<type>, and the column's C<label>, C<description>, C<synonyms> and C<unit>
+when it has them. Internal and redacted fields are never listed, so a governed
+domain publishes only what its caller may use. Two more keys appear only when
+declared: C<x-selecto.associations> lists C<{name, synonyms}> for each root
+association that declares synonyms, by name, and C<x-selecto.synonyms> holds
+the domain's own synonyms.
 
 =head2 error_status
 

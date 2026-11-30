@@ -1,6 +1,14 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Add synonyms (certification profile domain_synonyms 1.0.0): columns,
+      root associations and the domain take an optional list of other words
+      people use for them, 1-20 one-line entries of 1-100 characters. Each
+      word names one thing in the domain: no two synonyms, and no synonym and
+      root field, association or one-hop path, share a match key (A-Z
+      lower-cased). Selecto::Domain::field_synonyms, association_synonyms and
+      synonyms read them; resolve_term finds the public fields and root
+      associations a word names. Selecto::API publishes them in x-selecto.
     - Add Selecto::Domain::contract_view: the loaded contract itself,
       read-only and uncopied. contract still returns a detached editable
       copy; read metadata in hot paths through contract_view instead.
