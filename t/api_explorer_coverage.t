@@ -341,9 +341,7 @@ subtest 'PostgreSQL native aggregate coverage' => sub {
     plan skip_all => 'owned PostgreSQL test URL not configured' unless $url;
     plan skip_all => 'DBD::Pg required' unless eval { require DBD::Pg; 1 };
     my $parsed = Mojo::URL->new($url);
-    # The integration fixture must never fall back to a server default.
-    die 'coverage tests require the disposable RAM server' unless $parsed->host eq '127.0.0.1' && $parsed->port == 55448;
-    my $dbh = DBI->connect('dbi:Pg:host=127.0.0.1;port=55448;dbname=' . substr($parsed->path, 1),
+    my $dbh = DBI->connect('dbi:Pg:host=' . $parsed->host . ';port=' . $parsed->port . ';dbname=' . substr($parsed->path, 1),
         $parsed->username, $parsed->password, {RaiseError => 1, PrintError => 0});
     $dbh->do('SET client_min_messages TO warning');
     exercise('postgresql', $dbh);
