@@ -1671,7 +1671,7 @@ sub _required_tenant_pins {
     return () unless defined $required;
     my %tenant = map { ( $_ => 1 ) } @{
         _root_tenant_fields( $domain->tenant_field,
-            $domain->write_tenant_scope )
+            $domain->_write_tenant_scope_view )
     };
     return () unless %tenant;
     return grep {
@@ -1755,12 +1755,11 @@ sub governed_write {
             && _has_conjunct( $command->query_enforcement->predicate,
                 $required ) );
     }
-    my %returning_fields =
-      map { ( $_ => $self->{domain}->_field_metadata_view($_) ) }
-      keys %{ $self->{domain}->fields };
     $command = Selecto::Write::Policy->_apply(
-        $command,           $self->{domain}->_writes_view,
-        \%returning_fields, trusted_field => $trusted
+        $command,
+        $self->{domain}->_writes_view,
+        _returning_fields( $self->{domain} ),
+        trusted_field => $trusted
     );
     $self->_validate_write_command( $command, trusted_field => $trusted );
     $self->_check_required_tenant_assignment( $command, $required, %details );
@@ -1777,7 +1776,10 @@ sub governed_write {
                 ? ( __selecto_post_image_scope => $post_image_scope )
                 : ()
             ),
-            __selecto_insert_types => $self->{domain}->fields,
+
+            # Command construction copies metadata, so the shared memo is
+            # never handed out.
+            __selecto_insert_types => _field_types( $self->{domain} ),
             __selecto_limits       => $self->{limits},
             __selecto_write_limit  => $self->{limits}->get('max_action_targets')
         }
@@ -1867,7 +1869,7 @@ sub _host_required_predicate {
 sub _write_tenant_rules {
     my ($self) = @_;
     my $domain = $self->{domain};
-    my $scope  = $domain->write_tenant_scope;
+    my $scope  = $domain->_write_tenant_scope_view;
     my $field  = $domain->tenant_field;
     my ( %rules, @pinned );
     my $column = $scope ? $scope->{field} : $field;
@@ -1989,7 +1991,7 @@ sub _write_tenant_conditions {
 sub _apply_write_tenant {
     my ( $self, $command, $required, %details ) = @_;
     my $tenant = $self->{scope}{tenant};
-    my $scope  = $self->{domain}->write_tenant_scope;
+    my $scope  = $self->{domain}->_write_tenant_scope_view;
     my $rules  = $self->_write_tenant_rules;
     my $column = $rules->{bind};
     my @trusted;
@@ -2443,7 +2445,7 @@ sub _confine_child_tenants {
 sub _trusted_tenant_sets {
     my ( $self, $required ) = @_;
     my $tenants = $self->_trusted_write_tenants($required);
-    my $scope   = $self->{domain}->write_tenant_scope;
+    my $scope   = $self->{domain}->_write_tenant_scope_view;
     my $field   = $self->{domain}->tenant_field;
     return $tenants
       unless $scope && defined($field) && $scope->{field} ne $field;
@@ -2461,7 +2463,32 @@ sub _trusted_tenant_sets {
 # The references a relation declares, for the foreign-key tenant guard:
 # writes.constraints.foreign_keys and its direct to-one associations, with
 # what the domain records about each referenced relation's tenancy.
+# The references description depends on the loaded domain alone, so it is
+# built once per domain (see Selecto::Domain::_derived); it is only read.
 sub _domain_references {
+    my ($domain) = @_;
+    return $domain->_derived( engine_references => \&_build_domain_references );
+}
+
+# Read-only {field => type} and {field => metadata view} of the domain's root
+# fields, for engine code that reads them on every write.
+sub _field_types {
+    return $_[0]->_derived( field_types => sub { $_[0]->fields } );
+}
+
+sub _returning_fields {
+    return $_[0]->_derived(
+        returning_fields => sub {
+            my ($domain) = @_;
+            return {
+                map { ( $_ => $domain->_field_metadata_view($_) ) }
+                  keys %{ _field_types($domain) }
+            };
+        }
+    );
+}
+
+sub _build_domain_references {
     my ($domain) = @_;
 
     # Read-only: the description below copies what it keeps, and its
@@ -4081,9 +4108,9 @@ sub _validate_write_command {
     }
     return $self->_validate_command_against_contract(
         $command,
-        fields              => $self->{domain}->fields,
+        fields              => _field_types( $self->{domain} ),
         writes              => _checked_writes( $self->{domain}->_writes_view ),
-        values_foreign_keys => $self->{domain}->values_foreign_keys,
+        values_foreign_keys => $self->{domain}->_values_foreign_keys_view,
         allowed_ops         => undef,
         label               => $command->relation,
         trusted_field       => $options{trusted_field},

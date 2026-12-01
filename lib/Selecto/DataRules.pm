@@ -165,14 +165,29 @@ sub _with_proof_budget {
 
 # Internal first-party evaluators join the same protected counter. The
 # reference is never accepted from request options or declaration metadata.
+# Field-validator admission asks for the context once per metadata node, with
+# the same limits record inside the same proof. Limits records are immutable,
+# so the tightened record is kept for exactly the last (limits record, proof,
+# proof limit) it was built for; the memo holds those objects, so a freed
+# address is never mistaken for a new one.
+my @RULE_WORK_LIMITS;
+
 sub _rule_work_context {
     my ( $class, $limits ) = @_;
     _fail( 'required_data_rule_pending',
         'rule work requires a protected scope' )
       unless $PROOF_WORK;
-    return ( $PROOF_WORK,
-        ( $limits // Selecto::Limits->new )
-          ->tightened( max_rule_work => $PROOF_LIMIT ) );
+    $limits //= Selecto::Limits->new;
+    return ( $PROOF_WORK, $RULE_WORK_LIMITS[3] )
+      if @RULE_WORK_LIMITS
+      && ref($limits) eq 'Selecto::Limits'
+      && refaddr( $RULE_WORK_LIMITS[0] ) == refaddr($limits)
+      && refaddr( $RULE_WORK_LIMITS[1] ) == refaddr($PROOF_ID)
+      && $RULE_WORK_LIMITS[2] == $PROOF_LIMIT;
+    my $tightened = $limits->tightened( max_rule_work => $PROOF_LIMIT );
+    @RULE_WORK_LIMITS = ( $limits, $PROOF_ID, $PROOF_LIMIT, $tightened )
+      if ref($limits) eq 'Selecto::Limits';
+    return ( $PROOF_WORK, $tightened );
 }
 
 sub _charge_accepted_work {

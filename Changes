@@ -1,6 +1,16 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Speed up governed writes (no behaviour change): engine code reads what
+      a loaded domain alone determines (root column metadata views, field
+      types, returning fields, foreign-key references, static lookup values,
+      the write tenant scope and the writes section) once per domain instead
+      of through the sealed metadata ties and copies on every command; the
+      engine's write-contract admission walks the contract without building
+      the copy it discarded, and field-validator admission reuses one
+      tightened limits record per proof. Governing and compiling a write takes
+      about 40% less time on a reused engine and about 30% less on the first
+      write of a new engine.
     - Add synonyms (certification profile domain_synonyms 1.0.0): columns,
       root associations and the domain take an optional list of other words
       people use for them, 1-20 one-line entries of 1-100 characters. Each

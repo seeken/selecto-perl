@@ -20,6 +20,25 @@ our $BUILDING;
 sub _loaded {
     return $BUILDING ? $_[0] : Selecto::Domain::Loaded->seal( $_[0] );
 }
+
+# Library-internal memo of values derived from a loaded domain alone. A sealed
+# domain never changes, so such a value holds for the domain's lifetime; the
+# field hash frees it with the domain. Every loaded-metadata read goes through
+# a tie, so engine code that derives the same value for every command reads
+# it here instead. A domain still being built is never memoized, and a
+# builder that throws memoizes nothing. Memoized values are shared: callers
+# only read them, exactly like the sealed views they are derived from.
+fieldhash my %DERIVED;
+
+sub _derived {
+    my ( $self, $key, $build ) = @_;
+    my $memo = $DERIVED{$self};
+    return $memo->{$key} if $memo && exists $memo->{$key};
+    my $value = $build->($self);
+    $DERIVED{$self}{$key} = $value
+      if Selecto::Domain::Loaded::is_sealed($self);
+    return $value;
+}
 use Selecto::Error            ();
 use Selecto::ConfiguredDomain ();
 use Selecto::DataRules        ();
@@ -2734,6 +2753,24 @@ sub field_metadata {
 # never be modified.
 sub _field_metadata_view {
     my ( $self, $path ) = @_;
+
+    # A root column's view is the same sealed record for the life of a loaded
+    # domain, so it is resolved once per column. Only declared root columns
+    # are kept (the memo is bounded by the contract), and only when the view
+    # is that sealed column itself; derived views are rebuilt as before.
+    my $memo    = $DERIVED{$self};
+    my $columns = $memo && $memo->{field_metadata_views};
+    return $columns->{$path} if $columns && exists $columns->{$path};
+    my $view = $self->_resolve_field_metadata_view($path);
+    $DERIVED{$self}{field_metadata_views}{$path} = $view
+      if index( "$path", '.' ) < 0
+      && Selecto::Domain::Loaded::is_sealed($view)
+      && Selecto::Domain::Loaded::is_sealed($self);
+    return $view;
+}
+
+sub _resolve_field_metadata_view {
+    my ( $self, $path ) = @_;
     my $contract = $self->{contract};
     return {} unless ref($contract) eq 'HASH';
     my @segments = split /\./, "$path", -1;
@@ -2820,6 +2857,18 @@ sub _redacted {
 
 sub values_foreign_keys {
     my ($self) = @_;
+    return dclone( $self->_values_foreign_keys_view );
+}
+
+# The same description, built once per loaded domain and shared read-only;
+# values_foreign_keys gives callers their own copy of it.
+sub _values_foreign_keys_view {
+    return $_[0]
+      ->_derived( values_foreign_keys => \&_build_values_foreign_keys );
+}
+
+sub _build_values_foreign_keys {
+    my ($self) = @_;
     my %foreign_keys;
     for my $name ( sort keys %{ $self->{associations} } ) {
         my $association = $self->{associations}{$name};
@@ -2838,7 +2887,7 @@ sub values_foreign_keys {
             values => [ map { $_->{ $association->related_key } } @$values ],
         };
     }
-    return dclone( \%foreign_keys );
+    return \%foreign_keys;
 }
 
 sub normalize_field_value {
@@ -4454,6 +4503,10 @@ sub write_tenant_scope {
     return $scope ? dclone($scope) : undef;
 }
 
+# The loaded write tenant scope itself, uncopied, for library code that only
+# reads it; write_tenant_scope gives callers their own copy.
+sub _write_tenant_scope_view { return $_[0]->{write_tenant_scope}; }
+
 # Each section is deep-copied straight from the contract, rather than from a
 # deep copy of the whole contract; the caller receives the same fresh copy.
 sub writes {
@@ -4468,8 +4521,14 @@ sub writes {
 
 # Sealed private reader; writes() remains the detached editable public export.
 sub _writes_view {
-    my $contract = $_[0]->{contract} // {};
-    return Selecto::Domain::Loaded->view( $contract->{writes} // {} );
+    my $memo = $DERIVED{ $_[0] };
+    return Selecto::Domain::Loaded->view( $memo->{writes_view} )
+      if $memo && exists $memo->{writes_view};
+    my $contract = $_[0]->{contract}   // {};
+    my $writes   = $contract->{writes} // {};
+    $DERIVED{ $_[0] }{writes_view} = $writes
+      if Selecto::Domain::Loaded::is_sealed( $_[0] );
+    return Selecto::Domain::Loaded->view($writes);
 }
 
 sub _actions_view {

@@ -208,7 +208,25 @@ sub prepare_contract {
         limits => $opts{limits}
     );
 }
-sub admit_domain { shift->prepare_contract(@_) }
+
+# Called for its refusals alone (void context, as the engine's write
+# admission does), it runs the same complete walk under the same budget and
+# skips building the copy nobody reads; the copy is never what refuses.
+sub admit_domain {
+    my $class = shift;
+    return $class->prepare_contract(@_) if defined wantarray;
+    my ( $contract, %opts ) = @_;
+    _options( \%opts, 'limits' );
+    $class->with_budget(
+        sub {
+            _walk( { nodes => 0, bytes => 0, active => {} }, $contract, 0 );
+            _unsupported() unless ref($contract) eq 'HASH';
+            return;
+        },
+        limits => $opts{limits}
+    );
+    return;
+}
 
 sub _portable_literal {
     my ( $value, $field, $index ) = @_;
