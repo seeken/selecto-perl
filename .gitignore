@@ -8,3 +8,5 @@ local/
 *.bak
 *.old
 *.tar.gz
+
+.telemetry/

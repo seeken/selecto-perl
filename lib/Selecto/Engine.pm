@@ -37,6 +37,7 @@ use Selecto::Action::Graph          ();
 use Selecto::ConfiguredDomain       ();
 use Selecto::Tenant::Context        ();
 use Selecto::QueryBinding           ();
+use Selecto::Telemetry              ();
 
 fieldhash my %ACTION_COMMAND_WORK;
 fieldhash my %CONFIGURED_DOMAIN;
@@ -250,7 +251,7 @@ sub new {
         query_mode => $mode,
         (
             map { exists( $args{$_} ) ? ( $_ => $args{$_} ) : () }
-              qw(compile_cache compile_cache_size)
+              qw(compile_cache compile_cache_size telemetry telemetry_domain telemetry_audit)
         ),
         domain        => $args{domain},
         adapter       => $args{adapter},
@@ -716,6 +717,18 @@ sub _transaction_operation {
 }
 
 sub validate_query {
+    my ($self,$query)=@_;
+    my $t = $self->{telemetry} // Selecto::Telemetry->current_telemetry;
+    return $self->_validate_query_unobserved($query) unless $t && $t->enabled;
+    return $t->operation({operation_kind=>'validate'},sub {
+        my ($op)=@_;$op->domain($self->{telemetry_domain}//$self->{domain}{name},$self->{domain}->fingerprint);
+        my $result=$self->_validate_query_unobserved($query);
+        require Selecto::Telemetry::Projection;
+        $op->shape(Selecto::Telemetry::Projection->query($self->{domain},$query)->{shape});
+        return $result;
+    });
+}
+sub _validate_query_unobserved {
     my ( $self, $query ) = @_;
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
@@ -746,13 +759,32 @@ sub query_filters {
 sub _attempt_operation {
     my ( $self, $method, @args ) = @_;
     require Selecto::Write::Session;
-    return Selecto::Write::Session->attempt(
-        $self,
-        sub {
-            $self->adapter->_assert_connection_usable;
-            return $self->$method(@args);
-        }
-    );
+    if ($self->{telemetry} || $Selecto::Telemetry::SCOPE) {
+        require Selecto::Telemetry::Engine;
+        return Selecto::Telemetry::Engine->attempt($self, $method, \@args, sub {
+            Selecto::Write::Session->attempt($self, sub {
+                $self->adapter->_assert_connection_usable;
+                $self->$method(@args);
+            });
+        });
+    }
+    return Selecto::Write::Session->attempt($self, sub {
+        $self->adapter->_assert_connection_usable;
+        $self->$method(@args);
+    });
+}
+
+sub _telemetry_dispatch {
+    my ($self, $operation, $work) = @_;
+    return $work->() unless $self->{telemetry} || Selecto::Telemetry->current_telemetry;
+    require Selecto::Telemetry::Engine;
+    return Selecto::Telemetry::Engine->dispatch($self, $operation, $work);
+}
+sub _telemetry_transform {
+    my ($self, $work) = @_;
+    return $work->() unless $self->{telemetry} || Selecto::Telemetry->current_telemetry;
+    require Selecto::Telemetry::Engine;
+    return Selecto::Telemetry::Engine->transform($work);
 }
 
 sub compile {
@@ -780,6 +812,13 @@ sub _compile_operation {
         allowed_base_classes => ['Selecto::Query']
     );
     Selecto::QueryBinding->validate( $self, $query );
+    if (($self->{telemetry} || $Selecto::Telemetry::SCOPE) && !$self->{_telemetry_compiling}) {
+        require Selecto::Telemetry::Engine;
+        return Selecto::Telemetry::Engine->compile($self, $query, sub {
+            local $self->{_telemetry_compiling} = 1;
+            $self->_compile_operation($query);
+        }) if Selecto::Telemetry->current_span;
+    }
     if ( ( $query->row_lock // '' ) eq 'update' ) {
         require Selecto::Write::Session;
         Selecto::Write::Session->require_live($self);
@@ -825,19 +864,26 @@ sub _all_operation {
     ( $query, $revision ) = Selecto::RowRevision->prepare_read( $self, $query );
     my $statement = $self->compile($query);
     $self->assert_domain_identity;
-    return Selecto::RowRevision->finish_read(
-        $self->{adapter}
-          ->execute_query( $statement, $self->_canonical_option(%options) ),
-        $revision
-    ) unless $options{export_scalars};
+    unless ($options{export_scalars}) {
+        return Selecto::RowRevision->finish_read(
+            $self->{adapter}->execute_query($statement, $self->_canonical_option(%options)), $revision
+        ) unless $self->{telemetry} || $Selecto::Telemetry::SCOPE;
+        my $result = $self->_telemetry_dispatch('SELECT', sub {
+            $self->{adapter}->execute_query($statement, $self->_canonical_option(%options));
+        });
+        return $self->_telemetry_transform(sub {
+            Selecto::RowRevision->finish_read($result, $revision);
+        });
+    }
 
     # Export scalars are opt-in: only adapters that provide them may be asked.
     Selecto::Error->throw( 'unsupported_feature',
         'configured adapter does not provide export scalars' )
       unless $self->{adapter}->supports('export_scalars');
-    return Selecto::RowRevision->finish_read(
-        $self->{adapter}->execute_query( $statement, export_scalars => 1 ),
-        $revision );
+    my $result = $self->_telemetry_dispatch('SELECT', sub {
+        $self->{adapter}->execute_query($statement, export_scalars => 1);
+    });
+    return $self->_telemetry_transform(sub { Selecto::RowRevision->finish_read($result, $revision) });
 }
 
 # The domain reads compile against. An engine holding a trusted tenant scopes
@@ -1001,8 +1047,9 @@ sub _stream_operation {
     delete $options{canonical_values};
     my $statement = $self->compile($query);
     $self->assert_domain_identity;
-    my $stream =
+    my $stream = $self->_telemetry_dispatch('SELECT', sub {
       $self->{adapter}->stream_query( $statement, %options, %canonical );
+    });
     $stream->{on_failure} =
       sub { Selecto::Write::Session->poison( $self, $_[0] ); };
     return Selecto::Write::Session->own_stream( $self, $stream );
@@ -1054,6 +1101,7 @@ sub _preview_write {
         accepted_input => $accepted_input
     );
     $self->preflight_write($command);
+    Selecto::Telemetry->validated_shape('detail') if $Selecto::Telemetry::ACTIVE;
     return $self->{adapter}->preview_write($command)
       unless Selecto::WriteRules->has_stored_rules( $self->{domain},
         $command->operation );
@@ -1131,8 +1179,13 @@ sub _execute_governed {
     $self->_ensure_write_context;
     $self->preflight_write($subject)
       unless $preflighted || $method eq 'execute_transaction';
-    return $self->{adapter}
-      ->$method( $subject, Selecto::Write::Authorization->_issue($subject) );
+    Selecto::Telemetry->validated_shape('detail') if $Selecto::Telemetry::ACTIVE;
+    return $self->{adapter}->$method($subject, Selecto::Write::Authorization->_issue($subject))
+        unless $self->{telemetry} || $Selecto::Telemetry::SCOPE;
+    my $op = eval { uc($subject->operation) } // 'OTHER';
+    return $self->_telemetry_dispatch($op, sub {
+        $self->{adapter}->$method($subject, Selecto::Write::Authorization->_issue($subject));
+    });
 }
 
 # Capability discovery belongs to real dispatch, not adapter-neutral domain

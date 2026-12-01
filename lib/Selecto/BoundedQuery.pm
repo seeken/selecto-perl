@@ -6,6 +6,7 @@ use warnings;
 use Scalar::Util              qw(blessed refaddr reftype);
 use Mojo::JSON                qw(decode_json);
 use Selecto::Error            ();
+use Selecto::Telemetry        ();
 use Selecto::Expression       ();
 use Selecto::Limits           ();
 use Selecto::OperationBudget  ();
@@ -221,12 +222,8 @@ sub _all_operation {
     my ( $class, $engine, $query, %args ) = @_;
     require Selecto::RowRevision;
     my ( $read, $plan ) = Selecto::RowRevision->prepare_read( $engine, $query );
-    return Selecto::RowRevision->finish_read(
-        $class->execute(
-            $engine, $class->prepare( $engine, $read, %args ), %args
-        ),
-        $plan
-    );
+    my $result = $class->execute($engine, $class->prepare($engine,$read,%args),%args);
+    return $engine->_telemetry_transform(sub {Selecto::RowRevision->finish_read($result,$plan)});
 }
 
 sub execute {
@@ -330,7 +327,7 @@ sub _execute_operation {
 
             # Nothing has been sent since the savepoint: the query's read guard
             # need not ask the server again where it runs.
-            my $run = sub { $adapter->execute_query( $guarded, @canonical ) };
+            my $run = sub { $engine->_telemetry_dispatch('SELECT',sub {$adapter->execute_query($guarded,@canonical)}) };
             my $result =
                 $adapter->can('_under_new_savepoint')
               ? $adapter->_under_new_savepoint($run)
@@ -341,15 +338,10 @@ sub _execute_operation {
             $deadline = $adapter->begin_query_budget( timeout_ms => $timeout );
             $engine->assert_domain_identity;
             _assert_prepared_policy( $engine, $prepared );
-            $stream = $adapter->stream_query(
-                $guarded,
-                bounded    => 1,
-                fetch_size => fetch_rows($max_rows),
-                @canonical
-            );
-            while ( my $row = $stream->next ) {
-                $admit->($row);
-            }
+            $engine->_telemetry_dispatch('SELECT',sub {
+                $stream = $adapter->stream_query($guarded, bounded=>1, fetch_size=>fetch_rows($max_rows), @canonical);
+                while (my $row=$stream->next) { $admit->($row); }
+            });
         }
         1;
     };

@@ -103,6 +103,14 @@ sub new {
 
 sub next {
     my ($self) = @_;
+    if ($self->{_telemetry_parent}) {
+        require Selecto::Telemetry::Stream;
+        return Selecto::Telemetry::Stream->next($self, sub { $self->_next_unobserved });
+    }
+    return $self->_next_unobserved;
+}
+sub _next_unobserved {
+    my ($self) = @_;
     return undef if $self->{closed};
     unless ( eval { $self->{adapter}->_assert_connection_usable; 1 } ) {
         my $error = $@;
@@ -116,14 +124,21 @@ sub next {
     my $ok = eval {
         require Selecto::QueryBudget;
         Selecto::QueryBudget->before_blocking( $self->{dbh} );
-        my $sth = $self->{sth};
-        defined( $sth->execute ) or die 'cursor fetch failed';
-        $self->{types} //= [ $self->{adapter}->_column_types($sth) ];
-        $rows = $sth->fetchall_arrayref;
-        die 'cursor row fetch failed' if !$rows || $sth->err;
-        $sth->finish;
-        $self->{adapter}->_decode_rows( $rows, $self->{types} )
-          if $self->{canonical_values};
+        my $fetch = sub {
+            my $sth = $self->{sth};
+            defined($sth->execute) or die 'cursor fetch failed';
+            $self->{types} //= [$self->{adapter}->_column_types($sth)];
+            $rows=$sth->fetchall_arrayref;
+            die 'cursor row fetch failed' if !$rows || $sth->err;
+            $sth->finish;
+        };
+        my $t = $self->{_telemetry_parent} ? Selecto::Telemetry->current_telemetry : undef;
+        if ($t) {$t->run(execute=>{db_system=>'postgresql',db_operation=>'SELECT'},$fetch)}
+        else {$fetch->()}
+        if ($self->{canonical_values}) {
+            my $decode=sub {$self->{adapter}->_decode_rows($rows,$self->{types})};
+            if ($t) {$t->run(transform=>{},$decode)} else {$decode->()}
+        }
         1;
     };
     unless ($ok) {
@@ -145,6 +160,14 @@ sub next {
 }
 
 sub close {
+    my ($self) = @_;
+    if ($self->{_telemetry_parent}) {
+        require Selecto::Telemetry::Stream;
+        return Selecto::Telemetry::Stream->close($self, sub { $self->_close_unobserved });
+    }
+    return $self->_close_unobserved;
+}
+sub _close_unobserved {
     my ($self) = @_;
     return $self if $self->{closed};
     $self->_refuse_host_state;
@@ -294,6 +317,7 @@ q{SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_c
 # A forked copy ends nothing on the server (the connection is the parent's).
 sub DESTROY {
     my ($self) = @_;
+    local $self->{_telemetry_abandoning} = 1;
     return if ${^GLOBAL_PHASE} eq 'DESTRUCT' || $self->{closed};
     if ( defined( $self->{pid} ) && $self->{pid} != $$ ) {
         delete $OWNED{ $self->{key} };

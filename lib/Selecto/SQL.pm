@@ -8,6 +8,7 @@ use Digest::SHA                   qw(sha1_hex);
 use Scalar::Util                  qw(blessed refaddr);
 use Time::HiRes                   qw(sleep);
 use Selecto::Error                ();
+use Selecto::Telemetry            ();
 use Selecto::Expression           ();
 use Selecto::Identifier           ();
 use Selecto::InsertAdmission      ();
@@ -6508,9 +6509,13 @@ sub _own_transaction {
         ( $ok, $error ) = ( 0, $error // $@ );
     }
     if ( !$ok ) {
-        die $error if eval { $self->_rollback_transaction($error); 1 };
+        if (eval { $self->_rollback_transaction($error); 1 }) {
+            Selecto::Telemetry->write_terminal('rolled_back') if $Selecto::Telemetry::ACTIVE;
+            die $error;
+        }
         die $self->_undo_failed($error);
     }
+    Selecto::Telemetry->write_terminal('committed') if $Selecto::Telemetry::ACTIVE;
     return $value;
 }
 
@@ -6552,9 +6557,11 @@ sub _savepoint_transaction {
         $error = $@;
     }
     if ( !$ok ) {
-        die $self->_undo_savepoint( $name, $error )
-          ? $error
-          : $self->_undo_failed($error);
+        if ($self->_undo_savepoint($name, $error)) {
+            Selecto::Telemetry->write_terminal('rolled_back') if $Selecto::Telemetry::ACTIVE;
+            die $error;
+        }
+        die $self->_undo_failed($error);
     }
     return $value;
 }

@@ -13,13 +13,14 @@ use Selecto::API::ResponsePolicy  ();
 use Selecto::Limits               ();
 use Selecto::Domain               ();
 use Selecto::Error                ();
+use Selecto::Telemetry            ();
 
 our $CANONICAL_JSON       = 'selecto.canonical-json.v1';
 our $DEFAULT_PATH         = '/api/v1/selecto';
 our $JSON_CONTENT_TYPE    = 'application/json; charset=utf-8';
 our $OPENAPI_CONTENT_TYPE = 'application/vnd.oai.openapi+json;version=3.1';
 
-has [qw(domain base_path)];
+has [qw(domain base_path telemetry)];
 
 # Built when first asked for: a query, write or resource request needs neither.
 has manifest => sub ($self) {
@@ -82,6 +83,19 @@ sub new ( $class, @args ) {
 sub openapi_document ($self) { return $self->openapi; }
 
 sub request ( $self, $request, $handlers = {} ) {
+    my $t = $self->telemetry // Selecto::Telemetry->current_telemetry;
+    return $self->_request_unobserved($request, $handlers) unless $t && ref($request) eq 'HASH';
+    require Selecto::Telemetry::HTTP;
+    my $route = $self->_route($request->{method}, $request->{path});
+    my $template = ref($route) eq 'ARRAY' ? $self->base_path . '/' .
+        ($route->[0] eq 'resource' ? 'resources/{id}' : $route->[0] eq 'action' ? 'actions/{action}' : $route->[0])
+        : $route eq 'domain' ? $self->base_path . '/domain' : $route eq 'openapi' ? $self->base_path . '/openapi.json' : undef;
+    return Selecto::Telemetry::HTTP->request($t, {surface=>'api', method=>$request->{method},
+        scheme=>$request->{scheme}, route=>$template, headers=>$request->{headers}, server_span=>$request->{telemetry_server_span},
+        (ref($route) eq 'ARRAY' ? (operation_kind=>($route->[0] eq 'query'?'execute':$route->[0] eq 'resource'?'execute':ref($request->{body}) eq 'HASH' && ($request->{body}{phase}//'') eq 'preview'?'write_preview':'write_execute')) : ())},
+        sub { $self->_request_unobserved($request, $handlers) });
+}
+sub _request_unobserved ( $self, $request, $handlers = {} ) {
     Selecto::Error->throw( 'invalid_request',
         'canonical API request must be an object' )
       unless ref($request) eq 'HASH';

@@ -1174,6 +1174,10 @@ sub _query ( $self, $engine, $body, %options ) {
     Selecto::API::ResponsePolicy->check_json(
         { data => $response, ok => JSON::PP::true },
         $self->limits );
+    if (my $span = Selecto::Telemetry->current_span) {
+        $span->{delivery_rows} = scalar(@{$result->{rows}})
+            if ($Selecto::Telemetry::SCOPE // {})->{reuse_operation};
+    }
     return Selecto::API::ResponsePolicy->bind_limits( $response,
         $self->limits );
 }

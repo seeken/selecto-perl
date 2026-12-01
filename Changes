@@ -1,6 +1,12 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Add telemetry.v1 immutable observer hooks, local W3C context propagation,
+      independent value-free read audit, native read/stream/write instrumentation,
+      API/Explorer boundaries, optional OpenTelemetry bridge and corpus adapter.
+      Query text and keyed tenant correlation remain explicit host opt-ins.
+    - Emit paired outcome digests, context snapshots and sampling-independent
+      lifecycle evidence for complete telemetry.v1 finite-corpus verification.
     - Match explicit Explorer temporal pivot values by canonical wire identity,
       so naive datetime SQL and wire separator spellings populate matching
       cells. Refuse impossible datetime times consistently with the existing

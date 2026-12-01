@@ -1,0 +1,34 @@
+#!/usr/bin/env perl
+use 5.034;
+use strict;
+use warnings;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+use FindBin;
+use lib "$FindBin::Bin/../t/lib";
+use TestSelecto;
+use Selecto::PostgreSQL;
+use Selecto::Engine;
+use JSON::PP ();
+my @samples;
+my $iterations = $ENV{SELECTO_TELEMETRY_BENCH_ITERATIONS} // 10000;
+
+for ( 1 .. 7 ) {
+    my $dbh    = TestSelecto::DBH->new;
+    my $engine = Selecto::Engine->new(
+        domain  => TestSelecto::people_domain(),
+        adapter => Selecto::PostgreSQL->new( dbh => $dbh )
+    );
+    my $q = $engine->query->select( 'id', 'name' );
+    $engine->all($q) for 1 .. 100;
+    my $start = clock_gettime(CLOCK_MONOTONIC);
+    for ( 1 .. $iterations ) { $engine->all($q); $dbh->{prepared} = [] }
+    push @samples, ( clock_gettime(CLOCK_MONOTONIC) - $start ) / $iterations;
+}
+print JSON::PP->new->canonical->encode(
+    {
+        iterations      => $iterations,
+        samples_seconds => \@samples,
+        median_seconds  => ( sort { $a <=> $b } @samples )[3]
+    }
+  ),
+  "\n";

@@ -33,6 +33,14 @@ sub new {
 
 sub next {
     my ($self) = @_;
+    if ($self->{_telemetry_parent}) {
+        require Selecto::Telemetry::Stream;
+        return Selecto::Telemetry::Stream->next($self, sub { $self->_next_unobserved });
+    }
+    return $self->_next_unobserved;
+}
+sub _next_unobserved {
+    my ($self) = @_;
     return undef if $self->{closed};
     my ( @row, $available, $decoded );
     my $ok = eval {
@@ -41,10 +49,12 @@ sub next {
         die 'database stream fetch failed'
           if !@row && eval { $self->{sth}->err };
         $available = @row ? 1 : 0;
-        $decoded =
-          [ map { $self->{decode}->( $row[$_], $self->{types}[$_] ) }
-              0 .. $#row ]
-          if $available;
+        if ($available) {
+            my $decode = sub { [ map { $self->{decode}->($row[$_], $self->{types}[$_]) } 0 .. $#row ] };
+            if ($self->{_telemetry_parent}) {
+                $decoded = Selecto::Telemetry->current_telemetry->run(transform=>{},$decode);
+            } else { $decoded = $decode->(); }
+        }
         1;
     };
     if ( !$ok ) {
@@ -69,6 +79,14 @@ sub columns { return [ @{ $_[0]->{columns} } ]; }
 sub closed  { return $_[0]->{closed} ? 1 : 0; }
 
 sub close {
+    my ($self) = @_;
+    if ($self->{_telemetry_parent}) {
+        require Selecto::Telemetry::Stream;
+        return Selecto::Telemetry::Stream->close($self, sub { $self->_close_unobserved });
+    }
+    return $self->_close_unobserved;
+}
+sub _close_unobserved {
     my ($self) = @_;
     return $self if $self->{closed};
     my $error = _finish_statement( $self->{sth}, $self->{dbh} );
@@ -114,6 +132,7 @@ sub _finish_statement {
 
 sub DESTROY {
     my ($self) = @_;
+    local $self->{_telemetry_abandoning} = 1;
     return if ${^GLOBAL_PHASE} eq 'DESTRUCT' || $self->{closed};
     local $@;
     return if eval { $self->close; 1 };

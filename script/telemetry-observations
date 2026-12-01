@@ -1,0 +1,26 @@
+#!/usr/bin/env perl
+
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/lib", "$FindBin::Bin/../lib";
+use JSON::PP                   ();
+use Selecto::Telemetry::Corpus ();
+my $dir = $ENV{SELECTO_PROTOCOL_DIR} // "$FindBin::Bin/../../selecto-protocol";
+open my $fh, '<:raw', "$dir/spec/fixtures/telemetry/cases.v1.json"
+  or die 'telemetry corpus unavailable';
+local $/;
+my $cases = JSON::PP->new->utf8->decode(<$fh>);
+close $fh;
+my $json = JSON::PP->new->utf8->canonical;
+
+# The adapter captures enabled/disabled outcomes and sampling-independent hooks;
+# only digests and local context/timing evidence leave the test process.
+for my $c ( @{ $cases->{cases} } ) {
+    print $json->encode(
+        Selecto::Telemetry::Corpus->observe(
+            { id => $c->{id}, scenario => $c->{scenario} }
+        )
+      ),
+      "\n";
+}

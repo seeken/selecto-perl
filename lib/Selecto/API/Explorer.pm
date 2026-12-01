@@ -12,6 +12,7 @@ use List::Util                    qw(max);
 use Math::BigFloat                ();
 use Scalar::Util                  qw(blessed);
 use Selecto::API                  ();
+use Selecto::Telemetry            ();
 use Selecto::API::EngineHandler   ();
 use Selecto::API::RemoteQuery     ();
 use Selecto::API::NestedDetail    ();
@@ -108,7 +109,7 @@ my $ALIAS = qr/\A[A-Za-z_][A-Za-z0-9_]{0,62}\z/;
 my $JSON  = JSON::PP->new->utf8->canonical;
 
 has base_path => '/api/v1/selecto';
-has [qw(id label publication clock)];
+has [qw(id label publication clock telemetry)];
 has default_limit    => 30;
 has count_exact      => 0;
 has limits           => sub { +{} };
@@ -232,6 +233,18 @@ sub new ( $class, @args ) {
 # {method, path, content_type, accept, body (decoded JSON)} =>
 # {status, content_type, headers, body (bytes)}.
 sub request ( $self, $engine, $request ) {
+    my $t = $self->telemetry // (blessed($engine) ? $engine->{telemetry} : undef) // Selecto::Telemetry->current_telemetry;
+    return $self->_request_unobserved($engine, $request) unless $t && ref($request) eq 'HASH';
+    require Selecto::Telemetry::HTTP;
+    my $path = $request->{path} // '';
+    my $base = $self->base_path;
+    my $template = (grep { $path eq $_ } ($base, "$base/", map {"$base/$_"} qw(explorer-features openapi.json explorer-query)))[0];
+    return Selecto::Telemetry::HTTP->request($t, {surface=>'explorer', method=>$request->{method},
+        scheme=>$request->{scheme}, route=>$template, headers=>$request->{headers}, server_span=>$request->{telemetry_server_span},
+        ($path eq "$base/explorer-query" ? (operation_kind=>'execute') : ())},
+        sub { $self->_request_unobserved($engine, $request) });
+}
+sub _request_unobserved ( $self, $engine, $request ) {
     my $base = $self->base_path;
     my ( $method, $path ) =
       ref($request) eq 'HASH' ? @{$request}{qw(method path)} : ();
@@ -2316,6 +2329,11 @@ sub _base_body ( $self, $plan, $extra_filters = [] ) {
 }
 
 sub _execute ( $self, $context, $plan ) {
+    local $Selecto::Telemetry::SCOPE = $Selecto::Telemetry::SCOPE;
+    if ($plan->{pivot} && Selecto::Telemetry->current_span) {
+        $Selecto::Telemetry::SCOPE = {%{$Selecto::Telemetry::SCOPE // {}}, shape_override=>'pivot'};
+        Selecto::Telemetry->validated_shape('pivot');
+    }
     my $handler = $self->_handler($plan);
     my $engine  = $context->{engine};
     $self->_resolve_instant_steps( $handler, $engine, $plan );
