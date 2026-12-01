@@ -166,15 +166,27 @@ subtest 'edit-result modes preserve exact identity and refuse unavailable identi
             is("" . $editable->values->{id}, "$large", 'large native identity retained through upsert result');
             $editable->row->write->update->assignments(name => $name . ' follow-up')->execute;
         }
-        isa_ok(error(sub { Selecto::Write->new($tx)->insert->assignments(name => 'missing identity')
-            ->return_for_update('name')->execute }), 'Selecto::Error', 'projection without granted identity refuses');
-        isa_ok(error(sub { Selecto::Write->new($tx)->insert->assignments(name => 'mixed modes')
-            ->returning('id')->return_for_update('id') }), 'Selecto::Error', 'return modes cannot mix');
-        isa_ok(error(sub { Selecto::Write->new($tx)->update->assignments(name => 'bulk handle')
-            ->filter(['id', $id])->expected_cardinality('many')->return_for_update('id')->execute }), 'Selecto::Error', 'multi-row handle request refuses');
-        isa_ok(error(sub { $tx->query->filter(Selecto::Expression->eq('id', $id))
-            ->group_by('id')->select_for_update('id') }), 'Selecto::Error', 'grouped projection refuses');
     });
+    # Execution refusals poison their transaction even when caught. Give each
+    # negative probe its own callback so it cannot invalidate the valid writes
+    # or prevent subsequent admission checks from running.
+    isa_ok(error(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        Selecto::Write->new($tx)->insert->assignments(name => 'missing identity')->return_for_update('name')->execute;
+    }) }), 'Selecto::Error', 'projection without granted identity refuses');
+    isa_ok(error(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        Selecto::Write->new($tx)->insert->assignments(name => 'mixed modes')->returning('id')->return_for_update('id');
+    }) }), 'Selecto::Error', 'return modes cannot mix');
+    isa_ok(error(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        Selecto::Write->new($tx)->update->assignments(name => 'bulk handle')
+            ->filter(['id', $id])->expected_cardinality('many')->return_for_update('id')->execute;
+    }) }), 'Selecto::Error', 'multi-row handle request refuses');
+    isa_ok(error(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        $tx->query->filter(Selecto::Expression->eq('id', $id))->group_by('id')->select_for_update('id');
+    }) }), 'Selecto::Error', 'grouped projection refuses');
     is($observer->selectrow_array("SELECT name FROM $parents WHERE id = ?", undef, $large), 'upsert changed follow-up', 'both upsert branches support exact-key follow-up');
     is($observer->selectrow_array("SELECT count(*) FROM $parents WHERE name IN ('missing identity','mixed modes','bulk handle')"), 0, 'all invalid result modes left no target mutation');
 };
@@ -204,10 +216,12 @@ subtest 'compound identities bind every component for writes and locked reads' =
     is_deeply($host->domain->primary_keys, [qw(tenant_id id)], 'primary-key accessor cannot mutate configured identity');
     my $large = '9007199254740993';
     $db->do("INSERT INTO $compound VALUES(9, ?, 'other tenant')", undef, $large);
+    isa_ok(error(sub { $host->transaction(sub {
+        my ($tx) = @_;
+        Selecto::Write->new($tx)->insert->assignments(id => 1, name => 'incomplete')->return_for_update(qw(id name))->execute;
+    }) }), 'Selecto::Error', 'missing returned component refuses before insert');
     my $saved = $host->transaction(sub {
         my ($tx) = @_;
-        isa_ok(error(sub { Selecto::Write->new($tx)->insert->assignments(id => 1, name => 'incomplete')
-            ->return_for_update(qw(id name))->execute }), 'Selecto::Error', 'missing returned component refuses before insert');
         my $created = $tx->write->insert->assignments(id => $large, name => 'compound')
             ->return_for_update(qw(tenant_id id name))->execute;
         is_deeply([map { "" . $created->values->{$_} } qw(tenant_id id)], ['8', $large], 'complete native large identity retained');

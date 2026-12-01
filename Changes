@@ -1,6 +1,18 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Match explicit Explorer temporal pivot values by canonical wire identity,
+      so naive datetime SQL and wire separator spellings populate matching
+      cells. Refuse impossible datetime times consistently with the existing
+      codecs. Preserve chosen metadata spelling and second precision.
+      Include the accepted null Top-N rank default in generated OpenAPI and
+      document pivot value-slot and expanded page-cell budgets.
+    - Execute all 54 external Explorer advanced protocol cases through the real
+      request path, requiring normative status and response matches by default
+      (except illustrative refusal text as specified by the protocol).
+    - Isolate edit-handle integration refusal probes in separate transactions,
+      preserving the existing poison-on-execution-refusal behavior while
+      allowing successful upserts and compound-identity checks to complete.
     - Speed up governed writes (no behaviour change): engine code reads what
       a loaded domain alone determines (root column metadata views, field
       types, returning fields, foreign-key references, static lookup values,

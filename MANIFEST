@@ -525,3 +525,5 @@ t/duckdb_read_cleanup.t
 xt/scalar-undef-reviewed.json
 t/backend_quarantine.t
 t/connection_quarantine.t
+t/api_explorer_protocol.t
+t/api_explorer_temporal.t

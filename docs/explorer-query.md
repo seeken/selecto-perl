@@ -148,7 +148,8 @@ Optional pivot members:
   appear even when empty. Without `other`, unchosen values are excluded from
   row membership and totals, matching the native chosen-value view.
 - `top`: `{limit: <positive integer>, measure: <selected aggregate id>,
-  order: "rank" | "natural"}`. Mutually exclusive with `values`; limit is
+  order: "rank" | "natural" | null}`. Omitted or null order defaults to rank.
+  Mutually exclusive with `values`; limit is
   bounded by `max_buckets`. Rank means descending measure, null measures last,
   with a deterministic typed axis-key tie break and null keys last. Natural
   reorders only the selected top-N values. Ranking covers the entire filtered,
@@ -168,10 +169,19 @@ Optional pivot members:
 
 Without values/top, columns are discovered across the entire result. Authored
 bucket ranges also appear when empty. Column discovery is bounded by
-`max_groups`; resulting columns (including Other) by `max_buckets`, and rendered
-page cells by `max_result_cells`. Refusals use `422 invalid_query` for invalid
+`max_groups`; resolved value slots (including Other) by `max_buckets`.
+Measures multiply those slots into output columns; total columns consume no
+value slots. `max_result_cells` bounds rendered page rows times the expanded
+column count, including remaining group columns and totals (the whole result
+for exports). Refusals use `422 invalid_query` for invalid
 shapes/values and `422 result_limit_exceeded` for result budgets. Axis field
 publication and selection/grouping roles are checked before execution.
+
+Temporal values compare by canonical wire identity, so naive datetime values
+using a space or `T` separator identify the same second. Existing binding and
+chosen-column metadata spelling is preserved. Datetime inputs require real
+calendar dates and hours 00–23, minutes 00–59 and seconds 00–59; fractions of
+one to nine digits remain accepted at the existing second precision.
 
 Output `data.columns` contains row group columns followed by one column for
 each pivot value/measure pair, then optional total columns. Every measure column

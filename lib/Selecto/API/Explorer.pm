@@ -292,7 +292,11 @@ sub _openapi_response ( $self, $engine, $request ) {
                         maximum => $self->limits->{max_buckets}
                     },
                     measure => $string,
-                    order   => { enum => [qw(rank natural)] }
+                    order   => {
+                        enum        => [ 'rank', 'natural', undef ],
+                        default     => 'rank',
+                        description => 'Omission or null defaults to rank.'
+                    }
                 },
                 [qw(limit measure)]
             ),
@@ -1688,6 +1692,10 @@ sub _axis_plan ( $plan, $kept ) {
 sub _pivot_value_key ( $axis, $value ) {
     return 'null' unless defined $value;
     return Math::BigFloat->new("$value")->bstr if $NUMERIC{ $axis->{type} };
+
+    # SQL bindings and grouped wire values can spell the same timestamp
+    # differently. Compare typed wire identity without changing either output.
+    $value = _wire( $value, $axis->{type} ) if $TEMPORAL{ $axis->{type} };
     return $JSON->encode($value);
 }
 
@@ -2244,6 +2252,8 @@ sub _filter_value ( $field, $value ) {
           /\A(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?\z/;
         _invalid()
           unless defined($date) && Selecto::DateShortcut->valid_date($date);
+        my ( $hour, $minute, $second ) = split /:/, $time;
+        _invalid() if $hour > 23 || $minute > 59 || $second > 59;
         return "$date $time";
     }
     if ( $type eq 'utc_datetime' ) {
@@ -3125,6 +3135,7 @@ sub _instant_epoch ($value) {
     my ( $y, $mo, $d, $h, $mi, $s, $fraction, $zone ) = $value =~
 /\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})\z/i;
     return undef unless defined $y;
+    return undef if $h > 23 || $mi > 59 || $s > 59;
     my $instant = eval {
         DateTime->new(
             year      => $y,
@@ -3289,10 +3300,15 @@ root context. The features document's C<retargets> lists target catalogues.
 Aggregate retargets keep native tenant, identity, visibility and role checks.
 
 C<query.pivot> is an object with C<column> (a selected group id), optional
-C<values> or C<top> (C<limit>, C<measure>, C<order> rank/natural), C<other>,
+C<values> or C<top> (C<limit>, C<measure>, C<order> rank/natural, omitted or null
+defaults to rank), C<other>,
 C<totals> and C<value_order>. Row axes form the ordinary paged summary; typed
 value/measure columns carry C<pivot> metadata, followed by optional totals.
 Empty cells are null. Cells and totals are independent underlying aggregates.
+Temporal values use canonical wire identity independently of SQL binding
+spelling. C<max_buckets> bounds value slots including Other, before multiplying
+by measures; totals use no slots. C<max_result_cells> bounds page rows times
+the expanded width, including row keys and totals (all rows for export).
 
 C<query.subtotal_position> is C<before> or C<after> with rollup/cube/sets.
 C<before> matches native subtotal order and NULL handling. Omission and C<after>

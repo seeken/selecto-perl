@@ -9,15 +9,16 @@
     ]
   },
   "lib/Selecto/API/Explorer.pm": {
-    "reason": "Date offsets outside the supported calendar and malformed instants have no value; unsupported declared type has no wire kind; a NULL wire cell remains one undef.",
-    "sha256": "a8a3883afbff2169c16e9bc80f690407178b88b4e7765246f851c241dc027f1e",
+    "reason": "Date offsets outside the supported calendar and malformed instants, including out-of-range time components, have no value; unsupported declared type has no wire kind; a NULL wire cell remains one undef.",
+    "sha256": "c16cbe17bcbc732222a357a1629c7e1c962252b5598293005d4b3fbd978c1fb4",
     "sites": [
-      "2120:5",
-      "2125:5",
-      "2984:5",
-      "2995:5",
-      "3124:5",
-      "3127:5"
+      "2128:5",
+      "2133:5",
+      "2994:5",
+      "3005:5",
+      "3134:5",
+      "3137:5",
+      "3138:5"
     ]
   },
   "lib/Selecto/API/NestedDetail.pm": {
