@@ -1,6 +1,9 @@
 use 5.034;
 use strict;
 use warnings;
+use utf8;
+use Encode qw(decode_utf8);
+use IO::Uncompress::Unzip ();
 use Test::More;
 use JSON::PP ();
 use DBI ();
@@ -98,7 +101,7 @@ subtest 'root-grain nested detail uses native bounded collections' => sub {
         columns => {id => {type => 'integer'}, name => {type => 'string'}}, associations => {fruit => {queryable => 'fruit', owner_key => 'id', related_key => 'basket_id', cardinality => 'many'}}},
         schemas => {fruit => {source_table => 'fruit', primary_key => 'id', fields => [qw(id basket_id name)], columns => {id => {type => 'integer'}, basket_id => {type => 'integer'}, name => {type => 'string'}}, associations => {}}}, joins => {fruit => {type => 'left'}}});
     my $e = Selecto::Engine->new(domain => $d, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
-    my $api = Selecto::API::Spa->new(domains => [{engine => $e, descriptor => {schema => 'selecto.spa.domain-descriptor/v1', id => 'baskets',
+    my $api = Selecto::API::Spa->new(limits => {page_size => 100}, domains => [{engine => $e, descriptor => {schema => 'selecto.spa.domain-descriptor/v1', id => 'baskets', capabilities => ['detail', 'export'],
         fields => [{id => 'source.id', type => 'integer', label => 'Id'}, {id => 'fruit.name', type => 'text', label => 'Fruit name', sortable => JSON::PP::false}]}}]);
     my $r = $api->query({schema => 'selecto.spa.query-request/v1', domainId => 'baskets', view => 'detail', state => {selected => ['source.id', 'fruit.name']}});
     is $r->{page}{totalRows}, 2, 'counts parents';
@@ -106,5 +109,29 @@ subtest 'root-grain nested detail uses native bounded collections' => sub {
     is_deeply $r->{rows}[0]{fruit}, [{name => 'Pear'}, {name => 'Plum'}], 'typed nested objects';
     is_deeply $r->{rows}[1]{fruit}, [], 'empty collection';
     is $r->{columns}[1]{type}, 'nested', 'nested result metadata';
+    $dbh->do('UPDATE fruit SET name=? WHERE id=1', undef, 'Café');
+    my $request = {schema => 'selecto.spa.query-request/v1', domainId => 'baskets', view => 'detail', state => {selected => ['source.id', 'fruit.name']}};
+    for my $format (qw(csv tsv xlsx)) {
+        my $export = $api->request({method => 'POST', path => "/api/selecto/exports/$format", body => $request});
+        is $export->{status}, 200, "nested $format export" or diag explain $export;
+        if ($format ne 'xlsx') {
+            like decode_utf8($export->{body}), qr/Café/, "nested $format has one UTF-8 encoding";
+        } else {
+            my $zip = IO::Uncompress::Unzip->new(\$export->{body}) or die 'Cannot read synthetic XLSX';
+            my $xml = '';
+            do {
+                if ($zip->getHeaderInfo->{Name} eq 'xl/sharedStrings.xml') {
+                    my $chunk;
+                    $xml .= $chunk while $zip->read($chunk) > 0;
+                }
+            } while ($zip->nextStream > 0);
+            like decode_utf8($xml), qr/Café/, 'XLSX receives character strings';
+        }
+    }
+    $api->max_export_bytes(100);
+    is $api->request({method => 'POST', path => '/api/selecto/exports/json', body => $request})->{status}, 422, 'native nested bytes bounded';
+    $api->max_export_bytes(16_777_216);
+    $dbh->do('INSERT INTO fruit VALUES (?, 1, ?)', undef, $_, 'Synthetic child') for 3 .. 102;
+    is $api->request({method => 'POST', path => '/api/selecto/exports/json', body => $request})->{status}, 422, 'native collection limit already rejects excessive fanout';
 };
 done_testing;

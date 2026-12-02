@@ -75,14 +75,36 @@ my %NUMERIC = map { $_ => 1 } qw(integer decimal number float);
 
 has 'domains';
 has 'services';
-has max_export_rows => 10_000;
-has max_export_bytes => 16_777_216;
+sub _export_limit ($self, $name, $default, @value) {
+    if (@value) {
+        _host_error("$name must be a positive bounded integer") unless defined($value[0]) && !ref($value[0])
+            && $value[0] =~ /\A[1-9][0-9]{0,8}\z/;
+        $self->{$name} = $value[0];
+        return $self;
+    }
+    return exists($self->{$name}) ? $self->{$name} : $default;
+}
+sub max_export_rows ($self, @value) { $self->_export_limit('max_export_rows', 10_000, @value) }
+sub max_export_bytes ($self, @value) { $self->_export_limit('max_export_bytes', 16_777_216, @value) }
 has base_path           => '/api/selecto';
 has unavailable_message => 'The database is unavailable';
-has limits              => sub { +{} };
+# Limits and the compiled handler form one configuration. Rebuild the API to
+# change them; callers receive a copy so nested mutation cannot bypass admission.
+sub limits ($self, @value) {
+    if (@value) {
+        _host_error('limits are fixed after construction') if $self->{handler};
+        _host_error('limits must be a hash') unless ref($value[0]) eq 'HASH';
+        $self->{limits} = dclone($value[0]);
+        return $self;
+    }
+    _host_error('limits must be a hash') if exists($self->{limits}) && ref($self->{limits}) ne 'HASH';
+    return dclone($self->{limits} // {});
+}
 
 sub new ( $class, @args ) {
     my $self = $class->SUPER::new(@args);
+    $self->max_export_rows($self->max_export_rows);
+    $self->max_export_bytes($self->max_export_bytes);
     _host_error('limits must be a hash') unless ref( $self->limits ) eq 'HASH';
     my %limits = ( %DEFAULT_LIMITS, %{ $self->limits } );
     for my $name ( keys %limits ) {
@@ -187,6 +209,11 @@ sub request ( $self, $request ) {
 }
 
 sub query ( $self, $body, $context = undef ) {
+    return $self->_query($body, $context, {});
+}
+
+# Trusted internal planning options never come from a wire request.
+sub _query ($self, $body, $context, $options) {
     _invalid('Unsupported query')
       unless _is_hash($body)
       && _is_string( $body->{schema} )
@@ -237,7 +264,8 @@ sub query ( $self, $body, $context = undef ) {
       && $engine->domain->fingerprint eq $domain->{domain}->fingerprint;
     $engine->assert_tenant_boundary(access => 'read');
     my $library = Selecto::API::Spa::Wire->library($domain, $state);
-    my $run       = { engine => $engine, filters => $filter ? [$filter] : [], library => $library };
+    my $run = {engine => $engine, filters => [($filter ? $filter : ()), @{$options->{filters} // []}],
+        library => $library, validate_only => $options->{validate_only}};
     my $page_info = { number => 0 + $number, size => 0 + $size };
     my $result = $body->{view} eq 'detail'
       ? $self->_detail( $domain, $run, $state, $orders, $page_info )
@@ -616,6 +644,7 @@ sub _run ( $self, $run, $body ) {
         $run->{engine},
         {
             %$body,
+            $run->{validate_only} ? (limit => 0) : (),
             %{$run->{library} // {}},
             ( @{ $run->{filters} } ? ( filters => $run->{filters} ) : () )
         }
@@ -727,6 +756,8 @@ sub _allows ( $field, $capability ) {
 
 # Drivers return counts, sums and averages as numbers or numeric strings;
 # emit JSON numbers for numeric columns and JSON strings for text.
+sub wire_value ($class, $value, $type) { return _wire($value, $type) }
+
 sub _wire ( $value, $type ) {
     return undef unless defined $value;
     return "$value" if $type eq 'decimal';
@@ -830,9 +861,19 @@ without a leading C<source.>, and must be a public field of the engine's
 domain. C<engine> may be a callback receiving the request's C<context>; it
 then needs C<< domain => $domain >> too.
 
+=item max_export_rows, max_export_bytes
+
+Positive bounded integers (defaults 10,000 rows and 16,777,216 bytes), validated
+both at construction and on assignment. Exports also cap materialized scalar
+cells at 100,000, including nested values. Native bounded query consumption
+protects transfer; accumulated materialization and encoded output have separate
+byte checks. Materialization may conservatively refuse an export whose final
+compressed or delimited representation would fit.
+
 =item limits
 
-Overrides for the request limits: C<selected> (5), C<columns> (20), C<alias>
+Limits are fixed after construction; the accessor returns a defensive copy.
+Rebuild the API to change them. Overrides for the request limits: C<selected> (5), C<columns> (20), C<alias>
 (80), C<order_by> (6), C<group_by> (3), C<aggregates> (8), C<filter_rules>
 (50), C<filter_depth> (3), C<in_values> (100), C<text> (255), C<page_number>
 (10000), C<page_size> (500) and C<groups> (1000).

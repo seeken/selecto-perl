@@ -1,5 +1,6 @@
 package Selecto::API::Spa::Wire;
 
+use 5.034;
 use Mojo::Base -base, -signatures;
 use JSON::PP ();
 use Storable qw(dclone);
@@ -7,6 +8,7 @@ use Scalar::Util qw(blessed);
 use Selecto::Error ();
 use Encode qw(encode_utf8);
 use List::Util qw(min max);
+use Symbol qw(gensym);
 
 my $JSON = JSON::PP->new->canonical->utf8;
 my @FEATURES = qw(not_in field_choices picker_hidden true_percentage null_handling_auto api_console row_actions link_targets graph_series
@@ -26,6 +28,8 @@ sub failure ($class, $spa, $error) {
             ($status, $code, $message) = (403, $native, 'Trusted tenant scope is required.');
         } elsif ($native eq 'hidden_field') {
             ($status, $code, $message) = (403, 'hidden_field', 'Field is not exposed.');
+        } elsif ($native eq 'invalid_spa_host') {
+            # Keep the fixed 500 envelope for a broken host configuration.
         } elsif ($native =~ /\A(?:invalid_|unknown_|unsupported_|field_|filter_|api_)/) {
             ($status, $code, $message) = (422, 'invalid_query', 'Unsupported or invalid query');
         } elsif ($native =~ /\A(?:write_|action_|tenant_|host_bound|missing_host|ungoverned)/) {
@@ -110,11 +114,11 @@ sub nested_detail ($class, $spa, $entry, $run, $state, $orders, $page, $occurren
         +{map {
             my $c = $_;
             $c->{id} => $c->{type} eq 'nested'
-                ? [map { my $child = $_; +{map { $_->{key} => Selecto::API::Spa::_wire($child->{$_->{key}}, $_->{type}) } @{$c->{nestedFields}}} } @{$r->{$c->{id}} // []}]
-                : Selecto::API::Spa::_wire($r->{$position{$c->{id}}}, $c->{type})
+                ? [map { my $child = $_; +{map { $_->{key} => Selecto::API::Spa->wire_value($child->{$_->{key}}, $_->{type}) } @{$c->{nestedFields}}} } @{$r->{$c->{id}} // []}]
+                : Selecto::API::Spa->wire_value($r->{$position{$c->{id}}}, $c->{type})
         } @columns}
     } @{$result->{rows}};
-    return {schema => 'selecto.spa.query-response/v1', columns => \@columns, rows => \@rows, page => {%$page, totalRows => 0 + $total}};
+    return {schema => 'selecto.spa.query-response/v1', columns => \@columns, rows => \@rows, page => {%$page, totalRows => 0 + ($total // 0)}};
 }
 
 sub library ($class, $entry, $state) {
@@ -231,10 +235,15 @@ sub prepare_detail ($class, $spa, $entry, $state) {
     }
 }
 
+sub field_id ($class, $entry, $selector) {
+    return undef unless defined($selector) && !ref($selector);
+    my ($field) = grep { $_->{selector} eq $selector } values %{$entry->{fields}};
+    return $field ? $field->{id} : undef;
+}
+
 sub primary_key ($class, $entry) {
     my $key = $entry->{domain}->primary_key;
-    my ($field) = grep { $_->{selector} eq $key } values %{$entry->{fields}};
-    return $field ? $field->{id} : undef;
+    return $class->field_id($entry, $key);
 }
 
 sub engine ($class, $entry, $context) {
@@ -296,7 +305,7 @@ sub dispatch ($class, $spa, $request) {
     }
     my $body = $request->{body};
     if ($method eq 'POST' && $path eq "$base/query") {
-        my $entry = $class->entry($spa, ref($body) eq 'HASH' ? $body->{domainId} : undef) if ref($body) eq 'HASH';
+        $class->entry($spa, $body->{domainId}) if ref($body) eq 'HASH';
         return {status => 200, json => $spa->query($body, $context)};
     }
     if ($method eq 'POST' && $path =~ m{\A\Q$base\E/exports/([^/]+)\z}) {
@@ -325,23 +334,33 @@ sub refresh ($class, $spa, $body, $context) {
     }
     # Validate the submitted query first; adding the primary key must not repair
     # an invalid client state or omit a forbidden field.
-    $spa->query($query, $context);
-    my $ids_filter = {field => $pk, operator => 'in', value => \@ids};
-    $query->{filters} = {conjunction => 'and', items => [$query->{filters} // {conjunction => 'and', items => []}, $ids_filter]};
+    $spa->_query($query, $context, {validate_only => 1});
+    my $ids_filter = {field => $entry->{fields}{$pk}{selector}, op => 'in', value => \@ids};
     my $selected = $query->{state}{selected};
     push @$selected, $pk unless grep { $_ eq $pk } @$selected;
     if (ref($query->{state}{columns}) eq 'ARRAY' && !grep { $_->{field} eq $pk } @{$query->{state}{columns}}) {
         push @{$query->{state}{columns}}, {field => $pk};
     }
     $query->{page} = {number => 1, size => scalar @ids};
-    local $spa->{limits} = {%{$spa->limits}, selected => $spa->limits->{selected} + 1};
-    local $spa->{handler} = bless {%{$spa->{handler}}, max_fields => $spa->{handler}->max_fields + 1}, ref($spa->{handler});
-    my $response = $spa->query($query, $context);
+    local $spa->{limits} = {%{$spa->limits}, selected => $spa->limits->{selected} + 1, columns => $spa->limits->{columns} + 1,
+        page_size => max($spa->limits->{page_size}, scalar @ids)};
+    # Reconstruct the handler and its native limits together, retaining the
+    # engine's independent ceilings. The PK predicate is trusted canonical
+    # intent, never a client filter requiring a descriptor operator grant.
+    require Selecto::Limits;
+    my $handler = $spa->{handler};
+    my $values = max($handler->max_filter_values, scalar @ids);
+    local $spa->{handler} = Selecto::API::EngineHandler->new(%$handler,
+        max_fields => $handler->max_fields + 1, max_filters => $handler->max_filters + 1,
+        max_filter_values => $values, max_limit => max($handler->max_limit, scalar @ids),
+        limits => Selecto::Limits->new(%{$handler->limits}, max_fields => $handler->max_fields + 1, max_filter_values => $values));
+    local $entry->{fields}{$pk} = {%{$entry->{fields}{$pk}}, selectable => JSON::PP::true};
+    my $response = $spa->_query($query, $context, {filters => [$ids_filter]});
     my %found = map { ($_->{$pk} => 1) } @{$response->{rows}};
     my $probe = dclone($query);
     $probe->{state} = {selected => [$pk]};
-    $probe->{filters} = {conjunction => 'and', items => [$ids_filter]};
-    my $visible = $spa->query($probe, $context);
+    delete $probe->{filters};
+    my $visible = $spa->_query($probe, $context, {filters => [$ids_filter]});
     my %visible = map { ($_->{$pk} => 1) } @{$visible->{rows}};
     return {schema => 'selecto.spa.row-refresh/v1', domainId => $entry->{descriptor}{id}, primaryKey => $pk,
         columns => $response->{columns}, rows => $response->{rows}, tombstones => [map {
@@ -357,76 +376,155 @@ sub export ($class, $spa, $body, $format, $context) {
     $class->refuse(501, 'export_not_supported', 'Domain does not advertise full-result export support.')
         unless grep { $_ eq 'export' } @{$entry->{descriptor}{capabilities}};
     if (my $authorize = $entry->{spec}{export_authorizer}) {
-        $class->refuse(403, 'export_forbidden', 'Export is not permitted.') unless $authorize->($context);
+        $class->refuse(403, 'export_not_allowed', 'Export is not permitted.') unless $authorize->($context);
     }
+    my $handler = $spa->{handler};
+    local $spa->{handler} = Selecto::API::EngineHandler->new(%$handler,
+        bounded_results => 1, collection_parent_lookahead => 1,
+        collection_json_budget => $spa->max_export_bytes,
+        limits => $handler->limits->tightened(max_response_bytes => $spa->max_export_bytes,
+            max_result_cell_bytes => $spa->max_export_bytes, max_total_cells => 100_000));
     my $q = dclone($body);
-    $q->{page} = {number => 1, size => $spa->limits->{page_size}};
-    my $response = $spa->query($q, $context);
-    $class->refuse(422, 'export_limit_exceeded', 'Export is too large. Add filters.')
-        if $response->{page}{totalRows} > $spa->max_export_rows;
-    my @rows = @{$response->{rows}};
-    while (@rows < $response->{page}{totalRows}) {
-        ++$q->{page}{number};
-        my $next = $spa->query($q, $context);
+    $q->{page} = {number => 1, size => min($spa->limits->{page_size}, 100)};
+    my ($response, @rows, $cells, $materialized_bytes);
+    my $fetch = sub {
+        my $r = eval { $spa->query($q, $context) };
+        if (my $error = $@) {
+            $class->refuse(422, 'export_limit_exceeded', 'Export is too large. Add filters.')
+                if blessed($error) && $error->isa('Selecto::Error')
+                    && $error->code =~ /(?:limit_exceeded|result_limit|response_limit)/;
+            die $error;
+        }
+        return $r;
+    };
+    ($cells, $materialized_bytes) = (0, 0);
+    my $account = sub ($v) {
+        my @pending = ($v);
+        while (@pending) {
+            my $item = pop @pending;
+            if (ref($item) eq 'HASH') { push @pending, values %$item }
+            elsif (ref($item) eq 'ARRAY') { push @pending, @$item }
+            else { ++$cells }
+            $class->refuse(422, 'export_limit_exceeded', 'Export exceeds the materialized cell limit.') if $cells > 100_000;
+        }
+    };
+    while (1) {
+        my $next = $fetch->();
+        $response //= $next;
+        $class->refuse(422, 'export_limit_exceeded', 'Export is too large. Add filters.')
+            if $next->{page}{totalRows} > $spa->max_export_rows;
+        for my $r (@{$next->{rows}}) {
+            $account->($r);
+            $materialized_bytes += length($JSON->encode($r));
+            $class->refuse(422, 'export_limit_exceeded', 'Export exceeds the byte limit.') if $materialized_bytes > $spa->max_export_bytes;
+            push @rows, $r;
+            $class->refuse(422, 'export_limit_exceeded', 'Export is too large. Add filters.') if @rows > $spa->max_export_rows;
+        }
+        last if @rows >= $response->{page}{totalRows};
         $class->refuse(422, 'export_limit_exceeded', 'Export changed during execution. Retry with filters.') unless @{$next->{rows}};
-        push @rows, @{$next->{rows}};
-        $class->refuse(422, 'export_limit_exceeded', 'Export is too large. Add filters.') if @rows > $spa->max_export_rows;
+        ++$q->{page}{number};
     }
     if (($body->{exportShape} // '') eq 'grid') {
         $response->{rows} = \@rows;
         $response = $class->pivot($body, $response);
         @rows = @{$response->{rows}};
+        $cells = 0;
+        $account->($_) for @rows;
     }
     my @columns = grep { !$_->{hidden} } @{$response->{columns}};
-    my %public = map { $_->{id} => 1 } @columns;
-    @rows = map { my $r = $_; +{map { $_ => $r->{$_} } keys %public} } @rows;
+    my (%used, @headers);
+    for my $c (@columns) {
+        my $label = $c->{label} // '';
+        my $n = ++$used{$label};
+        push @headers, $n == 1 ? $label : "$label ($n)";
+    }
     my ($bytes, $type);
     if ($format eq 'json') {
-        my (%used, @headers);
-        for my $c (@columns) {
-            my $name = $c->{label};
-            my $n = ++$used{$name};
-            push @headers, $n == 1 ? $name : "$name ($n)";
+        $bytes = '';
+        my $append = sub ($chunk) {
+            $class->refuse(422, 'export_limit_exceeded', 'Export exceeds the byte limit.') if length($bytes) + length($chunk) > $spa->max_export_bytes;
+            $bytes .= $chunk;
+        };
+        $append->('{"scope":"all","columns":' . $JSON->encode(\@headers) . ',"rows":[');
+        for my $i (0 .. $#rows) {
+            my $r = $rows[$i];
+            $append->(($i ? ',' : '') . $JSON->encode({map { $headers[$_] => $r->{$columns[$_]{id}} } 0 .. $#columns}));
         }
-        my @objects = map { my $r = $_; +{map { $headers[$_] => $r->{$columns[$_]{id}} } 0 .. $#columns} } @rows;
-        $bytes = $JSON->encode({scope => 'all', columns => \@headers, rows => \@objects, rowCount => scalar @rows}) . "\n";
+        $append->('],"rowCount":' . scalar(@rows) . "}\n");
         $type = 'application/json; charset=utf-8';
     } elsif ($format eq 'xlsx') {
         $class->refuse(501, 'export_not_supported', 'XLSX encoder is not installed.') unless eval { require Excel::Writer::XLSX; 1 };
-        $bytes = '';
-        open my $fh, '>', \$bytes or die 'Cannot open export buffer';
+        my $buffer = {bytes => '', maximum => $spa->max_export_bytes};
+        my $fh = gensym;
+        tie *$fh, 'Selecto::API::Spa::Wire::Buffer', $buffer;
         my $book = Excel::Writer::XLSX->new($fh);
         my $sheet = $book->add_worksheet('Selecto');
-        $sheet->write_string(0, $_, $columns[$_]{label}) for 0 .. $#columns;
+        $sheet->write_string(0, $_, $headers[$_]) for 0 .. $#columns;
         for my $r (0 .. $#rows) {
             for my $c (0 .. $#columns) {
                 my $v = $rows[$r]{$columns[$c]{id}};
                 next unless defined $v;
-                $v = $JSON->encode($v) if ref($v);
+                $v = JSON::PP->new->canonical->encode($v) if ref($v);
                 $class->refuse(422, 'export_limit_exceeded', 'An XLSX cell exceeds the limit.') if length($v) > 32_767;
                 $sheet->write_string($r + 1, $c, "$v");
             }
         }
         $book->close;
+        $bytes = $buffer->{bytes};
         close $fh;
         $type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     } else {
         my $sep = $format eq 'csv' ? ',' : "\t";
         my $cell = sub ($v) {
             $v = '' unless defined $v;
-            $v = $JSON->encode($v) if ref($v);
-            $v = "'$v" if "$v" =~ /\A[\s\x00-\x1f]*[=+\-@]/;
+            $v = JSON::PP->new->canonical->encode($v) if ref($v);
+            $v = "'$v" if "$v" =~ /\A(?:[\t\r\n]|\s*[=+\-@])/;
             $v =~ s/"/""/g;
-            return '"' . $v . '"';
+            return $v =~ /["\t\r\n\x{80}-\x{10ffff}]/ || index($v, $sep) >= 0 ? '"' . $v . '"' : $v;
         };
-        $bytes = encode_utf8(join("\r\n", join($sep, map { $cell->($_->{label}) } @columns),
-            map { my $r = $_; join($sep, map { $cell->($r->{$_->{id}}) } @columns) } @rows) . "\r\n");
+        $bytes = '';
+        my $append = sub ($line) {
+            my $chunk = encode_utf8($line . "\r\n");
+            $class->refuse(422, 'export_limit_exceeded', 'Export exceeds the byte limit.') if length($bytes) + length($chunk) > $spa->max_export_bytes;
+            $bytes .= $chunk;
+        };
+        $append->(join($sep, map { $cell->($_) } @headers));
+        for my $r (@rows) { $append->(join($sep, map { $cell->($r->{$_->{id}}) } @columns)) }
         $type = $format eq 'csv' ? 'text/csv; charset=utf-8' : 'text/tab-separated-values; charset=utf-8';
     }
     $class->refuse(422, 'export_limit_exceeded', 'Export exceeds the byte limit.') if length($bytes) > $spa->max_export_bytes;
     my $name = $body->{domainId} =~ s/[^a-zA-Z0-9_-]/_/gr;
     return {status => 200, body => $bytes, headers => {'Content-Type' => $type,
-        'Content-Disposition' => qq{attachment; filename="$name.$format"}}};
+        'Content-Disposition' => qq{attachment; filename="$name-export.$format"}}};
+}
+
+# Excel::Writer::XLSX spools its ZIP to a temporary file, then prints chunks
+# to this external handle. Refuse before a chunk can grow the output buffer.
+{
+    package Selecto::API::Spa::Wire::Buffer;
+    sub TIEHANDLE ($class, $state) { return bless $state, $class }
+    sub PRINT ($self, @chunks) {
+        for my $chunk (@chunks) {
+            Selecto::API::Spa::Wire->refuse(422, 'export_limit_exceeded', 'Export exceeds the byte limit.')
+                if length($self->{bytes}) + length($chunk) > $self->{maximum};
+            $self->{bytes} .= $chunk;
+        }
+        return 1;
+    }
+    sub CLOSE ($self) { return 1 }
 }
 
 1;
+
+=head1 NAME
+
+Selecto::API::Spa::Wire - internal HTTP-neutral SPA protocol operations
+
+=head1 DESCRIPTION
+
+Implements descriptor decoration, governed refresh and bounded materialized
+exports for L<Selecto::API::Spa>. Hosts use that public API. Native bounded
+query consumption protects database transfer; export budgets additionally count
+nested scalar cells, accumulated materialization and final encoded bytes.
+
+=cut

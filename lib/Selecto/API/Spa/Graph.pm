@@ -1,6 +1,7 @@
 package Selecto::API::Spa::Graph;
 
 use utf8;
+use 5.034;
 use Mojo::Base -base, -signatures;
 use JSON::PP ();
 use Digest::SHA qw(sha256_hex);
@@ -128,3 +129,14 @@ sub shape ($class, $entry, $request, $result) {
         defined($breakout) ? (seriesGroup => {field => $breakout, label => $entry->{fields}{$breakout}{label}, values => \@breaks}) : ()};
 }
 1;
+
+=head1 NAME
+
+Selecto::API::Spa::Graph - internal SPA graph shaping
+
+=head1 DESCRIPTION
+
+Decorates descriptors and shapes native analytical results for
+L<Selecto::API::Spa>. Hosts use that public API rather than this helper.
+
+=cut
