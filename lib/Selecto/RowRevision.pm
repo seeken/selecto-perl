@@ -45,6 +45,9 @@ sub govern {
     delete @{$meta}{qw(__selecto_row_revision __selecto_revision_target)};
     my $spec = $writes->{row_revision};
     my $has  = exists $meta->{row_revision};
+    Selecto::Error->throw('row_revision_upsert_unsupported',
+        'row revision governed upserts are not supported')
+      if $spec && $command->operation eq 'upsert';
     Selecto::Error->throw( 'invalid_row_revision',
         'row revisions require a declaration and an update or delete' )
       if $has && ( !$spec || $command->operation !~ /\A(?:update|delete)\z/ );

@@ -181,9 +181,16 @@ sub build {
 sub preview {
     my ( $class, $engine, $graph ) = @_;
     my ( $prepared, $contexts ) = $engine->_prepared_graph($graph);
-    $prepared =
-      Selecto::WriteRules->admit_graph( $engine, $prepared, $contexts )
-      if $prepared->{_requires_rules};
+    if ($prepared->{_requires_rules}) {
+        my $authority = grep {
+            my $rules=$contexts->{$_->{id}}{domain}->rules;
+            $_->{command}->operation ne 'insert'
+                || $rules && grep { @{$rules->applicable_paths($_, 'insert')} } qw(transaction evidence)
+        } @{$prepared->nodes};
+        Selecto::Error->throw('required_data_rule_pending',
+            'graph preview cannot establish protected stored rule authority') if $authority;
+        $prepared=Selecto::WriteRules->admit_graph($engine,$prepared,$contexts);
+    }
     $engine->adapter->_admit_plan_storage(
         [
             map  { $_->{command} }

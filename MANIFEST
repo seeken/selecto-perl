@@ -568,3 +568,5 @@ lib/Selecto/PostgreSQL/RuleCandidates.pm
 t/review_rules_shape.t
 t/pg_rule_candidates_live.t
 t/review_write_flags.t
+t/shared_case_parity.t
+t/fixtures/shared_case_parity_inputs_v1.json

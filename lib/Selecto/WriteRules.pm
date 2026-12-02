@@ -129,7 +129,7 @@ sub _check_storage {
       if grep {
         exists( $engine->domain->fields->{$_} )
           && lc( $engine->domain->fields->{$_} ) !~
-          /\A(?:integer|decimal|string|boolean|date)\z/
+          /\A(?:integer|decimal|string|text|boolean|date)\z/
       } keys %fields;
     my %types = map { ( $_ => lc( $engine->domain->fields->{$_} ) ) }
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;
@@ -146,7 +146,7 @@ sub _check_storage {
 }
 
 sub candidate {
-    my ( $class, $engine, $command ) = @_;
+    my ( $class, $engine, $command, $graph_child ) = @_;
     my $values = {};
     my $stored = 0;
     if ( $command->operation eq 'update' || $command->operation eq 'delete' ) {
@@ -164,6 +164,29 @@ sub candidate {
                 : undef
             ]
         );
+        if (!@$rows && $graph_child) {
+            # Diagnose a missing primary identity without replaying a write-once
+            # guard or hydrating another owner's candidate values.
+            my $primary=$engine->domain->primary_key;
+            my @keys=ref($primary) eq 'ARRAY' ? @$primary : ($primary);
+            my %keys=map { $_=>1 } @keys;
+            my @scan=($command->predicate);my %identity;
+            while (@scan) {
+                my $term=pop @scan;next unless blessed($term) && $term->isa('Selecto::Expression');
+                if ($term->kind eq 'and') {push @scan,@{$term->arguments->[0]};next}
+                next unless $term->kind eq 'eq';
+                my ($field,$value)=@{$term->arguments};
+                next unless $field->kind eq 'field' && $value->kind eq 'literal'
+                    && $keys{$field->arguments->[0]};
+                $identity{$field->arguments->[0]}=$term;
+            }
+            if (@keys && keys(%identity)==@keys) {
+                my $physical=$engine->all(Selecto::Query->new->select(@keys)
+                    ->where(Selecto::Expression->all(map {$identity{$_}} @keys))->limit(2))->{rows};
+                Selecto::Error->throw('ambiguous_candidate_identity',
+                    'child delta identity does not resolve a stored candidate') unless @$physical;
+            }
+        }
         Selecto::Error->throw( 'cardinality_mismatch',
             'candidate must resolve exactly one governed row' )
           unless @$rows == 1;
@@ -700,8 +723,19 @@ sub _admit_graph {
         _check_storage( $engine, $command,
             [ map { $_->{field} } @{ $node->{bindings} } ] )
           unless $node->{reference_only};
-        my ($candidate, $stored) = $class->candidate( $engine,
-            $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command );
+        my $candidate_command = $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command;
+        if ($command->operation eq 'upsert' && @{$node->{bindings}} && !defined($owner)) {
+            my $field=$node->{bindings}[0]{field};
+            my $target=$command->metadata->{conflict_target} // [];
+            _pending('generated-owner upserts require an owner-scoped conflict identity')
+                unless grep { $_ eq $field } @$target;
+            _pending('generated-owner upsert rules require a protected branch provider')
+                if $class->has_stored_rules($engine->domain,'upsert');
+            # The parent's new generated key cannot name an existing owned row.
+            # Only this owner-scoped conflict key establishes an insert candidate.
+            $candidate_command=$command->_with(operation=>'insert');
+        }
+        my ($candidate, $stored) = $class->candidate( $engine, $candidate_command, scalar @{$node->{bindings}} );
         my $relationships = $contexts->{$id}{relationships} // {};
         my %names         = map { ( $_ => 1 ) } keys %{ $children{$id} // {} },
           keys %{ $sets{$id} // {} };
@@ -788,7 +822,8 @@ sub _admit_graph {
                 my $key = $has_identity ? _key($domain, $identity, $child_values) : undef;
                 if ($child_command->operation eq 'upsert') {
                     my $target = $child_command->metadata->{conflict_target};
-                    my $conflict_key = _key($domain, $target, $child_values);
+                    my $conflict_values = !defined($owner_value) && !$stored ? {%$child_values,$child_key=>0} : $child_values;
+                    my $conflict_key = _key($domain, $target, $conflict_values);
                     Selecto::Error->throw('invalid_write_graph', 'collection delta addresses an identity more than once')
                         if $touched{'conflict:' . $conflict_key}++;
                 }

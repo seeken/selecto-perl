@@ -59,7 +59,8 @@ subtest 'collection actions use read anchors, exact generated identities and act
     my$e=engine(patch_domain(),$a);
     my$p=$e->plan_action({action=>'patch',target=>42,inputs=>{items=>[{op=>'update',id=>11,quantity=>4},{op=>'remove',id=>13},{op=>'add',product_id=>8,quantity=>3,client_id=>'temp'}]}});
     my$helper=Selecto::Write->new($e)->action('patch')->target(42)->inputs($p->inputs);
-    my$preview=$helper->preview->{statement};like $preview->{statements}[0]{sql},qr/\ASELECT /,'fluent action preview selects its read anchor';
+    my$loads=$a->{loads}//0;eval {$helper->preview};is $@->code,'required_data_rule_pending','stored-rule action preview refuses protected authority';
+    is $a->{loads}//0,$loads,'refused action preview does not hydrate or lock stored candidates';
     my$r=$helper->execute->{result};is $r->root->affected_rows,0,'fluent action retains native graph result and no synthetic root write';
     is "".$r->metadata->{identity_mapping}[0]{identity}{id},'9007199254740994','actual generated client identity remains exact';
     is $db->selectrow_array('SELECT reference FROM rule_write_orders WHERE id=42'),'prior','read anchor did not change stored root';

@@ -191,7 +191,7 @@ sub required_for {
     my ($class, $spec, $operation) = @_;
     return 0 if $operation eq 'delete';
     return 1 if ($operation eq 'insert' || $operation eq 'upsert') && _true($spec->{required});
-    return scalar grep { $_ eq $operation || $operation eq 'upsert' && $_ eq 'insert' }
+    return scalar grep { $_ eq $operation || $operation eq 'upsert' && ($_ eq 'insert' || $_ eq 'update') }
         @{ $spec->{required_on} // [] };
 }
 
@@ -338,13 +338,31 @@ sub _apply {
     my $assignments = $command->assignments;
     my $field_specs =
       ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
+    my $updates = [];
+    if ($operation eq 'upsert') {
+        $updates = _plain($metadata->{upsert_update_fields} // []);
+        _fail('invalid_write', 'upsert update fields must be an array of field identifiers')
+            unless ref($updates) eq 'ARRAY'
+            && !grep { !defined($_) || ref($_) || !/\A[A-Za-z_][A-Za-z0-9_]*\z/ } @$updates;
+    }
+    my %updates = map { $_ => 1 } @$updates;
+    if ( $operation ne 'delete' && !$options{reference_only} ) {
+        my @missing = sort grep {
+            my $field_spec = $field_specs->{$_};
+            my $required = ref($field_spec) eq 'HASH' && $class->required_for($field_spec, $operation);
+            my $field = $_;
+            $required && ($operation eq 'upsert' && grep({ $_ eq 'update' } @{ $field_spec->{required_on} // [] }) && !$updates{$field}
+                || !grep({ $_ eq $field } @{ $options{bound_fields} // [] }) && _missing( $assignments, $field,
+                scalar grep { $_ eq $field }
+                  _trusted_fields( $options{trusted_field} ) ));
+        } keys %$field_specs;
+        _fail(
+            'missing_required_write_fields',
+            'required write fields are missing',
+            fields => \@missing
+        ) if @missing;
+    }
     if ( $operation eq 'upsert' ) {
-        my $updates = _plain( $metadata->{upsert_update_fields} // [] );
-        _fail( 'invalid_write',
-            'upsert update fields must be an array of field identifiers' )
-          unless ref($updates) eq 'ARRAY'
-          && !grep { !defined($_) || ref($_) || !/\A[A-Za-z_][A-Za-z0-9_]*\z/ }
-          @$updates;
         for my $field (@$updates) {
             my $field_spec = $field_specs->{$field};
             next unless ref($field_spec) eq 'HASH';
@@ -358,21 +376,6 @@ sub _apply {
                 reason => $reason
             ) if defined $reason;
         }
-    }
-    if ( $operation ne 'delete' && !$options{reference_only} ) {
-        my @missing = sort grep {
-            my $field_spec = $field_specs->{$_};
-            my $required = ref($field_spec) eq 'HASH' && $class->required_for($field_spec, $operation);
-            my $field = $_;
-            $required && !grep({ $_ eq $field } @{ $options{bound_fields} // [] }) && _missing( $assignments, $field,
-                scalar grep { $_ eq $field }
-                  _trusted_fields( $options{trusted_field} ) );
-        } keys %$field_specs;
-        _fail(
-            'missing_required_write_fields',
-            'required write fields are missing',
-            fields => \@missing
-        ) if @missing;
     }
     if ( $operation ne 'delete' ) {
         for my $field ( sort keys %$assignments ) {

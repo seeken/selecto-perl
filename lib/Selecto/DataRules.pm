@@ -901,7 +901,7 @@ sub _outcome {
         disposition  => $disposition,
         code         => $code,
         message      => defined($code)
-        ? ( $message->{default} // $MESSAGES{$code} // 'rule failed' )
+        ? ( ($disposition eq 'failed' ? $message->{default} : undef) // $MESSAGES{$code} // 'rule failed' )
         : undef,
         message_key => $message->{key},
         details     => {}

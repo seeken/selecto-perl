@@ -688,7 +688,7 @@ sub _select_execution_case {
         'action execution cases must be a non-empty list' )
       unless ref($cases) eq 'ARRAY' && @$cases;
 
-    my @matches = grep { _condition_matches( $_->{when}, $inputs ) } @$cases;
+    my @matches = grep { !exists($_->{when}) || _condition_matches( $_->{when}, $inputs ) } @$cases;
     Selecto::Error->throw( 'action_execution_case_not_found',
         'normalized action inputs do not select an execution case' )
       unless @matches;
