@@ -88,39 +88,13 @@ sub evaluate_host_candidate {
                         $candidate, $engine->limits, 'evaluation_limit',
                         'rule subject'
                     );
-                    $values = _typed_subject( $engine, $values );
-                    my $rules = $engine->domain->rules;
-                    return {
-                        schema      => 'selecto.rule_evaluation_result.v1',
-                        disposition => 'passed',
-                        values      => $values,
-                        outcomes    => [],
-                        obligations => []
-                    } unless $rules;
-                    my ( @outcomes, @obligations );
-                    my $any_stage = 0;
-                    for my $stage (qw(candidate transaction evidence)) {
-                        my $paths = $rules->applicable_paths( $stage,
-                            $command->operation );
-                        next unless @$paths;
-                        $any_stage = 1;
-                        my $res = $class->evaluate(
-                            $rules, $stage, $command->operation, $values,
-                            domain        => $engine->domain,
-                            return_result => 1,
-                            (
-                                $stage eq 'transaction'
-                                ? (
-                                    authoritative_transaction =>
-                                      $options{in_transaction} ? 1 : 0
-                                  )
-                                : ()
-                            ),
-                        );
-                        $values = $res->{values};
-                        push @outcomes,    @{ $res->{outcomes}    // [] };
-                        push @obligations, @{ $res->{obligations} // [] };
-                    }
+                    my ( $normalized, $outcomes, $obligations ) =
+                      $class->_stored_values( $engine, $command, $values,
+                        authoritative_transaction => $options{in_transaction} ? 1 : 0 );
+                    $values = $normalized;
+                    my @outcomes = @$outcomes;
+                    my @obligations = @$obligations;
+                    my $any_stage = @outcomes || @obligations;
                     my $disposition =
                       $any_stage
                       && @outcomes
@@ -662,29 +636,56 @@ sub _prepare_submitted {
     return $command;
 }
 
+# Both persistence paths share stage ordering, scalar conversion and the final
+# candidate recheck. Only native execution can project through protected storage;
+# a host supplies and owns its complete prospective storage values.
+sub _stored_values {
+    my ( $class, $engine, $command, $values, %options ) = @_;
+    my $rules = $engine->domain->rules;
+    my $project = sub {
+        my ($subject) = @_;
+        $subject = _typed_subject( $engine, $subject );
+        $subject = $engine->adapter->rule_project_subject( $command, $subject )
+          if $options{native_projection}
+          && $engine->adapter->can('rule_project_subject');
+        return $subject;
+    };
+    $values = $project->($values);
+    return ( $values, [], [] ) unless $rules;
+    my ( @outcomes, @obligations );
+    for my $stage (qw(candidate transaction evidence)) {
+        next unless @{ $rules->applicable_paths( $stage, $command->operation ) };
+        my $result = $class->evaluate(
+            $rules, $stage, $command->operation, $values,
+            domain => $engine->domain, projected => 1, return_result => 1,
+            authoritative_transaction => $options{authoritative_transaction},
+        );
+        $values = $result->{values};
+        push @outcomes, @{ $result->{outcomes} };
+        push @obligations, @{ $result->{obligations} };
+    }
+    $values = $project->($values);
+    if ( @{ $rules->applicable_paths( 'candidate', $command->operation ) } ) {
+        my $result = $class->evaluate(
+            $rules, 'candidate', $command->operation, $values,
+            domain => $engine->domain, projected => 1, test_only => 1,
+            return_result => 1,
+        );
+        $values = $result->{values};
+        my %final = map { $_->{binding_id} => $_ } @{ $result->{outcomes} };
+        @outcomes = map { $final{$_->{binding_id}} // $_ } @outcomes;
+    }
+    return ( $values, \@outcomes, \@obligations );
+}
+
 sub _normalize {
     my ( $class, $engine, $command, $values ) = @_;
     my $rules = $engine->domain->rules;
     return ( $command, _typed_subject( $engine, $values ) ) unless $rules;
     my $before = Selecto::DataRules::_copy_plain( $values, $engine->limits,
         'evaluation_limit', 'rule subject' );
-    $values = _typed_subject( $engine, $values );
-    $values = $engine->adapter->rule_project_subject( $command, $values )
-      if $engine->adapter->can('rule_project_subject');
-    $values = $class->evaluate(
-        $rules, $_, $command->operation, $values,
-        domain    => $engine->domain,
-        projected => 1
-    ) for qw(candidate transaction evidence);
-    $values = _typed_subject( $engine, $values );
-    $values = $engine->adapter->rule_project_subject( $command, $values )
-      if $engine->adapter->can('rule_project_subject');
-    $values = $class->evaluate(
-        $rules, 'candidate', $command->operation, $values,
-        domain    => $engine->domain,
-        test_only => 1,
-        projected => 1
-    );
+    ($values) = $class->_stored_values( $engine, $command, $values,
+        native_projection => 1, authoritative_transaction => 1 );
     my $assignments = $command->assignments;
 
     for my $field ( keys %$values ) {

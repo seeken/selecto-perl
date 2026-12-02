@@ -610,4 +610,54 @@ sub memory_sqlite {
     );
 }
 
+subtest 'host candidate rechecks rules after later stage normalization' => sub {
+    my ($dbh, $adapter) = memory_sqlite();
+    $dbh->do('ALTER TABLE boxes ADD COLUMN peer TEXT');
+    my $raw = boxes_domain_spec();
+    delete $raw->{writes}{relationships};
+    push @{$raw->{source}{fields}}, 'peer';
+    $raw->{source}{columns}{peer} = {type => 'string'};
+    $raw->{writes}{fields}{peer} = {insertable => JSON::PP::true};
+    $raw->{rules} = {
+        schema => 'selecto.data_rules.v1',
+        definitions => {
+            same => {version => 1, test => {op => 'value.compare_path', path => ['peer'], comparison => 'eq'},
+                     message => {default => 'Box labels must match.'}},
+            present => {version => 1, test => {op => 'text.nonblank'}},
+        },
+        normalizers => {lower => {version => 1, steps => [{op => 'text.lowercase', profile => 'ascii_v1'}]}},
+        bindings => {
+            same => {subject => {scope => 'candidate', path => ['label']}, operations => ['insert'], rule => {id => 'same', version => 1}},
+            lower_peer => {subject => {scope => 'transaction', path => ['peer']}, operations => ['insert'],
+                rule => {id => 'present', version => 1}, normalizer => {id => 'lower', version => 1}},
+        },
+    };
+    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $adapter);
+    my $command = $engine->write_command(operation => 'insert', assignments => {label => 'ABC', peer => 'ABC'});
+    my $native = caught(sub { $engine->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => $command}])) });
+    is(ref($native) ? $native->code : "$native", 'data_rule_failed', 'native graph rejects comparison invalidated by transaction normalization');
+    my $host = caught(sub { $engine->evaluate_host_candidate(command => $command,
+        candidate => {label => 'ABC', peer => 'ABC'}, in_transaction => 1) });
+    is(ref($host) ? $host->code : "$host", 'data_rule_failed', 'host rejects the same final candidate');
+    is_deeply(ref($host) ? $host->details : {}, ref($native) ? $native->details : {}, 'host preserves native final failure outcomes and message');
+};
+
+subtest 'host candidate decimal rules match native stored scalar evaluation' => sub {
+    my ($dbh, $adapter) = memory_sqlite();
+    $dbh->do('ALTER TABLE boxes ADD COLUMN amount NUMERIC');
+    my $raw = boxes_domain_spec();
+    delete $raw->{writes}{relationships};
+    push @{$raw->{source}{fields}}, 'amount';
+    $raw->{source}{columns}{amount} = {type => 'decimal'};
+    $raw->{writes}{fields}{amount} = {insertable => JSON::PP::true, rules => [{gte => '0.1'}]};
+    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $adapter);
+    my $command = $engine->write_command(operation => 'insert', assignments => {label => 'Box', amount => '0.25'});
+    my $native = caught(sub { $engine->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => $command}])) });
+    ok(!$native, 'native graph admits the decimal');
+    my $host;
+    my $error = caught(sub { $host = $engine->evaluate_host_candidate(command => $command, candidate => {label => 'Box', amount => '0.25'}) });
+    ok(!$error, 'host admits the same decimal') or diag "$error";
+    is($host ? $host->{disposition} : undef, 'passed', 'decimal host result passes');
+};
+
 done_testing;

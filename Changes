@@ -1,4 +1,6 @@
 Revision history for Selecto
+    - Share stored-stage normalization and final candidate rechecks between
+      host evaluation and native writes, including projected decimal rules.
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
     - Enforce Data Rules on host-persisted writes: both Selecto::Engine->write_command
