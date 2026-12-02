@@ -1,4 +1,5 @@
 package Selecto::Telemetry::OpenTelemetry;
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -48,7 +49,7 @@ sub _context {
 sub observe {
     my ( $self, $r ) = @_;
     if ( $r->record_type eq 'metric' ) {
-        $self->{metric}->($r) if $self->{metric};
+        Selecto::DieScope::host($self->{metric}, $r) if $self->{metric};
         return;
     }
     return unless $r->record_type eq 'span';

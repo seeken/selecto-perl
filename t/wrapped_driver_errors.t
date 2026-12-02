@@ -7,11 +7,9 @@ use lib 't/lib';
 use TestSelecto;
 use Selecto;
 
-# A minimal subclass of the recognized string wrapper: no tracing, rendering,
-# or exception implementation is needed by normalization.
+# A framework-independent host string wrapper; core must not recognize it.
 {
     package WrappedDriver::Exception;
-    our @ISA = ('Mojo::Exception');
     use overload '""' => sub { $_[0]->message }, fallback => 1;
     sub new { bless {message => $_[1]}, $_[0] }
     sub message { $_[0]{message} }
@@ -106,12 +104,13 @@ for my $case (@cases) {
         my $text = $dbh->{failure_text};
         my $bare = $adapter->normalize_error($text);
         is $bare->code, $code, 'bare driver error has the expected stable code';
-        my $error = $adapter->normalize_error(wrapped('WrappedDriver::Exception', $text));
-        is eval { $error->code }, $bare->code, 'hook-wrapped driver error has the same code';
-        is eval { $error->message }, $bare->message, 'same public message';
-        is_deeply scalar(eval { $error->details }), $bare->details, 'same structured details';
-        is $error->details->{sqlstate}, '57014', 'cancellation keeps SQLSTATE'
-            if $state eq '57014' && eval { $error->isa('Selecto::Error') };
+        my $host_wrapper = wrapped('WrappedDriver::Exception', $text);
+        my $error = $adapter->normalize_error($host_wrapper);
+        if ($backend eq 'Selecto::Adapter') {
+            is $error->code, 'query_error', 'base keeps its foreign-object contract';
+        } else {
+            is refaddr($error), refaddr($host_wrapper), 'preexisting host wrapper is never reclassified';
+        }
 
         return if $backend eq 'Selecto::Adapter';
 
@@ -132,7 +131,7 @@ for my $case (@cases) {
             my $a = adapter($backend, $other);
             $alter->($other);
             my $host = wrapped('WrappedDriver::Exception', $text);
-            is refaddr($a->normalize_error($host)), refaddr($host), 'recognized host wrapper needs matching current driver evidence';
+            is refaddr($a->normalize_error($host)), refaddr($host), 'host wrapper identity does not depend on driver evidence';
         }
         my $host = wrapped('WrappedDriver::Exception', "host callback mentions $text");
         is refaddr($adapter->normalize_error($host)), refaddr($host), 'a mention of driver text is not a driver failure';
@@ -146,9 +145,13 @@ subtest 'real string wrapper under a die hook' => sub {
         my $dbh = handle($driver, $state, $errno, $message);
         my $a = adapter($backend, $dbh);
         my $bare = $a->normalize_error($dbh->{failure_text});
-        my $e = $a->normalize_error(wrapped('Mojo::Exception', $dbh->{failure_text}));
-        is eval { $e->code }, $bare->code, "$backend $state/$errno stable code";
-        is_deeply scalar(eval { $e->details }), $bare->details, 'same details';
+        my $host = wrapped('Mojo::Exception', $dbh->{failure_text});
+        my $e = $a->normalize_error($host);
+        if ($backend eq 'Selecto::Adapter') {
+            is $e->code, 'query_error', 'base foreign error contract unchanged';
+        } else {
+            is refaddr($e), refaddr($host), "$backend preserves real host wrapper despite stale driver evidence";
+        }
     }
 };
 

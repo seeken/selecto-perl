@@ -1,5 +1,6 @@
 package Selecto::Document::Engine;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -53,6 +54,8 @@ sub all {
     my ( $self, $plan ) = @_;
     return $self->{adapter}->execute_query( $self->compile($plan) );
 }
+
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub { exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : undef }, qw(compile all));
 
 1;
 

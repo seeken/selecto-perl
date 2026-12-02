@@ -1,5 +1,6 @@
 package Selecto::Query;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -646,7 +647,7 @@ sub with_cte {
     if ( ref($domain) eq 'CODE' ) {
         my $owner = Selecto::QueryBinding->owner($self);
         $owner->assert_domain_identity if $owner;
-        $query = $domain->($owner);
+        $query = Selecto::DieScope::host($domain, $owner);
         my $child_owner =
              blessed($query)
           && UNIVERSAL::isa( $query, __PACKAGE__ )

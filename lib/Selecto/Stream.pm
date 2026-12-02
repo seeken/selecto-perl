@@ -1,5 +1,6 @@
 package Selecto::Stream;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -50,7 +51,7 @@ sub _next_unobserved {
           if !@row && eval { $self->{sth}->err };
         $available = @row ? 1 : 0;
         if ($available) {
-            my $decode = sub { [ map { $self->{decode}->($row[$_], $self->{types}[$_]) } 0 .. $#row ] };
+            my $decode = sub { [ map { Selecto::DieScope::host($self->{decode}, $row[$_], $self->{types}[$_]) } 0 .. $#row ] };
             if ($self->{_telemetry_parent}) {
                 $decoded = Selecto::Telemetry->current_telemetry->run(transform=>{},$decode);
             } else { $decoded = $decode->(); }
@@ -60,8 +61,8 @@ sub _next_unobserved {
     if ( !$ok ) {
 
         # Normalize before close, which clears the handle's SQLSTATE.
-        my $error = $self->{normalize_error}->($@);
-        $self->{on_failure}->($error) if $self->{on_failure};
+        my $error = Selecto::DieScope::host($self->{normalize_error}, $@);
+        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
 
         # A primary exception keeps its identity even if finishing also fails.
         # close quarantines the connection before reporting that second error.
@@ -93,7 +94,7 @@ sub _close_unobserved {
     delete $self->{sth};
     $self->{closed} = 1;
     if ( defined $error ) {
-        $self->{on_failure}->($error) if $self->{on_failure};
+        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
         die $error;
     }
     return $self;
@@ -138,6 +139,15 @@ sub DESTROY {
     return if eval { $self->close; 1 };
     warn "Selecto stream abandoned: statement cleanup failed\n";
 }
+
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub {
+    return ($_[0]{dbh}, $_[0]{sth})
+        if ref($_[0]) && $_[0]->isa('Selecto::Stream');
+    return (ref($_[0]) ? $_[0] : (), ref($_[1]) ? $_[1] : ());
+}, qw(
+    new next close _finish_statement
+));
 
 1;
 

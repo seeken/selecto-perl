@@ -1,5 +1,6 @@
 package Selecto::MySQLFamily;
 
+use Selecto::DieScope ();
 use Mojo::Base 'Selecto::SQL';
 use Selecto::Error                ();
 use Selecto::Identifier           ();
@@ -2469,7 +2470,6 @@ sub _compile_write_predicate {
 # never reported.
 sub normalize_error {
     my ( $self, $error ) = @_;
-    $error = $self->_unwrap_driver_error($error);
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
@@ -5005,6 +5005,12 @@ sub execute_transaction {
     return $self->_with_verified_session( 1,
         sub { $self->SUPER::execute_transaction(@arguments) } );
 }
+
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub { exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
+    supports compile stream_query normalize_error insert_admission_storage execute_query
+    execute_write_unsafe execute_batch_unsafe execute_graph_unsafe execute_transaction
+));
 
 1;
 

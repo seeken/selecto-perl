@@ -1,5 +1,6 @@
 package Selecto::DuckDB;
 
+use Selecto::DieScope ();
 use Mojo::Base 'Selecto::SQL';
 use DBI                       qw(SQL_VARCHAR);
 use Scalar::Util              qw(blessed refaddr);
@@ -1095,7 +1096,6 @@ sub _refusal_error {
 
 sub normalize_error {
     my ( $self, $error ) = @_;
-    $error = $self->_unwrap_driver_error($error);
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
@@ -1841,6 +1841,12 @@ sub _savepoint_transaction {
 'DuckDB has no savepoints; inside an open transaction use transaction_mode external',
     );
 }
+
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub { exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
+    supports normalize_error execute_query stream_query execute_write_unsafe
+    execute_batch_unsafe execute_graph_unsafe
+));
 
 1;
 

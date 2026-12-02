@@ -1,5 +1,6 @@
 package Selecto::SQL;
 
+use Selecto::DieScope ();
 use Mojo::Base 'Selecto::Adapter';
 use JSON::PP                      ();
 use Cpanel::JSON::XS              ();
@@ -59,7 +60,7 @@ sub with_db_context {
       unless ref($work) eq 'CODE';
     my $checked = Selecto::DBContext->validate($self, $context);
     local $self->{_selecto_db_context} = $checked;
-    return $work->();
+    return Selecto::DieScope::host($work);
 }
 
 sub _execution_db_context {
@@ -2325,7 +2326,7 @@ sub stream_query {
 # Dialect hook: the per-cell decoder a stream applies.
 sub _stream_decoder {
     my ($self) = @_;
-    return sub { return $self->_decode(@_); };
+    return Selecto::DieScope::library_callback(sub { return $self->_decode(@_); });
 }
 
 sub _query_transport_sql { return $_[0]->_statement_sql( $_[1]->sql ); }
@@ -6636,8 +6637,8 @@ sub _handler_transaction {
     my ( $self, $handler, $operation ) = @_;
     my ( $ran,  $value,   $failure )   = (0);
     my $handled = eval {
-        $handler->(
-            sub {
+        Selecto::DieScope::host($handler,
+            Selecto::DieScope::library_callback(sub {
                 $ran = 1;
                 my $ok = eval {
                     Selecto::Error->throw(
@@ -6656,7 +6657,7 @@ sub _handler_transaction {
                 die $failure  unless $ok;
                 return $value;
             }
-        );
+        ));
         1;
     };
     my $handler_error = $@;
@@ -7040,6 +7041,16 @@ sub _logical_affected_rows { return $_[2]; }
 sub _column_types { return (); }
 
 sub _decode { return $_[1]; }
+
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub { ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
+    new with_db_context query_budget_supported begin_query_budget compile
+    compile_assignment_value compile_foreign_key_guards append_returning
+    related_collection_value_sql rollback_transaction undo_failed execute_query
+    bounded_stream_supported stream_query preview_write execute_write execute_batch
+    execute_graph execute_transaction execute_write_unsafe execute_batch_unsafe
+    execute_graph_unsafe insert_admission_storage
+));
 
 1;
 

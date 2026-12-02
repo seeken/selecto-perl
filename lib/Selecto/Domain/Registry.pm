@@ -1,5 +1,6 @@
 package Selecto::Domain::Registry;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -31,7 +32,7 @@ sub define {
         'domain registry DSL requires a domains callback' )
       unless CORE::ref($callback) eq 'CODE';
     my $registry = $class->new(%args);
-    $callback->($registry);
+    Selecto::DieScope::host($callback, $registry);
     return $registry;
 }
 
@@ -109,7 +110,7 @@ sub resolve {
     my ( $result, $ok );
     {
         local $@;
-        $ok = eval { $result = $provider->( $id, dclone($context) ); 1 };
+        $ok = eval { $result = Selecto::DieScope::host($provider, $id, dclone($context)); 1 };
     }
     Selecto::Error->throw(
         'domain_registry_failed',

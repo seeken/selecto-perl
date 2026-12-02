@@ -1,5 +1,6 @@
 package Selecto::PostgreSQL::Stream;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -115,7 +116,7 @@ sub _next_unobserved {
     return undef if $self->{closed};
     unless ( eval { $self->{adapter}->_assert_connection_usable; 1 } ) {
         my $error = $@;
-        $self->{on_failure}->($error) if $self->{on_failure};
+        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
         eval { $self->_finish(0) };
         die $error;
     }
@@ -147,7 +148,7 @@ sub _next_unobserved {
     # (Read first, the failure before the handle's state: an eval resets $@, and
     # the cleanup clears the handle's error.)
         my $error = $self->{adapter}->normalize_error($@);
-        $self->{on_failure}->($error) if $self->{on_failure};
+        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
         my $state = eval { $self->{dbh}->state } // '';
         $self->_finish( 0, $state );
         die $error;
@@ -174,7 +175,7 @@ sub _close_unobserved {
     $self->_refuse_host_state;
     my $error = $self->_finish(1);
     if ( defined $error ) {
-        $self->{on_failure}->($error) if $self->{on_failure};
+        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
         die $error;
     }
     return $self;
@@ -191,7 +192,7 @@ sub _refuse_host_state {
         1;
     } ? undef : $@;
     return unless defined $refused;
-    $self->{on_failure}->($refused) if $self->{on_failure};
+    Selecto::DieScope::host($self->{on_failure}, $refused) if $self->{on_failure};
     $self->_finish(0);
     die $refused;
 }
@@ -334,6 +335,14 @@ sub DESTROY {
           && $error->can('message') ? $error->message : 'cleanup failed' )
       . "\n";
 }
+
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub {
+    return ($_[0]{dbh}, $_[0]{sth}) if ref($_[0]);
+    return {@_[1 .. $#_]}->{adapter}{dbh};
+}, qw(
+    new next close
+));
 
 1;
 

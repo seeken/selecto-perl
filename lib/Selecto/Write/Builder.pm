@@ -1,5 +1,6 @@
 package Selecto::Write::Builder;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -360,7 +361,7 @@ sub _dispatch {
         $i -= 2;
     }
     return $s->{engine}->adapter->with_db_context($context,
-      sub { $self->_dispatch($phase, @options) }) if $has_context;
+      Selecto::DieScope::library_callback(sub { $self->_dispatch($phase, @options) })) if $has_context;
     require Selecto::Write::Session;
     return Selecto::Write::Session->attempt( $s->{engine},
         sub { $self->_dispatch_operation( $phase, @options ) } );

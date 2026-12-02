@@ -1,5 +1,6 @@
 package Selecto::Importer;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -853,7 +854,7 @@ sub _preview_row ( $self, $row, $configuration, $key_set, $trusted, $resolver )
     my $match_result = { matches => [] };
     if ( !@errors ) {
         my $ok = eval {
-            $match_result = $resolver->( \%key_values, $key_set, $row );
+            $match_result = Selecto::DieScope::host($resolver, \%key_values, $key_set, $row);
             1;
         };
         if    ( !$ok ) { push @errors, _error_hash( $@, undef ); }

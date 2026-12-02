@@ -1,4 +1,5 @@
 package Selecto::Domain::Choices;
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -361,7 +362,7 @@ sub _resolved {
     # The resolver is an explicit trusted host argument. It receives an isolated
     # request. Native results may explicitly provide their own request, matching
     # the host-provider contract; otherwise the canonical request is attached.
-    my $result = $resolver->( _copy($request) );
+    my $result = Selecto::DieScope::host($resolver, _copy($request));
     my $outcome;
     if (
         ref($result) eq 'ARRAY'

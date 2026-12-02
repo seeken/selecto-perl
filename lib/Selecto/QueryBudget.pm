@@ -1,5 +1,6 @@
 package Selecto::QueryBudget;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -138,7 +139,7 @@ sub begin {
                 $interval,
                 sub {
                     return 1 if _now() >= $deadline;
-                    return $callback ? $callback->() : 0;
+                    return $callback ? Selecto::DieScope::host($callback) : 0;
                 }
             );
         }
@@ -320,7 +321,7 @@ sub install_restore {
     Selecto::Error->throw( 'invalid_query_budget',
         'restore must be a callback' )
       unless ref($callback) eq 'CODE';
-    $self->{restore} = $callback;
+    $self->{restore} = sub { Selecto::DieScope::host($callback, @_) };
     return $self;
 }
 
@@ -328,7 +329,7 @@ sub install_rearm {
     my ( $self, $callback ) = @_;
     Selecto::Error->throw( 'invalid_query_budget', 'rearm must be a callback' )
       unless ref($callback) eq 'CODE';
-    $self->{rearm} = $callback;
+    $self->{rearm} = sub { Selecto::DieScope::host($callback, @_) };
     return $self;
 }
 
@@ -449,6 +450,14 @@ sub DESTROY {
           && $error->can('message') ? $error->message : 'restore failed' )
       . "\n";
 }
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub {
+    my $owner = ref($_[0]) ? $_[0] : $_[1];
+    return ref($owner) && exists($owner->{dbh}) ? $owner->{dbh} : undef;
+}, qw(
+    supported begin before_blocking close
+));
+
 1;
 
 __END__

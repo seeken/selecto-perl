@@ -1,5 +1,6 @@
 package Selecto::FieldPolicy;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -282,7 +283,7 @@ sub _decision ( $self, $capability, $phase, $field, $operation, $args, $budget )
         },
         label => 'field policy capability request'
     );
-    my $decision = $self->authorize->(
+    my $decision = Selecto::DieScope::host($self->authorize,
         {
             capability => _scalar($capability),
             phase      => $phase,

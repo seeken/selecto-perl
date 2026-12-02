@@ -1,4 +1,5 @@
 package Selecto::Telemetry;
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -220,8 +221,7 @@ sub _deliver {
     local $@;
     local $!;
     eval {
-        $self->{observer}
-          ->( Selecto::Telemetry::Record->_snapshot( $record, $owned ),
+        Selecto::DieScope::host($self->{observer}, Selecto::Telemetry::Record->_snapshot( $record, $owned ),
             $phase // $record->{record_type} );
         1;
     };
@@ -688,7 +688,7 @@ sub validated {
     my ( $s, $intent, $host ) = @_;
     if ( ref($host) eq 'CODE' ) {
         local $@;
-        $host = eval { $host->() }
+        $host = eval { Selecto::DieScope::host($host) }
     }
     $s->{audit_intent} = $intent;
     $s->{audit_host}   = $host;
@@ -738,7 +738,7 @@ sub _audit_attempt {
     }
     local $@;
     eval {
-        $sink->( Selecto::Telemetry::_immutable( Storable::dclone($r) ) );
+        Selecto::DieScope::host($sink, Selecto::Telemetry::_immutable( Storable::dclone($r) ) );
         1;
     }
 }

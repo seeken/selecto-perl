@@ -579,3 +579,5 @@ t/fixtures/data_rules/refusals.cases.json
 t/fixtures/data_rules/result.cases.json
 t/fixtures/data_rules/shape.cases.json
 t/wrapped_driver_errors.t
+lib/Selecto/DieScope.pm
+t/die_scope.t

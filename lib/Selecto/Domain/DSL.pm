@@ -1,5 +1,6 @@
 package Selecto::Domain::DSL;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -21,7 +22,7 @@ sub define {
         'overlay DSL requires a callback' )
       unless ref($callback) eq 'CODE';
     my $dsl = $class->new;
-    $callback->($dsl);
+    Selecto::DieScope::host($callback, $dsl);
     return $dsl->overlay;
 }
 

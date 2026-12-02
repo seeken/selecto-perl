@@ -1,5 +1,6 @@
 package Selecto::Engine;
 
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -5089,6 +5090,15 @@ sub _relationship_policy {
           ( $owned_sync && keys(%modes) == 1 && $modes{full_set} ) ? 1 : 0
     };
 }
+
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub {
+    return undef unless ref($_[0]) && $_[0]{adapter};
+    return exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : undef;
+}, qw(
+    _attempt_operation preflight_write read_domain plan_action action_command
+    grant_action governed_write
+));
 
 1;
 

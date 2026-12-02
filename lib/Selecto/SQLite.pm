@@ -1,5 +1,6 @@
 package Selecto::SQLite;
 
+use Selecto::DieScope ();
 use Mojo::Base 'Selecto::SQL';
 use Selecto::Error                ();
 use Selecto::Statement            ();
@@ -16,7 +17,6 @@ Hash::Util::FieldHash::fieldhash( my %STREAM_QUERY_ONLY );
 
 sub normalize_error {
     my ( $self, $error ) = @_;
-    $error = $self->_unwrap_driver_error($error);
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
@@ -38,6 +38,29 @@ sub _begin_transaction {
       unless $self->{_selecto_row_revision_transaction};
     local $self->dbh->{sqlite_use_immediate_transaction} = 1;
     return $self->SUPER::_begin_transaction;
+}
+
+# DBD::SQLite can restore DBI AutoCommit after a failed deferred-constraint
+# COMMIT while SQLite still has the transaction open. End only that proven
+# native transaction; the generic DBI rollback would treat AutoCommit as idle.
+sub _rollback_transaction {
+    my ($self) = @_;
+    my $dbh = $self->dbh;
+    return $self->SUPER::_rollback_transaction
+        unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'SQLite'
+            && $dbh->{AutoCommit} && !$dbh->sqlite_get_autocommit };
+    return if eval {
+        local $dbh->{PrintError} = 0;
+        local $dbh->{RaiseError} = 1;
+        defined($dbh->do('ROLLBACK'))
+            or die Selecto::SQL::_dbi_error($dbh, 'database rollback failed');
+        1;
+    };
+    Selecto::Adapter::_quarantine_handle($dbh);
+    eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+    Selecto::Error->throw('transaction_state_unsafe',
+        'the write could not be rolled back: the connection was closed',
+        {state => 'unknown', reason => 'session_not_restored'});
 }
 
 sub _row_revision_value_sql {
@@ -1747,6 +1770,16 @@ sub close {
     die $@     unless $restored;
     return $self;
 }
+
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods('Selecto::SQLite', sub { exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
+    normalize_error write_capabilities feature_inventory ownership_storage rule_candidate_storage preview_write
+    rule_project_subject bounded_result_statement insert_admission_storage supports
+    admit_parameters bounded_stream_supported execute_query execute_query_unsafe
+    stream_query explain_query introspect_schema
+));
+
+Selecto::DieScope::wrap_methods('Selecto::SQLite::Stream', sub { ($_[0]{dbh}, $_[0]{sth}) }, qw(next close));
 
 1;
 

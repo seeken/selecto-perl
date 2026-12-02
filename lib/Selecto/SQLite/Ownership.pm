@@ -1,4 +1,5 @@
 package Selecto::SQLite::Ownership;
+use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -316,4 +317,9 @@ sub plan_storage {
     }
     return 1;
 }
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub { exists($_[1]{dbh}) ? $_[1]{dbh} : undef }, qw(
+    table verify rules_storage rowid_alias plan_storage
+));
+
 1;

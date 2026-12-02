@@ -1,5 +1,6 @@
 package Selecto::PostgreSQL;
 
+use Selecto::DieScope ();
 use Mojo::Base 'Selecto::SQL';
 use Hash::Util::FieldHash ();
 use JSON::PP              ();
@@ -680,7 +681,6 @@ sub insert_admission_storage {
 
 sub normalize_error {
     my ( $self, $error ) = @_;
-    $error = $self->_unwrap_driver_error($error);
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.
@@ -2571,6 +2571,15 @@ for my $method (
         return $self->$inherited(@args);
     };
 }
+
+# Suspend host die hooks at every database-facing entry, before any preflight.
+Selecto::DieScope::wrap_methods(__PACKAGE__, sub { ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
+    new edit_transaction_identity bounded_stream_supported bounded_direct_supported
+    scalar_column_statement prepare_read_values stream_query bounded_result_statement
+    insert_admission_storage normalize_error supports execute_query
+    projection_sum_statement rule_lock_relation rule_candidate_storage
+    rule_project_subject
+));
 
 1;
 
