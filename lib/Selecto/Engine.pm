@@ -757,6 +757,28 @@ sub query_filters {
 # All database entry points share transaction failure ownership. Pure metadata
 # getters/builders keep their existing surface and do not acquire a connection.
 sub _attempt_operation {
+    my ($self, $method, @args) = @_;
+    return $self->_attempt_operation_unscoped($method, @args)
+      unless $method =~ /\A_(?:all|stream|projection_sum|execute_write|execute_batch|execute_graph|execute_action|transaction)_operation\z/;
+    my $offset = $method eq '_projection_sum_operation' ? 2 : 1;
+    my $context = $self->adapter->{_selecto_db_context};
+    for (my $i = $offset; $i + 1 < @args; $i += 2) {
+        next if ref($args[$i]) || $args[$i] ne 'db_context';
+        $context = $args[$i + 1];
+        splice @args, $i, 2;
+        last;
+    }
+    require Selecto::DBContext;
+    $context = Selecto::DBContext->validate($self->adapter, $context);
+    Selecto::DBContext->bind_tenant($self->adapter, $context,
+        $self->{scope}{tenant} // ($self->{tenant_context} // {})->{tenant_id});
+    local $self->adapter->{_selecto_db_context} = $context;
+    local $self->adapter->{_selecto_db_tenant} = $self->{scope}{tenant}
+      // ($self->{tenant_context} // {})->{tenant_id};
+    return $self->_attempt_operation_unscoped($method, @args);
+}
+
+sub _attempt_operation_unscoped {
     my ( $self, $method, @args ) = @_;
     require Selecto::Write::Session;
     if ($self->{telemetry} || $Selecto::Telemetry::SCOPE) {
@@ -857,6 +879,8 @@ sub _compile_admitted_query {
     $self->assert_domain_identity;
     return $statement;
 }
+
+sub execute { my $self = shift; return $self->all(@_); }
 
 sub all {
     my $self = shift;

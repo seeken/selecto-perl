@@ -820,3 +820,5 @@ and reject use of the callback's engine after that scope ends.
 Explorer also provides transport-neutral `prepare` and `execute_prepared` methods
 for MCP and other trusted hosts. They share HTTP's normalizer, planner, features
 publication and response encoding; see [Explorer planning](docs/explorer-query.md#transport-neutral-planning-for-mcp).
+
+Added declared transaction-local database row-policy context for PostgreSQL reads, streams and governed writes; unsupported adapters refuse context. See docs/db_context.md.

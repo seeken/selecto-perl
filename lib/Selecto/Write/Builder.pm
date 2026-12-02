@@ -350,6 +350,13 @@ sub _command {
 sub _dispatch {
     my ( $self, $phase, @options ) = @_;
     my $s = _record($self);
+    for (my $i = 0; $i + 1 < @options; $i += 2) {
+        next if ref($options[$i]) || $options[$i] ne 'db_context';
+        my $context = $options[$i + 1];
+        splice @options, $i, 2;
+        return $s->{engine}->adapter->with_db_context($context,
+          sub { $self->_dispatch($phase, @options) });
+    }
     require Selecto::Write::Session;
     return Selecto::Write::Session->attempt( $s->{engine},
         sub { $self->_dispatch_operation( $phase, @options ) } );
@@ -392,7 +399,7 @@ sub _dispatch_operation {
                 }
             );
         }
-        return $s->{engine}->execute_graph($command)->nodes->{child};
+        return $s->{engine}->execute_graph($command, @options)->nodes->{child};
     }
     if ( ( $s->{result_mode} // '' ) eq 'editable' ) {
         require Selecto::Write::Editable;
@@ -400,7 +407,7 @@ sub _dispatch_operation {
             $phase );
     }
     my $method = $phase . '_write';
-    return $s->{engine}->$method($command);
+    return $s->{engine}->$method($command, @options);
 }
 sub preview { my $self = shift; $self->_dispatch( 'preview', @_ ) }
 sub execute { my $self = shift; $self->_dispatch( 'execute', @_ ) }

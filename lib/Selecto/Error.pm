@@ -63,6 +63,12 @@ BEGIN {
       conflict_target_not_declared
       conflicting_trusted_tenant_context
       count_unavailable
+      db_context_mismatch
+      db_context_refused
+      db_context_required
+      db_context_role_refused
+      db_context_tenant_mismatch
+      invalid_db_context
       data_rule_failed
       database_check_violation
       database_data_violation
