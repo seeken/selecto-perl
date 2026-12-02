@@ -6,8 +6,12 @@ use JSON::PP ();
 use Selecto;
 use Selecto::Engine;
 use Selecto::PostgreSQL;
-use Selecto::Certification;
 plan skip_all => 'disposable PostgreSQL required' unless $ENV{SELECTO_PERL_TEST_POSTGRES_URL};
+unless (eval { require Selecto::Certification; 1 }) {
+    my $error = $@;
+    die $error unless $error =~ /\ACan't locate Selecto\/Certification\.pm in \@INC/;
+    plan skip_all => 'Selecto::Certification is not installed';
+}
 my ($dsn,$user,$password)=Selecto::Certification::_connection_parts($ENV{SELECTO_PERL_TEST_POSTGRES_URL});
 my $db=DBI->connect($dsn,$user,$password,{RaiseError=>1,PrintError=>0});
 my $table='selecto_pg_rule_scalar_'.$$;
