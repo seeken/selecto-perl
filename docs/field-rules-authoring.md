@@ -148,8 +148,22 @@ rows in its own transaction:
 - **Host responsibility.** Supplying `candidate` is the host's assertion that it
   holds the complete stored row and every child after its delta, not Selecto's
   proof. `evaluate_host_candidate` reuses the same normalizers, conditions,
-  stages, and messages as native execution, returns
+  stages, and messages as native execution, including the final candidate
+  recheck after later stages normalize fields. Changes made by normalizers
+  pass through write governance again, so rules cannot grant fields or change
+  protected scope values. It returns
   `selecto.rule_evaluation_result.v1`, throws `data_rule_failed` on required
   failures, keeps `evidence`-stage obligations pending, and refuses commands
   that were not produced by `write_command` for this domain. A passing
   evaluation does not grant write access or protect against concurrent writers.
+
+Command construction validates access but retains the caller command shape;
+trusted scope predicates and host-generated assignments are added by
+`$engine->governed_write($command)`. Hosts persisting writes themselves must
+retain that governed command's assignments and predicates, read the stored row
+under those predicates, and enforce the operation's cardinality and other
+persistence obligations. Candidate evaluation does not select or lock that row,
+verify the host's supplied pre-image, persist children, or evaluate each child's
+own domain rules; use a child engine for those rules. Its transaction flag is a
+host assertion. Native storage projection remains the native adapter's job;
+the host owns its storage representation and constraints.

@@ -701,4 +701,118 @@ subtest 'host normalization cannot rewrite the trusted scope' => sub {
     ok($command->has_pending_rules, 'evaluation does not turn the command into execution authority');
 };
 
+subtest 'INPUT normalizers conditions and messages match native writes in both forms' => sub {
+    my ($dbh, $adapter) = memory_sqlite();
+    my $raw = boxes_domain_spec();
+    delete $raw->{writes}{relationships};
+    delete $raw->{writes}{fields}{label}{normalize};
+    delete $raw->{writes}{fields}{label}{rules};
+    $raw->{rules} = {
+        schema => 'selecto.data_rules.v1',
+        definitions => {
+            nonblank => {version => 1, test => {op => 'text.nonblank'}, message => {default => 'Label is required.'}},
+            conditional => {version => 1, test => {op => 'value.eq', value => 'GOOD'}, message => {default => 'Conditional label refusal.'}},
+        },
+        normalizers => {trim => {version => 1, steps => [{op => 'text.trim', profile => 'ascii_v1'}]}},
+        bindings => {
+            nonblank => {subject => {scope => 'input', path => ['label']}, operations => ['insert'], rule => {id => 'nonblank', version => 1}, normalizer => {id => 'trim', version => 1}},
+            conditional => {subject => {scope => 'input', path => ['label']}, operations => ['insert'], rule => {id => 'conditional', version => 1}, condition => {op => 'value.eq', value => 'BAD'}},
+        },
+    };
+    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $adapter);
+    my $handler = Selecto::API::EngineHandler->new;
+    for my $label (' BAD ', '   ', ' GOOD ') {
+        my $native_command = Selecto::Write::Command->new(operation => 'insert', relation => 'boxes', assignments => {label => $label});
+        my $native = caught(sub { $engine->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => $native_command}])) });
+        for my $form ('engine', 'handler') {
+            my $command;
+            my $error = caught(sub {
+                $command = $form eq 'engine'
+                    ? $engine->write_command(operation => 'insert', assignments => {label => $label})
+                    : $handler->write_command($engine, {operation => 'insert', assignments => {label => $label}});
+            });
+            if ($native) {
+                is(ref($error) ? $error->code : "$error", $native->code, "$form preserves native INPUT refusal");
+                is_deeply(ref($error) ? $error->details : {}, $native->details, "$form preserves native INPUT conditions, codes and authored messages");
+            } else {
+                ok(!$error, "$form admits normalized INPUT");
+                is($command->assignments->{label}, 'GOOD', "$form retains INPUT normalization");
+                ok(!$command->has_pending_rules, "$form has no stored obligations for INPUT-only rules");
+            }
+        }
+    }
+};
+
+subtest 'relationship sums read the complete named collection with native graph parity' => sub {
+    my ($dbh, $adapter) = memory_sqlite();
+    $dbh->do('ALTER TABLE box_items ADD COLUMN quantity INTEGER');
+    my @engines;
+    for my $native (0, 1) {
+        my $raw = boxes_domain_spec(native => $native);
+        my $edge = $raw->{writes}{relationships}{items};
+        push @{$edge->{domain}{source}{fields}}, 'quantity';
+        $edge->{domain}{source}{columns}{quantity} = {type => 'integer'};
+        $edge->{domain}{writes}{fields}{quantity} = {insertable => JSON::PP::true};
+        push @{$edge->{rules}}, {sum => {field => 'quantity', min => '2', max => '6'}, message => 'Box quantity is outside its bounds.'};
+        push @engines, Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $adapter);
+    }
+    my ($host, $native) = @engines;
+    for my $quantity (1, 2, 7) {
+        my $command = $host->write_command(operation => 'insert', assignments => {id => 10 + $quantity, label => 'Box'});
+        my $result;
+        my $h_error = caught(sub {$result = $host->evaluate_host_candidate(command => $command,
+            candidate => {id => 10 + $quantity, label => 'Box', items => [{sku => 'A', quantity => $quantity}]})});
+        my $n_error = caught(sub {$native->execute_graph(Selecto::Write::Graph->new(nodes => [
+            {id => 'root', command => Selecto::Write::Command->new(operation => 'insert', relation => 'boxes', assignments => {id => 10 + $quantity, label => 'Box'})},
+            {id => 'item', command => Selecto::Write::Command->new(operation => 'insert', relation => 'box_items', assignments => {sku => 'A', quantity => $quantity}), bindings => [{from => 'root', key => 'id', field => 'box_id'}]},
+        ]))});
+        if ($quantity == 2) {
+            ok(!$h_error && !$n_error, 'host and native accept the bounded sum');
+            is($result->{disposition}, 'passed', 'host sum result passes');
+        } else {
+            is(ref($h_error) ? $h_error->code : "$h_error", 'data_rule_failed', 'host refuses the unbounded sum');
+            is_deeply(ref($h_error) ? $h_error->details : {}, ref($n_error) ? $n_error->details : {}, 'host sum failure code and message match native graph');
+        }
+    }
+};
+
+subtest 'host relationships cannot be dispatched through client or graph routes' => sub {
+    require Selecto::API::RemoteQuery;
+    require Selecto::API::Explorer;
+    require Selecto::API::Spa;
+    my ($dbh, $adapter) = memory_sqlite();
+    my $raw = boxes_domain_spec();
+    my $parsed = Selecto::Domain->parse($raw);
+    $raw->{domain_fingerprint} = $parsed->fingerprint;
+    my $domain = Selecto::Domain->parse($raw);
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
+    my $payload = {operation => 'insert', assignments => {label => 'Box', items => [{sku => 'A'}]}};
+    my $api = Selecto::API->new(domain => $domain, base_path => '/boxes');
+    my $handler = Selecto::API::EngineHandler->new;
+    my $api_error = caught(sub { $handler->write_command($engine, $payload) });
+    ok($api_error, 'API command refuses a relationship inside root assignments');
+    my $portable = caught(sub {Selecto::Write::Operation->new($raw)->insert($payload->{assignments})->compile});
+    ok($portable, 'portable nested write compiler refuses the host collection');
+    my $graph_error = caught(sub {$engine->execute_graph(Selecto::Write::Graph->new(nodes => [
+        {id => 'root', command => Selecto::Write::Command->new(operation => 'insert', relation => 'boxes', assignments => {id => 1, label => 'Box'})},
+        {id => 'item', command => Selecto::Write::Command->new(operation => 'insert', relation => 'box_items', assignments => {sku => 'A'}), bindings => [{from => 'root', key => 'id', field => 'box_id'}]},
+    ]))});
+    ok($graph_error, 'manually constructed native graph refuses the host edge');
+    for my $host (
+        Selecto::API::RemoteQuery->new(base_path => '/boxes'),
+        Selecto::API::Explorer->new(base_path => '/boxes', id => 'boxes', publication => 'box-rules-v1', clock => '2026-12-02T00:00:00Z'),
+    ) {
+        my $manifest = JSON::PP::decode_json($host->request($engine, {method => 'GET', path => '/boxes'})->{body});
+        ok(!(grep {$_->{path} =~ /write/} @{$manifest->{routes}}), ref($host) . ' manifest offers no write route');
+        my $response = $host->request($engine, {method => 'POST', path => '/boxes/write', body => $payload});
+        isnt($response->{status}, 200, ref($host) . ' refuses a nested write');
+    }
+    ok(!(grep {exists $_->{relationships}} @{$api->manifest->{routes}}), 'canonical manifest has no nested relationship grant');
+    my $spa = Selecto::API::Spa->new(domains => [{engine => $engine, descriptor => {
+        schema => 'selecto.spa.domain-descriptor/v1', id => 'boxes', fields => [{id => 'source.label', type => 'string', label => 'Label'}],
+    }}]);
+    is($spa->request({method => 'POST', path => '/api/selecto/write', body => $payload})->{status}, 404, 'SPA exposes no native nested write route');
+    is($dbh->selectrow_array('SELECT count(*) FROM box_items'), 0, 'all attempted routes persisted no children');
+};
+
 done_testing;

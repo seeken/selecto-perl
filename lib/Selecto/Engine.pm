@@ -5527,9 +5527,18 @@ C<data_rule_failed>. C<transaction>-stage rules require C<< in_transaction => 1 
 and otherwise stay pending; C<evidence>-stage obligations always stay pending
 (refusing with C<required_data_rule_pending> when required).
 
+Later-stage normalization is followed by the same final candidate recheck as
+native execution. Normalizer assignments are governed again to preserve field
+and scope grants. The result does not evaluate child-domain rules; use a child
+engine for each child command.
+
 A passing evaluation never grants write access, does not authorize adapter
-dispatch, and does not protect against concurrent writers; the host owns
-transaction isolation, locking, and persistence.
+dispatch, and does not protect against concurrent writers. Command construction
+retains the caller's command shape: hosts must retain C<governed_write>'s trusted
+assignments and predicates when persisting, read the row under that scope, and
+enforce cardinality and persistence obligations. The host owns its pre-image,
+storage representation, transaction isolation, locking, and persistence;
+C<in_transaction> is the host's assertion, not a connection check.
 
 =head2 preview_write
 
