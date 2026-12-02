@@ -46,7 +46,27 @@ sub new {
     my ( $class, @args ) = @_;
     my %args = @args == 1 && ref( $args[0] ) eq 'HASH' ? %{ $args[0] } : @args;
     delete @args{ grep { /\A_selecto_/ } keys %args };
-    return $class->SUPER::new(%args);
+    my $self = $class->SUPER::new(%args);
+    require Selecto::DBContext;
+    Selecto::DBContext->configure($self);
+    return $self;
+}
+
+# Dynamically scoped request context; SQL state is always transaction-local.
+sub with_db_context {
+    my ($self, $context, $work) = @_;
+    Selecto::Error->throw('invalid_db_context', 'with_db_context needs a callback')
+      unless ref($work) eq 'CODE';
+    my $checked = Selecto::DBContext->validate($self, $context);
+    local $self->{_selecto_db_context} = $checked;
+    return $work->();
+}
+
+sub _execution_db_context {
+    my ($self) = @_;
+    my $context = Selecto::DBContext->validate($self, $self->{_selecto_db_context});
+    Selecto::DBContext->bind_tenant($self, $context, $self->{_selecto_db_tenant});
+    return $context;
 }
 
 sub query_budget_supported {
@@ -2205,8 +2225,11 @@ sub _hand_built_may_write {
 }
 
 sub execute_query {
-    my ( $self, $statement ) = @_;
+    my ( $self, $statement, %options ) = @_;
+    local $self->{_selecto_db_context} = exists($options{db_context})
+      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
     $self->_assert_connection_usable;
+    $self->_execution_db_context;
     $self->_admit_hand_built($statement);
     my ( $sth, $rows );
     my $ok = eval {
@@ -2254,7 +2277,10 @@ sub bounded_stream_supported {
 
 sub stream_query {
     my ( $self, $statement, %options ) = @_;
+    local $self->{_selecto_db_context} = exists($options{db_context})
+      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
     $self->_assert_connection_usable;
+    $self->_execution_db_context;
     Selecto::Error->throw( 'unsupported_feature',
         'adapter does not support streaming' )
       unless $self->supports('stream');
@@ -6433,6 +6459,7 @@ sub _guarded_cardinality {
 sub _transaction {
     my ( $self, $operation ) = @_;
     $self->_assert_connection_usable;
+    $self->_execution_db_context;
     my $mode = $self->transaction_mode;
     Selecto::Error->throw( 'invalid_adapter',
         'transaction_mode must be managed or external' )

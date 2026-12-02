@@ -171,6 +171,9 @@ sub prepare_read_values {
 
 sub stream_query {
     my ( $self, $statement, %options ) = @_;
+    local $self->{_selecto_db_context} = exists($options{db_context})
+      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    $self->_execution_db_context;
     $self->_assert_connection_usable;
     unless ( $options{bounded} ) {
 
@@ -321,6 +324,22 @@ sub normalize_type {
 # so does any other handle.
 sub _begin_transaction {
     my ($self) = @_;
+    if ($self->_execution_db_context) {
+        my $library = $self->{_selecto_library_transaction};
+        $self->SUPER::_begin_transaction unless $library;
+        $self->{_selecto_pg_own_transaction} = 1 if $library;
+        my $ok = eval {
+            $self->_pg_context_statement($library ? 'BEGIN ISOLATION LEVEL READ COMMITTED; '
+              : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED; ', 1);
+            1;
+        };
+        unless ($ok) {
+            my $error = $@;
+            eval { $self->_rollback_transaction; 1 } or die $self->_undo_failed($error);
+            die $error;
+        }
+        return;
+    }
     my $dbh = $self->{dbh};
     return $self->_begin_transaction_through_dbi
       unless $self->{_selecto_library_transaction}
@@ -356,6 +375,42 @@ my $BEGIN_OR_JOIN =
 
 sub _managed_transaction {
     my ( $self, $operation ) = @_;
+    if ($self->_execution_db_context) {
+        if ($self->{_selecto_library_transaction} && $self->_pg_session_checked
+            && $self->dbh->{AutoCommit} && !$self->{_selecto_pg_own_transaction}
+            && !$self->{_selecto_pg_isolation_default}) {
+            local $self->{_selecto_pg_context_begun};
+            my $state;
+            my $ok = eval {
+                local $self->dbh->{PrintWarn} = 0;
+                $state = $self->_pg_context_statement('BEGIN; ', 'detect');
+                1;
+            };
+            unless ($ok) {
+                my $error = $@;
+                return $self->_unjoined_transaction($operation, $error)
+                  unless defined $self->{_selecto_pg_context_begun};
+                if ($self->{_selecto_pg_context_begun}) {
+                    $self->{_selecto_pg_own_transaction} = 1;
+                    eval { $self->_rollback_transaction; 1 } or die $self->_undo_failed($error);
+                }
+                die $error;
+            }
+            return $self->_savepoint_transaction($operation) unless $state->[0];
+            $self->{_selecto_pg_own_transaction} = 1;
+            if ($state->[1] ne 'read committed') {
+                $self->{_selecto_pg_isolation_default} = 1;
+                $self->_rollback_transaction;
+                return $self->_own_transaction($operation);
+            }
+            return $self->_own_transaction($operation, 1);
+        }
+        if ($self->_transaction_open) {
+            $self->_pg_context_statement('', 0);
+            return $self->_savepoint_transaction($operation);
+        }
+        return $self->_own_transaction($operation);
+    }
     my $dbh = $self->{dbh};
     return $self->SUPER::_managed_transaction($operation)
       unless $self->{_selecto_library_transaction}
@@ -735,6 +790,9 @@ sub supports {
 # value; every other value is canonical. Export scalars are decoded in Perl.
 sub execute_query {
     my ( $self, $statement, %options ) = @_;
+    local $self->{_selecto_db_context} = exists($options{db_context})
+      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    $self->_execution_db_context;
     $self->_assert_connection_usable;
 
     # Only ordinary materialized reads can supply the entire frame upfront.
@@ -2132,9 +2190,134 @@ sub _pg_utf8_encoding {
 # Streams retain DBI's begin_work/rollback ownership and its takeover proof.
 # Ordinary reads can open READ ONLY in one command while AutoCommit remains
 # on; their matching explicit ROLLBACK is below. No SQL values are interpolated.
+# The admission SELECT shares the transaction-control exchange. Bound values are
+# emulated by DBD::Pg only for the multi-command simple query (server prepare off).
+# Catalog validation fences every mutation, including settings and role changes.
+sub _pg_context_statement {
+    my ($self, $prefix, $own) = @_;
+    my $ctx = $self->_execution_db_context or return;
+    Selecto::Error->throw('unsupported_feature', 'database context requires a native PostgreSQL handle')
+      unless $self->_pg_session_checked;
+    $self->_pg_require_utf8;
+    my $detect = defined($own) && $own eq 'detect';
+    my $own_sql = $detect
+      ? 'pg_catalog.statement_timestamp() OPERATOR(pg_catalog.=) pg_catalog.transaction_timestamp()'
+      : ($own ? 'true' : 'false');
+    my (@params, @values);
+    my $role = $ctx->{role};
+    my $safe;
+    if (defined($role)) {
+        my $cache = $self->dbh->{private_selecto_db_context_roles} //= {};
+        my $permission = ($self->dbh->{pg_server_version} // 0) >= 160000 ? 'SET' : 'MEMBER';
+        if ($cache->{$role}) {
+            # SET SESSION AUTHORIZATION may change the host identity on this
+            # same handle. Cache role safety, never that identity's permission.
+            $safe = "pg_catalog.pg_has_role(session_user, CAST(? AS pg_catalog.name), '$permission')";
+            push @params, $role;
+        }
+        else {
+            $safe = "COALESCE((SELECT NOT rolsuper AND NOT rolbypassrls AND pg_catalog.pg_has_role(session_user, oid, '$permission') FROM pg_catalog.pg_roles WHERE rolname = ?), false)";
+            push @params, $role;
+        }
+    }
+    else {
+        $safe = 'COALESCE((SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user), false)';
+    }
+    my $effective = 'CAST(current_user AS pg_catalog.text)';
+    if (defined($role)) {
+        $effective = "CASE WHEN safe AND " . $own_sql . " THEN pg_catalog.set_config('role', ?, true) ELSE CAST(current_user AS pg_catalog.text) END";
+        push @params, $role;
+    }
+    for my $name (sort keys %{$ctx->{settings}}) {
+        if ($own) {
+            push @values, 'CASE WHEN safe AND own_context THEN pg_catalog.set_config(?, ?, true) ELSE pg_catalog.current_setting(?, true) END';
+            push @params, $name, $ctx->{settings}{$name}, $name;
+        } else {
+            push @values, 'pg_catalog.current_setting(?, true)';
+            push @params, $name;
+        }
+    }
+    my $sql = $prefix . 'WITH boundary AS MATERIALIZED (SELECT ' . $safe . ' AS safe, ' . $own_sql . ' AS own_context), '
+      . 'role_context AS MATERIALIZED (SELECT safe, own_context, ' . $effective . ' AS effective FROM boundary) '
+      . q{SELECT own_context, pg_catalog.current_setting('transaction_isolation'), safe, effective} . (@values ? ', ' . join(', ', @values) : '') . ' FROM role_context';
+    # Native numbered binds also work with pg_placeholder_dollaronly enabled.
+    my $position = 0;
+    $sql =~ s/\?/'$' . ++$position/ge;
+    my @row;
+    my $ok = eval {
+        local $self->dbh->{PrintError} = 0;
+        local $self->dbh->{RaiseError} = 1;
+        @row = $self->dbh->selectrow_array($sql, {pg_server_prepare => 0}, @params);
+        1;
+    };
+    # Database error text can contain a setting value. Keep it out of errors.
+    Selecto::Error->throw('db_context_refused', 'database context could not be established') unless $ok && @row;
+    my $begun = shift @row;
+    my $isolation = shift @row;
+    $self->{_selecto_pg_context_begun} = $begun if $detect;
+    Selecto::Error->throw('db_context_role_refused', 'database context role is unsafe or unavailable') unless shift @row;
+    my $effective_role = shift @row;
+    Selecto::Error->throw('db_context_mismatch', 'caller transaction database context does not match')
+      if defined($role) && $effective_role ne $role;
+    for my $name (sort keys %{$ctx->{settings}}) {
+        my $actual = shift @row;
+        Selecto::Error->throw('db_context_mismatch', 'caller transaction database context does not match')
+          unless defined($actual) && $actual eq $ctx->{settings}{$name};
+    }
+    $self->dbh->{private_selecto_db_context_roles}{$role} = 1 if defined $role;
+    return $detect ? [$begun, $isolation] : undef;
+}
+
+sub _pg_context_read {
+    my ($self, $source, $work) = @_;
+    my $scope = $self->_read_guard_scope;
+    $self->_admit_hand_built($source);
+    if ($scope eq 'host') {
+        $self->_refuse_hand_built_write($source);
+        $self->_pg_context_statement('', 0);
+        local $self->{_selecto_pg_read_guard} = 1;
+        return $work->();
+    }
+    $self->_pg_require_utf8;
+    my ($result, $error);
+    my $ok = eval {
+        my $locks = blessed($source) && $source->{_selecto_row_lock};
+        $self->_pg_context_statement($locks ? 'BEGIN; ' : 'BEGIN READ ONLY NOT DEFERRABLE; ', 1);
+        local $self->{_selecto_pg_read_guard} = 1;
+        $result = $work->();
+        1;
+    };
+    $error = $@ unless $ok;
+    my $ended = eval { local $self->dbh->{PrintWarn} = 0; $self->_transaction_text('ROLLBACK', 'database context rollback failed'); 1 };
+    unless ($ended) {
+        Selecto::Adapter::_quarantine_handle($self->dbh);
+        eval { local $self->dbh->{PrintError} = 0; $self->dbh->disconnect };
+        die($error // Selecto::Error->new(code => 'db_context_refused', message => 'database context cleanup failed'));
+    }
+    die $error unless $ok;
+    return $result;
+}
+
+# A host handler owns its transaction: verify it before the write savepoint.
+sub _handler_unit {
+    my ($self, $operation) = @_;
+    $self->_pg_context_statement('', 0) if $self->_execution_db_context;
+    return $self->SUPER::_handler_unit($operation);
+}
+
+sub _external_transaction {
+    my ($self, $work) = @_;
+    $self->_pg_context_statement('', 0) if $self->_execution_db_context;
+    return $self->SUPER::_external_transaction($work);
+}
+
 sub _pg_begin_read {
     my ( $self, $locks, $explicit ) = @_;
     my $dbh = $self->{dbh};
+    if ($self->_execution_db_context) {
+        $self->_pg_context_statement($explicit ? 'BEGIN READ ONLY NOT DEFERRABLE; ' : 'SET TRANSACTION READ ONLY, NOT DEFERRABLE; ', 1);
+        return;
+    }
     $self->_pg_require_utf8 unless $explicit;
     local $dbh->{RaiseError} = 1;
     local $dbh->{PrintError} = 0;
@@ -2186,6 +2369,15 @@ sub _insert_scope_failure {
 sub _guarded_read {
     my ( $self, $source, $work ) = @_;
     $self->_assert_connection_usable;
+    if ($self->_execution_db_context) {
+        Selecto::Error->throw('unsupported_feature', 'database context requires a native PostgreSQL handle')
+          unless $self->_pg_session_checked;
+        if ($self->{_selecto_pg_read_guard}) {
+            $self->_pg_context_statement('', 0);
+            return $work->();
+        }
+        return $self->_pg_context_read($source, $work);
+    }
     return $work->()
       if !$self->_pg_session_checked || $self->{_selecto_pg_read_guard};
     local $self->{_selecto_pg_read_guard} = 1;

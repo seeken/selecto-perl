@@ -12,6 +12,10 @@ Revision history for Selecto
       from public decimal-type and exact-number tests.
     - Return the full selecto.rule_evaluation_result.v1 envelope, including authored
       messages/keys, all required and advisory outcomes, and pending obligations.
+    - Extend the SPA wire with governed exports, row refresh, native graph series,
+      boolean measures, grid colorization/pivots and bounded nested Detail;
+      publish accurate protocol features and structured tenant/field refusals.
+    - Added declared transaction-local database row-policy context for PostgreSQL reads, streams and governed writes; unsupported adapters refuse context. See docs/db_context.md.
     - Expose transport-neutral Explorer prepare/execute_prepared shared by HTTP
       and MCP, safe error mapping and caller-filtered feature/role publication.
     - Change telemetry observer callbacks to immutable Record objects with
