@@ -350,13 +350,17 @@ sub _command {
 sub _dispatch {
     my ( $self, $phase, @options ) = @_;
     my $s = _record($self);
+    my ($has_context, $context);
     for (my $i = 0; $i + 1 < @options; $i += 2) {
+        _fail('dispatch option names must be defined') unless defined($options[$i]);
         next if ref($options[$i]) || $options[$i] ne 'db_context';
-        my $context = $options[$i + 1];
+        $has_context = 1;
+        $context = $options[$i + 1];
         splice @options, $i, 2;
-        return $s->{engine}->adapter->with_db_context($context,
-          sub { $self->_dispatch($phase, @options) });
+        $i -= 2;
     }
+    return $s->{engine}->adapter->with_db_context($context,
+      sub { $self->_dispatch($phase, @options) }) if $has_context;
     require Selecto::Write::Session;
     return Selecto::Write::Session->attempt( $s->{engine},
         sub { $self->_dispatch_operation( $phase, @options ) } );

@@ -119,3 +119,18 @@ transaction frame. The old encoding-check SELECT referenced by the original
 plan no longer exists (encoding is checked locally). Caller reads therefore
 need an admission SELECT. See the work report and libpq wire test for exact
 measured messages; no claim of identical round trips for these different paths.
+
+Setting names and prefixes follow PostgreSQL ASCII case folding. Contexts with
+case-variant duplicate keys refuse `invalid_db_context`; role names remain exact.
+Role safety is cached on each connection handle, so replacing a handle checks
+its role catalog again. Hosts must keep role privileges stable while reusing a
+connection. Native numbered placeholders support `pg_placeholder_dollaronly`.
+
+Host transaction handlers establish their own role/settings. Selecto verifies
+them before the handler's write savepoint and refuses mismatches without setting
+context in host-owned work. Nested reads also verify their requested context.
+Direct adapter reads/streams enforce context admission before session I/O;
+bounded streams check tenant bindings before `begin_work`. Database-backed write
+and action previews accept `db_context` and carry the engine's trusted tenant.
+Duplicate Perl `db_context` options use the last value, like normal hash options;
+optional undef role/settings/binding values are treated as absent.

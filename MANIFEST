@@ -549,5 +549,6 @@ t/telemetry_surfaces.t
 t/api_explorer_mcp.t
 lib/Selecto/DBContext.pm
 t/db_context.t
+t/db_context_review.t
 docs/db_context.md
 t/db_context_wire.t

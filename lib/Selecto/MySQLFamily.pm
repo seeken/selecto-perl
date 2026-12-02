@@ -395,6 +395,9 @@ sub _apply_formatters {
 
 sub stream_query {
     my ( $self, $statement, %options ) = @_;
+    local $self->{_selecto_db_context} = exists($options{db_context})
+      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    $self->_execution_db_context;
     $self->_assert_connection_usable;
     local $self->{_selecto_operation} = 1;
     Selecto::Error->throw( 'unsupported_feature',
@@ -4326,6 +4329,9 @@ sub _column_types {
 # canonical as usual.
 sub execute_query {
     my ( $self, $statement, %options ) = @_;
+    local $self->{_selecto_db_context} = exists($options{db_context})
+      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    $self->_execution_db_context;
     $self->_assert_connection_usable;
     local $self->{_selecto_operation} = 1;
     my $hand = Selecto::SQL::_hand_built($statement);
@@ -4338,7 +4344,7 @@ sub execute_query {
     local $self->{_selecto_driver_values} =
       $options{driver_values} || $hand ? 1 : 0;
     my $result = $self->_read_transaction( $statement,
-        sub { $self->SUPER::execute_query($statement) }, $state );
+        sub { $self->SUPER::execute_query($statement, %options) }, $state );
     return $self->_apply_formatters( $statement, $result );
 }
 

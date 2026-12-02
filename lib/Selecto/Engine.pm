@@ -759,14 +759,16 @@ sub query_filters {
 sub _attempt_operation {
     my ($self, $method, @args) = @_;
     return $self->_attempt_operation_unscoped($method, @args)
-      unless $method =~ /\A_(?:all|stream|projection_sum|execute_write|execute_batch|execute_graph|execute_action|transaction)_operation\z/;
+      unless $method =~ /\A_(?:all|stream|projection_sum|execute_write|execute_batch|execute_graph|execute_action|preview_write|preview_action|transaction)_operation\z/;
     my $offset = $method eq '_projection_sum_operation' ? 2 : 1;
     my $context = $self->adapter->{_selecto_db_context};
     for (my $i = $offset; $i + 1 < @args; $i += 2) {
+        Selecto::Error->throw('invalid_query', 'execution option names must be defined')
+          unless defined($args[$i]);
         next if ref($args[$i]) || $args[$i] ne 'db_context';
         $context = $args[$i + 1];
         splice @args, $i, 2;
-        last;
+        $i -= 2;
     }
     require Selecto::DBContext;
     $context = Selecto::DBContext->validate($self->adapter, $context);

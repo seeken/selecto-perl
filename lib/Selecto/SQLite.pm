@@ -585,6 +585,10 @@ s{('(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])|--[^\n]*(?:\n|\z)|/\
 
 sub execute_query {
     my ( $self, $statement, @options ) = @_;
+    my %context_options = @options;
+    local $self->{_selecto_db_context} = exists($context_options{db_context})
+      ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
+    $self->_execution_db_context;
     $self->_admit_hand_built($statement);
     $self->_query_transport_sql($statement);
     return $self->_read_only(
@@ -658,6 +662,10 @@ sub _execute_statement {
 
 sub stream_query {
     my ( $self, $statement, @options ) = @_;
+    my %context_options = @options;
+    local $self->{_selecto_db_context} = exists($context_options{db_context})
+      ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
+    $self->_execution_db_context;
     $self->_assert_connection_usable;
     $self->_query_transport_sql($statement);
     my $dbh       = $self->dbh;

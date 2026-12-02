@@ -13,6 +13,7 @@ sub _name { defined($_[0]) && !ref($_[0]) && $_[0] =~ /\A[a-zA-Z_][a-zA-Z_0-9]*(
 sub _allowed {
     my ($self, $name) = @_;
     return 0 unless _name($name) && !$NEVER{lc $name};
+    $name = lc $name;
     return scalar grep { /\.\z/ ? index($name, $_) == 0 : $name eq $_ }
       @{$self->{allowed_settings} // []};
 }
@@ -30,43 +31,45 @@ sub configure {
             _fail('invalid context allow list name') unless ($key eq 'allowed_roles' ? _role($check) : _name($check))
               && ($key ne 'allowed_settings' || !$NEVER{lc $check});
         }
-        $self->{$key} = [@{$self->{$key}}];
+        $self->{$key} = [map { $key eq 'allowed_settings' ? lc($_) : $_ } @{$self->{$key}}];
     }
-    if (exists $self->{tenant_binding}) {
+    if (defined $self->{tenant_binding}) {
         my $b = $self->{tenant_binding};
         _fail('invalid tenant binding') unless ref($b) eq 'HASH'
           && !grep { $_ ne 'setting' && $_ ne 'path' } keys %$b;
         _fail('tenant binding setting must be allowed') unless _allowed($self, $b->{setting});
         _fail('tenant binding path must be a dotted JSON object path')
           if exists($b->{path}) && !_name($b->{path});
-        $self->{tenant_binding} = {%$b};
+        $self->{tenant_binding} = {%$b, setting => lc $b->{setting}};
     }
     return;
 }
 sub validate {
     my ($class, $self, $ctx) = @_;
     _fail('db_context must be an object') if defined($ctx) && ref($ctx) ne 'HASH';
-    my $empty = !defined($ctx) || !keys %$ctx;
+    $ctx //= {};
+    _fail('unknown database context member') if grep { $_ ne 'role' && $_ ne 'settings' } keys %$ctx;
+    my $role = $ctx->{role};
+    _fail('invalid database role') if defined($role) && !_role($role);
+    my $settings = $ctx->{settings} // {};
+    _fail('settings must be an object') unless ref($settings) eq 'HASH';
+    my $empty = !defined($role) && !keys %$settings;
     Selecto::Error->throw('db_context_required', 'database context is required')
       if $empty && ($self->{db_context} // 'optional') eq 'required';
     return undef if $empty;
     Selecto::Error->throw('unsupported_feature', 'adapter cannot enforce database row policies')
       unless $self->name eq 'postgresql';
-    _fail('unknown database context member') if grep { $_ ne 'role' && $_ ne 'settings' } keys %$ctx;
-    my $role = $ctx->{role};
-    _fail('database role is not declared') if exists($ctx->{role}) &&
-      (!_role($role) || !grep { $_ eq $role } @{$self->{allowed_roles}});
-    my $settings = $ctx->{settings} // {};
-    _fail('settings must be an object') unless ref($settings) eq 'HASH';
+    _fail('database role is not declared') if defined($role) &&
+      !grep { $_ eq $role } @{$self->{allowed_roles}};
+    my %normalized;
     for my $name (keys %$settings) {
         _fail('database setting is not declared') unless _allowed($self, $name);
+        _fail('duplicate database setting name') if exists $normalized{lc $name};
         _fail('database setting values must be defined scalars without NUL')
           if !defined($settings->{$name}) || ref($settings->{$name}) || index($settings->{$name}, "\0") >= 0;
+        $normalized{lc $name} = "$settings->{$name}";
     }
-    return undef if !defined($role) && !keys %$settings && ($self->{db_context} // '') ne 'required';
-    Selecto::Error->throw('db_context_required', 'database context is required')
-      if !defined($role) && !keys %$settings;
-    return { (defined($role) ? (role => "$role") : ()), settings => {map { $_ => "$settings->{$_}" } keys %$settings} };
+    return { (defined($role) ? (role => "$role") : ()), settings => \%normalized };
 }
 sub bind_tenant {
     my ($class, $self, $ctx, $tenant) = @_;
@@ -74,7 +77,10 @@ sub bind_tenant {
     return unless $binding && $ctx;
     my $value = $ctx->{settings}{$binding->{setting}};
     if (exists $binding->{path}) {
-        $value = eval { JSON::PP->new->decode($value // '') };
+        {
+            local $@;
+            $value = eval { JSON::PP->new->decode($value // '') };
+        }
         for my $part (split /\./, $binding->{path}) {
             $value = ref($value) eq 'HASH' ? $value->{$part} : undef;
         }
