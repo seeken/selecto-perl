@@ -207,8 +207,9 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     my $assignments = $body->{assignments} // {};
     _write_object( $assignments, 'assignments' );
     if ( $operation ne 'delete' ) {
+        my $write_scope = $domain->_write_tenant_scope_view;
         my $trusted_tenant = defined($engine->scope->{tenant})
-            ? ($domain->tenant_field // $domain->write_tenant_scope->{field}) : undef;
+            ? ($domain->tenant_field // ($write_scope ? $write_scope->{field} : undef)) : undef;
         my $field_specs =
           ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
         my @missing = sort grep {
