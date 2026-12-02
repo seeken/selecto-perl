@@ -5743,7 +5743,7 @@ match key, and none may equal a root field name, a root association name or a
 one-hop path such as C<customer.name>. Internal and redacted columns count
 toward this, so redacting a field never makes a domain invalid. The domain's
 own synonyms are a separate list: they must be distinct from each other and
-from the domain's C<name>. See L</field_synonyms> and L</resolve_term>.
+from the domain's C<name>. See L<field_synonyms|/"field_synonyms, association_synonyms, synonyms"> and L</resolve_term>.
 
 C<storage> is available only on C<utc_datetime> columns that are not
 computed, and its only value is C<naive_utc>: the column is a time-zone-less
