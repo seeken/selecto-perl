@@ -1,0 +1,92 @@
+use 5.034;
+use strict;
+use warnings;
+use Test::More;
+use JSON::PP ();
+use FindBin qw($Bin);
+use Selecto::Domain;
+use Selecto::Domain::DSL;
+use Selecto::FieldRules;
+use Selecto::DataRules;
+use Selecto::Limits;
+
+sub domain {
+    my ($writes, $actions, $top) = @_;
+    return {schema_version=>1, name=>'Rules', source=>{source_table=>'rules', primary_key=>'id', fields=>[qw(id quantity reference email confirmation status tracking)],
+        columns=>{map { $_=>{type=>$_ eq 'id' || $_ eq 'quantity' ? 'integer' : 'string'} } qw(id quantity reference email confirmation status tracking)}, associations=>{}},
+        schemas=>{}, writes=>$writes//{}, actions=>$actions//{}, defined($top) ? (rules=>$top) : ()};
+}
+sub evaluate {
+    my ($raw, $subject, %options) = @_;
+    return Selecto::Domain->parse($raw, strict=>1)->rules->evaluate(stage=>'candidate', operation=>'insert', subject=>$subject, %options);
+}
+sub failcode { my ($r) = @_; my ($o) = grep { defined $_->{code} } @{$r->{outcomes}}; return $o ? $o->{code} : undef }
+my $raw = domain({fields=>{quantity=>{rules=>[{gt=>0, message=>'Use a positive quantity.'}]}}});
+my $d = Selecto::Domain->parse($raw, strict=>1);
+my $r = $d->rules->evaluate(stage=>'candidate', operation=>'insert', subject=>{quantity=>0});
+is_deeply([sort keys %$r], [sort qw(schema disposition values outcomes obligations)], 'only the portable result envelope');
+is($r->{disposition}, 'failed', 'field rule is evaluated');
+is($r->{outcomes}[0]{binding_id}, 'quantity.gt', 'stable check id');
+is($r->{outcomes}[0]{message}, 'Use a positive quantity.', 'authored message survives compilation');
+is($d->rules->explain->[0]{origin}, 'field rule', 'explain preserves nonsemantic origin');
+is($d->rules->explain->[0]{host_requirements}[0], 'complete_candidate', 'candidate requirement is visible');
+is($raw->{writes}{fields}{quantity}{rules}[0]{gt}, 0, 'caller authoring is unchanged');
+my $alias = domain({fields=>{quantity=>{validators=>[['number', [['greater_than',0]]]]}}});
+my $canonical = domain({fields=>{quantity=>{rules=>[{gt=>0}]}}});
+is(Selecto::Domain->parse($alias)->rules->fingerprint, Selecto::Domain->parse($canonical)->rules->fingerprint, 'deprecated alias has identical fingerprint');
+is(Selecto::Domain->parse($alias)->rules->explain->[0]{origin}, 'validator alias', 'alias origin remains inspectable');
+my $normalized = domain({fields=>{
+    confirmation=>{normalize=>['trim','lowercase'], rules=>[{equals_field=>'email'}]},
+    email=>{normalize=>['trim','lowercase'], rules=>[{pattern=>'[a-z]+', when=>{not_null=>JSON::PP::true}}]}
+}});
+is(evaluate($normalized, {email=>' X ', confirmation=>'x'})->{disposition}, 'passed', 'cross-field comparison sees all normalized locations');
+my $once = domain({fields=>{reference=>{normalize=>['trim','empty_to_null'], rules=>[{present=>JSON::PP::true}, {id=>'second', eq=>undef}]}}});
+is(evaluate($once, {reference=>' '})->{disposition}, 'passed', 'shared pipeline runs once and stops after empty_to_null');
+my $optional = domain({fields=>{email=>{normalize=>['trim','lowercase'], rules=>[{pattern=>'[a-z]+', when=>{not_null=>JSON::PP::true}}]}}});
+for my $subject ({}, {email=>undef}) { is(evaluate($optional, $subject)->{disposition}, 'not_applicable', 'missing/null skips normalizers and condition decides') }
+is(failcode(evaluate($optional, {email=>42})), 'normalization_error', 'normalizer type failure uses normalization_error');
+my $shipping = domain({fields=>{tracking=>{rules=>[{nonblank=>JSON::PP::true, when=>{field=>'status', eq=>'shipped'}}]}}});
+is(evaluate($shipping,{status=>'draft'})->{disposition},'not_applicable','other-field condition skips');
+is(failcode(evaluate($shipping,{status=>'shipped'})), 'invalid_type', 'other-field condition catches missing required value');
+my $s = Selecto::Domain->parse($shipping)->rules;
+is_deeply($s->consumed_paths('candidate','insert'), [['tracking'], ['status'], ['status', {complete=>1}]], 'path.test exposes absolute dependencies');
+for my $value (1, '1.25', '-0.0001') {
+    my $decimal = domain({fields=>{quantity=>{rules=>[{type=>'decimal'}]}}});
+    is(evaluate($decimal,{quantity=>$value})->{disposition}, 'passed', 'exact decimal kind admitted');
+}
+my $float = unpack('F',pack('F',1.25));
+is(failcode(evaluate(domain({fields=>{quantity=>{rules=>[{type=>'decimal'}]}}}), {quantity=>$float})), 'invalid_type', 'binary float rejected as decimal');
+my $advisory = domain({fields=>{quantity=>{rules=>[{gt=>0,enforcement=>'advisory'}, {lt=>10}]}}});
+$r = evaluate($advisory,{quantity=>0});
+is($r->{disposition},'passed','advisory failure does not block');
+is(scalar @{$r->{outcomes}},2,'all outcomes retained');
+is($r->{outcomes}[0]{disposition},'failed','advisory failure reported');
+for my $bad (
+    [{validations=>[]}, qr/writes.validations.*field rules/],
+    [{constraints=>[]}, qr/list writes.constraints.*field rules/],
+    [{constraints=>{unknown=>{}}}, qr/unenforced writes constraint/],
+    [{fields=>{quantity=>{validators=>[['confirmation',{}]]}}}, qr/equals_field/],
+    [{fields=>{quantity=>{validators=>[['required_if',{}]]}}}, qr/when/],
+    [{fields=>{quantity=>{rules=>[{gt=>0},{gt=>1}]}}}, qr/explicit id/],
+    [{fields=>{quantity=>{rules=>[{gt=>0, lt=>10}]}}}, qr/exactly one check/],
+    [{fields=>{quantity=>{rules=>[{gt=>$float}]}}}, qr/integer|exact/],
+) {
+    eval { Selecto::Domain->parse(domain($bad->[0])) };
+    like("$@", $bad->[1], 'domain load refuses unsupported declaration with replacement');
+}
+my $dsl = Selecto::Domain::DSL->new->field_rule(quantity=>gt=>0)->normalize_field(email=>'trim','lowercase')
+    ->input_rule(change=>'confirmation'=>equals_field=>'email')->relationship_rule(items=>count=>{min=>1,max=>50});
+is_deeply($dsl->build->{writes}{fields}{quantity}{rules},[{gt=>0}],'DSL uses natural named hash arguments');
+my $fixture_root = $ENV{SELECTO_DATA_RULE_FIXTURES}//"$Bin/../..//selecto-protocol/spec/fixtures/rules";
+if (-f "$fixture_root/lowering.cases.json") {
+    open my $fh, '<', "$fixture_root/lowering.cases.json" or die $!;
+    my $cases = JSON::PP->new->decode(do {local $/; <$fh>});
+    for my $case (@{$cases->{cases}}) {
+        my ($lowered) = Selecto::FieldRules->lower($case->{domain});
+        is(Selecto::DataRules->canonical_json($lowered->{rules}), $case->{canonical_json}, "$case->{id} exact lowering bytes");
+        my $rules = Selecto::DataRules->parse($lowered->{rules});
+        is($rules->fingerprint, $case->{fingerprint}, "$case->{id} exact fingerprint");
+        is(Selecto::DataRules->canonical_json($rules->compiled), $case->{compiled_json}, "$case->{id} exact compiled bytes");
+    }
+} else { fail('protocol lowering goldens are available') }
+done_testing;

@@ -216,39 +216,17 @@ sub evaluate {
     );
     Selecto::Error->throw( 'evaluation_limit',
         'rule evaluation exceeds its finite resource budget' )
-      if ( $result->{code} // '' ) eq 'evaluation_limit';
+      if grep { ($_->{code}//'') eq 'evaluation_limit' } @{$result->{outcomes}};
     _pending('consumed input or prospective candidate is unknown') if $unknown;
 
-    # Submitted bindings normalize in sorted-id order, so a related-path test
-    # (value.compare_path) can read a field before that field's own normalizer
-    # runs. Re-test those bindings once against the fully normalized
-    # submission, without normalizers, as the candidate stage rechecks after
-    # native reprojection.
-    if (   $result->{state} eq 'passed'
-        && !$options{test_only}
-        && ( $stage eq 'input' || $stage eq 'action_input' ) )
-    {
-        $result = $rules->_recheck_related(
-            stage     => $stage,
-            operation => $operation,
-            subject   => $result->{normalized},
-            (
-                defined( $options{action} )
-                ? ( action => $options{action} )
-                : ()
-            )
-        );
-        Selecto::Error->throw( 'evaluation_limit',
-            'rule evaluation exceeds its finite resource budget' )
-          if ( $result->{code} // '' ) eq 'evaluation_limit';
-    }
-    if ( $result->{state} ne 'passed' ) {
+    if ( $result->{disposition} ne 'passed' && $result->{disposition} ne 'not_applicable' ) {
         _pending()
-          if $result->{state} eq 'pending' || $result->{state} eq 'error';
+          if $result->{disposition} eq 'pending' || $result->{disposition} eq 'error';
+        my ($failure) = grep { $_->{disposition} eq 'failed' && $_->{enforcement} eq 'required' } @{$result->{outcomes}};
         my $error = Selecto::Error->new(
             code    => 'data_rule_failed',
             message => 'required domain data rule failed',
-            details => { rule_code => $result->{code}, path => $result->{path} }
+            details => { rule_code => $failure->{code}, path => $failure->{path}, outcomes=>$result->{outcomes}, obligations=>$result->{obligations} }
         );
         if ( $STORED_FAILURES && $stage ne 'input' && $stage ne 'action_input' )
         {
@@ -256,7 +234,7 @@ sub evaluate {
         }
         else { die $error }
     }
-    return $result->{normalized};
+    return $result->{values};
 }
 
 sub literal_input {

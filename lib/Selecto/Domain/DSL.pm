@@ -169,16 +169,41 @@ sub write_tenant_scope {
         _policy_config( 'tenant scope', @config ) );
 }
 
-sub write_validation {
-    my ( $self, $rule ) = @_;
-    return $self->_append_path( [ 'writes', 'validations' ],
-        $rule, 'write validation' );
+# Hash arguments are idiomatic Perl authoring; no ordered pair tuples are
+# required. These append rules without replacing the field's write grants.
+sub field_rule {
+    my ($self, $field, @config) = @_;
+    return $self->_append_rule(['writes', 'fields', _name($field, 'field')], @config);
 }
-
+sub relationship_rule {
+    my ($self, $rel, @config) = @_;
+    return $self->_append_rule(['writes', 'relationships', _name($rel, 'relationship')], @config);
+}
+sub input_rule {
+    my ($self, $action, $input, @config) = @_;
+    return $self->_append_rule(['actions', _name($action, 'action'), 'inputs', _name($input, 'input')], @config);
+}
+sub _append_rule {
+    my ($self, $path, @config) = @_;
+    my $target = $self->_hash_path($path);
+    $target->{rules} //= [];
+    Selecto::Error->throw('invalid_domain_overlay', 'field rules must be an array') unless ref($target->{rules}) eq 'ARRAY';
+    push @{$target->{rules}}, _policy_config('field rule', @config);
+    return $self;
+}
+sub normalize_field {
+    my ($self, $field, @steps) = @_;
+    return $self->_list_path(['writes', 'fields', _name($field, 'field'), 'normalize'], @steps);
+}
+sub normalize_input {
+    my ($self, $action, $input, @steps) = @_;
+    return $self->_list_path(['actions', _name($action, 'action'), 'inputs', _name($input, 'input'), 'normalize'], @steps);
+}
+sub write_validation {
+    Selecto::Error->throw('invalid_field_rules', 'writes.validations is not enforced; use field_rule with when or compare_field');
+}
 sub write_constraint {
-    my ( $self, $rule ) = @_;
-    return $self->_append_path( [ 'writes', 'constraints' ],
-        $rule, 'write constraint' );
+    Selecto::Error->throw('invalid_field_rules', 'list writes.constraints is not enforced; use field_rule or relationship_rule');
 }
 
 sub redact_fields {

@@ -70,6 +70,7 @@ sub number {
     # scalar. Exact IV/UV integers need no floating interoperability limit;
     # decimal text remains valid even after a caller's numeric observation.
     my $flags   = B::svref_2object( \$value )->FLAGS;
+    return undef unless ($flags & B::SVp_POK()) || ($flags & B::SVp_IOK());
     my $kind    = kind($value);
     my $maximum = $limits->get('max_rule_numeric_digits');
     if (  !$literal
@@ -243,8 +244,8 @@ sub compile {
         _fail( 'invalid_text_pattern', 'invalid ascii_v1 pattern options' )
           unless ( $test->{profile} // '' ) eq 'ascii_v1'
           && ( $test->{match} // '' ) =~ /\A(?:full|search)\z/
-          && ref( $test->{flags} ) eq 'ARRAY'
-          && !@{ $test->{flags} };
+          && (!exists($test->{flags}) || ref( $test->{flags} ) eq 'ARRAY'
+          && !@{ $test->{flags} });
         $prepared->{pattern} =
           Selecto::Pattern->compile( $test->{pattern}, limits => $limits );
     }
@@ -291,6 +292,11 @@ sub compile {
         _fail( 'invalid_data_rules_contract', 'equality requires a literal' )
           unless exists $test->{value};
         _literal( $test->{value}, $limits, $work, 0 );
+    }
+    elsif ( $op eq 'path.test' ) {
+        _keys($test, qw(op path test));
+        $prepared->{path} = _path($test->{path});
+        $prepared->{children} = [$class->compile($test->{test}, $limits, $depth+1, $work)];
     }
     elsif ( $op eq 'value.compare_path' ) {
         _keys( $test, qw(op comparison path) );
@@ -352,6 +358,13 @@ sub at {
 sub preflight {
     my ( $class, $prepared, $value, $present, $limits, $root, $work ) = @_;
     my $op = $prepared->{op};
+    spend($limits, $work) if $work;
+    if ($op eq 'path.test') {
+        my ($related, $found) = _related_at($root // {}, $prepared->{path}, $limits, $work // \(my $local=0));
+        check_value($related, $limits, $work) if $work;
+        $class->preflight($prepared->{children}[0], $related, $found, $limits, $root, $work);
+        return;
+    }
     if ( $op =~ /\Anumber\./ && $present && defined($value) && !ref($value) ) {
         _fail( 'evaluation_limit', 'rule number exceeds its digit limit' )
           if do { use bytes; length($value) }
@@ -451,6 +464,10 @@ sub evaluate {
             $value, $present, $limits, $work, $root, $subject_path );
         return ( !$ok, $ok ? 'negated_rule_matched' : undef );
     }
+    if ($op eq 'path.test') {
+        my ($related, $found) = _related_at($root // {}, $prepared->{path}, $limits, $work);
+        return $class->evaluate($prepared->{children}[0], $related, $found, $limits, $work, $root, $prepared->{path});
+    }
     return ( $present, $present ? undef : 'required' )
       if $op eq 'presence.required';
     return ( $present && defined($value),
@@ -475,9 +492,12 @@ sub evaluate {
             my $right =
               _related_number( $related, $limits, $work, $prepared->{path},
                 $root );
-            return ( 0, 'invalid_related_value_type' )
-              unless defined($left) && defined($right);
-            my $order = $left->bcmp($right);
+            my $order;
+            if (defined($left) && defined($right)) { $order = $left->bcmp($right) }
+            elsif (kind($value) eq 'text' && kind($related) eq 'text') {
+                text($value, $limits, $work); text($related, $limits, $work);
+                $order = $value cmp $related;
+            } else { return (0, 'invalid_related_value_type') }
             $ok =
                 $comparison eq 'gt'  ? $order > 0
               : $comparison eq 'gte' ? $order >= 0
@@ -507,7 +527,7 @@ sub evaluate {
         my $type = $test->{type};
         $type = 'text' if $type eq 'string';
         my $numeric =
-          $kind eq 'number' && ( $type eq 'integer' || $type eq 'decimal' )
+          ($type eq 'decimal' || $kind eq 'number' && $type eq 'integer')
           ? number( $value, $limits, $work, 0 )
           : undef;
         my $ok =
@@ -627,7 +647,7 @@ sub evaluate {
         my @tuple;
         for my $path ( @{ $test->{paths} } ) {
             my ( $part, $found ) = at( $row, $path );
-            return ( 0, 'invalid_collection_item' ) unless $found;
+            return ( 0, 'missing_unique_field' ) unless $found;
             push @tuple, $part;
         }
         for my $prior (@seen) {
@@ -640,23 +660,22 @@ sub evaluate {
 }
 
 sub dependencies {
-    my ( $class, $prepared ) = @_;
+    my ($class, $prepared) = @_;
     my $op = $prepared->{op};
     my @paths;
-    if ( $op eq 'collection.sum' ) {
-        push @paths, [ { each => 1 }, @{ $prepared->{path} } ];
+    if ($op eq 'path.test') {
+        push @paths, [{root=>1}, @{$prepared->{path}}];
+        for my $path (@{$class->dependencies($prepared->{children}[0])}) {
+            push @paths, ref($path->[0]) eq 'HASH' && $path->[0]{root} ? $path
+                : [{root=>1}, @{$prepared->{path}}, @$path];
+        }
+        return \@paths;
     }
-    elsif ( $op eq 'collection.unique_by' ) {
-        push @paths, [ { each => 1 }, @$_ ] for @{ $prepared->{test}{paths} };
-    }
-    elsif ( $op eq 'value.compare_path' ) {
-        push @paths, [ { root => 1 }, @{ $prepared->{path} } ];
-    }
-    elsif ( $op =~ /\A(?:value\.|membership\.)/ ) {
-        push @paths, [ { complete => 1 } ];
-    }
-    push @paths, @{ $class->dependencies($_) }
-      for @{ $prepared->{children} // [] };
+    if ($op eq 'collection.sum') { push @paths, [{each=>1}, @{$prepared->{path}}] }
+    elsif ($op eq 'collection.unique_by') { push @paths, [{each=>1}, @$_] for @{$prepared->{test}{paths}} }
+    elsif ($op eq 'value.compare_path') { push @paths, [{root=>1}, @{$prepared->{path}}] }
+    elsif ($op =~ /\A(?:value\.|membership\.)/) { push @paths, [{complete=>1}] }
+    push @paths, @{$class->dependencies($_)} for @{$prepared->{children}//[]};
     return \@paths;
 }
 

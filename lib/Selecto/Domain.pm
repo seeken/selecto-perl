@@ -740,6 +740,9 @@ sub _parse_canonical {
     # Domains nested in write relationships may be schema 2: they load here,
     # once, into the schema 1 form every write path reads.
     _load_nested_domains($raw);
+    require Selecto::FieldRules;
+    my $rule_origins;
+    ($raw, $rule_origins) = Selecto::FieldRules->lower($raw);
     $source = $raw->{source};
     _reject_unknown( $source, \%ROOT_SOURCE, 'source' ) if $strict;
     Selecto::Error->throw( 'invalid_domain',
@@ -795,6 +798,7 @@ sub _parse_canonical {
     );
     $domain->{_tenant_family} = $family if $family;
     _apply_required_filters( $domain, $raw->{required_filters} );
+    $domain->{rules}{origins} = $rule_origins if $domain->{rules};
     $domain->{contract} = _clone_with_rules($raw);
 
     if ( ref( $raw->{writes} ) eq 'HASH'
