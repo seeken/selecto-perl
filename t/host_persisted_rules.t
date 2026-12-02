@@ -815,4 +815,61 @@ subtest 'host relationships cannot be dispatched through client or graph routes'
     is($dbh->selectrow_array('SELECT count(*) FROM box_items'), 0, 'all attempted routes persisted no children');
 };
 
+subtest 'named remote reads do not publish or admit host relationships' => sub {
+    require Selecto::API::RemoteQuery;
+    my ($dbh, $adapter) = memory_sqlite();
+    $dbh->do("INSERT INTO boxes VALUES (1, 'Box')");
+    my $raw = boxes_domain_spec();
+    $raw->{query_library} = {
+        projections => {identity => {fields => ['id', 'label']}},
+        segments => {named_box => {filters => [['eq', 'label', 'Box']]}},
+        orderings => {by_id => {order_by => [['id', 'asc']]}},
+        views => {directory => {projection => 'identity', segments => ['named_box'], ordering => 'by_id'}},
+    };
+    $raw->{domain_fingerprint} = Selecto::Domain->parse($raw)->fingerprint;
+    my $domain = Selecto::Domain->parse($raw);
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
+    my $remote = Selecto::API::RemoteQuery->new(base_path => '/boxes', publish_domain => 1);
+    for my $path ('/boxes', '/boxes/domain', '/boxes/openapi.json') {
+        my $response = $remote->request($engine, {method => 'GET', path => $path});
+        is($response->{status}, 200, "$path discovery succeeds");
+        unlike($response->{body}, qr/host_persisted|box_items/, "$path omits the host relationship declaration and child domain");
+    }
+    my $query = sub {
+        return $remote->request($engine, {method => 'POST', path => '/boxes/query', content_type => 'application/json',
+            body => {format => 'selecto.remote-query', format_version => 1, query => $_[0]}});
+    };
+    for my $intent ({projection => 'identity', segments => ['named_box'], ordering => 'by_id'}, {view => 'directory'}) {
+        my $response = $query->($intent);
+        is($response->{status}, 200, 'named root read remains admitted');
+        is_deeply(JSON::PP::decode_json($response->{body})->{data}{rows}, [[1, 'Box']], 'named root read returns governed rows');
+    }
+    for my $intent (
+        {projection => 'items'}, {view => 'items'},
+        {projection => 'identity', segments => ['items']},
+        {projection => 'identity', ordering => 'items'},
+        {projection => 'identity', group_by => ['items.sku']},
+        {projection => 'identity', filters => [{field => 'items.sku', op => 'eq', value => 'A'}]},
+        {projection => 'identity', order_by => [{field => 'items.sku'}]},
+        {projection => 'identity', relationships => {items => [{sku => 'A'}]}},
+    ) {
+        my $response = $query->($intent);
+        ok($response->{status} >= 400, 'named read refuses host relationship intent');
+        unlike($response->{body}, qr/SELECT |box_items/, 'refusal reveals no SQL or child domain');
+    }
+    for my $registry (
+        ['projections', {fields => ['items.sku']}],
+        ['projections', {fields => ['id'], associations => [{name => 'items', fields => ['sku']}]}],
+        ['segments', {filters => [['eq', 'items.sku', 'A']]}],
+        ['orderings', {order_by => [['items.sku', 'asc']]}],
+    ) {
+        my $bad = boxes_domain_spec();
+        $bad->{query_library}{$registry->[0]}{host_items} = $registry->[1];
+        my $error = caught(sub {Selecto::Domain->parse($bad)});
+        isa_ok($error, 'Selecto::Error', 'query-library declaration refuses host-only paths');
+    }
+    ok(exists $domain->contract->{writes}{relationships}{items}, 'publication leaves the trusted domain unchanged');
+    is($dbh->selectrow_array('SELECT count(*) FROM box_items'), 0, 'remote reads persist no children');
+};
+
 done_testing;

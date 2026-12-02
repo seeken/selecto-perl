@@ -1,6 +1,8 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Omit host-persisted relationship declarations and child domains from
+      opt-in remote domain publication; named reads retain root-only admission.
     - Regovern host-candidate normalizer assignments so rules cannot widen
       field grants or rewrite protected scope fields.
     - Share stored-stage normalization and final candidate rechecks between
@@ -15,6 +17,14 @@ Revision history for Selecto
       Support host_persisted => true on writes.relationships so relationship rules
       can be declared without publishing nested writes, omit them from client
       projections, and mark them host_evaluated in DataRules->explain.
+    - Validate segment-local parameter ownership, refuse association projections
+      with 501, reject null ordering directions, and publish exclusive ordering.
+      Assert remote error codes over HTTP and document sortable grouped pages.
+    - Admit governed remote-query projections, views, segments with typed
+      parameters, named ordering and scalar grouping. Keep native field-role
+      and tenant checks, and stable bounded detail/group pages.
+    - Publish the accepted flat remote-query grammar, including as_of and on,
+      and verify named reads and temporal discovery over SQLite/PostgreSQL HTTP.
     - Suspend host die hooks throughout database-facing entry points; restore
       the original hook for host callbacks and nested entry. Normalize plain
       DBI failures for all RaiseError/ShowErrorStatement settings without
