@@ -547,3 +547,8 @@ t/telemetry_corpus.t
 t/telemetry_otel.t
 t/telemetry_surfaces.t
 t/api_explorer_mcp.t
+docs/spa-wire.md
+lib/Selecto/API/Spa/Graph.pm
+lib/Selecto/API/Spa/Wire.pm
+t/api_spa_wire.t
+t/fixtures/spa/domain-explorer.valid.json

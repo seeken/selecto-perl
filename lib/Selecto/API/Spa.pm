@@ -11,6 +11,8 @@ use List::Util                  qw(max min);
 use Scalar::Util                qw(blessed);
 use Selecto::API::EngineHandler ();
 use Selecto::Error              ();
+use Selecto::API::Spa::Wire     ();
+use Storable qw(dclone);
 
 # The Selecto SPA explorer protocol (selecto.spa.*/v1) over the canonical
 # API's query handler: this module validates explorer requests against the
@@ -47,7 +49,8 @@ my %FUNCTION_LABEL = (
     sum            => 'Sum',
     avg            => 'Average',
     min            => 'Min',
-    max            => 'Max'
+    max            => 'Max',
+    true_count => 'True count', false_count => 'False count', true_percentage => 'True percentage'
 );
 
 # Explorer operator => canonical filter operator.
@@ -66,10 +69,14 @@ my %OPERATOR = (
     ends_with             => 'ends_with',
     is_null               => 'is_null',
     is_not_null           => 'not_null',
+    date_shortcut         => 'date_shortcut',
 );
 my %NUMERIC = map { $_ => 1 } qw(integer decimal number float);
 
 has 'domains';
+has 'services';
+has max_export_rows => 10_000;
+has max_export_bytes => 16_777_216;
 has base_path           => '/api/selecto';
 has unavailable_message => 'The database is unavailable';
 has limits              => sub { +{} };
@@ -99,7 +106,8 @@ sub new ( $class, @args ) {
             || ( blessed( $entry->{engine} )
                 && $entry->{engine}->isa('Selecto::Engine') )
           );
-        my $descriptor = $entry->{descriptor};
+        my $descriptor = dclone($entry->{descriptor});
+        $entry = {%$entry, descriptor => $descriptor};
         _host_error('descriptor must be a selecto.spa domain descriptor')
           unless ( $descriptor->{schema} // '' ) eq $DESCRIPTOR
           && _is_string( $descriptor->{id} )
@@ -128,8 +136,10 @@ sub new ( $class, @args ) {
               && $domain->field_is_public($selector);
             $fields{ $field->{id} } = { %$field, selector => $selector };
         }
-        my $primary_key = $descriptor->{primaryKey} // $domain->primary_key;
+        my $primary_key = $domain->primary_key;
         $by_id{ $descriptor->{id} } = {
+            spec        => $entry,
+            domain      => $domain,
             descriptor  => $descriptor,
             engine      => $entry->{engine},
             fields      => \%fields,
@@ -141,63 +151,39 @@ sub new ( $class, @args ) {
     $self->{handler} = Selecto::API::EngineHandler->new(
         filter_groups        => 1,
         aggregate_selections => 1,
+        explorer_extensions  => 1,
         max_filters          => $limits->{filter_rules},
         max_filter_values    => $limits->{in_values},
         max_filter_depth     => $limits->{filter_depth} + 1,
         max_orders           => $limits->{order_by} + 1,
         max_fields           => max(
-            $limits->{selected}, $limits->{group_by} + $limits->{aggregates}
+            $limits->{selected}, $limits->{columns}, $limits->{group_by} + $limits->{aggregates}
         ),
         max_limit     => max( $limits->{page_size}, $limits->{groups} ),
         default_limit => $limits->{page_size},
         max_offset    => ( $limits->{page_number} - 1 ) * $limits->{page_size},
     );
+    Selecto::API::Spa::Wire->configure($self);
     return $self;
 }
 
 sub descriptors ($self) {
-    return [ map { $_->{descriptor} } @{ $self->domains } ];
+    return [ map { dclone($self->{by_id}{$_->{descriptor}{id}}{descriptor}) } @{ $self->domains } ];
 }
 
 sub descriptor ( $self, $id ) {
     my $entry = _is_string($id) ? $self->{by_id}{$id} : undef;
-    return $entry ? $entry->{descriptor} : undef;
+    return $entry ? dclone($entry->{descriptor}) : undef;
 }
 
 # {method, path, body, context} => {status, json}. context is passed to an
 # engine factory.
 sub request ( $self, $request ) {
-    my ( $method, $path ) = map { $request->{$_} // '' } qw(method path);
-    my $base = $self->base_path;
-    return { status => 200, json => $self->descriptors }
-      if $method eq 'GET' && $path eq "$base/domains";
-    if ( $method eq 'GET' && index( $path, "$base/domains/" ) == 0 ) {
-        my $descriptor =
-          $self->descriptor( substr( $path, length("$base/domains/") ) );
-        return { status => 200, json => $descriptor } if $descriptor;
-    }
-    if ( $method eq 'POST' && $path eq "$base/query" ) {
-        my $result =
-          eval { $self->query( $request->{body}, $request->{context} ) };
-        return { status => 200, json => $result } if $result;
-        my $error = $@;
-
-        # The request (or the engine's validation of it) is invalid; anything
-        # else, such as a database failure, is the server's.
-        return {
-            status => 503,
-            json   => { error => $self->unavailable_message }
-          }
-          unless blessed($error)
-          && $error->isa('Selecto::Error')
-          && $error->code !~
-          /\A(?:query_error|database_|invalid_api_host|invalid_api_handler)/;
-        return {
-            status => 422,
-            json   => _error( 'invalid_query', 'Unsupported or invalid query' )
-        };
-    }
-    return { status => 404, json => _error( 'not_found', 'Not found' ) };
+    my $response = eval { Selecto::API::Spa::Wire->dispatch($self, $request) };
+    return $response if $response;
+    my $error = $@;
+    return Selecto::API::Spa::Wire->failure($self, $error) if $error;
+    return {status => 404, json => _error('not_found', 'Not found.')};
 }
 
 sub query ( $self, $body, $context = undef ) {
@@ -210,13 +196,17 @@ sub query ( $self, $body, $context = undef ) {
       && _is_string( $body->{view} )
       && $body->{view} =~ /\A(?:detail|aggregate|graph)\z/;
     my $domain = $self->{by_id}{ $body->{domainId} };
+    $domain = {%$domain, descriptor => $self->services->descriptor($self, $domain, $context)} if $self->services;
+    Selecto::API::Spa::Wire->validate_fields($self, $domain, $body);
     my $limits = $self->limits;
-    my $state  = $body->{state};
+    my $state  = ref($body->{state}) eq 'HASH' ? dclone($body->{state}) : $body->{state};
     _invalid('Invalid state') unless _is_hash($state);
+    Selecto::API::Spa::Wire->validate_state($self, $domain, $body);
     my $filter =
       defined( $body->{filters} )
       ? $self->_group( $domain, $body->{filters}, 0, \( my $rules = 0 ) )
       : undef;
+    Selecto::API::Spa::Wire->prepare_detail($self, $domain, $state) if $body->{view} eq 'detail';
     my $page = $body->{page} // { number => 1, size => 30 };
     _invalid('Invalid page') unless _is_hash($page);
     my ( $number, $size ) = ( $page->{number} // 1, $page->{size} // 30 );
@@ -227,6 +217,8 @@ sub query ( $self, $body, $context = undef ) {
       && _is_integer($size)
       && $size >= 1
       && $size <= $limits->{page_size};
+    Selecto::API::Spa::Wire->refuse(422, 'page_limit_exceeded', 'Page offset exceeds the limit.')
+        if ($number - 1) * $size > 100_000;
     my $orders = $state->{orderBy} // [];
     _invalid('Invalid order')
       unless ref($orders) eq 'ARRAY'
@@ -240,12 +232,22 @@ sub query ( $self, $body, $context = undef ) {
       ref( $domain->{engine} ) eq 'CODE'
       ? $domain->{engine}->($context)
       : $domain->{engine};
-    my $run       = { engine => $engine, filters => $filter ? [$filter] : [] };
+    _host_error('engine factory returned a different domain')
+      unless blessed($engine) && $engine->isa('Selecto::Engine')
+      && $engine->domain->fingerprint eq $domain->{domain}->fingerprint;
+    $engine->assert_tenant_boundary(access => 'read');
+    my $library = Selecto::API::Spa::Wire->library($domain, $state);
+    my $run       = { engine => $engine, filters => $filter ? [$filter] : [], library => $library };
     my $page_info = { number => 0 + $number, size => 0 + $size };
-    return $body->{view} eq 'detail'
+    my $result = $body->{view} eq 'detail'
       ? $self->_detail( $domain, $run, $state, $orders, $page_info )
-      : $self->_aggregate( $domain, $run, $body->{view}, $state, $orders,
-        $page_info );
+      : $self->_aggregate( $domain, $run, $body->{view}, $state, $orders, $page_info );
+    if ($body->{view} eq 'graph') {
+        require Selecto::API::Spa::Graph;
+        Selecto::API::Spa::Graph->shape($domain, $body, $result);
+    }
+    Selecto::API::Spa::Wire->color($body, $result);
+    return $result;
 }
 
 sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
@@ -256,11 +258,14 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
     _invalid('Invalid selection')
       unless ref($selected) eq 'ARRAY'
       && @$selected >= 1
-      && @$selected <= $limits->{selected}
+      && @$selected <= $limits->{selected} + scalar(keys %{$state->{_hidden} // {}})
       && !grep {
         !$known->($_) || !_allows( $fields->{$_}, 'selectable' ) || $seen{$_}++
       } @$selected;
     my @occurrences = map { +{ field => $_ } } @$selected;
+    if (!defined($state->{columns}) && ref($state->{fieldConfigs}) eq 'HASH') {
+        @occurrences = map { +{field => $_, %{$state->{fieldConfigs}{$_} // {}}} } @$selected;
+    }
     if ( defined $state->{columns} ) {
         my $columns = $state->{columns};
         _invalid('Invalid columns')
@@ -286,10 +291,28 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
           && !grep { $distinct[$_] ne $selected->[$_] } 0 .. $#distinct;
         @occurrences = @$columns;
     }
+    for my $column (@occurrences) {
+        _invalid('Invalid column') unless _is_hash($column)
+            && (!exists($column->{alias}) || $self->_valid_label($column->{alias}))
+            && (!exists($column->{format}) || _is_string($column->{format}) && $FORMATS{$column->{format}});
+    }
     _invalid('Invalid order') if grep {
              !$known->( $_->{field} )
           || !_allows( $fields->{ $_->{field} }, 'sortable' )
     } @$orders;
+    if (!exists($state->{preventDenormalization}) || $state->{preventDenormalization}) {
+        my %many;
+        for my $id (@$selected) {
+            my $resolved = $domain->{domain}->resolve($fields->{$id}{selector});
+            my @associations = @{$resolved->{associations} // []};
+            if (grep { $_->cardinality eq 'many' } @associations) {
+                _invalid('Nested detail currently requires a direct to-many relationship') unless @associations == 1;
+                my ($path) = split /\./, $fields->{$id}{selector};
+                push @{$many{$path}}, $id;
+            }
+        }
+        return Selecto::API::Spa::Wire->nested_detail($self, $domain, $run, $state, $orders, $page, \@occurrences, \%many) if keys %many;
+    }
     my @order_by = map {
         +{
             field     => $fields->{ $_->{field} }{selector},
@@ -342,6 +365,11 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
             ),
             ( $n > 1 ? ( field => $field->{id}, occurrence => $n ) : () )
           };
+    }
+    for my $column (@columns) {
+        my $field = $fields->{$column->{field} // $column->{id}};
+        $column->{$_} = dclone($field->{$_}) for grep { ref($field->{$_}) } qw(link unit);
+        $column->{hidden} = JSON::PP::true if $state->{_hidden}{$column->{field} // $column->{id}};
     }
     my %position = map { $selected->[$_] => $_ } 0 .. $#$selected;
     my @rows     = map {
@@ -397,8 +425,9 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
             : "$FUNCTION_LABEL{$item->{function}} of $field->{label}",
             field    => $field,
             function => $item->{function},
-            type     => $item->{function} eq 'avg' ? 'decimal'
-            : $item->{function} =~ /\Acount/ ? 'integer'
+            (exists($item->{ignoreNulls}) ? (ignore_nulls => $item->{ignoreNulls}) : ()) ,
+            type     => $item->{function} =~ /\A(?:avg|true_percentage)\z/ ? 'decimal'
+            : $item->{function} =~ /\A(?:count|true_count|false_count)/ ? 'integer'
             :                                  $field->{type}
         };
     } @$requested;
@@ -414,7 +443,7 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         _is_string($f) && ( ( grep { $_ eq $f } @$group_by ) || $ids{$f} )
     } @$orders;
     my %types = (
-        ( map { $_       => $fields->{$_}{type} } @$group_by ),
+        ( map { $_ => $state->{groupConfigs}{$_}{format} ? 'text' : $fields->{$_}{type} } @$group_by ),
         ( map { $_->{id} => $_->{type} } @aggregates )
     );
     my $rollup =
@@ -431,14 +460,29 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
     for my $level (@levels) {
         my @groups =
           map { $fields->{$_}{selector} } @$group_by[ 0 .. $level - 1 ];
+        my @group_definitions;
+        my @group_selections;
+        for my $i (0 .. $#groups) {
+            my $config = $state->{groupConfigs}{$group_by->[$i]} // {};
+            _invalid('Invalid group configuration') unless _is_hash($config);
+            if (defined($config->{format}) && $config->{format} ne '') {
+                push @group_definitions, {field => $groups[$i], alias => "g$i", format => $config->{format}};
+                push @group_selections, {group => "g$i"};
+            } else {
+                push @group_definitions, $groups[$i];
+                push @group_selections, {field => $groups[$i], alias => "g$i"};
+            }
+        }
         my @select = (
-            ( map { +{ field => $groups[$_], alias => "g$_" } } 0 .. $#groups ),
+            @group_selections,
             (
                 map {
                     +{
                         aggregate => $aggregates[$_]{function},
                         field     => $aggregates[$_]{field}{selector},
-                        alias     => "a$_"
+                        alias     => "a$_",
+                        (exists($aggregates[$_]{ignore_nulls}) && $aggregates[$_]{ignore_nulls}
+                            ? (ignore_nulls => 'auto') : ())
                     }
                 } 0 .. $#aggregates
             )
@@ -455,8 +499,9 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
                 (
                     @groups
                     ? (
-                        group_by => \@groups,
-                        order_by => [ map { +{ field => $_ } } @groups ]
+                        group_by => \@group_definitions,
+                        # Sort the bounded complete result below, including
+                        # computed group expressions that are not field paths.
                       )
                     : ()
                 )
@@ -506,18 +551,24 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         }
         $c;
     } @merged;
+    if (_is_true($state->{aggregateGrid})) {
+        my (%left, %right);
+        for my $item (@merged) {
+            $left{JSON::PP->new->canonical->encode($item->{row}{$group_by->[0]})} = 1;
+            $right{JSON::PP->new->canonical->encode($item->{row}{$group_by->[1]})} = 1;
+        }
+        _invalid('Grid axis product exceeds the limit') if keys(%left) * keys(%right) > $limits->{groups};
+    }
     my ( $number, $size ) = @$page{qw(number size)};
-    my @page_items =
-      grep { defined }
-      @merged[ ( $number - 1 ) *
-      $size .. min( $number * $size, scalar @merged ) - 1 ];
+    my @page_items = _is_true($state->{aggregateGrid}) ? @merged
+      : grep { defined } @merged[ ($number - 1) * $size .. min($number * $size, scalar @merged) - 1 ];
     my @columns = (
         (
             map {
                 +{
                     id    => $_,
-                    label => $fields->{$_}{label},
-                    type  => $fields->{$_}{type}
+                    label => $state->{groupConfigs}{$_}{alias} // $fields->{$_}{label},
+                    type  => $types{$_}
                 }
             } @$group_by
         ),
@@ -565,6 +616,7 @@ sub _run ( $self, $run, $body ) {
         $run->{engine},
         {
             %$body,
+            %{$run->{library} // {}},
             ( @{ $run->{filters} } ? ( filters => $run->{filters} ) : () )
         }
     );
@@ -603,6 +655,7 @@ sub _rule ( $self, $domain, $item, $rules ) {
     _invalid('Unsupported filter')
       unless _is_string($operator)
       && $OPERATOR{$operator}
+      && _allows($field, 'filterable')
       && grep { $_ eq $operator } @{ $field->{filterOperators} // [] };
     my %filter = ( field => $field->{selector}, op => $OPERATOR{$operator} );
     if ( $operator eq 'in' || $operator eq 'not_in' ) {
@@ -676,7 +729,9 @@ sub _allows ( $field, $capability ) {
 # emit JSON numbers for numeric columns and JSON strings for text.
 sub _wire ( $value, $type ) {
     return undef unless defined $value;
-    return 0 + $value                                if $NUMERIC{$type};
+    return "$value" if $type eq 'decimal';
+    return "$value" if $type eq 'integer' && "$value" =~ /\A-?[0-9]+\z/ && abs($value) > 9_007_199_254_740_991;
+    return 0 + $value if $NUMERIC{$type};
     return $value ? JSON::PP::true : JSON::PP::false if $type eq 'boolean';
     return "$value";
 }
@@ -788,7 +843,15 @@ Route prefix, default C</api/selecto>.
 
 =item unavailable_message
 
-The C<error> text of a 503 response.
+Deprecated compatibility setting. Execution failures use a redacted SPA error envelope.
+
+=item services
+
+An optional transport-neutral workflow service supplied by the Components package.
+
+=item max_export_rows, max_export_bytes
+
+Bounded materialized export caps (defaults 10,000 rows and 16 MiB).
 
 =back
 
@@ -798,10 +861,13 @@ The C<error> text of a 503 response.
 
   my $response = $spa->request({method => ..., path => ..., body => ..., context => ...});
 
-Routes C<GET base/domains>, C<GET base/domains/:id> and C<POST base/query>.
-Returns C<< {status => ..., json => ...} >>. An invalid request is 422 with a
-C<selecto.spa.error/v1> body (code C<invalid_query>); a database failure is
-503; an unknown route is 404.
+Routes C<GET base/domains>, C<GET base/domains/:id>, C<POST base/query>,
+C<POST base/exports/:format> and C<POST base/rows/refresh>. Optional C<services>
+add governed workflows from L<Selecto::Components::Spa>.
+Returns C<< {status => ..., json => ...} >>, or C<body> bytes and C<headers>
+for a download. Invalid queries return structured 422 responses; hidden fields
+and missing tenant scope return 403; execution failures return a redacted 500;
+an unknown route returns 404. See F<docs/spa-wire.md> for caps and feature scope.
 
 =head2 query
 

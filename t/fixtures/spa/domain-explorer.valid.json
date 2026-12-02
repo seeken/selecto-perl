@@ -1,0 +1,1239 @@
+{
+  "format": "selecto-spa-protocol-conformance/v1",
+  "domain": {
+    "schema": "selecto.spa.domain-descriptor/v1",
+    "schemaVersion": 1,
+    "id": "work-items",
+    "name": "Work Items",
+    "description": "A bounded browser projection for work tracking.",
+    "source": "work_items",
+    "primaryKey": "id",
+    "capabilities": ["detail", "aggregate", "graph", "debug_sql", "record_editor"],
+    "protocolFeatures": [
+      "not_in",
+      "field_choices",
+      "picker_hidden",
+      "true_percentage",
+      "null_handling_auto",
+      "api_console",
+      "row_actions",
+      "link_targets",
+      "saved_views_v2",
+      "graph_series",
+      "grid_colorize",
+      "grid_export",
+      "column_occurrences",
+      "localization",
+      "action_presentation",
+      "action_lookups",
+      "canned_pages",
+      "record_editor",
+      "row_refresh"
+    ],
+    "release": {
+      "schema": "selecto.consumer_projection_release.v1",
+      "id": "work-items-browser",
+      "status": "published",
+      "fingerprint": "sha256:7d8f3baadbe830370b0797ad0af4a61e1fbb069ff85947d802b007bcc9997434",
+      "version": "1.0.0"
+    },
+    "artifacts": {
+      "apiConsole": "/api-console/work-items",
+      "operationsManifest": "/api/operations/manifest",
+      "queryContract": "/api/selecto/work-items/query-contract.json",
+      "subscriptionCollection": "/api/operations/domain-subscriptions",
+      "writeContract": "/api/selecto/work-items/write-contract.json"
+    },
+    "fields": [
+      {
+        "id": "source.id",
+        "label": "ID",
+        "source": "work_items",
+        "type": "integer",
+        "metadata": {},
+        "aggregatable": true,
+        "aggregateFunctions": ["count", "min", "max"],
+        "filterOperators": ["equals", "in", "greater_than", "less_than"],
+        "graphTransforms": {"count": ["percent_of_total", "cumulative", "moving_average"]},
+        "groupable": true,
+        "selectable": true,
+        "sortable": true
+      },
+      {
+        "id": "source.title",
+        "label": "Title",
+        "source": "work_items",
+        "type": "text",
+        "metadata": {},
+        "aggregatable": false,
+        "aggregateFunctions": ["count"],
+        "filterOperators": ["equals", "contains", "starts_with", "is_null", "is_not_null"],
+        "groupable": true,
+        "link": {
+          "idField": "id",
+          "modalTitle": "Work item",
+          "target": "_blank",
+          "targetField": "source.id",
+          "urlTemplate": "/work-items/{{id}}"
+        },
+        "selectable": true,
+        "sortable": true
+      },
+      {
+        "id": "source.status",
+        "label": "Status",
+        "source": "work_items",
+        "type": "text",
+        "metadata": {},
+        "aggregatable": true,
+        "aggregateFunctions": ["count", "count_distinct"],
+        "choices": [
+          {"label": "Open", "value": "open"},
+          {"label": "Done", "value": "done"}
+        ],
+        "filterOperators": ["equals", "not_equals", "in", "not_in", "is_null", "is_not_null"],
+        "graphTransforms": {
+          "count": ["percent_of_total", "cumulative", "moving_average"],
+          "count_distinct": ["percent_of_total", "cumulative", "moving_average"]
+        },
+        "groupable": true,
+        "selectable": true,
+        "sortable": true
+      },
+      {
+        "id": "source.estimate_hours",
+        "label": "Estimate Hours",
+        "source": "work_items",
+        "type": "integer",
+        "metadata": {},
+        "aggregatable": true,
+        "aggregateFunctions": ["count", "sum", "avg", "min", "max"],
+        "behavior": "flow",
+        "filterOperators": [
+          "equals",
+          "in",
+          "not_in",
+          "between",
+          "greater_than",
+          "greater_than_or_equal",
+          "less_than",
+          "less_than_or_equal",
+          "is_null"
+        ],
+        "graphTransforms": {
+          "avg": ["percent_of_total", "cumulative", "moving_average"],
+          "count": ["percent_of_total", "cumulative", "moving_average"],
+          "max": ["percent_of_total", "cumulative", "moving_average"],
+          "min": ["percent_of_total", "cumulative", "moving_average"],
+          "sum": ["percent_of_total", "cumulative", "moving_average"]
+        },
+        "groupable": true,
+        "selectable": true,
+        "sortable": true,
+        "unit": {"kind": "duration", "code": "hour"}
+      },
+      {
+        "id": "source.editable",
+        "label": "Editable",
+        "source": "work_items",
+        "type": "boolean",
+        "metadata": {},
+        "aggregatable": true,
+        "aggregateFunctions": ["count", "true_count", "false_count", "true_percentage"],
+        "filterOperators": ["equals", "is_null", "is_not_null"],
+        "graphTransforms": {
+          "count": ["percent_of_total", "cumulative", "moving_average"],
+          "false_count": ["percent_of_total", "cumulative", "moving_average"],
+          "true_count": ["percent_of_total", "cumulative", "moving_average"],
+          "true_percentage": ["percent_of_total", "moving_average"]
+        },
+        "groupable": true,
+        "selectable": true,
+        "sortable": true
+      },
+      {
+        "id": "source.owner_id",
+        "label": "Owner ID",
+        "source": "work_items",
+        "type": "integer",
+        "metadata": {},
+        "aggregatable": true,
+        "aggregateFunctions": ["count"],
+        "filterOperators": ["equals", "in", "not_in"],
+        "graphTransforms": {"count": ["percent_of_total", "cumulative", "moving_average"]},
+        "groupable": true,
+        "pickerHidden": true,
+        "selectable": true,
+        "sortable": true
+      }
+    ],
+    "views": [
+      {"id": "detail", "label": "Detail", "kind": "detail"},
+      {"id": "aggregate", "label": "Aggregate", "kind": "aggregate"},
+      {"id": "graph", "label": "Graph", "kind": "graph"}
+    ],
+    "detailActions": [
+      {
+        "id": "work_item_preview",
+        "name": "Work item preview",
+        "description": "Open the host-owned work item page inside a modal.",
+        "type": "iframe_modal",
+        "payload": {
+          "title": "Work item #{{id}} — {{title}}",
+          "navigationEnabled": true,
+          "referrerPolicy": "strict-origin-when-cross-origin",
+          "sandbox": "allow-scripts",
+          "size": "xl",
+          "urlTemplate": "/work-items/{{id}}/preview"
+        },
+        "requiredFields": ["source.id", "source.title"]
+      }
+    ],
+    "rowActions": [
+      {
+        "id": "edit_work_item",
+        "name": "Edit work item",
+        "type": "record_editor",
+        "payload": {
+          "title": "Edit {{title}}",
+          "editor": "work_item",
+          "navigationEnabled": true,
+          "size": "lg",
+          "targetField": "source.id"
+        },
+        "requiredFields": ["source.id"]
+      },
+      {
+        "id": "work_item_page",
+        "name": "Work item page",
+        "type": "external_link",
+        "payload": {"target": "_self", "urlTemplate": "/work-items/{{id}}"},
+        "requiredFields": ["source.id"]
+      },
+      {
+        "id": "work_item_preview",
+        "name": "Work item preview",
+        "description": "Open the host-owned work item page inside a modal.",
+        "type": "iframe_modal",
+        "payload": {
+          "title": "Work item #{{id}} — {{title}}",
+          "navigationEnabled": true,
+          "referrerPolicy": "strict-origin-when-cross-origin",
+          "sandbox": "allow-scripts",
+          "size": "xl",
+          "urlTemplate": "/work-items/{{id}}/preview"
+        },
+        "requiredFields": ["source.id", "source.title"]
+      }
+    ],
+    "recordEditors": [
+      {
+        "id": "work_item",
+        "title": "Edit work item",
+        "description": "Update the governed work item profile.",
+        "primaryKey": "source.id",
+        "fields": [
+          {
+            "label": "ID",
+            "type": "integer",
+            "field": "source.id",
+            "control": "number",
+            "nullable": false,
+            "readonly": true,
+            "required": false
+          },
+          {
+            "label": "Title",
+            "type": "text",
+            "field": "source.title",
+            "control": "text",
+            "nullable": false,
+            "readonly": false,
+            "required": true
+          },
+          {
+            "label": "Status",
+            "type": "text",
+            "field": "source.status",
+            "control": "select",
+            "nullable": false,
+            "options": [
+              {"label": "Open", "value": "open"},
+              {"label": "Done", "value": "done"}
+            ],
+            "readonly": false,
+            "required": false
+          },
+          {
+            "label": "Estimate Hours",
+            "type": "integer",
+            "field": "source.estimate_hours",
+            "control": "number",
+            "help": "Whole hours",
+            "nullable": false,
+            "readonly": false,
+            "required": false
+          },
+          {
+            "label": "Editable",
+            "type": "boolean",
+            "field": "source.editable",
+            "control": "checkbox",
+            "nullable": false,
+            "readonly": false,
+            "required": false
+          }
+        ],
+        "actions": ["set_status"],
+        "collections": [],
+        "submitLabel": "Save changes"
+      }
+    ],
+    "bulkActions": [
+      {
+        "id": "set_status",
+        "label": "Set status",
+        "destructive": false,
+        "inputs": [
+          {
+            "id": "status",
+            "label": "New status",
+            "type": "select",
+            "choices": [
+              {"label": "Open", "value": "open"},
+              {"label": "Done", "value": "done"}
+            ],
+            "maxLength": 255,
+            "required": true
+          }
+        ],
+        "previewRequired": true,
+        "selection": {
+          "presentation": "toolbar",
+          "eligibilityField": "source.editable",
+          "groupInputs": [],
+          "maxGroups": 6,
+          "maxSelected": 50,
+          "minSelected": 1,
+          "mode": "multiple",
+          "palette": [
+            {"id": "pink-heart", "label": "Pink hearts", "color": "#ef7aa8", "symbol": "♥"},
+            {"id": "orange-star", "label": "Orange stars", "color": "#f29b52", "symbol": "★"},
+            {"id": "yellow-moon", "label": "Yellow moons", "color": "#e7ca53", "symbol": "●"},
+            {"id": "green-clover", "label": "Green clovers", "color": "#76bd72", "symbol": "✤"},
+            {"id": "blue-diamond", "label": "Blue diamonds", "color": "#65aee8", "symbol": "◆"},
+            {
+              "id": "purple-horseshoe",
+              "label": "Purple horseshoes",
+              "color": "#a98be5",
+              "symbol": "∩"
+            }
+          ],
+          "rowDetails": [{"id": "title", "label": "Work item", "field": "source.title"}],
+          "targetField": "source.id"
+        },
+        "submitLabel": "Apply status"
+      }
+    ],
+    "actions": [
+      {
+        "id": "set_status",
+        "label": "Set status",
+        "destructive": false,
+        "inputs": [
+          {
+            "id": "status",
+            "label": "New status",
+            "type": "select",
+            "choices": [
+              {"label": "Open", "value": "open"},
+              {"label": "Done", "value": "done"}
+            ],
+            "maxLength": 255,
+            "required": true
+          }
+        ],
+        "previewRequired": true,
+        "selection": {
+          "presentation": "toolbar",
+          "eligibilityField": "source.editable",
+          "groupInputs": [],
+          "maxGroups": 6,
+          "maxSelected": 50,
+          "minSelected": 1,
+          "mode": "multiple",
+          "palette": [
+            {"id": "pink-heart", "label": "Pink hearts", "color": "#ef7aa8", "symbol": "♥"},
+            {"id": "orange-star", "label": "Orange stars", "color": "#f29b52", "symbol": "★"},
+            {"id": "yellow-moon", "label": "Yellow moons", "color": "#e7ca53", "symbol": "●"},
+            {"id": "green-clover", "label": "Green clovers", "color": "#76bd72", "symbol": "✤"},
+            {"id": "blue-diamond", "label": "Blue diamonds", "color": "#65aee8", "symbol": "◆"},
+            {
+              "id": "purple-horseshoe",
+              "label": "Purple horseshoes",
+              "color": "#a98be5",
+              "symbol": "∩"
+            }
+          ],
+          "rowDetails": [{"id": "title", "label": "Work item", "field": "source.title"}],
+          "targetField": "source.id"
+        },
+        "submitLabel": "Apply status"
+      },
+      {
+        "id": "assign_owner",
+        "label": "Assign owner",
+        "destructive": false,
+        "inputs": [
+          {
+            "id": "owner_id",
+            "label": "Owner",
+            "type": "lookup",
+            "choices": [],
+            "lookup": {
+              "source": "owners",
+              "directEntry": false,
+              "minimumQueryLength": 2,
+              "resultLimit": 10,
+              "valueType": "integer"
+            },
+            "maxLength": 200,
+            "required": true
+          }
+        ],
+        "previewRequired": true,
+        "selection": {
+          "presentation": "toolbar",
+          "groupInputs": [],
+          "maxGroups": 6,
+          "maxSelected": 20,
+          "minSelected": 1,
+          "mode": "multiple",
+          "palette": [
+            {"id": "pink-heart", "label": "Pink hearts", "color": "#ef7aa8", "symbol": "♥"},
+            {"id": "orange-star", "label": "Orange stars", "color": "#f29b52", "symbol": "★"},
+            {"id": "yellow-moon", "label": "Yellow moons", "color": "#e7ca53", "symbol": "●"},
+            {"id": "green-clover", "label": "Green clovers", "color": "#76bd72", "symbol": "✤"},
+            {"id": "blue-diamond", "label": "Blue diamonds", "color": "#65aee8", "symbol": "◆"},
+            {
+              "id": "purple-horseshoe",
+              "label": "Purple horseshoes",
+              "color": "#a98be5",
+              "symbol": "∩"
+            }
+          ],
+          "rowDetails": [],
+          "targetField": "source.id"
+        },
+        "submitLabel": "Assign"
+      }
+    ],
+    "graphTransformCatalog": [
+      {
+        "id": "percent_of_total",
+        "label": "Percent of total",
+        "parameters": {},
+        "requiresOrderedAxis": false,
+        "result": "percentage"
+      },
+      {
+        "id": "cumulative",
+        "label": "Cumulative total",
+        "parameters": {},
+        "requiresOrderedAxis": true,
+        "result": "preserve"
+      },
+      {
+        "id": "moving_average",
+        "label": "Moving average",
+        "parameters": {
+          "window": {"type": "integer", "maximum": 365, "minimum": 2}
+        },
+        "requiresOrderedAxis": true,
+        "result": "preserve"
+      }
+    ],
+    "defaults": {
+      "aggregates": [{"field": "source.id", "alias": "work_item_count", "function": "count"}],
+      "groupBy": ["source.title"],
+      "orderBy": [{"field": "source.id", "direction": "asc"}],
+      "preventDenormalization": true,
+      "rollup": true,
+      "rowClickAction": "__default_modal__",
+      "selected": ["source.id", "source.title", "source.estimate_hours"]
+    },
+    "metadata": {}
+  },
+  "request": {
+    "schema": "selecto.spa.query-request/v1",
+    "domainId": "work-items",
+    "view": "detail",
+    "state": {
+      "columns": [
+        {"field": "source.id"},
+        {"field": "source.title", "alias": "Work item"},
+        {"format": "number", "field": "source.estimate_hours"},
+        {"field": "source.title", "alias": "Title (again)"}
+      ],
+      "aggregates": [],
+      "groupBy": [],
+      "orderBy": [{"field": "source.id", "direction": "asc"}],
+      "preventDenormalization": true,
+      "rowClickAction": "__default_modal__",
+      "selected": ["source.id", "source.title", "source.estimate_hours"]
+    },
+    "filters": {
+      "conjunction": "and",
+      "items": [
+        {
+          "id": "estimate-range",
+          "field": "source.estimate_hours",
+          "operator": "between",
+          "value": 1,
+          "valueTo": 8
+        },
+        {
+          "id": "status-exclusion",
+          "field": "source.status",
+          "operator": "not_in",
+          "value": ["done"]
+        },
+        {
+          "id": "status-exclusion",
+          "field": "source.status",
+          "operator": "not_in",
+          "value": ["done"]
+        }
+      ]
+    },
+    "page": {"number": 1, "size": 30},
+    "presentation": {"locale": "en-US", "timezone": "America/Denver"}
+  },
+  "response": {
+    "schema": "selecto.spa.query-response/v1",
+    "columns": [
+      {"id": "source.id", "label": "ID", "type": "integer"},
+      {"id": "source.title", "label": "Title", "type": "text"},
+      {"id": "source.estimate_hours", "label": "Estimate Hours", "type": "integer"}
+    ],
+    "rows": [
+      {"source.id": 41, "source.title": "Publish browser contract", "source.estimate_hours": 3},
+      {"source.id": 42, "source.title": "Verify real host", "source.estimate_hours": 5}
+    ],
+    "page": {"number": 1, "size": 30, "totalRows": 2},
+    "debug": {"sql": "select id, title, estimate_hours from work_items order by id"}
+  },
+  "rollupResponse": {
+    "schema": "selecto.spa.query-response/v1",
+    "columns": [
+      {"id": "source.title", "label": "Title", "type": "text"},
+      {"id": "work_item_count", "label": "Work Items", "type": "integer"}
+    ],
+    "rows": [
+      {"source.title": "Publish browser contract", "work_item_count": 1},
+      {"source.title": null, "work_item_count": 1}
+    ],
+    "rowMeta": [
+      {
+        "rollupLevel": 1,
+        "rollupKind": "detail",
+        "drilldowns": [
+          {
+            "columnId": "source.title",
+            "constraints": [{"field": "source.title", "operator": "equals", "value": "Publish browser contract"}]
+          }
+        ]
+      },
+      {"rollupLevel": 0, "rollupKind": "total", "drilldowns": []}
+    ],
+    "page": {"number": 1, "size": 30, "totalRows": 2}
+  },
+  "error": {
+    "schema": "selecto.spa.error/v1",
+    "error": {
+      "code": "invalid_query",
+      "message": "Query request is invalid.",
+      "issues": [{"code": "unknown_field", "path": "state.selected.0", "message": "Unknown selected field."}],
+      "requestId": "request-41"
+    }
+  },
+  "graphRequest": {
+    "schema": "selecto.spa.query-request/v1",
+    "domainId": "work-items",
+    "view": "graph",
+    "state": {
+      "graph": {
+        "chartType": "bar",
+        "measures": [
+          {"axis": "left", "chartType": "bar", "color": "#2563eb", "seriesId": "items"},
+          {
+            "axis": "right",
+            "chartType": "line",
+            "seriesId": "hours",
+            "transform": {"type": "moving_average", "window": 3}
+          }
+        ],
+        "seriesGroup": "source.status",
+        "showTable": true
+      },
+      "aggregates": [
+        {"field": "source.id", "alias": "work_item_count", "function": "count"},
+        {
+          "field": "source.estimate_hours",
+          "alias": "estimate_total",
+          "function": "sum",
+          "ignoreNulls": "auto"
+        }
+      ],
+      "groupBy": ["source.title", "source.status"],
+      "orderBy": [],
+      "selected": []
+    },
+    "filters": {"conjunction": "and", "items": []},
+    "page": {"number": 1, "size": 250}
+  },
+  "graphResponse": {
+    "schema": "selecto.spa.query-response/v1",
+    "page": {"number": 1, "size": 250, "totalRows": 3},
+    "columns": [
+      {"id": "source.title", "label": "Title", "type": "text"},
+      {"id": "source.status", "label": "Status", "type": "text"},
+      {"id": "work_item_count", "label": "work_item_count", "type": "integer"},
+      {"id": "estimate_total", "label": "estimate_total", "type": "integer"}
+    ],
+    "rows": [
+      {
+        "estimate_total": 5,
+        "source.status": "open",
+        "source.title": "Publish browser contract",
+        "work_item_count": 2
+      },
+      {
+        "estimate_total": 3,
+        "source.status": "done",
+        "source.title": "Publish browser contract",
+        "work_item_count": 1
+      },
+      {
+        "estimate_total": null,
+        "source.status": "open",
+        "source.title": "Verify real host",
+        "work_item_count": 1
+      }
+    ],
+    "chart": {
+      "labels": ["Publish browser contract", "Verify real host"],
+      "series": [
+        {"name": "work_item_count · open", "values": [2, 1]},
+        {"name": "work_item_count · done", "values": [1, 0]},
+        {"name": "estimate_total · open", "values": [5, 0]},
+        {"name": "estimate_total · done", "values": [3, 0]}
+      ]
+    },
+    "graph": {
+      "axes": [
+        {
+          "id": "left",
+          "unit": {"kind": "count"}
+        },
+        {
+          "id": "right",
+          "unit": {"kind": "duration", "code": "hour"}
+        }
+      ],
+      "chartType": "bar",
+      "labelFields": ["source.title"],
+      "labels": ["Publish browser contract", "Verify real host"],
+      "series": [
+        {
+          "id": "items__6f1ed002ab55",
+          "name": "work_item_count · open",
+          "rows": [0, 2],
+          "axis": "left",
+          "chartType": "bar",
+          "color": "#2563eb",
+          "groupValue": "open",
+          "measure": "work_item_count",
+          "rawUnit": {"kind": "count"},
+          "rawValues": [2, 1],
+          "unit": {"kind": "count"},
+          "values": [2, 1]
+        },
+        {
+          "id": "items__0cd7ce6e33c9",
+          "name": "work_item_count · done",
+          "rows": [1, null],
+          "axis": "left",
+          "chartType": "bar",
+          "color": "#2563eb",
+          "groupValue": "done",
+          "measure": "work_item_count",
+          "rawUnit": {"kind": "count"},
+          "rawValues": [1, null],
+          "unit": {"kind": "count"},
+          "values": [1, null]
+        },
+        {
+          "id": "hours__6f1ed002ab55",
+          "name": "estimate_total · open",
+          "rows": [0, 2],
+          "axis": "right",
+          "chartType": "line",
+          "groupValue": "open",
+          "measure": "estimate_total",
+          "rawUnit": {"kind": "duration", "code": "hour"},
+          "rawValues": [5, null],
+          "transform": {
+            "type": "moving_average",
+            "parameters": {"window": 3}
+          },
+          "unit": {"kind": "duration", "code": "hour"},
+          "values": [5.0, 5.0]
+        },
+        {
+          "id": "hours__0cd7ce6e33c9",
+          "name": "estimate_total · done",
+          "rows": [1, null],
+          "axis": "right",
+          "chartType": "line",
+          "groupValue": "done",
+          "measure": "estimate_total",
+          "rawUnit": {"kind": "duration", "code": "hour"},
+          "rawValues": [3, null],
+          "transform": {
+            "type": "moving_average",
+            "parameters": {"window": 3}
+          },
+          "unit": {"kind": "duration", "code": "hour"},
+          "values": [3.0, 3.0]
+        }
+      ],
+      "seriesGroup": {"label": "Status", "field": "source.status", "values": ["open", "done"]},
+      "showTable": true
+    },
+    "debug": {
+      "rowCount": 3,
+      "sql": "select ...",
+      "timings": {"build": 0.21, "count": 1, "data": 4, "execution": 4, "server": 5.9, "total": 5}
+    }
+  },
+  "gridRequest": {
+    "schema": "selecto.spa.query-request/v1",
+    "domainId": "work-items",
+    "view": "aggregate",
+    "state": {
+      "aggregateGrid": true,
+      "aggregateGridColorScale": "log",
+      "aggregateGridColorize": true,
+      "aggregates": [{"field": "source.id", "alias": "work_item_count", "function": "count"}],
+      "groupBy": ["source.title", "source.status"],
+      "orderBy": [],
+      "rollup": false,
+      "selected": []
+    },
+    "filters": {"conjunction": "and", "items": []},
+    "page": {"number": 1, "size": 30},
+    "exportShape": "grid"
+  },
+  "savedView": {
+    "id": "team-open-items",
+    "domainId": "work-items",
+    "name": "Open work items",
+    "view": "detail",
+    "revision": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "state": {
+      "columns": [
+        {"field": "source.id"},
+        {"field": "source.title", "alias": "Work item"},
+        {"format": "number", "field": "source.estimate_hours"},
+        {"field": "source.title", "alias": "Title (again)"}
+      ],
+      "aggregates": [],
+      "groupBy": [],
+      "orderBy": [{"field": "source.id", "direction": "asc"}],
+      "preventDenormalization": true,
+      "rowClickAction": "__default_modal__",
+      "selected": ["source.id", "source.title", "source.estimate_hours"]
+    },
+    "filters": {
+      "conjunction": "and",
+      "items": [
+        {
+          "id": "estimate-range",
+          "field": "source.estimate_hours",
+          "operator": "between",
+          "value": 1,
+          "valueTo": 8
+        },
+        {
+          "id": "status-exclusion",
+          "field": "source.status",
+          "operator": "not_in",
+          "value": ["done"]
+        },
+        {
+          "id": "status-exclusion",
+          "field": "source.status",
+          "operator": "not_in",
+          "value": ["done"]
+        }
+      ]
+    },
+    "folder": "Team",
+    "readonly": true,
+    "scope": "client",
+    "updatedAt": "2026-09-26T12:00:00Z"
+  },
+  "savedViewSaveRequest": {
+    "id": "mine-1",
+    "domainId": "work-items",
+    "name": "My open items",
+    "view": "detail",
+    "operation": "update",
+    "revision": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "state": {
+      "columns": [
+        {"field": "source.id"},
+        {"field": "source.title", "alias": "Work item"},
+        {"format": "number", "field": "source.estimate_hours"},
+        {"field": "source.title", "alias": "Title (again)"}
+      ],
+      "aggregates": [],
+      "groupBy": [],
+      "orderBy": [{"field": "source.id", "direction": "asc"}],
+      "preventDenormalization": true,
+      "rowClickAction": "__default_modal__",
+      "selected": ["source.id", "source.title", "source.estimate_hours"]
+    },
+    "filters": {
+      "conjunction": "and",
+      "items": [
+        {
+          "id": "estimate-range",
+          "field": "source.estimate_hours",
+          "operator": "between",
+          "value": 1,
+          "valueTo": 8
+        },
+        {
+          "id": "status-exclusion",
+          "field": "source.status",
+          "operator": "not_in",
+          "value": ["done"]
+        },
+        {
+          "id": "status-exclusion",
+          "field": "source.status",
+          "operator": "not_in",
+          "value": ["done"]
+        }
+      ]
+    }
+  },
+  "savedViewTargets": {
+    "schema": "selecto.spa.saved-view-targets/v1",
+    "domainId": "work-items",
+    "targets": [
+      {"id": "user", "label": "Personal", "default": true},
+      {"id": "client", "label": "Everyone"}
+    ]
+  },
+  "lookupResults": {
+    "schema": "selecto.spa.lookup-results/v1",
+    "domainId": "work-items",
+    "actionId": "assign_owner",
+    "inputId": "owner_id",
+    "results": [{"label": "Ada Lovelace", "description": "Platform", "value": "7"}]
+  },
+  "pageDescriptor": {
+    "schema": "selecto.spa.page-descriptor/v1",
+    "id": "work-item-search",
+    "domainId": "work-items",
+    "title": "Work item search",
+    "views": [
+      {"id": "list", "label": "Work items", "kind": "detail"},
+      {"id": "by_status", "label": "By status", "kind": "aggregate"}
+    ],
+    "defaultView": "list",
+    "detailView": "list",
+    "pageSize": 25,
+    "maxPageSize": 100,
+    "controls": [
+      {
+        "id": "status",
+        "label": "Status",
+        "type": "text",
+        "kind": "facet",
+        "field": "source.status",
+        "choices": [
+          {"label": "Open", "value": "open"},
+          {"label": "Done", "value": "done"}
+        ],
+        "inputType": "text",
+        "limit": 50,
+        "searchable": false
+      },
+      {
+        "id": "hours",
+        "label": "Estimate",
+        "type": "integer",
+        "kind": "range",
+        "field": "source.estimate_hours",
+        "inputType": "number"
+      },
+      {
+        "id": "q",
+        "label": "Title",
+        "type": "text",
+        "kind": "search",
+        "field": "source.title",
+        "inputType": "text"
+      }
+    ],
+    "recordLink": {
+      "field": "source.title",
+      "idField": "source.id",
+      "modalTitle": "Work item",
+      "urlTemplate": "/work-items/{{id}}"
+    },
+    "columnLayout": [
+      {"id": "display_0", "label": "#", "kind": "row_number"},
+      {"id": "display_1", "label": "Work item", "kind": "field", "field": "source.title"},
+      {
+        "id": "display_2",
+        "label": "Status · hours",
+        "kind": "join",
+        "fields": ["source.status", "source.estimate_hours"],
+        "separator": " · "
+      },
+      {
+        "id": "display_3",
+        "label": "History",
+        "kind": "link",
+        "field": "source.id",
+        "target": "_self",
+        "text": "History",
+        "urlTemplate": "/work-items/{{id}}/history"
+      }
+    ]
+  },
+  "pageQueryRequest": {
+    "schema": "selecto.spa.page-query-request/v1",
+    "pageId": "work-item-search",
+    "view": "list",
+    "controls": {
+      "status": {"values": ["open"]},
+      "hours": {"max": 8, "min": 1},
+      "q": {"value": "contract"}
+    },
+    "page": {"number": 1, "size": 25}
+  },
+  "pageDrilldownRequest": {
+    "schema": "selecto.spa.page-query-request/v1",
+    "pageId": "work-item-search",
+    "view": "list",
+    "controls": {},
+    "page": {"number": 1, "size": 25},
+    "drilldown": {
+      "view": "by_status",
+      "constraints": [{"field": "source.status", "operator": "equals", "value": "open"}]
+    }
+  },
+  "pageQueryResponse": {
+    "schema": "selecto.spa.page-query-response/v1",
+    "pageId": "work-item-search",
+    "view": {"id": "list", "label": "Work items", "kind": "detail"},
+    "detailView": "list",
+    "state": {
+      "view": "list",
+      "controls": {
+        "status": {"search": "", "values": ["open"]},
+        "hours": {"max": 8, "min": 1},
+        "q": {"value": "contract"}
+      },
+      "page": {"number": 1, "size": 25},
+      "drilldown": null
+    },
+    "facets": {
+      "status": {
+        "options": [
+          {"label": "Open", "value": "open", "count": 1, "selected": true},
+          {"label": "Done", "value": "done", "count": 1, "selected": false}
+        ],
+        "truncated": false
+      }
+    },
+    "layout": {
+      "columns": [
+        {"id": "display_0", "label": "#", "kind": "row_number"},
+        {"id": "display_1", "label": "Work item", "kind": "field", "field": "source.title"},
+        {
+          "id": "display_2",
+          "label": "Status · hours",
+          "kind": "join",
+          "fields": ["source.status", "source.estimate_hours"]
+        },
+        {
+          "id": "display_3",
+          "label": "History",
+          "kind": "link",
+          "field": "source.id",
+          "target": "_self"
+        }
+      ],
+      "rows": [
+        {
+          "display_0": 1,
+          "display_1": "Publish browser contract",
+          "display_2": "open · 3",
+          "display_3": {"href": "/work-items/41/history", "text": "History"}
+        }
+      ]
+    },
+    "result": {
+      "schema": "selecto.spa.query-response/v1",
+      "page": {"number": 1, "size": 25, "totalRows": 1},
+      "columns": [
+        {"id": "source.id", "label": "ID", "type": "integer"},
+        {
+          "id": "source.title",
+          "label": "Title",
+          "type": "text",
+          "link": {
+            "modalTitle": "Work item",
+            "targetField": "source.id",
+            "urlTemplate": "/work-items/{{id}}"
+          }
+        },
+        {"id": "source.status", "label": "Status", "type": "text"},
+        {"id": "source.estimate_hours", "label": "Estimate Hours", "type": "integer"}
+      ],
+      "rows": [
+        {
+          "source.estimate_hours": 3,
+          "source.id": 41,
+          "source.status": "open",
+          "source.title": "Publish browser contract"
+        }
+      ]
+    }
+  },
+  "recordEditor": {
+    "schema": "selecto.spa.record-editor/v1",
+    "domainId": "work-items",
+    "editorId": "work_item",
+    "recordId": "41",
+    "actions": [
+      {
+        "id": "set_status",
+        "label": "Set status",
+        "destructive": false,
+        "inputs": [
+          {
+            "id": "status",
+            "label": "New status",
+            "type": "select",
+            "choices": [
+              {"label": "Open", "value": "open"},
+              {"label": "Done", "value": "done"}
+            ],
+            "maxLength": 255,
+            "required": true
+          }
+        ],
+        "previewRequired": true,
+        "selection": {
+          "presentation": "toolbar",
+          "eligibilityField": "source.editable",
+          "groupInputs": [],
+          "maxGroups": 6,
+          "maxSelected": 50,
+          "minSelected": 1,
+          "mode": "multiple",
+          "palette": [
+            {"id": "pink-heart", "label": "Pink hearts", "color": "#ef7aa8", "symbol": "♥"},
+            {"id": "orange-star", "label": "Orange stars", "color": "#f29b52", "symbol": "★"},
+            {"id": "yellow-moon", "label": "Yellow moons", "color": "#e7ca53", "symbol": "●"},
+            {"id": "green-clover", "label": "Green clovers", "color": "#76bd72", "symbol": "✤"},
+            {"id": "blue-diamond", "label": "Blue diamonds", "color": "#65aee8", "symbol": "◆"},
+            {
+              "id": "purple-horseshoe",
+              "label": "Purple horseshoes",
+              "color": "#a98be5",
+              "symbol": "∩"
+            }
+          ],
+          "rowDetails": [{"id": "title", "label": "Work item", "field": "source.title"}],
+          "targetField": "source.id"
+        },
+        "submitLabel": "Apply status"
+      }
+    ],
+    "collections": {},
+    "editor": {
+      "id": "work_item",
+      "title": "Edit work item",
+      "description": "Update the governed work item profile.",
+      "primaryKey": "source.id",
+      "fields": [
+        {
+          "label": "ID",
+          "type": "integer",
+          "field": "source.id",
+          "control": "number",
+          "nullable": false,
+          "readonly": true,
+          "required": false
+        },
+        {
+          "label": "Title",
+          "type": "text",
+          "field": "source.title",
+          "control": "text",
+          "nullable": false,
+          "readonly": false,
+          "required": true
+        },
+        {
+          "label": "Status",
+          "type": "text",
+          "field": "source.status",
+          "control": "select",
+          "nullable": false,
+          "options": [
+            {"label": "Open", "value": "open"},
+            {"label": "Done", "value": "done"}
+          ],
+          "readonly": false,
+          "required": false
+        },
+        {
+          "label": "Estimate Hours",
+          "type": "integer",
+          "field": "source.estimate_hours",
+          "control": "number",
+          "help": "Whole hours",
+          "nullable": false,
+          "readonly": false,
+          "required": false
+        },
+        {
+          "label": "Editable",
+          "type": "boolean",
+          "field": "source.editable",
+          "control": "checkbox",
+          "nullable": false,
+          "readonly": false,
+          "required": false
+        }
+      ],
+      "actions": ["set_status"],
+      "collections": [],
+      "submitLabel": "Save changes"
+    },
+    "originalToken": "eyJiIjoiX0pYdTZCdzM1SUJabDZ1Y3BNbEtVREtmM1oyVXVDRmphZEVETkhkVDZmcyIsImQiOiJ3b3JrLWl0ZW1zIiwiZSI6IndvcmtfaXRlbSIsInIiOiI0MSIsInMiOltbInNvdXJjZS50aXRsZSIsIlB1Ymxpc2ggYnJvd3NlciBjb250cmFjdCJdXSwidCI6MTc5MDAwMDAwMCwidiI6InYyIn0.f1623957eb30f9335c1265cb93a0ee5168fc2457e01ffb8149c1080cb676e10e",
+    "values": {
+      "source.editable": true,
+      "source.estimate_hours": 3,
+      "source.id": 41,
+      "source.status": "open",
+      "source.title": "Publish browser contract"
+    }
+  },
+  "recordSaveRequest": {
+    "schema": "selecto.spa.record-save-request/v1",
+    "domainId": "work-items",
+    "editorId": "work_item",
+    "originalToken": "eyJiIjoiX0pYdTZCdzM1SUJabDZ1Y3BNbEtVREtmM1oyVXVDRmphZEVETkhkVDZmcyIsImQiOiJ3b3JrLWl0ZW1zIiwiZSI6IndvcmtfaXRlbSIsInIiOiI0MSIsInMiOltbInNvdXJjZS50aXRsZSIsIlB1Ymxpc2ggYnJvd3NlciBjb250cmFjdCJdXSwidCI6MTc5MDAwMDAwMCwidiI6InYyIn0.f1623957eb30f9335c1265cb93a0ee5168fc2457e01ffb8149c1080cb676e10e",
+    "values": {"source.estimate_hours": "4", "source.title": "Publish the browser contract"}
+  },
+  "recordSaveResult": {
+    "schema": "selecto.spa.record-save-result/v1",
+    "domainId": "work-items",
+    "editorId": "work_item",
+    "recordId": "41",
+    "status": "updated",
+    "message": "The record was updated.",
+    "affectedRows": 1,
+    "authorized": true,
+    "changedFields": ["source.estimate_hours", "source.title"],
+    "closeDialog": false,
+    "collections": {},
+    "originalToken": "eyJiIjoiX0pYdTZCdzM1SUJabDZ1Y3BNbEtVREtmM1oyVXVDRmphZEVETkhkVDZmcyIsImQiOiJ3b3JrLWl0ZW1zIiwiZSI6IndvcmtfaXRlbSIsInIiOiI0MSIsInMiOltbInNvdXJjZS50aXRsZSIsIlB1Ymxpc2ggYnJvd3NlciBjb250cmFjdCJdXSwidCI6MTc5MDAwMDAwMCwidiI6InYyIn0.f1623957eb30f9335c1265cb93a0ee5168fc2457e01ffb8149c1080cb676e10e",
+    "values": {
+      "source.editable": true,
+      "source.estimate_hours": 4,
+      "source.id": 41,
+      "source.status": "open",
+      "source.title": "Publish the browser contract"
+    }
+  },
+  "rowRefreshRequest": {
+    "schema": "selecto.spa.row-refresh-request/v1",
+    "query": {
+      "schema": "selecto.spa.query-request/v1",
+      "domainId": "work-items",
+      "view": "detail",
+      "state": {
+        "columns": [
+          {"field": "source.id"},
+          {"field": "source.title", "alias": "Work item"},
+          {"format": "number", "field": "source.estimate_hours"},
+          {"field": "source.title", "alias": "Title (again)"}
+        ],
+        "aggregates": [],
+        "groupBy": [],
+        "orderBy": [{"field": "source.id", "direction": "asc"}],
+        "preventDenormalization": true,
+        "rowClickAction": "__default_modal__",
+        "selected": ["source.id", "source.title", "source.estimate_hours"]
+      },
+      "filters": {
+        "conjunction": "and",
+        "items": [
+          {
+            "id": "estimate-range",
+            "field": "source.estimate_hours",
+            "operator": "between",
+            "value": 1,
+            "valueTo": 8
+          },
+          {
+            "id": "status-exclusion",
+            "field": "source.status",
+            "operator": "not_in",
+            "value": ["done"]
+          },
+          {
+            "id": "status-exclusion",
+            "field": "source.status",
+            "operator": "not_in",
+            "value": ["done"]
+          }
+        ]
+      },
+      "page": {"number": 1, "size": 30},
+      "presentation": {"locale": "en-US", "timezone": "America/Denver"}
+    },
+    "rowIds": [41, 42]
+  },
+  "rowRefreshResponse": {
+    "schema": "selecto.spa.row-refresh/v1",
+    "domainId": "work-items",
+    "primaryKey": "source.id",
+    "columns": [
+      {"id": "source.id", "label": "ID", "type": "integer"},
+      {"id": "source.title", "label": "Title", "type": "text"},
+      {"id": "source.estimate_hours", "label": "Estimate Hours", "type": "integer"}
+    ],
+    "rows": [{"source.estimate_hours": 3, "source.id": 41, "source.title": "Publish browser contract"}],
+    "tombstones": [{"reason": "filtered_out", "rowId": 42}]
+  },
+  "conflictError": {
+    "schema": "selecto.spa.error/v1",
+    "error": {
+      "message": "This record changed after you opened it. Reload the row and review the newer values.",
+      "code": "record_changed"
+    }
+  }
+}

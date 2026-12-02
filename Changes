@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Extend the SPA wire with governed exports, row refresh, native graph series,
+      boolean measures, grid colorization/pivots and bounded nested Detail;
+      publish accurate protocol features and structured tenant/field refusals.
     - Expose transport-neutral Explorer prepare/execute_prepared shared by HTTP
       and MCP, safe error mapping and caller-filtered feature/role publication.
     - Change telemetry observer callbacks to immutable Record objects with

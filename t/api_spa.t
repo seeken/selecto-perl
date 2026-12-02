@@ -56,6 +56,7 @@ my $descriptor = {
         field('source.height', 'Height', 'integer'), field('source.age', 'Age', 'integer', sortable => JSON::PP::false)],
 };
 my $spa = Selecto::API::Spa->new(domains => [{descriptor => $descriptor, engine => $engine}]);
+$descriptor = $spa->descriptor('trees');
 
 sub request ($view, $state, %extra) {
     return {schema => 'selecto.spa.query-request/v1', domainId => 'trees', view => $view, state => $state,
@@ -113,14 +114,16 @@ subtest 'Aggregate, rollup, grid and Graph' => sub {
         drilldowns => [{columnId => 'grove.name', constraints => [{field => 'grove.name', operator => 'equals', value => 'North'}]}]};
     is_deeply $rollup->{json}{rowMeta}[2], {rollupLevel => 0, rollupKind => 'total', drilldowns => []};
 
-    my $grid = post(request('aggregate', {groupBy => ['grove.name'], rollup => JSON::PP::true, aggregateGrid => JSON::PP::true,
+    my $grid = post(request('aggregate', {groupBy => ['grove.name'], rollup => JSON::PP::false,
         aggregates => [{field => 'source.height', function => 'max', alias => 'tallest'}],
         orderBy => [{field => 'tallest', direction => 'desc'}, {field => 'source.id'}]}));
     is_deeply $grid->{json}{rows}, [{'grove.name' => 'South', tallest => 7}, {'grove.name' => 'North', tallest => 5}],
-        'the grid has no rollup and sorts by an aggregate, ignoring a Detail sort';
+        'aggregate sorts by an aggregate, ignoring a Detail sort';
 
     my $totals = post(request('graph', {groupBy => [], aggregates => [{field => 'source.height', function => 'sum', alias => 'h'}]},
         filters => {conjunction => 'and', items => [{field => 'source.age', operator => 'greater_than', value => 10}]}));
+    ok $totals->{json}{graph}, 'graph envelope';
+    delete @{$totals->{json}}{qw(graph chart)};
     is_deeply $totals->{json}, {schema => 'selecto.spa.query-response/v1', columns => [{id => 'h', label => 'h', type => 'integer'}],
         rows => [{h => 22}], page => {number => 1, size => 30, totalRows => 1}}, 'a totals-only Graph';
 
@@ -131,7 +134,7 @@ subtest 'Aggregate, rollup, grid and Graph' => sub {
 };
 
 subtest 'refusals' => sub {
-    refused(request('detail', {selected => ['source.tag']}), 'an undescribed field');
+    is post(request('detail', {selected => ['source.tag']}))->{status}, 403, 'a hidden field is forbidden';
     refused({%{request('detail', {selected => ['source.id']})}, view => 'pivot'}, 'an unknown view');
     refused(request('detail', {selected => ['source.id'], orderBy => [{field => 'source.age'}]}), 'a field that is not sortable');
     refused(request('aggregate', {groupBy => ['grove.name'], aggregates => [{field => 'source.name', function => 'sum'}]}),
@@ -147,7 +150,7 @@ subtest 'refusals' => sub {
     $deep = {conjunction => 'and', items => [$deep]} for 1 .. 4;
     is post(request('detail', {selected => ['source.id']}, filters => $deep))->{status}, 200, 'a root group and three nested groups';
     $deep = {conjunction => 'and', items => [$deep]};
-    refused(request('detail', {selected => ['source.id']}, filters => $deep), 'filters nested too deeply');
+    is post(request('detail', {selected => ['source.id']}, filters => $deep))->{json}{error}{code}, 'filter_depth_exceeded', 'filters nested too deeply';
     refused(request('detail', {selected => ['source.id']}, page => {number => 0, size => 30}), 'page 0');
     refused('not an object', 'a body that is not an object');
 };
@@ -169,9 +172,12 @@ subtest 'host configuration' => sub {
     is_deeply \@contexts, ['request-7'], 'receives the request context';
 };
 
-subtest 'a database failure is 503' => sub {
+subtest 'a database failure is redacted' => sub {
     $dbh->do('DROP TABLE trees');
-    is_deeply post(request('detail', {selected => ['source.id']})), {status => 503, json => {error => 'The database is unavailable'}};
+    my $failure = post(request('detail', {selected => ['source.id']}));
+    is $failure->{status}, 500;
+    is $failure->{json}{error}{code}, 'execution_error';
+    unlike JSON::PP::encode_json($failure), qr/DROP|trees|SQLSTATE/, 'database details are redacted';
 };
 
 done_testing;
