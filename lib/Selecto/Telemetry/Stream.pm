@@ -54,6 +54,7 @@ sub close {
         $s->{audit_intent} = $op->{audit_intent};
         $s->{audit_host}   = $op->{audit_host};
         if ($ok) {
+            $s->_writable if $s->{snapshot_guard};
             $s->{record}{attributes}{'selecto.outcome'} = 'cancelled';
             $s->finish( stream_result => 'cancelled' );
         }

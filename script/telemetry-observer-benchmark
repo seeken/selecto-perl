@@ -1,0 +1,62 @@
+#!/usr/bin/env perl
+use 5.034;
+use strict;
+use warnings;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+use FindBin;
+use lib "$FindBin::Bin/../t/lib";
+use TestSelecto;
+use Selecto::PostgreSQL;
+use Selecto::Engine;
+use Selecto::Telemetry;
+use JSON::PP ();
+
+# Real public read/compiler, synthetic in-memory DBI row delivery. Rotate the
+# first variant each round so shared-machine noise affects paired samples.
+my $iterations = $ENV{SELECTO_TELEMETRY_BENCH_ITERATIONS} // 2000;
+my @variants =
+  $ENV{SELECTO_TELEMETRY_PROFILE} ? ('observer') : qw(off observer);
+my ( %engines, %dbhs, %queries, %samples );
+for my $v (@variants) {
+    my $dbh = $dbhs{$v}    = TestSelecto::DBH->new;
+    my $e   = $engines{$v} = Selecto::Engine->new(
+        domain  => TestSelecto::people_domain(),
+        adapter => Selecto::PostgreSQL->new( dbh => $dbh ),
+        (
+            $v eq 'observer'
+            ? ( telemetry =>
+                  Selecto::Telemetry->new( observer => sub { }, sampled => 1 ) )
+            : ()
+        )
+    );
+    $queries{$v} =
+      $e->query->select('id')->where( Selecto::Expression->eq( 'id', 1 ) );
+}
+for my $i ( 0 .. $iterations + 99 ) {
+    for my $j ( 0 .. $#variants ) {
+        my $v   = $variants[ ( $i + $j ) % @variants ];
+        my $dbh = $dbhs{$v};
+        $dbh->{specs} = [ { columns => ['id'], rows => [ [1] ] } ];
+        my $start = clock_gettime(CLOCK_MONOTONIC);
+        $engines{$v}->all( $queries{$v} );
+        my $ns = ( clock_gettime(CLOCK_MONOTONIC) - $start ) * 1e9;
+        push @{ $samples{$v} }, $ns if $i >= 100;
+        $dbh->{prepared} = [];
+    }
+}
+my %median = map {
+    my @s = sort { $a <=> $b } @{ $samples{$_} };
+    ( $_ => $s[ int( @s / 2 ) ] )
+} @variants;
+print JSON::PP->new->canonical->encode(
+    {
+        iterations => $iterations,
+        median_ns  => \%median,
+        (
+            @variants > 1
+            ? ( observer_overhead_ns => $median{observer} - $median{off} )
+            : ()
+        )
+    }
+  ),
+  "\n";

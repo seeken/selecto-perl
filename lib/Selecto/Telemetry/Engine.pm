@@ -5,11 +5,7 @@ use Selecto::Telemetry             ();
 use Selecto::Telemetry::Projection ();
 use Selecto::Telemetry::SQLProof   ();
 
-sub attempt {
-    my ( $class, $engine, $method, $args, $work ) = @_;
-    my $t = $engine->{telemetry} // Selecto::Telemetry->current_telemetry;
-    return $work->() unless $t && $t->enabled;
-    my %k = (
+my %OPERATION_KIND = (
         _all_operation            => 'execute',
         _stream_operation         => 'stream_open',
         _compile_operation        => 'validate',
@@ -21,7 +17,12 @@ sub attempt {
         _execute_action_operation => 'write_execute',
         _projection_sum_operation => 'count'
     );
-    my $kind = $k{$method};
+
+sub attempt {
+    my ( $class, $engine, $method, $args, $work ) = @_;
+    my $t = $engine->{telemetry} // Selecto::Telemetry->current_telemetry;
+    return $work->() unless $t && $t->enabled;
+    my $kind = $OPERATION_KIND{$method};
     return $work->() unless $kind;
     my $active = Selecto::Telemetry->current_span;
     if (   $active
@@ -42,7 +43,7 @@ sub attempt {
       && ( $active->{record}{role} eq 'write_preview'
         || $active->{record}{role} eq 'write_execute' );
 
-    if ( $method eq '_compile_operation' && Selecto::Telemetry->current_span ) {
+    if ( $method eq '_compile_operation' && $active ) {
         return $work->();
     }
     local $engine->{_telemetry_sql_proof};
@@ -52,8 +53,8 @@ sub attempt {
             my ($op) = @_;
             $op->domain( $engine->{telemetry_domain} // $engine->{domain}{name},
                 $engine->{domain}->fingerprint );
-            my ( $result, $ok, $error );
-            $ok = eval {
+            my $result;
+            {
                 if ( $kind =~ /\Awrite_/ ) {
                     my $phase =
                       $kind eq 'write_preview' ? 'preview' : 'execute';
@@ -92,10 +93,7 @@ sub attempt {
                     );
                 }
                 else { $result = $work->() }
-                1;
-            };
-            $error = $@;
-            die $error unless $ok;
+            }
             if ( $kind eq 'stream_open' ) {
                 if ( ref($result) && eval { $result->can('next') } ) {
                     require Selecto::Telemetry::Stream;
@@ -119,24 +117,27 @@ sub compile {
     my ( $class, $e, $q, $work ) = @_;
     my $op       = Selecto::Telemetry->current_span;
     my $t        = Selecto::Telemetry->current_telemetry;
-    my $p        = Selecto::Telemetry::Projection->query( $e->{domain}, $q );
+    # Value-free audit projections are only needed when a sink requested them.
+    my $p = $t->{audit}
+      ? Selecto::Telemetry::Projection->query( $e->{domain}, $q )
+      : undef;
+    my $shape = $p ? $p->{shape} : Selecto::Telemetry::Projection->shape($q);
     my $override = ( $Selecto::Telemetry::SCOPE // {} )->{shape_override};
-    $p->{shape} = $override
+    $shape = $override
       if defined($override)
       && $override =~
 /\A(?:detail|aggregate|grouping_sets|pivot|window|set_operation|nested|other)\z/;
-    $op->shape( $p->{shape} );
+    $p->{shape} = $shape if $p;
+    $op->shape($shape);
     $op->validated( $p, $e->{telemetry_audit} )
-      if $op->{record}{attributes}{'selecto.operation.kind'} ne 'validate'
+      if $p && $op->{record}{attributes}{'selecto.operation.kind'} ne 'validate'
       && !$op->{audit_intent};
     my $s = $t->start('compile');
     return $s->run(
         sub {
             my $statement = $work->();
-            $s->shape( $p->{shape} );
-            $op->shape( $p->{shape} );
             $op->validated( $p, $e->{telemetry_audit} )
-              if $op->{record}{attributes}{'selecto.operation.kind'} ne
+              if $p && $op->{record}{attributes}{'selecto.operation.kind'} ne
               'validate' && !$op->{audit_intent};
             $e->{_telemetry_sql_proof} =
               Selecto::Telemetry::SQLProof->compile( $e->{domain}, $q,

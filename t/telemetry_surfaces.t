@@ -34,7 +34,7 @@ $domain = Selecto::Domain->parse(
 my @r;
 my $t = Selecto::Telemetry->new(
     capture_query_text => 1,
-    observer           => sub { push @r, dclone( $_[0] ) }
+    observer           => sub { push @r, $_[0]->to_hash }
 );
 my $e = Selecto::Engine->new(
     domain    => $domain,

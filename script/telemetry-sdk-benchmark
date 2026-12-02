@@ -1,0 +1,112 @@
+#!/usr/bin/env perl
+use 5.034;
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../t/lib";
+use TestSelecto;
+use Selecto::PostgreSQL;
+use Selecto::Engine;
+use Selecto::Telemetry;
+use Selecto::Telemetry::OpenTelemetry;
+use OpenTelemetry::SDK::Trace::TracerProvider;
+use OpenTelemetry::SDK::Trace::Span::Processor::Batch;
+use OpenTelemetry::SDK::Trace::Sampler::AlwaysOn;
+use OpenTelemetry::Constants qw(SPAN_KIND_INTERNAL);
+use IO::Async::Loop;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+use JSON::PP ();
+use Object::Pad;
+
+class SelectoSDKBenchmarkDiscard :does(OpenTelemetry::Exporter) {
+    method export ($batch, $timeout=undef) { 0 }
+    method shutdown ($timeout=undef) { Future->done(0) }
+    method force_flush ($timeout=undef) { Future->done(0) }
+
+}
+
+# Batch exporters execute in a worker process; count the parent's successful
+# report callbacks rather than inspecting worker-local exporter state.
+class SelectoSDKBenchmarkBatch :isa(OpenTelemetry::SDK::Trace::Span::Processor::Batch) {
+    field $processed = 0;
+    field $dropped = 0;
+    method report_result ($result, $count) { $processed += $count if $result == 0; $result }
+    method report_dropped ($reason, $count) { $dropped += $count; $self }
+    method count { $processed }
+    method dropped { $dropped }
+}
+
+# Capture the actual operation span of a public compiled primary-key read.
+my @records;
+my $dbh = TestSelecto::DBH->new;
+my $e = Selecto::Engine->new(
+    domain => TestSelecto::people_domain(),
+    adapter => Selecto::PostgreSQL->new(dbh => $dbh),
+    telemetry => Selecto::Telemetry->new(observer => sub {
+        push @records, $_[0] if $_[0]->record_type eq 'span' && $_[0]->role eq 'operation';
+    }),
+);
+$dbh->{specs} = [{columns => ['id'], rows => [[1]]}];
+$e->all($e->query->select('id')->where(Selecto::Expression->eq('id', 1)));
+my ($open, $end) = @records;
+my ($start_record, $end_record) = ($open->to_hash, $end->to_hash);
+my @changed = map { exists($start_record->{attributes}{$_}) && "$start_record->{attributes}{$_}" eq "$end_record->{attributes}{$_}"
+    ? () : ($_, $end_record->{attributes}{$_}) } keys %{$end_record->{attributes}};
+my (%providers, %exporters, %processors, %samples);
+for my $variant (qw(sdk bridge)) {
+    my $p = $providers{$variant} = OpenTelemetry::SDK::Trace::TracerProvider->new(
+        id_generator => 'Selecto::Telemetry::OpenTelemetry::IDs',
+        sampler => OpenTelemetry::SDK::Trace::Sampler::AlwaysOn->new,
+    );
+    $exporters{$variant} = SelectoSDKBenchmarkDiscard->new;
+    $p->add_span_processor($processors{$variant} = SelectoSDKBenchmarkBatch->new(
+        exporter => $exporters{$variant}, batch_size => 512, max_queue_size => 65536,
+    ));
+}
+my $tracer = $providers{sdk}->tracer(name => 'selecto.telemetry.v1');
+my $parent = OpenTelemetry::Context->new;
+my $bridge = Selecto::Telemetry::OpenTelemetry->new(provider => $providers{bridge});
+my %work = (
+    off => sub {},
+    sdk => sub {
+        local $Selecto::Telemetry::OpenTelemetry::RECORD = $start_record;
+        my $span = $tracer->create_span(name => $start_record->{name}, kind => SPAN_KIND_INTERNAL,
+            start => $start_record->{start_time_unix_seconds}, parent => $parent,
+            attributes => $start_record->{attributes}, links => []);
+        $span->set_attribute(@changed) if @changed;
+        $span->end($end_record->{start_time_unix_seconds} + $end_record->{duration_seconds});
+    },
+    bridge => sub { $bridge->observe($open); $bridge->observe($end) },
+);
+my $iterations = $ENV{SELECTO_TELEMETRY_BENCH_ITERATIONS} // 5000;
+my @variants = qw(off sdk bridge);
+for my $i (0 .. $iterations + 99) {
+    for my $j (0 .. $#variants) {
+        my $v = $variants[($i + $j) % @variants];
+        my $start = clock_gettime(CLOCK_MONOTONIC);
+        $work{$v}->();
+        my $ns = (clock_gettime(CLOCK_MONOTONIC) - $start) * 1e9;
+        push @{$samples{$v}}, $ns if $i >= 100;
+    }
+}
+my %counts;
+for my $v (qw(sdk bridge)) {
+    my $f = $providers{$v}->shutdown(30000);
+    IO::Async::Loop->new->await($f);
+    die 'SDK benchmark shutdown failed' if $f->get;
+    $counts{$v} = $processors{$v}->count;
+    die 'SDK benchmark dropped spans' if $processors{$v}->dropped;
+    die 'SDK benchmark exporter count mismatch' unless $counts{$v} == $iterations + 100;
+}
+my %medians = map { my @s = sort {$a <=> $b} @{$samples{$_}}; ($_ => $s[int(@s/2)]) } @variants;
+print JSON::PP->new->canonical->encode({
+    iterations => $iterations, median_ns => \%medians,
+    sdk_ns => $medians{sdk} - $medians{off},
+    bridge_plus_sdk_ns => $medians{bridge} - $medians{off},
+    bridge_residual_ns => $medians{bridge} - $medians{sdk},
+    exported_spans => \%counts,
+    start_attribute_keys => [sort keys %{$open->attributes}],
+    terminal_attribute_keys => [sort keys %{$end->attributes}],
+    sdk_version => $OpenTelemetry::SDK::Trace::TracerProvider::VERSION,
+    note => 'One operation span from a public synthetic read; identical IDs, attributes, AlwaysOn/Batch/discard. Record capture and shutdown outside timers. Residual includes conversion, lookup and attribute diff; SDK enqueue included.',
+}), "\n";

@@ -37,8 +37,23 @@ sub sanitize {
     return $r;
 }
 
-sub query {
-    my ( $class, $domain, $q ) = @_;
+sub shape {
+    my ( $class, $q ) = @_;
+    # The common detail projection has only public field expressions. Avoid
+    # allocating two recursive walkers for nodes which cannot contain either
+    # aggregates, windows or related collections. Other expressions retain
+    # the complete classifier below, including its precedence.
+    my $fields_only = 1;
+    for my $node (@{ $q->{selections} // [] }) {
+        if (!blessed($node) || !$node->isa('Selecto::Expression')
+            || $node->{kind} ne 'field') { $fields_only = 0; last }
+    }
+    if ($fields_only) {
+        return 'grouping_sets' if ($q->{grouping_mode} // 'plain') ne 'plain';
+        return 'nested' if @{ $q->{members} // [] } || @{ $q->{subqueries} // [] };
+        return 'set_operation' if @{ $q->{set_operations} // [] };
+        return @{ $q->{groups} // [] } ? 'aggregate' : 'detail';
+    }
     my $contains;
     $contains = sub {
         my ( $node, $kinds ) = @_;
@@ -65,6 +80,12 @@ sub query {
         $q->{selections}, { related_rows => 1, related_collection => 1 }
       );
     $shape = 'grouping_sets' if ( $q->{grouping_mode} // 'plain' ) ne 'plain';
+    return $shape;
+}
+
+sub query {
+    my ( $class, $domain, $q ) = @_;
+    my $shape = $class->shape($q);
     my $p = {
         profile    => 'selecto.query.v1',
         operation  => 'read',

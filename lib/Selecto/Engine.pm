@@ -816,9 +816,16 @@ sub _compile_operation {
         require Selecto::Telemetry::Engine;
         return Selecto::Telemetry::Engine->compile($self, $query, sub {
             local $self->{_telemetry_compiling} = 1;
-            $self->_compile_operation($query);
+            $self->_compile_admitted_query($query);
         }) if Selecto::Telemetry->current_span;
     }
+    return $self->_compile_admitted_query($query);
+}
+
+# Called only after the live scope, tree budget and query binding admission
+# above. Telemetry wraps this body without re-entering and repeating admission.
+sub _compile_admitted_query {
+    my ( $self, $query ) = @_;
     if ( ( $query->row_lock // '' ) eq 'update' ) {
         require Selecto::Write::Session;
         Selecto::Write::Session->require_live($self);

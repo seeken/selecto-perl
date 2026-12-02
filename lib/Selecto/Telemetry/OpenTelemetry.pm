@@ -18,7 +18,10 @@ sub new {
     return bless {
         tracer => $provider->tracer( name => 'selecto.telemetry.v1' ),
         metric => $o{metric},
-        spans  => {}
+        spans  => {},
+        contexts => {},
+        attributes => {},
+        root_context => OpenTelemetry::Context->new
     }, $class;
 }
 
@@ -44,16 +47,27 @@ sub _context {
 
 sub observe {
     my ( $self, $r ) = @_;
-    if ( $r->{record_type} eq 'metric' ) {
+    if ( $r->record_type eq 'metric' ) {
         $self->{metric}->($r) if $self->{metric};
         return;
     }
-    return unless $r->{record_type} eq 'span';
+    return unless $r->record_type eq 'span';
+    $r = $r->to_hash;
+    # SDK 0.102 rejects referenced attribute values, including JSON booleans.
+    # Logical coercion preserves a native Perl boolean without a reference.
+    my $attributes = $r->{attributes};
+    $attributes->{'selecto.budget.exhausted'} = !!$attributes->{'selecto.budget.exhausted'}
+      if ref($attributes->{'selecto.budget.exhausted'});
     my $id   = $r->{span_id};
     my $span = $self->{spans}{$id};
     unless ($span) {
         local $RECORD = $r;
-        my $parent = _context( $r->{trace_id}, $r->{parent_span_id} );
+        my $parent_id = $r->{parent_span_id};
+        my $parent = !defined($parent_id) ? $self->{root_context}
+          : $self->{spans}{$parent_id}
+          ? ($self->{contexts}{$parent_id} //= OpenTelemetry::Trace->context_with_span(
+                $self->{spans}{$parent_id}, $self->{root_context}))
+          : _context( $r->{trace_id}, $parent_id );
         my %k      = (
             INTERNAL => SPAN_KIND_INTERNAL,
             CLIENT   => SPAN_KIND_CLIENT,
@@ -64,7 +78,7 @@ sub observe {
             kind       => $k{ $r->{kind} },
             start      => $r->{start_time_unix_seconds},
             parent     => $parent,
-            attributes => { %{ $r->{attributes} } },
+            attributes => $r->{attributes},
             links      => [
                 map {
                     {
@@ -77,9 +91,14 @@ sub observe {
                 } @{ $r->{links} }
             ]
         );
+        $self->{attributes}{$id} = $r->{attributes};
     }
     return if $r->{state} eq 'open';
-    $span->set_attribute( %{ $r->{attributes} } );
+    my $before = $self->{attributes}{$id};
+    my $after = $r->{attributes};
+    my @changed = map { exists($before->{$_}) && "$before->{$_}" eq "$after->{$_}"
+      ? () : ($_, $after->{$_}) } keys %$after;
+    $span->set_attribute(@changed) if @changed;
     for my $event ( @{ $r->{events} } ) {
         $span->add_event(
             name       => $event->{name},
@@ -90,6 +109,8 @@ sub observe {
     $span->set_status(SPAN_STATUS_ERROR) if $r->{status} eq 'ERROR';
     $span->end( $r->{start_time_unix_seconds} + $r->{duration_seconds} );
     delete $self->{spans}{$id};
+    delete $self->{contexts}{$id};
+    delete $self->{attributes}{$id};
 }
 
 # Configure a dedicated host SDK provider with this id_generator. This uses

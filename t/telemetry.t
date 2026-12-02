@@ -12,7 +12,7 @@ use Selecto::Telemetry;
 use Selecto::Telemetry::Projection;
 my ( @records, @audit );
 my $t = Selecto::Telemetry->new(
-    observer => sub { push @records, dclone( $_[0] ) },
+    observer => sub { push @records, $_[0]->to_hash },
     audit    => sub { push @audit,   dclone( $_[0] ) }
 );
 my $parent = Selecto::Telemetry->extract(
@@ -88,23 +88,17 @@ ok(
     !grep( $_->{record_type} eq 'span', @records ),
     'unsampled exports metrics independently'
 );
-my $mutations = 0;
-my $immutable = Selecto::Telemetry->new(
-    observer => sub {
-        my ($r) = @_;
-        for my $try (
-            sub { $r->{attributes}{'selecto.surface'} = 'bad' },
-            sub { push @{ $r->{events} }, {} },
-            sub { $r->{name} = 'bad' }
-          )
-        {
-            eval { $try->() };
-            $mutations++ if $@;
-        }
-    }
-);
-$immutable->operation( {}, sub { 7 } );
-is( $mutations, 9, 'start/end/metric snapshots reject nested mutation' );
+my $copies = 0;
+my $immutable = Selecto::Telemetry->new(observer => sub {
+    my ($r) = @_;
+    my $copy = $r->to_hash;
+    $copy->{name} = 'bad';
+    $copy->{attributes}{'selecto.surface'} = 'bad';
+    is($r->attribute('selecto.surface'), 'library', 'immutable accessor survives copy mutation');
+    $copies++;
+});
+$immutable->operation({}, sub { 7 });
+is($copies, 3, 'start/end/metric delivered as immutable records');
 my $throwing =
   Selecto::Telemetry->new( observer => sub { die 'observer failure' } );
 is( $throwing->operation( {}, sub { 99 } ), 99, 'observer failures isolated' );
@@ -193,7 +187,7 @@ $bound->();
 ok( !defined Selecto::Telemetry->current, 'bound callback restores caller' );
 my @phases;
 my $lifecycle = Selecto::Telemetry->new(
-    observer => sub { push @phases, $_[1] if $_[0]{record_type} eq 'span' } );
+    observer => sub { push @phases, $_[1] if $_[0]->record_type eq 'span' } );
 eval {
     $lifecycle->operation( {}, sub { die "original failure\n" } );
 };
