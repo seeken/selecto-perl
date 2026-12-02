@@ -260,8 +260,14 @@ sub parse {
                 'message' );
             _keys( $message, [qw(key default)], 'message' );
             _fail( 'invalid_data_rules_contract',
-                'message metadata must contain nonempty strings' )
-              if grep { !_id($_) } values %$message;
+                'message key must be nonempty text and default must be text' )
+              if exists( $message->{key} )
+              && (!_id( $message->{key} )
+                || Selecto::RuleTest::kind( $message->{key} ) ne 'text' )
+              || exists( $message->{default} )
+              && (!defined( $message->{default} )
+                || ref( $message->{default} )
+                || Selecto::RuleTest::kind( $message->{default} ) ne 'text' );
         }
         $entry->{version} = _positive( $entry->{version} );
         my $prepared = _test( $entry->{test}, $limits );
@@ -396,12 +402,14 @@ sub parse {
         };
     }
     my %locations;
-    for my $binding (values %bindings) {
+    for my $binding ( values %bindings ) {
         next unless $binding->{normalizer};
-        my $key = _stable($binding->{subject});
-        my $steps = _stable($normalizers{$binding->{normalizer}{id}}{steps});
-        _fail('conflicting_normalizers', 'two different normalizer pipelines on the same location; use one normalize pipeline')
-            if exists($locations{$key}) && $locations{$key} ne $steps;
+        my $key = _stable( $binding->{subject} );
+        my $steps =
+          _stable( $normalizers{ $binding->{normalizer}{id} }{steps} );
+        _fail( 'conflicting_normalizers',
+'two different normalizer pipelines on the same location; use one normalize pipeline'
+        ) if exists( $locations{$key} ) && $locations{$key} ne $steps;
         $locations{$key} = $steps;
     }
     return bless {
@@ -538,81 +546,121 @@ sub _evaluate_request {
           unless ref($error)
           && $error->can('code')
           && $error->code eq 'evaluation_limit';
-        return $self->_envelope('error', {}, [], [], 'evaluation_limit');
+        return $self->_envelope( 'error', {}, [], [], 'evaluation_limit' );
     }
-    my (@outcomes, @obligations, %normalizations, %normalization_errors);
-    my @ids = grep { _applies($self->{bindings}{$_}, \%request) &&
-        (!$related_only || $self->_reads_related($self->{bindings}{$_})) } sort keys %{$self->{bindings}};
+    my ( @outcomes, @obligations, %normalizations, %normalization_errors );
+    my @ids = grep {
+        _applies( $self->{bindings}{$_}, \%request )
+          && (!$related_only
+            || $self->_reads_related( $self->{bindings}{$_} ) )
+    } sort keys %{ $self->{bindings} };
+
     # One pipeline per location, before any condition or predicate. Identical
     # pipelines shared by several bindings do not repeat transformations/work.
     unless ($test_only) {
         for my $id (@ids) {
             my $binding = $self->{bindings}{$id};
             next unless my $normalizer = $binding->{normalizer};
-            my $key = _stable($binding->{subject});
+            my $key = _stable( $binding->{subject} );
             next if $normalizations{$key}++;
-            my ($value, $present) = _at($normalized, $binding->{subject}{path});
+            my ( $value, $present ) =
+              _at( $normalized, $binding->{subject}{path} );
             next unless $present && defined $value;
             my $ok = eval {
-                my ($next, $error) = _normalize($value, $present,
-                    $self->{normalizers}{$normalizer->{id}}, $limits, $work);
+                my ( $next, $error ) =
+                  _normalize( $value, $present,
+                    $self->{normalizers}{ $normalizer->{id} },
+                    $limits, $work );
                 if ($error) { $normalization_errors{$key} = $error }
-                else { _set($normalized, $binding->{subject}{path}, $next) }
+                else { _set( $normalized, $binding->{subject}{path}, $next ) }
                 1;
             };
             unless ($ok) {
                 my $error = $@;
-                die $error unless ref($error) && $error->can('code') && $error->code eq 'evaluation_limit';
-                return $self->_envelope('error', $normalized, [], [], 'evaluation_limit', $id);
+                die $error
+                  unless ref($error)
+                  && $error->can('code')
+                  && $error->code eq 'evaluation_limit';
+                return $self->_envelope( 'error', $normalized, [], [],
+                    'evaluation_limit', $id );
             }
         }
     }
     my $resource;
     for my $id (@ids) {
-        my $binding = $self->{bindings}{$id};
-        my $rule = $binding->{rule};
-        my $definition = $self->{definitions}{$rule->{id}};
-        my $path = $binding->{subject}{path};
-        my $unavailable = ($stage eq 'transaction' || $stage eq 'evidence') &&
-            ($request{authoritative_stage}//'') ne $stage;
-        my ($value, $present) = _at($normalized, $path);
-        my ($disposition, $code) = ('passed', undef);
+        my $binding     = $self->{bindings}{$id};
+        my $rule        = $binding->{rule};
+        my $definition  = $self->{definitions}{ $rule->{id} };
+        my $path        = $binding->{subject}{path};
+        my $unavailable = ( $stage eq 'transaction' || $stage eq 'evidence' )
+          && ( $request{authoritative_stage} // '' ) ne $stage;
+        my ( $value,       $present ) = _at( $normalized, $path );
+        my ( $disposition, $code )    = ( 'passed', undef );
         my $ok = eval {
+
             # Always admit every consumed branch, even when normalization or
             # a condition fails; resource errors cannot become advisory passes.
-            Selecto::RuleTest->preflight($definition->{prepared}, $value, $present, $limits, $normalized, $work);
+            Selecto::RuleTest->preflight( $definition->{prepared},
+                $value, $present, $limits, $normalized, $work );
             my $applies = 1;
-            if ($binding->{prepared_condition}) {
-                ($applies) = Selecto::RuleTest->evaluate($binding->{prepared_condition},
-                    $value, $present, $limits, $work, $normalized, $path);
+            if ( $binding->{prepared_condition} ) {
+                ($applies) =
+                  Selecto::RuleTest->evaluate( $binding->{prepared_condition},
+                    $value, $present, $limits, $work, $normalized, $path );
             }
-            my ($passed, $failure) = Selecto::RuleTest->evaluate($definition->{prepared},
-                $value, $present, $limits, $work, $normalized, $path);
-            if (my $error = $normalization_errors{_stable($binding->{subject})}) {
-                ($disposition, $code) = ('failed', $error);
-            } elsif (!$applies) { $disposition = 'not_applicable' }
-            elsif (!$passed) { ($disposition, $code) = ('failed', $failure) }
+            my ( $passed, $failure ) =
+              Selecto::RuleTest->evaluate( $definition->{prepared},
+                $value, $present, $limits, $work, $normalized, $path );
+            if ( my $error =
+                $normalization_errors{ _stable( $binding->{subject} ) } )
+            {
+                ( $disposition, $code ) = ( 'failed', $error );
+            }
+            elsif ( !$applies ) { $disposition = 'not_applicable' }
+            elsif ( !$passed ) {
+                ( $disposition, $code ) = ( 'failed', $failure );
+            }
             1;
         };
         unless ($ok) {
             my $error = $@;
-            die $error unless ref($error) && $error->can('code') && $error->code eq 'evaluation_limit';
-            ($disposition, $code) = ('error', 'evaluation_limit');
+            die $error
+              unless ref($error)
+              && $error->can('code')
+              && $error->code eq 'evaluation_limit';
+            ( $disposition, $code ) = ( 'error', 'evaluation_limit' );
             $resource = 1;
         }
-        if ($unavailable && !$resource) {
-            push @obligations, {binding_id=>$id, stage=>$stage, rule=>{%$rule}, enforcement=>$binding->{enforcement}};
+        if ( $unavailable && !$resource ) {
+            push @obligations,
+              {
+                binding_id  => $id,
+                stage       => $stage,
+                rule        => {%$rule},
+                enforcement => $binding->{enforcement}
+              };
             next;
         }
-        push @outcomes, $self->_outcome($id, $disposition, $code);
+        push @outcomes, $self->_outcome( $id, $disposition, $code );
         last if $resource;
     }
-    my $disposition = $resource ? 'error'
-        : (grep { $_->{disposition} eq 'failed' && $_->{enforcement} eq 'required' } @outcomes) ? 'failed'
-        : (grep { $_->{enforcement} eq 'required' } @obligations) ? 'pending'
-        : @ids && !@obligations && !(grep { $_->{disposition} ne 'not_applicable' } @outcomes) ? 'not_applicable'
-        : 'passed';
-    return $self->_envelope($disposition, $normalized, \@outcomes, \@obligations);
+    my $disposition =
+      $resource
+      ? 'error'
+      : (
+        grep {
+                 $_->{disposition} eq 'failed'
+              && $_->{enforcement} eq 'required'
+        } @outcomes
+      ) ? 'failed'
+      : ( grep { $_->{enforcement} eq 'required' } @obligations ) ? 'pending'
+      : @ids
+      && !@obligations
+      && !( grep { $_->{disposition} ne 'not_applicable' } @outcomes )
+      ? 'not_applicable'
+      : 'passed';
+    return $self->_envelope( $disposition, $normalized, \@outcomes,
+        \@obligations );
 }
 
 sub _applies {
@@ -685,7 +733,7 @@ sub _decimal_limit {
 
 sub _normalize {
     my ( $value, $present, $normalizer, $limits, $work ) = @_;
-    return ($value, undef) unless $present && defined $value;
+    return ( $value, undef ) unless $present && defined $value;
     my $current = $value;
     for my $step ( @{ $normalizer->{steps} } ) {
         last unless defined $current;
@@ -727,11 +775,18 @@ sub _id { defined( $_[0] ) && !ref( $_[0] ) && length( $_[0] ) > 0 }
 
 sub _positive {
     my ($v) = @_;
-    my $flags = defined($v) && !ref($v) ? B::svref_2object(\$v)->FLAGS : 0;
-    _fail('invalid_rule_version', 'version must be a positive integer or canonical digit string of at most 4096 bytes')
-        unless defined($v) && !ref($v) && !JSON::PP::is_bool($v) &&
-        (($flags & B::SVp_POK()) || ($flags & B::SVp_IOK())) && length($v) <= 4096 && $v =~ /\A[1-9][0-9]*\z/;
-    return length($v) < 16 || length($v) == 16 && $v le '9007199254740991' ? 0+$v : "$v";
+    my $flags = defined($v) && !ref($v) ? B::svref_2object( \$v )->FLAGS : 0;
+    _fail( 'invalid_rule_version',
+'version must be a positive integer or canonical digit string of at most 4096 bytes'
+      )
+      unless defined($v)
+      && !ref($v)
+      && !JSON::PP::is_bool($v)
+      && ( ( $flags & B::SVp_POK() ) || ( $flags & B::SVp_IOK() ) )
+      && length($v) <= 4096
+      && $v =~ /\A[1-9][0-9]*\z/;
+    return length($v) < 16
+      || length($v) == 16 && $v le '9007199254740991' ? 0 + $v : "$v";
 }
 
 sub _nonneg {
@@ -753,7 +808,12 @@ sub _path {
     _fail( 'invalid_data_rules_contract', 'path is invalid' )
       unless ref $v eq 'ARRAY'
       && @$v
-      && !grep { !defined($_) || ref($_) || $_ eq '' } @$v;
+      && !grep {
+            !defined($_)
+          || ref($_)
+          || Selecto::RuleTest::kind($_) ne 'text'
+          || $_ eq ''
+      } @$v;
     [@$v];
 }
 
@@ -791,101 +851,233 @@ sub _stable {
 }
 
 my %MESSAGES = (
-    required=>'value is required', null=>'value must not be null', forbidden=>'value must be absent',
-    invalid_type=>'value has the wrong type', blank=>'text must not be blank',
-    invalid_text_length=>'text length is outside its declared bounds', pattern_mismatch=>'text does not match its declared pattern',
-    text_mismatch=>'text does not contain the declared text', numeric_bound=>'number violates its declared bound',
-    numeric_range=>'number is outside its declared range', not_integer=>'number must be an integer', not_multiple=>'number is not a declared multiple',
-    not_included=>'value is not included', excluded=>'value is excluded', not_equal=>'value is not equal', equal_to_excluded=>'value equals the excluded value',
-    invalid_collection_count=>'collection count is outside its declared bounds', invalid_collection_sum=>'collection sum is outside its declared bounds',
-    missing_sum_field=>'collection item is missing the sum field', missing_unique_field=>'collection item is missing a unique field',
-    invalid_collection_item=>'collection item must be an object', duplicate_collection_value=>'collection values must be unique',
-    missing_related_value=>'related value is missing', invalid_related_value_type=>'related values cannot be ordered',
-    related_value_comparison=>'value does not satisfy its related comparison', no_rule_matched=>'no rule matched', negated_rule_matched=>'negated rule matched',
-    normalization_error=>'value could not be normalized', evaluation_limit=>'rule evaluation exceeds its finite resource budget'
+    required                 => 'value is required',
+    null                     => 'value must not be null',
+    forbidden                => 'value must be absent',
+    invalid_type             => 'value has the wrong type',
+    blank                    => 'text must not be blank',
+    invalid_text_length      => 'text length is outside its declared bounds',
+    pattern_mismatch         => 'text does not match its declared pattern',
+    text_mismatch            => 'text does not contain the declared text',
+    numeric_bound            => 'number violates its declared bound',
+    numeric_range            => 'number is outside its declared range',
+    not_integer              => 'number must be an integer',
+    not_multiple             => 'number is not a declared multiple',
+    not_included             => 'value is not included',
+    excluded                 => 'value is excluded',
+    not_equal                => 'value is not equal',
+    equal_to_excluded        => 'value equals the excluded value',
+    invalid_collection_count =>
+      'collection count is outside its declared bounds',
+    invalid_collection_sum  => 'collection sum is outside its declared bounds',
+    missing_sum_field       => 'collection item is missing the sum field',
+    missing_unique_field    => 'collection item is missing a unique field',
+    invalid_collection_item => 'collection item must be an object',
+    duplicate_collection_value => 'collection values must be unique',
+    missing_related_value      => 'related value is missing',
+    invalid_related_value_type => 'related values cannot be ordered',
+    related_value_comparison => 'value does not satisfy its related comparison',
+    no_rule_matched          => 'no rule matched',
+    negated_rule_matched     => 'negated rule matched',
+    normalization_error      => 'value could not be normalized',
+    evaluation_limit => 'rule evaluation exceeds its finite resource budget'
 );
+
 sub _outcome {
-    my ($self, $id, $disposition, $code) = @_;
+    my ( $self, $id, $disposition, $code ) = @_;
     my $binding = $self->{bindings}{$id};
-    my $rule = $binding->{rule};
-    my $message = $self->{definitions}{$rule->{id}}{message};
-    return {binding_id=>$id, rule_id=>$rule->{id}, rule_version=>$rule->{version}, path=>[@{$binding->{subject}{path}}],
-        enforcement=>$binding->{enforcement}, disposition=>$disposition, code=>$code,
-        message=>defined($code) ? ($message->{default}//$MESSAGES{$code}//'rule failed') : undef,
-        message_key=>$message->{key}, details=>{}};
+    my $rule    = $binding->{rule};
+    my $message = $self->{definitions}{ $rule->{id} }{message};
+    return {
+        binding_id   => $id,
+        rule_id      => $rule->{id},
+        rule_version => $rule->{version},
+        path         => [ @{ $binding->{subject}{path} } ],
+        enforcement  => $binding->{enforcement},
+        disposition  => $disposition,
+        code         => $code,
+        message      => defined($code)
+        ? ( $message->{default} // $MESSAGES{$code} // 'rule failed' )
+        : undef,
+        message_key => $message->{key},
+        details     => {}
+    };
 }
+
 sub _envelope {
-    my ($self, $disposition, $values, $outcomes, $obligations, $code, $id) = @_;
+    my ( $self, $disposition, $values, $outcomes, $obligations, $code, $id ) =
+      @_;
     if ($code) {
-        $id //= (sort keys %{$self->{bindings}})[0];
-        push @$outcomes, $self->_outcome($id, 'error', $code) if defined $id;
+        $id //= ( sort keys %{ $self->{bindings} } )[0];
+        push @$outcomes, $self->_outcome( $id, 'error', $code ) if defined $id;
     }
-    return {schema=>'selecto.rule_evaluation_result.v1', disposition=>$disposition,
-        values=>$values, outcomes=>$outcomes, obligations=>$obligations};
+    return {
+        schema      => 'selecto.rule_evaluation_result.v1',
+        disposition => $disposition,
+        values      => $values,
+        outcomes    => $outcomes,
+        obligations => $obligations
+    };
 }
+
 sub _compiled_test {
     my ($test) = @_;
     my %t = %$test;
-    for my $key ($t{op} =~ /\Anumber\.(?:gt|gte|lt|lte)\z/ ? 'bound'
-        : $t{op} eq 'number.range' ? qw(min max) : $t{op} eq 'number.multiple_of' ? 'factor'
-        : $t{op} eq 'collection.sum' ? grep { exists $t{$_} } qw(min max exact) : ()) {
-        my $v = $t{$key};
+    for my $key (
+          $t{op} =~ /\Anumber\.(?:gt|gte|lt|lte)\z/ ? 'bound'
+        : $t{op} eq 'number.range'                  ? qw(min max)
+        : $t{op} eq 'number.multiple_of'            ? 'factor'
+        : $t{op} eq 'collection.sum'                ? grep { exists $t{$_} }
+          qw(min max exact)
+        : ()
+      )
+    {
+        my $v    = $t{$key};
         my $kind = Selecto::RuleTest::kind($v);
-        $t{$key} = {type=>$kind eq 'number' ? 'integer' : 'decimal', value=>"$v", decimal=>"$v"};
+        $t{$key} = {
+            type    => $kind eq 'number' ? 'integer' : 'decimal',
+            value   => "$v",
+            decimal => "$v"
+        };
     }
-    $t{rules} = [map { _compiled_test($_) } @{$t{rules}}] if $t{rules};
-    $t{rule} = _compiled_test($t{rule}) if $t{rule};
-    $t{test} = _compiled_test($t{test}) if $t{test};
+    $t{rules} = [ map { _compiled_test($_) } @{ $t{rules} } ] if $t{rules};
+    $t{rule}  = _compiled_test( $t{rule} )                    if $t{rule};
+    $t{test}  = _compiled_test( $t{test} )                    if $t{test};
     $t{flags} //= [] if $t{op} eq 'text.pattern';
     return \%t;
 }
+
 sub _features {
     my ($test) = @_;
-    my @features = ('rule:'.$test->{op});
+    my @features = ( 'rule:' . $test->{op} );
     push @features, 'rule:logic' if $test->{op} =~ /\A(?:all|any|not)\z/;
-    push @features, _features($_) for @{$test->{rules}//[]};
-    push @features, _features($test->{rule}) if $test->{rule};
-    push @features, _features($test->{test}) if $test->{test};
+    push @features, _features($_) for @{ $test->{rules} // [] };
+    push @features, _features( $test->{rule} ) if $test->{rule};
+    push @features, _features( $test->{test} ) if $test->{test};
     return @features;
 }
+
 sub compiled {
     my ($self) = @_;
-    my (%definitions, %normalizers, %bindings, %features);
-    for my $id (keys %{$self->{definitions}}) {
+    my ( %definitions, %normalizers, %bindings, %features );
+    for my $id ( keys %{ $self->{definitions} } ) {
         my $d = $self->{definitions}{$id};
-        $definitions{$id} = {id=>$id, version=>$d->{version}, message=>$d->{message}, test=>_compiled_test($d->{test})};
+        $definitions{$id} = {
+            id      => $id,
+            version => $d->{version},
+            message => $d->{message},
+            test    => _compiled_test( $d->{test} )
+        };
     }
-    for my $id (keys %{$self->{normalizers}}) { $normalizers{$id} = {id=>$id, %{$self->{normalizers}{$id}}} }
-    for my $id (keys %{$self->{bindings}}) {
+    for my $id ( keys %{ $self->{normalizers} } ) {
+        $normalizers{$id} = { id => $id, %{ $self->{normalizers}{$id} } };
+    }
+    for my $id ( keys %{ $self->{bindings} } ) {
         my $b = $self->{bindings}{$id};
-        $bindings{$id} = {id=>$id, subject=>$b->{subject}, stage=>$b->{subject}{scope}, operations=>$b->{operations},
-            enforcement=>$b->{enforcement}, rule=>$b->{rule}, normalizer=>$b->{normalizer},
-            condition=>$b->{condition} ? _compiled_test($b->{condition}) : undef};
-        $features{$_} = 1 for _features($self->{definitions}{$b->{rule}{id}}{test});
-        $features{'rule_stage:'.$b->{subject}{scope}} = 1;
-        if ($b->{condition}) { $features{'rule:condition'} = 1; $features{$_} = 1 for _features($b->{condition}) }
-        if ($b->{normalizer}) { $features{'normalizer:'.$_->{op}} = 1 for @{$self->{normalizers}{$b->{normalizer}{id}}{steps}} }
+        $bindings{$id} = {
+            id          => $id,
+            subject     => $b->{subject},
+            stage       => $b->{subject}{scope},
+            operations  => $b->{operations},
+            enforcement => $b->{enforcement},
+            rule        => $b->{rule},
+            normalizer  => $b->{normalizer},
+            condition   => $b->{condition}
+            ? _compiled_test( $b->{condition} )
+            : undef
+        };
+        $features{$_} = 1
+          for _features( $self->{definitions}{ $b->{rule}{id} }{test} );
+        $features{ 'rule_stage:' . $b->{subject}{scope} } = 1;
+        if ( $b->{condition} ) {
+            $features{'rule:condition'} = 1;
+            $features{$_} = 1 for _features( $b->{condition} );
+        }
+        if ( $b->{normalizer} ) {
+            $features{ 'normalizer:' . $_->{op} } = 1
+              for @{ $self->{normalizers}{ $b->{normalizer}{id} }{steps} };
+        }
     }
-    my $semantic = {schema=>$SCHEMA, definitions=>\%definitions, normalizers=>\%normalizers, bindings=>\%bindings, required_features=>[sort keys %features]};
-    my $fingerprint = 'sha256:'.sha256_hex(__PACKAGE__->canonical_json($semantic));
-    my @markers = map { my $b = $bindings{$_}; {binding=>$_, stage=>$b->{stage}, local_eligible=>($b->{stage} =~ /\A(?:input|action_input)\z/ ? JSON::PP::true : JSON::PP::false),
-        server_required=>JSON::PP::true, external_evidence_required=>($b->{stage} eq 'evidence' ? JSON::PP::true : JSON::PP::false)} } sort keys %bindings;
-    return _copy_plain({%$semantic, fingerprint=>$fingerprint, evaluation=>{bindings=>\@markers, client_results_authoritative=>JSON::PP::false,
-        server_revalidation_required=>@markers ? JSON::PP::true : JSON::PP::false}}, $self->{limits}, 'invalid_data_rules_contract', 'compiled rules');
+    my $semantic = {
+        schema            => $SCHEMA,
+        definitions       => \%definitions,
+        normalizers       => \%normalizers,
+        bindings          => \%bindings,
+        required_features => [ sort keys %features ]
+    };
+    my $fingerprint =
+      'sha256:' . sha256_hex( __PACKAGE__->canonical_json($semantic) );
+    my @markers = map {
+        my $b = $bindings{$_};
+        {
+            binding        => $_,
+            stage          => $b->{stage},
+            local_eligible => (
+                $b->{stage} =~ /\A(?:input|action_input)\z/
+                ? JSON::PP::true
+                : JSON::PP::false
+            ),
+            server_required            => JSON::PP::true,
+            external_evidence_required =>
+              ( $b->{stage} eq 'evidence' ? JSON::PP::true : JSON::PP::false )
+        }
+    } sort keys %bindings;
+    return _copy_plain(
+        {
+            %$semantic,
+            fingerprint => $fingerprint,
+            evaluation  => {
+                bindings                     => \@markers,
+                client_results_authoritative => JSON::PP::false,
+                server_revalidation_required => @markers
+                ? JSON::PP::true
+                : JSON::PP::false
+            }
+        },
+        $self->{limits},
+        'invalid_data_rules_contract',
+        'compiled rules'
+    );
 }
-sub canonical_json { return Cpanel::JSON::XS->new->canonical(1)->utf8(1)->allow_nonref(1)->encode($_[1]) }
-sub fingerprint { $_[0]->compiled->{fingerprint} }
+
+sub canonical_json {
+    return Cpanel::JSON::XS->new->canonical(1)
+      ->utf8(1)
+      ->allow_nonref(1)
+      ->encode( $_[1] );
+}
+sub fingerprint       { $_[0]->compiled->{fingerprint} }
 sub required_features { $_[0]->compiled->{required_features} }
+
 sub explain {
     my ($self) = @_;
-    return [map {
-        my $id = $_; my $b = $self->{bindings}{$id}; my $d = $self->{definitions}{$b->{rule}{id}};
-        {id=>$id, path=>[@{$b->{subject}{path}}], stage=>$b->{subject}{scope}, operations=>[@{$b->{operations}}], enforcement=>$b->{enforcement},
-            test=>$d->{test}, message=>$d->{message}, origin=>$self->{origins}{$id}//'top-level',
-            host_requirements=>[$b->{subject}{scope} eq 'candidate' ? 'complete_candidate'
-                : $b->{subject}{scope} eq 'transaction' ? 'authoritative_transaction'
-                : $b->{subject}{scope} eq 'evidence' ? 'authoritative_evidence' : ()]}
-    } sort keys %{$self->{bindings}}];
+    my $rows = [
+        map {
+            my $id = $_;
+            my $b  = $self->{bindings}{$id};
+            my $d  = $self->{definitions}{ $b->{rule}{id} };
+            {
+                id                => $id,
+                path              => [ @{ $b->{subject}{path} } ],
+                stage             => $b->{subject}{scope},
+                operations        => [ @{ $b->{operations} } ],
+                enforcement       => $b->{enforcement},
+                test              => $d->{test},
+                message           => $d->{message},
+                origin            => $self->{origins}{$id} // 'top-level',
+                host_requirements => [
+                      $b->{subject}{scope} eq 'candidate' ? 'complete_candidate'
+                    : $b->{subject}{scope} eq 'transaction'
+                    ? 'authoritative_transaction'
+                    : $b->{subject}{scope} eq 'evidence'
+                    ? 'authoritative_evidence'
+                    : ()
+                ]
+            }
+        } sort keys %{ $self->{bindings} }
+    ];
+    return _copy_plain( $rows, $self->{limits}, 'invalid_data_rules_contract',
+        'explain rows' );
 }
 sub _fail { Selecto::Error->throw(@_) }
 {
@@ -897,64 +1089,132 @@ sub _fail { Selecto::Error->throw(@_) }
 
 __END__
 
+
+
 =head1 NAME
+
+
 
 Selecto::DataRules - versioned validation rules declared in a domain
 
+
+
 =head1 DESCRIPTION
 
+
+
 Parses the C<rules> section of a domain contract (schema
+
 C<selecto.data_rules.v1>: rule definitions, normalizers and bindings to write
+
 inputs) and evaluates a subject against the bindings for one stage.
 
+
+
 Registry and action identifiers are nonempty strings. Rule and normalizer
+
 versions resolve exactly, including wide canonical digit-string versions.
-All 27 v1 operators are supported: presence, type, text, exact numeric,
+
+All 29 v1 operators are supported: presence, type, text, exact numeric,
+
 membership, collection, equality, and C<all>/C<any>/C<not>. Null equality,
+
 Boolean/numeric distinctions and recursive container equality are exact.
+
 The six text normalizers include NFC, line endings and empty-to-null.
+
 Binding conditions use the same supported operators as definitions and inspect
+
 the normalized binding subject. A false condition skips its rule; evaluation
+
 work or numeric limits remain errors and cannot authorize a write. Ordinary
+
 advisory validation failures do not reject an otherwise governed operation;
+
 resource errors remain unconditional across advisory bindings, false
+
 conditions and every logical branch.
 
+
+
 Parsing accepts a trusted C<limits> option. Evaluation can further tighten it
+
 with C<limits>; request data must never configure this option. Subject trees
+
 are admitted and copied by an iterative walk before evaluation. Delivered
+
 integer, floating, text and Boolean identity survives copying; authored text
+
 remains text after numeric observation, and exact native unsigned integers
+
 retain every bit. Caller-owned declarations and subjects are never reused as
+
 normalized output. Oversized subjects return C<evaluation_limit>
+
 with an empty normalized object, avoiding a copy of rejected input. Exact
+
 numbers count all integer and fractional digits (default 1024), excluding sign
+
 and decimal separator. Trusted bounds are compiled once. Pattern evaluation
+
 uses L<Selecto::Pattern>, a bounded Thompson NFA preserving C<ascii_v1> regular
+
 language semantics. Pattern subject size is 4096 UTF-8 bytes. Compiled-state
+
 and a shared per-evaluation work budget (default 2,000,000) also apply to
+
 normalizer steps, logical branches and exact arithmetic. NFC output is checked
+
 again for expansion beyond the text bound. Very large counted
+
 repetitions can fail contract admission even when syntactically regular.
 
-This module is an internal part of the L<Selecto> distribution. Its interface
-may change without notice; applications should use the public entry points
-listed in L<Selecto>.
+
+
+The public pure API is C<parse>, C<evaluate>, C<compiled>, C<canonical_json>,
+
+C<fingerprint>, C<required_features> and C<explain>. C<evaluate> returns the
+
+C<selecto.rule_evaluation_result.v1> envelope. Applications author field-local
+
+rules through L<Selecto::Domain> or L<Selecto::Domain::DSL>; compiled exports
+
+and explain rows are independent copies. Private underscore methods remain
+
+engine implementation details.
+
+
 
 =head1 SEE ALSO
 
+
+
 L<Selecto>, L<Selecto::Domain>
+
+
 
 =head1 AUTHOR
 
+
+
 Chris Rohlfs <seeken@gmail.com>
+
+
 
 =head1 COPYRIGHT AND LICENSE
 
+
+
 This software is Copyright (c) 2026 by Chris Rohlfs.
+
+
 
 This is free software, licensed under:
 
+
+
   The Artistic License 2.0 (GPL Compatible)
+
+
 
 =cut

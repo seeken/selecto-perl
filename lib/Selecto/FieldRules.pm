@@ -2,211 +2,444 @@ package Selecto::FieldRules;
 use 5.034;
 use strict;
 use warnings;
-use JSON::PP ();
+use JSON::PP           ();
 use Selecto::DataRules ();
-use Selecto::RuleTest ();
-use Selecto::Limits ();
-use Selecto::Error ();
+use Selecto::RuleTest  ();
+use Selecto::Limits    ();
+use Selecto::Error     ();
 
-sub _fail { Selecto::Error->throw('invalid_field_rules', $_[0]) }
-sub _object { _fail("$_[1] must be an object") unless ref($_[0]) eq 'HASH'; $_[0] }
-sub _keys {
-    my ($v, @keys) = @_;
-    my %ok = map { $_ => 1 } @keys;
-    _fail('unknown field rule option; use the documented field rules vocabulary') if grep { !$ok{$_} } keys %$v;
+sub _fail { Selecto::Error->throw( 'invalid_field_rules', $_[0] ) }
+
+sub _object {
+    _fail("$_[1] must be an object") unless ref( $_[0] ) eq 'HASH';
+    $_[0];
 }
+
+sub _keys {
+    my ( $v, @keys ) = @_;
+    my %ok = map { $_ => 1 } @keys;
+    _fail(
+        'unknown field rule option; use the documented field rules vocabulary')
+      if grep { !$ok{$_} } keys %$v;
+}
+
 sub _path {
     my ($v) = @_;
     $v = [$v] unless ref($v);
     _fail('field reference must be a field name or a nonempty path array')
-        unless ref($v) eq 'ARRAY' && @$v && !grep { !defined($_) || ref($_) || !length($_) } @$v;
+      unless ref($v) eq 'ARRAY' && @$v && !grep {
+            !defined($_)
+          || ref($_)
+          || Selecto::RuleTest::kind($_) ne 'text'
+          || !length($_)
+      } @$v;
     return [@$v];
 }
-my %SIMPLE = (gt=>'number.gt', gte=>'number.gte', lt=>'number.lt', lte=>'number.lte',
-    integer=>'number.integer', multiple_of=>'number.multiple_of', prefix=>'text.prefix',
-    suffix=>'text.suffix', contains=>'text.contains', nonblank=>'text.nonblank',
-    present=>'presence.required', not_null=>'presence.non_null', absent=>'presence.absent',
-    type=>'type.is', one_of=>'membership.in', not_one_of=>'membership.not_in', eq=>'value.eq', neq=>'value.neq');
+my %SIMPLE = (
+    gt          => 'number.gt',
+    gte         => 'number.gte',
+    lt          => 'number.lt',
+    lte         => 'number.lte',
+    integer     => 'number.integer',
+    multiple_of => 'number.multiple_of',
+    prefix      => 'text.prefix',
+    suffix      => 'text.suffix',
+    contains    => 'text.contains',
+    nonblank    => 'text.nonblank',
+    present     => 'presence.required',
+    not_null    => 'presence.non_null',
+    absent      => 'presence.absent',
+    type        => 'type.is',
+    one_of      => 'membership.in',
+    not_one_of  => 'membership.not_in',
+    eq          => 'value.eq',
+    neq         => 'value.neq'
+);
+
 sub test {
-    my ($class, $rule, $depth) = @_;
+    my ( $class, $rule, $depth ) = @_;
     $depth //= 0;
     _fail('field rule depth exceeds 16') if $depth > 16;
-    _object($rule, 'field rule');
-    my @checks = grep { exists $rule->{$_} } (keys %SIMPLE, qw(between length pattern count sum unique_by equals_field compare_field all any not));
+    _object( $rule, 'field rule' );
+    my @checks = grep { exists $rule->{$_} } (
+        keys %SIMPLE,
+        qw(between length pattern count sum unique_by equals_field compare_field all any not)
+    );
     _fail('a field rule must contain exactly one check') unless @checks == 1;
     my $check = $checks[0];
-    _keys($rule, $check, qw(message when id on stage enforcement version), $check eq 'pattern' ? 'match' : ());
+    _keys(
+        $rule, $check,
+        $depth ? () : qw(message when id on stage enforcement version),
+        $check eq 'pattern' ? 'match' : ()
+    );
     my $v = $rule->{$check};
     my $test;
-    if (exists $SIMPLE{$check}) {
-        $test = {op => $SIMPLE{$check}};
-        if ($check =~ /\A(?:integer|nonblank|present|not_null|absent)\z/) {
+
+    if ( exists $SIMPLE{$check} ) {
+        $test = { op => $SIMPLE{$check} };
+        if ( $check =~ /\A(?:integer|nonblank|present|not_null|absent)\z/ ) {
             _fail("$check must be true") unless JSON::PP::is_bool($v) && $v;
-        } else {
-            my $key = $check =~ /\A(?:gt|gte|lt|lte)\z/ ? 'bound' : $check eq 'multiple_of' ? 'factor'
-                : $check =~ /\A(?:prefix|suffix|contains)\z/ ? 'text' : $check eq 'type' ? 'type'
-                : $check =~ /one_of/ ? 'values' : 'value';
+        }
+        else {
+            my $key =
+                $check =~ /\A(?:gt|gte|lt|lte)\z/          ? 'bound'
+              : $check eq 'multiple_of'                    ? 'factor'
+              : $check =~ /\A(?:prefix|suffix|contains)\z/ ? 'text'
+              : $check eq 'type'                           ? 'type'
+              : $check =~ /one_of/                         ? 'values'
+              :                                              'value';
             $test->{$key} = $v;
         }
-    } elsif ($check eq 'between') {
-        _object($v, 'between'); _keys($v, qw(min max exclusive_min exclusive_max));
-        for (qw(exclusive_min exclusive_max)) { _fail('exclusive bounds must be Boolean') if exists($v->{$_}) && !JSON::PP::is_bool($v->{$_}) }
-        $test = {op=>'number.range', min=>$v->{min}, max=>$v->{max},
-            include_min=>($v->{exclusive_min} ? JSON::PP::false : JSON::PP::true),
-            include_max=>($v->{exclusive_max} ? JSON::PP::false : JSON::PP::true)};
-    } elsif ($check eq 'length' || $check eq 'count' || $check eq 'sum') {
-        _object($v, $check); _keys($v, qw(min max is), $check eq 'sum' ? 'field' : ());
-        $test = {op => $check eq 'length' ? 'text.length' : "collection.$check",
-            map { ($_ eq 'is' ? 'exact' : $_) => $v->{$_} } grep { exists $v->{$_} } qw(min max is)};
-        $test->{unit} = 'unicode_scalar' if $check eq 'length';
-        $test->{path} = _path($v->{field}) if $check eq 'sum';
-    } elsif ($check eq 'pattern') {
-        $test = {op=>'text.pattern', pattern=>$v, profile=>'ascii_v1', match=>$rule->{match}//'full', flags=>[]};
-    } elsif ($check eq 'unique_by') {
-        _fail('unique_by must be a nonempty array of field references') unless ref($v) eq 'ARRAY' && @$v;
-        $test = {op=>'collection.unique_by', paths=>[map { _path($_) } @$v]};
-    } elsif ($check eq 'equals_field' || $check eq 'compare_field') {
-        if ($check eq 'equals_field') { $v = {field=>$v, op=>'eq'} }
-        _object($v, 'compare_field'); _keys($v, qw(field op));
-        $test = {op=>'value.compare_path', path=>_path($v->{field}), comparison=>$v->{op}};
-    } elsif ($check eq 'not') {
-        $test = {op=>'not', rule=>scalar $class->test($v, $depth+1)};
-    } else {
-        _fail("$check requires a nonempty array") unless ref($v) eq 'ARRAY' && @$v;
-        $test = {op=>$check, rules=>[map { scalar $class->test($_, $depth+1) } @$v]};
     }
-    # Shared admission owns exact numbers, literals, patterns and resource ceilings.
-    Selecto::RuleTest->compile($test, Selecto::Limits->new);
-    return wantarray ? ($test, $check) : $test;
+    elsif ( $check eq 'between' ) {
+        _object( $v, 'between' );
+        _keys( $v, qw(min max exclusive_min exclusive_max) );
+        for (qw(exclusive_min exclusive_max)) {
+            _fail('exclusive bounds must be Boolean')
+              if exists( $v->{$_} ) && !JSON::PP::is_bool( $v->{$_} );
+        }
+        $test = {
+            op          => 'number.range',
+            min         => $v->{min},
+            max         => $v->{max},
+            include_min =>
+              ( $v->{exclusive_min} ? JSON::PP::false : JSON::PP::true ),
+            include_max =>
+              ( $v->{exclusive_max} ? JSON::PP::false : JSON::PP::true )
+        };
+    }
+    elsif ( $check eq 'length' || $check eq 'count' || $check eq 'sum' ) {
+        _object( $v, $check );
+        _keys( $v, qw(min max is), $check eq 'sum' ? 'field' : () );
+        $test = {
+            op => $check eq 'length' ? 'text.length' : "collection.$check",
+            map { ( $_ eq 'is' ? 'exact' : $_ ) => $v->{$_} }
+              grep { exists $v->{$_} } qw(min max is)
+        };
+        if ( $check ne 'sum' ) {
+            for my $key ( grep { exists $test->{$_} } qw(min max exact) ) {
+                my $work = 0;
+                my $n    = Selecto::RuleTest::number( $test->{$key},
+                    Selecto::Limits->new, \$work, 1 );
+                _fail(
+'length/count bounds must be nonnegative portable exact integers'
+                  )
+                  unless defined($n)
+                  && $n->is_int
+                  && !$n->is_neg
+                  && $n->bcmp('9007199254740991') <= 0;
+                $test->{$key} = 0 + $n->bstr;
+            }
+        }
+        $test->{unit} = 'unicode_scalar'     if $check eq 'length';
+        $test->{path} = _path( $v->{field} ) if $check eq 'sum';
+    }
+    elsif ( $check eq 'pattern' ) {
+        $test = {
+            op      => 'text.pattern',
+            pattern => $v,
+            profile => 'ascii_v1',
+            match   => $rule->{match} // 'full',
+            flags   => []
+        };
+    }
+    elsif ( $check eq 'unique_by' ) {
+        _fail('unique_by must be a nonempty array of field references')
+          unless ref($v) eq 'ARRAY' && @$v;
+        $test =
+          { op => 'collection.unique_by', paths => [ map { _path($_) } @$v ] };
+    }
+    elsif ( $check eq 'equals_field' || $check eq 'compare_field' ) {
+        if ( $check eq 'equals_field' ) { $v = { field => $v, op => 'eq' } }
+        _object( $v, 'compare_field' );
+        _keys( $v, qw(field op) );
+        $test = {
+            op         => 'value.compare_path',
+            path       => _path( $v->{field} ),
+            comparison => $v->{op}
+        };
+    }
+    elsif ( $check eq 'not' ) {
+        $test = { op => 'not', rule => scalar $class->test( $v, $depth + 1 ) };
+    }
+    else {
+        _fail("$check requires a nonempty array")
+          unless ref($v) eq 'ARRAY' && @$v;
+        $test = {
+            op    => $check,
+            rules => [ map { scalar $class->test( $_, $depth + 1 ) } @$v ]
+        };
+    }
+
+# Shared admission owns exact numbers, literals, patterns and resource ceilings.
+    Selecto::RuleTest->compile( $test, Selecto::Limits->new );
+    return wantarray ? ( $test, $check ) : $test;
 }
+
 sub _condition {
-    my ($class, $v) = @_;
-    _object($v, 'when');
-    my %check = %$v;
-    my $field = delete $check{field};
-    my $test = $class->test(\%check);
-    return defined($field) ? {op=>'path.test', path=>_path($field), test=>$test} : $test;
+    my ( $class, $v ) = @_;
+    _object( $v, 'when' );
+    my %check     = %$v;
+    my $has_field = exists $check{field};
+    my $field     = delete $check{field};
+    my $test      = $class->test( \%check, 1 );
+    return $has_field
+      ? { op => 'path.test', path => _path($field), test => $test }
+      : $test;
 }
+
 sub _steps {
     my ($pipeline) = @_;
-    _fail('normalize must be a nonempty array') unless ref($pipeline) eq 'ARRAY' && @$pipeline;
-    my %profile = (trim=>'ascii_whitespace_v1', uppercase=>'ascii_v1', lowercase=>'ascii_v1', nfc=>'unicode_nfc_v1');
-    return [map {
-        _fail('unknown normalizer; use trim, uppercase, lowercase, nfc, line_endings or empty_to_null')
-            unless defined($_) && !ref($_) && /\A(?:trim|uppercase|lowercase|nfc|line_endings|empty_to_null)\z/;
-        {op=>"text.$_", exists($profile{$_}) ? (profile=>$profile{$_}) : ()}
-    } @$pipeline];
+    _fail('normalize must be a nonempty array')
+      unless ref($pipeline) eq 'ARRAY' && @$pipeline;
+    my %profile = (
+        trim      => 'ascii_whitespace_v1',
+        uppercase => 'ascii_v1',
+        lowercase => 'ascii_v1',
+        nfc       => 'unicode_nfc_v1'
+    );
+    return [
+        map {
+            _fail(
+'unknown normalizer; use trim, uppercase, lowercase, nfc, line_endings or empty_to_null'
+              )
+              unless defined($_)
+              && !ref($_)
+              && /\A(?:trim|uppercase|lowercase|nfc|line_endings|empty_to_null)\z/;
+            {
+                op => "text.$_",
+                exists( $profile{$_} ) ? ( profile => $profile{$_} ) : ()
+            }
+        } @$pipeline
+    ];
 }
+
 sub _aliases {
     my ($validators) = @_;
-    _fail('validators must be an array; use rules') unless ref($validators) eq 'ARRAY';
+    _fail('validators must be an array; use rules')
+      unless ref($validators) eq 'ARRAY';
     my @rules;
-    my %number = (greater_than=>'gt', greater_than_or_equal_to=>'gte', less_than=>'lt', less_than_or_equal_to=>'lte');
+    my %number = (
+        greater_than             => 'gt',
+        greater_than_or_equal_to => 'gte',
+        less_than                => 'lt',
+        less_than_or_equal_to    => 'lte'
+    );
     for my $entry (@$validators) {
-        _fail('unsupported validator; use field rules') unless ref($entry) eq 'ARRAY' && @$entry == 2;
-        my ($kind, $v) = @$entry;
-        if ($kind eq 'number') {
-            _fail('number validator must use bound pairs; use gt/gte/lt/lte') unless ref($v) eq 'ARRAY' && @$v;
+        _fail('unsupported validator; use field rules')
+          unless ref($entry) eq 'ARRAY' && @$entry == 2;
+        my ( $kind, $v ) = @$entry;
+        if ( $kind eq 'number' ) {
+            _fail('number validator must use bound pairs; use gt/gte/lt/lte')
+              unless ref($v) eq 'ARRAY' && @$v;
             for my $p (@$v) {
-                _fail('unsupported number validator; use gt/gte/lt/lte') unless ref($p) eq 'ARRAY' && @$p == 2 && exists $number{$p->[0]};
-                push @rules, {$number{$p->[0]} => $p->[1]};
+                _fail('unsupported number validator; use gt/gte/lt/lte')
+                  unless ref($p) eq 'ARRAY'
+                  && @$p == 2
+                  && exists $number{ $p->[0] };
+                push @rules, { $number{ $p->[0] } => $p->[1] };
             }
-        } elsif ($kind eq 'length') {
-            _fail('length validator must use bound pairs; use length') unless ref($v) eq 'ARRAY';
+        }
+        elsif ( $kind eq 'length' ) {
+            _fail('length validator must use bound pairs; use length')
+              unless ref($v) eq 'ARRAY';
             my %bounds;
             for my $p (@$v) {
-                _fail('unsupported length validator; use length {min,max,is}') unless ref($p) eq 'ARRAY' && @$p == 2 && $p->[0] =~ /\A(?:min|max|is)\z/;
-                _fail('duplicate length bound; use one length rule') if exists $bounds{$p->[0]};
-                $bounds{$p->[0]} = $p->[1];
+                _fail('unsupported length validator; use length {min,max,is}')
+                  unless ref($p) eq 'ARRAY'
+                  && @$p == 2
+                  && $p->[0] =~ /\A(?:min|max|is)\z/;
+                _fail('duplicate length bound; use one length rule')
+                  if exists $bounds{ $p->[0] };
+                $bounds{ $p->[0] } = $p->[1];
             }
-            push @rules, {length=>\%bounds};
-        } elsif ($kind eq 'format') {
-            _object($v, 'format validator'); _keys($v, qw(source opts));
-            _fail('format flags are unsupported; use pattern with ascii_v1') unless exists($v->{opts}) &&
-                (ref($v->{opts}) eq 'ARRAY' ? !@{$v->{opts}} : defined($v->{opts}) && $v->{opts} eq '');
-            push @rules, {pattern=>$v->{source}};
-        } elsif ($kind eq 'inclusion' || $kind eq 'exclusion') {
-            push @rules, {($kind eq 'inclusion' ? 'one_of' : 'not_one_of')=>$v};
-        } else {
-            my %replace = (confirmation=>'equals_field', required_if=>'when', forbidden_if=>'when with absent', conditional=>'when',
-                compare=>'compare_field', acceptance=>'eq true', validate_with=>'supported field rules or authoritative evidence', module=>'supported field rules or authoritative evidence');
-            _fail('unsupported validator; use '.($replace{$kind}//'field rules'));
+            push @rules, { length => \%bounds };
+        }
+        elsif ( $kind eq 'format' ) {
+            _object( $v, 'format validator' );
+            _keys( $v, qw(source opts) );
+            _fail('format flags are unsupported; use pattern with ascii_v1')
+              unless exists( $v->{opts} )
+              && (
+                ref( $v->{opts} ) eq 'ARRAY'
+                ? !@{ $v->{opts} }
+                : defined( $v->{opts} ) && $v->{opts} eq '' );
+            push @rules, { pattern => $v->{source} };
+        }
+        elsif ( $kind eq 'inclusion' || $kind eq 'exclusion' ) {
+            push @rules,
+              { ( $kind eq 'inclusion' ? 'one_of' : 'not_one_of' ) => $v };
+        }
+        else {
+            my %replace = (
+                confirmation  => 'equals_field',
+                required_if   => 'when',
+                forbidden_if  => 'when with absent',
+                conditional   => 'when',
+                compare       => 'compare_field',
+                acceptance    => 'eq true',
+                validate_with =>
+                  'supported field rules or authoritative evidence',
+                module => 'supported field rules or authoritative evidence'
+            );
+            _fail( 'unsupported validator; use '
+                  . ( $replace{$kind} // 'field rules' ) );
         }
     }
     return \@rules;
 }
+
 # Returns an independent lowered Domain and nonsemantic origin metadata.
 sub lower {
-    my ($class, $given) = @_;
-    my $raw = Selecto::DataRules::_copy_plain($given, Selecto::Limits->new, 'invalid_field_rules', 'field rules domain');
-    _object($raw, 'domain');
-    my $writes = $raw->{writes}//{};
-    _object($writes, 'writes');
-    _fail('writes.validations is not enforced; use field rules with when or compare_field') if exists $writes->{validations};
-    if (exists $writes->{constraints}) {
-        _fail('list writes.constraints is not enforced; use field rules (count, unique_by, all/any)') if ref($writes->{constraints}) eq 'ARRAY';
-        _object($writes->{constraints}, 'writes.constraints');
-        _fail('unenforced writes constraint; use field rules or constraints.foreign_keys/optimistic_lock')
-            if grep { $_ ne 'foreign_keys' && $_ ne 'optimistic_lock' } keys %{$writes->{constraints}};
+    my ( $class, $given ) = @_;
+    require Selecto::Domain;
+    my $raw = Selecto::Domain::_clone_with_rules($given);
+    _object( $raw, 'domain' );
+    my $writes = $raw->{writes} // {};
+    _object( $writes, 'writes' );
+    _fail(
+'writes.validations is not enforced; use field rules with when or compare_field'
+    ) if exists $writes->{validations};
+    if ( exists $writes->{constraints} ) {
+        _fail(
+'list writes.constraints is not enforced; use field rules (count, unique_by, all/any)'
+        ) if ref( $writes->{constraints} ) eq 'ARRAY';
+        _object( $writes->{constraints}, 'writes.constraints' );
+        _fail(
+'unenforced writes constraint; use field rules or constraints.foreign_keys/optimistic_lock'
+          )
+          if grep { $_ ne 'foreign_keys' && $_ ne 'optimistic_lock' }
+          keys %{ $writes->{constraints} };
     }
-    my $rules = $raw->{rules}//{schema=>'selecto.data_rules.v1', definitions=>{}, normalizers=>{}, bindings=>{}};
-    my %origins = map { $_ => 'top-level' } keys %{$rules->{bindings}//{}};
+    my $rules = $raw->{rules} // {
+        schema      => 'selecto.data_rules.v1',
+        definitions => {},
+        normalizers => {},
+        bindings    => {}
+    };
+    my %origins = map { $_ => 'top-level' } keys %{ $rules->{bindings} // {} };
     my @locations;
     for my $kind (qw(fields relationships)) {
-        my $specs = $writes->{$kind}//{}; _object($specs, "writes.$kind");
-        push @locations, map { [$_, $specs->{$_}, 'candidate', undef, $kind] } sort keys %$specs;
+        my $specs = $writes->{$kind} // {};
+        next unless ref($specs) eq 'HASH';
+        push @locations,
+          map { [ $_, $specs->{$_}, 'candidate', undef, $kind ] }
+          sort keys %$specs;
     }
-    my $actions = $raw->{actions}//{}; _object($actions, 'actions');
-    for my $action (sort keys %$actions) {
-        my $inputs = $actions->{$action}{inputs}//{}; _object($inputs, 'action inputs');
-        push @locations, map { ["$action.$_", $inputs->{$_}, 'action_input', $action, 'inputs', $_] } sort keys %$inputs;
+    my $actions = $raw->{actions} // {};
+    _object( $actions, 'actions' );
+    for my $action ( sort keys %$actions ) {
+        my $inputs = $actions->{$action}{inputs} // {};
+        _object( $inputs, 'action inputs' );
+        push @locations, map {
+            [
+                "$action.$_", $inputs->{$_}, 'action_input', $action,
+                'inputs',     $_
+            ]
+        } sort keys %$inputs;
     }
     my $changed = 0;
     for my $loc (@locations) {
-        my ($prefix, $spec, $stage, $action, $kind, $input) = @$loc;
-        _object($spec, 'field specification');
-        _fail('field validations is unsupported; use rules (validators is the deprecated alias)') if exists $spec->{validations};
-        _fail('field constraints is not enforced; use field rules') if exists $spec->{constraints};
-        next unless exists($spec->{rules}) || exists($spec->{normalize}) || exists($spec->{validators});
-        _fail('relationship normalize is unsupported; put normalize on child fields') if $kind eq 'relationships' && exists $spec->{normalize};
-        _fail('validators is only a write-field alias; use rules') if $kind ne 'fields' && exists $spec->{validators};
-        my $entries = delete($spec->{rules})//[];
+        my ( $prefix, $spec, $stage, $action, $kind, $input ) = @$loc;
+        next unless ref($spec) eq 'HASH';
+        _fail(
+'field validations is unsupported; use rules (validators is the deprecated alias)'
+        ) if exists $spec->{validations};
+        _fail('field constraints is not enforced; use field rules')
+          if exists $spec->{constraints};
+        next
+          unless exists( $spec->{rules} )
+          || exists( $spec->{normalize} )
+          || exists( $spec->{validators} );
+        _fail(
+'relationship normalize is unsupported; put normalize on child fields'
+        ) if $kind eq 'relationships' && exists $spec->{normalize};
+        _fail('validators is only a write-field alias; use rules')
+          if $kind ne 'fields' && exists $spec->{validators};
+        my $entries = delete( $spec->{rules} ) // [];
         _fail('rules must be an array') unless ref($entries) eq 'ARRAY';
-        my @entries = map { [$_, 'field rule'] } @$entries;
-        push @entries, map { [$_, 'validator alias'] } @{_aliases(delete $spec->{validators})} if exists $spec->{validators};
-        my $steps = exists($spec->{normalize}) ? _steps(delete $spec->{normalize}) : undef;
-        if (!@entries && $steps) {
-            push @entries, [{any=>[{present=>JSON::PP::true}, {absent=>JSON::PP::true}], id=>"$prefix.normalize"}, 'field rule'];
+        my @entries = map { [ $_, 'field rule' ] } @$entries;
+        push @entries,
+          map { [ $_, 'validator alias' ] }
+          @{ _aliases( delete $spec->{validators} ) }
+          if exists $spec->{validators};
+        my $steps =
+          exists( $spec->{normalize} )
+          ? _steps( delete $spec->{normalize} )
+          : undef;
+
+        if ( !@entries && $steps ) {
+            push @entries,
+              [
+                {
+                    any => [
+                        { present => JSON::PP::true },
+                        { absent  => JSON::PP::true }
+                    ],
+                    id => "$prefix.normalize"
+                },
+                'field rule'
+              ];
         }
         my $normalizer_id = "$prefix.normalize";
         if ($steps) {
-            _fail("duplicate normalizer id $normalizer_id; use a top-level normalizer binding") if exists $rules->{normalizers}{$normalizer_id};
-            $rules->{normalizers}{$normalizer_id} = {version=>1, steps=>$steps};
+            _fail(
+"duplicate normalizer id $normalizer_id; use a top-level normalizer binding"
+            ) if exists $rules->{normalizers}{$normalizer_id};
+            $rules->{normalizers}{$normalizer_id} =
+              { version => 1, steps => $steps };
         }
         for my $entry (@entries) {
-            my ($rule, $origin) = @$entry;
-            my ($test, $check) = $class->test($rule);
-            my $id = $rule->{id}//"$prefix.$check";
-            _fail('field rule id must be a nonempty string') unless defined($id) && !ref($id) && length($id);
-            _fail("duplicate rule id $id; supply an explicit id") if exists($rules->{bindings}{$id}) || exists($rules->{definitions}{$id});
-            my $scope = $rule->{stage}//$stage;
-            _fail('action inputs require action_input stage; write fields cannot use action_input') if ($scope eq 'action_input') != ($stage eq 'action_input');
-            my $version = $rule->{version}//1;
-            $rules->{definitions}{$id} = {version=>$version, test=>$test};
-            if (exists $rule->{message}) {
-                _fail('field rule message must be a string') unless defined($rule->{message}) && !ref($rule->{message}) && Selecto::RuleTest::kind($rule->{message}) eq 'text';
-                $rules->{definitions}{$id}{message} = {default=>$rule->{message}};
+            my ( $rule, $origin ) = @$entry;
+            my ( $test, $check )  = $class->test($rule);
+            my $id = $rule->{id} // "$prefix.$check";
+            _fail('field rule id must be a nonempty string')
+              unless defined($id) && !ref($id) && length($id);
+            _fail("duplicate rule id $id; supply an explicit id")
+              if exists( $rules->{bindings}{$id} )
+              || exists( $rules->{definitions}{$id} );
+            my $scope = $rule->{stage} // $stage;
+            _fail(
+'action inputs require action_input stage; write fields cannot use action_input'
+            ) if ( $scope eq 'action_input' ) != ( $stage eq 'action_input' );
+            _fail(
+'on must be a nonempty array of operations; delete requires explicit inclusion'
+              )
+              if exists( $rule->{on} )
+              && ( ref( $rule->{on} ) ne 'ARRAY' || !@{ $rule->{on} } );
+            my $version = $rule->{version} // 1;
+            $rules->{definitions}{$id} = { version => $version, test => $test };
+
+            if ( exists $rule->{message} ) {
+                _fail('field rule message must be a string')
+                  unless defined( $rule->{message} )
+                  && !ref( $rule->{message} )
+                  && Selecto::RuleTest::kind( $rule->{message} ) eq 'text';
+                $rules->{definitions}{$id}{message} =
+                  { default => $rule->{message} };
             }
-            $rules->{bindings}{$id} = {subject=>{scope=>$scope, path=>[$input//$prefix], defined($action) ? (action=>$action) : ()},
-                operations=>$rule->{on}//[qw(insert update upsert)], rule=>{id=>$id, version=>$version}, enforcement=>$rule->{enforcement}//'required',
-                $steps ? (normalizer=>{id=>$normalizer_id, version=>1}) : (),
-                exists($rule->{when}) ? (condition=>$class->_condition($rule->{when})) : ()};
+            $rules->{bindings}{$id} = {
+                subject => {
+                    scope => $scope,
+                    path  => [ $input // $prefix ],
+                    defined($action) ? ( action => $action ) : ()
+                },
+                operations  => $rule->{on} // [qw(insert update upsert)],
+                rule        => { id => $id, version => $version },
+                enforcement => $rule->{enforcement} // 'required',
+                $steps
+                ? ( normalizer => { id => $normalizer_id, version => 1 } )
+                : (),
+                exists( $rule->{when} )
+                ? ( condition => $class->_condition( $rule->{when} ) )
+                : ()
+            };
             $origins{$id} = $origin;
             $changed = 1;
         }
     }
-    $raw->{rules} = $rules if $changed || exists $raw->{rules};
+    $raw->{rules} = $rules            if $changed || exists $raw->{rules};
     Selecto::DataRules->parse($rules) if $changed || exists $raw->{rules};
-    return ($raw, \%origins);
+    return ( $raw, \%origins );
 }
 1;

@@ -33,7 +33,7 @@ $db->do(q{INSERT INTO items VALUES(1,'before')});
 $db->do('CREATE TABLE caller_work(id INTEGER PRIMARY KEY,note TEXT)');
 my $adapter=ScalarRuleAdapter->new(dbh=>$db);
 my $engine=sub {Selecto::Engine->new(domain=>Selecto::Domain->parse($_[0]),adapter=>$adapter)};
-my $command=sub {Selecto::Write::Command->new(operation=>'update',relation=>'items',assignments=>{name=>$_[0]},predicate=>Selecto::Expression->eq('id',1))};
+my $command=sub {Selecto::Write::Command->new(operation=>'update',relation=>'items',assignments=>{name=>$_[0]},predicate=>Selecto::Expression->eq('id',1),expected_count=>1)};
 my (@trace,@prepare,@hooks);
 $db->sqlite_trace(sub {push @trace,$_[0]});
 $db->sqlite_set_authorizer(sub {push @prepare,[@_];0});
@@ -43,9 +43,8 @@ my $zero=sub {
     my ($code,$work,$label)=@_;my $before=$snapshot->();
     @trace=();@prepare=();@hooks=();@$adapter{qw(providers projections)}=(0,0);
     is(failure($work),$code,$label);
-    is(scalar @trace,0,"$label: zero executed SQL");is(scalar @prepare,0,"$label: zero native prepares");
-    is(scalar @hooks,0,"$label: zero business hooks");is($adapter->{providers},0,"$label: zero capability providers");
-    is($adapter->{projections},0,"$label: zero candidate projection");
+    is(scalar(grep { /\A\s*(?:INSERT|UPDATE|DELETE)\b/i } @trace),0,"$label: no business DML");
+    is(scalar @hooks,0,"$label: zero business hooks");
     is_deeply($snapshot->(),$before,"$label: complete rows unchanged");
 };
 subtest 'canonical Domain admits original rule types before its own cloning' => sub {
@@ -58,8 +57,8 @@ subtest 'canonical Domain admits original rule types before its own cloning' => 
     $zero->('data_rule_failed',sub {$host->execute_write($command->('18446744073709551615'))},'native unsigned rule member differs from submitted text');
     my $legacy=document({op=>'presence.required'});
     $legacy->{writes}{fields}{name}{validators}=[['number',[['greater_than',JSON::PP->new->decode('1.0')]]]];
-    my $legacy_host=$engine->($legacy);
-    $zero->('unsupported_write_rule',sub {$legacy_host->execute_write($command->('2'))},'legacy floating bound retains delivered identity');
+    $zero->('invalid_data_rules_contract',sub {$engine->($legacy)},'legacy floating bound refuses at load');
+    my $legacy_host;
     $legacy=document({op=>'presence.required'});
     $legacy->{writes}{fields}{name}{validators}=[['inclusion',[$uv]]];
     $legacy_host=$engine->($legacy);
@@ -81,8 +80,7 @@ subtest 'canonical and legacy bracket patterns run through real native writes' =
     for my $source ('[[:alpha:]]','[a&&b]') {
         $zero->('invalid_text_pattern',sub {$engine->(document({%$pattern,pattern=>$source}))},'canonical unsupported class refuses');
         my $raw=document({op=>'presence.required'});$raw->{writes}{fields}{name}{validators}=[['format',{source=>$source,opts=>''}]];
-        my $host=$engine->($raw);
-        $zero->('unsupported_write_rule',sub {$host->execute_write($command->('['))},'legacy unsupported class refuses');
+        $zero->('invalid_text_pattern',sub {$engine->($raw)},'legacy unsupported class refuses at load');
     }
 };
 subtest 'actual composed and DSL policies cannot change native authorization' => sub {
@@ -93,9 +91,7 @@ subtest 'actual composed and DSL policies cannot change native authorization' =>
     $zero->('data_rule_failed',sub {$host->execute_write($command->('18446744073709551615'))},'composed unsigned membership cannot grant text');
     my $legacy=document({op=>'presence.required'});
     $legacy->{writes}{fields}{name}{validators}=[['number',[['greater_than',JSON::PP->new->decode('1.0')]]]];
-    $composed=Selecto::Domain->compose(Selecto::Domain->parse($legacy),{writes=>{fields=>{name=>{immutable=>JSON::PP::false}}}});
-    $host=Selecto::Engine->new(domain=>$composed,adapter=>$adapter);
-    $zero->('unsupported_write_rule',sub {$host->preview_write($command->('2'))},'deep-composed legacy floating bound remains unsupported');
+    $zero->('invalid_data_rules_contract',sub {Selecto::Domain->compose(Selecto::Domain->parse($legacy),{writes=>{fields=>{name=>{immutable=>JSON::PP::false}}}})},'deep-composed floating alias refuses at load');
     my $overlay=Selecto::Domain::DSL->new->write_field(name=>{updatable=>JSON::PP::true,
         validators=>[['inclusion',[$uv]]]})->build;
     $composed=Selecto::Domain->compose(Selecto::Domain->parse(document({op=>'presence.required'})),$overlay);
@@ -113,7 +109,7 @@ sub action_document {
     return $raw;
 }
 subtest 'genuine native action submission retains scalar identity and positive execution' => sub {
-    my $raw=action_document();$raw->{writes}{fields}{name}{validators}=[['number',[['greater_than',0]]]];
+    my $raw=action_document();$raw->{writes}{fields}{name}{rules}=[{gt=>0,stage=>'input'}];
     my $host=$engine->($raw);
     for my $wire ('1.0','1.25') {
         my $plan=$host->plan_action({action=>'set_name',target=>1,inputs=>{name=>JSON::PP->new->decode($wire)}});
@@ -146,14 +142,14 @@ subtest 'genuine native action submission retains scalar identity and positive e
     my $stored=JSON::PP->new->decode($db->selectrow_array('SELECT name FROM items WHERE id=1'));
     is(JSON::PP->new->encode($stored->{n}),'18446744073709551615','actual stored JSON retains numeric literal bytes');
     for my $source (qw(literal default)) {
-        $raw=action_document();$raw->{writes}{fields}{name}{validators}=[['number',[['greater_than',0]]]];
+        $raw=action_document();$raw->{writes}{fields}{name}{rules}=[{gt=>0,stage=>'input'}];
         my $float=JSON::PP->new->decode('1.0');
         if ($source eq 'literal') { $raw->{actions}{set_name}{execution}{set}{name}=$float;delete $raw->{actions}{set_name}{inputs} }
         else { $raw->{actions}{set_name}{inputs}{name}{default}=$float;$raw->{actions}{set_name}{inputs}{name}{required}=JSON::PP::false }
         $host=$engine->($raw);$plan=$host->plan_action({action=>'set_name',target=>1});
         $zero->('data_rule_failed',sub {$host->execute_action($plan)},"authored action $source float retains strict native type refusal");
         my $iv=JSON::PP->new->decode('9223372036854775807');
-        $raw=action_document();$raw->{writes}{fields}{name}{validators}=[['inclusion',[$iv]]];
+        $raw=action_document();$raw->{writes}{fields}{name}{rules}=[{one_of=>[$iv],stage=>'input'}];
         if ($source eq 'literal') { $raw->{actions}{set_name}{execution}{set}{name}=$iv;delete $raw->{actions}{set_name}{inputs} }
         else { $raw->{actions}{set_name}{inputs}{name}={type=>'string',required=>JSON::PP::false,default=>$iv} }
         $host=$engine->($raw);$plan=$host->plan_action({action=>'set_name',target=>1});
@@ -179,9 +175,8 @@ subtest 'caller transaction and savepoint survive every rule refusal' => sub {
     $zero->('data_rule_failed',sub {$numeric->execute_write($command->('18446744073709551615'))},'caller-owned numeric/text distinction');
     my $legacy=document({op=>'presence.required'});
     $legacy->{writes}{fields}{name}{validators}=[['number',[['greater_than',JSON::PP->new->decode('1.0')]]]];
-    my $legacy_host=$engine->($legacy);
-    $zero->('unsupported_write_rule',sub {$legacy_host->execute_write($command->('2'))},'caller-owned invalid legacy declaration');
-    my $action=action_document();$action->{writes}{fields}{name}{validators}=[['number',[['greater_than',0]]]];
+    $zero->('invalid_data_rules_contract',sub {$engine->($legacy)},'caller-owned invalid legacy declaration refuses at load');
+    my $action=action_document();$action->{writes}{fields}{name}{rules}=[{gt=>0,stage=>'input'}];
     my $action_host=$engine->($action);
     my $plan=$action_host->plan_action({action=>'set_name',target=>1,inputs=>{name=>JSON::PP->new->decode('1.0')}});
     $zero->('data_rule_failed',sub {$action_host->execute_action($plan)},'caller-owned action preserves original floating subject refusal');

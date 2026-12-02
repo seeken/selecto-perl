@@ -670,8 +670,19 @@ sub _constraints {
     my ( $state, $writes ) = @_;
     my $constraints = $writes->{constraints};
     return unless defined $constraints;
-    return if ref($constraints) eq 'ARRAY';
+    if ( ref($constraints) eq 'ARRAY' ) {
+        _error( $state, 'invalid_field_rules', [ 'writes', 'constraints' ],
+            message =>
+              'list writes.constraints is not enforced; use field rules' );
+        return;
+    }
     $constraints = _object( $state, $constraints, [ 'writes', 'constraints' ] );
+    _error( $state, 'invalid_field_rules', [ 'writes', 'constraints' ],
+        message =>
+'unenforced constraint; use field rules or constraints.foreign_keys/optimistic_lock'
+      )
+      if grep { $_ ne 'foreign_keys' && $_ ne 'optimistic_lock' }
+      keys %$constraints;
     if ( defined $constraints->{optimistic_lock} ) {
         my $lock = _object(
             $state,
@@ -846,6 +857,10 @@ sub _validate {
             _relationship( $state, $id, $relationships->{$id} );
         }
     }
+    _error( $state, 'invalid_field_rules', [ 'writes', 'validations' ],
+        message =>
+'writes.validations is not enforced; use field rules with when or compare_field'
+    ) if exists $writes->{validations};
     _constraints( $state, $writes );
     _transitions( $state, $writes );
     return $state;
@@ -883,9 +898,26 @@ sub validate_row_metadata {
     return _copy( { errors => $state->{errors} } )->{errors};
 }
 
+sub _lower_rules {
+    my ($state) = @_;
+    my $candidate = $state->{domain};
+    delete $candidate->{rules}
+      if ref( $candidate->{rules} ) eq 'HASH' && !keys %{ $candidate->{rules} };
+    require Selecto::FieldRules;
+    ( $state->{domain} ) = Selecto::FieldRules->lower($candidate);
+}
+
 sub validate {
     my ( $class, $given ) = @_;
     my $state = _validate( _new_state($given) );
+    unless ( @{ $state->{errors} } ) {
+        my $ok = eval { _lower_rules($state); 1 };
+        unless ($ok) {
+            my $e = $@;
+            die $e unless blessed($e) && $e->can('code');
+            _error( $state, $e->code, ['writes'], message => $e->message );
+        }
+    }
     return _copy(
         {
             valid    => _boolean( !@{ $state->{errors} } ),
@@ -903,6 +935,7 @@ sub compile {
         'domain write declaration failed validation',
         { errors => $state->{errors} }
     ) if @{ $state->{errors} };
+    _lower_rules($state);
     my $raw        = $state->{domain};
     my $writes     = $raw->{writes};
     my $operations = $writes->{operations};
@@ -1033,38 +1066,74 @@ sub foreign_keys {
 
 __END__
 
+
+
 =head1 NAME
+
+
 
 Selecto::Domain::WriteContract - bounded explicit portable write metadata
 
+
+
 =head1 METHODS
 
+
+
 C<normalize($plain_domain)> returns an independent C<domain>, C<errors>, and
+
 C<warnings>. Only explicit colocated C<write> declarations relocate to the
+
 canonical fields/relationships registries. Duplicate declarations are removed
+
 and diagnosed rather than merged. Association keys may supply declared
+
 cardinality/parent/child metadata, never mutation or ownership grants.
 
+
+
 C<validate($plain_domain)> reports canonical Boolean C<valid> and structured
+
 C<errors>/C<warnings> for operations, fields, tenant scope, relationship shapes
+
 and nested semantics, constraints/foreign-key metadata and transitions.
+
 C<compile($plain_domain)> returns a plain independent contract snapshot or a
+
 C<Selecto::Error>. A nonempty declared operation registry is required; only
+
 explicitly true enabled operations survive. Assignment fields and required
+
 tenant scope must belong to the actual root. No read structure or catalog
+
 introspection grants writes. Deletes can compile without fields;
+
 C<require_write_policy($snapshot,$operation)> refuses other operations until
+
 fields are declared. C<operation_enabled>, C<field_spec>, C<writable>, and
+
 C<foreign_keys> expose copied metadata. C<writable> reports the explicit grant;
+
 consumers must separately enforce immutable/write_once/server_managed narrowing.
 
+
+
 The complete input is callback-free, tie-free bounded plain metadata before
+
 copying or interpretation. Strict portable Boolean flags accept canonical JSON
+
 booleans, not numeric/string truthiness. Generated diagnostics, field inventory,
+
 work and output are bounded. Snapshots retain original operation/field specs,
+
 complete scope/relationship/constraint/transition and rule metadata. Rule/native
+
 execution, SQL returning/conflict/unique enforcement and catalogs remain separate
+
 consumer boundaries. Existing native Domain.parse and legacy write behavior are
+
 unchanged; this metadata API never invokes their getters or dispatches SQL.
+
+
 
 =cut

@@ -52,7 +52,7 @@ subtest 'INPUT related-path tests see every normalized field' => sub {
     my $normalized = Selecto::WriteRules->evaluate($rules, 'input', 'insert', {email => 'a@x', confirm => 'a@x'});
     is_deeply($normalized, {email => 'a@x', confirm => 'a@x'}, 'confirmation equal to the canonical email passes');
     my $result = $rules->evaluate(stage => 'input', operation => 'insert', subject => {email => 'A@X', confirm => 'A@X'});
-    is($result->{state}, 'passed', 'the single ordered pass alone cannot see the later normalizer');
+    is($result->{disposition}, 'failed', 'the pure evaluation sees the fully normalized root');
     my $advisory = Selecto::DataRules->parse(rules(advisory => 1));
     is_deeply(Selecto::WriteRules->evaluate($advisory, 'input', 'insert', {email => 'A@X', confirm => 'A@X'}),
         {email => 'a@x', confirm => 'A@X'}, 'an advisory confirmation keeps its advisory outcome after the recheck');

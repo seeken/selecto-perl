@@ -24,36 +24,36 @@ for my $probe (@{$cases->{cases}}) {
         stage => $probe->{stage}, operation => $probe->{operation}, action => $probe->{action},
         authoritative_stage => $probe->{authoritative_stage}, subject => $probe->{subject},
     );
-    is $result->{state}, $probe->{expected}{state}, "$probe->{id} has the expected state";
-    is $result->{code}, $probe->{expected}{code}, "$probe->{id} has the expected code" if exists $probe->{expected}{code};
-    is_deeply $result->{normalized}, $probe->{expected}{normalized}, "$probe->{id} has normalized output" if exists $probe->{expected}{normalized};
+    is $result->{disposition}, $probe->{expected}{state}, "$probe->{id} has the expected state";
+    is $result->{outcomes}[0]{code}, $probe->{expected}{code}, "$probe->{id} has the expected code" if exists $probe->{expected}{code};
+    is_deeply $result->{values}, $probe->{expected}{normalized}, "$probe->{id} has normalized output" if exists $probe->{expected}{normalized};
 }
 
 my $non_ascii = Selecto::DataRules->parse($contract)->evaluate(
     stage => 'candidate', operation => 'update', subject => {reference => '  éfoo  '},
 );
-is $non_ascii->{state}, 'failed', 'non-ASCII uppercase fails the portable normalizer';
-is $non_ascii->{code}, 'normalization_error', 'non-ASCII uppercase keeps the Perl error code';
-is_deeply $non_ascii->{normalized}, {reference => '  éfoo  '}, 'failed normalization preserves the submitted value';
+is $non_ascii->{disposition}, 'failed', 'non-ASCII uppercase fails the portable normalizer';
+is $non_ascii->{outcomes}[0]{code}, 'normalization_error', 'non-ASCII uppercase keeps the Perl error code';
+is_deeply $non_ascii->{values}, {reference => '  éfoo  '}, 'failed normalization preserves the submitted value';
 
 my $alternate = dclone($contract);
 $alternate->{definitions}{reference_pattern}{test}{pattern} = 'VIN|VINC';
 my $alternate_result = Selecto::DataRules->parse($alternate)->evaluate(
     stage => 'candidate', operation => 'update', subject => {reference => 'VINC'},
 );
-is $alternate_result->{state}, 'passed', 'full pattern can match a later alternation branch';
+is $alternate_result->{disposition}, 'passed', 'full pattern can match a later alternation branch';
 
 my $all_operations = dclone($contract);
 $all_operations->{bindings}{positive_quantity}{operations} = [];
 my $all_operations_result = Selecto::DataRules->parse($all_operations)->evaluate(
     stage => 'candidate', operation => 'update', subject => {quantity => -1},
 );
-is $all_operations_result->{code}, 'numeric_bound', 'empty operations applies to every operation';
+is $all_operations_result->{outcomes}[0]{code}, 'numeric_bound', 'empty operations applies to every operation';
 
 my $invalid_item = Selecto::DataRules->parse($contract)->evaluate(
     stage => 'candidate', operation => 'delete', subject => {items => [{}]},
 );
-is $invalid_item->{code}, 'invalid_collection_item', 'missing unique-by item path has its own code';
+is $invalid_item->{outcomes}[0]{code}, 'missing_unique_field', 'missing unique-by item path has its own code';
 
 my $same_object = Selecto::DataRules->parse($contract)->evaluate(
     stage => 'candidate', operation => 'delete',
@@ -62,7 +62,7 @@ my $same_object = Selecto::DataRules->parse($contract)->evaluate(
         {product_id => {b => 2, a => 1}, variant => 'x'},
     ]},
 );
-is $same_object->{code}, 'duplicate_collection_value', 'unique-by compares nested objects independent of key order';
+is $same_object->{outcomes}[0]{code}, 'duplicate_collection_value', 'unique-by compares nested objects independent of key order';
 
 my $large_versions = dclone($contract);
 $large_versions->{definitions}{positive}{version} = '900719925474099312345';
@@ -70,7 +70,7 @@ $large_versions->{bindings}{positive_quantity}{rule}{version} = '900719925474099
 my $large_version_result = Selecto::DataRules->parse($large_versions)->evaluate(
     stage => 'candidate', operation => 'insert', subject => {quantity => 1},
 );
-is $large_version_result->{state}, 'passed', 'numeric-string rule versions remain exact through references';
+is $large_version_result->{disposition}, 'passed', 'numeric-string rule versions remain exact through references';
 
 my $mismatched_version = dclone($large_versions);
 $mismatched_version->{bindings}{positive_quantity}{rule}{version} = '900719925474099312346';
@@ -88,10 +88,10 @@ my $conditional = {
     }},
 };
 my $conditional_rules = Selecto::DataRules->parse($conditional);
-is $conditional_rules->evaluate(stage => 'candidate', subject => {quantity => 0})->{code},
+is $conditional_rules->evaluate(stage => 'candidate', subject => {quantity => 0})->{outcomes}[0]{code},
     'numeric_bound', 'a true condition evaluates the referenced rule';
-is $conditional_rules->evaluate(stage => 'candidate', subject => {quantity => -1})->{state},
-    'passed', 'a false condition skips the referenced rule';
+is $conditional_rules->evaluate(stage => 'candidate', subject => {quantity => -1})->{disposition},
+    'not_applicable', 'a false condition skips the referenced rule';
 
 my $action_condition = dclone($conditional);
 $action_condition->{bindings}{'quantity-check'}{subject} = {
@@ -100,7 +100,7 @@ $action_condition->{bindings}{'quantity-check'}{subject} = {
 my $action_condition_result = Selecto::DataRules->parse($action_condition)->evaluate(
     stage => 'action_input', action => 'approve-order', subject => {quantity => 0},
 );
-is $action_condition_result->{code}, 'numeric_bound', 'standalone action identifiers allow nonempty hyphenated names';
+is $action_condition_result->{outcomes}[0]{code}, 'numeric_bound', 'standalone action identifiers allow nonempty hyphenated names';
 
 my $normalized_condition = {
     schema => 'selecto.data_rules.v1',
@@ -119,8 +119,8 @@ my $normalized_condition = {
 my $normalized_result = Selecto::DataRules->parse($normalized_condition)->evaluate(
     stage => 'candidate', subject => {reference => '  vin  '},
 );
-is $normalized_result->{code}, 'not_equal', 'a condition observes the normalized subject before its rule';
-is_deeply $normalized_result->{normalized}, {reference => 'VIN'}, 'normalization is retained for a conditioned failure';
+is $normalized_result->{outcomes}[0]{code}, 'not_equal', 'a condition observes the normalized subject before its rule';
+is_deeply $normalized_result->{values}, {reference => 'VIN'}, 'normalization is retained for a conditioned failure';
 
 my $unsupported_condition = dclone($conditional);
 $unsupported_condition->{bindings}{'quantity-check'}{condition} = {op => 'host.call'};
@@ -139,13 +139,13 @@ my $numeric_condition = Selecto::DataRules->parse($limited_condition,
 my $numeric_condition_result = $numeric_condition->evaluate(
     stage => 'candidate', subject => {quantity => '12345'},
 );
-is $numeric_condition_result->{code}, 'evaluation_limit', 'condition digit exhaustion remains nonpass';
-is_deeply $numeric_condition_result->{normalized}, {}, 'condition numeric admission precedes subject cloning';
+is $numeric_condition_result->{outcomes}[0]{code}, 'evaluation_limit', 'condition digit exhaustion remains nonpass';
+is_deeply $numeric_condition_result->{values}, {}, 'condition numeric admission precedes subject cloning';
 my $work_condition_result = $conditional_rules->evaluate(
     stage => 'candidate', subject => {quantity => 0},
     limits => Selecto::Limits->new(max_rule_work => 1),
 );
-is $work_condition_result->{code}, 'evaluation_limit', 'condition and referenced rule share one work budget';
+is $work_condition_result->{outcomes}[0]{code}, 'evaluation_limit', 'condition and referenced rule share one work budget';
 
 my @strict_probes = (
     ['scientific_bound', {definitions => {positive => {test => {bound => '1e3'}}}}, 'invalid_data_rules_contract'],
@@ -175,7 +175,7 @@ my $domain = Selecto::Domain->parse({
     source => {source_table => 'orders', primary_key => 'id', fields => [qw(id quantity)], columns => {id => {type => 'integer'}, quantity => {type => 'integer'}}, associations => {}},
     schemas => {}, joins => {}, rules => {schema => 'selecto.data_rules.v1', definitions => {positive => {version => 1, test => {op => 'number.gt', bound => '0'}}}, normalizers => {}, bindings => {quantity => {subject => {scope => 'candidate', path => ['quantity']}, operations => ['insert'], rule => {id => 'positive', version => 1}}}},
 }, strict => 1);
-is $domain->rules->evaluate(stage => 'candidate', operation => 'insert', subject => {quantity => 1})->{state}, 'passed', 'domain import exposes compiled portable rules';
+is $domain->rules->evaluate(stage => 'candidate', operation => 'insert', subject => {quantity => 1})->{disposition}, 'passed', 'domain import exposes compiled portable rules';
 
 sub _merge { my ($target, $patch) = @_; for my $key (keys %$patch) { if (ref($patch->{$key}) eq 'HASH' && ref($target->{$key}) eq 'HASH') { _merge($target->{$key}, $patch->{$key}); } else { $target->{$key} = $patch->{$key}; } } return $target; }
 

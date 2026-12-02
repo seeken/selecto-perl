@@ -44,7 +44,7 @@ sub document {
 sub strict_order {
     my ($raw) = @_;
     $raw->{source}{columns}{name}{text_case} = 'uppercase';
-    $raw->{writes}{fields}{name}{validators} = [['inclusion', [qw(MIXED FIRST SECOND ROOT CHILD KEPT ACT)]]];
+    $raw->{writes}{fields}{name}{rules} = [{one_of=>[qw(mixed first second root child kept act)],stage=>'input'}];
     $raw->{rules}{definitions}{raw} = {version => 1, test => {op => 'text.pattern', profile => 'ascii_v1',
         pattern => '[a-z ]+', match => 'full', flags => []}};
     $raw->{rules}{bindings}{a_raw} = {subject => {scope => 'input', path => ['name']}, operations => [qw(insert update upsert)],
@@ -297,7 +297,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
     });
     my $idempotent = document();
     my $plain = Selecto::Write::Operation->new($idempotent)->upsert({id => 1, name => ' first '})->conflict_target(['id'])->compile->{command};
-    my $rejecting = copy($idempotent); $rejecting->{writes}{fields}{name}{validators} = [['exclusion', ['first']]];
+    my $rejecting = copy($idempotent); $rejecting->{writes}{fields}{name}{rules} = [{not_one_of=>['first'],stage=>'input'}];
     $zero->('changed host legacy contract cannot borrow accepted INPUT', 'compiled_input_mismatch', sub {
         $engine->($rejecting)->execute_write($plain);
     });

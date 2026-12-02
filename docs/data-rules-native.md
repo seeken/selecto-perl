@@ -1,5 +1,8 @@
 # Portable rules and native write admission
 
+See [field-rules-authoring.md](field-rules-authoring.md) for the new field-local
+syntax, DSL, migration and fifteen review scenarios.
+
 Domains support DataRules v1 operators and six text normalizers, including
 `value.compare_path` comparisons against another absolute semantic path in the
 current root subject. Related paths participate in dependency and resource
@@ -17,11 +20,17 @@ even when a generated identity remains unavailable to stored rules. ACTION_INPUT
 declared action defaults; an authored system expression is unknown until the
 host can establish its actual value. Graph INPUT applies to each node's own
 submitted assignments. The prospective child collection belongs to CANDIDATE.
-INPUT and ACTION_INPUT bindings run in sorted-id order. A binding whose rule
-or condition reads another root path (`value.compare_path`) is tested again,
-without normalizers, against the fully normalized submission, so a
-confirmation cannot pass against a value that a later binding normalizes. A
-binding that reads only its own path keeps the value it saw at its position.
+For each evaluation, applicable normalizer pipelines run once per location,
+then every condition/test reads the fully normalized stage root. Results do not
+depend on binding IDs. Missing and null skip normalizers; normalizer type/profile
+failures are failed/normalization_error. Physical storage rechecks never replay
+normalization. `path.test` and `value.compare_path` both participate in root
+dependency/resource analysis. Public pure number and decimal-type predicates
+refuse binary floating values. Native preparation separately attests projected
+SQLite decimal fields before testing their bounded round-trip decimal value;
+that private engine scope is not a public request option and cannot admit an
+unprojected INPUT float. It preserves SQLite's actual underflow/rounding and
+native scalar kind, not arbitrary decimal storage precision.
 
 Applicable INPUT rules do not require a stored candidate. Once submitted
 validation succeeds, ordinary writes, batches, graphs and both native SQLite

@@ -1,6 +1,17 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Lower field-local rules and normalizers at domain and portable contract
+      compilation; add idiomatic DSL helpers, compiled fingerprints and explain.
+    - Deprecate field validators as an alias for supported field rules. Refuse
+      unsupported validators, writes.validations and unenforced constraints at load.
+      Alias rules now default to complete candidate invariants, including unchanged
+      update fields; use explicit INPUT rules for submitted-only policies.
+    - Normalize each location once before all conditions/tests, support normative
+      path.test and text/exact-number related comparisons, and reject binary floats
+      from public decimal-type and exact-number tests.
+    - Return the full selecto.rule_evaluation_result.v1 envelope, including authored
+      messages/keys, all required and advisory outcomes, and pending obligations.
     - Expose transport-neutral Explorer prepare/execute_prepared shared by HTTP
       and MCP, safe error mapping and caller-filtered feature/role publication.
     - Change telemetry observer callbacks to immutable Record objects with

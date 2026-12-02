@@ -262,7 +262,7 @@ subtest 'one cumulative work budget covers bundles, scopes, and canonical rules'
         cmp_ok($$work, '>', $before, 'validator charges actual protected counter');
         my $after = $$work;
         my $result = $rules->evaluate(stage => 'input', subject => {value => 'x'}, limits => $limits);
-        is($result->{state}, 'passed', 'canonical rule still evaluates');
+        is($result->{disposition}, 'passed', 'canonical rule still evaluates');
         cmp_ok($$work, '>', $after, 'canonical rule charges same counter');
     }, limits => $limits);
     error('evaluation_limit', sub { $FV->prepare_contract({a => 'x' x 20}, limits => Selecto::Limits->new(max_state_bytes => 10)) }, 'admission bytes');

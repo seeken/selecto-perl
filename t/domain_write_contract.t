@@ -177,8 +177,10 @@ for my $test (@rel_invalid) {
 {
     my$x=domain();$x->{writes}{constraints}={optimistic_lock=>{field=>'version'},foreign_keys=>{
         parent_id=>{source=>['context','actor_id'],required=>truth(1),references=>{relation=>'users',field=>'id',tenant_field=>'tenant_id'}}},
-        unique=>[['tenant_id','title']]};
+};
     $x->{writes}{transitions}={state=>{open=>['done'],done=>[]}};
+    my $unknown=copy($x);$unknown->{writes}{constraints}{unique}=[['tenant_id','title']];
+    ok(!$api->validate($unknown)->{valid},'unenforced declared constraint refuses with migration guidance');
     my$c=$api->compile($x);
     is_deeply($c->{constraints},$x->{writes}{constraints},'complete FK/lock/opaque native constraint metadata retained');
     is_deeply($c->{transitions},$x->{writes}{transitions},'transition graph retained');

@@ -202,31 +202,52 @@ sub evaluate {
         $unknown =
           grep { !_known_path( $options{domain}, $subject, $_ ) } @$consumed;
     }
-    my $method = $options{test_only} ? '_recheck' : 'evaluate';
-    my $result = $rules->$method(
-        stage     => $stage,
-        operation => $operation,
-        subject   => $subject,
-        (
-            $stage eq 'transaction'
-            ? ( authoritative_stage => 'transaction' )
-            : ()
-        ),
-        ( defined( $options{action} ) ? ( action => $options{action} ) : () )
-    );
+    my $method   = $options{test_only} ? '_recheck' : 'evaluate';
+    my $evaluate = sub {
+        $rules->$method(
+            stage     => $stage,
+            operation => $operation,
+            subject   => $subject,
+            (
+                $stage eq 'transaction'
+                ? ( authoritative_stage => 'transaction' )
+                : ()
+            ),
+            (
+                defined( $options{action} ) ? ( action => $options{action} )
+                : ()
+            )
+        );
+    };
+    my $result =
+      $options{projected}
+      ? Selecto::RuleTest->_with_projected_decimals( $options{domain},
+        $subject, $evaluate )
+      : $evaluate->();
     Selecto::Error->throw( 'evaluation_limit',
         'rule evaluation exceeds its finite resource budget' )
-      if grep { ($_->{code}//'') eq 'evaluation_limit' } @{$result->{outcomes}};
+      if grep { ( $_->{code} // '' ) eq 'evaluation_limit' }
+      @{ $result->{outcomes} };
     _pending('consumed input or prospective candidate is unknown') if $unknown;
 
-    if ( $result->{disposition} ne 'passed' && $result->{disposition} ne 'not_applicable' ) {
+    if (   $result->{disposition} ne 'passed'
+        && $result->{disposition} ne 'not_applicable' )
+    {
         _pending()
-          if $result->{disposition} eq 'pending' || $result->{disposition} eq 'error';
-        my ($failure) = grep { $_->{disposition} eq 'failed' && $_->{enforcement} eq 'required' } @{$result->{outcomes}};
+          if $result->{disposition} eq 'pending'
+          || $result->{disposition} eq 'error';
+        my ($failure) = grep {
+            $_->{disposition} eq 'failed' && $_->{enforcement} eq 'required'
+        } @{ $result->{outcomes} };
         my $error = Selecto::Error->new(
             code    => 'data_rule_failed',
             message => 'required domain data rule failed',
-            details => { rule_code => $failure->{code}, path => $failure->{path}, outcomes=>$result->{outcomes}, obligations=>$result->{obligations} }
+            details => {
+                rule_code   => $failure->{code},
+                path        => $failure->{path},
+                outcomes    => $result->{outcomes},
+                obligations => $result->{obligations}
+            }
         );
         if ( $STORED_FAILURES && $stage ne 'input' && $stage ne 'action_input' )
         {
@@ -499,17 +520,19 @@ sub _normalize {
     $values = _typed_subject( $engine, $values );
     $values = $engine->adapter->rule_project_subject( $command, $values )
       if $engine->adapter->can('rule_project_subject');
-    $values =
-      $class->evaluate( $rules, $_, $command->operation, $values,
-        domain => $engine->domain )
-      for qw(candidate transaction evidence);
+    $values = $class->evaluate(
+        $rules, $_, $command->operation, $values,
+        domain    => $engine->domain,
+        projected => 1
+    ) for qw(candidate transaction evidence);
     $values = _typed_subject( $engine, $values );
     $values = $engine->adapter->rule_project_subject( $command, $values )
       if $engine->adapter->can('rule_project_subject');
     $values = $class->evaluate(
         $rules, 'candidate', $command->operation, $values,
         domain    => $engine->domain,
-        test_only => 1
+        test_only => 1,
+        projected => 1
     );
     my $assignments = $command->assignments;
 

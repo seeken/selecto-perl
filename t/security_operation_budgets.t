@@ -67,16 +67,16 @@ subtest 'filter/value ASTs share all literal accounting' => sub {
 
 subtest 'rules admit subjects before clone and decimal allocation' => sub {
     my $rules = rule({op => 'number.gt', bound => '0'}, Selecto::Limits->new(max_rule_numeric_digits => 3));
-    is evaluate($rules, '999')->{state}, 'passed', 'exact digit boundary accepted';
-    is evaluate($rules, '0.99')->{state}, 'passed', 'fractional digits counted';
-    is evaluate($rules, '0.999')->{code}, 'evaluation_limit', 'fractional digit overflow refused';
-    is evaluate($rules, '-99')->{code}, 'numeric_bound', 'sign does not consume a digit';
-    is evaluate($rules, '01')->{code}, 'invalid_type', 'leading-zero grammar unchanged';
+    is evaluate($rules, '999')->{disposition}, 'passed', 'exact digit boundary accepted';
+    is evaluate($rules, '0.99')->{disposition}, 'passed', 'fractional digits counted';
+    is evaluate($rules, '0.999')->{outcomes}[0]{code}, 'evaluation_limit', 'fractional digit overflow refused';
+    is evaluate($rules, '-99')->{outcomes}[0]{code}, 'numeric_bound', 'sign does not consume a digit';
+    is evaluate($rules, '01')->{outcomes}[0]{code}, 'invalid_type', 'leading-zero grammar unchanged';
     my $calls = 0;
     {
         no warnings 'redefine';
         local *Math::BigRat::new = sub { $calls++; die 'must not allocate' };
-        is evaluate($rules, '9999')->{code}, 'evaluation_limit', 'oversized number rejected';
+        is evaluate($rules, '9999')->{outcomes}[0]{code}, 'evaluation_limit', 'oversized number rejected';
     }
     is $calls, 0, 'oversized subject never invokes BigRat';
     is code(sub { rule({op => 'number.gt', bound => '9999'}, Selecto::Limits->new(max_rule_numeric_digits => 3)) }), 'invalid_data_rules_contract', 'trusted bound obeys digit limit';
@@ -86,12 +86,12 @@ subtest 'rules admit subjects before clone and decimal allocation' => sub {
     {
         no warnings 'redefine';
         local *Selecto::DataRules::dclone = sub { $clones++; die 'must not clone' };
-        is $tiny->evaluate(stage => 'input', subject => $subject)->{code}, 'evaluation_limit', 'cyclic subject refused';
+        is $tiny->evaluate(stage => 'input', subject => $subject)->{outcomes}[0]{code}, 'evaluation_limit', 'cyclic subject refused';
     }
     delete $subject->{cycle};
     is $clones, 0, 'subject admission precedes cloning';
-    is evaluate(rule({op => 'number.gt', bound => '0'}), '9' x 1024)->{state}, 'passed', 'exact precision retained through default ceiling';
-    is evaluate(rule({op => 'number.gt', bound => '0'}), '9' x 1025)->{code}, 'evaluation_limit', 'default digit ceiling plus one refused';
+    is evaluate(rule({op => 'number.gt', bound => '0'}), '9' x 1024)->{disposition}, 'passed', 'exact precision retained through default ceiling';
+    is evaluate(rule({op => 'number.gt', bound => '0'}), '9' x 1025)->{outcomes}[0]{code}, 'evaluation_limit', 'default digit ceiling plus one refused';
 };
 
 subtest 'ascii_v1 regular language uses bounded non-backtracking evaluation' => sub {
@@ -110,7 +110,7 @@ subtest 'ascii_v1 regular language uses bounded non-backtracking evaluation' => 
         }
     }
     my $pathological = rule({op => 'text.pattern', profile => 'ascii_v1', pattern => 'a*a*a*a*a*a*a*a*a*a*', match => 'full', flags => []});
-    is evaluate($pathological, ('a' x 512) . '!')->{code}, 'pattern_mismatch', 'previously slow near miss completes normally';
+    is evaluate($pathological, ('a' x 512) . '!')->{outcomes}[0]{code}, 'pattern_mismatch', 'previously slow near miss completes normally';
     my ($value, $failure) = Selecto::Pattern->compile('(a+)+')->matches('a' x 20, limits => Selecto::Limits->new(max_rule_work => 10));
     is $failure, 'evaluation_limit', 'deterministic matcher work ceiling';
     is code(sub { Selecto::Pattern->compile('(a{1,1024}){1,1024}') }), 'invalid_text_pattern', 'expanded repetition is bounded at compile time';
@@ -118,8 +118,8 @@ subtest 'ascii_v1 regular language uses bounded non-backtracking evaluation' => 
         is code(sub { Selecto::Pattern->compile($invalid) }), 'invalid_text_pattern', "unsupported or oversized $invalid refused";
     }
     my $unicode = rule({op => 'text.pattern', profile => 'ascii_v1', pattern => '.*', match => 'full', flags => []});
-    is evaluate($unicode, 'é' x 2048)->{state}, 'passed', '4096 UTF-8 bytes accepted';
-    is evaluate($unicode, 'é' x 2049)->{code}, 'evaluation_limit', '4098 UTF-8 bytes refused';
+    is evaluate($unicode, 'é' x 2048)->{disposition}, 'passed', '4096 UTF-8 bytes accepted';
+    is evaluate($unicode, 'é' x 2049)->{outcomes}[0]{code}, 'evaluation_limit', '4098 UTF-8 bytes refused';
 };
 
 subtest 'import configuration and row expansion budgets precede resolver work' => sub {

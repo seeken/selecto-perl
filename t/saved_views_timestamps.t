@@ -181,8 +181,10 @@ for my $backend (TestSavedViews->backends) {
         is($required->execute_write($required_command->{command})->affected_rows, 1, 'generated clocks satisfy required fields');
         $trusted->{writes}{fields}{modified_on}{validators} = [['length', [[min => 1]]]];
         refuses('required_data_rule_pending', sub {
-            Selecto::Write::Operation->new($trusted)->insert({id => 7, name => 'Validated clock'})->compile;
-        }, 'literal validator on database expression remains pending');
+            my $compiled=Selecto::Write::Operation->new($trusted)->insert({id => 7, name => 'Validated clock'})->compile;
+            my $protected=Selecto::Engine->new(domain=>Selecto::Domain->parse($trusted),adapter=>$adapter);
+            $protected->execute_write($compiled->{command});
+        }, 'candidate rule on database expression remains pending at native admission');
         $dbh->do('DROP TABLE sv_clock_panels');
         $dbh->disconnect;
     };
