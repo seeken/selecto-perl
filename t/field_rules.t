@@ -456,13 +456,13 @@ subtest 'constraint maps require actual enforcement' => sub {
     );
     eval {
         Selecto::Domain->parse(
-            domain( { relationships => { items => { unique_by => ['id'] } } } )
+            domain( { relationships => { items => { unique_by => ['id'] } } } ), strict => 1
         );
     };
     like(
         "$@",
         qr/relationship rules with unique_by/,
-        'ignored relationship uniqueness names canonical collection rules'
+        'malformed relationship uniqueness refuses at domain load'
     );
 };
 my $fixture_root = $ENV{SELECTO_DATA_RULE_FIXTURES}

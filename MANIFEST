@@ -551,3 +551,4 @@ lib/Selecto/FieldRules.pm
 t/field_rules.t
 docs/field-rules-authoring.md
 t/fixtures/data_rules/lowering.cases.json
+t/declared_write_flags.t

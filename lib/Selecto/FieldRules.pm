@@ -371,6 +371,9 @@ sub lower {
     for my $loc (@locations) {
         my ( $prefix, $spec, $stage, $action, $kind, $input ) = @$loc;
         next unless ref($spec) eq 'HASH';
+        _fail('relationship unique_by requires field groups; use relationship rules with unique_by')
+            if $kind eq 'relationships' && exists($spec->{unique_by}) &&
+                (ref($spec->{unique_by}) ne 'ARRAY' || !@{$spec->{unique_by}} || grep { ref($_) ne 'ARRAY' || !@$_ } @{$spec->{unique_by}});
         _fail(
 'field validations is unsupported; use rules (validators is the deprecated alias)'
         ) if exists $spec->{validations};

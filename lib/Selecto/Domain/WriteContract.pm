@@ -491,6 +491,12 @@ sub _relationship {
             }
         }
     }
+    _optional_bool($state, $spec, 'required', $path, 'invalid_write_relationship_option');
+    if (exists $spec->{unique_by}) {
+        my $groups = $spec->{unique_by};
+        _rel_error($state, [@$path, 'unique_by']) unless ref($groups) eq 'ARRAY' && @$groups
+            && !grep { ref($_) ne 'ARRAY' || !@$_ || grep { !_string($_) } @$_ } @$groups;
+    }
     if ( defined( my $fields = $spec->{identity_fields} ) ) {
         _rel_error( $state, [ @$path, 'identity_fields' ] )
           unless ref($fields) eq 'ARRAY' && @$fields && !grep { !_string($_) }

@@ -1385,6 +1385,8 @@ sub _execute_graph {
     my ( $prepared, $contexts ) = $self->_prepared_graph($graph);
     $self->preflight_write($prepared);
     my $work = sub {
+        $self->adapter->_protect_collection_candidates
+            if $prepared->{_requires_collection_flags} && $self->adapter->can('_protect_collection_candidates');
         $prepared =
           Selecto::WriteRules->admit_graph( $self, $prepared, $contexts )
           if $prepared->{_requires_rules};
@@ -1493,9 +1495,10 @@ sub _prepare_graph {
                 $_->{command}->operation )
         } @nodes
     );
-    $prepared->{_requires_rules} ||= scalar grep {
+    $prepared->{_requires_collection_flags} = scalar grep {
         Selecto::Write::Policy->has_collection_flags($contexts{$_}{relationships})
     } keys %contexts;
+    $prepared->{_requires_rules} ||= $prepared->{_requires_collection_flags};
     for my $set ( @{ $graph->owned_sets } ) {
         my $edge =
           $contexts{ $set->{parent} }{relationships}{ $set->{relationship} };
