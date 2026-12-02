@@ -34,6 +34,7 @@ sub new {
     if ( $scope eq 'host' ) {
         $adapter->_refuse_hand_built_write( $args{statement} );
         $adapter->_pg_require_utf8;
+        $adapter->_pg_context_statement('', 0) if $adapter->_execution_db_context;
     }
     my $locks = Scalar::Util::blessed( $args{statement} )
       && $args{statement}{_selecto_row_lock} ? 1 : 0;

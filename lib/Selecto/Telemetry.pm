@@ -416,6 +416,12 @@ sub error_attributes {
         write_capability_missing    => 'write_not_allowed',
         invalid_intent              => 'invalid_intent',
         unauthorized                => 'unauthorized',
+        invalid_db_context          => 'invalid_intent',
+        db_context_required         => 'unauthorized',
+        db_context_refused          => 'unauthorized',
+        db_context_role_refused     => 'unauthorized',
+        db_context_mismatch         => 'unauthorized',
+        db_context_tenant_mismatch  => 'unauthorized',
         action_capability_denied    => 'unauthorized',
         forbidden                   => 'unauthorized',
         invalid_tool_arguments      => 'invalid_intent',
@@ -696,6 +702,13 @@ sub audit {
     return;
 }
 
+sub db_context_role {
+    my ($s, $role) = @_;
+    $s->_writable;
+    $s->{record}{attributes}{'selecto.db_context.role'} = $role;
+    return $s;
+}
+
 sub _audit_attempt {
     my ($s) = @_;
     my $sink = $s->{telemetry}{audit};
@@ -715,6 +728,7 @@ sub _audit_attempt {
       @{$a}{
         qw(selecto.domain selecto.domain.fingerprint selecto.surface selecto.operation.id selecto.outcome)
       };
+    $r->{db_context_role} = $a->{'selecto.db_context.role'} if exists $a->{'selecto.db_context.role'};
     $r->{trace_id} = $s->{record}{trace_id};
     $r->{validated_intent} =
       Selecto::Telemetry::Projection->sanitize( $s->{audit_intent} );

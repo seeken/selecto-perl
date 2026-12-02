@@ -1598,12 +1598,20 @@ sub _read_inside_transaction {
 
 sub execute_query {
     my ( $self, $statement, @options ) = @_;
+    my %context_options = @options;
+    local $self->{_selecto_db_context} = exists($context_options{db_context})
+      ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
+    $self->_execution_db_context;
     return $self->_read_transaction( $statement,
         sub { $self->SUPER::execute_query( $statement, @options ) } );
 }
 
 sub stream_query {
     my ( $self, $statement, @options ) = @_;
+    my %context_options = @options;
+    local $self->{_selecto_db_context} = exists($context_options{db_context})
+      ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
+    $self->_execution_db_context;
     return $self->_read_transaction( $statement,
         sub { $self->SUPER::stream_query( $statement, @options ) } );
 }

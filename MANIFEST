@@ -553,3 +553,8 @@ lib/Selecto/API/Spa/Graph.pm
 lib/Selecto/API/Spa/Wire.pm
 t/api_spa_wire.t
 t/fixtures/spa/domain-explorer.valid.json
+lib/Selecto/DBContext.pm
+t/db_context.t
+t/db_context_review.t
+docs/db_context.md
+t/db_context_wire.t

@@ -824,3 +824,4 @@ publication and response encoding; see [Explorer planning](docs/explorer-query.m
 ## SPA wire
 
 See [SPA wire](docs/spa-wire.md) for governed SPA queries, exports and row refresh, and the optional Components workflow bridge.
+Added declared transaction-local database row-policy context for PostgreSQL reads, streams and governed writes; unsupported adapters refuse context. See docs/db_context.md.

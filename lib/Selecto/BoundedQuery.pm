@@ -235,6 +235,18 @@ sub execute {
 
 sub _execute_operation {
     my ( $class, $engine, $prepared, %args ) = @_;
+    require Selecto::DBContext;
+    my $adapter_context = exists($args{db_context}) ? delete($args{db_context})
+      : $engine->adapter->{_selecto_db_context};
+    $adapter_context = Selecto::DBContext->validate($engine->adapter, $adapter_context);
+    my $tenant = $engine->{scope}{tenant} // ($engine->{tenant_context} // {})->{tenant_id};
+    Selecto::DBContext->bind_tenant($engine->adapter, $adapter_context, $tenant);
+    local $engine->adapter->{_selecto_db_context} = $adapter_context;
+    local $engine->adapter->{_selecto_db_tenant} = $tenant;
+    my $active = Selecto::Telemetry->current_span;
+    $active->db_context_role($adapter_context->{role})
+      if $active && $active->{record}{role} eq 'operation'
+        && $adapter_context && defined($adapter_context->{role});
     $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
     _assert_prepared_policy( $engine, $prepared );

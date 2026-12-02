@@ -31,6 +31,8 @@ sub attempt {
     {
         $active->domain( $engine->{telemetry_domain} // $engine->{domain}{name},
             $engine->{domain}->fingerprint );
+        my $ctx = $engine->adapter->{_selecto_db_context};
+        $active->db_context_role($ctx->{role}) if $ctx && defined($ctx->{role});
         my $result = $work->();
         $active->{delivery_rows} = scalar( @{ $result->{rows} } )
           if $method eq '_all_operation'
@@ -53,6 +55,8 @@ sub attempt {
             my ($op) = @_;
             $op->domain( $engine->{telemetry_domain} // $engine->{domain}{name},
                 $engine->{domain}->fingerprint );
+            my $ctx = $engine->adapter->{_selecto_db_context};
+            $op->db_context_role($ctx->{role}) if $ctx && defined($ctx->{role});
             my $result;
             {
                 if ( $kind =~ /\Awrite_/ ) {
