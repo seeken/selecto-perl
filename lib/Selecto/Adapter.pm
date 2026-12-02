@@ -110,6 +110,7 @@ our %SQLSTATE_CATEGORIES = (
 # (40001) apart and decide whether to retry. Callers must normalize before
 # anything else runs on the handle (rollback, finish), which clears it.
 sub normalize_error ( $self, $error ) {
+    $error = $self->_unwrap_driver_error($error);
 
     # External adapters can raise blessed driver failures too. Only native
     # Selecto errors pass through this default boundary; concrete DBI adapters
@@ -127,6 +128,35 @@ sub normalize_error ( $self, $error ) {
         message => 'Execution failed',
         details => \%details,
     );
+}
+
+# A recognized string wrapper is not itself evidence of a driver failure.
+# Require the DBI prefix and this handle's current diagnostics as well. Read
+# attributes only: no SQL, cleanup, or change to the host's die hook.
+sub _unwrap_driver_error ( $self, $error ) {
+    return $error unless defined blessed($error);
+    return $error if UNIVERSAL::isa( $error, 'Selecto::Error' );
+    return $error unless UNIVERSAL::isa( $error, 'Mojo::Exception' );
+    return $error unless exists $self->{dbh};
+    my $dbh = $self->{dbh};
+    return $error unless defined blessed($dbh);
+
+    local $@;
+    my $message = eval { $error->message };
+    return $error unless defined($message) && !ref($message);
+    my $driver_handle = eval { $dbh->{Driver} };
+    return $error unless ref($driver_handle);
+    my ( $driver, $errno, $errstr ) = eval {
+        ( $driver_handle->{Name}, $dbh->err, $dbh->errstr );
+    };
+    return $error
+      unless defined($driver) && !ref($driver) && $driver =~ /\A\w+\z/
+      && defined($errno) && !ref($errno) && $errno =~ /\A-?[0-9]+\z/
+      && $errno != 0
+      && defined($errstr) && !ref($errstr) && length($errstr);
+    return $error unless $message =~
+      /\ADBD::\Q$driver\E::(?:db|st) \w+ failed: \Q$errstr\E(?: at [^\n]+ line [0-9]+\.?\n?|\n)?\z/;
+    return $message;
 }
 
 # The handle's current SQLSTATE, or undef when it reports none or only a
@@ -345,9 +375,22 @@ details) are not exposed. This also supports external adapters whose drivers
 raise blessed exceptions.
 
 The concrete DBI adapters preserve blessed host signal and callback exceptions
-before invoking this default boundary; DBI driver errors are strings. A driver
-that turns a host callback exception into text before returning it cannot
-preserve that exception's native identity.
+before invoking this default boundary. A C<Mojo::Exception> (including a
+subclass) wrapping a DBI string is normalized like that string only when its
+C<message> is the complete DBI failure: the prefix names this handle's driver,
+the handle reports a nonzero C<err>, and the diagnostic matches its current
+C<errstr> exactly, apart from DBI's optional source location and newline.
+Wrapper shape or driver-looking text alone is insufficient. Other blessed
+host exceptions retain their identity even with matching driver-looking text;
+native L<Selecto::Error> objects always retain their identity. No exception
+string overload is invoked to recognize a wrapper.
+
+This shared check reads diagnostics before cleanup and leaves the host's
+C<__DIE__> hook active, including for host callbacks. It neither runs SQL nor
+changes transaction, cancellation or deadline handling. As with bare strings,
+diagnostics must be observed before another handle operation clears them.
+A driver that turns a host callback exception into text before returning it
+cannot preserve that exception's native identity.
 
 When the handle reports a specific SQLSTATE, the details also carry
 C<sqlstate> and a C<category>: C<unique_violation>, C<foreign_key_violation>,

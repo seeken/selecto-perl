@@ -16,6 +16,7 @@ Hash::Util::FieldHash::fieldhash( my %STREAM_QUERY_ONLY );
 
 sub normalize_error {
     my ( $self, $error ) = @_;
+    $error = $self->_unwrap_driver_error($error);
 
     # Blessed host exceptions (including signal/timeout objects) are control
     # flow. DBI driver failures are strings and retain the normal refusal map.

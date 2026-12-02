@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Normalize recognized string-wrapped DBI failures when the complete driver
+      diagnostic matches the handle's current error. Keep native host exceptions,
+      die hooks, cancellation/deadline handling and transaction cleanup intact.
     - Keep authored Data Rules messages on failures only; evaluation errors use
       stable code diagnostics. Admit native text aliases in rule candidates.
     - Enforce update-required values and update masks on upsert, refuse
