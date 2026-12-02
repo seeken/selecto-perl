@@ -11,6 +11,7 @@ use Selecto::API::ResponsePolicy ();
 use Selecto::Error               ();
 use Selecto::Identifier          ();
 use Selecto::Limits              ();
+use Selecto::QueryLibrary        ();
 
 # HTTP-neutral adapter: the host authenticates the request and supplies a fresh
 # trusted engine. HTML/HTMX and this adapter share Selecto::BoundedQuery; neither
@@ -120,19 +121,22 @@ sub request ( $self, $engine, $request ) {
     my $code  = blessed($error)
       && $error->isa('Selecto::Error') ? $error->code : 'internal_failure';
     my %map = (
-        field_not_public          => 'hidden_field',
-        unknown_field             => 'invalid_field',
-        invalid_field             => 'invalid_field',
-        invalid_api_query         => 'invalid_query',
-        invalid_query             => 'invalid_query',
-        unsupported_feature       => 'operation_unsupported',
-        tenant_scope_required     => 'operation_forbidden',
-        missing_tenant_scope      => 'operation_forbidden',
-        tenant_mismatch           => 'operation_forbidden',
-        query_rule_not_evaluable  => 'invalid_query',
-        query_timeout             => 'query_timeout',
-        result_limit_exceeded     => 'invalid_query',
-        api_result_limit_exceeded => 'invalid_query'
+        field_not_public                 => 'hidden_field',
+        unknown_field                    => 'invalid_field',
+        invalid_field                    => 'invalid_field',
+        invalid_api_query                => 'invalid_query',
+        invalid_query                    => 'invalid_query',
+        invalid_query_library            => 'invalid_query',
+        unknown_query_library_definition => 'invalid_query',
+        query_library_cycle              => 'invalid_query',
+        unsupported_feature              => 'operation_unsupported',
+        tenant_scope_required            => 'operation_forbidden',
+        missing_tenant_scope             => 'operation_forbidden',
+        tenant_mismatch                  => 'operation_forbidden',
+        query_rule_not_evaluable         => 'invalid_query',
+        query_timeout                    => 'query_timeout',
+        result_limit_exceeded            => 'invalid_query',
+        api_result_limit_exceeded        => 'invalid_query'
     );
     $code = $map{$code} // $code;
     my %status = (
@@ -165,6 +169,156 @@ sub request ( $self, $engine, $request ) {
 }
 
 sub _request_schema ($self) {
+    my $field     = { type => 'string', minLength => 1 };
+    my $selection = {
+        oneOf => [
+            $field,
+            {
+                type                 => 'object',
+                additionalProperties => JSON::PP::false,
+                required             => ['field'],
+                properties           => {
+                    field => $field,
+                    alias => {
+                        type    => 'string',
+                        pattern => '^[A-Za-z_][A-Za-z0-9_]*$'
+                    }
+                }
+            }
+        ]
+    };
+    my $query = {
+        type                 => 'object',
+        additionalProperties => JSON::PP::false,
+        oneOf => [ map { { required => [$_] } } qw(select projection view) ],
+        properties => {
+            select => {
+                type     => 'array',
+                minItems => 1,
+                maxItems => $self->{handler}->max_fields,
+                items    => $selection
+            },
+            projection => {
+                oneOf => [
+                    $field,
+                    {
+                        type        => 'array',
+                        minItems    => 1,
+                        maxItems    => $self->{handler}->max_fields,
+                        uniqueItems => JSON::PP::true,
+                        items       => $field
+                    }
+                ]
+            },
+            view       => $field,
+            ordering   => $field,
+            parameters => { type => 'object' },
+            segments   => {
+                type     => 'array',
+                maxItems => $self->{handler}->max_segments,
+                items    => {
+                    oneOf => [
+                        $field,
+                        {
+                            type                 => 'object',
+                            additionalProperties => JSON::PP::false,
+                            required             => ['name'],
+                            properties           => {
+                                name       => $field,
+                                parameters => { type => 'object' }
+                            }
+                        }
+                    ]
+                }
+            },
+            group_by => {
+                type        => 'array',
+                maxItems    => $self->{handler}->max_fields,
+                uniqueItems => JSON::PP::true,
+                items       => $field
+            },
+            filters => {
+                type     => 'array',
+                maxItems => $self->{handler}->max_filters,
+                items    => {
+                    type                 => 'object',
+                    additionalProperties => JSON::PP::false,
+                    required             => [qw(field op)],
+                    properties           => {
+                        field => $field,
+                        op    => {
+                            enum => [
+                                qw(eq ne gt gte lt lte is_null is_not_null date_shortcut on)
+                            ]
+                        },
+                        value => {}
+                    },
+                    allOf => [
+                        {
+                            if => {
+                                properties => {
+                                    op => { enum => [qw(is_null is_not_null)] }
+                                },
+                                required => ['op']
+                            },
+                            then => { not      => { required => ['value'] } },
+                            else => { required => ['value'] }
+                        },
+                        {
+                            if => {
+                                properties => { op => { const => 'on' } },
+                                required   => ['op']
+                            },
+                            then => {
+                                properties => {
+                                    value => {
+                                        type    => 'string',
+                                        pattern =>
+'^[0-9]{4}(-[0-9]{2}(-[0-9]{2}([T ][0-9]{2}(:[0-9]{2})?)?)?)?$'
+                                    }
+                                },
+                                required => ['value']
+                            }
+                        }
+
+                    ]
+                }
+            },
+            order_by => {
+                type     => 'array',
+                maxItems => $self->{handler}->max_orders,
+                items    => {
+                    type                 => 'object',
+                    additionalProperties => JSON::PP::false,
+                    required             => ['field'],
+                    properties           => {
+                        field     => $field,
+                        direction => {
+                            type    => 'string',
+                            pattern => '^(?:[aA][sS][cC]|[dD][eE][sS][cC])$'
+                        }
+                    }
+                }
+            },
+            limit =>
+              { type => 'integer', minimum => 1, maximum => $self->max_limit },
+            offset => {
+                type    => 'integer',
+                minimum => 0,
+                maximum => $self->{handler}->max_offset
+            },
+            timezone => $field,
+            as_of    => {
+                type      => 'string',
+                maxLength => 45,
+                pattern   =>
+'^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})?)?$',
+                description =>
+'ISO date or timestamp read clock, with optional offset and up to nine fractional digits; calendar validity is checked at execution.'
+            },
+            row_format => { enum => [qw(arrays objects)] }
+        }
+    };
     return {
         type                 => 'object',
         additionalProperties => JSON::PP::false,
@@ -183,11 +337,7 @@ sub _request_schema ($self) {
             },
             request_id =>
               { type => 'string', minLength => 1, maxLength => 128 },
-            query => {
-                type        => 'object',
-                description =>
-                  'Query shape is validated by the active remote-query profile.'
-            }
+            query => $query
         }
     };
 }
@@ -216,7 +366,7 @@ sub query ( $self, $engine, $body ) {
       && $body->{domain}{fingerprint} ne $engine->domain->fingerprint;
     my $contract = $engine->domain->contract // {};
 
-    # This first wire subset cannot faithfully describe mandatory extra output,
+    # The scalar wire subset cannot faithfully describe mandatory extra output,
     # grouping or order. Refuse before SQL rather than discard domain policy or
     # discover a different result shape after execution.
     _reject('operation_unsupported')
@@ -232,14 +382,95 @@ sub query ( $self, $engine, $body ) {
         'invalid_query'
     );
 
-    # Rich native HTMX modes retain their public native contracts. This wire
-    # adapter advertises only these explicit scalar reads, rather than silently
-    # dropping intent that has not acquired a remote-profile admission.
-    _reject('operation_unsupported')
-      if grep { exists $query->{$_} }
-      qw(projection view segments parameters ordering group_by);
     _reject('invalid_query')
-      unless ref( $query->{select} ) eq 'ARRAY' && @{ $query->{select} };
+      unless ( grep { exists $query->{$_} } qw(select projection view) ) == 1;
+    _reject('invalid_query')
+      if exists( $query->{ordering} ) && exists( $query->{order_by} );
+
+    # Work on a request-local copy; never alter the caller's envelope.
+    $query = {%$query};
+    my $name = sub ($value) {
+        _reject('invalid_query')
+          unless defined($value)
+          && !ref($value)
+          && length($value)
+          && JSON::PP->new->allow_nonref->encode($value) =~ /\A"/;
+        return $value;
+    };
+    my $projection = $query->{projection};
+    my $ordering =
+      exists( $query->{ordering} ) ? $name->( $query->{ordering} ) : undef;
+    if ( exists $query->{view} ) {
+        my $view = Selecto::QueryLibrary->definition( $engine->domain, 'views',
+            $name->( $query->{view} ) );
+        $projection = $view->{projection};
+        $ordering   = $view->{ordering}
+          unless defined($ordering) || exists( $query->{order_by} );
+    }
+    my $selections = $query->{select};
+    if ( exists( $query->{projection} ) || exists( $query->{view} ) ) {
+        my @names = ref($projection) eq 'ARRAY' ? @$projection : ($projection);
+        _reject('invalid_query')
+          unless @names && @names <= $self->{handler}->max_fields;
+        my %seen;
+        for (@names) { $name->($_); _reject('invalid_query') if $seen{$_}++; }
+        $selections =
+          Selecto::QueryLibrary->projection_fields( $engine->domain, \@names,
+            $self->limits );
+    }
+    _reject('invalid_query')
+      unless ref($selections) eq 'ARRAY'
+      && @$selections
+      && @$selections <= $self->{handler}->max_fields;
+    my $parameters = exists( $query->{parameters} ) ? $query->{parameters} : {};
+    _reject('invalid_query') unless ref($parameters) eq 'HASH';
+    $parameters = {%$parameters};
+    my $segments = exists( $query->{segments} ) ? $query->{segments} : [];
+    _reject('invalid_query')
+      unless ref($segments) eq 'ARRAY'
+      && @$segments <= $self->{handler}->max_segments;
+    my @segments;
+
+    for my $segment (@$segments) {
+        if ( ref($segment) eq 'HASH' ) {
+            _object( $segment, [qw(name parameters)], 'invalid_query' );
+            push @segments, $name->( $segment->{name} );
+            if ( exists $segment->{parameters} ) {
+                _reject('invalid_query')
+                  unless ref( $segment->{parameters} ) eq 'HASH';
+                for my $key ( keys %{ $segment->{parameters} } ) {
+                    _reject('invalid_query')
+                      if exists( $parameters->{$key} )
+                      && JSON::PP->new->canonical->allow_nonref->encode(
+                        $parameters->{$key} ) ne
+                      JSON::PP->new->canonical->allow_nonref->encode(
+                        $segment->{parameters}{$key} );
+                    $parameters->{$key} = $segment->{parameters}{$key};
+                }
+            }
+        }
+        else { push @segments, $name->($segment); }
+    }
+    $query->{segments}   = \@segments;
+    $query->{parameters} = $parameters;
+    if ( defined $ordering ) {
+        $query->{order_by} = [
+            map { { field => $_->[0], direction => $_->[1] } }
+              @{ Selecto::QueryLibrary->ordering_entries( $engine->domain,
+                    $ordering )
+              }
+        ];
+    }
+    delete $query->{ordering};
+    my $groups = exists( $query->{group_by} ) ? $query->{group_by} : [];
+    _reject('invalid_query')
+      unless ref($groups) eq 'ARRAY'
+      && @$groups <= $self->{handler}->max_fields;
+    my %groups;
+    for (@$groups) { $name->($_); _reject('invalid_query') if $groups{$_}++; }
+
+    # Empty grouping is equivalent to omission in v1.
+    delete $query->{group_by} unless @$groups;
     my $limits = $self->limits->intersect( $engine->limits );
     Selecto::API::ResponsePolicy->check_json( $body, $limits );
     my $limit =
@@ -251,22 +482,29 @@ sub query ( $self, $engine, $body ) {
       && $limit <= $self->max_limit
       && _integer($offset)
       && $offset <= $self->{handler}->max_offset;
-    my $row_format = $query->{row_format} // 'arrays';
+    my $row_format =
+      exists( $query->{row_format} ) ? $query->{row_format} : 'arrays';
     _reject('invalid_query')
-      unless !ref($row_format) && $row_format =~ /\A(?:arrays|objects)\z/;
+      unless defined($row_format)
+      && !ref($row_format)
+      && $row_format =~ /\A(?:arrays|objects)\z/;
     my ( @columns, %ids );
 
-    for my $selection ( @{ $query->{select} } ) {
+    for my $selection (@$selections) {
         _reject('operation_unsupported') if ref($selection) eq 'ARRAY';
         my ( $field, $alias );
         if ( ref($selection) eq 'HASH' ) {
             _object( $selection, [qw(field alias format)], 'invalid_query' );
             _reject('operation_unsupported') if exists $selection->{format};
+            _reject('invalid_query')
+              if exists( $selection->{alias} )
+              && !defined( $selection->{alias} );
             ( $field, $alias ) = @{$selection}{qw(field alias)};
         }
         else { $field = $selection; }
         _reject('invalid_query')
           unless defined($field) && !ref($field) && length($field);
+        _reject('invalid_query') if @$groups && !$groups{$field};
         my $definition = $engine->domain->resolve($field);
         _reject('hidden_field') unless $engine->domain->field_is_public($field);
         my $id =
@@ -323,7 +561,8 @@ sub query ( $self, $engine, $body ) {
         bounded_results => 1,
         max_limit       => $self->max_limit,
         default_limit   => $self->default_limit,
-        max_orders      => $self->{handler}->max_orders + 1
+        max_orders      => $self->{handler}->max_orders +
+          $self->{handler}->max_fields
     );
     _reject('invalid_query')
       if exists( $query->{order_by} ) && ref( $query->{order_by} ) ne 'ARRAY';
@@ -333,14 +572,20 @@ sub query ( $self, $engine, $body ) {
     _reject('operation_unsupported')
       unless defined($key) && $engine->domain->field_is_public($key);
 
-    # Preserve caller order, including an explicit descending PK, and finish
-    # nonunique sorts with the public root key for stable offset pages.
-    push @orders, { field => $key, direction => 'asc' } unless grep {
-             ref($_) eq 'HASH'
-          && defined( $_->{field} )
-          && !ref( $_->{field} )
-          && $_->{field} eq $key
-    } @orders;
+    # Stable pages use the root key for detail and the complete group tuple
+    # for grouped rows. Never add an ungrouped root key to grouped SQL.
+    for my $order (@orders) {
+        _object( $order, [qw(field direction)], 'invalid_query' );
+        _reject('invalid_query')
+          if @$groups && !$groups{ $order->{field} // '' };
+    }
+    for my $field ( @$groups ? @$groups : ($key) ) {
+        push @orders, { field => $field, direction => 'asc' } unless grep {
+                 defined( $_->{field} )
+              && !ref( $_->{field} )
+              && $_->{field} eq $field
+        } @orders;
+    }
     my $result = $handler->query(
         $engine,
         {
@@ -573,10 +818,22 @@ that implements bounded result execution.
 Hosts authenticate requests before calling C<request($engine, $request)> with
 a fresh trusted engine. The request has C<method>, C<path>, C<content_type> and
 decoded C<body>. Root scalar selections, flat comparisons/null predicates,
-ordering and positive offset pages use the same bounded native execution as
+governed query-library modes, scalar grouping, ordering and positive offset
+pages use the same bounded native execution as
 HTMX explorers. Unsupported richer wire intent is refused before execution.
 Full domain publication is disabled by default. The existing bare API remains
 available for its existing clients. No profile certification is implied.
+
+=head2 Named reads
+
+Choose exactly one of C<select>, C<projection> or C<view>. Named definitions
+resolve only through the supplied engine's domain query library. Projections
+accept a name or a non-empty distinct list of names. Views retain their segments
+and default ordering; an explicit order overrides the view's default.
+C<segments> accepts names or C<< {name, parameters} >> objects. Parameter maps
+share the native query-library namespace; conflicting supplied values are
+rejected. Field roles, hidden fields and trusted scope are enforced by the
+native handler. Grouped selections and orders must name grouped fields.
 
 =head2 Optional domain pin
 

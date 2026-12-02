@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "domain_version": "1",
+  "name": "HTTP library fixture",
+  "source": {
+    "source_table": "remote_library_items",
+    "primary_key": "id",
+    "tenant_field": "tenant_id",
+    "fields": [
+      "id",
+      "tenant_id",
+      "name",
+      "region",
+      "day",
+      "secret",
+      "no_filter",
+      "no_sort",
+      "no_group"
+    ],
+    "columns": {
+      "id": {
+        "type": "integer"
+      },
+      "tenant_id": {
+        "type": "integer",
+        "internal": true
+      },
+      "name": {
+        "type": "string"
+      },
+      "region": {
+        "type": "string"
+      },
+      "day": {
+        "type": "date"
+      },
+      "secret": {
+        "type": "string",
+        "hidden": true
+      },
+      "no_filter": {
+        "type": "string",
+        "filterable": false
+      },
+      "no_sort": {
+        "type": "string",
+        "sortable": false
+      },
+      "no_group": {
+        "type": "string",
+        "groupable": false
+      }
+    },
+    "associations": {}
+  },
+  "schemas": {},
+  "joins": {},
+  "query_library": {
+    "projections": {
+      "identity": {
+        "fields": [
+          "id",
+          "name"
+        ]
+      },
+      "extra": {
+        "fields": [
+          "region"
+        ]
+      },
+      "private": {
+        "fields": [
+          "secret"
+        ]
+      }
+    },
+    "segments": {
+      "minimum": {
+        "parameters": {
+          "min": {
+            "type": "integer",
+            "default": 2
+          }
+        },
+        "filters": [
+          [
+            "gte",
+            "id",
+            [
+              "param",
+              "min"
+            ]
+          ]
+        ]
+      },
+      "probe": {
+        "parameters": {
+          "needle": {
+            "type": "string",
+            "default": "x"
+          }
+        },
+        "filters": [
+          [
+            "eq",
+            "no_filter",
+            [
+              "param",
+              "needle"
+            ]
+          ]
+        ]
+      }
+    },
+    "orderings": {
+      "descending": {
+        "order_by": [
+          [
+            "id",
+            "desc"
+          ]
+        ]
+      },
+      "denied": {
+        "order_by": [
+          [
+            "no_sort",
+            "asc"
+          ]
+        ]
+      }
+    },
+    "views": {
+      "directory": {
+        "projection": "identity",
+        "segments": [
+          "minimum"
+        ],
+        "ordering": "descending"
+      },
+      "private": {
+        "projection": "private"
+      }
+    }
+  }
+}
