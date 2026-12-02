@@ -13,7 +13,6 @@ use Selecto::Error                  ();
 use Selecto::Query                  ();
 use Selecto::Expression             ();
 use Selecto::QueryEnforcement       ();
-use Selecto::Write::FieldValidators ();
 our $HYDRATION;
 my $STORED_FAILURES;
 
@@ -80,6 +79,8 @@ sub _predicate {
 
 sub rows {
     my ( $class, $engine, $predicate, $maximum, %options ) = @_;
+    $engine->adapter->rule_lock_relation($engine->domain->table)
+        if $engine->adapter->can('rule_lock_relation');
     $maximum = 1000 - $HYDRATION->{loaded}
       if $HYDRATION && $maximum > 1000 - $HYDRATION->{loaded};
     my $fields = _fields( $engine->domain );
@@ -109,7 +110,13 @@ sub rows {
 
 sub _check_storage {
     my ( $engine, $command, $bound_fields ) = @_;
-    return unless $engine->adapter->name eq 'sqlite';
+    return unless $engine->adapter->name eq 'sqlite' || $engine->adapter->name eq 'postgresql';
+    if ($engine->adapter->name eq 'postgresql'
+        && __PACKAGE__->has_stored_rules($engine->domain, $command->operation)) {
+        my ($isolation) = $engine->adapter->dbh->selectrow_array('SHOW transaction_isolation');
+        _pending('PostgreSQL rule candidates require READ COMMITTED for fresh protected hydration')
+            unless $isolation eq 'read committed';
+    }
     my %fields = map { ( $_ => 1 ) } keys %{ $command->assignments },
       @{ $bound_fields // [] };
     if ( my $rules = $engine->domain->rules ) {
@@ -118,7 +125,7 @@ sub _check_storage {
               for @{ $rules->applicable_paths( $stage, $command->operation ) };
         }
     }
-    _pending('SQLite rule candidates require supported physical scalar types')
+    _pending('rule candidates require supported physical scalar types')
       if grep {
         exists( $engine->domain->fields->{$_} )
           && lc( $engine->domain->fields->{$_} ) !~
@@ -127,14 +134,14 @@ sub _check_storage {
     my %types = map { ( $_ => lc( $engine->domain->fields->{$_} ) ) }
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;
     my $ok = eval {
-        $engine->adapter->rule_candidate_storage($command)
+        $engine->adapter->rule_candidate_storage($command, \%types)
           if $engine->adapter->can('rule_candidate_storage');
         $engine->adapter->insert_admission_storage( $command, \%types,
             for_rules => 1 );
         1;
     };
     _pending(
-'SQLite cannot establish trigger-free ordinary storage for required rules'
+'adapter cannot establish trigger-free ordinary storage for required rules'
     ) unless $ok;
 }
 
@@ -439,91 +446,48 @@ sub _typed_subject {
     return \%values;
 }
 
-# INPUT and field validators consume submitted assignments before any stored
-# candidate is hydrated. Native mutation expressions remain executable only
-# when no active validator consumes their unknown prospective value.
+# INPUT consumes submitted assignments before any stored candidate is hydrated.
+# All deprecated declarations have already lowered into the canonical rules.
 sub prepare_submitted {
     my ( $class, $engine, $command, %options ) = @_;
-    return Selecto::Write::FieldValidators->with_budget(
-        sub {
-            # Read only here; FieldValidators->admit copies the specs it keeps.
-            my $writes = $engine->domain->_writes_view;
-            my $fields =
-              ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
-            my $assignments = $command->assignments;
-            my $rules       = $engine->domain->rules;
-            my $has_input   = $rules
-              && @{ $rules->applicable_paths( 'input', $command->operation ) };
-            my $accepted_input;
-            if ( defined( $options{accepted_input} ) ) {
-                require Selecto::Write::PortableCommand;
-                $accepted_input = Selecto::Write::PortableCommand->_reuse_input(
-                    $options{accepted_input},
-                    $engine, $command );
-            }
-            my $has_validators = grep {
-                     ref( $fields->{$_} ) eq 'HASH'
-                  && exists( $fields->{$_}{validators} )
-                  && !( ref( $fields->{$_}{validators} ) eq 'ARRAY'
-                    && !@{ $fields->{$_}{validators} } )
-            } keys %$assignments;
-            return $command unless $has_input || $has_validators;
-            my $original = $options{input} // $class->literal_input($command);
-            my $input    = $original;
-            if ( $has_input && !$accepted_input ) {
-                $input = $class->evaluate( $rules, 'input', $command->operation,
-                    $original );
-            }
-            for my $field ( keys %$assignments ) {
-                my $value = $assignments->{$field};
-                $assignments->{$field} = $value->arguments->[0]
-                  if ref($value) eq 'Selecto::Write::Expression'
-                  && $value->kind eq 'literal';
-            }
-            for my $field ( keys %$input ) {
-                next
-                  if blessed( $input->{$field} )
-                  && !JSON::PP::is_bool( $input->{$field} );
-                $assignments->{$field} = $input->{$field}
-                  if !exists( $original->{$field} )
-                  || _changed( $input->{$field}, $original->{$field} );
-            }
-            $command = $engine->governed_write(
-                $command->with_assignments(
-                    $engine->domain->normalize_write_assignments($assignments)
-                )
-            );
-            $assignments = $command->assignments;
-            my $bundle = Selecto::Write::FieldValidators->admit(
-                $fields,
-                fields => [ sort keys %$assignments ],
-                limits => $engine->limits
-            );
-            my ( %values, @nonliteral );
-            for my $field ( sort keys %$assignments ) {
-                my $spec = $fields->{$field};
-                next
-                  unless ref($spec) eq 'HASH'
-                  && ref( $spec->{validators} ) eq 'ARRAY'
-                  && @{ $spec->{validators} };
-                my $value = $assignments->{$field};
-                if ( ref($value) eq 'Selecto::Write::Expression' ) {
-                    if ( $value->kind eq 'literal' ) {
-                        $value = $value->arguments->[0];
-                    }
-                    else { push @nonliteral, $field; next }
-                }
-                $values{$field} = $value;
-            }
-            Selecto::Write::FieldValidators->validate_values(
-                $bundle, \%values,
-                nonliteral_fields => \@nonliteral,
-                limits            => $engine->limits
-            );
-            return $command;
-        },
-        limits => $engine->limits
+    my $assignments = $command->assignments;
+    my $rules       = $engine->domain->rules;
+    my $has_input   = $rules
+      && @{ $rules->applicable_paths( 'input', $command->operation ) };
+    my $accepted_input;
+    if ( defined( $options{accepted_input} ) ) {
+        require Selecto::Write::PortableCommand;
+        $accepted_input = Selecto::Write::PortableCommand->_reuse_input(
+            $options{accepted_input},
+            $engine, $command );
+    }
+    return $command unless $has_input;
+    my $original = $options{input} // $class->literal_input($command);
+    my $input    = $original;
+    if ( $has_input && !$accepted_input ) {
+        $input = $class->evaluate( $rules, 'input', $command->operation,
+            $original );
+    }
+    for my $field ( keys %$assignments ) {
+        my $value = $assignments->{$field};
+        $assignments->{$field} = $value->arguments->[0]
+          if ref($value) eq 'Selecto::Write::Expression'
+          && $value->kind eq 'literal';
+    }
+    for my $field ( keys %$input ) {
+        next
+          if blessed( $input->{$field} )
+          && !JSON::PP::is_bool( $input->{$field} );
+        $assignments->{$field} = $input->{$field}
+          if !exists( $original->{$field} )
+          || _changed( $input->{$field}, $original->{$field} );
+    }
+    $command = $engine->governed_write(
+        $command->with_assignments(
+            $engine->domain->normalize_write_assignments($assignments)
+        )
     );
+    return $command;
 }
 
 sub _normalize {

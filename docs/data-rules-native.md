@@ -170,3 +170,25 @@ Native regressions use `:memory:` only and inspect actual stored rows and
 business-DML traces. `script/verify-rules-package` builds the CPAN archive,
 installs it into a temporary staging prefix and runs a public consumer against
 the installed modules. Its log binds source HEAD, clean status and archive hash.
+
+## PostgreSQL candidate admission
+
+Native PostgreSQL scalar and nested rule writes now use transaction-held
+SHARE ROW EXCLUSIVE relation locks before bounded hydration. These conservative
+locks protect complete membership as well as existing rows, so they serialize
+unrelated writers to a consumed relation too. The default READ COMMITTED
+transaction gives a waiting writer a fresh candidate after the preceding commit.
+Stored rules refuse higher-isolation caller snapshots with
+`required_data_rule_pending`, including combinations with a separate graph
+policy that has already selected SERIALIZABLE. No stale snapshot is admitted.
+Catalog admission refuses views, inheritance/partitions, user triggers, rewrite
+rules, generated columns, automatic incoming FK mutations and unsupported
+physical scalar types. Values are cast through the actual PostgreSQL scalar
+declarations before candidate checks, including numeric scale and booleans.
+Database-context enforcement and native write permissions still apply.
+
+DRW001 and DRPG001-003 exercise public APIs, real stored readback, two live
+connections and rollback after stale child predicates. PostgreSQL UPSERT under
+stored rules still needs a protected branch provider and remains unsupported.
+The conservative relation locks are not a throughput claim or proof for
+arbitrary external mutations, callbacks, storage forms or concurrency schedules.

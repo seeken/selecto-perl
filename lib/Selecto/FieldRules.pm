@@ -89,6 +89,7 @@ sub test {
               : $check =~ /one_of/                         ? 'values'
               :                                              'value';
             $test->{$key} = $v;
+            $test->{type} = 'text' if $check eq 'type' && defined($v) && !ref($v) && $v eq 'string';
         }
     }
     elsif ( $check eq 'between' ) {
@@ -182,7 +183,11 @@ sub _condition {
     my %check     = %$v;
     my $has_field = exists $check{field};
     my $field     = delete $check{field};
-    my $test      = $class->test( \%check, 1 );
+    # Conditions have their own AST root. Reject binding metadata explicitly
+    # rather than pretending the condition root is already a nested child.
+    _fail('when accepts checks only') if grep { exists $check{$_} }
+        qw(message when id on stage enforcement version);
+    my $test      = $class->test( \%check );
     return $has_field
       ? { op => 'path.test', path => _path($field), test => $test }
       : $test;
@@ -259,8 +264,8 @@ sub _aliases {
             _object( $v, 'format validator' );
             _keys( $v, qw(source opts) );
             _fail('format flags are unsupported; use pattern with ascii_v1')
-              unless exists( $v->{opts} )
-              && (
+              unless !exists( $v->{opts} )
+              || (
                 ref( $v->{opts} ) eq 'ARRAY'
                 ? !@{ $v->{opts} }
                 : defined( $v->{opts} )
@@ -410,7 +415,9 @@ sub lower {
           ? _steps( delete $spec->{normalize} )
           : undef;
 
-        if ( !@entries && $steps ) {
+        # Normalization is a location declaration, independent of the masks
+        # and stages of sibling predicates. Only this generated binding owns it.
+        if ($steps) {
             push @entries,
               [
                 {
@@ -420,7 +427,7 @@ sub lower {
                     ],
                     id => "$prefix.normalize"
                 },
-                'field rule'
+                'field rule', 1
               ];
         }
         my $normalizer_id = "$prefix.normalize";
@@ -432,11 +439,11 @@ sub lower {
               { version => 1, steps => $steps };
         }
         for my $entry (@entries) {
-            my ( $rule, $origin ) = @$entry;
+            my ( $rule, $origin, $pipeline ) = @$entry;
             my ( $test, $check )  = $class->test($rule);
             my $id = $rule->{id} // "$prefix.$check";
             _fail('field rule id must be a nonempty string')
-              unless defined($id) && !ref($id) && length($id);
+              unless defined($id) && !ref($id) && Selecto::RuleTest::kind($id) eq 'text' && length($id);
             _fail("duplicate rule id $id; supply an explicit id")
               if exists( $rules->{bindings}{$id} )
               || exists( $rules->{definitions}{$id} );
@@ -450,6 +457,24 @@ sub lower {
               if exists( $rule->{on} )
               && ( ref( $rule->{on} ) ne 'ARRAY' || !@{ $rule->{on} } );
             my $version = $rule->{version} // 1;
+            my $operations = $rule->{on} // [qw(insert update upsert)];
+            if (defined $action) {
+                my $operation = $actions->{$action}{execution}{operation};
+                _fail('action input rules require an execution.operation')
+                    unless defined($operation) && !ref($operation) && $operation =~ /\A(?:insert|update|upsert|delete)\z/;
+                Selecto::Error->throw('rule_never_applies', "action $action input rule excludes operation $operation")
+                    if exists($rule->{on}) && !grep { $_ eq $operation } @$operations;
+                $operations = [$operation] unless exists $rule->{on};
+            }
+            elsif ($kind eq 'fields') {
+                my $insert = $spec->{insertable} // 0;
+                my $update = ($spec->{updatable} // 0) && !$spec->{immutable};
+                ($insert, $update) = (0,0) if $spec->{server_managed};
+                my %writable = (insert => $insert, update => $update, upsert => ($insert || $update));
+                $writable{$_} = 0 for @{ $spec->{forbidden_on} // [] };
+                Selecto::Error->throw('rule_never_applies', "field $prefix rule has no writable operation")
+                    if exists($rule->{on}) && !grep { $writable{$_} } @$operations;
+            }
             $rules->{definitions}{$id} = { version => $version, test => $test };
 
             if ( exists $rule->{message} ) {
@@ -466,10 +491,10 @@ sub lower {
                     path  => [ $input // $prefix ],
                     defined($action) ? ( action => $action ) : ()
                 },
-                operations  => $rule->{on} // [qw(insert update upsert)],
+                operations  => $operations,
                 rule        => { id => $id, version => $version },
                 enforcement => $rule->{enforcement} // 'required',
-                $steps
+                $pipeline
                 ? ( normalizer => { id => $normalizer_id, version => 1 } )
                 : (),
                 exists( $rule->{when} )
@@ -481,7 +506,9 @@ sub lower {
         }
     }
     $raw->{rules} = $rules            if $changed || exists $raw->{rules};
-    Selecto::DataRules->parse($rules) if $changed || exists $raw->{rules};
+    if ($changed || exists $raw->{rules}) {
+        $raw->{rules} = Selecto::DataRules->parse($rules)->{raw};
+    }
     return ( $raw, \%origins );
 }
 1;

@@ -308,7 +308,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
         local *Selecto::Write::FieldValidators::validate_values = sub { ++$native_legacy_checks; goto &$validate_values };
         is($observe->(sub { $e->execute_write($compiled->{command}) })->{code}, 'ok', 'matching compiled command executes through fresh native field validation');
     }
-    is($native_legacy_checks, 1, 'accepted INPUT does not suppress the actual native legacy validation stage');
+    is($native_legacy_checks, 0, 'canonical INPUT has no second legacy validation stage');
     my $tampered = Selecto::Write::Operation->new($raw)->upsert({id => 1, name => ' mixed '})->conflict_target(['id'])->compile->{command};
     $tampered->{assignments}{name} = 'BAD';
     my $before_tamper = $snapshot->(); my $altered = $observe->(sub { $e->execute_write($tampered) });

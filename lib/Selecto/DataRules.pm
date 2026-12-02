@@ -270,6 +270,7 @@ sub parse {
         }
         $entry->{version} = _positive( $entry->{version} );
         my $prepared = _test( $entry->{test}, $limits );
+        _canonical_aliases($entry->{test});
         $definitions{$id} = {
             version  => $entry->{version},
             test     => $entry->{test},
@@ -342,6 +343,7 @@ sub parse {
           exists( $entry->{condition} )
           ? _test( $entry->{condition}, $limits )
           : undef;
+        _canonical_aliases($entry->{condition}) if $condition;
         my $subject = $entry->{subject};
         _hash( $subject, 'invalid_data_rules_contract', 'subject' );
         _keys( $subject, [qw(scope path action)], 'subject' );
@@ -556,7 +558,9 @@ sub _evaluate_request {
 
     # One pipeline per location, before any condition or predicate. Identical
     # pipelines shared by several bindings do not repeat transformations/work.
-    unless ($test_only) {
+    my $unavailable = ( $stage eq 'transaction' || $stage eq 'evidence' )
+        && ( $request{authoritative_stage} // '' ) ne $stage;
+    unless ($test_only || $unavailable) {
         for my $id (@ids) {
             my $binding = $self->{bindings}{$id};
             next unless my $normalizer = $binding->{normalizer};
@@ -591,8 +595,6 @@ sub _evaluate_request {
         my $rule        = $binding->{rule};
         my $definition  = $self->{definitions}{ $rule->{id} };
         my $path        = $binding->{subject}{path};
-        my $unavailable = ( $stage eq 'transaction' || $stage eq 'evidence' )
-          && ( $request{authoritative_stage} // '' ) ne $stage;
         my ( $value,       $present ) = _at( $normalized, $path );
         my ( $disposition, $code )    = ( 'passed', undef );
         my $ok = eval {
@@ -601,6 +603,9 @@ sub _evaluate_request {
             # a condition fails; resource errors cannot become advisory passes.
             Selecto::RuleTest->preflight( $definition->{prepared},
                 $value, $present, $limits, $normalized, $work );
+            Selecto::RuleTest->preflight( $binding->{prepared_condition},
+                $value, $present, $limits, $normalized, $work )
+                if $binding->{prepared_condition};
             my $applies = 1;
             if ( $binding->{prepared_condition} ) {
                 ($applies) =
@@ -770,7 +775,7 @@ sub _keys {
     _fail( 'unknown_rule_option', "unknown member in $l" )
       if grep { !$a{$_} } keys %$v;
 }
-sub _id { defined( $_[0] ) && !ref( $_[0] ) && length( $_[0] ) > 0 }
+sub _id { defined( $_[0] ) && !ref( $_[0] ) && Selecto::RuleTest::kind($_[0]) eq 'text' && length( $_[0] ) > 0 }
 
 sub _positive {
     my ($v) = @_;
@@ -916,6 +921,27 @@ sub _envelope {
         outcomes    => $outcomes,
         obligations => $obligations
     };
+}
+
+sub _canonical_aliases {
+    my ($t) = @_;
+    $t->{type} = 'text' if $t->{op} eq 'type.is' && $t->{type} eq 'string';
+    _canonical_aliases($_) for @{ $t->{rules} // [] };
+    _canonical_aliases($t->{$_}) for grep { exists $t->{$_} } qw(rule test);
+}
+
+sub _test_defaults {
+    my ($test) = @_;
+    my %t = %$test;
+    $t{rules} = [map { _test_defaults($_) } @{$t{rules}}] if $t{rules};
+    $t{$_} = _test_defaults($t{$_}) for grep {exists $t{$_}} qw(rule test);
+    $t{flags} //= [] if $t{op} eq 'text.pattern';
+    $t{unit} //= 'unicode_scalar' if $t{op} eq 'text.length';
+    if ($t{op} eq 'number.range') {
+        $t{include_min} //= JSON::PP::true;
+        $t{include_max} //= JSON::PP::true;
+    }
+    return \%t;
 }
 
 sub _compiled_test {
@@ -1064,7 +1090,7 @@ sub explain {
                 stage             => $b->{subject}{scope},
                 operations        => [ @{ $b->{operations} } ],
                 enforcement       => $b->{enforcement},
-                test              => $d->{test},
+                test              => _test_defaults($d->{test}),
                 message           => $d->{message},
                 origin            => $self->{origins}{$id} // 'top-level',
                 host_requirements => [

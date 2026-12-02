@@ -403,22 +403,33 @@ sub preflight {
     }
     if ( $op eq 'collection.sum' && ref($value) eq 'ARRAY' ) {
         for (@$value) {
-            my ( $part, $found ) = at( $_, $prepared->{path} );
-            $class->preflight( { op => 'number.gt' }, $part, $found, $limits );
+            my ( $part, $found ) = _related_at( $_, $prepared->{path}, $limits, $work // \(my $local = 0) );
+            $class->preflight( { op => 'number.gt' }, $part, $found, $limits, $root, $work );
         }
     }
     if ( $op eq 'value.compare_path' ) {
-        my ( $related, $found ) = at( $root // {}, $prepared->{path} );
+        my ( $related, $found ) = _related_at( $root // {}, $prepared->{path}, $limits, $work // \(my $local = 0) );
         check_value( $related, $limits, $work ) if $work;
-        if ( $prepared->{test}{comparison} !~ /\A(?:eq|neq)\z/ ) {
+        if ( $prepared->{test}{comparison} !~ /\A(?:eq|neq)\z/
+            && _numeric_order($value, $related) ) {
             $class->preflight( { op => 'number.gt' },
-                $value, $present, $limits );
+                $value, $present, $limits, $root, $work );
             $class->preflight( { op => 'number.gt' },
-                $related, $found, $limits );
+                $related, $found, $limits, $root, $work );
         }
     }
     $class->preflight( $_, $value, $present, $limits, $root, $work )
       for @{ $prepared->{children} // [] };
+}
+
+# Only exact-number candidates enter numeric admission. Ordinary text ordering
+# is governed by the text limit, even if one string happens to look numeric.
+sub _numeric_order {
+    for (@_) {
+        return 0 unless defined($_) && !ref($_) && !JSON::PP::is_bool($_)
+            && (kind($_) eq 'number' || /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/);
+    }
+    return 1;
 }
 
 sub equal {
@@ -518,11 +529,13 @@ sub evaluate {
             $ok = $comparison eq 'eq' ? $same : !$same;
         }
         else {
-            my $left =
-              _related_number( $value, $limits, $work, $subject_path, $root );
-            my $right =
+            my $numeric = _numeric_order($value, $related);
+            my $left = $numeric ?
+              _related_number( $value, $limits, $work, $subject_path, $root )
+              : undef;
+            my $right = $numeric ?
               _related_number( $related, $limits, $work, $prepared->{path},
-                $root );
+                $root ) : undef;
             my $order;
             if ( defined($left) && defined($right) ) {
                 $order = $left->bcmp($right);

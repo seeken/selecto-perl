@@ -1,0 +1,61 @@
+package Selecto::PostgreSQL::RuleCandidates;
+use 5.034;
+use strict;
+use warnings;
+use Selecto::Error ();
+use JSON::PP ();
+use Selecto::Identifier ();
+
+sub _pending {
+    Selecto::Error->throw('required_data_rule_pending',
+        'PostgreSQL rules require protected ordinary scalar storage');
+}
+
+# Conservative protection also covers membership phantoms and writers that do
+# not follow the parent-lock protocol. Locks live until the owning transaction
+# ends. READ COMMITTED gives a waiter a fresh candidate after its predecessor.
+sub lock_relation {
+    my ($class, $adapter, $relation) = @_;
+    return unless $adapter->_transaction_open;
+    my $table = $adapter->quote_identifier(Selecto::Identifier::checked($relation));
+    $adapter->dbh->do("LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE");
+    return $table;
+}
+
+sub storage {
+    my ($class, $adapter, $command, $types) = @_;
+    _pending() unless $adapter->_transaction_open;
+    my $table = $class->lock_relation($adapter, $command->relation);
+    my $dbh = $adapter->dbh;
+    my ($safe) = $dbh->selectrow_array(q{
+        SELECT c.relkind = 'r'
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid)
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r WHERE r.ev_class=c.oid)
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated<>'')
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint f WHERE f.confrelid=c.oid AND f.contype='f' AND (f.confupdtype NOT IN ('a','r') OR f.confdeltype NOT IN ('a','r')))
+        FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass(CAST(? AS pg_catalog.text))
+    }, undef, $table);
+    _pending() unless $safe;
+    return $adapter->insert_admission_storage($command, $types);
+}
+
+sub project {
+    my ($class, $adapter, $command, $values) = @_;
+    # The trusted storage descriptors came from this transaction's catalog.
+    my $types = $adapter->{_selecto_rule_types}{$command->relation} // {};
+    my $storage = $class->storage($adapter, $command, $types);
+    my %projected = %$values;
+    for my $field (sort keys %$storage) {
+        next unless exists $values->{$field} && defined $values->{$field};
+        next if ref($values->{$field}) && !JSON::PP::is_bool($values->{$field});
+        my $value = $values->{$field};
+        $value = $value ? 1 : 0 if JSON::PP::is_bool($value);
+        my $cast = $storage->{$field}{cast};
+        ($projected{$field}) = $adapter->dbh->selectrow_array("SELECT CAST(? AS $cast)", undef, $value);
+        $projected{$field} = $projected{$field} ? JSON::PP::true : JSON::PP::false
+            if $types->{$field} eq 'boolean';
+    }
+    return \%projected;
+}
+1;

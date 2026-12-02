@@ -6,7 +6,10 @@ simple query constructor and `source.table` wire form refuse these declarations
 rather than silently ignoring their policies.
 Domain load lowers them into the same versioned rules artifact used by the pure
 and native evaluators. The new defaults are complete `candidate` invariants,
-insert/update/upsert, required enforcement, version 1. Delete is opt-in. A
+insert/update/upsert, required enforcement, version 1. Action inputs default to
+their action execution operation, including delete. An explicit mask excluding
+that operation, or a field mask with no writable operation, refuses with
+`rule_never_applies`. A
 passing check never grants write access. Declare write permissions separately.
 
 ```perl
@@ -78,8 +81,14 @@ A binding and its inline definition share `<field>.<check>` or
 `<action>.<input>.<check>`. Repeating a check needs explicit IDs:
 `[{gt => 0,id => 'minimum'},{gt => 5,id => 'preferred',enforcement => 'advisory'}]`.
 Named top-level rules/normalizers remain available for shared/versioned policy.
-Field normalizers use `<field>.normalize`, version 1. Normalize-only locations
-use a tautological presence-or-absence binding of that same name. Two different
+Field normalizers use `<field>.normalize`, version 1. Every normalized location
+has its own tautological presence-or-absence binding, even with sibling rules.
+Only that binding references the pipeline, at candidate (write fields) or
+action_input (inputs), independent of sibling stages and masks. Other stages do
+not replay it. Unavailable stages leave values unchanged and emit obligations.
+Repeated normalize DSL calls append steps; later write declarations preserve
+earlier rules. `type => 'string'` canonicalizes to `text`; IDs must be strings.
+`when` stays single-field; use canonical named conditions for multiple fields. Two different
 pipelines at the same `(stage,action,path)` reject at load; compose their steps
 in one pipeline. Equal pipelines run once, regardless of binding ID order.
 

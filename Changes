@@ -1,6 +1,11 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Apply Data Rules shape 2.1 review decisions: action-operation defaults,
+      independent location pipelines, string type alias canonicalization,
+      strict string IDs, bounded text comparisons and stable fluent builders.
+    - Admit protected PostgreSQL scalar and nested rule candidates using
+      transaction-held relation locks and actual scalar storage projection.
     - Lower field-local rules and normalizers at domain and portable contract
       compilation; add idiomatic DSL helpers, compiled fingerprints and explain.
     - Deprecate field validators as an alias for supported field rules. Refuse

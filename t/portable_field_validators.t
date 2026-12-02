@@ -115,11 +115,11 @@ subtest 'explicit INPUT rules retain submission-time refusal' => sub {
     my $n = domain();
     $n->{writes}{fields}{name}{normalize} = [ 'trim', 'uppercase' ];
     $n->{writes}{fields}{name}{rules} =
-      [ { pattern => '[A-Z]+', stage => 'input' } ];
+      [ { pattern => '[A-Z]+', stage => 'candidate' } ];
     is(
         compile( $n, { name => ' ab ' } )->{command}->assignments->{name},
-        'AB',
-        'short-form INPUT pipeline is lowered in raw portable compilation'
+        ' ab ',
+        'field pipeline remains candidate-stage intent during portable INPUT compilation'
     );
 };
 subtest 'unsupported declarations are refused even when unassigned' => sub {

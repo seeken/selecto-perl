@@ -129,8 +129,9 @@ for my $stage (qw(transaction evidence)) {
             normalizer => {id => 'trim', version => 1}, condition => {op => 'presence.absent'});
         $unavailable->{bindings}{rule}{subject}{scope} = $stage;
         $unavailable->{normalizers}{trim} = {version => 1, steps => [({op => 'text.trim', profile => 'ascii_v1'}) x 700]};
-        is(Selecto::DataRules->parse($unavailable)->evaluate(stage => $stage, subject => {value => 'a' x 4000})->{outcomes}[0]{code},
-            'evaluation_limit', "$enforcement unavailable $stage cannot conceal resource error");
+        my $pending = Selecto::DataRules->parse($unavailable)->evaluate(stage => $stage, subject => {value => 'a' x 4000});
+        is_deeply($pending->{values}, {value => 'a' x 4000}, "$enforcement unavailable $stage leaves pipeline untouched");
+        is_deeply($pending->{outcomes}, [], 'unavailable pipeline runs no steps');
     }
 }
 my $early_failure = dclone($normalizer);

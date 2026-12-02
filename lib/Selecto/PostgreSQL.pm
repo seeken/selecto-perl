@@ -1273,6 +1273,25 @@ sub _protect_collection_candidates {
     Selecto::Error->throw('required_data_rule_pending', 'transaction cannot protect complete collection candidates') unless $ok;
 }
 
+sub rule_lock_relation {
+    my ($self, $relation) = @_;
+    require Selecto::PostgreSQL::RuleCandidates;
+    return Selecto::PostgreSQL::RuleCandidates->lock_relation($self, $relation);
+}
+
+sub rule_candidate_storage {
+    my ($self, $command, $types) = @_;
+    require Selecto::PostgreSQL::RuleCandidates;
+    Selecto::PostgreSQL::RuleCandidates->storage($self, $command, $types);
+    $self->{_selecto_rule_types}{$command->relation} = {%$types};
+}
+
+sub rule_project_subject {
+    my ($self, @args) = @_;
+    require Selecto::PostgreSQL::RuleCandidates;
+    return Selecto::PostgreSQL::RuleCandidates->project($self, @args);
+}
+
 sub write_capabilities {
     return {
         %{ $_[0]->SUPER::write_capabilities },

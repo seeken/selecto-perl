@@ -207,13 +207,13 @@ sub _append_rule {
 
 sub normalize_field {
     my ( $self, $field, @steps ) = @_;
-    return $self->_list_path(
+    return $self->_append_list_path(
         [ 'writes', 'fields', _name( $field, 'field' ), 'normalize' ], @steps );
 }
 
 sub normalize_input {
     my ( $self, $action, $input, @steps ) = @_;
-    return $self->_list_path(
+    return $self->_append_list_path(
         [
             'actions', _name( $action, 'action' ),
             'inputs',  _name( $input,  'input' ),
@@ -269,10 +269,16 @@ sub _named_path {
     my ( $self, $path, $name, @config ) = @_;
     $name = _name( $name, 'entry' );
     my $target = $self->_hash_path($path);
-    $target->{$name} =
+    my $config =
       $path->[0] eq 'writes' || $path->[0] eq 'actions'
       ? _policy_config( $name, @config )
       : _config( $name, @config );
+    if ($path->[0] eq 'actions' || $path->[0] eq 'writes'
+        && ($path->[1] eq 'fields' || $path->[1] eq 'relationships')) {
+        $target->{$name} //= {};
+        _deep_merge_into($target->{$name}, $config, 1);
+    }
+    else { $target->{$name} = $config }
     return $self;
 }
 
@@ -298,6 +304,18 @@ sub _append_path {
       unless ref( $parent->{$key} ) eq 'ARRAY';
     push @{ $parent->{$key} },
       _clone( $value, $path->[0] eq 'writes' || $path->[0] eq 'actions' );
+    return $self;
+}
+
+sub _append_list_path {
+    my ($self, $path, @values) = @_;
+    @values = @{$values[0]} if @values == 1 && ref($values[0]) eq 'ARRAY';
+    my @parent = @$path;
+    my $key = pop @parent;
+    my $target = $self->_hash_path(\@parent);
+    $target->{$key} //= [];
+    Selecto::Error->throw('invalid_domain_overlay', "$key must be an array") unless ref($target->{$key}) eq 'ARRAY';
+    push @{$target->{$key}}, map {_clone($_)} @values;
     return $self;
 }
 
@@ -374,6 +392,10 @@ sub _deep_merge_into {
             && ref( $overlay->{$key} ) eq 'HASH' )
         {
             _deep_merge_into( $target->{$key}, $overlay->{$key}, $policy );
+        }
+        elsif ($policy && ($key eq 'rules' || $key eq 'normalize')
+            && ref($target->{$key}) eq 'ARRAY' && ref($overlay->{$key}) eq 'ARRAY') {
+            push @{$target->{$key}}, @{_clone($overlay->{$key}, $policy)};
         }
         else {
             $target->{$key} = _clone( $overlay->{$key}, $policy );

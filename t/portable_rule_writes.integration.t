@@ -187,7 +187,7 @@ subtest 'native empty-to-null normalization runs once before physical recheck' =
 })};
 subtest 'unavailable native evidence still exposes shared normalizer resources' => sub {memory(sub {
     my ($db, $adapter, $mutations) = @_;
-    for my $stage (qw(evidence transaction)) {
+    for my $stage (qw(transaction)) {
         my $raw = flat(rules([$stage, 'reference', {op => 'presence.required'},
             {enforcement => 'advisory', condition => {op => 'presence.absent'}}]));
         $raw->{rules}{normalizers}{trim} = {version => 1, steps => [({op => 'text.trim', profile => 'ascii_v1'}) x 700]};

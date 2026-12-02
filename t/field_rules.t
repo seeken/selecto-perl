@@ -161,8 +161,8 @@ my $optional = domain(
 
 for my $subject ( {}, { email => undef } ) {
     is( evaluate( $optional, $subject )->{disposition},
-        'not_applicable',
-        'missing/null skips normalizers and condition decides' );
+        'passed',
+        'missing/null skips pipeline; generated location binding still applies' );
 }
 is( failcode( evaluate( $optional, { email => 42 } ) ),
     'normalization_error', 'normalizer type failure uses normalization_error' );
