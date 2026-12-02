@@ -372,10 +372,10 @@ print $@->code, "\n";                                  # cardinality_mismatch
 `perldoc Selecto::Action` covers inputs, variants, bulk targets and
 single-use grants for confirm-then-execute flows.
 
-Domains can also declare all 27 portable DataRules operators and six text
+Domains can also declare all 29 portable Data Rules operators and six text
 normalizers. Public writes and collection actions evaluate actual prospective
 stored candidates before dispatch. See [native rule admission](docs/data-rules-native.md)
-for input boundaries, resource limits and explicit SQLite refusals.
+for input boundaries and resource limits. Start with [field-local Perl authoring](docs/field-rules-authoring.md) and the [protocol guide](https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md).
 
 ### Errors
 
@@ -825,3 +825,17 @@ publication and response encoding; see [Explorer planning](docs/explorer-query.m
 
 See [SPA wire](docs/spa-wire.md) for governed SPA queries, exports and row refresh, and the optional Components workflow bridge.
 Added declared transaction-local database row-policy context for PostgreSQL reads, streams and governed writes; unsupported adapters refuse context. See docs/db_context.md.
+
+### Field-local Data Rules
+
+```perl
+writes => { fields => { quantity => {
+    insertable => JSON::PP::true, updatable => JSON::PP::true,
+    rules => [{gt => 0, message => 'Use a positive quantity.'}]
+}}}
+```
+
+Defaults are candidate stage and required enforcement. Authored messages apply
+only to failed outcomes; evaluation errors retain the stable code's default
+message. Deprecated supported validators lower to rules; writes.validations,
+list constraints and field constraints refuse at load with replacement guidance.

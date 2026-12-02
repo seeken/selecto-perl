@@ -6136,6 +6136,35 @@ support the modes; DuckDB refuses host-bound writes as C<write_capability_missin
 Domains without these modes retain their existing timestamp behavior.
 See F<docs/saved-views-governance.md>, L<Selecto::Write> and L<Selecto::Engine>.
 
+=head2 Field-local Data Rules
+
+  writes => {fields => {quantity => {
+      insertable => JSON::PP::true, updatable => JSON::PP::true,
+      rules => [{gt => 0, message => 'Use a positive quantity.'}]
+  }}}
+
+Declare C<normalize> and C<rules> on write fields or action inputs, and C<rules>
+on writable relationships. C<Selecto::Domain::DSL> also provides C<field_rule>,
+C<relationship_rule>, C<input_rule>, C<normalize_field> and C<normalize_input>.
+Load lowers them into one artifact. Write rules default to complete candidate
+state, insert/update/upsert, required enforcement and version 1. Action inputs
+use their action's execution operation. Rules grant no write authority.
+
+Authored messages apply only to failed outcomes. Evaluation errors use their
+stable code's default message; pass/skip messages are null. A required pending
+obligation blocks execution. Advisory ordinary failures remain visible;
+resource errors always block.
+
+C<writes.validations>, list-form C<writes.constraints> and field C<constraints>
+refuse at load: use field or relationship C<rules>. Supported deprecated
+C<validators> lower into the same rules; unsupported aliases refuse with named
+replacements such as C<equals_field>, C<when> and C<compare_field>.
+
+See F<docs/field-rules-authoring.md> and the
+L<protocol authoring guide|https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md>
+for normalization, conditions, canonical named bindings and fifteen checked
+synthetic scenarios, including the limits of pure rules.
+
 =head2 Other sections
 
 =over 4

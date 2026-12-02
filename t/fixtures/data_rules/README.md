@@ -1,11 +1,11 @@
-# Synthetic data-rule fixtures
+# Synthetic Data Rules fixtures
 
-These three independently authored fixtures are byte-for-byte snapshots of
-`selecto-protocol/spec/fixtures/rules/` from the workspace inspected at protocol
-HEAD `52376622b225acfc78dce006b5c1160bc22deae4`.
+The JSON files are byte-identical copies of `spec/fixtures/rules/*.json` and
+`spec/fixtures/data-rules/authoring-guide.cases.json` at protocol commit
+`bf421944d2f55012cb8f87f8ecfd7017ceea4653`.
 
-They keep the distribution's data-rule tests independent of sibling checkouts.
-The shared protocol remains authoritative; refresh all three together when its
-baseline changes. `SELECTO_DATA_RULE_FIXTURES` can explicitly select another
-fixture directory for protocol compatibility checks. No provider data or
-protected standards are included.
+The protocol owns these inputs and expected outcomes. Keep every copy in sync.
+`t/data_rules_fixture_sync.t` checks bytes when `SELECTO_PROTOCOL_PATH` or the
+sibling protocol checkout exists; otherwise it skips with an explicit reason.
+`SELECTO_DATA_RULE_FIXTURES` selects another rules directory for compatibility
+checks. All data is independently authored and synthetic.

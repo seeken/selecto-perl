@@ -571,3 +571,10 @@ t/pg_rule_candidates_live.t
 t/review_write_flags.t
 t/shared_case_parity.t
 t/fixtures/shared_case_parity_inputs_v1.json
+t/data_rules_authoring_guide.t
+t/data_rules_fixture_sync.t
+t/fixtures/data_rules/authoring-guide.cases.json
+t/fixtures/data_rules/baseline.compiled.json
+t/fixtures/data_rules/refusals.cases.json
+t/fixtures/data_rules/result.cases.json
+t/fixtures/data_rules/shape.cases.json
