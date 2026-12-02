@@ -1,6 +1,13 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Change telemetry observer callbacks to immutable Record objects with
+      accessors and fresh-copy to_hash/attributes/events/links methods. Preserve
+      telemetry.v1 wire records and the read-only audit hash API. Use weak
+      copy-on-write snapshots so discarded observations require no deep freeze.
+      Update the optional SDK bridge and corpus consumer; reduce redundant SDK
+      attribute updates and reuse active SDK parent contexts. Classify simple
+      field projections without allocating recursive shape walkers.
     - Add telemetry.v1 immutable observer hooks, local W3C context propagation,
       independent value-free read audit, native read/stream/write instrumentation,
       API/Explorer boundaries, optional OpenTelemetry bridge and corpus adapter.

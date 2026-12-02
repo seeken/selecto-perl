@@ -63,4 +63,22 @@ ok(
     !exists( $INC{'OpenTelemetry/Exporter/OTLP.pm'} ),
     'bridge does not load network exporter'
 );
+# Diffed terminal updates must retain starts and overwrite changed values.
+$t->run(cache_lookup => {shape => 'detail'}, sub {
+    $_[0]->shape('aggregate');
+    $_[0]->cache('hit');
+    $_[0]->fail(outcome => 'timeout', type => 'timeout', budget_exhausted => 1);
+});
+my $last = $processor->ended->[-1];
+is($last->attributes->{'selecto.query.shape'}, 'aggregate', 'SDK overwrites changed start attribute');
+is($last->attributes->{'selecto.outcome'}, 'timeout', 'SDK adds terminal attribute');
+ok($last->attributes->{'selecto.budget.exhausted'}, 'SDK preserves boolean update');
+is($last->attributes->{'selecto.surface'}, 'library', 'SDK retains unchanged start attribute');
+ok($last->status->is_error, 'SDK retains bounded error status');
+my @events = $last->events;
+is(scalar @events, 1, 'SDK retains cache event');
+is_deeply($bridge->{spans}, {}, 'ended SDK span references released');
+is_deeply($bridge->{contexts}, {}, 'cached SDK parent contexts released');
+is_deeply($bridge->{attributes}, {}, 'start attribute maps released');
+isa_ok($metrics[0], 'Selecto::Telemetry::Record', 'host metric callback uses immutable records');
 done_testing;

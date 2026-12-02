@@ -111,7 +111,7 @@ sub _capture {
             ? (
                 observer => sub {
                     die 'observer failure' if $stub->{observer_throws};
-                    my $r = dclone( $_[0] );
+                    my $r = $_[0]->to_hash;
                     if ( $r->{record_type} eq 'span' ) {
                         $spans{ $r->{span_id} } = $r;
                     }
@@ -379,6 +379,7 @@ sub _capture {
                     category => 'internal',
                     type     => 'internal'
                 ) if $end eq 'error';
+                $span->_writable if $span->{snapshot_guard};
                 $span->{record}{attributes}{'selecto.outcome'} = 'cancelled'
                   if $end eq 'cancelled';
                 $span->finish(

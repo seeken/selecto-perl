@@ -10,7 +10,8 @@ use Selecto::Telemetry;
 my $telemetry = Selecto::Telemetry->new(
     observer => sub {
         my ($record, $phase) = @_;
-        # Immutable snapshot; enqueue locally. phase is start/stop/exception
+        # Immutable record object; retain it or enqueue $record->to_hash.
+        # phase is start/stop/exception (or metric for measurements).
         # for spans, metric for measurements. Never serialize arbitrary inputs.
     },
     audit => sub { my ($audit_record) = @_; },
@@ -35,11 +36,41 @@ count delivered rows rather than the count scalar. Write affected rows never
 increment read counters. Compiler render-cache hits still execute a database
 query: they are not result-cache hits and are not mislabeled as such.
 
-The observer receives closed `telemetry-record.v1` span/metric snapshots.
+The observer receives immutable `Selecto::Telemetry::Record` objects. Their
+`to_hash` representation is the closed `telemetry-record.v1` span/metric schema.
+This is a pre-release breaking change from hash-reference callbacks:
+
+```perl
+# Before: $record->{name}, $record->{attributes}{'selecto.outcome'}
+my $name = $record->name;
+my $outcome = $record->attribute('selecto.outcome');
+my $attributes = $record->attributes; # fresh detached hash
+my $wire = $record->to_hash;          # fresh detached complete hash
+```
+
+Scalar accessors are `record_type`, `role`, `name`, `kind`, `trace_id`, `span_id`,
+`parent_span_id`, `state`, `status`, `start_time_unix_seconds`, `duration_seconds`,
+`instrument`, `unit`, and `value`. `attributes`, `events`, `links`, `attribute($key)`
+and `to_hash` detach referenced values, including JSON boolean referents, on every
+call. An absent field returns `undef`. Getters have no setters; modifying a getter
+result cannot change the record, any other observer, or the library. To serialize
+or persist a record, encode `to_hash`; `Storable::dclone($record)` and direct JSON
+encoding of the object are no longer supported. The optional bridge's `metric`
+callback receives the same Record object and uses these accessors too.
+
+The object uses a blessed closure to keep its storage private. A span keeps only
+a weak reference to its current snapshot. Every span record mutation detaches the
+producer's record first if that snapshot remains live, including mutation from
+inside a reentrant observer. Thus retained starts stay unchanged while discarded
+snapshots require no copying or recursive freezing. Fresh metric records transfer
+ownership to their snapshot after allowlist projection. Audit callbacks retain
+their existing deeply read-only hash API.
+
 A start has `state: open`; exactly one observable terminal record has
 `state: ended`. Raised failures use the second callback argument `exception`;
 returned failures use `stop`. Portable span records intentionally do not carry
-raw exceptions. Open snapshots and nested arrays/hashes cannot be modified.
+raw exceptions. Open snapshots remain unchanged; nested arrays/hashes returned
+by getters are disposable copies.
 Observer failures are isolated, including an observer that throws on every call.
 An observer can collect starts by span ID and replace them with terminal records.
 Metrics are independent of sampled traces, and contain only bounded dimensions.

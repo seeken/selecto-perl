@@ -532,13 +532,17 @@ lib/Selecto/Telemetry.pm
 lib/Selecto/Telemetry/Engine.pm
 lib/Selecto/Telemetry/HTTP.pm
 lib/Selecto/Telemetry/OpenTelemetry.pm
+lib/Selecto/Telemetry/Record.pm
 lib/Selecto/Telemetry/Projection.pm
 lib/Selecto/Telemetry/SQLProof.pm
 lib/Selecto/Telemetry/Stream.pm
 script/lib/Selecto/Telemetry/Corpus.pm
 script/telemetry-benchmark
+script/telemetry-observer-benchmark
 script/telemetry-observations
+script/telemetry-sdk-benchmark
 t/telemetry.t
+t/telemetry_snapshot.t
 t/telemetry_corpus.t
 t/telemetry_otel.t
 t/telemetry_surfaces.t
