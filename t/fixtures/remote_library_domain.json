@@ -1,0 +1,270 @@
+{
+  "schema_version": 1,
+  "domain_version": "1",
+  "name": "HTTP library fixture",
+  "source": {
+    "source_table": "remote_library_items",
+    "primary_key": "id",
+    "tenant_field": "tenant_id",
+    "fields": [
+      "id",
+      "tenant_id",
+      "name",
+      "region",
+      "day",
+      "secret",
+      "no_filter",
+      "no_sort",
+      "no_group"
+    ],
+    "columns": {
+      "id": {
+        "type": "integer"
+      },
+      "tenant_id": {
+        "type": "integer",
+        "internal": true
+      },
+      "name": {
+        "type": "string"
+      },
+      "region": {
+        "type": "string"
+      },
+      "day": {
+        "type": "date"
+      },
+      "secret": {
+        "type": "string",
+        "hidden": true
+      },
+      "no_filter": {
+        "type": "string",
+        "filterable": false
+      },
+      "no_sort": {
+        "type": "string",
+        "sortable": false
+      },
+      "no_group": {
+        "type": "string",
+        "groupable": false
+      }
+    },
+    "associations": {
+      "orders": {
+        "queryable": "orders",
+        "field": "orders",
+        "owner_key": "id",
+        "related_key": "item_id",
+        "cardinality": "many"
+      }
+    }
+  },
+  "schemas": {
+    "orders": {
+      "source_table": "remote_library_orders",
+      "primary_key": "id",
+      "fields": [
+        "id",
+        "item_id",
+        "total"
+      ],
+      "columns": {
+        "id": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "associations": {}
+    }
+  },
+  "joins": {
+    "orders": {
+      "type": "left"
+    }
+  },
+  "query_library": {
+    "projections": {
+      "identity": {
+        "fields": [
+          "id",
+          "name"
+        ]
+      },
+      "extra": {
+        "fields": [
+          "region"
+        ]
+      },
+      "private": {
+        "fields": [
+          "secret"
+        ]
+      },
+      "with_orders": {
+        "fields": [
+          "id"
+        ],
+        "associations": [
+          {
+            "name": "orders",
+            "fields": [
+              "total"
+            ]
+          }
+        ]
+      },
+      "composed_orders": {
+        "projections": [
+          "with_orders"
+        ]
+      }
+    },
+    "segments": {
+      "minimum": {
+        "parameters": {
+          "min": {
+            "type": "integer",
+            "default": 2
+          }
+        },
+        "filters": [
+          [
+            "gte",
+            "id",
+            [
+              "param",
+              "min"
+            ]
+          ]
+        ]
+      },
+      "probe": {
+        "parameters": {
+          "needle": {
+            "type": "string",
+            "default": "x"
+          }
+        },
+        "filters": [
+          [
+            "eq",
+            "no_filter",
+            [
+              "param",
+              "needle"
+            ]
+          ]
+        ]
+      },
+      "noop": {
+        "filters": []
+      },
+      "required_minimum": {
+        "parameters": {
+          "min": {
+            "type": "integer",
+            "required": true
+          }
+        },
+        "filters": [
+          [
+            "gte",
+            "id",
+            [
+              "param",
+              "min"
+            ]
+          ]
+        ]
+      },
+      "composite_minimum": {
+        "segments": [
+          "minimum"
+        ]
+      },
+      "north": {
+        "filters": [
+          [
+            "eq",
+            "region",
+            "North"
+          ]
+        ]
+      },
+      "south": {
+        "filters": [
+          [
+            "eq",
+            "region",
+            "South"
+          ]
+        ]
+      },
+      "region_probe": {
+        "parameters": {
+          "region": {
+            "type": "string",
+            "default": "North"
+          }
+        },
+        "filters": [
+          [
+            "eq",
+            "region",
+            [
+              "param",
+              "region"
+            ]
+          ]
+        ]
+      }
+    },
+    "orderings": {
+      "descending": {
+        "order_by": [
+          [
+            "id",
+            "desc"
+          ]
+        ]
+      },
+      "denied": {
+        "order_by": [
+          [
+            "no_sort",
+            "asc"
+          ]
+        ]
+      }
+    },
+    "views": {
+      "directory": {
+        "projection": "identity",
+        "segments": [
+          "minimum"
+        ],
+        "ordering": "descending"
+      },
+      "private": {
+        "projection": "private"
+      },
+      "southern": {
+        "projection": "identity",
+        "segments": [
+          "south"
+        ],
+        "ordering": "descending"
+      },
+      "orders_view": {
+        "projection": "composed_orders"
+      }
+    }
+  }
+}

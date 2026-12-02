@@ -105,7 +105,7 @@ sub exercise {
         ['oversized page', sub { $_[0]{query}{limit} = 11 }, 422, 'invalid_query'],
         ['unknown protocol', sub { $_[0]{format_version} = 2 }, 400, 'unsupported_protocol_version'],
         ['text protocol', sub { $_[0]{format_version} = '1' }, 400, 'unsupported_protocol_version'],
-        ['unsupported aggregate', sub { $_[0]{query}{group_by} = ['name'] }, 501, 'operation_unsupported'],
+        ['ungrouped selection', sub { $_[0]{query}{group_by} = ['name'] }, 422, 'invalid_query'],
         ['duplicate alias', sub { $_[0]{query}{select} = [{field => 'id', alias => 'x'}, {field => 'name', alias => 'x'}] }, 422, 'invalid_query'],
         ['malformed ordering', sub { $_[0]{query}{order_by} = {} }, 422, 'invalid_query'],
     ) {

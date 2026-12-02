@@ -581,3 +581,6 @@ t/fixtures/data_rules/shape.cases.json
 t/wrapped_driver_errors.t
 lib/Selecto/DieScope.pm
 t/die_scope.t
+t/fixtures/remote_library_domain.json
+t/fixtures/remote_library_http.json
+t/remote_library_http.t
