@@ -816,3 +816,7 @@ unknown codes remain exact strings. Blessed host exceptions propagate after
 cleanup, so rethrow application cancellation objects unchanged. Transactions
 roll back after a caught operation failure, close their streams before teardown,
 and reject use of the callback's engine after that scope ends.
+
+Explorer also provides transport-neutral `prepare` and `execute_prepared` methods
+for MCP and other trusted hosts. They share HTTP's normalizer, planner, features
+publication and response encoding; see [Explorer planning](docs/explorer-query.md#transport-neutral-planning-for-mcp).

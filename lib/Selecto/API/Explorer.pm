@@ -131,6 +131,9 @@ has nested_detail => undef;
 # refuses with 429 export_busy. Without a guard, exports run as before.
 has export_guard => undef;
 
+# Trusted caller publication policy. Missing paths are withheld; roles only narrow.
+has field_policy => undef;
+
 # Trusted engine limits (Selecto::Limits) for the handler and the
 # remote_query.v1 routes.
 has engine_limits => sub { Selecto::Limits->new };
@@ -523,6 +526,9 @@ sub features ( $self, $engine ) {
     delete $limits{max_count_rows} unless $supports->{count_exact};
     my $library =
       eval { Selecto::QueryLibrary->definitions( $domain, 'segments' ) } // {};
+    if (defined $self->field_policy) {
+        $library = {map {$_ => $library->{$_}} grep {$self->_public_segment($domain,$library,$_)} keys %$library};
+    }
     my @segments = map {
         my $parameters =
              ref( $library->{$_} ) eq 'HASH'
@@ -595,6 +601,36 @@ sub features ( $self, $engine ) {
     return $document;
 }
 
+# A caller-filtered publication must not reveal segment names/parameters that
+# refer to withheld fields. Inspect authored data only; never execute a segment.
+sub _public_segment ($self, $domain, $library, $name, $seen = undef) {
+    $seen //= {};
+    return 0 if $seen->{$name}++ || !exists $library->{$name};
+    my $visit;
+    $visit = sub ($node) {
+        return 1 unless ref($node);
+        if (ref($node) eq 'ARRAY') {
+            if (@$node > 1 && !ref($node->[0]) && !ref($node->[1]) && defined($node->[1])) {
+                my $field = $node->[1];
+                if (eval {$domain->resolve($field); 1}) {
+                    return 0 unless $domain->field_is_public($field) && exists $self->field_policy->{$field};
+                }
+            }
+            return !(grep {!$visit->($_)} @$node);
+        }
+        return !(grep {!$visit->($_)} values %$node) if ref($node) eq 'HASH';
+        return 1;
+    };
+    my $spec = $library->{$name};
+    return 0 unless $visit->($spec);
+    my @children = (@{$spec->{segments} // []},
+        map {@{$_->{segments} // []}} @{$spec->{segment_groups} // []});
+    for my $child (@children) {
+        return 0 unless $self->_public_segment($domain,$library,$child,{%$seen});
+    }
+    return 1;
+}
+
 sub _supports ( $self, $engine ) {
     my %supports = map { ( $_ => 1 ) } @SUPPORT_FLAGS;
     $supports{count_exact} = $self->count_exact ? 1 : 0;
@@ -658,6 +694,7 @@ sub _catalogue ( $self, $domain, $supports, $path = undef ) {
     for my $candidate (@candidates) {
         my ( $path, $kind, $association, $declared ) = @$candidate;
         next unless $domain->field_is_public($path);
+        next if defined($self->field_policy) && !exists($self->field_policy->{$path});
         my $type = _canonical_type($declared);
         next unless defined $type;
         my $metadata = $domain->field_metadata($path);
@@ -666,6 +703,9 @@ sub _catalogue ( $self, $domain, $supports, $path = undef ) {
             my ($key) = grep { exists $metadata->{$_} } ( $flag, "$flag?" );
             ( $flag => defined($key) ? ( $metadata->{$key} ? 1 : 0 ) : 1 );
         } qw(selectable sortable filterable groupable);
+        if (my $policy = ($self->field_policy // {})->{$path}) {
+            $role{$_} &&= $policy->{$_} for grep { exists $policy->{$_} } keys %role;
+        }
         if ( $kind eq 'many' ) {
 
             # A to-many field is read only inside a collection selection: it
@@ -715,6 +755,12 @@ sub _catalogue ( $self, $domain, $supports, $path = undef ) {
             )
           ]
           : [qw(count count_distinct min max)];
+        if (my $policy = ($self->field_policy // {})->{$path}) {
+            if (exists $policy->{aggregates}) {
+                my %allowed = map {$_=>1} @{$policy->{aggregates}};
+                $entry->{aggregates} = [grep {$allowed{$_}} @{$entry->{aggregates}}];
+            }
+        }
         my $grouping = $role{groupable} && $kind ne 'many';
         $entry->{group_formats} =
              $grouping
@@ -758,7 +804,7 @@ sub _retargets ( $self, $domain, $supports ) {
     my $config  = $domain->retarget_config // {};
     my $targets = $config->{targets}       // {};
     return [
-        map {
+        grep { @{$_->{fields}} } map {
             my $path      = $_;
             my $catalogue = $self->_catalogue( $domain, $supports, $path );
             {
@@ -800,7 +846,17 @@ sub _public_field ($entry) {
     };
 }
 
+# Transport-neutral admission and planning. No SQL is executed here. The
+# prepared value is request-local and contains the trusted engine; never cache it.
+sub prepare ( $self, $engine, $body ) {
+    return $self->_prepare($engine, {body => $body, content_type => 'application/json', accept => 'application/json'});
+}
+
 sub _query_response ( $self, $engine, $request ) {
+    return $self->execute_prepared($self->_prepare($engine, $request));
+}
+
+sub _prepare ( $self, $engine, $request ) {
     my $body = $request->{body};
 
     # 1. Media type, before the body is read: application/json, with at most
@@ -883,6 +939,10 @@ sub _query_response ( $self, $engine, $request ) {
     }
     $self->_field_prepass( $context, $query );
     $self->_check_conversions( $context, $query );
+    if (defined($self->field_policy) && ref($query->{segments}) eq 'ARRAY') {
+        my %public = map {$_->{name}=>1} @{$features->{query_library}{segments}};
+        _reject('invalid_query') if grep {!$public{$_}} @{$query->{segments}};
+    }
     my $plan = $self->_plan( $context, $query );
     my $format;
     if ( $plan->{export} ) {
@@ -894,6 +954,32 @@ sub _query_response ( $self, $engine, $request ) {
         _reject('operation_unsupported')
           unless grep { $_ eq $format } @{ $context->{supports}{export} };
     }
+    # Resolve parameterized segments now, including unknown names and required
+    # parameter errors. Applying a segment constructs intent and performs no IO.
+    my $segmented = Selecto::QueryLibrary->apply_segments($engine->domain,
+        $engine->query, $plan->{segments}, $plan->{parameters});
+    my $normalized = $JSON->decode($JSON->encode($body));
+    my $q = $normalized->{query};
+    $q->{$_} = $plan->{$_} for qw(limit offset row_format count);
+    $q->{timezone} = $plan->{zone};
+    $q->{$_} = _bool($plan->{$_}) for qw(rollup cube complete);
+    $q->{filters} //= [];
+    $q->{order_by} //= [];
+    $q->{segments} //= [];
+    $q->{parameters} //= {};
+    $q->{export} //= undef;
+    $normalized->{domain} = {fingerprint => _fingerprint($engine)};
+    $normalized->{features} = {revision => $features->{revision}};
+    return {context => $context, plan => $plan, format => $format,
+        request => $request, normalized_request => $normalized};
+}
+
+# Uses exactly the plan admitted by prepare; response bytes match HTTP.
+sub execute_prepared ( $self, $prepared ) {
+    my ($context, $plan, $format, $request) = @{$prepared}{qw(context plan format request)};
+    my $engine = $context->{engine};
+    my $features = $context->{features};
+    my $body = $request->{body};
     return $self->_guarded_export( $context, $plan, $format, $request )
       if $plan->{export} && $self->export_guard;
     my $result = $self->_execute( $context, $plan );
@@ -1009,7 +1095,7 @@ sub _field_prepass ( $self, $context, $query ) {
         return if $catalogue->{by_path}{$path};
         my $exists = eval { $domain->resolve($path); 1 };
         _reject(
-            $exists && !$domain->field_is_public($path)
+            $exists && (!$domain->field_is_public($path) || defined($self->field_policy) && !exists($self->field_policy->{$path}))
             ? 'hidden_field'
             : 'invalid_field'
         );
@@ -3084,6 +3170,10 @@ sub _copy_scalar ( $value, $type ) {
 
 # ---- envelopes and errors ----
 
+sub error_response ( $self, $error, $body = undef ) {
+    return $self->_error_response($error, {body => $body});
+}
+
 sub _error_response ( $self, $error, $request ) {
     my $code = blessed($error)
       && $error->isa('Selecto::Error') ? $error->code : 'internal_failure';
@@ -3106,6 +3196,10 @@ sub _error_response ( $self, $error, $request ) {
             details => {}
         }
     };
+    if (blessed($error) && $error->isa('Selecto::Error')
+        && defined($error->details->{path}) && !ref($error->details->{path})) {
+        $body->{error}{details}{path} = $error->details->{path};
+    }
     my $id =
       ref($request) eq 'HASH' && ref( $request->{body} ) eq 'HASH'
       ? $request->{body}{request_id}

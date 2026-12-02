@@ -1,6 +1,8 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Expose transport-neutral Explorer prepare/execute_prepared shared by HTTP
+      and MCP, safe error mapping and caller-filtered feature/role publication.
     - Add telemetry.v1 immutable observer hooks, local W3C context propagation,
       independent value-free read audit, native read/stream/write instrumentation,
       API/Explorer boundaries, optional OpenTelemetry bridge and corpus adapter.

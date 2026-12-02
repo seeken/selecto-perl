@@ -16,4 +16,13 @@ else
   export PERL5LIB="$perl_paths"
 fi
 
+selecto_test_perl=$(mise which perl)
+export PATH="$(dirname "$selecto_test_perl"):$PATH"
+
+# prove's installed shebang may point at the system Perl on macOS.
+if [ "${1:-}" = prove ]; then
+  shift
+  selecto_test_perl=$(mise which perl)
+  exec "$selecto_test_perl" "$(dirname "$selecto_test_perl")/prove" --exec "$selecto_test_perl" "$@"
+fi
 exec "$@"

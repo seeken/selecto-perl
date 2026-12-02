@@ -249,3 +249,25 @@ retarget intent, pivot options/resolved axis and measure ids, and
 `subtotal_position: before` plus its ordinary page offset/limit and measure
 orders. It should stop rejecting those four representable views. Native display
 labels and continued parent headers remain presentation concerns.
+
+## Transport-neutral planning for MCP
+
+`prepare($trusted_engine, $decoded_body)` runs the same admission, field catalogue,
+normalizer and planner as HTTP, resolves segment parameters, and returns a
+request-local prepared value with `normalized_request`. It performs no data IO.
+`execute_prepared($prepared)` returns the same status, headers and exact response
+bytes as HTTP. HTTP itself uses these methods. Never serialize or cache the
+prepared value: it contains the trusted engine and private plan.
+
+An optional trusted `field_policy` maps allowed native field paths to narrowing
+role flags (`selectable`, `filterable`, `sortable`, `groupable`) and optional
+`aggregates` lists. Omitted paths are withheld. Features, defaults, collections,
+retarget catalogues and query admission apply the policy together. Private segment
+references disappear from caller-filtered discovery. The authorized document's
+revision covers these changes. HTTP hosts and MCP can reuse one configured
+Explorer; MCP narrows a request-local copy, preserving the original instance.
+
+`error_response($error, $body)` exposes the canonical safe Explorer error mapping
+without simulating an HTTP request. It retains a safe scalar diagnostic `path`
+when provided and excludes private exception details. MCP uses its own SERVER
+span and keeps `selecto.surface=mcp` throughout native execution.

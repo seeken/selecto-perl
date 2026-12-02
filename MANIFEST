@@ -542,3 +542,4 @@ t/telemetry.t
 t/telemetry_corpus.t
 t/telemetry_otel.t
 t/telemetry_surfaces.t
+t/api_explorer_mcp.t
