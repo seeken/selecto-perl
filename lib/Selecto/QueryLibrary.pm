@@ -230,7 +230,7 @@ sub normalize_parameters_for_selection {
 }
 
 sub projection_fields {
-    my ( $class, $domain, $projection_ids, $limits ) = @_;
+    my ( $class, $domain, $projection_ids, $limits, %options ) = @_;
     my $context = _resolution($limits);
     _names( $context, $projection_ids, 'projection selection' )
       if ref($projection_ids) eq 'ARRAY';
@@ -243,6 +243,9 @@ sub projection_fields {
     my ( %seen, @fields );
     for my $id (@ids) {
         my $resolved = _resolve_projection( $library, $id, [], $context );
+        Selecto::Error->throw( 'unsupported_feature',
+            'association projections require a collection profile' )
+          if $options{scalar_only} && @{ $resolved->{associations} };
         _work( $context, scalar( @{ $resolved->{fields} } ) );
         push @fields, grep { !$seen{$_}++ } @{ $resolved->{fields} };
     }

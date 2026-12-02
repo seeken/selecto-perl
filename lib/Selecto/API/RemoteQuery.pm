@@ -191,6 +191,7 @@ sub _request_schema ($self) {
         type                 => 'object',
         additionalProperties => JSON::PP::false,
         oneOf => [ map { { required => [$_] } } qw(select projection view) ],
+        not => { required => [qw(ordering order_by)] },
         properties => {
             select => {
                 type     => 'array',
@@ -416,7 +417,7 @@ sub query ( $self, $engine, $body ) {
         for (@names) { $name->($_); _reject('invalid_query') if $seen{$_}++; }
         $selections =
           Selecto::QueryLibrary->projection_fields( $engine->domain, \@names,
-            $self->limits );
+            $self->limits, scalar_only => 1 );
     }
     _reject('invalid_query')
       unless ref($selections) eq 'ARRAY'
@@ -438,7 +439,11 @@ sub query ( $self, $engine, $body ) {
             if ( exists $segment->{parameters} ) {
                 _reject('invalid_query')
                   unless ref( $segment->{parameters} ) eq 'HASH';
+                my $specs = Selecto::QueryLibrary->parameter_specs(
+                    $engine->domain, segments => [ $segment->{name} ],
+                    limits => $self->limits );
                 for my $key ( keys %{ $segment->{parameters} } ) {
+                    _reject('invalid_query') unless exists $specs->{$key};
                     _reject('invalid_query')
                       if exists( $parameters->{$key} )
                       && JSON::PP->new->canonical->allow_nonref->encode(
@@ -576,6 +581,8 @@ sub query ( $self, $engine, $body ) {
     # for grouped rows. Never add an ungrouped root key to grouped SQL.
     for my $order (@orders) {
         _object( $order, [qw(field direction)], 'invalid_query' );
+        _reject('invalid_query')
+          if exists( $order->{direction} ) && !defined( $order->{direction} );
         _reject('invalid_query')
           if @$groups && !$groups{ $order->{field} // '' };
     }
@@ -823,6 +830,12 @@ pages use the same bounded native execution as
 HTMX explorers. Unsupported richer wire intent is refused before execution.
 Full domain publication is disabled by default. The existing bare API remains
 available for its existing clients. No profile certification is implied.
+
+=head2 Grouped pages
+
+Stable offset pages order by the complete group tuple. Every grouped field must
+therefore be both groupable and sortable; a nonsortable tuple returns HTTP 422
+C<invalid_field>. This is the bounded scalar profile's pagination requirement.
 
 =head2 Named reads
 

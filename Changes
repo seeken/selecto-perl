@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Validate segment-local parameter ownership, refuse association projections
+      with 501, reject null ordering directions, and publish exclusive ordering.
+      Assert remote error codes over HTTP and document sortable grouped pages.
     - Admit governed remote-query projections, views, segments with typed
       parameters, named ordering and scalar grouping. Keep native field-role
       and tenant checks, and stable bounded detail/group pages.

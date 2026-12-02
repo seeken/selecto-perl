@@ -51,10 +51,44 @@
         "groupable": false
       }
     },
-    "associations": {}
+    "associations": {
+      "orders": {
+        "queryable": "orders",
+        "field": "orders",
+        "owner_key": "id",
+        "related_key": "item_id",
+        "cardinality": "many"
+      }
+    }
   },
-  "schemas": {},
-  "joins": {},
+  "schemas": {
+    "orders": {
+      "source_table": "remote_library_orders",
+      "primary_key": "id",
+      "fields": [
+        "id",
+        "item_id",
+        "total"
+      ],
+      "columns": {
+        "id": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "associations": {}
+    }
+  },
+  "joins": {
+    "orders": {
+      "type": "left"
+    }
+  },
   "query_library": {
     "projections": {
       "identity": {
@@ -71,6 +105,24 @@
       "private": {
         "fields": [
           "secret"
+        ]
+      },
+      "with_orders": {
+        "fields": [
+          "id"
+        ],
+        "associations": [
+          {
+            "name": "orders",
+            "fields": [
+              "total"
+            ]
+          }
+        ]
+      },
+      "composed_orders": {
+        "projections": [
+          "with_orders"
         ]
       }
     },
@@ -110,6 +162,68 @@
             ]
           ]
         ]
+      },
+      "noop": {
+        "filters": []
+      },
+      "required_minimum": {
+        "parameters": {
+          "min": {
+            "type": "integer",
+            "required": true
+          }
+        },
+        "filters": [
+          [
+            "gte",
+            "id",
+            [
+              "param",
+              "min"
+            ]
+          ]
+        ]
+      },
+      "composite_minimum": {
+        "segments": [
+          "minimum"
+        ]
+      },
+      "north": {
+        "filters": [
+          [
+            "eq",
+            "region",
+            "North"
+          ]
+        ]
+      },
+      "south": {
+        "filters": [
+          [
+            "eq",
+            "region",
+            "South"
+          ]
+        ]
+      },
+      "region_probe": {
+        "parameters": {
+          "region": {
+            "type": "string",
+            "default": "North"
+          }
+        },
+        "filters": [
+          [
+            "eq",
+            "region",
+            [
+              "param",
+              "region"
+            ]
+          ]
+        ]
       }
     },
     "orderings": {
@@ -140,6 +254,16 @@
       },
       "private": {
         "projection": "private"
+      },
+      "southern": {
+        "projection": "identity",
+        "segments": [
+          "south"
+        ],
+        "ordering": "descending"
+      },
+      "orders_view": {
+        "projection": "composed_orders"
       }
     }
   }
