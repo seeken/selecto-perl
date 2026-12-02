@@ -92,6 +92,9 @@ sub evaluate_host_candidate {
                       $class->_stored_values( $engine, $command, $values,
                         authoritative_transaction => $options{in_transaction} ? 1 : 0 );
                     $values = $normalized;
+                    $engine->governed_write(
+                        $class->_normalized_command( $engine, $command,
+                            $candidate, $values ) );
                     my @outcomes = @$outcomes;
                     my @obligations = @$obligations;
                     my $any_stage = @outcomes || @obligations;
@@ -686,8 +689,19 @@ sub _normalize {
         'evaluation_limit', 'rule subject' );
     ($values) = $class->_stored_values( $engine, $command, $values,
         native_projection => 1, authoritative_transaction => 1 );
-    my $assignments = $command->assignments;
+    my $normalized = $class->_normalized_command( $engine, $command,
+        $before, $values );
+    my $assignments = $normalized->assignments;
+    _check_storage( $engine, $normalized )
+      unless $normalized->operation eq 'update' && !keys %$assignments;
+    return ( $normalized, $values );
+}
 
+# Rules may add assignments only through the existing write policy. This is
+# shared with host evaluation so normalization never creates a field grant.
+sub _normalized_command {
+    my ( $class, $engine, $command, $before, $values ) = @_;
+    my $assignments = $command->assignments;
     for my $field ( keys %$values ) {
         next unless exists( $engine->domain->fields->{$field} );
         my $changed = !exists( $before->{$field} )
@@ -695,10 +709,7 @@ sub _normalize {
         $assignments->{$field} = $values->{$field}
           if exists( $assignments->{$field} ) || $changed;
     }
-    my $normalized = $command->with_assignments($assignments);
-    _check_storage( $engine, $normalized )
-      unless $normalized->operation eq 'update' && !keys %$assignments;
-    return ( $normalized, $values );
+    return $command->with_assignments($assignments);
 }
 
 sub _changed {

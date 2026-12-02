@@ -1,4 +1,6 @@
 Revision history for Selecto
+    - Regovern host-candidate normalizer assignments so rules cannot widen
+      field grants or rewrite protected scope fields.
     - Share stored-stage normalization and final candidate rechecks between
       host evaluation and native writes, including projected decimal rules.
 

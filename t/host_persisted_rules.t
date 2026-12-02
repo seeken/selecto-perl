@@ -660,4 +660,45 @@ subtest 'host candidate decimal rules match native stored scalar evaluation' => 
     is($host ? $host->{disposition} : undef, 'passed', 'decimal host result passes');
 };
 
+subtest 'host normalization cannot widen write field grants' => sub {
+    my ($dbh, $adapter) = memory_sqlite();
+    $dbh->do('ALTER TABLE boxes ADD COLUMN peer TEXT');
+    $dbh->do("INSERT INTO boxes (id, label, peer) VALUES (1, '  Stored Box  ', 'old')");
+    my $raw = boxes_domain_spec();
+    delete $raw->{writes}{relationships};
+    delete $raw->{writes}{fields}{label}{updatable};
+    push @{$raw->{source}{fields}}, 'peer';
+    $raw->{source}{columns}{peer} = {type => 'string'};
+    $raw->{writes}{fields}{peer} = {updatable => JSON::PP::true};
+    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $adapter);
+    my $command = $engine->write_command(operation => 'update', assignments => {peer => 'new'},
+        filter => ['eq', 'id', 1], expected_count => 1);
+    my $native = caught(sub { $engine->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => $command}])) });
+    is(ref($native) ? $native->code : "$native", 'write_field_not_writable', 'native graph refuses normalization of an ungranted field');
+    my $host = caught(sub { $engine->evaluate_host_candidate(command => $command,
+        candidate => {id => 1, label => '  Stored Box  ', peer => 'new'}) });
+    is(ref($host) ? $host->code : "$host", 'write_field_not_writable', 'host normalization preserves the field grant');
+};
+
+subtest 'host normalization cannot rewrite the trusted scope' => sub {
+    my ($dbh, $adapter) = memory_sqlite();
+    $dbh->do('ALTER TABLE boxes ADD COLUMN owner_id TEXT');
+    my $raw = boxes_domain_spec();
+    delete $raw->{writes}{relationships};
+    push @{$raw->{source}{fields}}, 'owner_id';
+    $raw->{source}{columns}{owner_id} = {type => 'string'};
+    $raw->{source}{tenant_field} = 'owner_id';
+    $raw->{writes}{fields}{owner_id} = {insertable => JSON::PP::true,
+        normalize => ['lowercase'], rules => [{nonblank => JSON::PP::true}]};
+    $raw->{writes}{scope}{tenant} = {field => 'owner_id', satisfied_by => ['trusted_context']};
+    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $adapter, scope => {tenant => 'ABC'});
+    my $command = $engine->write_command(operation => 'insert', assignments => {label => 'Box'});
+    my $native = caught(sub { $engine->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => $command}])) });
+    is(ref($native) ? $native->code : "$native", 'tenant_mismatch', 'native graph refuses normalized scope widening');
+    my $host = caught(sub { $engine->evaluate_host_candidate(command => $command,
+        candidate => {label => 'Box', owner_id => 'ABC'}) });
+    is(ref($host) ? $host->code : "$host", 'tenant_mismatch', 'host refuses the same normalized scope change');
+    ok($command->has_pending_rules, 'evaluation does not turn the command into execution authority');
+};
+
 done_testing;
