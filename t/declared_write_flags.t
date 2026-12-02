@@ -10,6 +10,14 @@ use Selecto::API::EngineHandler;
 use lib 't/lib';
 use TestPostgreSQL;
 
+for my $mask (qw(required_on forbidden_on)) {
+    for my $op ('typo','delete') {
+        my $raw={name=>'InvalidMask',source=>{source_table=>'items',primary_key=>'id',fields=>['id'],columns=>{id=>{type=>'integer'}},associations=>{}},schemas=>{},writes=>{operations=>{insert=>{enabled=>JSON::PP::true}},fields=>{id=>{insertable=>JSON::PP::true,$mask=>[$op]}}}};
+        my $ok=eval {Selecto::Domain->parse($raw);1};
+        ok !$ok,"$mask rejects $op at ordinary domain load";
+    }
+}
+
 for my $backend ('sqlite', TestPostgreSQL->configured ? ('postgresql') : ()) {
     subtest $backend => sub {
         my $db = $backend eq 'sqlite' ? DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError=>1,PrintError=>0}) : TestPostgreSQL->connect;

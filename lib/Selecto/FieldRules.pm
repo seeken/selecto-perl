@@ -371,6 +371,14 @@ sub lower {
     for my $loc (@locations) {
         my ( $prefix, $spec, $stage, $action, $kind, $input ) = @$loc;
         next unless ref($spec) eq 'HASH';
+        if ($kind eq 'fields') {
+            for my $mask (qw(required_on forbidden_on)) {
+                next unless exists $spec->{$mask};
+                my $ops=$spec->{$mask};
+                Selecto::Error->throw('invalid_write_field_operation', 'field operation masks accept insert, update and upsert only', {path=>['writes','fields',$prefix,$mask]})
+                    unless ref($ops) eq 'ARRAY' && !grep { !defined($_) || ref($_) || !/\A(?:insert|update|upsert)\z/ } @$ops;
+            }
+        }
         _fail('relationship unique_by requires field groups; use relationship rules with unique_by')
             if $kind eq 'relationships' && exists($spec->{unique_by}) &&
                 (ref($spec->{unique_by}) ne 'ARRAY' || !@{$spec->{unique_by}} || grep { ref($_) ne 'ARRAY' || !@$_ } @{$spec->{unique_by}});

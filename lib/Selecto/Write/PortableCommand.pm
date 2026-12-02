@@ -596,6 +596,13 @@ sub _returning_request {
     return \@result;
 }
 
+our $GRAPH_BOUND_FIELDS;
+sub _with_graph_bound_fields {
+    my ($class,$fields,$work)=@_;
+    local $GRAPH_BOUND_FIELDS=$fields;
+    return $work->();
+}
+
 sub _required {
     my ( $contract, $values, $context, $type, $initial ) = @_;
     return if $type eq 'delete';
@@ -603,6 +610,7 @@ sub _required {
     my @missing;
     for my $field ( sort keys %{ $contract->{fields} } ) {
         my $spec = $contract->{fields}{$field};
+        next if grep { $_ eq $field } @{ $GRAPH_BOUND_FIELDS // [] };
         next
           unless Selecto::Write::Policy->required_for($spec, $type);
         my $binding = $contract->{host_bound_fields}{$field} // {};
@@ -1017,6 +1025,7 @@ sub _compile_flat {
             fields     => $contract->{fields}
         },
         $fields,
+        bound_fields => $GRAPH_BOUND_FIELDS // [],
         trusted_field =>
           [ $tenant_field, keys %{ $contract->{host_bound_fields} } ]
     );

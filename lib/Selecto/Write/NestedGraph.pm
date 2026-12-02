@@ -263,7 +263,7 @@ sub _entries {
             'nested relationship violates its item bounds',
             $path,
             { minimum => $min, maximum => $max, actual => scalar @$values }
-        ) if @$values < $min || defined($max) && @$values > $max;
+        ) if ($mode eq 'full_set' || $parent_type eq 'insert') && (@$values < $min || defined($max) && @$values > $max);
         @entries = map {
             _entry( $mode eq 'full_set' ? 'auto' : 'create', $_, $spec, $path )
         } @$values;
@@ -281,8 +281,7 @@ sub _entries {
         _fail( 'invalid_graph', 'nested mutation requires at least one change',
             $path )
           unless @entries;
-        my $max = $write->{max_mutations} // $write->{max_items}
-          // $spec->{max_items};
+        my $max = $write->{max_mutations};
         _fail( 'invalid_graph', 'nested mutation exceeds its declared bound',
             $path )
           if defined($max) && @entries > $max;
@@ -607,11 +606,11 @@ sub _relationships {
               Selecto::Write::Operation->new($domain)
               ->operation( $type, $values )
               ->filters($filters);
-            my $compiled = Selecto::Write::PortableCommand->compile_flat(
-                $op,
-                %{ $state->{options} },
-                context => $state->{context}
-            );
+            my $compiled = Selecto::Write::PortableCommand->_with_graph_bound_fields([$child_key], sub {
+                Selecto::Write::PortableCommand->compile_flat(
+                    $op, %{ $state->{options} }, context => $state->{context}
+                );
+            });
             _fail( 'tenant_mismatch',
                 'nested child context differs from root context', $row_path )
               unless _json( $compiled->{context} ) eq

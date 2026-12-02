@@ -865,7 +865,11 @@ sub _admit_graph {
             }
             _pending('final candidate collection exceeds its bound')
               if @$final > 1000;
-            Selecto::Write::Policy->collection($edge, $final, $domain);
+            my $flag_rows = $final;
+            if (!defined($owner_value) && $command->operation eq 'insert') {
+                $flag_rows = [map { +{%$_, $child_key => '__generated_parent__'} } @$final];
+            }
+            Selecto::Write::Policy->collection($edge, $flag_rows, $domain);
             $candidate->{$name} = $final;
         }
         my ( $normalized, $result ) =
