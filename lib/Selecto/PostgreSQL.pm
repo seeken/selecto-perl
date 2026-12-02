@@ -631,6 +631,10 @@ sub insert_admission_storage {
               && $column->{declaration} =~ /\Anumeric(?:\(\d+,-?\d+\))?\z/;
             $cast = $column->{declaration};
         }
+        elsif ( $type eq 'date' ) {
+            $fail->() unless $builtin && $name eq 'date';
+            $cast = $domain ? $qualified : 'DATE';
+        }
         elsif ( $type eq 'uuid' ) {
             $fail->() unless $builtin && $name eq 'uuid';
             $cast    = $domain ? $qualified : 'pg_catalog.uuid';

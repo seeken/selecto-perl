@@ -303,6 +303,11 @@ sub insert_admission_storage {
               || ( $type eq 'boolean' && $declared eq 'BOOLEAN' );
             $cast = 'INTEGER';
         }
+        elsif ( $type eq 'date' ) {
+            $fail->() unless $declared eq 'DATE' || $declared =~ /CHAR|CLOB|TEXT/;
+            $fail->() unless $collation eq 'BINARY';
+            $cast = 'TEXT';
+        }
         elsif ( $type eq 'decimal' ) {
             $fail->()
               unless $declared =~

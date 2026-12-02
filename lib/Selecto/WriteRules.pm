@@ -129,7 +129,7 @@ sub _check_storage {
       if grep {
         exists( $engine->domain->fields->{$_} )
           && lc( $engine->domain->fields->{$_} ) !~
-          /\A(?:integer|decimal|string|boolean)\z/
+          /\A(?:integer|decimal|string|boolean|date)\z/
       } keys %fields;
     my %types = map { ( $_ => lc( $engine->domain->fields->{$_} ) ) }
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;
