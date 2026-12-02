@@ -89,6 +89,8 @@ for my $backend ('sqlite',TestPostgreSQL->configured?('postgresql'):()) {
   $reset->();my($p,$c)=domains();$p->{writes}{fields}{name}{required_on}=['update'];$p->{writes}{operations}{insert}{returning}=['id','name'];
   my $code=err(sub{$engine->($p)->transaction(sub{my($tx)=@_;my $row=$tx->write->insert->assignments(slug=>'edit',name=>'edit')->return_for_update('id','name')->execute->row;$row->related_write('children')->insert->assignments(sku=>'edit',name=>'edit')->execute;})});
   is $code,'accepted','editable related insert with collection flags and required parent update';
+  delete $p->{writes}{fields}{name}{required_on};
+  is err(sub{$engine->($p)->transaction(sub{my($tx)=@_;my $row=$tx->write->insert->assignments(slug=>'edit-plain',name=>'edit')->return_for_update('id','name')->execute->row;$row->related_write('children')->insert->assignments(sku=>'edit-plain',name=>'edit')->execute;})}),'accepted','editable transaction already used before collection protection';
  };
  subtest 'P-8 generated portable and action masks'=>sub{
   for my $flag(qw(forbidden_on immutable write_once)){
