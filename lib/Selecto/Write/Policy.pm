@@ -6,6 +6,7 @@ use warnings;
 no overloading;
 use Scalar::Util                   qw(blessed reftype);
 use JSON::PP                       ();
+use Math::BigRat ();
 use Selecto::Error                 ();
 use Selecto::Domain::QueryContract ();
 use Selecto::Expression            ();
@@ -208,10 +209,19 @@ sub has_collection_flags {
     } keys %{ $relationships // {} };
 }
 
+sub domain_collection_flags {
+    my ($class, $raw) = @_;
+    my $relationships = $raw->{writes}{relationships} // {};
+    return 1 if $class->has_collection_flags($relationships);
+    return scalar grep { ref($_->{domain}) eq 'HASH' && $class->domain_collection_flags($_->{domain}) }
+        grep { ref($_) eq 'HASH' } values %$relationships;
+}
+
 sub flat_relationships {
     my ($class, $writes, $operation) = @_;
     return unless $operation eq 'insert' || $operation eq 'upsert';
     for my $spec (values %{ $writes->{relationships} // {} }) {
+        next unless ref($spec) eq 'HASH';
         _fail('invalid_graph', 'creation requires its declared child collection')
             if _true($spec->{required}) || ((($spec->{write} // {})->{min_items} // $spec->{min_items} // 0) > 0);
     }
@@ -224,14 +234,23 @@ sub collection {
     my $max = ($spec->{write} // {})->{max_items} // $spec->{max_items};
     _fail('invalid_graph', 'final collection violates its item bounds')
         if @$rows < $min || defined($max) && @$rows > $max;
-    for my $group (@{ $spec->{unique_by} // [] }) {
+    for my $group (@{ ($spec->{write} // {})->{unique_by} // $spec->{unique_by} // [] }) {
         my %seen;
         for my $row (@$rows) {
             _fail('required_data_rule_pending', 'unique collection fields must be known')
-                if grep { !exists $row->{$_} || blessed($row->{$_}) && !JSON::PP::is_bool($row->{$_}) } @$group;
+                if grep { !exists $row->{$_} || ref($row->{$_}) && !JSON::PP::is_bool($row->{$_}) } @$group;
             my $key = JSON::PP->new->canonical->encode([map {
                 my $type = $domain->fields->{$_} // 'string';
-                defined($row->{$_}) ? [$type, "$row->{$_}"] : ['null']
+                my $value = $row->{$_};
+                if (defined($value) && $type =~ /\A(?:integer|decimal|number|float)\z/) {
+                    _fail('required_data_rule_pending', 'unique numeric value must be exact')
+                        if ref($value) || length("$value") > 4096 || "$value" !~ /\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?\z/;
+                    $value = Math::BigRat->new("$value")->bstr;
+                } elsif (defined($value) && $type eq 'boolean') {
+                    $value = JSON::PP::is_bool($value) ? ($$value ? '1' : '0') : "$value";
+                    _fail('required_data_rule_pending', 'unique boolean value must be known') unless $value =~ /\A[01]\z/;
+                }
+                defined($value) ? [$type, "$value"] : ['null']
             } @$group]);
             _fail('invalid_graph', 'final collection violates unique_by') if $seen{$key}++;
         }
@@ -271,9 +290,9 @@ sub _apply {
       ref( $writes->{operations} ) eq 'HASH'
       ? $writes->{operations}{$operation}
       : undef;
-    return $command
-      unless ref($spec) eq
-      'HASH';    # Existing governance diagnoses missing grants.
+    # Missing operation grants are diagnosed by governance; field constraints
+    # still apply to children whose operation grant comes from their edge.
+    $spec = {} unless ref($spec) eq 'HASH';
     my $metadata = $command->metadata;
     if (   exists( $spec->{expected_cardinality} )
         || exists( $metadata->{expected_cardinality} ) )
@@ -348,7 +367,7 @@ sub _apply {
             ) if defined $reason;
         }
     }
-    if ( $operation ne 'delete' ) {
+    if ( $operation ne 'delete' && !$options{reference_only} ) {
         my @missing = sort grep {
             my $field_spec = $field_specs->{$_};
             my $required = ref($field_spec) eq 'HASH' && $class->required_for($field_spec, $operation);

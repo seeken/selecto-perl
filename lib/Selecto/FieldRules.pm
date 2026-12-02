@@ -384,9 +384,30 @@ sub lower {
                     unless ref($ops) eq 'ARRAY' && !grep { !defined($_) || ref($_) || !/\A(?:insert|update|upsert)\z/ } @$ops;
             }
         }
-        _fail('relationship unique_by requires field groups; use relationship rules with unique_by')
-            if $kind eq 'relationships' && exists($spec->{unique_by}) &&
-                (ref($spec->{unique_by}) ne 'ARRAY' || !@{$spec->{unique_by}} || grep { ref($_) ne 'ARRAY' || !@$_ } @{$spec->{unique_by}});
+        if ($kind eq 'relationships') {
+            my $write = $spec->{write} // {};
+            for my $options ($spec, $write) {
+                _fail('relationship write options must be an object') unless ref($options) eq 'HASH';
+                for my $bound (qw(min_items max_items)) {
+                    next unless exists $options->{$bound};
+                    _fail('relationship item bounds must be nonnegative integers')
+                        unless defined($options->{$bound}) && !ref($options->{$bound}) && $options->{$bound} =~ /\A[0-9]{1,9}\z/;
+                }
+                next unless exists $options->{unique_by};
+                my $groups = $options->{unique_by};
+                my $source = $spec->{domain}{source} // {};
+                my %fields = map { $_ => 1 } @{ $source->{fields} // [] };
+                $fields{$_} = 1 for keys %{ $source->{columns} // {} };
+                _fail('relationship unique_by requires declared child field groups')
+                    unless ref($groups) eq 'ARRAY' && @$groups && !grep {
+                        ref($_) ne 'ARRAY' || !@$_ || grep { !defined($_) || ref($_) || !/\A[A-Za-z_][A-Za-z0-9_]*\z/ || !$fields{$_} } @$_
+                    } @$groups;
+            }
+            my $min = $write->{min_items} // $spec->{min_items} // 0;
+            $min = 1 if $spec->{required} && $min < 1;
+            my $max = $write->{max_items} // $spec->{max_items};
+            _fail('relationship item bounds are inconsistent') if defined($max) && $max < $min;
+        }
         _fail(
 'field validations is unsupported; use rules (validators is the deprecated alias)'
         ) if exists $spec->{validations};

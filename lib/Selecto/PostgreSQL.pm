@@ -683,11 +683,6 @@ sub normalize_error {
 
     my $text  = eval { "$error" }          // '';
     my $state = eval { $self->dbh->state } // '';
-    return Selecto::Error->new(
-        code    => 'stale_revision',
-        message => 'the row revision is no longer current',
-        details => { reason => 'changed' }
-    ) if $state eq '40001' && $self->{_selecto_revision_write};
 
 # (DBI's restore after a failed rollback clears the handle: the text is what is left.)
     return Selecto::Error->new(
@@ -1269,7 +1264,11 @@ sub _rollup_sort_fix_enabled {
 # An outer transaction that has already read cannot upgrade and must refuse.
 sub _protect_collection_candidates {
     my ($self) = @_;
-    my $ok = eval { $self->dbh->do('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE'); 1 };
+    my $ok = eval {
+        my ($level) = $self->dbh->selectrow_array('SHOW transaction_isolation');
+        $self->dbh->do('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE') unless $level eq 'serializable';
+        1;
+    };
     Selecto::Error->throw('required_data_rule_pending', 'transaction cannot protect complete collection candidates') unless $ok;
 }
 

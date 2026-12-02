@@ -148,6 +148,7 @@ sub _check_storage {
 sub candidate {
     my ( $class, $engine, $command ) = @_;
     my $values = {};
+    my $stored = 0;
     if ( $command->operation eq 'update' || $command->operation eq 'delete' ) {
         _pending('protected scalar candidates require exactly one row')
           unless ( $command->expected_count // 0 ) == 1;
@@ -167,6 +168,7 @@ sub candidate {
             'candidate must resolve exactly one governed row' )
           unless @$rows == 1;
         $values = $rows->[0];
+        $stored = 1;
     }
     elsif ( $command->operation eq 'upsert' ) {
         _pending('protected upsert rules require a provider-selected stored branch')
@@ -180,7 +182,14 @@ sub candidate {
             _pending('upsert conflict identity must be literal') if !defined($value) || ref($value);
             push @terms, Selecto::Expression->eq($field,$value);
         }
-        my $rows = $class->rows($engine, Selecto::QueryEnforcement::combine(_predicate($command), @terms), 1, raw=>1);
+        my $identity = Selecto::QueryEnforcement::combine(@terms);
+        my $scope = _predicate($command);
+        my $all = $class->rows($engine, $identity, 1, raw=>1, trusted=>[$identity]);
+        my $predicate = Selecto::QueryEnforcement::combine($scope, @terms);
+        my $rows = $class->rows($engine, $predicate, 1, raw=>1, trusted=>[$predicate]);
+        Selecto::Error->throw('cardinality_mismatch', 'upsert conflict is outside its governed scope')
+            if @$all && !@$rows;
+        $stored = @$rows ? 1 : 0;
         $values = $rows->[0] // {};
         my %updates = map {$_=>1} @{ $command->metadata->{upsert_update_fields} // [] };
         if (@$rows) {
@@ -196,7 +205,7 @@ sub candidate {
         }
         $values->{$field} = $value;
     }
-    return $values;
+    return wantarray ? ($values, $stored) : $values;
 }
 
 sub _at {
@@ -449,6 +458,11 @@ sub _typed_subject {
 # INPUT consumes submitted assignments before any stored candidate is hydrated.
 # All deprecated declarations have already lowered into the canonical rules.
 sub prepare_submitted {
+    my ($class, $engine, $command, %options) = @_;
+    return $engine->governed_write($class->_prepare_submitted($engine, $command, %options));
+}
+
+sub _prepare_submitted {
     my ( $class, $engine, $command, %options ) = @_;
     my $assignments = $command->assignments;
     my $rules       = $engine->domain->rules;
@@ -482,10 +496,8 @@ sub prepare_submitted {
           if !exists( $original->{$field} )
           || _changed( $input->{$field}, $original->{$field} );
     }
-    $command = $engine->governed_write(
-        $command->with_assignments(
-            $engine->domain->normalize_write_assignments($assignments)
-        )
+    $command = $command->with_assignments(
+        $engine->domain->normalize_write_assignments($assignments)
     );
     return $command;
 }
@@ -673,7 +685,7 @@ sub _admit_graph {
                         $command->scope_predicate,
                         Selecto::Expression->eq( $binding->{field}, $owner )
                     )
-                ) unless $command->operation eq 'upsert';
+                );
                 $command = $command->with_assignments(
                     { %{ $command->assignments }, $binding->{field} => $owner }
                 ) if $command->operation eq 'insert' || $command->operation eq 'upsert';
@@ -686,7 +698,7 @@ sub _admit_graph {
         _check_storage( $engine, $command,
             [ map { $_->{field} } @{ $node->{bindings} } ] )
           unless $node->{reference_only};
-        my $candidate     = $class->candidate( $engine, $command );
+        my ($candidate, $stored) = $class->candidate( $engine, $command );
         my $relationships = $contexts->{$id}{relationships} // {};
         my %names         = map { ( $_ => 1 ) } keys %{ $children{$id} // {} },
           keys %{ $sets{$id} // {} };
@@ -700,6 +712,7 @@ sub _admit_graph {
         for my $name (keys %$relationships) {
             $names{$name} = 1 if Selecto::Write::Policy->has_collection_flags({$name=>$relationships->{$name}});
         }
+        %names = () if $command->operation eq 'delete';
         for my $name ( sort keys %names ) {
             my $edge = $relationships->{$name};
             _pending('collection rules require an authored child domain')
@@ -719,7 +732,7 @@ sub _admit_graph {
             my $owner_value = $candidate->{$parent_key};
             my $final       = [];
 
-            if ( $command->operation ne 'insert' ) {
+            if ( $stored ) {
                 _pending('stored collection requires its exact parent key')
                   unless defined $owner_value;
                 my $maximum = $edge->{max_rows} // 1000;
@@ -768,15 +781,27 @@ sub _admit_graph {
             for my $child_id ( @{ $children{$id}{$name} // [] } ) {
                 my $child_values  = $walk->( $child_id, $owner_value );
                 my $child_command = $nodes{$child_id}{command};
+                my $has_identity = !grep { !exists($child_values->{$_}) || !defined($child_values->{$_}) } @$identity;
+                my $key = $has_identity ? _key($domain, $identity, $child_values) : undef;
+                if ($child_command->operation eq 'upsert') {
+                    my $target = $child_command->metadata->{conflict_target};
+                    my $conflict_key = _key($domain, $target, $child_values);
+                    Selecto::Error->throw('invalid_write_graph', 'collection delta addresses an identity more than once')
+                        if $touched{'conflict:' . $conflict_key}++;
+                }
                 my $upsert_new = $child_command->operation eq 'upsert' && !grep {
-                    _key($domain, $identity, $_) eq _key($domain, $identity, $child_values)
+                    my $row = $_;
+                    $has_identity && !(grep { !exists($row->{$_}) || !defined($row->{$_}) } @$identity)
+                        && _key($domain, $identity, $row) eq $key
                 } @$final;
                 if ( $child_command->operation eq 'insert' || $upsert_new ) {
+                    Selecto::Error->throw('invalid_write_graph', 'collection delta addresses an identity more than once')
+                        if defined($key) && $touched{$key}++;
                     push @$final, $child_values;
                     push @kept,   $child_values;
                     next;
                 }
-                my $key = _key( $domain, $identity, $child_values );
+                $key //= _key( $domain, $identity, $child_values );
                 Selecto::Error->throw( 'invalid_write_graph',
                     'collection delta addresses an identity more than once' )
                   if $touched{$key}++;
@@ -830,14 +855,15 @@ sub _admit_graph {
             _pending('final candidate collection exceeds its bound')
               if @$final > 1000;
             my $flag_rows = $final;
-            if (!defined($owner_value) && $command->operation eq 'insert') {
-                $flag_rows = [map { +{%$_, $child_key => '__generated_parent__'} } @$final];
+            if (!defined($owner_value) && !$stored) {
+                $flag_rows = [map { +{%$_, $child_key => 0} } @$final];
             }
             Selecto::Write::Policy->collection($edge, $flag_rows, $domain);
             $candidate->{$name} = $final;
         }
-        my ( $normalized, $result ) =
-          $class->_normalize( $engine, $command, $candidate,
+        my ( $normalized, $result ) = $node->{reference_only}
+          ? ($command, $candidate)
+          : $class->_normalize( $engine, $command, $candidate,
             $contexts->{$id}{rule_input} );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}

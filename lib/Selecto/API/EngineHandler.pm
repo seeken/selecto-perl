@@ -206,14 +206,14 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
 
     my $assignments = $body->{assignments} // {};
     _write_object( $assignments, 'assignments' );
-    if ( $operation eq 'insert' || $operation eq 'upsert' ) {
+    if ( $operation ne 'delete' ) {
         my $field_specs =
           ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
         my @missing = sort grep {
             my $spec = $field_specs->{$_};
                 !exists( $writes->{host_bound_fields}{$_} )
               && ref($spec) eq 'HASH'
-              && $spec->{required}
+              && Selecto::Write::Policy->required_for($spec, $operation)
               && _required_write_value_missing( $assignments, $_ )
         } keys %$field_specs;
         Selecto::Error->throw(

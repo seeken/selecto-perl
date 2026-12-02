@@ -250,6 +250,7 @@ sub _entries {
           unless ref($values) eq 'ARRAY';
         my $min = $write->{min_items} // $spec->{min_items}
           // ( _true( $spec->{required} ) ? 1 : 0 );
+        $min = 1 if _true($spec->{required}) && $min < 1;
         my $max = $write->{max_items} // $spec->{max_items}
           // ( $spec->{cardinality} eq 'one' ? 1 : undef );
         _fail( 'invalid_graph', 'nested relationship item bounds are invalid',
@@ -263,7 +264,7 @@ sub _entries {
             'nested relationship violates its item bounds',
             $path,
             { minimum => $min, maximum => $max, actual => scalar @$values }
-        ) if ($mode eq 'full_set' || $parent_type eq 'insert') && (@$values < $min || defined($max) && @$values > $max);
+        ) if ($parent_type eq 'insert') && (@$values < $min || defined($max) && @$values > $max);
         @entries = map {
             _entry( $mode eq 'full_set' ? 'auto' : 'create', $_, $spec, $path )
         } @$values;
@@ -473,6 +474,12 @@ sub _relationships {
     _fail( 'invalid_graph', 'nested write exceeds maximum relationship depth',
         $parent_path )
       if $depth > 32;
+    if ($parent_type eq 'insert') {
+        Selecto::Write::Policy->flat_relationships({relationships=>{
+            map { $_ => $contract->{relationships}{$_} }
+            grep { !exists $nested->{$_} } keys %{ $contract->{relationships} // {} }
+        }}, $parent_type);
+    }
     for my $relationship ( sort keys %$nested ) {
         my $path_bytes = do { use bytes; length($relationship) };
         $path_bytes += do { use bytes; length($_) }
@@ -673,8 +680,7 @@ sub _relationships {
             ];
             _relationships( $state, $child_contract, $child_nested, $type, $id,
                 _primary( $domain, $row_path ),
-                $row_path, $depth + 1 )
-              if keys %$child_nested;
+                $row_path, $depth + 1 );
         }
         if ($delete_missing) {
             my $set = {
@@ -726,8 +732,10 @@ sub _compile {
     _fail( 'invalid_graph',
         'nested root update requires writable scalar changes', [] )
       if $snapshot->{type} eq 'update' && !keys %$flat;
-    my $compiled = Selecto::Write::PortableCommand->compile_flat(
-        _operation( $operation, $snapshot, $flat ), %$admitted );
+    my $compiled = Selecto::Write::PortableCommand->_with_graph_bound_fields([], sub {
+        Selecto::Write::PortableCommand->compile_flat(
+            _operation( $operation, $snapshot, $flat ), %$admitted );
+    });
     my $key   = _primary( $snapshot->{domain}, [] );
     my $root  = $compiled->{command};
     my $state = {

@@ -596,11 +596,18 @@ sub _returning_request {
     return \@result;
 }
 
-our $GRAPH_BOUND_FIELDS;
+my $GRAPH_BOUND_FIELDS;
+my $GRAPH_COMPILING;
 sub _with_graph_bound_fields {
     my ($class,$fields,$work)=@_;
-    local $GRAPH_BOUND_FIELDS=$fields;
-    return $work->();
+    my ($previous, $compiling) = ($GRAPH_BOUND_FIELDS, $GRAPH_COMPILING);
+    ($GRAPH_BOUND_FIELDS, $GRAPH_COMPILING) = ($fields, 1);
+    my ($result, $error);
+    my $ok = eval { $result = $work->(); 1 };
+    $error = $@ unless $ok;
+    ($GRAPH_BOUND_FIELDS, $GRAPH_COMPILING) = ($previous, $compiling);
+    die $error unless $ok;
+    return $result;
 }
 
 sub _required {
@@ -728,6 +735,7 @@ sub _compile_flat {
       unless defined($type)
       && !ref($type)
       && $type =~ /\A(?:insert|update|upsert|delete)\z/;
+    Selecto::Write::Policy->flat_relationships($contract, $type) unless $GRAPH_COMPILING;
     Selecto::Domain::WriteContract->require_write_policy( $contract, $type );
     _fail(
         'write_operation_not_enabled',
@@ -978,7 +986,7 @@ sub _compile_flat {
         $metadata{upsert_update_fields}      = [
             grep {
                 my $grant = $contract->{fields}{$_} // {};
-                _true( $grant->{updatable} ) && !grep { _true( $grant->{$_} ) }
+                _true( $grant->{updatable} ) && !Selecto::Write::Policy->forbidden_for($grant, 'update') && !grep { _true( $grant->{$_} ) }
                   qw(immutable write_once server_managed)
             } sort keys %$values
         ];

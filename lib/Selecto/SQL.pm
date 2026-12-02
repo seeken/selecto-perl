@@ -7011,9 +7011,9 @@ sub _compile_upsert_clause {
         } @$updates
     );
     if (my $owners = $self->{_selecto_graph_upsert_owners}) {
-        my $table = $self->quote_identifier($owners->{relation});
+        my $table = $self->quote_identifier(Selecto::Identifier::checked($owners->{relation}));
         $sql .= ' WHERE ' . join(' AND ', map {
-            my $field = $self->quote_identifier($_);
+            my $field = $self->quote_identifier(Selecto::Identifier::checked($_));
             "$table.$field = EXCLUDED.$field"
         } @{$owners->{fields}}) if @{$owners->{fields}};
     }

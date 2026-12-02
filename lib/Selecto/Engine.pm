@@ -41,6 +41,10 @@ use Selecto::Telemetry              ();
 
 fieldhash my %ACTION_COMMAND_WORK;
 fieldhash my %CONFIGURED_DOMAIN;
+sub _govern_graph_root {
+    my ($self, $node) = @_;
+    return $self->_governed_write($node->{command}, _graph_node => $node);
+}
 
 # The field expression of each tenant column a write compares with the
 # engine's trusted tenant, per domain object (see _tenant_comparison).
@@ -1467,7 +1471,7 @@ sub _prepare_graph {
         ( $_->{id} => Selecto::WriteRules->literal_input( $_->{command} ) )
     } @nodes;
     $nodes[0]{command} =
-      $self->governed_write( $nodes[0]{command}, graph_node => $nodes[0]{id} );
+      $self->_govern_graph_root( $nodes[0] );
     my $writes   = _checked_writes( $self->{domain}->_writes_view );
     my %contexts = (
         $nodes[0]{id} => {
@@ -1495,11 +1499,17 @@ sub _prepare_graph {
     }
     for my $node ( $options{submitted_prepared} ? () : @nodes ) {
         my $engine = $self->_graph_engine( $contexts{ $node->{id} }{domain} );
-        $node->{command} = Selecto::WriteRules->prepare_submitted(
+        $node->{command} = Selecto::WriteRules->_prepare_submitted(
             $engine, $node->{command},
             input          => $rule_inputs{ $node->{id} },
             accepted_input => $accepted_inputs->{ $node->{id} }
         );
+    }
+    $nodes[0]{command} = $self->_govern_graph_root($nodes[0]);
+    for my $node (@nodes[1 .. $#nodes]) {
+        ($contexts{$node->{id}}, $node->{command}) = $self->_validate_graph_node(
+            $node, \%contexts, $root_scope, $tenants, $graph->owned_sets, $relationship_work);
+        $contexts{$node->{id}}{rule_input} = $rule_inputs{$node->{id}};
     }
     my $prepared = Selecto::Write::Graph->new(
         nodes      => \@nodes,
@@ -1773,13 +1783,21 @@ sub _required_tenant_pins {
 }
 
 sub governed_write {
+    my ($self, $command, %details) = @_;
+    Selecto::Error->throw('invalid_write', 'graph governance is derived from a graph')
+        if grep { exists $details{$_} } qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results _graph_node);
+    return $self->_governed_write($command, %details);
+}
+
+sub _governed_write {
     my ( $self, $command, %details ) = @_;
+    my $graph_node = delete $details{_graph_node};
     $self->assert_domain_identity;
     $self->_ensure_write_context;
     Selecto::Error->throw( 'invalid_write', 'write command required' )
       unless blessed($command) && $command->isa('Selecto::Write::Command');
     Selecto::Write::Policy->flat_relationships($self->{domain}->_writes_view, $command->operation)
-        unless exists $details{graph_node};
+        unless $graph_node;
     my $accepted_work = $self->_accepted_command_work($command);
 
     # This write's tenant comparisons, each built once (see _tenant_comparison).
@@ -1853,9 +1871,11 @@ sub governed_write {
         $command,
         $self->{domain}->_writes_view,
         _returning_fields( $self->{domain} ),
-        trusted_field => $trusted
+        trusted_field => $trusted,
+        reference_only => $graph_node && $graph_node->{reference_only}
     );
-    $self->_validate_write_command( $command, trusted_field => $trusted );
+    $self->_validate_write_command( $command, trusted_field => $trusted,
+        reference_only => $graph_node && $graph_node->{reference_only} );
     $self->_check_required_tenant_assignment( $command, $required, %details );
 
     # Adapter bounded-write preflight must use the governing domain identity,
@@ -3717,6 +3737,8 @@ sub _action_upsert_metadata {
     my $fields  = ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
     my @updates = sort grep {
         !$key{$_} && ref( $fields->{$_} ) eq 'HASH' && $fields->{$_}{updatable}
+        && !Selecto::Write::Policy->forbidden_for($fields->{$_}, 'update')
+        && !grep { $_ } @{$fields->{$_}}{qw(immutable write_once server_managed)}
     } keys %{ $plan->changes // {} };
     Selecto::Error->throw(
         'invalid_action_plan',
@@ -4206,6 +4228,7 @@ sub _validate_write_command {
         writes              => _checked_writes( $self->{domain}->_writes_view ),
         values_foreign_keys => $self->{domain}->_values_foreign_keys_view,
         allowed_ops         => undef,
+        reference_only      => $options{reference_only},
         label               => $command->relation,
         trusted_field       => $options{trusted_field},
         empty_upsert_mask   => $self->_admits_empty_upsert_mask,
@@ -4276,7 +4299,7 @@ sub _validate_command_against_contract {
     my $domain_fields = $context{fields};
     my $permission    = $operation eq 'insert'
       || $operation eq 'upsert' ? 'insertable' : 'updatable';
-    if ( defined($fields_spec)
+    if ( defined($fields_spec) && !$context{reference_only}
         && ( $operation eq 'insert' || $operation eq 'upsert' ) )
     {
         my @missing = sort grep {
@@ -4505,7 +4528,7 @@ sub _validate_graph_node {
         Selecto::Error->throw( 'write_relation_mismatch',
             'independent graph row must use the root domain relation' )
           unless $command->relation eq $self->{domain}->table;
-        $command = $self->governed_write( $command, graph_node => $node->{id} );
+        $command = $self->_govern_graph_root( $node );
         my $writes = _checked_writes( $self->{domain}->_writes_view );
         return (
             {

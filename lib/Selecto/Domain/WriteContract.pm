@@ -529,6 +529,7 @@ sub _relationship {
             {}
         );
     }
+    _policy($state, $spec, $path, [], { min_items => 0, max_items => 0 }, {});
     my $write = $spec->{write};
     if ( defined $write ) {
         $write = _object(
@@ -541,7 +542,7 @@ sub _relationship {
             $write,
             [ @$path, 'write' ],
             \@MUTATIONS,
-            { min_items => 0, max_items => 1, max_mutations => 1 },
+            { min_items => 0, max_items => 0, max_mutations => 1 },
             { omission  => \@OMISSION }
         );
         if ( defined( my $modes = $write->{modes} ) ) {

@@ -3289,6 +3289,14 @@ sub _value_type_sql {
 
 # RETURNING (and the generated keys and graphs built on it) is emulated by a
 # re-read in the write's own transaction; see _execute_compiled_write_in_transaction.
+# MySQL cannot upgrade an already-started transaction safely. Refuse the
+# collection-governed path before hydration or DML until a protected provider
+# owns transaction admission on this backend (MariaDB is a separate adapter).
+sub _protect_collection_candidates {
+    Selecto::Error->throw('required_data_rule_pending',
+        'adapter cannot protect complete collection candidates');
+}
+
 sub write_capabilities {
     my ($self) = @_;
     return {
