@@ -388,6 +388,15 @@ subtest 'simple query constructors refuse ignored write declarations' => sub {
     eval {Selecto::Domain->parse({name=>'Simple',source=>{table=>'items',fields=>{id=>'integer'}},writes=>{fields=>{id=>{rules=>[{gt=>0}]}}}})};
     like("$@",qr/source.source_table/,'simple wire form names canonical authoring replacement');
 };
+subtest 'compiled optional defaults have one canonical representation' => sub {
+    my $raw={schema=>'selecto.data_rules.v1',definitions=>{r=>{version=>1,test=>{op=>'number.range',min=>'0',max=>'2'}}},normalizers=>{},bindings=>{r=>{subject=>{scope=>'input',path=>['quantity']},rule=>{id=>'r',version=>1}}}};
+    my $implicit=Selecto::DataRules->parse($raw)->fingerprint;
+    $raw->{definitions}{r}{test}{include_min}=JSON::PP::true;$raw->{definitions}{r}{test}{include_max}=JSON::PP::true;
+    is(Selecto::DataRules->parse($raw)->fingerprint,$implicit,'range inclusion defaults are explicit in compiled semantics');
+    $raw->{definitions}{r}{test}={op=>'text.length',min=>1};$implicit=Selecto::DataRules->parse($raw)->fingerprint;
+    $raw->{definitions}{r}{test}{unit}='unicode_scalar';
+    is(Selecto::DataRules->parse($raw)->fingerprint,$implicit,'text length unit default is explicit in compiled semantics');
+};
 my $fixture_root = $ENV{SELECTO_DATA_RULE_FIXTURES}
   // "$Bin/fixtures/data_rules";
 if ( -f "$fixture_root/lowering.cases.json" ) {

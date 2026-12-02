@@ -941,6 +941,11 @@ sub _compiled_test {
     $t{rule}  = _compiled_test( $t{rule} )                    if $t{rule};
     $t{test}  = _compiled_test( $t{test} )                    if $t{test};
     $t{flags} //= [] if $t{op} eq 'text.pattern';
+    $t{unit} //= 'unicode_scalar' if $t{op} eq 'text.length';
+    if ($t{op} eq 'number.range') {
+        $t{include_min} //= JSON::PP::true;
+        $t{include_max} //= JSON::PP::true;
+    }
     return \%t;
 }
 
