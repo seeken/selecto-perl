@@ -1,6 +1,12 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Keep authored Data Rules messages on failures only; evaluation errors use
+      stable code diagnostics. Admit native text aliases in rule candidates.
+    - Enforce update-required values and update masks on upsert, refuse
+      revision-governed upsert, and admit generated-owner scoped child upserts.
+    - Refuse protected stored graph previews before candidate hydration; retain
+      pure insert previews and unconditional action execution cases.
     - Apply Data Rules shape 2.1 review decisions: action-operation defaults,
       independent location pipelines, string type alias canonicalization,
       strict string IDs, bounded text comparisons and stable fluent builders.

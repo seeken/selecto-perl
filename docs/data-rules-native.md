@@ -192,3 +192,22 @@ connections and rollback after stale child predicates. PostgreSQL UPSERT under
 stored rules still needs a protected branch provider and remains unsupported.
 The conservative relation locks are not a throughput claim or proof for
 arbitrary external mutations, callbacks, storage forms or concurrency schedules.
+
+### Shared-case parity boundaries
+
+Authored outcome messages apply only to failed predicates. Evaluation errors
+retain the stable code message; pass/skip messages remain null. Native string
+and text scalar declarations share candidate storage admission. A host may
+raise `max_value_bytes` for unrelated long write values without raising the
+4,096-byte limits on text consumed by bounded rule operators.
+
+Graph previews requiring stored candidate or transaction/evidence authority
+refuse with `required_data_rule_pending` before hydration or locking. Pure
+insert graph previews still evaluate their known candidate rules. Execution
+continues to hydrate and protect complete omitted collections in its transaction.
+
+Upsert requires every update-required assignment in its conflict-update mask.
+A declared row revision refuses upsert with `row_revision_upsert_unsupported`.
+An owner-scoped child upsert under a newly generated parent can use the known
+insert branch only when the conflict identity includes the generated ownership
+field; unscoped conflicts remain pending. No caller can supply this branch proof.
