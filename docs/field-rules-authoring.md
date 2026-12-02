@@ -1,6 +1,9 @@
 # Authoring Data Rules on fields
 
 Use ordinary Perl hashes next to write fields, relationships and action inputs.
+Use the canonical Domain form (`source.source_table`) for writes/actions. The
+simple query constructor and `source.table` wire form refuse these declarations
+rather than silently ignoring their policies.
 Domain load lowers them into the same versioned rules artifact used by the pure
 and native evaluators. The new defaults are complete `candidate` invariants,
 insert/update/upsert, required enforcement, version 1. Delete is opt-in. A

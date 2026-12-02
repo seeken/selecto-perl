@@ -263,7 +263,9 @@ sub _aliases {
               && (
                 ref( $v->{opts} ) eq 'ARRAY'
                 ? !@{ $v->{opts} }
-                : defined( $v->{opts} ) && $v->{opts} eq '' );
+                : defined( $v->{opts} )
+                && $v->{opts} eq ''
+              );
             push @rules, { pattern => $v->{source} };
         }
         elsif ( $kind eq 'inclusion' || $kind eq 'exclusion' ) {
@@ -322,8 +324,7 @@ sub lower {
     for my $kind (qw(fields relationships)) {
         my $specs = $writes->{$kind} // {};
         next unless ref($specs) eq 'HASH';
-        push @locations,
-          map { [ $_, $specs->{$_}, 'candidate', undef, $kind ] }
+        push @locations, map { [ $_, $specs->{$_}, 'candidate', undef, $kind ] }
           sort keys %$specs;
     }
     my $actions = $raw->{actions} // {};
@@ -443,3 +444,41 @@ sub lower {
     return ( $raw, \%origins );
 }
 1;
+
+__END__
+
+
+
+=head1 NAME
+
+
+
+Selecto::FieldRules - lower field-local authoring into portable Data Rules
+
+
+
+=head1 DESCRIPTION
+
+
+
+C<lower($domain_hash)> returns an independent lowered Domain and a separate
+
+binding-origin map. Native Domain loading and portable contract compilation
+
+call this pass before admission. C<test($short_rule)> builds a canonical test;
+
+all exact-number, pattern and resource admission remains in L<Selecto::RuleTest>.
+
+
+
+Application authors normally use L<Selecto::Domain::DSL/field_rule>,
+
+C<relationship_rule>, C<input_rule>, C<normalize_field> and C<normalize_input>.
+
+See C<docs/field-rules-authoring.md> and the protocol field-rules section for
+
+locations, exact expansions, defaults, stable IDs and rejected legacy forms.
+
+
+
+=cut

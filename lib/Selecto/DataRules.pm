@@ -261,8 +261,7 @@ sub parse {
             _keys( $message, [qw(key default)], 'message' );
             _fail( 'invalid_data_rules_contract',
                 'message key must be nonempty text and default must be text' )
-              if exists( $message->{key} )
-              && (!_id( $message->{key} )
+              if exists( $message->{key} ) && ( !_id( $message->{key} )
                 || Selecto::RuleTest::kind( $message->{key} ) ne 'text' )
               || exists( $message->{default} )
               && (!defined( $message->{default} )
@@ -433,11 +432,9 @@ sub _recheck {
     return $self->_evaluate_request( \%request, 1 );
 }
 
-# Submitted bindings run in sorted-id order, so a test reading another root
-# path (value.compare_path) may have seen that field before its own
-# normalizer ran. Re-test only those bindings, without normalizers, against the
-# final normalized subject. A binding reading only its own path keeps the
-# value it saw at its position in the order.
+# Compatibility helper for private test-only related-path rechecks. Normal
+# evaluation now completes all location pipelines before any predicate; native
+# admission no longer needs a second submitted related-path pass.
 sub _recheck_related {
     my ( $self, %request ) = @_;
     return $self->_evaluate_request( \%request, 1, 1 );
@@ -546,7 +543,9 @@ sub _evaluate_request {
           unless ref($error)
           && $error->can('code')
           && $error->code eq 'evaluation_limit';
-        return $self->_envelope( 'error', {}, [], [], 'evaluation_limit' );
+        my ($id) = sort grep { _applies( $self->{bindings}{$_}, \%request ) }
+          keys %{ $self->{bindings} };
+        return $self->_envelope( 'error', {}, [], [], 'evaluation_limit', $id );
     }
     my ( @outcomes, @obligations, %normalizations, %normalization_errors );
     my @ids = grep {
@@ -908,7 +907,6 @@ sub _envelope {
     my ( $self, $disposition, $values, $outcomes, $obligations, $code, $id ) =
       @_;
     if ($code) {
-        $id //= ( sort keys %{ $self->{bindings} } )[0];
         push @$outcomes, $self->_outcome( $id, 'error', $code ) if defined $id;
     }
     return {
@@ -927,9 +925,8 @@ sub _compiled_test {
           $t{op} =~ /\Anumber\.(?:gt|gte|lt|lte)\z/ ? 'bound'
         : $t{op} eq 'number.range'                  ? qw(min max)
         : $t{op} eq 'number.multiple_of'            ? 'factor'
-        : $t{op} eq 'collection.sum'                ? grep { exists $t{$_} }
-          qw(min max exact)
-        : ()
+        : $t{op} eq 'collection.sum' ? grep { exists $t{$_} } qw(min max exact)
+        :                              ()
       )
     {
         my $v    = $t{$key};
@@ -1091,7 +1088,15 @@ __END__
 
 
 
+
+
+
+
 =head1 NAME
+
+
+
+
 
 
 
@@ -1099,89 +1104,179 @@ Selecto::DataRules - versioned validation rules declared in a domain
 
 
 
+
+
+
+
 =head1 DESCRIPTION
+
+
+
+
 
 
 
 Parses the C<rules> section of a domain contract (schema
 
+
+
 C<selecto.data_rules.v1>: rule definitions, normalizers and bindings to write
+
+
 
 inputs) and evaluates a subject against the bindings for one stage.
 
 
 
+
+
+
+
 Registry and action identifiers are nonempty strings. Rule and normalizer
+
+
 
 versions resolve exactly, including wide canonical digit-string versions.
 
+
+
 All 29 v1 operators are supported: presence, type, text, exact numeric,
+
+
 
 membership, collection, equality, and C<all>/C<any>/C<not>. Null equality,
 
+
+
 Boolean/numeric distinctions and recursive container equality are exact.
+
+
 
 The six text normalizers include NFC, line endings and empty-to-null.
 
+
+
 Binding conditions use the same supported operators as definitions and inspect
+
+
 
 the normalized binding subject. A false condition skips its rule; evaluation
 
+
+
 work or numeric limits remain errors and cannot authorize a write. Ordinary
+
+
 
 advisory validation failures do not reject an otherwise governed operation;
 
+
+
 resource errors remain unconditional across advisory bindings, false
+
+
 
 conditions and every logical branch.
 
 
 
+
+
+
+
 Parsing accepts a trusted C<limits> option. Evaluation can further tighten it
+
+
 
 with C<limits>; request data must never configure this option. Subject trees
 
+
+
 are admitted and copied by an iterative walk before evaluation. Delivered
+
+
 
 integer, floating, text and Boolean identity survives copying; authored text
 
+
+
 remains text after numeric observation, and exact native unsigned integers
+
+
 
 retain every bit. Caller-owned declarations and subjects are never reused as
 
+
+
 normalized output. Oversized subjects return C<evaluation_limit>
+
+
 
 with an empty normalized object, avoiding a copy of rejected input. Exact
 
+
+
 numbers count all integer and fractional digits (default 1024), excluding sign
+
+
 
 and decimal separator. Trusted bounds are compiled once. Pattern evaluation
 
+
+
 uses L<Selecto::Pattern>, a bounded Thompson NFA preserving C<ascii_v1> regular
+
+
 
 language semantics. Pattern subject size is 4096 UTF-8 bytes. Compiled-state
 
+
+
 and a shared per-evaluation work budget (default 2,000,000) also apply to
+
+
 
 normalizer steps, logical branches and exact arithmetic. NFC output is checked
 
+
+
 again for expansion beyond the text bound. Very large counted
+
+
 
 repetitions can fail contract admission even when syntactically regular.
 
 
 
+
+
+
+
 The public pure API is C<parse>, C<evaluate>, C<compiled>, C<canonical_json>,
+
+
 
 C<fingerprint>, C<required_features> and C<explain>. C<evaluate> returns the
 
+
+
 C<selecto.rule_evaluation_result.v1> envelope. Applications author field-local
+
+
 
 rules through L<Selecto::Domain> or L<Selecto::Domain::DSL>; compiled exports
 
+
+
 and explain rows are independent copies. Private underscore methods remain
 
+
+
 engine implementation details.
+
+
+
+
 
 
 
@@ -1189,7 +1284,15 @@ engine implementation details.
 
 
 
+
+
+
+
 L<Selecto>, L<Selecto::Domain>
+
+
+
+
 
 
 
@@ -1197,7 +1300,15 @@ L<Selecto>, L<Selecto::Domain>
 
 
 
+
+
+
+
 Chris Rohlfs <seeken@gmail.com>
+
+
+
+
 
 
 
@@ -1205,7 +1316,15 @@ Chris Rohlfs <seeken@gmail.com>
 
 
 
+
+
+
+
 This software is Copyright (c) 2026 by Chris Rohlfs.
+
+
+
+
 
 
 
@@ -1213,7 +1332,15 @@ This is free software, licensed under:
 
 
 
+
+
+
+
   The Artistic License 2.0 (GPL Compatible)
+
+
+
+
 
 
 

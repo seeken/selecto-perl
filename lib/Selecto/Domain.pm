@@ -252,6 +252,9 @@ sub contract_json {
 
 sub new {
     my ( $class, %args ) = @_;
+    Selecto::Error->throw('invalid_field_rules',
+        'writes/actions authoring requires Domain->parse with canonical source.source_table')
+        if exists($args{writes}) || exists($args{actions});
     my $self = $class->_construct(%args);
     $self->validate_query_library;
     return _loaded($self);
@@ -682,6 +685,9 @@ sub _parse {
         return $class->_parse_canonical( $raw, $raw->{source}, $strict );
     }
 
+    Selecto::Error->throw('invalid_field_rules',
+        'writes/actions authoring requires the canonical source.source_table form; source.table cannot enforce these declarations')
+        if exists($raw->{writes}) || exists($raw->{actions});
     _reject_unknown( $raw->{source}, \%SIMPLE_SOURCE, 'source' ) if $strict;
     _required_key( $raw,           'name',   'domain' );
     _required_key( $raw->{source}, 'table',  'source' );

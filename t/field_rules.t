@@ -366,6 +366,28 @@ subtest 'path.test charges resources behind false and advisory branches' =>
     is( $r->{outcomes}[0]{code},
         'evaluation_limit', 'resource error wins over logical codes' );
   };
+subtest 'resource diagnostics identify an applicable stage binding' => sub {
+    my $raw = domain(
+        {
+            fields => {
+                quantity  => { rules => [ { gt => 0 } ] },
+                reference =>
+                  { rules => [ { eq => 'accepted', stage => 'evidence' } ] }
+            }
+        }
+    );
+    my $r = evaluate( $raw, { reference => 'x' x 4097 }, stage => 'evidence' );
+    is( $r->{disposition}, 'error',
+        'unavailable stage cannot conceal resource exhaustion' );
+    is( $r->{outcomes}[0]{binding_id},
+        'reference.eq', 'resource outcome identifies the evidence binding' );
+};
+subtest 'simple query constructors refuse ignored write declarations' => sub {
+    eval {Selecto::Domain->new(name=>'Simple',table=>'items',fields=>{id=>'integer'},writes=>{validations=>[]})};
+    is($@->code,'invalid_field_rules','native constructor cannot ignore declared policies');
+    eval {Selecto::Domain->parse({name=>'Simple',source=>{table=>'items',fields=>{id=>'integer'}},writes=>{fields=>{id=>{rules=>[{gt=>0}]}}}})};
+    like("$@",qr/source.source_table/,'simple wire form names canonical authoring replacement');
+};
 my $fixture_root = $ENV{SELECTO_DATA_RULE_FIXTURES}
   // "$Bin/fixtures/data_rules";
 if ( -f "$fixture_root/lowering.cases.json" ) {
