@@ -2461,6 +2461,7 @@ sub execute_graph_unsafe {
             my $operation   = $node->{command}->operation;
             my $assignments = $node->{command}->assignments;
             my @scopes = grep { defined } ( $node->{command}->scope_predicate );
+            my @upsert_owners;
             for my $binding ( @{ $node->{bindings} } ) {
                 my $source = $results{ $binding->{from} };
                 Selecto::Error->throw( 'invalid_write_graph',
@@ -2502,7 +2503,8 @@ sub execute_graph_unsafe {
                         { field => $field, graph_node => $node->{id} },
                       )
                       unless ref($conflict) eq 'ARRAY'
-                      && grep { !ref($_) && $_ eq $field } @$conflict;
+                      && (grep({ !ref($_) && $_ eq $field } @$conflict) || $self->name =~ /\A(?:sqlite|postgresql)\z/);
+                    push @upsert_owners, $field if $self->name =~ /\A(?:sqlite|postgresql)\z/;
                     my $updates = $metadata->{upsert_update_fields};
                     Selecto::Error->throw(
                         'write_field_not_writable',
@@ -2565,6 +2567,7 @@ sub execute_graph_unsafe {
                 );
                 next;
             }
+            local $self->{_selecto_graph_upsert_owners} = {relation => $command->relation, fields => \@upsert_owners};
             my $compiled = $self->_compile_write($command);
             my ( $result, $ok );
             $ok = eval {
@@ -6971,7 +6974,7 @@ sub _compile_upsert_clause {
         map { $self->quote_identifier( Selecto::Identifier::checked($_) ) }
           @$conflict ) . ')';
     return $target . ' DO NOTHING' unless @$updates;
-    return $target . ' DO UPDATE SET ' . join(
+    my $sql = $target . ' DO UPDATE SET ' . join(
         ', ',
         map {
             my $field = Selecto::Identifier::checked($_);
@@ -6980,6 +6983,14 @@ sub _compile_upsert_clause {
               . $self->quote_identifier($field)
         } @$updates
     );
+    if (my $owners = $self->{_selecto_graph_upsert_owners}) {
+        my $table = $self->quote_identifier($owners->{relation});
+        $sql .= ' WHERE ' . join(' AND ', map {
+            my $field = $self->quote_identifier($_);
+            "$table.$field = EXCLUDED.$field"
+        } @{$owners->{fields}}) if @{$owners->{fields}};
+    }
+    return $sql;
 }
 
 sub _compile_pagination {

@@ -598,15 +598,13 @@ sub _returning_request {
 
 sub _required {
     my ( $contract, $values, $context, $type, $initial ) = @_;
-    return unless $type eq 'insert' || $type eq 'upsert';
+    return if $type eq 'delete';
     my $tenant_field = $contract->{scope}{tenant}{field};
     my @missing;
     for my $field ( sort keys %{ $contract->{fields} } ) {
         my $spec = $contract->{fields}{$field};
         next
-          unless _true( $spec->{required} )
-          || ref( $spec->{required_on} ) eq 'ARRAY' && grep { $_ eq 'insert' }
-          @{ $spec->{required_on} };
+          unless Selecto::Write::Policy->required_for($spec, $type);
         my $binding = $contract->{host_bound_fields}{$field} // {};
         next if ( $binding->{mode} // '' ) =~ /\A(?:created_at|modified_at)\z/;
         next
@@ -646,6 +644,7 @@ sub _assignment_policy {
         my $reason =
             _true( $spec->{server_managed} )                 ? 'server_managed'
           : $type eq 'update' && _true( $spec->{immutable} ) ? 'immutable'
+          : Selecto::Write::Policy->forbidden_for($spec, $type) ? 'forbidden_on'
           : !_true( $spec->{$grant} )                        ? $grant
           :                                                    undef;
         _fail(

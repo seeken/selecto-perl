@@ -186,6 +186,58 @@ sub _has_write_once_guard {
       && $operand->arguments->[0] eq $field;
 }
 
+sub required_for {
+    my ($class, $spec, $operation) = @_;
+    return 0 if $operation eq 'delete';
+    return 1 if ($operation eq 'insert' || $operation eq 'upsert') && _true($spec->{required});
+    return scalar grep { $_ eq $operation || $operation eq 'upsert' && $_ eq 'insert' }
+        @{ $spec->{required_on} // [] };
+}
+
+sub forbidden_for {
+    my ($class, $spec, $operation) = @_;
+    return scalar grep { $_ eq $operation || $operation eq 'upsert' && $_ eq 'insert' }
+        @{ $spec->{forbidden_on} // [] };
+}
+
+sub has_collection_flags {
+    my ($class, $relationships) = @_;
+    return scalar grep {
+        my $s = $relationships->{$_};
+        ref($s) eq 'HASH' && (_true($s->{required}) || grep { exists $s->{$_} || exists(($s->{write} // {})->{$_}) } qw(min_items max_items unique_by))
+    } keys %{ $relationships // {} };
+}
+
+sub flat_relationships {
+    my ($class, $writes, $operation) = @_;
+    return unless $operation eq 'insert' || $operation eq 'upsert';
+    for my $spec (values %{ $writes->{relationships} // {} }) {
+        _fail('invalid_graph', 'creation requires its declared child collection')
+            if _true($spec->{required}) || ((($spec->{write} // {})->{min_items} // $spec->{min_items} // 0) > 0);
+    }
+}
+
+sub collection {
+    my ($class, $spec, $rows, $domain) = @_;
+    my $min = ($spec->{write} // {})->{min_items} // $spec->{min_items} // 0;
+    $min = 1 if _true($spec->{required}) && $min < 1;
+    my $max = ($spec->{write} // {})->{max_items} // $spec->{max_items};
+    _fail('invalid_graph', 'final collection violates its item bounds')
+        if @$rows < $min || defined($max) && @$rows > $max;
+    for my $group (@{ $spec->{unique_by} // [] }) {
+        my %seen;
+        for my $row (@$rows) {
+            _fail('required_data_rule_pending', 'unique collection fields must be known')
+                if grep { !exists $row->{$_} || blessed($row->{$_}) && !JSON::PP::is_bool($row->{$_}) } @$group;
+            my $key = JSON::PP->new->canonical->encode([map {
+                my $type = $domain->fields->{$_} // 'string';
+                defined($row->{$_}) ? [$type, "$row->{$_}"] : ['null']
+            } @$group]);
+            _fail('invalid_graph', 'final collection violates unique_by') if $seen{$key}++;
+        }
+    }
+}
+
 sub _missing {
     my ( $assignments, $field, $trusted ) = @_;
     return 1 unless exists $assignments->{$field};
@@ -287,6 +339,7 @@ sub _apply {
             next unless ref($field_spec) eq 'HASH';
             my ($reason) = grep { _true( $field_spec->{$_} ) }
               qw(immutable write_once server_managed);
+            $reason //= 'forbidden_on' if $class->forbidden_for($field_spec, 'update');
             _fail(
                 'write_field_not_writable',
                 'upsert conflict branch cannot rewrite a protected field',
@@ -295,15 +348,12 @@ sub _apply {
             ) if defined $reason;
         }
     }
-    if ( $operation eq 'insert' || $operation eq 'upsert' ) {
+    if ( $operation ne 'delete' ) {
         my @missing = sort grep {
             my $field_spec = $field_specs->{$_};
-            my $required   = ref($field_spec) eq 'HASH'
-              && ( _true( $field_spec->{required} )
-                || ref( $field_spec->{required_on} ) eq 'ARRAY'
-                && grep { $_ eq 'insert' } @{ $field_spec->{required_on} } );
+            my $required = ref($field_spec) eq 'HASH' && $class->required_for($field_spec, $operation);
             my $field = $_;
-            $required && _missing( $assignments, $field,
+            $required && !grep({ $_ eq $field } @{ $options{bound_fields} // [] }) && _missing( $assignments, $field,
                 scalar grep { $_ eq $field }
                   _trusted_fields( $options{trusted_field} ) );
         } keys %$field_specs;
@@ -320,6 +370,9 @@ sub _apply {
             next
               if grep { $field eq $_ }
               _trusted_fields( $options{trusted_field} );
+            _fail('write_field_not_writable', 'field is forbidden for this operation',
+                field => $field, reason => 'forbidden_on')
+                if $class->forbidden_for($field_spec, $operation);
             _fail(
                 'write_field_not_writable',
                 'server-managed fields cannot be assigned',

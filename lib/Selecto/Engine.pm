@@ -1493,6 +1493,9 @@ sub _prepare_graph {
                 $_->{command}->operation )
         } @nodes
     );
+    $prepared->{_requires_rules} ||= scalar grep {
+        Selecto::Write::Policy->has_collection_flags($contexts{$_}{relationships})
+    } keys %contexts;
     for my $set ( @{ $graph->owned_sets } ) {
         my $edge =
           $contexts{ $set->{parent} }{relationships}{ $set->{relationship} };
@@ -1746,6 +1749,8 @@ sub governed_write {
     $self->_ensure_write_context;
     Selecto::Error->throw( 'invalid_write', 'write command required' )
       unless blessed($command) && $command->isa('Selecto::Write::Command');
+    Selecto::Write::Policy->flat_relationships($self->{domain}->_writes_view, $command->operation)
+        unless exists $details{graph_node};
     my $accepted_work = $self->_accepted_command_work($command);
 
     # This write's tenant comparisons, each built once (see _tenant_comparison).
@@ -4246,9 +4251,11 @@ sub _validate_command_against_contract {
         && ( $operation eq 'insert' || $operation eq 'upsert' ) )
     {
         my @missing = sort grep {
-            my $spec = $fields_spec->{$_};
+            my $field = $_;
+            my $spec = $fields_spec->{$field};
             ref($spec) eq 'HASH'
               && $spec->{required}
+              && !grep({ $_ eq $field } @{ $context{bound_fields} // [] })
               && _required_write_value_missing( $command->assignments, $_ )
         } keys %$fields_spec;
         Selecto::Error->throw(
@@ -4634,7 +4641,7 @@ sub _validate_graph_node {
       map { ( $_ => $nested_domain->_field_metadata_view($_) ) }
       keys %nested_fields;
     $command = Selecto::Write::Policy->apply( $command, $edge->{writes},
-        \%returning_fields, trusted_field => $trusted );
+        \%returning_fields, trusted_field => $trusted, bound_fields => [map { $_->{field} } @$bindings] );
     $self->_validate_command_against_contract(
         $command,
         (
@@ -4643,6 +4650,7 @@ sub _validate_graph_node {
             : ( fields => undef )
         ),
         writes        => $edge->{writes},
+        bound_fields => [map { $_->{field} } @$bindings],
         allowed_ops   => $edge->{allowed_ops},
         label         => $command->relation,
         trusted_field => $trusted,

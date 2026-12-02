@@ -13,7 +13,7 @@ use Selecto::OperationBudget             ();
 use Selecto::Error                       ();
 
 my %OP    = map { $_ => 1 } qw(insert update delete upsert);
-my @FLAGS = qw(insertable updatable immutable write_once server_managed);
+my @FLAGS = qw(insertable updatable immutable write_once server_managed required);
 my @OWNERSHIP =
   qw(composition shared_association join_association derived deferred owned shared_reference join_only);
 my @MODES     = qw(append_only delta full_set replace_one link_delta);
@@ -308,6 +308,12 @@ sub _fields {
             'invalid_write_field_spec' );
         _optional_bool( $state, $spec, $_, $path, 'invalid_write_field_option' )
           for @FLAGS;
+        for my $mask (qw(required_on forbidden_on)) {
+            next unless exists $spec->{$mask};
+            my $ops = $spec->{$mask};
+            _error($state, 'invalid_write_field_operation', [@$path, $mask])
+                unless ref($ops) eq 'ARRAY' && !grep { !_enum($_, qw(insert update upsert)) } @$ops;
+        }
         my $column = $state->{domain}{source}{columns}{$field};
         _error( $state, 'computed_field_read_only', $path )
           if ref($column) eq 'HASH'

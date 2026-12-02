@@ -162,9 +162,24 @@ sub candidate {
         $values = $rows->[0];
     }
     elsif ( $command->operation eq 'upsert' ) {
-        _pending(
-'protected upsert candidates require a provider-selected stored branch'
-        );
+        _pending('protected upsert rules require a provider-selected stored branch')
+            if $class->has_stored_rules($engine->domain, 'upsert');
+        my $target = $command->metadata->{conflict_target} // [];
+        _pending('upsert collection requires an exact declared conflict identity') unless @$target;
+        my @terms;
+        for my $field (@$target) {
+            my $value = $command->assignments->{$field};
+            $value = $value->arguments->[0] if blessed($value) && $value->isa('Selecto::Write::Expression') && $value->kind eq 'literal';
+            _pending('upsert conflict identity must be literal') if !defined($value) || ref($value);
+            push @terms, Selecto::Expression->eq($field,$value);
+        }
+        my $rows = $class->rows($engine, Selecto::QueryEnforcement::combine(_predicate($command), @terms), 1, raw=>1);
+        $values = $rows->[0] // {};
+        my %updates = map {$_=>1} @{ $command->metadata->{upsert_update_fields} // [] };
+        if (@$rows) {
+            my $assignments = $command->assignments;
+            $command = $command->with_assignments({map {$_=>$assignments->{$_}} grep {$updates{$_}} keys %$assignments});
+        }
     }
     for my $field ( keys %{ $command->assignments } ) {
         my $value = $command->assignments->{$field};
@@ -694,12 +709,12 @@ sub _admit_graph {
                         $command->scope_predicate,
                         Selecto::Expression->eq( $binding->{field}, $owner )
                     )
-                );
+                ) unless $command->operation eq 'upsert';
                 $command = $command->with_assignments(
                     { %{ $command->assignments }, $binding->{field} => $owner }
-                ) if $command->operation eq 'insert';
+                ) if $command->operation eq 'insert' || $command->operation eq 'upsert';
             }
-            elsif ( $command->operation ne 'insert' ) {
+            elsif ( $command->operation ne 'insert' && $command->operation ne 'upsert' ) {
                 _pending('stored child requires a stored parent key');
             }
         }
@@ -718,6 +733,9 @@ sub _admit_graph {
                   @{ $rules->applicable_paths( $stage, $command->operation ) };
             }
         }
+        for my $name (keys %$relationships) {
+            $names{$name} = 1 if Selecto::Write::Policy->has_collection_flags({$name=>$relationships->{$name}});
+        }
         for my $name ( sort keys %names ) {
             my $edge = $relationships->{$name};
             _pending('collection rules require an authored child domain')
@@ -728,7 +746,7 @@ sub _admit_graph {
               // $engine->domain->primary_key;
             my $child_key = $edge->{child_key} // $edge->{foreign_key};
             _pending('stored collection ownership key cannot be reassigned')
-              if $command->operation ne 'insert'
+              if $command->operation ne 'insert' && $command->operation ne 'upsert'
               && exists( $command->assignments->{$parent_key} );
             $root->adapter->ownership_storage(
                 $engine->domain->table, $parent_key,
@@ -786,7 +804,10 @@ sub _admit_graph {
             for my $child_id ( @{ $children{$id}{$name} // [] } ) {
                 my $child_values  = $walk->( $child_id, $owner_value );
                 my $child_command = $nodes{$child_id}{command};
-                if ( $child_command->operation eq 'insert' ) {
+                my $upsert_new = $child_command->operation eq 'upsert' && !grep {
+                    _key($domain, $identity, $_) eq _key($domain, $identity, $child_values)
+                } @$final;
+                if ( $child_command->operation eq 'insert' || $upsert_new ) {
                     push @$final, $child_values;
                     push @kept,   $child_values;
                     next;
@@ -844,6 +865,7 @@ sub _admit_graph {
             }
             _pending('final candidate collection exceeds its bound')
               if @$final > 1000;
+            Selecto::Write::Policy->collection($edge, $final, $domain);
             $candidate->{$name} = $final;
         }
         my ( $normalized, $result ) =

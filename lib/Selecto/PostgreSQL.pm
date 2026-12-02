@@ -1213,6 +1213,7 @@ sub write_capabilities {
         returning                => 1,
         generated_keys           => 1,
         write_graph              => 1,
+        owned_set_sync           => 1,
         transaction_edit_handles => 1
     };
 }

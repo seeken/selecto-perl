@@ -372,13 +372,12 @@ sub lower {
         my ( $prefix, $spec, $stage, $action, $kind, $input ) = @$loc;
         next unless ref($spec) eq 'HASH';
         _fail(
-'relationship unique_by is not enforced; use relationship rules with unique_by'
-        ) if $kind eq 'relationships' && exists $spec->{unique_by};
-        _fail(
 'field validations is unsupported; use rules (validators is the deprecated alias)'
         ) if exists $spec->{validations};
-        _fail('field constraints is not enforced; use field rules')
+        Selecto::Error->throw('unsupported_write_field_validation', 'field constraints is not enforced; use rules')
           if exists $spec->{constraints};
+        Selecto::Error->throw('unsupported_write_field_validation', 'empty or null validators is unsupported; use rules')
+            if exists($spec->{validators}) && (!defined($spec->{validators}) || ref($spec->{validators}) eq 'ARRAY' && !@{$spec->{validators}});
         next
           unless exists( $spec->{rules} )
           || exists( $spec->{normalize} )
