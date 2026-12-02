@@ -599,6 +599,18 @@ earlier entry of the same name within this overlay.
 
 
 
+Field-local rules are ordinary hashes:
+
+  $d->field_rule(quantity => gt => 0, message => 'Use a positive quantity.')
+    ->normalize_field(reference => 'trim', 'uppercase');
+
+Write checks default to complete candidate state and required enforcement.
+Input rules default to their action's execution operation. Authored messages
+apply only to failed outcomes; evaluation errors keep stable code messages.
+See F<docs/field-rules-authoring.md> and the
+L<protocol authoring guide|https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md>
+for conditions, comparisons, stages and fifteen checked scenarios.
+
 =head1 SEE ALSO
 
 

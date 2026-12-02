@@ -1283,6 +1283,29 @@ repetitions can fail contract admission even when syntactically regular.
 
 
 
+Domain authors start with field-local declarations:
+
+  quantity => {rules => [{gt => 0, message => 'Use a positive quantity.'}]}
+
+Put this under C<writes.fields>, or use C<field_rule> in
+L<Selecto::Domain::DSL>. Relationship rules check complete collections;
+action input rules use the action's own execution operation. C<normalize>
+runs once at the location before conditions and tests. C<when> may select
+one root field; C<equals_field> and C<compare_field> compare related values.
+
+An outcome's authored default message applies only when its disposition is
+C<failed>. Evaluation C<error> outcomes use the stable code's default message;
+pass/skip messages are null. Empty message keys refuse; an empty default string
+is allowed. Required unavailable stages create pending obligations, not permission.
+
+C<writes.validations>, list constraints and field constraints refuse at load:
+use field or relationship C<rules>. Supported deprecated C<validators> lower to
+the same candidate artifact; unsupported aliases refuse with named replacements.
+See F<docs/field-rules-authoring.md> and the
+L<protocol authoring guide|https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md>
+for fifteen checked examples and the separate host policies pure rules cannot
+establish.
+
 The public pure API is C<parse>, C<evaluate>, C<compiled>, C<canonical_json>,
 
 
