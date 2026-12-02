@@ -762,6 +762,8 @@ sub query_filters {
 # All database entry points share transaction failure ownership. Pure metadata
 # getters/builders keep their existing surface and do not acquire a connection.
 sub _attempt_operation {
+    return Selecto::DieScope::selecto(\&_attempt_operation, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self, $method, @args) = @_;
     return $self->_attempt_operation_unscoped($method, @args)
       unless $method =~ /\A_(?:all|stream|projection_sum|execute_write|execute_batch|execute_graph|execute_action|preview_write|preview_action|transaction)_operation\z/;
@@ -934,6 +936,8 @@ sub _all_operation {
 # (lesson 41c); relations tenanted on the write-scope column pair with the
 # root by name and are never bound to the engine value.
 sub read_domain {
+    return Selecto::DieScope::selecto(\&read_domain, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
@@ -1229,6 +1233,8 @@ sub _execute_governed {
 # Capability discovery belongs to real dispatch, not adapter-neutral domain
 # governance/portable compilation. Admit the write before invoking a provider.
 sub preflight_write {
+    return Selecto::DieScope::selecto(\&preflight_write, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $write ) = @_;
     return Selecto::Write::Capabilities->preflight( $self->{adapter}, $write );
 }
@@ -1790,6 +1796,8 @@ sub _required_tenant_pins {
 }
 
 sub governed_write {
+    return Selecto::DieScope::selecto(\&governed_write, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self, $command, %details) = @_;
     Selecto::Error->throw('invalid_write', 'graph governance is derived from a graph')
         if grep { exists $details{$_} } qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results _graph_node);
@@ -3604,6 +3612,8 @@ sub _has_conjunct {
 # exactly once, so preview shows the statement execute would run.
 
 sub plan_action {
+    return Selecto::DieScope::selecto(\&plan_action, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $intent ) = @_;
     $self->assert_domain_identity;
     return Selecto::Write::FieldValidators->with_budget(
@@ -3628,6 +3638,8 @@ my %ACTION_COMPARATOR = (
 # already carry the target, transition source state, and declared
 # preconditions; the planned cardinality becomes the expected row count.
 sub action_command {
+    return Selecto::DieScope::selecto(\&action_command, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $plan, %options ) = @_;
     return Selecto::Write::FieldValidators->with_budget(
         sub {
@@ -3924,6 +3936,8 @@ sub _validate_selected_action {
 }
 
 sub grant_action {
+    return Selecto::DieScope::selecto(\&grant_action, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $plan, %options ) = @_;
     return Selecto::Write::FieldValidators->with_budget(
         sub {
@@ -5090,15 +5104,6 @@ sub _relationship_policy {
           ( $owned_sync && keys(%modes) == 1 && $modes{full_set} ) ? 1 : 0
     };
 }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub {
-    return undef unless ref($_[0]) && $_[0]{adapter};
-    return exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : undef;
-}, qw(
-    _attempt_operation preflight_write read_domain plan_action action_command
-    grant_action governed_write
-));
 
 1;
 

@@ -1,6 +1,5 @@
 package Selecto::SQLite::FtsIndex;
 
-use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -358,10 +357,5 @@ sub _quote_term {
     return '"' . $term . '"';
 }
 sub _fail { Selecto::Error->throw( $_[0], $_[1] ); }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub { exists($_[1]{dbh}) ? $_[1]{dbh} : undef }, qw(
-    compile prove_root
-));
 
 1;

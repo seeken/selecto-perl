@@ -41,6 +41,8 @@ q{SELECT prior, CAST(EXTRACT(EPOCH FROM CAST(prior AS pg_catalog.interval)) }
 use constant TRANSACTION_TIMEOUT_SQL => _transaction_timeout_sql('$1');
 
 sub supported {
+    return Selecto::DieScope::selecto(\&supported, [exists($_[1]{dbh}) ? $_[1]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $class, $adapter ) = @_;
     my $name = $adapter->name;
     my $dbh  = $adapter->dbh;
@@ -55,6 +57,8 @@ sub supported {
 }
 
 sub begin {
+    return Selecto::DieScope::selecto(\&begin, [exists($_[1]{dbh}) ? $_[1]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $class, $adapter, %options ) = @_;
     Selecto::Adapter::_assert_handle_usable( $adapter->dbh );
     my $ms = $options{timeout_ms};
@@ -358,6 +362,8 @@ sub check {
 # Applies a deferred re-arm for the budget active on $dbh, if any, right before
 # a blocking operation. The deadline is checked again at that moment.
 sub before_blocking {
+    return Selecto::DieScope::selecto(\&before_blocking, [$_[1]], @_)
+      if $SIG{__DIE__};
     my ( $class, $dbh ) = @_;
     Selecto::Adapter::_assert_handle_usable($dbh);
     my $self = $ACTIVE{ refaddr($dbh) };
@@ -400,6 +406,8 @@ sub _rearm {
 }
 
 sub close {
+    return Selecto::DieScope::selecto(\&close, [exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     return if $self->{closed};
     $self->{closed} = 1;
@@ -450,13 +458,6 @@ sub DESTROY {
           && $error->can('message') ? $error->message : 'restore failed' )
       . "\n";
 }
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub {
-    my $owner = ref($_[0]) ? $_[0] : $_[1];
-    return ref($owner) && exists($owner->{dbh}) ? $owner->{dbh} : undef;
-}, qw(
-    supported begin before_blocking close
-));
 
 1;
 

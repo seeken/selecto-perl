@@ -44,6 +44,8 @@ has 'query_budget_progress_handler';
 # session, the compiling engine, the admitted query, a server version cache),
 # so a caller can never preset them.
 sub new {
+    return Selecto::DieScope::selecto(\&new, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $class, @args ) = @_;
     my %args = @args == 1 && ref( $args[0] ) eq 'HASH' ? %{ $args[0] } : @args;
     delete @args{ grep { /\A_selecto_/ } keys %args };
@@ -55,6 +57,8 @@ sub new {
 
 # Dynamically scoped request context; SQL state is always transaction-local.
 sub with_db_context {
+    return Selecto::DieScope::selecto(\&with_db_context, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self, $context, $work) = @_;
     Selecto::Error->throw('invalid_db_context', 'with_db_context needs a callback')
       unless ref($work) eq 'CODE';
@@ -71,11 +75,15 @@ sub _execution_db_context {
 }
 
 sub query_budget_supported {
+    return Selecto::DieScope::selecto(\&query_budget_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     require Selecto::QueryBudget;
     return Selecto::QueryBudget->supported( $_[0] );
 }
 
 sub begin_query_budget {
+    return Selecto::DieScope::selecto(\&begin_query_budget, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, %options ) = @_;
     require Selecto::QueryBudget;
     return Selecto::QueryBudget->begin( $self, %options );
@@ -99,6 +107,8 @@ sub quote_identifier {
 }
 
 sub compile {
+    return Selecto::DieScope::selecto(\&compile, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $domain, $query ) = @_;
     $self->_assert_connection_usable;
     local $self->{_source_expansions} = $self->{_source_expansions} // {};
@@ -1193,18 +1203,38 @@ sub values_decimal_type { return shift->_values_decimal_sql(@_); }
 
 # Public, compiler-owned extension helpers. Inputs are validated intent or
 # fragments produced by this compiler; none is a caller SQL execution API.
-sub compile_assignment_value { return shift->_compile_assignment_value(@_); }
+sub compile_assignment_value {
+    return Selecto::DieScope::selecto(\&compile_assignment_value, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
+    return shift->_compile_assignment_value(@_);
+}
 
 sub compile_foreign_key_guards {
+    return Selecto::DieScope::selecto(\&compile_foreign_key_guards, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     return shift->_compile_foreign_key_guards(@_);
 }
-sub append_returning { return shift->_append_returning(@_); }
+sub append_returning {
+    return Selecto::DieScope::selecto(\&append_returning, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
+    return shift->_append_returning(@_);
+}
 
 sub related_collection_value_sql {
+    return Selecto::DieScope::selecto(\&related_collection_value_sql, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     return shift->_related_collection_value_sql(@_);
 }
-sub rollback_transaction { return shift->_rollback_transaction(@_); }
-sub undo_failed          { return shift->_undo_failed(@_); }
+sub rollback_transaction {
+    return Selecto::DieScope::selecto(\&rollback_transaction, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
+    return shift->_rollback_transaction(@_);
+}
+sub undo_failed          {
+    return Selecto::DieScope::selecto(\&undo_failed, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
+    return shift->_undo_failed(@_);
+}
 
 # Optional native deadline strategy. undef delegates support detection to the
 # bundled generic strategies; false explicitly refuses this native boundary.
@@ -2226,6 +2256,8 @@ sub _hand_built_may_write {
 }
 
 sub execute_query {
+    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
     local $self->{_selecto_db_context} = exists($options{db_context})
       ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
@@ -2267,6 +2299,8 @@ sub _decode_rows {
 }
 
 sub bounded_stream_supported {
+    return Selecto::DieScope::selecto(\&bounded_stream_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
 
     # SQLite steps its VM while fetching; other drivers must provide an
@@ -2277,6 +2311,8 @@ sub bounded_stream_supported {
 }
 
 sub stream_query {
+    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
     local $self->{_selecto_db_context} = exists($options{db_context})
       ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
@@ -2337,6 +2373,8 @@ sub _statement_sql     { return $_[1]; }
 sub _execute_statement { return $_[1]->execute( @{ $_[2] } ); }
 
 sub preview_write {
+    return Selecto::DieScope::selecto(\&preview_write, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command ) = @_;
     $self->_assert_connection_usable;
     Selecto::Write::Capabilities->preflight( $self, $command );
@@ -2363,6 +2401,8 @@ sub _write_uses_physical_ids { return 0; }
 # Selecto::Write::Authorization. The *_unsafe variants skip domain governance
 # and exist for trusted internal tooling and adapter tests only.
 sub execute_write {
+    return Selecto::DieScope::selecto(\&execute_write, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command, $authorization ) = @_;
     $self->_assert_connection_usable;
     Selecto::Write::Authorization->require_for( $command, $authorization );
@@ -2375,6 +2415,8 @@ sub execute_write {
 }
 
 sub execute_batch {
+    return Selecto::DieScope::selecto(\&execute_batch, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $batch, $authorization ) = @_;
     $self->_assert_connection_usable;
     Selecto::Write::Authorization->require_for( $batch, $authorization );
@@ -2382,6 +2424,8 @@ sub execute_batch {
 }
 
 sub execute_graph {
+    return Selecto::DieScope::selecto(\&execute_graph, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $graph, $authorization ) = @_;
     $self->_assert_connection_usable;
     Selecto::Write::Authorization->require_for( $graph, $authorization );
@@ -2389,6 +2433,8 @@ sub execute_graph {
 }
 
 sub execute_transaction {
+    return Selecto::DieScope::selecto(\&execute_transaction, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $request, $authorization ) = @_;
     $self->_assert_connection_usable;
     Selecto::Write::Authorization->require_for( $request, $authorization );
@@ -2409,6 +2455,8 @@ sub execute_transaction {
 }
 
 sub execute_write_unsafe {
+    return Selecto::DieScope::selecto(\&execute_write_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command ) = @_;
     $self->_assert_connection_usable;
     my $preflighted = $self->{_selecto_preflighted_write};
@@ -2434,6 +2482,8 @@ sub execute_write_unsafe {
 }
 
 sub execute_batch_unsafe {
+    return Selecto::DieScope::selecto(\&execute_batch_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $batch ) = @_;
     $self->_assert_connection_usable;
     Selecto::Write::Capabilities->preflight( $self, $batch );
@@ -2456,6 +2506,8 @@ sub execute_batch_unsafe {
 }
 
 sub execute_graph_unsafe {
+    return Selecto::DieScope::selecto(\&execute_graph_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $graph ) = @_;
     $self->_assert_connection_usable;
     Selecto::Write::Capabilities->preflight( $self, $graph );
@@ -5578,6 +5630,8 @@ sub _write_literal {
 }
 
 sub insert_admission_storage {
+    return Selecto::DieScope::selecto(\&insert_admission_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     Selecto::Error->throw( 'query_rule_not_evaluable',
         'adapter cannot establish typed insert storage semantics' );
 }
@@ -7041,16 +7095,6 @@ sub _logical_affected_rows { return $_[2]; }
 sub _column_types { return (); }
 
 sub _decode { return $_[1]; }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub { ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
-    new with_db_context query_budget_supported begin_query_budget compile
-    compile_assignment_value compile_foreign_key_guards append_returning
-    related_collection_value_sql rollback_transaction undo_failed execute_query
-    bounded_stream_supported stream_query preview_write execute_write execute_batch
-    execute_graph execute_transaction execute_write_unsafe execute_batch_unsafe
-    execute_graph_unsafe insert_admission_storage
-));
 
 1;
 

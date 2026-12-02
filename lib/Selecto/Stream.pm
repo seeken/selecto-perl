@@ -10,6 +10,8 @@ use Selecto::Error   ();
 use Selecto::Adapter ();
 
 sub new {
+    return Selecto::DieScope::selecto(\&new, [], @_)
+      if $SIG{__DIE__};
     my ( $class, %args ) = @_;
     Selecto::Error->throw( 'invalid_stream',
         'stream requires a DBI statement handle' )
@@ -33,6 +35,8 @@ sub new {
 }
 
 sub next {
+    return Selecto::DieScope::selecto(\&next, [$_[0]{dbh}, $_[0]{sth}], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     if ($self->{_telemetry_parent}) {
         require Selecto::Telemetry::Stream;
@@ -80,6 +84,8 @@ sub columns { return [ @{ $_[0]->{columns} } ]; }
 sub closed  { return $_[0]->{closed} ? 1 : 0; }
 
 sub close {
+    return Selecto::DieScope::selecto(\&close, [$_[0]{dbh}, $_[0]{sth}], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     if ($self->{_telemetry_parent}) {
         require Selecto::Telemetry::Stream;
@@ -139,15 +145,6 @@ sub DESTROY {
     return if eval { $self->close; 1 };
     warn "Selecto stream abandoned: statement cleanup failed\n";
 }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub {
-    return ($_[0]{dbh}, $_[0]{sth})
-        if ref($_[0]) && $_[0]->isa('Selecto::Stream');
-    return (ref($_[0]) ? $_[0] : (), ref($_[1]) ? $_[1] : ());
-}, qw(
-    new next close _finish_statement
-));
 
 1;
 

@@ -43,6 +43,8 @@ sub _days_between_sql {
 }
 
 sub supports {
+    return Selecto::DieScope::selecto(\&supports, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $feature ) = @_;
     return
          "$feature" eq 'transactions'
@@ -1095,6 +1097,8 @@ sub _refusal_error {
 }
 
 sub normalize_error {
+    return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $error ) = @_;
 
     # Blessed host exceptions (including signal/timeout objects) are control
@@ -1598,6 +1602,8 @@ sub _read_inside_transaction {
 }
 
 sub execute_query {
+    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, @options ) = @_;
     my %context_options = @options;
     local $self->{_selecto_db_context} = exists($context_options{db_context})
@@ -1608,6 +1614,8 @@ sub execute_query {
 }
 
 sub stream_query {
+    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, @options ) = @_;
     my %context_options = @options;
     local $self->{_selecto_db_context} = exists($context_options{db_context})
@@ -1794,6 +1802,8 @@ sub _refuse_unverifiable_external {
 }
 
 sub execute_write_unsafe {
+    return Selecto::DieScope::selecto(\&execute_write_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command ) = @_;
     $self->_assert_connection_usable;
     $self->_refuse_unverifiable_external($command)
@@ -1802,6 +1812,8 @@ sub execute_write_unsafe {
 }
 
 sub execute_batch_unsafe {
+    return Selecto::DieScope::selecto(\&execute_batch_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $batch ) = @_;
     $self->_assert_connection_usable;
     $self->_refuse_unverifiable_external( @{ $batch->commands } )
@@ -1810,6 +1822,8 @@ sub execute_batch_unsafe {
 }
 
 sub execute_graph_unsafe {
+    return Selecto::DieScope::selecto(\&execute_graph_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $graph ) = @_;
     $self->_assert_connection_usable;
     if (   blessed($graph)
@@ -1841,12 +1855,6 @@ sub _savepoint_transaction {
 'DuckDB has no savepoints; inside an open transaction use transaction_mode external',
     );
 }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub { exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
-    supports normalize_error execute_query stream_query execute_write_unsafe
-    execute_batch_unsafe execute_graph_unsafe
-));
 
 1;
 

@@ -43,6 +43,8 @@ sub plan {
 }
 
 sub compile {
+    return Selecto::DieScope::selecto(\&compile, [exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $plan ) = @_;
     Selecto::Error->throw( 'invalid_document_plan', 'Native plan required' )
       unless blessed($plan) && $plan->isa('Selecto::Document::Plan');
@@ -51,11 +53,11 @@ sub compile {
 }
 
 sub all {
+    return Selecto::DieScope::selecto(\&all, [exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $plan ) = @_;
     return $self->{adapter}->execute_query( $self->compile($plan) );
 }
-
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub { exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : undef }, qw(compile all));
 
 1;
 

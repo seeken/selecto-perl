@@ -5,6 +5,9 @@ Revision history for Selecto
       the original hook for host callbacks and nested entry. Normalize plain
       DBI failures for all RaiseError/ShowErrorStatement settings without
       recognizing framework exception classes; preserve host exception identity.
+    - Keep die-hook entry checks cheap: bypass scope and DBI callback bookkeeping
+      when no host hook is installed; replace installed method wrappers with
+      explicit guards in database-facing methods.
     - Roll back SQLite's native transaction after a deferred-constraint COMMIT
       failure even when DBI has already restored its AutoCommit attribute.
     - Keep authored Data Rules messages on failures only; evaluation errors use

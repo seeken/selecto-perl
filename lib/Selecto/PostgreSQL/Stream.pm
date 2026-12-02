@@ -19,6 +19,8 @@ my $SERIAL = 0;
 our ( %OWNED, %STREAMING );
 
 sub new {
+    return Selecto::DieScope::selecto(\&new, [{@_[1 .. $#_]}->{adapter}{dbh}], @_)
+      if $SIG{__DIE__};
     my ( $class, %args ) = @_;
     my $adapter = $args{adapter};
     $adapter->_assert_connection_usable;
@@ -104,6 +106,8 @@ sub new {
 }
 
 sub next {
+    return Selecto::DieScope::selecto(\&next, [$_[0]{dbh}, $_[0]{sth}], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     if ($self->{_telemetry_parent}) {
         require Selecto::Telemetry::Stream;
@@ -162,6 +166,8 @@ sub _next_unobserved {
 }
 
 sub close {
+    return Selecto::DieScope::selecto(\&close, [$_[0]{dbh}, $_[0]{sth}], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     if ($self->{_telemetry_parent}) {
         require Selecto::Telemetry::Stream;
@@ -335,14 +341,6 @@ sub DESTROY {
           && $error->can('message') ? $error->message : 'cleanup failed' )
       . "\n";
 }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub {
-    return ($_[0]{dbh}, $_[0]{sth}) if ref($_[0]);
-    return {@_[1 .. $#_]}->{adapter}{dbh};
-}, qw(
-    new next close
-));
 
 1;
 

@@ -16,6 +16,8 @@ use Hash::Util::FieldHash         ();
 Hash::Util::FieldHash::fieldhash( my %STREAM_QUERY_ONLY );
 
 sub normalize_error {
+    return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $error ) = @_;
 
     # Blessed host exceptions (including signal/timeout objects) are control
@@ -91,18 +93,24 @@ sub _reserve_row_revision {
 }
 
 sub ownership_storage {
+    return Selecto::DieScope::selecto(\&ownership_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, @edge ) = @_;
     $self->_assert_connection_usable;
     return Selecto::SQLite::Ownership->verify( $self, @edge );
 }
 
 sub rule_candidate_storage {
+    return Selecto::DieScope::selecto(\&rule_candidate_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command ) = @_;
     $self->_assert_connection_usable;
     return Selecto::SQLite::Ownership->rules_storage( $self, $command );
 }
 
 sub preview_write {
+    return Selecto::DieScope::selecto(\&preview_write, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command ) = @_;
 
   # A compiler-only host has no native connection whose storage can be admitted.
@@ -125,6 +133,8 @@ sub _admit_plan_storage {
 }
 
 sub rule_project_subject {
+    return Selecto::DieScope::selecto(\&rule_project_subject, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command, $values ) = @_;
     $self->_assert_connection_usable;
     return $values unless $command->operation eq 'insert';
@@ -187,6 +197,8 @@ sub dialect { return __PACKAGE__; }
 # it, and adds a sentinel that the bounded consumer must reject. No truncation
 # is presented as a successful value. Placeholders and their order are unchanged.
 sub bounded_result_statement {
+    return Selecto::DieScope::selecto(\&bounded_result_statement, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, %args ) = @_;
     Selecto::Error->throw( 'unsupported_feature',
         'bounded SQLite results require SQLite 3.35.0' )
@@ -258,6 +270,8 @@ sub normalize_type {
 }
 
 sub insert_admission_storage {
+    return Selecto::DieScope::selecto(\&insert_admission_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command, $types, %opts ) = @_;
     $self->_assert_connection_usable;
     my $dbh  = $self->dbh;
@@ -355,6 +369,8 @@ sub insert_admission_storage {
 }
 
 sub supports {
+    return Selecto::DieScope::selecto(\&supports, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $feature ) = @_;
     $self->_assert_connection_usable;
     return $self->_returning_available if "$feature" eq 'returning';
@@ -456,6 +472,8 @@ sub _validate_numeric_parameter {
 }
 
 sub admit_parameters {
+    return Selecto::DieScope::selecto(\&admit_parameters, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $budget, $parameters, @options ) = @_;
     my $result =
       $self->SUPER::admit_parameters( $budget, $parameters, @options );
@@ -498,6 +516,8 @@ sub _value_type_sql {
 }
 
 sub write_capabilities {
+    return Selecto::DieScope::selecto(\&write_capabilities, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
     my $capabilities = $self->SUPER::write_capabilities;
@@ -545,6 +565,8 @@ sub _sqlite_version_at_least {
 }
 
 sub bounded_stream_supported {
+    return Selecto::DieScope::selecto(\&bounded_stream_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     return $self->SUPER::bounded_stream_supported
       && $self->_sqlite_version_at_least( 3, 35, 0 );
@@ -613,6 +635,8 @@ s{('(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])|--[^\n]*(?:\n|\z)|/\
 }
 
 sub execute_query {
+    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, @options ) = @_;
     my %context_options = @options;
     local $self->{_selecto_db_context} = exists($context_options{db_context})
@@ -651,6 +675,8 @@ sub execute_query {
 
 # Explicit trusted adapter tooling; governed Engine reads never use this.
 sub execute_query_unsafe {
+    return Selecto::DieScope::selecto(\&execute_query_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     local $self->{_sqlite_query_unsafe} = 1;
     return $self->SUPER::execute_query(@arguments);
@@ -690,6 +716,8 @@ sub _execute_statement {
 }
 
 sub stream_query {
+    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, @options ) = @_;
     my %context_options = @options;
     local $self->{_selecto_db_context} = exists($context_options{db_context})
@@ -762,6 +790,8 @@ sub _compile_pagination {
 }
 
 sub explain_query {
+    return Selecto::DieScope::selecto(\&explain_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement ) = @_;
     $self->_query_transport_sql($statement);
     my $plan = Selecto::Statement->new(
@@ -775,6 +805,8 @@ sub explain_query {
 }
 
 sub introspect_schema {
+    return Selecto::DieScope::selecto(\&introspect_schema, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
     Selecto::Error->throw( 'unsupported_feature',
@@ -815,6 +847,8 @@ sub introspect_schema {
 }
 
 sub feature_inventory {
+    return Selecto::DieScope::selecto(\&feature_inventory, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     return [
         @{ $self->SUPER::feature_inventory },
@@ -1751,12 +1785,16 @@ package Selecto::SQLite::Stream;
 use Mojo::Base 'Selecto::Stream';
 
 sub next {
+    return Selecto::DieScope::selecto(\&next, [$_[0]{dbh}, $_[0]{sth}], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     return undef if $self->closed;
     return $self->SUPER::next;
 }
 
 sub close {
+    return Selecto::DieScope::selecto(\&close, [$_[0]{dbh}, $_[0]{sth}], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     return $self if $self->closed;
     my $ok       = eval { $self->SUPER::close; 1 };
@@ -1770,16 +1808,6 @@ sub close {
     die $@     unless $restored;
     return $self;
 }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods('Selecto::SQLite', sub { exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
-    normalize_error write_capabilities feature_inventory ownership_storage rule_candidate_storage preview_write
-    rule_project_subject bounded_result_statement insert_admission_storage supports
-    admit_parameters bounded_stream_supported execute_query execute_query_unsafe
-    stream_query explain_query introspect_schema
-));
-
-Selecto::DieScope::wrap_methods('Selecto::SQLite::Stream', sub { ($_[0]{dbh}, $_[0]{sth}) }, qw(next close));
 
 1;
 

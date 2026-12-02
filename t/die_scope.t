@@ -405,4 +405,23 @@ subtest 'native deferred-constraint COMMIT failure is normalized and rolled back
     }
 };
 
+subtest 'host callback hook assignments stay local without an initial hook' => sub {
+    my $dbh = connection(1, 0);
+    my $adapter = Selecto->adapter(sqlite => (dbh => $dbh));
+    local $SIG{__DIE__};
+    my $value = $adapter->with_db_context(undef, sub {
+        $SIG{__DIE__} = sub { die ref($_[0]) ? $_[0] : DieScope::Wrapper->new($_[0]) };
+        return 7;
+    });
+    is $value, 7, 'normal callback result survives';
+    is $SIG{__DIE__}, undef, 'normal callback assignment does not escape';
+    $SIG{__DIE__} = undef;
+    my $e = caught(sub { $adapter->with_db_context(undef, sub {
+        $SIG{__DIE__} = sub { die ref($_[0]) ? $_[0] : DieScope::Wrapper->new($_[0]) };
+        die "host callback failure\n";
+    }) });
+    isa_ok $e, 'DieScope::Wrapper', 'callback-installed hook sees the host exception';
+    is $SIG{__DIE__}, undef, 'exceptional callback assignment does not escape';
+};
+
 done_testing;

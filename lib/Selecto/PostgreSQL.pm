@@ -41,6 +41,8 @@ has temporary_relations => 0;
 has catalog_trust       => '';
 
 sub new {
+    return Selecto::DieScope::selecto(\&new, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $class, @args ) = @_;
     my $self = $class->SUPER::new(@args);
 
@@ -57,6 +59,8 @@ sub name    { return 'postgresql'; }
 sub dialect { return __PACKAGE__; }
 
 sub edit_transaction_identity {
+    return Selecto::DieScope::selecto(\&edit_transaction_identity, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
     my $dbh = $self->dbh;
@@ -85,6 +89,8 @@ sub edit_transaction_identity {
 sub _reuses_parameter_identity { return 1; }
 
 sub bounded_stream_supported {
+    return Selecto::DieScope::selecto(\&bounded_stream_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     return
       eval { $self->dbh->isa('DBI::db') && $self->dbh->{Driver}{Name} eq 'Pg' }
@@ -96,6 +102,8 @@ sub bounded_stream_supported {
 # statement inside the host's transaction, under a savepoint budget (see
 # Selecto::QueryBudget): no cursor and no extra FETCH.
 sub bounded_direct_supported {
+    return Selecto::DieScope::selecto(\&bounded_direct_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
     return $self->bounded_stream_supported && $self->_transaction_open ? 1 : 0;
@@ -107,6 +115,8 @@ sub bounded_direct_supported {
 # follow the outer statement's. The outer rows keep their order, as the bounded
 # result guard's own wrapping relies on.
 sub scalar_column_statement {
+    return Selecto::DieScope::selecto(\&scalar_column_statement, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, $scalar, $alias ) = @_;
     Selecto::Error->throw( 'invalid_query',
         'scalar columns join two Selecto statements' )
@@ -160,6 +170,8 @@ sub _with_relations {
 # server date/interval text. Keep these changes local to an existing host read
 # transaction, so rollback restores even deliberately non-default sessions.
 sub prepare_read_values {
+    return Selecto::DieScope::selecto(\&prepare_read_values, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
     Selecto::Error->throw( 'invalid_transaction',
@@ -171,6 +183,8 @@ sub prepare_read_values {
 }
 
 sub stream_query {
+    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
     local $self->{_selecto_db_context} = exists($options{db_context})
       ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
@@ -233,6 +247,8 @@ sub _canonical_requested {
 # it, and adds a sentinel that the bounded consumer must reject. No truncation
 # is presented as a successful value. Placeholders and their order are unchanged.
 sub bounded_result_statement {
+    return Selecto::DieScope::selecto(\&bounded_result_statement, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, %args ) = @_;
     my ( $cap, $rows ) = @args{qw(max_cell_bytes max_rows)};
     Selecto::Error->throw( 'invalid_query', 'invalid bounded result limits' )
@@ -540,6 +556,8 @@ sub _rollback_transaction {
 }
 
 sub insert_admission_storage {
+    return Selecto::DieScope::selecto(\&insert_admission_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command, $types ) = @_;
     $self->_assert_connection_usable;
     my $dbh  = $self->dbh;
@@ -680,6 +698,8 @@ sub insert_admission_storage {
 }
 
 sub normalize_error {
+    return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $error ) = @_;
 
     # Blessed host exceptions (including signal/timeout objects) are control
@@ -750,6 +770,8 @@ sub normalize_error {
 }
 
 sub supports {
+    return Selecto::DieScope::selecto(\&supports, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $feature ) = @_;
 
     # A subclass that replaces execute_query keeps its own signature: engines
@@ -789,6 +811,8 @@ sub supports {
 # scale), a boolean is a JSON::PP boolean and json/jsonb is the decoded JSON
 # value; every other value is canonical. Export scalars are decoded in Perl.
 sub execute_query {
+    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
     local $self->{_selecto_db_context} = exists($options{db_context})
       ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
@@ -1216,6 +1240,8 @@ sub _compile_row_lock {
 }
 
 sub projection_sum_statement {
+    return Selecto::DieScope::selecto(\&projection_sum_statement, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, $column ) = @_;
     Selecto::Error->throw( 'invalid_query',
         'projection sum requires a compiled Selecto statement' )
@@ -1279,12 +1305,16 @@ sub _protect_collection_candidates {
 }
 
 sub rule_lock_relation {
+    return Selecto::DieScope::selecto(\&rule_lock_relation, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self, $relation) = @_;
     require Selecto::PostgreSQL::RuleCandidates;
     return Selecto::PostgreSQL::RuleCandidates->lock_relation($self, $relation);
 }
 
 sub rule_candidate_storage {
+    return Selecto::DieScope::selecto(\&rule_candidate_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self, $command, $types) = @_;
     require Selecto::PostgreSQL::RuleCandidates;
     Selecto::PostgreSQL::RuleCandidates->storage($self, $command, $types);
@@ -1292,6 +1322,8 @@ sub rule_candidate_storage {
 }
 
 sub rule_project_subject {
+    return Selecto::DieScope::selecto(\&rule_project_subject, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ($self, @args) = @_;
     require Selecto::PostgreSQL::RuleCandidates;
     return Selecto::PostgreSQL::RuleCandidates->project($self, @args);
@@ -2571,15 +2603,6 @@ for my $method (
         return $self->$inherited(@args);
     };
 }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub { ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
-    new edit_transaction_identity bounded_stream_supported bounded_direct_supported
-    scalar_column_statement prepare_read_values stream_query bounded_result_statement
-    insert_admission_storage normalize_error supports execute_query
-    projection_sum_statement rule_lock_relation rule_candidate_storage
-    rule_project_subject
-));
 
 1;
 

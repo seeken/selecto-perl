@@ -160,6 +160,8 @@ my %FEATURE_VERSIONS = (
 );
 
 sub supports {
+    return Selecto::DieScope::selecto(\&supports, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $feature ) = @_;
     $self->_assert_connection_usable;
     return 1
@@ -282,6 +284,8 @@ sub _compile_selection_expression {
 # else (filters, grouping, ordering, nested sources, set operands, rollups)
 # it is refused with unsupported_feature.
 sub compile {
+    return Selecto::DieScope::selecto(\&compile, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $domain, $query ) = @_;
     my $top = !$self->{_selecto_in_compile};
     local $self->{_selecto_in_compile} = 1;
@@ -395,6 +399,8 @@ sub _apply_formatters {
 }
 
 sub stream_query {
+    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
     local $self->{_selecto_db_context} = exists($options{db_context})
       ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
@@ -2469,6 +2475,8 @@ sub _compile_write_predicate {
 # whole transaction); neither is a client error. The violated key's name is
 # never reported.
 sub normalize_error {
+    return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $error ) = @_;
 
     # Blessed host exceptions (including signal/timeout objects) are control
@@ -4187,6 +4195,8 @@ sub _rechecks_stored_row {
 # lock) unchanged until commit. Strict SQL mode is required, so a value the
 # column cannot hold fails the INSERT instead of being stored altered.
 sub insert_admission_storage {
+    return Selecto::DieScope::selecto(\&insert_admission_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $command, $types ) = @_;
     $self->_assert_connection_usable;
     my $fail = sub {
@@ -4337,6 +4347,8 @@ sub _column_types {
 # booleans are JSON booleans and JSON columns are decoded; other values are
 # canonical as usual.
 sub execute_query {
+    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
     local $self->{_selecto_db_context} = exists($options{db_context})
       ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
@@ -4983,34 +4995,36 @@ sub _with_verified_session {
 }
 
 sub execute_write_unsafe {
+    return Selecto::DieScope::selecto(\&execute_write_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     return $self->_with_verified_session( 1,
         sub { $self->SUPER::execute_write_unsafe(@arguments) } );
 }
 
 sub execute_batch_unsafe {
+    return Selecto::DieScope::selecto(\&execute_batch_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     return $self->_with_verified_session( 1,
         sub { $self->SUPER::execute_batch_unsafe(@arguments) } );
 }
 
 sub execute_graph_unsafe {
+    return Selecto::DieScope::selecto(\&execute_graph_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     return $self->_with_verified_session( 1,
         sub { $self->SUPER::execute_graph_unsafe(@arguments) } );
 }
 
 sub execute_transaction {
+    return Selecto::DieScope::selecto(\&execute_transaction, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     return $self->_with_verified_session( 1,
         sub { $self->SUPER::execute_transaction(@arguments) } );
 }
-
-# Suspend host die hooks at every database-facing entry, before any preflight.
-Selecto::DieScope::wrap_methods(__PACKAGE__, sub { exists($_[0]{dbh}) ? $_[0]{dbh} : undef }, qw(
-    supports compile stream_query normalize_error insert_admission_storage execute_query
-    execute_write_unsafe execute_batch_unsafe execute_graph_unsafe execute_transaction
-));
 
 1;
 
