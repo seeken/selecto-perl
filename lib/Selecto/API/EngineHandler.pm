@@ -395,9 +395,8 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     );
 
     # Validate public construction through the same contract as direct/action
-    # writes. Return the original so tenant guards are attached exactly once.
-    $engine->governed_write($command);
-    return $command;
+    # writes, run INPUT rules, and stamp pending stored-stage rules.
+    return $engine->_prepare_write_command($command);
 }
 
 # A copy of this handler that publishes aggregate versions through $versioner.

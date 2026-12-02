@@ -1751,8 +1751,84 @@ sub write_command {
         ),
         metadata => $args{metadata} // {},
     );
-    $self->governed_write($command);
-    return $command;
+    return $self->_prepare_write_command($command);
+}
+
+sub _prepare_write_command {
+    my ( $self, $command ) = @_;
+    $self->assert_domain_identity;
+    my $original_input = Selecto::WriteRules->literal_input($command);
+    my $governed       = $self->governed_write($command);
+    my ( $prepared, $ticket ) = Selecto::DataRules->_measure_proof_work(
+        sub {
+            Selecto::WriteRules->prepare_submitted( $self, $governed,
+                input => $original_input );
+        },
+        limits => $self->{limits}
+    );
+    if ( refaddr($prepared) != refaddr($governed) ) {
+        my $gov_assign  = $governed->assignments;
+        my $prep_assign = $prepared->assignments;
+        my $cmd_assign  = $command->assignments;
+        my $changed     = 0;
+        for my $field ( keys %$prep_assign ) {
+            my $is_new = !exists( $gov_assign->{$field} );
+            next unless $is_new || exists( $cmd_assign->{$field} );
+            if ( $is_new
+                || Selecto::WriteRules::_changed(
+                    $prep_assign->{$field}, $gov_assign->{$field}
+                ) )
+            {
+                $cmd_assign->{$field} = $prep_assign->{$field};
+                $changed = 1;
+            }
+        }
+        if ($changed) {
+            $command = $command->with_assignments(
+                $self->{domain}->normalize_write_assignments($cmd_assign)
+            );
+            $self->governed_write($command);
+        }
+    }
+    my @pending =
+      Selecto::WriteRules->stored_stages( $self->{domain}, $command->operation );
+    return Selecto::WriteRules->stamp_write_command(
+        $self, $command,
+        pending_stages => \@pending,
+        measured_work  => $ticket
+    );
+}
+
+sub evaluate_host_candidate {
+    my ( $self, %args ) = @_;
+    my @unknown =
+      sort grep { !/\A(?:command|candidate|in_transaction)\z/ } keys %args;
+    Selecto::Error->throw(
+        'invalid_write',
+        'evaluate_host_candidate received unsupported arguments',
+        { keys => \@unknown }
+    ) if @unknown;
+    my $in_transaction = 0;
+    if ( exists $args{in_transaction} ) {
+        my $flag = $args{in_transaction};
+        Selecto::Error->throw( 'invalid_write',
+            'in_transaction must be a boolean' )
+          unless defined($flag)
+          && ( JSON::PP::is_bool($flag)
+            || ( !ref($flag) && "$flag" =~ /\A[01]\z/ ) );
+        $in_transaction = $flag ? 1 : 0;
+    }
+    $self->assert_domain_identity;
+    my $receipt =
+      Selecto::WriteRules->verify_write_command( $self, $args{command} );
+    $self->governed_write( $args{command} );
+    return Selecto::WriteRules->evaluate_host_candidate(
+        $self,
+        $args{command},
+        $args{candidate},
+        in_transaction => $in_transaction,
+        measured_work  => $receipt->{measured_work},
+    );
 }
 
 # The single path from a caller's command to the command an adapter receives:
@@ -4986,7 +5062,7 @@ sub _relationship_policy {
       ->check_tree(
         {
             map { exists( $spec->{$_} ) ? ( $_ => $spec->{$_} ) : () }
-              qw(allowed_ops writable enabled ownership cardinality strategy delete_missing write)
+              qw(allowed_ops writable enabled ownership cardinality strategy delete_missing write host_persisted)
         },
         label => 'relationship policy work'
       );
@@ -4996,6 +5072,14 @@ sub _relationship_policy {
       unless ref($legacy) eq 'ARRAY' && !grep {
         !defined($_) || ref($_) || $_ !~ /\A(?:insert|update|delete|upsert)\z/
       } @$legacy;
+    if ( _relationship_flag( $spec->{host_persisted} ) ) {
+        return {
+            modern      => 0,
+            writable    => 0,
+            allowed_ops => [],
+            owned_sync  => 0,
+        };
+    }
     my %legacy = map { $_ => 1 } @$legacy;
     my $write  = $spec->{write};
     unless ( defined $write ) {
@@ -5407,8 +5491,45 @@ C<tenant_mismatch>. Returns the engine.
   );
 
 Builds a L<Selecto::Write::Command> for the domain's table and validates it
-immediately, so forms and APIs get early errors. Validation is advice:
-execution validates again.
+immediately, so forms and APIs get early errors. Applicable C<input>-stage
+Data Rules and normalizers run through the same path as L</execute_write>
+(refusing with C<data_rule_failed>, C<required_data_rule_pending>, or
+C<evaluation_limit> as appropriate). Any applicable stored-stage rules
+(C<candidate>, C<transaction>, C<evidence>) cannot run before persistence and
+remain pending on the returned command (inspectable via
+C<< $command->pending_rule_stages >> and C<< $command->has_pending_rules >>).
+Validation is advice: execution validates again.
+
+=head2 evaluate_host_candidate
+
+  my $result = $engine->evaluate_host_candidate(
+      command        => $command,       # from write_command for this domain
+      candidate      => {
+          %stored_row,
+          %{$command->assignments},
+          items => \@complete_prospective_children,
+      },
+      in_transaction => 1,              # optional; required for transaction-stage rules
+  );
+
+Evaluates stored-stage Data Rules (C<candidate>, C<transaction>, and
+C<evidence>) for a host that persists the write inside its own transaction.
+C<command> must be an unmodified command produced by C<write_command> (on
+L<Selecto::Engine> or L<Selecto::API::EngineHandler>) for this domain; forged,
+mutated, or cross-domain commands are refused with C<invalid_write>.
+
+The host asserts that C<candidate> holds the complete prospective row and any
+complete child collections after applying its delta; Selecto evaluates that
+candidate with the same normalizers, conditions, stages, and messages as native
+execution, and returns a C<selecto.rule_evaluation_result.v1> hashref whose
+C<values> carry any normalized fields. Required rule failures throw
+C<data_rule_failed>. C<transaction>-stage rules require C<< in_transaction => 1 >>
+and otherwise stay pending; C<evidence>-stage obligations always stay pending
+(refusing with C<required_data_rule_pending> when required).
+
+A passing evaluation never grants write access, does not authorize adapter
+dispatch, and does not protect against concurrent writers; the host owns
+transaction isolation, locking, and persistence.
 
 =head2 preview_write
 

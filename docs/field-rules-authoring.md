@@ -95,3 +95,61 @@ confirmation, when for conditions, compare_field for comparisons, and supported
 checks or authoritative evidence for callbacks. These aliases now check complete
 candidates, so an unchanged invalid field can block an update. Choose input stage
 for submitted-only checks. Rule success never grants write access.
+
+## Host-persisted writes
+
+When a host validates a write through Selecto (`$engine->write_command` or
+`Selecto::API::EngineHandler->write_command`) but persists the parent and child
+rows in its own transaction:
+
+- **INPUT rules run in `write_command`.** Both `Selecto::Engine->write_command`
+  and `Selecto::API::EngineHandler->write_command` run applicable `input`-stage
+  rules and normalizers through the same `Selecto::WriteRules` path as native
+  execution. Invalid inputs refuse immediately (`data_rule_failed`); non-literal
+  expressions consumed by an input rule refuse with `required_data_rule_pending`.
+- **Stored-stage rules remain pending on the command.** Applicable `candidate`,
+  `transaction`, and `evidence` rules cannot run before the host loads its
+  stored state. The returned command records them on
+  `$command->pending_rule_stages` and `$command->has_pending_rules`.
+- **Host-persisted relationships.** Declare `host_persisted => JSON::PP::true`
+  on a `writes.relationships.<name>` entry to attach relationship rules (such as
+  `count`, `sum`, `unique_by`) and an optional child `domain` without publishing
+  a nested write to API, projection, or MCP clients. Combining `host_persisted`
+  with native nested write grants (`writable`, `enabled`, `write`, `allowed_ops`)
+  refuses at load. Native `execute_write` / `execute_graph` refuse commands with
+  applicable rules on host-persisted relationships (`required_data_rule_pending`).
+  `$domain->rules->explain` marks those rules with `host_evaluated => true` and
+  includes `host_evaluated` in `host_requirements`.
+- **Evaluating the complete candidate inside the host transaction.** Call
+  `$engine->evaluate_host_candidate(command => $command, candidate => \%candidate)`
+  (passing `in_transaction => 1` when inside the host transaction if
+  `transaction`-stage rules apply):
+
+  ```perl
+  my $command = $engine->write_command(
+      operation   => 'update',
+      assignments => { label => '  Box A  ' },
+      filter      => ['eq', 'id', $id],
+  );
+  # Inside the host's own transaction, after loading the stored row and applying
+  # any child delta to produce the complete prospective collection:
+  my $result = $engine->evaluate_host_candidate(
+      command   => $command,
+      candidate => {
+          %stored_row,
+          %{$command->assignments},
+          items => \@complete_prospective_items,
+      },
+      in_transaction => 1,
+  );
+  my $normalized_label = $result->{values}{label};
+  ```
+
+- **Host responsibility.** Supplying `candidate` is the host's assertion that it
+  holds the complete stored row and every child after its delta, not Selecto's
+  proof. `evaluate_host_candidate` reuses the same normalizers, conditions,
+  stages, and messages as native execution, returns
+  `selecto.rule_evaluation_result.v1`, throws `data_rule_failed` on required
+  failures, keeps `evidence`-stage obligations pending, and refuses commands
+  that were not produced by `write_command` for this domain. A passing
+  evaluation does not grant write access or protect against concurrent writers.

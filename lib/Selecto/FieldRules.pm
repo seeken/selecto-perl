@@ -385,6 +385,22 @@ sub lower {
             }
         }
         if ($kind eq 'relationships') {
+            if (   ( JSON::PP::is_bool( $spec->{host_persisted} ) && ${ $spec->{host_persisted} } )
+                || ( defined( $spec->{host_persisted} ) && !ref( $spec->{host_persisted} ) && "$spec->{host_persisted}" eq '1' ) )
+            {
+                my $has_writable =
+                  ( JSON::PP::is_bool( $spec->{writable} ) && ${ $spec->{writable} } )
+                  || ( defined( $spec->{writable} ) && !ref( $spec->{writable} ) && "$spec->{writable}" eq '1' )
+                  || ( JSON::PP::is_bool( $spec->{enabled} ) && ${ $spec->{enabled} } )
+                  || ( defined( $spec->{enabled} ) && !ref( $spec->{enabled} ) && "$spec->{enabled}" eq '1' )
+                  || defined( $spec->{write} )
+                  || ( ref( $spec->{allowed_ops} ) eq 'ARRAY' && @{ $spec->{allowed_ops} } );
+                Selecto::Error->throw(
+                    'invalid_write_relationship_option',
+                    'host_persisted relationship cannot enable native nested writes',
+                    { path => [ 'writes', 'relationships', $prefix ] }
+                ) if $has_writable;
+            }
             my $write = $spec->{write} // {};
             for my $options ($spec, $write) {
                 _fail('relationship write options must be an object') unless ref($options) eq 'HASH';

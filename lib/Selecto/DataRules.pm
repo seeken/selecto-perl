@@ -1079,11 +1079,15 @@ sub required_features { $_[0]->compiled->{required_features} }
 
 sub explain {
     my ($self) = @_;
+    my $host_paths = $self->{host_persisted_paths} // {};
     my $rows = [
         map {
             my $id = $_;
             my $b  = $self->{bindings}{$id};
             my $d  = $self->{definitions}{ $b->{rule}{id} };
+            my $host_evaluated =
+              @{ $b->{subject}{path} }
+              && $host_paths->{ $b->{subject}{path}[0] } ? 1 : 0;
             {
                 id                => $id,
                 path              => [ @{ $b->{subject}{path} } ],
@@ -1093,13 +1097,17 @@ sub explain {
                 test              => _test_defaults($d->{test}),
                 message           => $d->{message},
                 origin            => $self->{origins}{$id} // 'top-level',
+                host_evaluated    => $host_evaluated ? JSON::PP::true : JSON::PP::false,
                 host_requirements => [
-                      $b->{subject}{scope} eq 'candidate' ? 'complete_candidate'
-                    : $b->{subject}{scope} eq 'transaction'
-                    ? 'authoritative_transaction'
-                    : $b->{subject}{scope} eq 'evidence'
-                    ? 'authoritative_evidence'
-                    : ()
+                    (
+                          $b->{subject}{scope} eq 'candidate' ? 'complete_candidate'
+                        : $b->{subject}{scope} eq 'transaction'
+                        ? 'authoritative_transaction'
+                        : $b->{subject}{scope} eq 'evidence'
+                        ? 'authoritative_evidence'
+                        : ()
+                    ),
+                    ( $host_evaluated ? 'host_evaluated' : () )
                 ]
             }
         } sort keys %{ $self->{bindings} }
@@ -1307,25 +1315,12 @@ for fifteen checked examples and the separate host policies pure rules cannot
 establish.
 
 The public pure API is C<parse>, C<evaluate>, C<compiled>, C<canonical_json>,
-
-
-
 C<fingerprint>, C<required_features> and C<explain>. C<evaluate> returns the
-
-
-
-C<selecto.rule_evaluation_result.v1> envelope. Applications author field-local
-
-
-
+C<selecto.rule_evaluation_result.v1> envelope. C<explain> marks rules bound to
+C<host_persisted> write relationships with C<host_evaluated =E<gt> true> and
+includes C<host_evaluated> in C<host_requirements>. Applications author field-local
 rules through L<Selecto::Domain> or L<Selecto::Domain::DSL>; compiled exports
-
-
-
 and explain rows are independent copies. Private underscore methods remain
-
-
-
 engine implementation details.
 
 

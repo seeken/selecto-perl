@@ -182,6 +182,7 @@ sub bound_command {
     my $edge = $engine->domain->writes->{relationships}{$edge_name};
     _fail('related write requires a declared owned one-to-many edge')
       unless ref($edge) eq 'HASH'
+      && !$edge->{host_persisted}
       && ( $edge->{ownership}   // '' ) =~ /\A(?:owned|composition)\z/
       && ( $edge->{cardinality} // '' ) eq 'many'
       && ref( $edge->{domain} ) eq 'HASH';

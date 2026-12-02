@@ -205,7 +205,7 @@ sub has_collection_flags {
     my ($class, $relationships) = @_;
     return scalar grep {
         my $s = $relationships->{$_};
-        ref($s) eq 'HASH' && (_true($s->{required}) || grep { exists $s->{$_} || exists(($s->{write} // {})->{$_}) } qw(min_items max_items unique_by))
+        ref($s) eq 'HASH' && !_true($s->{host_persisted}) && (_true($s->{required}) || grep { exists $s->{$_} || exists(($s->{write} // {})->{$_}) } qw(min_items max_items unique_by))
     } keys %{ $relationships // {} };
 }
 
@@ -214,6 +214,7 @@ sub flat_relationships {
     return unless $operation eq 'insert' || $operation eq 'upsert';
     for my $spec (values %{ $writes->{relationships} // {} }) {
         next unless ref($spec) eq 'HASH';
+        next if _true($spec->{host_persisted});
         _fail('invalid_graph', 'creation requires its declared child collection')
             if _true($spec->{required}) || ((($spec->{write} // {})->{min_items} // $spec->{min_items} // 0) > 0);
     }

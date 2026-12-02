@@ -70,7 +70,10 @@ sub _split {
     my $values = _object_values( $given, $path );
     my ( %flat, %nested );
     for my $key ( sort keys %$values ) {
-        if ( exists $contract->{relationships}{$key} ) {
+        my $rel = $contract->{relationships}{$key};
+        if ( exists $contract->{relationships}{$key}
+            && !( ref($rel) eq 'HASH' && _true( $rel->{host_persisted} ) ) )
+        {
             $nested{$key} = $values->{$key};
         }
         else { $flat{$key} = $values->{$key} }
@@ -88,7 +91,11 @@ sub nested {
       eval { Selecto::Domain::WriteContract->compile( $state->{domain} ) };
     return 0 unless $contract;
     my $values = _object_values( $state->{values}, [] );
-    return scalar grep { exists $contract->{relationships}{$_} } keys %$values;
+    return scalar grep {
+        my $rel = $contract->{relationships}{$_};
+        exists $contract->{relationships}{$_}
+          && !( ref($rel) eq 'HASH' && _true( $rel->{host_persisted} ) )
+    } keys %$values;
 }
 
 sub _primary {
@@ -488,6 +495,9 @@ sub _relationships {
             label => 'generated nested path bytes' );
         my $path = [ @$parent_path, $relationship ];
         my $spec = $contract->{relationships}{$relationship};
+        _fail( 'write_operation_not_enabled',
+            'host-persisted relationship is not a nested write', $path )
+          if ref($spec) eq 'HASH' && _true( $spec->{host_persisted} );
         _fail( 'invalid_graph', 'nested relationship has invalid cardinality',
             $path )
           unless ref($spec) eq 'HASH'

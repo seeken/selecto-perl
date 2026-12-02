@@ -3,6 +3,7 @@ use 5.034;
 use strict;
 use warnings;
 use Scalar::Util                    qw(blessed refaddr reftype);
+use Hash::Util::FieldHash           qw(fieldhash);
 use JSON::PP                        ();
 use Cpanel::JSON::XS                ();
 use Math::BigInt                    ();
@@ -15,6 +16,137 @@ use Selecto::Expression             ();
 use Selecto::QueryEnforcement       ();
 our $HYDRATION;
 my $STORED_FAILURES;
+fieldhash my %WRITE_COMMANDS;
+
+sub _is_host_persisted {
+    my ($spec) = @_;
+    return 0 unless ref($spec) eq 'HASH';
+    my $flag = $spec->{host_persisted};
+    return ( JSON::PP::is_bool($flag) && $$flag )
+      || ( defined($flag) && !ref($flag) && "$flag" eq '1' ) ? 1 : 0;
+}
+
+sub stored_stages {
+    my ( $class, $domain, $operation ) = @_;
+    my $rules = $domain->rules;
+    return () unless $rules;
+    return grep { @{ $rules->applicable_paths( $_, $operation ) } }
+      qw(candidate transaction evidence);
+}
+
+sub stamp_write_command {
+    my ( $class, $engine, $command, %options ) = @_;
+    require Selecto::Write::PortableCommand;
+    $WRITE_COMMANDS{$command} = {
+        domain_fingerprint => $engine->domain->fingerprint,
+        relation           => $engine->domain->table,
+        operation          => $command->operation,
+        digest             => Selecto::Write::PortableCommand::_receipt_digest($command),
+        pending_stages     => [ @{ $options{pending_stages} // [] } ],
+        ( defined( $options{measured_work} ) ? ( measured_work => $options{measured_work} ) : () ),
+    };
+    return $command;
+}
+
+sub pending_rule_stages {
+    my ( $class, $command ) = @_;
+    return [] unless blessed($command) && $command->isa('Selecto::Write::Command');
+    my $receipt = $WRITE_COMMANDS{$command};
+    return [] unless $receipt;
+    return [ @{ $receipt->{pending_stages} // [] } ];
+}
+
+sub verify_write_command {
+    my ( $class, $engine, $command ) = @_;
+    Selecto::Error->throw( 'invalid_write',
+        'evaluate_host_candidate requires a command produced by write_command for this domain' )
+      unless blessed($command) && $command->isa('Selecto::Write::Command');
+    my $receipt = $WRITE_COMMANDS{$command};
+    Selecto::Error->throw( 'invalid_write',
+        'evaluate_host_candidate requires a command produced by write_command for this domain' )
+      unless $receipt
+      && ( $receipt->{domain_fingerprint} // '' ) eq $engine->domain->fingerprint
+      && ( $receipt->{relation}           // '' ) eq $engine->domain->table
+      && ( $receipt->{operation}          // '' ) eq $command->operation;
+    require Selecto::Write::PortableCommand;
+    my $digest = eval { Selecto::Write::PortableCommand::_receipt_digest($command) };
+    Selecto::Error->throw( 'invalid_write',
+        'evaluate_host_candidate command was modified after write_command' )
+      unless defined($digest) && $digest eq $receipt->{digest};
+    return $receipt;
+}
+
+sub evaluate_host_candidate {
+    my ( $class, $engine, $command, $candidate, %options ) = @_;
+    Selecto::Error->throw( 'invalid_write', 'candidate must be an object' )
+      unless ref($candidate) eq 'HASH';
+    return Selecto::DataRules->_with_proof_budget(
+        sub {
+            return $class->_with_stored_failure_deferral(
+                sub {
+                    my $values = Selecto::DataRules::_copy_plain(
+                        $candidate, $engine->limits, 'evaluation_limit',
+                        'rule subject'
+                    );
+                    $values = _typed_subject( $engine, $values );
+                    my $rules = $engine->domain->rules;
+                    return {
+                        schema      => 'selecto.rule_evaluation_result.v1',
+                        disposition => 'passed',
+                        values      => $values,
+                        outcomes    => [],
+                        obligations => []
+                    } unless $rules;
+                    my ( @outcomes, @obligations );
+                    my $any_stage = 0;
+                    for my $stage (qw(candidate transaction evidence)) {
+                        my $paths = $rules->applicable_paths( $stage,
+                            $command->operation );
+                        next unless @$paths;
+                        $any_stage = 1;
+                        my $res = $class->evaluate(
+                            $rules, $stage, $command->operation, $values,
+                            domain        => $engine->domain,
+                            return_result => 1,
+                            (
+                                $stage eq 'transaction'
+                                ? (
+                                    authoritative_transaction =>
+                                      $options{in_transaction} ? 1 : 0
+                                  )
+                                : ()
+                            ),
+                        );
+                        $values = $res->{values};
+                        push @outcomes,    @{ $res->{outcomes}    // [] };
+                        push @obligations, @{ $res->{obligations} // [] };
+                    }
+                    my $disposition =
+                      $any_stage
+                      && @outcomes
+                      && !@obligations
+                      && !( grep { $_->{disposition} ne 'not_applicable' }
+                        @outcomes )
+                      ? 'not_applicable'
+                      : 'passed';
+                    return {
+                        schema      => 'selecto.rule_evaluation_result.v1',
+                        disposition => $disposition,
+                        values      => $values,
+                        outcomes    => \@outcomes,
+                        obligations => \@obligations
+                    };
+                }
+            );
+        },
+        limits => $engine->limits,
+        (
+            defined( $options{measured_work} )
+            ? ( accepted_work => $options{measured_work} )
+            : ()
+        )
+    );
+}
 
 sub _with_stored_failure_deferral {
     my ( $class, $work ) = @_;
@@ -257,13 +389,16 @@ sub evaluate {
           grep { !_known_path( $options{domain}, $subject, $_ ) } @$consumed;
     }
     my $method   = $options{test_only} ? '_recheck' : 'evaluate';
+    my $auth_tx  = exists( $options{authoritative_transaction} )
+      ? $options{authoritative_transaction}
+      : 1;
     my $evaluate = sub {
         $rules->$method(
             stage     => $stage,
             operation => $operation,
             subject   => $subject,
             (
-                $stage eq 'transaction'
+                $stage eq 'transaction' && $auth_tx
                 ? ( authoritative_stage => 'transaction' )
                 : ()
             ),
@@ -309,7 +444,7 @@ sub evaluate {
         }
         else { die $error }
     }
-    return $result->{values};
+    return $options{return_result} ? $result : $result->{values};
 }
 
 sub literal_input {
@@ -608,16 +743,17 @@ sub _govern {
     return $class->_govern_upsert( $engine, $command, %options )
       if $command->operation eq 'upsert';
     my $relationships = $engine->domain->writes->{relationships} // {};
+    my @rel_paths = map {
+        my $stage = $_;
+        grep { exists( $relationships->{ $_->[0] } ) } @{
+            $engine->domain->rules->applicable_paths( $stage,
+                $command->operation )
+        }
+    } qw(candidate transaction evidence);
+    _pending('host-persisted relationship rules must be evaluated via evaluate_host_candidate')
+      if grep { _is_host_persisted( $relationships->{ $_->[0] } ) } @rel_paths;
 
-    if (
-        grep {
-            my $stage = $_;
-            grep { exists( $relationships->{ $_->[0] } ) } @{
-                $engine->domain->rules->applicable_paths( $stage,
-                    $command->operation )
-            }
-        } qw(candidate transaction evidence)
-      )
+    if (@rel_paths)
     {
         my ( $graph, $contexts ) = $engine->_prepared_graph(
             Selecto::Write::Graph->new(
@@ -752,6 +888,8 @@ sub _admit_graph {
         %names = () if $command->operation eq 'delete';
         for my $name ( sort keys %names ) {
             my $edge = $relationships->{$name};
+            _pending('host-persisted relationship rules must be evaluated via evaluate_host_candidate')
+              if _is_host_persisted($edge);
             _pending('collection rules require an authored child domain')
               unless ref( $edge->{domain} ) eq 'HASH';
             my $domain       = _relationship_domain( $edge->{domain} );

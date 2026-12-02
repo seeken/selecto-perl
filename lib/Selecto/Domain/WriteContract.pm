@@ -468,7 +468,7 @@ sub _relationship {
 
     _policy(
         $state, $spec, $path,
-        [qw(enabled writable delete_missing)],
+        [qw(enabled writable delete_missing host_persisted)],
         {},
         {
             cardinality => [qw(one many)],
@@ -586,6 +586,18 @@ sub _relationship {
     }
     my $modes = ref($write) eq 'HASH'
       && ref( $write->{modes} ) eq 'ARRAY' ? $write->{modes} : [];
+    if ( _true( $spec->{host_persisted} ) ) {
+        _error(
+            $state,
+            'invalid_write_relationship_option',
+            $path,
+            message => 'host_persisted relationship cannot enable native nested writes'
+          )
+          if _true( $spec->{writable} )
+          || _true( $spec->{enabled} )
+          || defined( $spec->{write} )
+          || ( ref( $spec->{allowed_ops} ) eq 'ARRAY' && @{ $spec->{allowed_ops} } );
+    }
     if ( _true( $spec->{writable} ) || _true( $spec->{enabled} ) || @$modes ) {
         _error( $state, 'missing_write_relationship_policy', [ @$path, $_ ] )
           for grep { !defined( $spec->{$_} ) } qw(cardinality ownership);

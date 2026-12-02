@@ -804,7 +804,24 @@ sub _parse_canonical {
     );
     $domain->{_tenant_family} = $family if $family;
     _apply_required_filters( $domain, $raw->{required_filters} );
-    $domain->{rules}{origins} = $rule_origins if $domain->{rules};
+    if ( $domain->{rules} ) {
+        $domain->{rules}{origins} = $rule_origins;
+        my %host_persisted;
+        if (   ref( $raw->{writes} ) eq 'HASH'
+            && ref( $raw->{writes}{relationships} ) eq 'HASH' )
+        {
+            for my $rel ( keys %{ $raw->{writes}{relationships} } ) {
+                my $spec = $raw->{writes}{relationships}{$rel};
+                next unless ref($spec) eq 'HASH';
+                my $flag = $spec->{host_persisted};
+                $host_persisted{$rel} = 1
+                  if ( JSON::PP::is_bool($flag) && $$flag )
+                  || ( defined($flag) && !ref($flag) && $flag eq '1' );
+            }
+        }
+        $domain->{rules}{host_persisted_paths} = \%host_persisted
+          if %host_persisted;
+    }
     $domain->{contract} = _clone_with_rules($raw);
 
     if ( ref( $raw->{writes} ) eq 'HASH'

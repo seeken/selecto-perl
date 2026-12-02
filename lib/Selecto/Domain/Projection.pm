@@ -361,6 +361,7 @@ sub project {
     }
     elsif ( $projection eq 'write' ) {
         $result->{$_} = $contract->{$_} // {} for @WRITE;
+        _omit_host_persisted_relationships( $result->{writes} );
     }
     elsif ( $projection eq 'ui' ) {
         _take( $result, $contract, @UI_QUERY, @UI_EXTRA );
@@ -370,8 +371,24 @@ sub project {
         _take( $result, $contract, @QUERY, @QUERY_EXTRA,
             qw(columns redact_fields) );
         $result->{$_} = $contract->{$_} // {} for @API;
+        _omit_host_persisted_relationships( $result->{writes} );
     }
     return Selecto::Domain::QueryContract->copy_declaration($result);
+}
+
+sub _omit_host_persisted_relationships {
+    my ($writes) = @_;
+    return
+      unless ref($writes) eq 'HASH'
+      && ref( $writes->{relationships} ) eq 'HASH';
+    for my $id ( keys %{ $writes->{relationships} } ) {
+        my $spec = $writes->{relationships}{$id};
+        next unless ref($spec) eq 'HASH';
+        my $flag = $spec->{host_persisted};
+        delete $writes->{relationships}{$id}
+          if ( blessed($flag) && $$flag )
+          || ( defined($flag) && !ref($flag) && "$flag" eq '1' );
+    }
 }
 
 1;

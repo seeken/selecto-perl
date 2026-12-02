@@ -100,6 +100,15 @@ sub metadata {
 # governing a write (TW-05); adapters compile them into the statement.
 sub foreign_key_guards { return _clone( $_[0]->{foreign_key_guards} ); }
 
+sub pending_rule_stages {
+    require Selecto::WriteRules;
+    return Selecto::WriteRules->pending_rule_stages( $_[0] );
+}
+
+sub has_pending_rules {
+    return @{ $_[0]->pending_rule_stages } ? 1 : 0;
+}
+
 # A copy with some fields replaced. new() deep-copies every field once, so the
 # copy owns its state exactly as before; reading this object's own fields
 # directly avoids first deep-copying them through the accessors as well.
