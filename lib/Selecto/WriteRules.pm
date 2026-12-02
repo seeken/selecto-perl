@@ -459,7 +459,9 @@ sub _typed_subject {
 # All deprecated declarations have already lowered into the canonical rules.
 sub prepare_submitted {
     my ($class, $engine, $command, %options) = @_;
-    return $engine->governed_write($class->_prepare_submitted($engine, $command, %options));
+    my $prepared = $class->_prepare_submitted($engine, $command, %options);
+    return $command if Scalar::Util::refaddr($prepared) == Scalar::Util::refaddr($command);
+    return $engine->governed_write($prepared);
 }
 
 sub _prepare_submitted {
@@ -677,15 +679,15 @@ sub _admit_graph {
         my ( $id, $owner ) = @_;
         my $node    = $nodes{$id};
         my $command = $node->{command};
+        my $candidate_scope;
         if ( @{ $node->{bindings} } ) {
             my $binding = $node->{bindings}[0];
             if ( defined($owner) ) {
-                $command = $command->with_scope_predicate(
-                    Selecto::QueryEnforcement::combine(
-                        $command->scope_predicate,
-                        Selecto::Expression->eq( $binding->{field}, $owner )
-                    )
-                );
+                my $scope = Selecto::QueryEnforcement::combine(
+                    $command->scope_predicate,
+                    Selecto::Expression->eq( $binding->{field}, $owner ));
+                if ($command->operation eq 'upsert') { $candidate_scope = $scope }
+                else { $command = $command->with_scope_predicate($scope) }
                 $command = $command->with_assignments(
                     { %{ $command->assignments }, $binding->{field} => $owner }
                 ) if $command->operation eq 'insert' || $command->operation eq 'upsert';
@@ -698,7 +700,8 @@ sub _admit_graph {
         _check_storage( $engine, $command,
             [ map { $_->{field} } @{ $node->{bindings} } ] )
           unless $node->{reference_only};
-        my ($candidate, $stored) = $class->candidate( $engine, $command );
+        my ($candidate, $stored) = $class->candidate( $engine,
+            $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command );
         my $relationships = $contexts->{$id}{relationships} // {};
         my %names         = map { ( $_ => 1 ) } keys %{ $children{$id} // {} },
           keys %{ $sets{$id} // {} };
@@ -861,9 +864,7 @@ sub _admit_graph {
             Selecto::Write::Policy->collection($edge, $flag_rows, $domain);
             $candidate->{$name} = $final;
         }
-        my ( $normalized, $result ) = $node->{reference_only}
-          ? ($command, $candidate)
-          : $class->_normalize( $engine, $command, $candidate,
+        my ( $normalized, $result ) = $class->_normalize( $engine, $command, $candidate,
             $contexts->{$id}{rule_input} );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}

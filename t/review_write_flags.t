@@ -68,8 +68,10 @@ for my $backend ('sqlite',TestPostgreSQL->configured?('postgresql'):()) {
    is err(sub{$engine->($p)->execute_graph(graph(command('update','review_flag_parents',{name=>'p'},1),@kids))}),'accepted',"generated identity preceding=$preceding";
    is $db->selectrow_array('SELECT count(*) FROM review_flag_children WHERE parent_id=1'),2+$preceding,'correct final count';
   }
-  $reset->();my($p,$c,$e)=domains();my $g=graph(command('update','review_flag_parents',{name=>'p'},1),map{command('upsert','review_flag_children',{id=>99,sku=>'z',name=>'z'},undef,{conflict_target=>['id'],upsert_update_fields=>['name']})}1..2);
-  is err(sub{$engine->($p)->execute_graph($g)}),'invalid_write_graph','repeated new upsert identity refuses';
+  $reset->();my($p,$c,$e)=domains();$e->{strategy}='sync';$e->{delete_missing}=yes();$e->{max_items}=1;my $g=graph(command('update','review_flag_parents',{name=>'p'},1),map{command('upsert','review_flag_children',{id=>99,sku=>'z',name=>'z'},undef,{conflict_target=>['id'],upsert_update_fields=>['name']})}1..2);
+  $g=Selecto::Write::Graph->new(nodes=>$g->nodes,owned_sets=>[{parent=>'root',relationship=>'children',nodes=>['c0','c1'],delete_missing=>1}]);
+  is err(sub{$engine->($p)->execute_graph($g)}),'invalid_write_graph','repeated new upsert identity refuses under owned sync';
+  is $db->selectrow_array('SELECT count(*) FROM review_flag_children WHERE parent_id=1'),1,'duplicate sync leaves original collection intact';
  };
  subtest 'P-6 P-11 typed uniqueness and nested option'=>sub{
   for my $test(['flag',JSON::PP::true],['amount','1.00'],['name','a']){
@@ -99,6 +101,8 @@ for my $backend ('sqlite',TestPostgreSQL->configured?('postgresql'):()) {
  subtest 'P-10 full set without cleanup checks complete state'=>sub{
   $reset->();my($p,$c,$e)=domains();$e->{min_items}=2;$e->{write}={modes=>['full_set'],omission=>'unchanged',create=>yes(),update=>yes()};$db->do(q{INSERT INTO review_flag_children(id,parent_id,sku,name) VALUES(11,1,'second','second')});
   is err(sub{my $r=Selecto::Write::Operation->new($p)->update({name=>'p',children=>[{id=>10,name=>'changed'}]})->filter(['id',1])->compile;$engine->($p)->execute_graph($r->{command});}),'accepted','partial full set retains minimum';
+  $e->{min_items}=0;$e->{required}=yes();
+  is err(sub{Selecto::Write::Operation->new($p)->insert({name=>'new',children=>[]})->compile}),'invalid_graph','required overrides explicit zero minimum in compiler';
  };
  subtest 'deep omitted required collections'=>sub{
   my($p,$c)=domains();my $leaf=raw('review_flag_leaves',[qw(id parent_id name)]);
@@ -118,12 +122,45 @@ for my $backend ('sqlite',TestPostgreSQL->configured?('postgresql'):()) {
   my($p)=domains();delete $p->{writes}{relationships};$p->{writes}{fields}{name}{required_on}=['update'];
   is err(sub{Selecto::API::EngineHandler->new->write($engine->($p),{operation=>'update',assignments=>{},filters=>[{field=>'id',op=>'eq',value=>1}]})}),'missing_required_write_fields','API shares missing field code';
  };
+ if ($backend eq 'postgresql') {
+  subtest 'protected collection reads serialize competing writers'=>sub{
+   $reset->();my($p,$c,$e)=domains();$e->{max_items}=2;
+   my $other=TestPostgreSQL->connect;$other->do("SET lock_timeout='100ms'");
+   my $second=Selecto::Engine->new(domain=>Selecto::Domain->parse($p),adapter=>Selecto->adapter(postgresql=>(dbh=>$other)));
+   my $append=sub{graph(command('update','review_flag_parents',{name=>'p'},1),command('insert','review_flag_children',{id=>$_[0],sku=>"s$_[0]",name=>'new'}))};
+   $db->begin_work;
+   is err(sub{$engine->($p)->execute_graph($append->(11))}),'accepted','first writer retains outer transaction';
+   isnt err(sub{$second->execute_graph($append->(12))}),'accepted','competing writer cannot read unprotected membership';
+   $db->commit;
+   is err(sub{$second->execute_graph($append->(12))}),'invalid_graph','waiter retries against complete committed collection';
+   is $other->selectrow_array('SELECT count(*) FROM review_flag_children WHERE parent_id=1'),2,'maximum holds';
+   $other->disconnect;
+  };
+  subtest 'P-9 actual PostgreSQL serialization state under revision scope'=>sub {
+   $db->do('CREATE TABLE review_flag_serial(id INTEGER PRIMARY KEY,value INTEGER)');$db->do('INSERT INTO review_flag_serial VALUES(1,0)');
+   my $other=TestPostgreSQL->connect;
+   for my $conn($db,$other){$conn->begin_work;$conn->do('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');$conn->selectrow_array('SELECT value FROM review_flag_serial WHERE id=1')}
+   $db->do('UPDATE review_flag_serial SET value=1 WHERE id=1');$db->commit;
+   my $accepted=eval{$other->do('UPDATE review_flag_serial SET value=2 WHERE id=1');1};my $cause=$@;
+   ok !$accepted,'server raises an actual concurrent serialization conflict';
+   is $other->state,'40001','actual SQLSTATE';
+   my $pg=Selecto->adapter(postgresql=>(dbh=>$other));local $pg->{_selecto_revision_write}=1;
+   my $error=$pg->normalize_error($cause);is $error->details->{category},'serialization_failure','actual conflict is not stale revision';
+   $other->rollback;$other->disconnect;$db->do('DROP TABLE review_flag_serial');
+  };
+ }
  $db->do('DROP TABLE review_flag_children');$db->do('DROP TABLE review_flag_parents');$db->disconnect;
  };
 }
 subtest 'P-6 references refuse rather than stringify'=>sub{
  my $d=Selecto::Domain->parse(raw('review_unique',['id','name']));
  is err(sub{Selecto::Write::Policy->collection({unique_by=>[['name']]},[{name=>{}},{name=>{}}],$d)}),'required_data_rule_pending','unknown reference is pending';
+};
+subtest 'P-6 direct typed tuple canonicalization'=>sub {
+ my $d=Selecto::Domain->parse(raw('review_unique',[qw(id amount flag)]));
+ for my $case(['amount','1.0','1.00'],['flag',1,JSON::PP::true]) {
+  is err(sub{Selecto::Write::Policy->collection({unique_by=>[[$case->[0]]]},[{ $case->[0]=>$case->[1] },{ $case->[0]=>$case->[2] }],$d)}),'invalid_graph',"typed $case->[0] tuples collide";
+ }
 };
 subtest 'P-11 domain validates both bounds and unique field names'=>sub{
  for my $change(sub{$_[0]{min_items}=-1;$_[0]{write}={create=>yes()}},sub{$_[0]{write}={unique_by=>[['missing']]}},sub{$_[0]{unique_by}=[[undef]]}){
@@ -149,5 +186,18 @@ subtest 'public governance never accepts internal exemptions'=>sub{
  for my $key(qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results)) {
   is err(sub{$engine->governed_write(command('insert','review_flag_parents',{name=>'x'}),$key=>[])}),'invalid_write',"reject public $key";
  }
+};
+subtest 'decision 8 legacy admission and P-14 hygiene'=>sub {
+ my $raw=raw('legacy_flags',[qw(id name)]);
+ $raw->{writes}{fields}{name}{validators}=[];
+ is err(sub{Selecto::Domain->parse($raw)}),'accepted','empty validators lower to no rules';
+ delete $raw->{writes}{fields}{name}{validators};$raw->{writes}{fields}{name}{constraints}=[];
+ is err(sub{Selecto::Domain->parse($raw)}),'invalid_field_rules','field constraints name field rules replacement';
+ is err(sub{Selecto::Write::Policy->flat_relationships({relationships=>{invalid=>'malformed'}},'insert')}),'accepted','flat relationship helper ignores malformed non-object';
+ require Selecto::SQLite;
+ my $adapter=bless {_selecto_graph_upsert_owners=>{relation=>'bad table',fields=>['parent_id']}},'Selecto::SQLite';
+ isnt err(sub{$adapter->_compile_upsert_clause(['id'],['name'])}),'accepted','ownership relation identifier checked';
+ $adapter->{_selecto_graph_upsert_owners}={relation=>'safe',fields=>['bad field']};
+ isnt err(sub{$adapter->_compile_upsert_clause(['id'],['name'])}),'accepted','ownership field identifier checked';
 };
 done_testing;

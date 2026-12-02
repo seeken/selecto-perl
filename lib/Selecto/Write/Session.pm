@@ -26,9 +26,6 @@ sub run {
                 Selecto::Error->throw( 'invalid_transaction',
                     'transaction callback cannot be retried' )
                   if $ran++;
-                $engine->adapter->_protect_collection_candidates
-                    if $engine->adapter->can('_protect_collection_candidates')
-                    && Selecto::Write::Policy->domain_collection_flags({writes=>$engine->domain->writes});
                 $session->{active} = 1;
                 my ( $value, $error );
                 my $ok = eval { $value = $work->($tx); 1 };

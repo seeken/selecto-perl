@@ -209,14 +209,6 @@ sub has_collection_flags {
     } keys %{ $relationships // {} };
 }
 
-sub domain_collection_flags {
-    my ($class, $raw) = @_;
-    my $relationships = $raw->{writes}{relationships} // {};
-    return 1 if $class->has_collection_flags($relationships);
-    return scalar grep { ref($_->{domain}) eq 'HASH' && $class->domain_collection_flags($_->{domain}) }
-        grep { ref($_) eq 'HASH' } values %$relationships;
-}
-
 sub flat_relationships {
     my ($class, $writes, $operation) = @_;
     return unless $operation eq 'insert' || $operation eq 'upsert';

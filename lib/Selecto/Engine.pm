@@ -1452,6 +1452,7 @@ sub _prepare_graph {
     my $accepted_inputs =
       Selecto::Write::PortableCommand->_accepted_graph_inputs($graph);
     my @nodes = @{ $graph->nodes };
+    my %submitted = map { $_->{id} => $_->{command} } @nodes;
 
     # The constructor materializes downstream keys for execution, but result
     # policy governs only the caller's public returning intent. Re-derive the
@@ -1498,18 +1499,23 @@ sub _prepare_graph {
         $contexts{ $node->{id} }{rule_input} = $rule_inputs{ $node->{id} };
     }
     for my $node ( $options{submitted_prepared} ? () : @nodes ) {
+        next if $node->{reference_only};
         my $engine = $self->_graph_engine( $contexts{ $node->{id} }{domain} );
-        $node->{command} = Selecto::WriteRules->_prepare_submitted(
+        my $normalized = Selecto::WriteRules->_prepare_submitted(
             $engine, $node->{command},
             input          => $rule_inputs{ $node->{id} },
             accepted_input => $accepted_inputs->{ $node->{id} }
         );
-    }
-    $nodes[0]{command} = $self->_govern_graph_root($nodes[0]);
-    for my $node (@nodes[1 .. $#nodes]) {
-        ($contexts{$node->{id}}, $node->{command}) = $self->_validate_graph_node(
-            $node, \%contexts, $root_scope, $tenants, $graph->owned_sets, $relationship_work);
-        $contexts{$node->{id}}{rule_input} = $rule_inputs{$node->{id}};
+        next if refaddr($normalized) == refaddr($node->{command});
+        # Rebuild from submitted scope, not previously derived pre-image guards.
+        $node->{command} = $submitted{$node->{id}}->with_assignments($normalized->assignments);
+        if ($node->{id} eq $nodes[0]{id}) {
+            $node->{command} = $self->_govern_graph_root($node);
+        } else {
+            ($contexts{$node->{id}}, $node->{command}) = $self->_validate_graph_node(
+                $node, \%contexts, $root_scope, $tenants, $graph->owned_sets, $relationship_work);
+            $contexts{$node->{id}}{rule_input} = $rule_inputs{$node->{id}};
+        }
     }
     my $prepared = Selecto::Write::Graph->new(
         nodes      => \@nodes,
@@ -1792,6 +1798,7 @@ sub governed_write {
 sub _governed_write {
     my ( $self, $command, %details ) = @_;
     my $graph_node = delete $details{_graph_node};
+    $details{graph_node} = $graph_node->{id} if $graph_node;
     $self->assert_domain_identity;
     $self->_ensure_write_context;
     Selecto::Error->throw( 'invalid_write', 'write command required' )

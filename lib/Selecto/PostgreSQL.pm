@@ -1260,16 +1260,17 @@ sub _rollup_sort_fix_enabled {
     return $self->{_rollup_sort_fix_enabled} = $major >= 18 ? 0 : 1;
 }
 
-# Collection membership reads and DML share this serializable transaction.
-# An outer transaction that has already read cannot upgrade and must refuse.
+# Candidate reads acquire SHARE ROW EXCLUSIVE relation locks through
+# rule_lock_relation before hydration. READ COMMITTED takes a fresh snapshot
+# after waiting, including in an already-used editable transaction. A caller's
+# SERIALIZABLE transaction supplies its own serialization guarantee; a fixed
+# REPEATABLE READ snapshot cannot establish complete current membership.
 sub _protect_collection_candidates {
     my ($self) = @_;
-    my $ok = eval {
-        my ($level) = $self->dbh->selectrow_array('SHOW transaction_isolation');
-        $self->dbh->do('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE') unless $level eq 'serializable';
-        1;
-    };
-    Selecto::Error->throw('required_data_rule_pending', 'transaction cannot protect complete collection candidates') unless $ok;
+    my ($level) = $self->dbh->selectrow_array('SHOW transaction_isolation');
+    Selecto::Error->throw('required_data_rule_pending',
+        'transaction cannot protect complete collection candidates')
+        unless $self->_transaction_open && $level =~ /\A(?:read committed|serializable)\z/;
 }
 
 sub rule_lock_relation {

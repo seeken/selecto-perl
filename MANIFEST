@@ -567,3 +567,4 @@ t/db_context_wire.t
 lib/Selecto/PostgreSQL/RuleCandidates.pm
 t/review_rules_shape.t
 t/pg_rule_candidates_live.t
+t/review_write_flags.t
