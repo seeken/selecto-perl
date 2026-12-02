@@ -178,6 +178,7 @@ for my $test (@rel_invalid) {
     my$x=domain();$x->{writes}{constraints}={optimistic_lock=>{field=>'version'},foreign_keys=>{
         parent_id=>{source=>['context','actor_id'],required=>truth(1),references=>{relation=>'users',field=>'id',tenant_field=>'tenant_id'}}},
 };
+    $x->{writes}{row_revision}={column=>'version',required=>truth(1)};
     $x->{writes}{transitions}={state=>{open=>['done'],done=>[]}};
     my $unknown=copy($x);$unknown->{writes}{constraints}{unique}=[['tenant_id','title']];
     ok(!$api->validate($unknown)->{valid},'unenforced declared constraint refuses with migration guidance');

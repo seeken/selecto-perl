@@ -313,6 +313,34 @@ sub lower {
           if grep { $_ ne 'foreign_keys' && $_ ne 'optimistic_lock' }
           keys %{ $writes->{constraints} };
     }
+    if ( ref( $writes->{constraints} ) eq 'HASH'
+        && exists( $writes->{constraints}{optimistic_lock} ) )
+    {
+        my $lock = $writes->{constraints}{optimistic_lock};
+        _object( $lock, 'optimistic_lock' );
+        _keys( $lock, 'field' );
+        my $revision = $writes->{row_revision};
+        my $column   = ref($revision) eq 'HASH'
+          ? (
+            $revision->{column} // (
+                ref( $revision->{columns} ) eq 'ARRAY'
+                  && @{ $revision->{columns} } == 1
+                ? $revision->{columns}[0]
+                : undef
+            )
+          )
+          : undef;
+        _fail(
+'constraints.optimistic_lock is not enforced alone; use required writes.row_revision on the same column'
+          )
+          unless defined( $lock->{field} )
+          && !ref( $lock->{field} )
+          && defined($column)
+          && !ref($column)
+          && $lock->{field} eq $column
+          && JSON::PP::is_bool( $revision->{required} )
+          && $revision->{required};
+    }
     my $rules = $raw->{rules} // {
         schema      => 'selecto.data_rules.v1',
         definitions => {},
@@ -343,6 +371,9 @@ sub lower {
     for my $loc (@locations) {
         my ( $prefix, $spec, $stage, $action, $kind, $input ) = @$loc;
         next unless ref($spec) eq 'HASH';
+        _fail(
+'relationship unique_by is not enforced; use relationship rules with unique_by'
+        ) if $kind eq 'relationships' && exists $spec->{unique_by};
         _fail(
 'field validations is unsupported; use rules (validators is the deprecated alias)'
         ) if exists $spec->{validations};
@@ -449,7 +480,15 @@ __END__
 
 
 
+
+
+
+
 =head1 NAME
+
+
+
+
 
 
 
@@ -457,27 +496,55 @@ Selecto::FieldRules - lower field-local authoring into portable Data Rules
 
 
 
+
+
+
+
 =head1 DESCRIPTION
+
+
+
+
 
 
 
 C<lower($domain_hash)> returns an independent lowered Domain and a separate
 
+
+
 binding-origin map. Native Domain loading and portable contract compilation
 
+
+
 call this pass before admission. C<test($short_rule)> builds a canonical test;
+
+
 
 all exact-number, pattern and resource admission remains in L<Selecto::RuleTest>.
 
 
 
+
+
+
+
 Application authors normally use L<Selecto::Domain::DSL/field_rule>,
+
+
 
 C<relationship_rule>, C<input_rule>, C<normalize_field> and C<normalize_input>.
 
+
+
 See C<docs/field-rules-authoring.md> and the protocol field-rules section for
 
+
+
 locations, exact expansions, defaults, stable IDs and rejected legacy forms.
+
+
+
+
 
 
 

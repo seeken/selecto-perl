@@ -105,3 +105,11 @@ condition branches. Required failures precede pending obligations; condition
 skips produce not_applicable. No bindings applicable is passed. See protocol
 result fixtures for exact JSON examples. Native failures retain full outcome
 and obligation arrays in Selecto::Error details.
+
+The constraints map remains separate from value checks. In native Perl,
+`constraints.optimistic_lock` is accepted only alongside required
+`writes.row_revision` on the same column (or single-column list). The latter is
+the real token/precondition boundary; the map entry cannot create locking by
+itself. A direct relationship `unique_by` declaration is refused: place it in
+`relationships.<id>.rules` instead. Relationship graph bounds and the supported
+legacy `validation` machinery retain their existing execution owners.
