@@ -24,6 +24,8 @@ lib/Selecto/API/ResultFormatter.pm
 lib/Selecto/CanonicalJSON.pm
 lib/Selecto/CannedPage.pm
 lib/Selecto/CoDomain.pm
+lib/Selecto/CollectionValues.pm
+t/collection_values.t
 lib/Selecto/ConfiguredDomain.pm
 lib/Selecto/DataRules.pm
 lib/Selecto/Domain/SchemaV2.pm

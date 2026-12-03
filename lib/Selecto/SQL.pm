@@ -210,6 +210,9 @@ sub _compile_query {
     my $sql     = $left->sql;
     my @params  = @{ $left->params };
     my $columns = $left->columns;
+
+    # Collection columns decode only when every operand selects them alike.
+    my $collections = $left->{_selecto_collections};
     for my $index ( 0 .. $#$operations ) {
         my $operation = $operations->[$index];
 
@@ -228,6 +231,9 @@ sub _compile_query {
         Selecto::Error->throw( 'invalid_query',
             'set operation operands must select the same number of columns',
         ) unless @{ $right->columns } == @$columns;
+        undef $collections
+          unless _value_key($collections) eq
+          _value_key( $right->{_selecto_collections} );
         my $right_sql =
           $self->_shift_placeholders( $right->sql, scalar @params );
         if ( @{ $operation->{query}->set_operations } ) {
@@ -287,12 +293,14 @@ sub _compile_query {
       $self->_compile_pagination( $query->limit_value, $query->offset_value,
         @$orders ? 1 : 0,
       );
-    return Selecto::Statement->new(
+    my $statement = Selecto::Statement->new(
         sql          => $sql,
         params       => \@params,
         columns      => $columns,
         adapter_name => $self->name,
     );
+    $statement->{_selecto_collections} = $collections if $collections;
+    return $statement;
 }
 
 sub _compile_single {
@@ -406,11 +414,21 @@ sub _compile_single {
     my %selection_positions;
     my $selection_position = 0;
     my @projection;
+    my @collections;
     my @selection_sql = map {
         $selection_position++;
-        my $expression_sql =
-          $self->_compile_selection_expression( $domain, $_, \@params,
-            \%compiled_selections, \%options, );
+
+        # A selected related collection records how its JSON cell decodes
+        # (see Selecto::CollectionValues).
+        my $collection;
+        my $expression_sql = do {
+            local $self->{_selecto_collection_out} = \$collection;
+            $self->_compile_selection_expression( $domain, $_, \@params,
+                \%compiled_selections, \%options, );
+        };
+        push @collections, [ $selection_position - 1, $collection ]
+          if defined($collection)
+          && ( $_->kind eq 'related_collection' || $_->kind eq 'related_rows' );
         $compiled_selections{ _expression_key($_) } //= $expression_sql;
         $selection_positions{ _expression_key($_) } //= $selection_position;
         my $needs_result_alias =
@@ -879,6 +897,7 @@ sub _compile_single {
         columns      => \@columns,
         adapter_name => $self->name,
     );
+    $statement->{_selecto_collections} = \@collections if @collections;
 
     # The outermost SELECT list, for dialects that format result values in
     # SQL. A rollup ordered by output position is left out: its ORDER BY
@@ -3437,14 +3456,20 @@ sub _compile_related_collection_at {
         if (   $field->{expression}->kind eq 'related_collection'
             || $field->{expression}->kind eq 'related_rows' )
         {
+            my $nested;
+            my $sql = do {
+                local $self->{_selecto_collection_out} = \$nested;
+                $self->_compile_related_collection_at(
+                    $domain,           $field->{expression}, $params,
+                    $association_name, $alias,
+                );
+            };
             push @collection_fields,
               {
                 key  => "$field->{key}",
                 type => 'json',
-                sql  => $self->_compile_related_collection_at(
-                    $domain,           $field->{expression}, $params,
-                    $association_name, $alias,
-                ),
+                sql  => $sql,
+                ( defined($nested) ? ( collection => $nested ) : () ),
               };
             next;
         }
@@ -3752,6 +3777,20 @@ sub _compile_related_collection_at {
           $self->_bounded_related_collection_source( $from, $where, $order,
             int($limit), $quoted_alias, [ sort keys %needed ] );
     }
+
+    # How each member of a child record decodes: by its declared type, as
+    # text when stringified, or as a nested collection.
+    ${ $self->{_selecto_collection_out} } = {
+        map {
+            (
+                $_->{key} => $_->{collection} ? { collection => $_->{collection} }
+                : $_->{stringify}             ? { type       => 'text' }
+                : defined( $_->{type} )       ? { type       => "$_->{type}" }
+                :                               {}
+            )
+        } @collection_fields
+      }
+      if ref( $self->{_selecto_collection_out} ) eq 'SCALAR';
     return $self->_compile_related_collection_sql(
         {
             fields       => \@collection_fields,
@@ -3862,7 +3901,7 @@ sub _related_collection_json_pairs {
           && "$key" =~
           /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
         my $sql = $self->_related_collection_value_sql($_);
-        $sql = "($sql)::text"
+        $sql = $self->_related_collection_exact_text_sql($sql)
           if $exact_decimals_as_text
           && !$_->{stringify}
           && defined( $_->{type} )
@@ -3881,6 +3920,13 @@ sub _related_collection_value_sql {
 sub _related_collection_text_sql {
     my ( $self, $sql ) = @_;
     return "CAST($sql AS TEXT)";
+}
+
+# A declared decimal inside a collection is projected as the database's text
+# for it, so decoding the JSON never routes it through a float.
+sub _related_collection_exact_text_sql {
+    my ( $self, $sql ) = @_;
+    return $self->_related_collection_text_sql($sql);
 }
 
 sub _expression_field_paths {

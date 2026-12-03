@@ -289,7 +289,7 @@ my $collected = $through_engine->all(
 );
 is_deeply(
     $collected->{rows},
-    [[1, '[{"label":"valid"}]']],
+    [[1, [{label => 'valid'}]]],
     'live related collection traverses the scoped keyless bridge once',
 );
 my $direct_collected = $through_engine->all(
@@ -299,7 +299,7 @@ my $direct_collected = $through_engine->all(
 );
 is_deeply(
     $direct_collected->{rows},
-    [[1, '[{"body":"valid"}]']],
+    [[1, [{body => 'valid'}]]],
     'live direct related collection rejects a cross-tenant child row',
 );
 

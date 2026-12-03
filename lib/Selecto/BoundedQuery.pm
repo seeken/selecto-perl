@@ -362,6 +362,11 @@ sub _execute_operation {
     eval { $stream->close   if $stream;   1 } or $error //= $@;
     eval { $deadline->close if $deadline; 1 } or $error //= $@;
     die $error if defined $error;
+
+    # Child values take the same typing as Selecto::Engine::all gives them.
+    require Selecto::CollectionValues;
+    Selecto::CollectionValues->decode_rows( $statement, \@rows,
+        Selecto::CollectionValues->mode( $adapter, @canonical ) );
     return { columns => \@columns, rows => \@rows };
 }
 
@@ -527,6 +532,9 @@ shapes and nested collections on unsupported adapters fail closed.
 Rows hold the adapter's default result values; pass
 C<< canonical_values => 1 >> to C<all> or C<execute> for canonical values
 (see L<Selecto::PostgreSQL/RESULT VALUES>). L<Selecto::CannedPage> does.
+Related collection cells are array references of hash references typed as
+L<Selecto::CollectionValues> describes; the raw JSON text is measured
+against the limits before it is decoded.
 
 The result walker checks cumulative cells, child counts, UTF-8 bytes, nodes,
 depth and cycles. This bounds application transfer/materialization; it is not

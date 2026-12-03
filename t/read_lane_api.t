@@ -27,8 +27,8 @@ is_deeply [$E->field_references($rows)], ['child.label','child.id'], 'related_ro
 my $stream=$engine->stream($engine->query->select('id',$rows)->order_by('id'),fetch_size=>1);
 is $dbh->selectrow_array('PRAGMA query_only'), 1, 'SQLite stream holds read-only guard for its whole lifetime';
 my $first=$stream->next;
-is_deeply JSON::PP::decode_json($first->[1]), [{name=>'first'},{name=>'second'}], 'related_rows retains two rows to prove a one-cardinality violation and excludes foreign tenant';
-is_deeply $stream->next, [2,'[]'], 'correlated JSON stream survives the next fetch';
+is_deeply $first->[1], [{name=>'first'},{name=>'second'}], 'related_rows retains two rows to prove a one-cardinality violation and excludes foreign tenant';
+is_deeply $stream->next, [2,[]], 'correlated JSON stream survives the next fetch';
 $stream->close;
 is $dbh->selectrow_array('PRAGMA query_only'), 0, 'SQLite early close restores host read-only state';
 $dbh->do(q{UPDATE mcp_a_parent SET label='reusable' WHERE id=2});

@@ -4660,7 +4660,7 @@ sub _decode {
 sub _compile_related_collection_sql {
     my ( $self, $spec ) = @_;
     my @pairs = $self->_related_collection_json_pairs( $spec->{fields},
-        $spec->{quoted_alias} );
+        $spec->{quoted_alias}, 1 );
     my $record = 'JSON_OBJECT(' . join( ', ', @pairs ) . ')';
 
     # Without a requested limit, the default primary-key order is applied

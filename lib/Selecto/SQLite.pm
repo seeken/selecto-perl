@@ -1719,7 +1719,7 @@ sub _compile_related_collection_sql {
         };
     }
     my @pairs = $self->_related_collection_json_pairs( $spec->{fields},
-        $spec->{quoted_alias} );
+        $spec->{quoted_alias}, 1 );
     Selecto::Error->throw( 'unsupported_feature',
         'SQLite JSON functions are unavailable' )
       if eval { $self->dbh->isa('DBI::db') } && !$self->_json_available;

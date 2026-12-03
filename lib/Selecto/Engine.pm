@@ -899,20 +899,28 @@ sub all {
 sub _all_operation {
     my ( $self, $query, %options ) = @_;
     $self->_check_read_execution_options( \%options );
+    my %decode = ( collection_json => delete $options{collection_json} );
     require Selecto::RowRevision;
     my $revision;
     ( $query, $revision ) = Selecto::RowRevision->prepare_read( $self, $query );
     my $statement = $self->compile($query);
     $self->assert_domain_identity;
     unless ($options{export_scalars}) {
+        my %canonical = $self->_canonical_option(%options);
         return Selecto::RowRevision->finish_read(
-            $self->{adapter}->execute_query($statement, $self->_canonical_option(%options)), $revision
+            $self->_decode_collections( $statement,
+                $self->{adapter}->execute_query($statement, %canonical),
+                %decode, %canonical ),
+            $revision
         ) unless $self->{telemetry} || $Selecto::Telemetry::SCOPE;
         my $result = $self->_telemetry_dispatch('SELECT', sub {
-            $self->{adapter}->execute_query($statement, $self->_canonical_option(%options));
+            $self->{adapter}->execute_query($statement, %canonical);
         });
         return $self->_telemetry_transform(sub {
-            Selecto::RowRevision->finish_read($result, $revision);
+            Selecto::RowRevision->finish_read(
+                $self->_decode_collections( $statement, $result, %decode,
+                    %canonical ),
+                $revision );
         });
     }
 
@@ -923,7 +931,28 @@ sub _all_operation {
     my $result = $self->_telemetry_dispatch('SELECT', sub {
         $self->{adapter}->execute_query($statement, export_scalars => 1);
     });
-    return $self->_telemetry_transform(sub { Selecto::RowRevision->finish_read($result, $revision) });
+    return $self->_telemetry_transform(sub {
+        Selecto::RowRevision->finish_read(
+            $self->_decode_collections( $statement, $result, %decode,
+                export_scalars => 1 ),
+            $revision );
+    });
+}
+
+# Related collection cells become array references of hash references (see
+# Selecto::CollectionValues), decoded in place, unless the caller asked for
+# the database's JSON text (collection_json => 1).
+sub _decode_collections {
+    my ( $self, $statement, $result, %options ) = @_;
+    return $result
+      if delete $options{collection_json}
+      || ref( $statement->{_selecto_collections} ) ne 'ARRAY'
+      || ref($result) ne 'HASH'
+      || ref( $result->{rows} ) ne 'ARRAY';
+    require Selecto::CollectionValues;
+    Selecto::CollectionValues->decode_rows( $statement, $result->{rows},
+        Selecto::CollectionValues->mode( $self->{adapter}, %options ) );
+    return $result;
 }
 
 # The domain reads compile against. An engine holding a trusted tenant scopes
@@ -1081,6 +1110,7 @@ sub stream {
 sub _stream_operation {
     my ( $self, $query, %options ) = @_;
     $self->_check_read_execution_options( \%options );
+    my $collection_json = delete $options{collection_json};
     Selecto::Error->throw( 'unsupported_feature',
         'configured adapter does not support streaming' )
       unless $self->{adapter}->supports('stream')
@@ -1094,6 +1124,17 @@ sub _stream_operation {
     });
     $stream->{on_failure} =
       sub { Selecto::Write::Session->poison( $self, $_[0] ); };
+    if ( !$collection_json
+        && ref( $statement->{_selecto_collections} ) eq 'ARRAY' )
+    {
+        require Selecto::CollectionValues;
+        $stream->{_selecto_collections} = [
+            $statement,
+            Selecto::CollectionValues->mode(
+                $self->{adapter}, %options, %canonical
+            )
+        ];
+    }
     return Selecto::Write::Session->own_stream( $self, $stream );
 }
 
@@ -5349,6 +5390,15 @@ C<< canonical_values => 1 >>. Exports (L<Selecto::API::ResultFormatter>) use
 these values. Only adapters that support C<export_scalars> accept it (the
 PostgreSQL adapter does); others throw C<unsupported_feature>.
 
+A related collection column (L<Selecto::Expression/RELATED COLLECTIONS>)
+holds an array reference of hash references, one per child, with values
+typed as top-level columns of the same declared type (integers as numbers,
+decimals as exact strings, booleans as C<1> or C<0>, or JSON booleans for
+export scalars); nested collections are decoded too and a parent without
+children has C<[]> (see L<Selecto::CollectionValues>). Before 0.5.0 the cell
+was the database's JSON text; C<< collection_json => 1 >> still returns that
+text, for a host that measures or forwards it before decoding.
+
 C<all> applies the domain's required predicate and the engine's tenant, but
 an explicit C<tenant_required> domain or attached read context also requires
 valid read scope. Hosts that omit read tenant policy retain ordinary trusted
@@ -5425,7 +5475,9 @@ constructor registry above.
 Returns a L<Selecto::Stream> that decodes one row at a time. Requires the
 adapter's C<stream> capability. Server-side cursor behavior is up to the
 DBI driver. Rows hold the same values as C<all>: pass
-C<< canonical_values => 1 >> for canonical values from PostgreSQL.
+C<< canonical_values => 1 >> for canonical values from PostgreSQL. Related
+collections are decoded as each row is handed out (C<< collection_json => 1 >>
+keeps their JSON text).
 
 =head2 assert_domain_identity
 

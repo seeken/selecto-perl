@@ -97,7 +97,7 @@ sub compile {
     my @columns = map { $self->_selection_name($_) } @$selections;
     my @aliased =
       map { $selections->[$_]->as( $columns[$_] ) } 0 .. $#$selections;
-    my ( @branches, @params );
+    my ( @branches, @params, $collections );
     my $sets = $query->grouping_set_positions;
 
     for my $number ( 0 .. $#$sets ) {
@@ -118,6 +118,8 @@ sub compile {
                 grouped    => { map { ( $_ => 1 ) } @$set }
             }
         );
+
+        $collections //= $statement->{_selecto_collections};
 
         # A derived table also keeps branch-local WITH clauses legal in a union.
         push @branches,
@@ -163,12 +165,14 @@ sub compile {
     $sql .=
       $self->_compile_pagination( $query->limit_value, $query->offset_value,
         @orders ? 1 : 0 );
-    return Selecto::Statement->new(
+    my $statement = Selecto::Statement->new(
         sql          => $sql,
         params       => \@params,
         columns      => \@columns,
         adapter_name => $self->name
     );
+    $statement->{_selecto_collections} = $collections if $collections;
+    return $statement;
 }
 
 # Run inside the adapter's _compile_selection_expression; $compile compiles the

@@ -14,11 +14,11 @@ $dbh->do(q{INSERT INTO mcp_c_child VALUES(11,1,'A','{ "b":2,"a":1 }','["x","y"]'
 my $raw={schema_version=>1,name=>'Synthetic typed children',source=>{source_table=>'mcp_c_parent',primary_key=>'id',tenant_field=>'tenant_id',fields=>[qw(id tenant_id)],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'string'}},associations=>{children=>{queryable=>'children',field=>'children',owner_key=>'id',related_key=>'parent_id',cardinality=>'many',where=>{id=>['ne',['field','other']]}}}},schemas=>{children=>{source_table=>'mcp_c_child',primary_key=>'id',tenant_field=>'tenant_id',fields=>[qw(id parent_id tenant_id payload tags active other)],columns=>{id=>{type=>'integer'},parent_id=>{type=>'integer'},tenant_id=>{type=>'string'},payload=>{type=>'json'},tags=>{type=>'array',items=>'string'},active=>{type=>'boolean'},other=>{type=>'integer'}},associations=>{}}},joins=>{children=>{type=>'left'}}};
 my $d=Selecto::Domain->parse(dclone($raw));my $e=Selecto::Engine->new(domain=>$d,adapter=>Selecto->adapter(sqlite=>(dbh=>$dbh)))->with_scope(tenant=>'A');
 my $E='Selecto::Expression';
-my $rows=sub {my ($field,$value)=@_;my $expression=$E->related_rows('children',['id'],filters=>[[$field,$value]],order_by=>[['id','asc']],limit=>10)->as('children');my $r=$e->all($e->query->select($expression));decode_json($r->{rows}[0][0]);};
+my $rows=sub {my ($field,$value)=@_;my $expression=$E->related_rows('children',['id'],filters=>[[$field,$value]],order_by=>[['id','asc']],limit=>10)->as('children');my $r=$e->all($e->query->select($expression));$r->{rows}[0][0];};
 is_deeply $rows->('payload',{a=>1,b=>2}),[{id=>11}],'public related_rows API compares typed JSON literals structurally';
 is_deeply $rows->('tags',['x','y']),[{id=>11}],'public related_rows API compares typed arrays';
 is_deeply $rows->('active',JSON::PP::true),[{id=>11}],'boolean literal child comparison';
-is_deeply decode_json($e->all($e->query->select($E->related_rows('children',['id'],order_by=>[['id','asc']])))->{rows}[0][0]),[{id=>11}],'finite target-local inequality and tenant pin apply in the correlated read';
+is_deeply $e->all($e->query->select($E->related_rows('children',['id'],order_by=>[['id','asc']])))->{rows}[0][0],[{id=>11}],'finite target-local inequality and tenant pin apply in the correlated read';
 for my $value ({raw_sql=>'literal'},['field','other']) {
     eval {$rows->('id',$value)};
     is ref($@)?$@->code:'','invalid_query','structured scalar cannot become a child expression';

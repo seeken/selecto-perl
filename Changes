@@ -1,6 +1,18 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Breaking: Selecto::Engine->all and ->stream decode related_collection
+      and related_rows columns into array references of hash references, as
+      the Elixir and TypeScript runtimes do, instead of returning the
+      database's JSON text. Child values follow top-level typing (integers as
+      numbers, decimals as exact strings, booleans as 1/0 or JSON booleans for
+      export scalars), nested collections are decoded and an empty collection
+      is []. Every adapter projects declared child decimals as text inside the
+      JSON, so none passes through a float. collection_json => 1 keeps the
+      JSON text, and the adapters' own execute_query and stream_query still
+      return it. Selecto::BoundedQuery, which already decoded collections
+      after measuring their text, now types child values the same way. See
+      Selecto::CollectionValues.
     - Omit host-persisted relationship declarations and child domains from
       opt-in remote domain publication; named reads retain root-only admission.
     - Regovern host-candidate normalizer assignments so rules cannot widen

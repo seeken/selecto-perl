@@ -124,7 +124,7 @@ sub check_live_reads {
         Selecto::Expression->related_collection('account', ['name', {
             key => 'regions', expression => Selecto::Expression->related_collection('account.region', ['name']),
         }])->as('accounts'))->order_by('id'))->{rows};
-    is_deeply([map {[$_->[0], JSON::PP->new->decode($_->[1])]} @$nested_rows],
+    is_deeply($nested_rows,
         [[1,[{name => 'Own beta', regions => [{name => 'Own region'}]}]], [2,[]],
             [3,[{name => 'Own alpha', regions => []}]], [4,[]], [5,[]]],
         'actual nested correlated JSON collections scope both immediate relation edges');

@@ -1345,6 +1345,8 @@ sub _renumber_placeholders {
     return $self->_renumber_dollar_placeholders( $sql, $offset );
 }
 
+sub _related_collection_exact_text_sql { return "($_[1])::text"; }
+
 sub _compile_related_collection_sql {
     my ( $self, $spec ) = @_;
     my @pairs = $self->_related_collection_json_pairs( $spec->{fields},

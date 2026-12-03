@@ -1119,7 +1119,11 @@ sub _query ( $self, $engine, $body, %options ) {
         $paged->( $limit + 1 ),
         $options{export_scalars}
         ? ( export_scalars => 1 )
-        : ( canonical_values => 1 )
+        : ( canonical_values => 1 ),
+
+        # Collection text is measured against the response limits before it
+        # is decoded (_shape_result_rows).
+        collection_json => 1
       );
     Selecto::Error->throw( 'invalid_api_host',
         'Selecto adapter returned an invalid result',
