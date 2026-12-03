@@ -119,7 +119,10 @@ subtest 'PostgreSQL admission, refresh and restoration preserve native exception
                 ? $adapter->begin_query_budget(timeout_ms => 1000) : undef;
             my @events;
             my $interrupted;
-            my $method = $phase eq 'transaction_admission' ? 'selectrow_array' : 'do';
+            # Admission and refresh read and set the timeout in one
+            # statement; closing the budget's own transaction is a COMMIT.
+            my $method = $phase =~ /\A(?:admission|transaction_admission|refresh)\z/
+                ? 'selectrow_array' : 'do';
             $dbh->{Callbacks} = {$method => sub {
                 my ($handle, @args) = @_;
                 push @events, 'statement';
@@ -140,7 +143,11 @@ subtest 'PostgreSQL admission, refresh and restoration preserve native exception
             });
             is refaddr($error), refaddr($cause), "$phase retains the exact native exception or unknown refusal";
             $dbh->{Callbacks} = {};
-            if ($phase eq 'transaction_admission' || $phase eq 'restoration') {
+            # An interrupted admission of the budget's own transaction is
+            # rolled back, and an interrupted COMMIT that the server finished
+            # left nothing behind: only the host-transaction admission, whose
+            # prior timeout is unknown, discards the connection.
+            if ($phase eq 'transaction_admission') {
                 ok !$dbh->{Active}, "$phase discards a connection whose deadline state is uncertain";
                 is scalar(grep { $_ eq 'disconnect' } @events), 1, "$phase quarantines exactly once";
             } else {
@@ -155,6 +162,44 @@ subtest 'PostgreSQL admission, refresh and restoration preserve native exception
             }
         }
     }
+};
+
+subtest "a PostgreSQL budget's own transaction that cannot be ended is not left open" => sub {
+    plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless TestPostgreSQL->configured;
+    plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
+    for my $cause (causes()) {
+        my $dbh = TestPostgreSQL->connect(PrintWarn => 0);
+        my $adapter = Selecto->adapter(postgresql => (dbh => $dbh));
+        my $guard = $adapter->begin_query_budget(timeout_ms => 1000);
+        my @events;
+        # Interrupted before its COMMIT reaches the server: the transaction,
+        # and the timeout in it, are still open.
+        $dbh->{Callbacks} = {do => sub { push @events, 'statement'; die $cause },
+            disconnect => sub { push @events, 'disconnect'; return; }};
+        my $error = caught(sub { $guard->close });
+        is refaddr($error), refaddr($cause), 'the interruption is raised as it was';
+        ok !$dbh->{Active}, 'the connection with the open transaction is discarded';
+        is scalar(grep { $_ eq 'disconnect' } @events), 1, 'and quarantined exactly once';
+    }
+
+    # A COMMIT the server refuses (a deferred constraint) still ends the
+    # transaction: the failure is the guarded write's, and the handle stays.
+    my $dbh = TestPostgreSQL->connect(PrintWarn => 0);
+    my $adapter = Selecto->adapter(postgresql => (dbh => $dbh));
+    $dbh->do('CREATE TEMP TABLE budget_parent (id int PRIMARY KEY)');
+    $dbh->do('CREATE TEMP TABLE budget_child (parent_id int REFERENCES budget_parent (id) DEFERRABLE INITIALLY DEFERRED)');
+    my $guard = $adapter->begin_query_budget(timeout_ms => 1000);
+    $dbh->do('INSERT INTO budget_child VALUES (7)');
+    my $error = caught(sub { $guard->close });
+    ok blessed($error) && $error->isa('Selecto::Error'), 'the refused COMMIT is a typed error';
+    ok $dbh->{Active} && $dbh->{AutoCommit}, 'the handle stays usable, in autocommit';
+    ok !$dbh->{private_selecto_query_budget_poisoned}, 'and is not marked for recovery';
+    is $dbh->selectrow_array('SELECT count(*) FROM budget_child'), 0, 'the refused write was not committed';
+    is $dbh->selectrow_array('SHOW statement_timeout'), '0', 'the session timeout is untouched';
+    my $next = $adapter->begin_query_budget(timeout_ms => 1000);
+    $next->close;
+    pass 'a later budget starts';
+    $dbh->disconnect;
 };
 
 subtest 'known transaction-local PostgreSQL budgets leave an aborted host transaction with its host' => sub {

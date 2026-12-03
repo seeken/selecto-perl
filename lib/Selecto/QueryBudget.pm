@@ -175,7 +175,9 @@ sub begin {
             ) or die 'query timeout configuration failed';
             $self->{rearm} = _transaction_rearm($dbh);
         }
-        elsif ( $name eq 'postgresql' && !$dbh->{AutoCommit} ) {
+        elsif ( $name eq 'postgresql'
+            && _pg_budget_scope($adapter) eq 'host' )
+        {
 
    # Inside the host's transaction: SET LOCAL semantics, never the session
    # setting, so nothing can outlive the transaction (a session-scoped restore
@@ -191,53 +193,38 @@ sub begin {
             my ($prior) =
               $dbh->selectrow_array( TRANSACTION_TIMEOUT_SQL, undef, $ms );
             die 'query timeout configuration failed' unless defined $prior;
-            $self->{restore} = sub {
-                defined(
-                    $dbh->do(
-q{SELECT pg_catalog.set_config('statement_timeout', ?, true)},
-                        undef,
-                        $prior
-                    )
-                ) or die 'query timeout restoration failed';
-            };
+            $self->{restore} = _transaction_restore( $dbh, $prior );
             $self->{pg_transaction_local} = 1;
             $self->{rearm}                = _transaction_rearm($dbh);
         }
         elsif ( $name eq 'postgresql' ) {
-            my ( $prior, $prior_ms ) =
-              $dbh->selectrow_array( _timeout_setting_sql() );
-            die 'query timeout configuration failed'
-              unless defined($prior) && defined($prior_ms);
-            $self->{restore} = sub {
-                defined(
-                    $dbh->do(
-q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
-                        undef,
-                        $prior
-                    )
-                ) or die 'query timeout restoration failed';
-            };
 
-            # Never replace a stricter existing host ceiling.
-            my $effective = $prior_ms && $prior_ms < $ms ? $prior_ms : $ms;
-            defined(
-                $dbh->do(
-q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
-                    undef,
-                    $effective . 'ms'
-                )
-            ) or die 'query timeout configuration failed';
-            $self->{rearm} = sub {
-                my ($remaining) = @_;
-                $remaining = $prior_ms if $prior_ms && $prior_ms < $remaining;
-                defined(
-                    $dbh->do(
-q{SELECT pg_catalog.set_config('statement_timeout', ?, false)},
-                        undef,
-                        $remaining . 'ms'
-                    )
-                ) or die 'query timeout configuration failed';
+    # No transaction is open: the budget opens one of its own, in the same
+    # round trip as its transaction-scoped timeout (the stricter of the budget
+    # and the session setting), and its close ends it. Everything the budget
+    # guards runs in that transaction, so a transaction-mode connection pooler
+    # keeps the timeout, the guarded statements and the end on one server
+    # backend, and no statement of the budget's changes the session. As for
+    # the adapter's own writes, the transaction is opened as text and
+    # AutoCommit stays on while it is open.
+    # Nothing was open before, so a ROLLBACK can only end what this
+    # admission began, however far it got.
+            $self->{restore} = sub { _end_own_transaction( $dbh, 'ROLLBACK' ) };
+            my ($prior) =
+              $dbh->selectrow_array(
+                'BEGIN; ' . _transaction_timeout_sql( 0 + $ms ) );
+            die 'query timeout configuration failed' unless defined $prior;
+            $self->{own_transaction}      = 1;
+            $self->{pg_transaction_local} = 1;
+            $self->{restore}              = sub {
+
+                # A host begin_work inside the budget made the transaction
+                # DBI's: it is the host's to end, so only the timeout goes.
+                return _transaction_restore( $dbh, $prior )->()
+                  unless eval { $dbh->{AutoCommit} };
+                _end_own_transaction( $dbh, 'COMMIT' );
             };
+            $self->{rearm} = _transaction_rearm($dbh);
         }
         elsif ( $name eq 'mysql' || $name eq 'mariadb' ) {
             my $setting =
@@ -390,6 +377,61 @@ sub _transaction_rearm {
     };
 }
 
+# True while the budget active on $dbh holds the transaction it opened itself.
+# A bounded PostgreSQL stream opened in it runs under a savepoint of its own
+# (Selecto::PostgreSQL::Stream) and leaves the transaction to the budget.
+sub owns_transaction {
+    my ( $class, $dbh ) = @_;
+    my $self = $ACTIVE{ refaddr($dbh) // 0 };
+    return ref($self)
+      && $self->{own_transaction}
+      && !$self->{closed}
+      && eval { $dbh->{AutoCommit} } ? 1 : 0;
+}
+
+# Where a PostgreSQL budget's timeout lives: 'host' inside an open transaction
+# (the host's, or the adapter's own write), 'own' when none is open and the
+# budget opens one of its own. The adapter asks the connection (a raw BEGIN
+# leaves AutoCommit on) and refuses a state it cannot run in.
+sub _pg_budget_scope {
+    my ($adapter) = @_;
+    return $adapter->_query_budget_scope
+      if $adapter->can('_query_budget_scope');
+    return eval { $adapter->dbh->{AutoCommit} } ? 'own' : 'host';
+}
+
+# Sets the timeout a transaction-scoped budget replaced back, transaction-locally.
+sub _transaction_restore {
+    my ( $dbh, $prior ) = @_;
+    return sub {
+        defined(
+            $dbh->do(
+                q{SELECT pg_catalog.set_config('statement_timeout', ?, true)},
+                undef, $prior
+            )
+        ) or die 'query timeout restoration failed';
+    };
+}
+
+# Ends the budget's own transaction, which takes its timeout with it. COMMIT
+# in a failed transaction (a timeout, a guarded statement's error) rolls it
+# back. A host that ended the transaction itself leaves nothing to end: the
+# server's "no transaction in progress" warning is not passed on.
+sub _end_own_transaction {
+    my ( $dbh, $command ) = @_;
+    my $ended;
+    my $ok = eval {
+        local $dbh->{PrintError} = 0;
+        local $dbh->{PrintWarn}  = 0;
+        local $dbh->{RaiseError} = 1;
+        $ended = defined( $dbh->do($command) );
+        1;
+    };
+    return if $ok && $ended;
+    die $@ unless $ok;
+    die 'query budget transaction could not end';
+}
+
 sub _rearm {
     my ( $self, $remaining ) = @_;
     my $ms = int( $remaining * 1000 );
@@ -418,17 +460,39 @@ sub close {
     my $ok = eval { $self->{restore}->(); 1 };
     delete $ACTIVE{ $self->{identity} };
     if ( !$ok ) {
-        my $error = $@;
-        $self->{dbh}{private_selecto_query_budget_poisoned} = 1;
+        my $error   = $@;
         my $adapter = $self->{adapter};
+
+        # The budget's own transaction failed to end (a deferred constraint or
+        # serialization failure at COMMIT) but is over: everything it set was
+        # transaction-local, so the session is as it was before. The failure
+        # is the guarded work's, and the handle stays usable.
+        my $own_ended = $self->{own_transaction} && eval {
+            $self->{dbh}{Active}
+              && $self->{dbh}{AutoCommit}
+              && $adapter->_pg_transaction_status == 0;
+        };
+        if ($own_ended) {
+            die $error if defined blessed($error);
+            my $typed = eval { $adapter->normalize_error($error) };
+            die $typed if defined blessed($typed);
+            Selecto::Error->throw( 'query_budget_restore_failed',
+                'database query deadline transaction could not end' );
+        }
+        $self->{dbh}{private_selecto_query_budget_poisoned} = 1;
 
         # A known SET LOCAL scope cannot escape an aborted host transaction:
         # its host's rollback restores the session state. Keep that ownership.
         # An interrupted admission with an unknown prior value is not marked
         # transaction-local and must still discard its uncertain connection.
-        my $host_aborted = $self->{pg_transaction_local} && eval {
+        # The budget's own transaction is not a host's: one it could not end
+        # is not left for anyone to commit.
+        my $host_aborted =
+             $self->{pg_transaction_local}
+          && !( $self->{own_transaction} && eval { $self->{dbh}{AutoCommit} } )
+          && eval {
             $self->{dbh}{Active} && $adapter->_pg_transaction_status == 3;
-        };
+          };
         unless ($host_aborted) {
             Selecto::Adapter::_quarantine_handle( $self->{dbh} );
             eval { $adapter->_forbid_reconnect }
@@ -474,8 +538,32 @@ On PostgreSQL inside a transaction (C<AutoCommit> off), the server timeout is
 set with C<SET LOCAL> semantics, never loosening a stricter setting, in one
 round trip that also reads the setting it replaces; C<close> sets that back,
 again transaction-locally, so the rest of the host's transaction runs under its
-own timeout and the session setting is never touched. Outside a transaction the
-session setting is set and restored on C<close>.
+own timeout and the session setting is never touched. The same holds inside a
+transaction a raw C<BEGIN> opened (C<AutoCommit> still on) and inside the
+adapter's own write transaction.
+
+Outside a transaction (C<AutoCommit> on, the connection idle) the budget opens a
+transaction of its own, C<BEGIN> and the transaction-scoped timeout in one round
+trip, and C<close> ends it with C<COMMIT>. Everything run under the budget runs
+in that transaction: a transaction-mode connection pooler (PgBouncer,
+Supavisor) keeps the timeout, the guarded statements and the end on one server
+backend, and no statement of the budget's changes the session, so nothing can be
+left set on a shared backend. C<AutoCommit> stays on while it is open, as for the
+adapter's own writes. A guarded write is committed at C<close>, not when it
+runs; a timeout or another error fails the transaction, and C<COMMIT> then rolls
+it all back. A C<COMMIT> the server refuses (a deferred constraint) is raised
+from C<close> as the adapter's error, with the handle usable and not marked for
+recovery; a transaction that could not be ended at all quarantines the handle. A
+host C<begin_work> inside the budget makes the transaction DBI's: C<close> then
+restores only the timeout and leaves the transaction to the host. A bounded
+stream opened in the budget's transaction runs under a read-only savepoint of
+its own and rolls back to it at its close (see L<Selecto::PostgreSQL::Stream>).
+A busy, failed or unknown connection is refused with
+C<transaction_state_unsafe> before anything is sent.
+
+MySQL and MariaDB budgets still set the session's C<max_execution_time> or
+C<max_statement_time> and restore it on C<close>; behind a transaction-mode
+pooler, use those budgets only on a session-pinned connection.
 
 C<< begin_query_budget(timeout_ms => 5000, savepoint => 1) >> (PostgreSQL inside
 a transaction, for reads only) opens a savepoint in the same round trip as the

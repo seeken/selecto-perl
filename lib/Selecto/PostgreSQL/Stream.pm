@@ -32,7 +32,14 @@ sub new {
 
    # 'own' (AutoCommit on): a READ ONLY transaction of the stream's, rolled back
    # at the close. 'host': the host's transaction, which the cursor ends with.
+   # 'budget': the transaction a query budget opened for itself
+   # (Selecto::QueryBudget), where the stream takes a READ ONLY savepoint and
+   # rolls back to it at the close, as it would its own transaction; the
+   # transaction, and the timeout in it, stay the budget's to end.
     my $scope = $adapter->_read_guard_scope;
+    require Selecto::QueryBudget;
+    $scope = 'budget'
+      if $scope eq 'host' && Selecto::QueryBudget->owns_transaction($dbh);
     $adapter->_admit_hand_built( $args{statement} );
     if ( $scope eq 'host' ) {
         $adapter->_refuse_hand_built_write( $args{statement} );
@@ -75,6 +82,10 @@ sub new {
             $self->{began} = 1;
             $adapter->_pg_begin_read(0);
         }
+        elsif ( $scope eq 'budget' ) {
+            $self->{savepoint_attempted} = 1;
+            $adapter->_pg_begin_budget_read( $self->{name} );
+        }
         my $declaration = $dbh->prepare(
             "DECLARE $self->{name} NO SCROLL CURSOR WITHOUT HOLD FOR "
               . $adapter->_query_transport_sql( $args{statement} ) );
@@ -101,7 +112,7 @@ sub new {
         $self->_finish( 0, 'opening' );
         die $error;
     }
-    $OWNED{$key} = 1 if $scope eq 'own';
+    $OWNED{$key} = 1 if $scope eq 'own' || $scope eq 'budget';
     return $self;
 }
 
@@ -222,6 +233,7 @@ sub _finish {
     return                  if $dbh->{private_selecto_quarantined};
     return undef unless eval { $dbh->{Active} };
 
+    return $self->_finish_budget_savepoint if $self->{scope} eq 'budget';
     if ( $self->{scope} eq 'own' ) {
         return undef unless $self->{began} || $self->{begin_attempted};
         my $own = $self->_own_transaction($failed);
@@ -281,6 +293,37 @@ q{SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_c
         1;
     };
     return $ok ? undef : $self->{adapter}->normalize_error($@);
+}
+
+# Ends a stream inside a query budget's own transaction: rolling back to its
+# savepoint closes the cursor and undoes what it ran; releasing it leaves the
+# transaction as the stream found it, healthy again after a failed FETCH (a
+# timeout among them). If that fails the transaction has failed with it, and
+# the budget's close rolls it back; the transaction-local timeout and anything
+# set in it end there, so the session needs no repair.
+sub _finish_budget_savepoint {
+    my ($self) = @_;
+    return undef unless $self->{savepoint_attempted};
+    my $dbh = $self->{dbh};
+    my $name = $self->{name};
+    my $ended;
+    my $ok = eval {
+        local $dbh->{PrintError} = 0;
+        local $dbh->{PrintWarn}  = 0;
+        local $dbh->{RaiseError} = 1;
+        $ended = defined(
+            $dbh->do("ROLLBACK TO SAVEPOINT $name; RELEASE SAVEPOINT $name") );
+        1;
+    };
+    return undef if $ok && $ended;
+    my $failure = $ok ? 'the stream could not end its savepoint' : $@;
+    return $failure if defined Scalar::Util::blessed($failure);
+    return Selecto::Error->new(
+        code    => 'stream_cleanup_failed',
+        message => 'the stream could not end its savepoint; '
+          . 'the query budget transaction it ran in rolls back at its close',
+        details => { connection_closed => JSON::PP::false }
+    );
 }
 
 # Whether the open transaction is still the stream's own. A host that rolled it
@@ -368,6 +411,15 @@ on it would run inside that transaction (a write fails as read-only; C<begin_wor
 fails as DBI is already in a transaction), so call C<begin_work> before the stream
 to use the handle between fetches. A stream that locks rows (C<for_update>,
 C<for_share>) needs the host's transaction (C<row_lock_needs_transaction>).
+
+Inside the transaction a L<Selecto::QueryBudget> opened for itself (AutoCommit
+on), the stream behaves the same way, but takes a C<READ ONLY> savepoint of its
+own instead of a transaction (C<SAVEPOINT> and C<SET TRANSACTION READ ONLY> in
+one round trip) and rolls back to it and releases it at the close. The
+transaction, with the budget's timeout, stays the budget's to end, healthy again
+after a failed fetch. If the savepoint cannot be ended the stream reports
+C<stream_cleanup_failed> (details C<connection_closed> false); the transaction
+has failed, and the budget's close rolls it back.
 
 Inside the host's transaction the cursor is the host's like any statement: the host
 may write between fetches, a failed fetch leaves the transaction for the host to roll

@@ -2170,6 +2170,47 @@ sub _read_guard_scope {
           // 'unknown' );
 }
 
+# Where a query budget's timeout lives (Selecto::QueryBudget): 'host' inside
+# an open transaction (DBI's, a raw BEGIN's, or this adapter's own write),
+# 'own' when none is open and the budget opens one of its own. Never the
+# session: behind a transaction-mode pooler consecutive autocommit statements
+# can reach different server backends. A busy, failed or unknown connection
+# is refused before anything is sent.
+sub _query_budget_scope {
+    my ($self) = @_;
+    my $dbh = $self->{dbh};
+    return 'host' unless eval { $dbh->{AutoCommit} };
+    return 'host' if $self->{_selecto_pg_own_transaction};
+    my $status = $self->_pg_transaction_status;
+    return 'own'  if $status == 0;
+    return 'host' if $status == 2;
+    _refuse_connection_state( { 1 => 'active', 3 => 'inerror' }->{$status}
+          // 'unknown' );
+}
+
+# Opens a bounded stream's read inside the budget's own transaction
+# (Selecto::QueryBudget): a savepoint, made read-only, in one round trip. The
+# stream rolls back to it and releases it at its close, which closes its
+# cursor and undoes whatever it ran, as rolling back its own transaction did.
+# NOT DEFERRABLE needs no setting: the budget's first statement already took
+# the transaction's snapshot.
+sub _pg_begin_budget_read {
+    my ( $self, $savepoint ) = @_;
+    my $dbh    = $self->{dbh};
+    my $prefix = "SAVEPOINT $savepoint; SET TRANSACTION READ ONLY; ";
+    if ( $self->_execution_db_context ) {
+        $self->_pg_context_statement( $prefix, 1 );
+        return;
+    }
+    $self->_pg_require_utf8;
+    local $dbh->{RaiseError} = 1;
+    local $dbh->{PrintError} = 0;
+    defined( $dbh->do("SAVEPOINT $savepoint; SET TRANSACTION READ ONLY") )
+      or
+      die Selecto::SQL::_dbi_error( $dbh, 'read transaction control failed' );
+    return;
+}
+
 # Runs $work, a read, right after a savepoint budget opened on this handle
 # (Selecto::BoundedQuery's direct path), with nothing sent in between. Only
 # the code between them may call this: it tells the read's guard where it runs

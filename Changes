@@ -1,6 +1,19 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - PostgreSQL query budgets never change the session's statement_timeout.
+      With AutoCommit on and no transaction open, Selecto::QueryBudget opens a
+      transaction of its own (BEGIN with the transaction-scoped timeout, one
+      round trip) and its close ends it with COMMIT, so a transaction-mode
+      pooler (PgBouncer, Supavisor) keeps the timeout, the guarded statements
+      and the end on one backend instead of leaving the timeout set on a shared
+      one. Guarded writes commit at close; a timeout or error rolls the whole
+      budget back. A budget inside a raw BEGIN or the adapter's own write
+      transaction now uses the transaction-local path too, and a failed or busy
+      connection is refused with transaction_state_unsafe before anything is
+      sent. Bounded PostgreSQL streams opened in a budget's transaction run
+      under a READ ONLY savepoint instead of a transaction of their own.
+      MySQL/MariaDB budgets are unchanged (session settings).
     - Breaking: Selecto::Engine->all and ->stream decode related_collection
       and related_rows columns into array references of hash references, as
       the Elixir and TypeScript runtimes do, instead of returning the

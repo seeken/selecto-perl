@@ -299,6 +299,7 @@ t/security_action_integrity.t
 lib/Selecto/QueryBudget.pm
 t/query_budget.t
 t/query_budget_cleanup.t
+t/query_budget_transaction.t
 t/read_guard_transaction_state.t
 t/graph_child_foreign_tenant.t
 t/graph_unique_parent_key.t

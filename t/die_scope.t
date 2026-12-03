@@ -287,10 +287,12 @@ subtest 'PostgreSQL guarded read, unjoined transaction, budget and cursor cleanu
     }
     {
         no warnings 'redefine';
-        my $native = DBI::db->can('do');
-        local *DBI::db::do = sub {
+        # The budget's own transaction opens with its timeout in one round
+        # trip; a failure there is rolled back and leaves the handle idle.
+        my $native = DBI::db->can('selectrow_array');
+        local *DBI::db::selectrow_array = sub {
             my ($db, $sql, @args) = @_;
-            return $native->($db, 'SELECT * FROM absent_items') if $sql =~ /pg_catalog.set_config\('statement_timeout'/ && $args[-1] =~ /ms\z/;
+            return $native->($db, 'BEGIN; SELECT * FROM absent_items') if $sql =~ /\ABEGIN; .*pg_catalog.set_config\('statement_timeout'/s;
             return $native->($db, $sql, @args);
         };
         my $e = caught(sub { $adapter->begin_query_budget(timeout_ms => 1000) });
