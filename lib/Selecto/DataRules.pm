@@ -1097,7 +1097,7 @@ sub explain {
                 test              => _test_defaults($d->{test}),
                 message           => $d->{message},
                 origin            => $self->{origins}{$id} // 'top-level',
-                host_evaluated    => $host_evaluated ? JSON::PP::true : JSON::PP::false,
+                ( $host_evaluated ? ( host_evaluated => JSON::PP::true ) : () ),
                 host_requirements => [
                     (
                           $b->{subject}{scope} eq 'candidate' ? 'complete_candidate'
@@ -1318,7 +1318,8 @@ The public pure API is C<parse>, C<evaluate>, C<compiled>, C<canonical_json>,
 C<fingerprint>, C<required_features> and C<explain>. C<evaluate> returns the
 C<selecto.rule_evaluation_result.v1> envelope. C<explain> marks rules bound to
 C<host_persisted> write relationships with C<host_evaluated =E<gt> true> and
-includes C<host_evaluated> in C<host_requirements>. Applications author field-local
+includes C<host_evaluated> in C<host_requirements>; other rows omit the key, so
+ordinary explanations keep the shared portable shape. Applications author field-local
 rules through L<Selecto::Domain> or L<Selecto::Domain::DSL>; compiled exports
 and explain rows are independent copies. Private underscore methods remain
 engine implementation details.

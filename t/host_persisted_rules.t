@@ -603,7 +603,7 @@ sub memory_sqlite {
         ( grep { $_ eq 'complete_candidate' } @{ $by_id{'items.count'}{host_requirements} } ),
         'items.count host_requirements retains complete_candidate'
     );
-    ok( !$by_id{'label.nonblank'}{host_evaluated}, 'scalar label rule is not marked host_evaluated' );
+    ok( !exists $by_id{'label.nonblank'}{host_evaluated}, 'scalar label rule omits host_evaluated' );
     ok(
         !( grep { $_ eq 'host_evaluated' } @{ $by_id{'label.nonblank'}{host_requirements} } ),
         'scalar label host_requirements does not include host_evaluated'
