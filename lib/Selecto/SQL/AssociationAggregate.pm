@@ -19,6 +19,7 @@ sub compile {
     local $sql->{_join_aliases} =
       { %{ $sql->{_join_aliases} // {} }, $name => $alias };
     local $sql->{_selecto_field_prefix};
+    local $sql->{_exists_base_path} = $name;
     local $sql->{_selecto_pair_parent_types} =
         $sql->_exact_identity_compare
       ? $sql->_association_parent_types( $domain, $name )
@@ -67,13 +68,11 @@ sub compile {
     # _prefix_fields is a plain recursive function, not an adapter method.
     # Build every to-one path required by the filter before binding WHERE.
     my %paths;
-    for my $field (
-        $condition ? Selecto::Expression->field_references($condition) : () )
-    {
-        my @bits = split /\./, $field;
-        pop @bits;
-        while ( @bits > 1 ) { $paths{ join( '.', @bits ) } = 1; pop @bits }
-    }
+    $paths{$_} = 1
+      for $condition
+      ? $sql->_expression_associations( $condition, $domain )
+      : ();
+    delete $paths{$name};
     for my $p (
         sort {
             scalar( split /\./, $a ) <=> scalar( split /\./, $b ) || $a cmp $b

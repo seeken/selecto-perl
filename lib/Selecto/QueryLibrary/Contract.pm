@@ -406,7 +406,7 @@ sub _filter_fields {
             /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/
             && eval { $domain->resolve_association( $prefix . $args[0] ); 1 } )
         {
-            _error( $errors, 'invalid_query', $path );
+            _error( $errors, 'invalid_query_library', $path );
             return;
         }
         _filter_fields( $domain, $args[1], $path, $errors, $parameters,

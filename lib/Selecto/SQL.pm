@@ -670,7 +670,10 @@ sub _association_joins {
           ? $self->_association_parent_types( $domain, $path )
           : undef;
         my $association = $resolved->{association};
-        my $join_type = $required->{$path} ? 'inner' : $association->join_type;
+        my $join_type =
+            $required->{$path}               ? 'inner'
+          : $self->{_exists_condition_joins} ? 'left'
+          :                                    $association->join_type;
 
         # RIGHT and FULL keep the target's unmatched rows; an adapter that
         # cannot (MySQL and MariaDB have no FULL JOIN, SQLite before 3.39
@@ -969,6 +972,7 @@ sub _compile_exists {
     local $self->{_selecto_field_prefix};
     my ( $joins, $condition );
     $ok = eval {
+        local $self->{_exists_condition_joins} = 1;
         $joins = join( ' ',
             $self->_association_joins( $domain, \@paths, $params, \%required )
         );
@@ -4697,9 +4701,7 @@ sub _expression_associations {
       || $expression->kind eq 'related_rows';
     if ( $expression->kind eq 'value' ) {
         require Selecto::ValueExpression;
-        return map {
-            $self->_expression_associations( Selecto::Expression->field($_) )
-        } Selecto::ValueExpression->dependencies( $arguments->[0] );
+        return $self->_value_associations( $arguments->[0], $domain );
     }
     if ( $expression->kind eq 'field' ) {
         my @segments = split /\./, $arguments->[0];
@@ -4727,11 +4729,8 @@ sub _expression_associations {
               { %{ $self->{_computed_visiting} // {} } };
             return () if $self->{_computed_visiting}{ $segments[0] }++;
             require Selecto::ValueExpression;
-            return map {
-                $self->_expression_associations( Selecto::Expression->field($_),
-                    $domain )
-            } Selecto::ValueExpression->dependencies(
-                $computed->{expression} );
+            return $self->_value_associations( $computed->{expression},
+                $domain );
         }
         pop @segments;
         my @paths;
@@ -4760,6 +4759,29 @@ sub _expression_associations {
         }
     }
     return @names;
+}
+
+# Join dependencies differ from admission dependencies: fields read inside a
+# CASE's EXISTS belong to that subquery, while branch values remain here.
+sub _value_associations {
+    my ( $self, $ast, $domain ) = @_;
+    my ( $kind, @args ) = @$ast;
+    return $self->_expression_associations(
+        Selecto::Expression->field( $args[0] ), $domain )
+      if $kind eq 'field' || $kind eq 'json_text';
+    return () if $kind eq 'literal' || $kind eq 'previous';
+    if ( $kind eq 'case' ) {
+        return map {
+            (
+                $_->[0] eq 'else' ? () : $self->_expression_associations(
+                    $self->_authored_condition( $_->[0] ), $domain
+                )
+              ),
+              $self->_value_associations( $_->[1], $domain )
+        } @args;
+    }
+    return map { $self->_value_associations( $_, $domain ) }
+      grep { ref($_) eq 'ARRAY' } @args;
 }
 
 sub _association_alias_maps {

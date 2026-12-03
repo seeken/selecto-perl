@@ -1001,7 +1001,16 @@ sub association_references {
 sub validate_references {
     my ( $class, $domain, $value, %options ) = @_;
     my $ok = eval {
-        for my $path ( $class->association_references($value) ) {
+        my @paths  = $class->association_references($value);
+        my @fields = $class->field_references($value);
+
+        # A dotted operand also traverses every intermediate association,
+        # including hops with no public fields of their own.
+        for my $field (@fields) {
+            ( my $parent = $field ) =~ s/\.[^.]+\z// or next;
+            push @paths, $parent;
+        }
+        for my $path (@paths) {
             my @parts = split /\./, $path;
             for my $i ( 0 .. $#parts ) {
                 my $hop  = join( '.', @parts[ 0 .. $i ] );

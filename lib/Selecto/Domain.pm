@@ -2054,43 +2054,8 @@ sub _validate_computed_columns {
                     'association aggregate where must be a filter AST',
                     { field => $field }
                 ) unless $condition;
-                for my $dependency (
-                    Selecto::Expression->field_references($condition) )
-                {
-                    my @parts  = split /\./, $dependency;
-                    my $leaf   = pop @parts;
-                    my $schema = $target;
-                    for my $name (@parts) {
-                        my $declaration = $schema->{associations}{$name};
-                        my $next =
-                          ref($declaration) eq 'HASH'
-                          ? $schemas->{ $declaration->{queryable} }
-                          : undef;
-                        Selecto::Error->throw(
-                            'invalid_domain',
-'aggregate filter requires direct to-one associations',
-                            { field => $field }
-                          )
-                          unless $next
-                          && !exists( $declaration->{through} )
-                          && (
-                            $declaration->{cardinality} // (
-                                $declaration->{related_key} eq
-                                  ( $next->{primary_key} // 'id' )
-                                ? 'one'
-                                : 'many'
-                            )
-                          ) eq 'one';
-                        $schema = $next;
-                    }
-                    Selecto::Error->throw(
-                        'invalid_domain',
-'aggregate filter must reference physical associated fields',
-                        { field => $field }
-                      )
-                      unless ref( $schema->{columns}{$leaf} ) eq 'HASH'
-                      && !exists( $schema->{columns}{$leaf}{computed} );
-                }
+                _validate_aggregate_filter( $condition, $target, $schemas,
+                    $field, 0 );
             }
             next;
         }
@@ -2351,6 +2316,75 @@ sub _prerequisite_expression {
         push @terms, [ $comparator, $field, $value ];
     }
     return [ 'and', \@terms ];
+}
+
+# Aggregate-level dotted operands must not multiply the child rows. Inside
+# EXISTS, traversal is contained in the predicate's own correlation scope.
+sub _validate_aggregate_filter {
+    my ( $node, $relation, $schemas, $field, $inside_exists ) = @_;
+    return
+      unless Scalar::Util::blessed($node)
+      && $node->isa('Selecto::Expression');
+    my $resolve = sub {
+        my ( $path, $one_only ) = @_;
+        my $schema = $relation;
+        for my $name ( split /\./, $path ) {
+            my $edge = $schema->{associations}{$name};
+            my $next =
+              ref($edge) eq 'HASH' ? $schemas->{ $edge->{queryable} } : undef;
+            Selecto::Error->throw(
+                'invalid_domain',
+                'aggregate filter association is unavailable',
+                { field => $field }
+            ) unless ref($next) eq 'HASH';
+            Selecto::Error->throw(
+                'invalid_domain',
+                'aggregate filter requires direct to-one associations',
+                { field => $field }
+              )
+              if $one_only
+              && (
+                exists( $edge->{through} )
+                || (
+                    $edge->{cardinality} // (
+                        $edge->{related_key} eq ( $next->{primary_key} // 'id' )
+                        ? 'one'
+                        : 'many'
+                    )
+                ) ne 'one'
+              );
+            $schema = $next;
+        }
+        return $schema;
+    };
+    if ( $node->kind eq 'exists' ) {
+        my ( $path, $predicate ) = @{ $node->arguments };
+        my $target = $resolve->( $path, 0 );
+        _validate_aggregate_filter( $predicate, $target, $schemas, $field, 1 )
+          if defined $predicate;
+        return;
+    }
+    if ( $node->kind eq 'field' ) {
+        my @parts = split /\./, $node->arguments->[0];
+        my $leaf  = pop @parts;
+        my $target =
+            @parts
+          ? $resolve->( join( '.', @parts ), !$inside_exists )
+          : $relation;
+        Selecto::Error->throw(
+            'invalid_domain',
+            'aggregate filter must reference physical associated fields',
+            { field => $field }
+          )
+          unless ref( $target->{columns}{$leaf} ) eq 'HASH'
+          && !exists( $target->{columns}{$leaf}{computed} );
+        return;
+    }
+    for my $arg ( @{ $node->arguments } ) {
+        _validate_aggregate_filter( $_, $relation, $schemas, $field,
+            $inside_exists )
+          for ref($arg) eq 'ARRAY' ? @$arg : ($arg);
+    }
 }
 
 sub _computed_predicate_fields {

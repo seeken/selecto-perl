@@ -1300,6 +1300,10 @@ sub _admit_body ( $self, $body, $code ) {
         my @filters = @{ $body->{filters} };
         while (@filters) {
             my $filter = shift @filters;
+            if ( ref($filter) eq 'ARRAY' ) {
+                Selecto::Expression->from_filter_ast( $filter, 0, $budget );
+                next;
+            }
             next unless ref($filter) eq 'HASH';
 
             # Tree admission bounded the nesting; the group's members are
@@ -2048,6 +2052,10 @@ sub _filters ( $self, $domain, $filters ) {
     Selecto::Error->throw( 'invalid_api_query', 'Too many filters' )
       if @$filters > $self->max_filters;
     my $leaves = 0;
+    local $self->{_filter_budget} = Selecto::OperationBudget->new(
+        limits => $self->limits,
+        code   => 'invalid_query'
+    );
     return map { $self->_filter_entry( $domain, $_, 0, \$leaves ) } @$filters;
 }
 
@@ -2055,7 +2063,7 @@ sub _filters ( $self, $domain, $filters ) {
 # filters and groups. Every leaf counts against max_filters.
 sub _filter_entry ( $self, $domain, $filter, $depth, $leaves ) {
     if ( ref($filter) eq 'ARRAY' ) {
-        my $budget = Selecto::OperationBudget->new(
+        my $budget = $self->{_filter_budget} // Selecto::OperationBudget->new(
             limits => $self->limits,
             code   => 'invalid_query'
         );
@@ -3272,11 +3280,6 @@ Query-library segments to apply and their typed parameters.
 =item C<filters>
 
 An array of C<< {field, op, value} >> objects, ANDed together. Operators:
-The filters array also accepts portable AST entries, including
-C<['exists', 'orders', ['gt', 'total', 500]]>. Inner fields resolve relative
-to the path target; hidden fields and wholly withheld associations are refused
-with C<invalid_query>. Inner predicates share the normal filter count/depth
-limits. The object form has no C<op: exists> shorthand.
 
 C<eq>, C<ne>, C<gt>, C<gte>, C<lt>, C<lte>, C<between> (with C<value> and
 C<end>), C<in>, C<not_in>, C<is_null>, C<not_null>, C<starts_with>,
@@ -3284,6 +3287,12 @@ C<text_contains>, C<ends_with> and their C<_ci> forms (text fields only), and
 C<on> (absolute local calendar periods; see L<Selecto::Expression/on>),
 C<date_shortcut> (temporal fields; values such as C<this_month>, see
 L<Selecto::DateShortcut>). Values are JSON scalars and are always bound.
+
+The filters array also accepts portable AST entries, including
+C<['exists', 'orders', ['gt', 'total', 500]]>. Inner fields resolve relative
+to the path target; hidden fields and wholly withheld associations are refused
+with C<invalid_query>. Inner predicates share the normal filter count/depth
+limits. The object form has no C<op: exists> shorthand.
 
 =item C<ordering> or C<order_by>
 
