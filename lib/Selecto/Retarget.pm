@@ -210,6 +210,14 @@ sub _reroot_expression {
               ? $out->as( $value->alias_name )
               : $out;
         }
+        if ( $value->kind eq 'exists' ) {
+            my ( $association, @predicate ) = @{ $value->arguments };
+            Selecto::Error->throw( 'invalid_query',
+                'exists is outside the retarget target' )
+              unless index( $association, "$path." ) == 0;
+            return Selecto::Expression->exists(
+                substr( $association, length($path) + 1 ), @predicate );
+        }
         my $out = Selecto::Expression->new( $value->kind,
             map { _reroot_expression( $_, $path ) } @{ $value->arguments } );
         return

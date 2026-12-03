@@ -1469,7 +1469,12 @@ sub describe_openapi ( $self, $api ) {
             filters    => {
                 type     => 'array',
                 maxItems => $self->max_filters,
-                items    => { '$ref' => '#/components/schemas/SelectoFilter' },
+                items    => {
+                    oneOf => [
+                        { '$ref' => '#/components/schemas/SelectoFilter' },
+                        { '$ref' => '#/components/schemas/SelectoFilterAst' },
+                    ]
+                },
             },
             ordering => { type => 'string' },
             order_by => {
@@ -1571,6 +1576,12 @@ sub describe_openapi ( $self, $api ) {
                 { '$ref' => '#/components/schemas/SelectoSelection' },
             ],
         },
+    };
+    $openapi->{components}{schemas}{SelectoFilterAst} = {
+        type        => 'array',
+        minItems    => 2,
+        description =>
+'Portable filter AST (Selecto::Expression::from_filter_ast), including ["exists", PATH] and ["exists", PATH, FILTER]. Inner fields are target-relative; nested boolean/exists nodes share the handler filter limits. Every inner field and relationship probe must be public.',
     };
     $openapi->{components}{schemas}{SelectoFilter} = {
         type                       => 'object',
@@ -2043,6 +2054,23 @@ sub _filters ( $self, $domain, $filters ) {
 # One filter, or (filter_groups) an {any => [...]} or {all => [...]} group of
 # filters and groups. Every leaf counts against max_filters.
 sub _filter_entry ( $self, $domain, $filter, $depth, $leaves ) {
+    if ( ref($filter) eq 'ARRAY' ) {
+        my $budget = Selecto::OperationBudget->new(
+            limits => $self->limits,
+            code   => 'invalid_query'
+        );
+        my $expression =
+          Selecto::Expression->from_filter_ast( $filter, 0, $budget );
+        Selecto::Expression->validate_references( $domain, $expression,
+            public => 1 );
+        my @fields = Selecto::Expression->field_references($expression);
+        _visible_field_definition( $domain, $_, 'filter' ) for @fields;
+        $self->_admit_filter_ast($expression, $depth, $leaves);
+        return $expression;
+    }
+    Selecto::Error->throw( 'invalid_query',
+        'exists requires the portable filter AST' )
+      if ref($filter) eq 'HASH' && ( $filter->{op} // '' ) eq 'exists';
     if ( $self->filter_groups && _is_filter_group($filter) ) {
         _reject_unknown( $filter, [qw(any all)], 'filter group' );
         my $conjunction = exists $filter->{any} ? 'any' : 'all';
@@ -2062,6 +2090,25 @@ sub _filter_entry ( $self, $domain, $filter, $depth, $leaves ) {
     Selecto::Error->throw( 'invalid_api_query', 'Too many filters' )
       if ++$$leaves > $self->max_filters;
     return $self->_filter_leaf( $domain, $filter );
+}
+
+# Count AST predicates under the same public limits as object filter groups.
+sub _admit_filter_ast ($self, $node, $level, $leaves) {
+    Selecto::Error->throw('invalid_query', 'filters are nested too deeply')
+      if $level > $self->max_filter_depth;
+    my ($kind, $args) = ($node->kind, $node->arguments);
+    if ($kind eq 'and' || $kind eq 'or') {
+        $self->_admit_filter_ast($_, $level + 1, $leaves) for @{$args->[0]};
+        return;
+    }
+    if ($kind eq 'not') {
+        $self->_admit_filter_ast($args->[0], $level + 1, $leaves);
+        return;
+    }
+    Selecto::Error->throw('invalid_query', 'Too many filters')
+      if ++$$leaves > $self->max_filters;
+    $self->_admit_filter_ast($args->[1], $level + 1, $leaves)
+      if $kind eq 'exists' && @$args == 2;
 }
 
 sub _filter_leaf ( $self, $domain, $filter ) {
@@ -3225,6 +3272,12 @@ Query-library segments to apply and their typed parameters.
 =item C<filters>
 
 An array of C<< {field, op, value} >> objects, ANDed together. Operators:
+The filters array also accepts portable AST entries, including
+C<['exists', 'orders', ['gt', 'total', 500]]>. Inner fields resolve relative
+to the path target; hidden fields and wholly withheld associations are refused
+with C<invalid_query>. Inner predicates share the normal filter count/depth
+limits. The object form has no C<op: exists> shorthand.
+
 C<eq>, C<ne>, C<gt>, C<gte>, C<lt>, C<lte>, C<between> (with C<value> and
 C<end>), C<in>, C<not_in>, C<is_null>, C<not_null>, C<starts_with>,
 C<text_contains>, C<ends_with> and their C<_ci> forms (text fields only), and

@@ -579,6 +579,7 @@ sub admitted_tenant_sets {
 sub _rename_fields {
     my ( $value, $map ) = @_;
     if ( Scalar::Util::blessed($value) && $value->isa('Selecto::Expression') ) {
+        die "unmapped association\n" if $value->kind eq 'exists';
         if ( $value->kind eq 'field' ) {
             my $name = $value->arguments->[0];
             die "unmapped field\n" unless exists $map->{$name};
@@ -699,22 +700,7 @@ sub _selection {
 }
 
 sub _filter_fields {
-    my ($expression) = @_;
-    my @fields;
-    my @pending = ($expression);
-    while (@pending) {
-        my $node = shift @pending;
-        if ( ref($node) eq 'ARRAY' ) { push @pending, @$node; next; }
-        next
-          unless Scalar::Util::blessed($node)
-          && $node->isa('Selecto::Expression');
-        if ( $node->kind eq 'field' ) {
-            push @fields, $node->arguments->[0];
-            next;
-        }
-        push @pending, @{ $node->arguments };
-    }
-    return @fields;
+    return Selecto::Expression->field_references( $_[0] );
 }
 
 sub _keys {

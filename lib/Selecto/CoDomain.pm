@@ -73,6 +73,11 @@ sub lookup {
           if defined $definition->{ordering};
     }
 
+    my @relationships =
+      Selecto::Expression->association_references( $query->predicate );
+    Selecto::Expression->validate_references( $target_domain,
+        $query->predicate, public => 1 )
+      if @relationships;
     _public_field( $target_domain, $_ )
       for Selecto::Expression->field_references( $query->predicate );
     my %selection_index;

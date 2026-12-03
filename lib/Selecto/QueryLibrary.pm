@@ -358,6 +358,9 @@ sub _parameterized_filter_fields {
           :                                            \@args;
         return map { _parameterized_filter_fields($_) } @$items;
     }
+    if ( $operator eq 'exists' ) {
+        return map { "$args[0].$_" } _parameterized_filter_fields( $args[1] );
+    }
     my ( $field, @values ) = @args;
     return () unless grep { _takes_parameter($_) } @values;
     return defined($field) && !ref($field) ? ("$field") : ();
@@ -834,6 +837,15 @@ sub _filter_expression {
     return Selecto::Expression->not(
         _filter_expression( $args[0], $values, $limits ) )
       if $operator eq 'not';
+    if ( $operator eq 'exists' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'exists requires a path and optional filter' )
+          unless @args == 1 || @args == 2;
+        return Selecto::Expression->exists( $args[0],
+            @args == 2
+            ? _filter_expression( $args[1], $values, $limits )
+            : () );
+    }
     my ( $field, $raw_value, $raw_end ) = @args;
     my $value = _substitute( $raw_value, $values );
     return Selecto::Expression->is_null($field)  if $operator eq 'is_null';

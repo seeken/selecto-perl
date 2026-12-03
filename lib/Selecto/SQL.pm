@@ -436,242 +436,8 @@ sub _compile_single {
     } @$selections;
 
     # SELECT placeholders precede JOIN placeholders, including nested joins.
-    for my $path (@association_paths) {
-        my $resolved = $domain->resolve_association($path);
-        local $self->{_selecto_pair_parent_types} =
-            $self->_exact_identity_compare
-          ? $self->_association_parent_types( $domain, $path )
-          : undef;
-        my $association = $resolved->{association};
-        my $join_type   = $association->join_type;
-
-        # RIGHT and FULL keep the target's unmatched rows; an adapter that
-        # cannot (MySQL and MariaDB have no FULL JOIN, SQLite before 3.39
-        # neither) refuses before any SQL.
-        Selecto::Error->throw(
-            'unsupported_feature',
-            uc($join_type) . ' JOIN is not supported by this adapter',
-            { association => $path, join_type => $join_type }
-          )
-          if ( $join_type eq 'right' || $join_type eq 'full' )
-          && !$self->supports("${join_type}_join");
-        my $keyword =
-            $join_type eq 'inner' ? 'INNER JOIN'
-          : $join_type eq 'right' ? 'RIGHT JOIN'
-          : $join_type eq 'full'  ? 'FULL JOIN'
-          :                         'LEFT JOIN';
-        my @segments = split /\./, $path;
-        pop @segments;
-        my $parent_alias =
-            @segments
-          ? $self->_join_alias( join( '.', @segments ) )
-          : $self->_root_alias;
-        my $target_alias = $self->_join_alias($path);
-        if ( my $through = $association->through ) {
-            my $bridge_alias = $self->_through_alias($path);
-            my @bridge_on;
-            my @target_on = (
-                    $self->_qualified( $bridge_alias, $through->{related_key} )
-                  . ' = '
-                  . $self->_join_target_key(
-                    $self->_qualified(
-                        $target_alias, $association->related_key
-                    ),
-                    $through->{target_key_cast},
-                  ),
-            );
-
-            # The target ON occurs inside the nested join, before the bridge ON.
-            # Accumulate anonymous parameters in that emitted SQL order.
-            push @target_on,
-              $self->_constant_join_predicates( $target_alias,
-                $association->where, \@params, $association->fields,
-                $association->table );
-            push @target_on,
-              $self->_tenant_bound_sql( $association, $target_alias, \@params );
-            push @bridge_on,
-              $self->_association_owner_sql( $domain, $path, \@params ) . ' = '
-              . $self->_qualified( $bridge_alias, $through->{owner_key} );
-            push @bridge_on,
-              $self->_constant_join_predicates( $bridge_alias,
-                $through->{where}, \@params, undef, $through->{table} );
-            if ( defined $through->{source_scope_key} ) {
-                my $exact = $self->_association_identity_exact( $association,
-                    $through->{target_scope_key}, undef );
-                push @bridge_on,
-                  $self->_identity_equal_sql(
-                    $self->_qualified(
-                        $parent_alias, $through->{source_scope_key}
-                    ),
-                    $self->_qualified(
-                        $bridge_alias, $through->{through_scope_key}
-                    ),
-                    $exact
-                  );
-                push @target_on,
-                  $self->_identity_equal_sql(
-                    $self->_qualified(
-                        $bridge_alias, $through->{through_scope_key}
-                    ),
-                    $self->_qualified(
-                        $target_alias, $through->{target_scope_key}
-                    ),
-                    $exact
-                  );
-            }
-            push @bridge_on,
-              $self->_tenant_pair_sql( $association, $parent_alias,
-                $target_alias );
-            push @joins,
-                $keyword . ' ('
-              . $self->_physical_source_sql( $through->{table} ) . ' AS '
-              . $self->quote_identifier($bridge_alias)
-              . ' INNER JOIN '
-              . $self->_association_source_sql($association) . ' AS '
-              . $self->quote_identifier($target_alias) . ' ON '
-              . join( ' AND ', @target_on ) . ')' . ' ON '
-              . join( ' AND ', @bridge_on );
-        }
-        else {
-            my $preserves_target =
-              $join_type eq 'right' || $join_type eq 'full';
-            my $compile_owner = sub {
-                my $owner_sql =
-                  $self->_association_owner_sql( $domain, $path, \@params );
-                if ( defined( $association->values ) ) {
-                    my $owner_path =
-                      @segments
-                      ? join( '.', @segments, $association->owner_key )
-                      : $association->owner_key;
-                    $owner_sql = _text_case_sql(
-                        $owner_sql,
-                        $domain->_field_metadata_view($owner_path)->{text_case},
-                    );
-                }
-                return $owner_sql;
-            };
-
-            # A preserved target's derived WHERE appears before its ON.
-            my $owner_sql = $preserves_target ? undef : $compile_owner->();
-            my $lateral_lookup =
-              ( $association->join_strategy // '' ) eq 'lateral_lookup';
-            Selecto::Error->throw( 'unsupported_feature',
-                'lateral lookup join strategy requires PostgreSQL',
-            ) if $lateral_lookup && $self->name ne 'postgresql';
-            my $lookup_alias =
-              $lateral_lookup
-              ? '__selecto_lookup_' . $target_alias
-              : $target_alias;
-
-            # A RIGHT or FULL join keeps target rows its ON clause rejects, so
-            # the target's own restrictions (association where, tenant bound)
-            # filter the target first, in a derived table; ON keeps only the
-            # conditions that pair the two sides.
-            my @target_on = (
-                defined($owner_sql)
-                ? $owner_sql . ' = '
-                  . $self->_qualified( $lookup_alias,
-                    $association->related_key )
-                : undef,
-                $self->_join_condition_sql(
-                    $association, $parent_alias, $lookup_alias
-                ),
-            );
-            my @target_only;
-            push @target_only,
-              $self->_constant_join_predicates( $lookup_alias,
-                $association->where, \@params, $association->fields,
-                $association->table );
-            push @target_on, @target_only unless $preserves_target;
-            if ( defined $association->source_scope_key ) {
-                push @target_on,
-                  $self->_identity_equal_sql(
-                    $self->_qualified(
-                        $parent_alias, $association->source_scope_key
-                    ),
-                    $self->_qualified(
-                        $lookup_alias, $association->target_scope_key
-                    ),
-                    $self->_association_identity_exact(
-                        $association,
-                        $association->target_scope_key,
-                        $association->source_scope_key
-                    )
-                  );
-            }
-            push @target_on,
-              $self->_tenant_pair_sql( $association, $parent_alias,
-                $lookup_alias );
-            if ($preserves_target) {
-                push @target_only,
-                  $self->_tenant_bound_sql( $association, $lookup_alias,
-                    \@params );
-
-                # A tenant-paired target is bound by the pair in ON, which a
-                # preserved row escapes: bind it to the engine tenant too.
-                my $engine = $self->{_selecto_compile_engine};
-                my $tenant = $engine ? $engine->scope->{tenant} : undef;
-                push @target_only,
-                  $self->_identity_values_sql(
-                    $self->_qualified(
-                        $lookup_alias, $association->target_tenant_field
-                    ),
-                    [$tenant],
-                    \@params,
-                    $self->_association_identity_exact(
-                        $association, $association->target_tenant_field
-                    ),
-                  )
-                  if defined($tenant)
-                  && defined( $association->source_tenant_field )
-                  && defined( $association->target_tenant_field );
-            }
-            else {
-                push @target_on,
-                  $self->_tenant_bound_sql( $association, $lookup_alias,
-                    \@params );
-            }
-            $target_on[0] =
-                $compile_owner->() . ' = '
-              . $self->_qualified( $lookup_alias, $association->related_key )
-              if $preserves_target;
-            @target_only = grep { defined && length } @target_only;
-            if ( $preserves_target && @target_only ) {
-                push @joins,
-                    $keyword
-                  . ' (SELECT * FROM '
-                  . $self->_association_source_sql($association) . ' AS '
-                  . $self->quote_identifier($target_alias)
-                  . ' WHERE '
-                  . join( ' AND ', @target_only ) . ') AS '
-                  . $self->quote_identifier($target_alias) . ' ON '
-                  . join( ' AND ', @target_on );
-            }
-            elsif ($lateral_lookup) {
-
-               # OFFSET 0 keeps PostgreSQL from flattening this correlated
-               # lookup into a join plan that repeatedly scans the relation.
-               # It does not limit rows or change the association's cardinality.
-                push @joins,
-                    $keyword
-                  . ' LATERAL (SELECT * FROM '
-                  . $self->_association_source_sql($association) . ' AS '
-                  . $self->quote_identifier($lookup_alias)
-                  . ' WHERE '
-                  . join( ' AND ', @target_on )
-                  . ' OFFSET 0) AS '
-                  . $self->quote_identifier($target_alias)
-                  . ' ON TRUE';
-            }
-            else {
-                push @joins,
-                    $keyword . ' '
-                  . $self->_association_source_sql($association) . ' AS '
-                  . $self->quote_identifier($target_alias) . ' ON '
-                  . join( ' AND ', @target_on );
-            }
-        }
-    }
+    push @joins,
+      $self->_association_joins( $domain, \@association_paths, \@params );
     push @joins, @{ $self->_compile_cte_joins( $domain, $query ) };
     push @joins, @{ $self->_compile_values_joins( $domain, $query ) };
     push @joins,
@@ -889,6 +655,342 @@ sub _compile_single {
         items => \@projection
     ) unless $query->grouping_mode ne 'plain' && @$orders;
     return $statement;
+}
+
+# Shared association semantics: keys, policies, scope/tenant pairs and bounds,
+# bridge scope, conditioned joins and dialect identity comparisons.
+sub _association_joins {
+    my ( $self, $domain, $paths, $params, $required ) = @_;
+    $required //= {};
+    my @joins;
+    for my $path (@$paths) {
+        my $resolved = $domain->resolve_association($path);
+        local $self->{_selecto_pair_parent_types} =
+            $self->_exact_identity_compare
+          ? $self->_association_parent_types( $domain, $path )
+          : undef;
+        my $association = $resolved->{association};
+        my $join_type = $required->{$path} ? 'inner' : $association->join_type;
+
+        # RIGHT and FULL keep the target's unmatched rows; an adapter that
+        # cannot (MySQL and MariaDB have no FULL JOIN, SQLite before 3.39
+        # neither) refuses before any SQL.
+        Selecto::Error->throw(
+            'unsupported_feature',
+            uc($join_type) . ' JOIN is not supported by this adapter',
+            { association => $path, join_type => $join_type }
+          )
+          if ( $join_type eq 'right' || $join_type eq 'full' )
+          && !$self->supports("${join_type}_join");
+        my $keyword =
+            $join_type eq 'inner' ? 'INNER JOIN'
+          : $join_type eq 'right' ? 'RIGHT JOIN'
+          : $join_type eq 'full'  ? 'FULL JOIN'
+          :                         'LEFT JOIN';
+        my @segments = split /\./, $path;
+        pop @segments;
+        my $parent_alias =
+            @segments
+          ? $self->_join_alias( join( '.', @segments ) )
+          : $self->_root_alias;
+        my $target_alias = $self->_join_alias($path);
+        if ( my $through = $association->through ) {
+            my $bridge_alias = $self->_through_alias($path);
+            my @bridge_on;
+            my @target_on = (
+                    $self->_qualified( $bridge_alias, $through->{related_key} )
+                  . ' = '
+                  . $self->_join_target_key(
+                    $self->_qualified(
+                        $target_alias, $association->related_key
+                    ),
+                    $through->{target_key_cast},
+                  ),
+            );
+
+            # The target ON occurs inside the nested join, before the bridge ON.
+            # Accumulate anonymous parameters in that emitted SQL order.
+            push @target_on,
+              $self->_constant_join_predicates( $target_alias,
+                $association->where, $params, $association->fields,
+                $association->table );
+            push @target_on,
+              $self->_tenant_bound_sql( $association, $target_alias, $params );
+            push @bridge_on,
+              $self->_association_owner_sql( $domain, $path, $params ) . ' = '
+              . $self->_qualified( $bridge_alias, $through->{owner_key} );
+            push @bridge_on,
+              $self->_constant_join_predicates( $bridge_alias,
+                $through->{where}, $params, undef, $through->{table} );
+            if ( defined $through->{source_scope_key} ) {
+                my $exact = $self->_association_identity_exact( $association,
+                    $through->{target_scope_key}, undef );
+                push @bridge_on,
+                  $self->_identity_equal_sql(
+                    $self->_qualified(
+                        $parent_alias, $through->{source_scope_key}
+                    ),
+                    $self->_qualified(
+                        $bridge_alias, $through->{through_scope_key}
+                    ),
+                    $exact
+                  );
+                push @target_on,
+                  $self->_identity_equal_sql(
+                    $self->_qualified(
+                        $bridge_alias, $through->{through_scope_key}
+                    ),
+                    $self->_qualified(
+                        $target_alias, $through->{target_scope_key}
+                    ),
+                    $exact
+                  );
+            }
+            push @bridge_on,
+              $self->_tenant_pair_sql( $association, $parent_alias,
+                $target_alias );
+            push @joins,
+                $keyword . ' ('
+              . $self->_physical_source_sql( $through->{table} ) . ' AS '
+              . $self->quote_identifier($bridge_alias)
+              . ' INNER JOIN '
+              . $self->_association_source_sql($association) . ' AS '
+              . $self->quote_identifier($target_alias) . ' ON '
+              . join( ' AND ', @target_on ) . ')' . ' ON '
+              . join( ' AND ', @bridge_on );
+        }
+        else {
+            my $preserves_target =
+              $join_type eq 'right' || $join_type eq 'full';
+            my $compile_owner = sub {
+                my $owner_sql =
+                  $self->_association_owner_sql( $domain, $path, $params );
+                if ( defined( $association->values ) ) {
+                    my $owner_path =
+                      @segments
+                      ? join( '.', @segments, $association->owner_key )
+                      : $association->owner_key;
+                    $owner_sql = _text_case_sql(
+                        $owner_sql,
+                        $domain->_field_metadata_view($owner_path)->{text_case},
+                    );
+                }
+                return $owner_sql;
+            };
+
+            # A preserved target's derived WHERE appears before its ON.
+            my $owner_sql = $preserves_target ? undef : $compile_owner->();
+            my $lateral_lookup =
+              ( $association->join_strategy // '' ) eq 'lateral_lookup';
+            Selecto::Error->throw( 'unsupported_feature',
+                'lateral lookup join strategy requires PostgreSQL',
+            ) if $lateral_lookup && $self->name ne 'postgresql';
+            my $lookup_alias =
+              $lateral_lookup
+              ? '__selecto_lookup_' . $target_alias
+              : $target_alias;
+
+            # A RIGHT or FULL join keeps target rows its ON clause rejects, so
+            # the target's own restrictions (association where, tenant bound)
+            # filter the target first, in a derived table; ON keeps only the
+            # conditions that pair the two sides.
+            my @target_on = (
+                defined($owner_sql)
+                ? $owner_sql . ' = '
+                  . $self->_qualified( $lookup_alias,
+                    $association->related_key )
+                : undef,
+                $self->_join_condition_sql(
+                    $association, $parent_alias, $lookup_alias
+                ),
+            );
+            my @target_only;
+            push @target_only,
+              $self->_constant_join_predicates( $lookup_alias,
+                $association->where, $params, $association->fields,
+                $association->table );
+            push @target_on, @target_only unless $preserves_target;
+            if ( defined $association->source_scope_key ) {
+                push @target_on,
+                  $self->_identity_equal_sql(
+                    $self->_qualified(
+                        $parent_alias, $association->source_scope_key
+                    ),
+                    $self->_qualified(
+                        $lookup_alias, $association->target_scope_key
+                    ),
+                    $self->_association_identity_exact(
+                        $association,
+                        $association->target_scope_key,
+                        $association->source_scope_key
+                    )
+                  );
+            }
+            push @target_on,
+              $self->_tenant_pair_sql( $association, $parent_alias,
+                $lookup_alias );
+            if ($preserves_target) {
+                push @target_only,
+                  $self->_tenant_bound_sql( $association, $lookup_alias,
+                    $params );
+
+                # A tenant-paired target is bound by the pair in ON, which a
+                # preserved row escapes: bind it to the engine tenant too.
+                my $engine = $self->{_selecto_compile_engine};
+                my $tenant = $engine ? $engine->scope->{tenant} : undef;
+                push @target_only,
+                  $self->_identity_values_sql(
+                    $self->_qualified(
+                        $lookup_alias, $association->target_tenant_field
+                    ),
+                    [$tenant],
+                    $params,
+                    $self->_association_identity_exact(
+                        $association, $association->target_tenant_field
+                    ),
+                  )
+                  if defined($tenant)
+                  && defined( $association->source_tenant_field )
+                  && defined( $association->target_tenant_field );
+            }
+            else {
+                push @target_on,
+                  $self->_tenant_bound_sql( $association, $lookup_alias,
+                    $params );
+            }
+            $target_on[0] =
+                $compile_owner->() . ' = '
+              . $self->_qualified( $lookup_alias, $association->related_key )
+              if $preserves_target;
+            @target_only = grep { defined && length } @target_only;
+            if ( $preserves_target && @target_only ) {
+                push @joins,
+                    $keyword
+                  . ' (SELECT * FROM '
+                  . $self->_association_source_sql($association) . ' AS '
+                  . $self->quote_identifier($target_alias)
+                  . ' WHERE '
+                  . join( ' AND ', @target_only ) . ') AS '
+                  . $self->quote_identifier($target_alias) . ' ON '
+                  . join( ' AND ', @target_on );
+            }
+            elsif ($lateral_lookup) {
+
+               # OFFSET 0 keeps PostgreSQL from flattening this correlated
+               # lookup into a join plan that repeatedly scans the relation.
+               # It does not limit rows or change the association's cardinality.
+                push @joins,
+                    $keyword
+                  . ' LATERAL (SELECT * FROM '
+                  . $self->_association_source_sql($association) . ' AS '
+                  . $self->quote_identifier($lookup_alias)
+                  . ' WHERE '
+                  . join( ' AND ', @target_on )
+                  . ' OFFSET 0) AS '
+                  . $self->quote_identifier($target_alias)
+                  . ' ON TRUE';
+            }
+            else {
+                push @joins,
+                    $keyword . ' '
+                  . $self->_association_source_sql($association) . ' AS '
+                  . $self->quote_identifier($target_alias) . ' ON '
+                  . join( ' AND ', @target_on );
+            }
+        }
+    }
+    return @joins;
+}
+
+# A one-row anchor lets the first ordinary join correlate directly with the
+# outer row, without re-reading the root or assuming its key is unique.
+sub _compile_exists {
+    my ( $self, $domain, $expression, $params ) = @_;
+    my ( $path, $predicate ) = @{ $expression->arguments };
+    my $base = $self->{_exists_base_path} // '';
+    if ( defined $self->{_selecto_field_prefix} ) {
+        $base = $self->{_selecto_field_prefix};
+        $base =~ s/\.\z//;
+    }
+    my $depth = ( $self->{_exists_depth} // 0 ) + 1;
+    local $self->{_exists_depth} = $depth;
+    Selecto::Error->throw( 'invalid_query', 'invalid exists expression' )
+      unless @{ $expression->arguments } >= 1
+      && @{ $expression->arguments } <= 2
+      && defined($path)
+      && !ref($path)
+      && $path =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/
+      && (@{ $expression->arguments } == 1 || blessed($predicate)
+        && $predicate->isa('Selecto::Expression'));
+    my $ok = eval { $domain->resolve_association($path); 1 };
+    Selecto::Error->throw( 'invalid_query',
+        'exists path is not an association' )
+      unless $ok;
+    $predicate = _prefix_fields( $predicate, "$path." ) if defined $predicate;
+    my $host = $self->{_selecto_host_nodes}
+      && $self->{_selecto_host_nodes}{ refaddr($expression) };
+    local $self->{_selecto_host_nodes} = {
+        %{ $self->{_selecto_host_nodes} // {} },
+        (
+            $host
+            ? ( map { refaddr($_) => 1 } _expression_nodes($predicate) )
+            : ()
+        )
+    };
+    local $self->{_selecto_host_conjuncts} = {
+        %{ $self->{_selecto_host_conjuncts} // {} },
+        (
+            $host
+            ? ( map { refaddr($_) => 1 } _comparison_nodes($predicate) )
+            : ()
+        )
+    };
+    my %required;
+    my @parts = split /\./, $path;
+    $required{ join( '.', @parts[ 0 .. $_ ] ) } = 1 for 0 .. $#parts;
+    my %paths = %required;
+    local $self->{_query_sources} = {};
+    $paths{$_} = 1
+      for defined($predicate)
+      ? $self->_expression_associations( $predicate, $domain )
+      : ();
+    my @paths = sort {
+        scalar( split /\./, $a ) <=> scalar( split /\./, $b )
+          || $a cmp $b
+      }
+      grep { !$base || $_ ne $base && index( $_, "$base." ) == 0 } keys %paths;
+    my ( $aliases, $bridges ) = _association_alias_maps(@paths);
+    $_ = "rrf${depth}_$_" for values %$aliases, values %$bridges;
+    local $self->{_join_aliases} =
+      { %{ $self->{_join_aliases} // {} }, %$aliases };
+    local $self->{_through_aliases} =
+      { %{ $self->{_through_aliases} // {} }, %$bridges };
+    local $self->{_exists_base_path} = $path;
+    local $self->{_selecto_field_prefix};
+    my ( $joins, $condition );
+    $ok = eval {
+        $joins = join( ' ',
+            $self->_association_joins( $domain, \@paths, $params, \%required )
+        );
+        $condition = $self->_compile_expression( $domain, $predicate, $params )
+          if defined $predicate;
+        1;
+    };
+    unless ($ok) {
+        my $error = $@;
+        Selecto::Error->throw( 'invalid_query',
+            'exists contains an unknown field or path' )
+          if blessed($error)
+          && $error->isa('Selecto::Error')
+          && $error->code =~
+          /\A(?:unknown_field|unknown_association|invalid_field)\z/;
+        die $error;
+    }
+    return
+        'EXISTS (SELECT 1 FROM (SELECT 1 AS anchor) AS '
+      . $self->quote_identifier("rrf${depth}_anchor") . ' '
+      . $joins
+      . ( defined($condition) ? " WHERE $condition" : '' ) . ')';
 }
 
 sub _compile_group_expression {
@@ -2930,6 +3032,8 @@ sub _compile_expression {
     ) if $kind eq 'raw_sql';
     return $self->_field_sql( $domain, $arguments->[0], $params )
       if $kind eq 'field';
+    return $self->_compile_exists( $domain, $expression, $params )
+      if $kind eq 'exists';
     if ( $kind eq 'row_revision_value' ) {
         my $field      = $arguments->[0];
         my $definition = $domain->resolve($field);
@@ -3888,6 +3992,8 @@ sub _expression_field_paths {
     return ()
       unless blessed($expression) && $expression->isa('Selecto::Expression');
     return ( $expression->arguments->[0] ) if $expression->kind eq 'field';
+    return Selecto::Expression->field_references($expression)
+      if $expression->kind eq 'exists';
     my @paths;
     for my $argument ( @{ $expression->arguments } ) {
         if ( blessed($argument) && $argument->isa('Selecto::Expression') ) {
@@ -4268,10 +4374,15 @@ sub _authored_condition {
 sub _prefix_fields {
     my ( $value, $prefix ) = @_;
     if ( blessed($value) && $value->isa('Selecto::Expression') ) {
+        Selecto::Error->throw('invalid_query', 'inline value expressions cannot be rebased; use a target computed field')
+          if $value->kind eq 'value';
         return Selecto::Expression->field( $prefix . $value->arguments->[0] )
           if $value->kind eq 'field'
           && defined( $value->arguments->[0] )
           && !ref( $value->arguments->[0] );
+        return Selecto::Expression->exists( $prefix . $value->arguments->[0],
+            @{ $value->arguments } == 2 ? $value->arguments->[1] : () )
+          if $value->kind eq 'exists';
         my $copy = Selecto::Expression->new( $value->kind,
             map { _prefix_fields( $_, $prefix ) } @{ $value->arguments } );
         return defined( $value->alias_name )
@@ -4581,7 +4692,8 @@ sub _expression_associations {
       unless blessed($expression) && $expression->isa('Selecto::Expression');
     my $arguments = $expression->arguments;
     return ()
-      if $expression->kind eq 'related_collection'
+      if $expression->kind eq 'exists'
+      || $expression->kind eq 'related_collection'
       || $expression->kind eq 'related_rows';
     if ( $expression->kind eq 'value' ) {
         require Selecto::ValueExpression;

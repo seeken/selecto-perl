@@ -2243,6 +2243,7 @@ sub _instant_use ( $self, $plan, $field ) {
 
 sub _filter_node ( $self, $context, $plan, $node, $depth, $leaves ) {
     _invalid() unless ref($node) eq 'HASH';
+    _invalid() if ($node->{op} // '') eq 'exists';
     if ( _is_group($node) ) {
         _invalid() if keys(%$node) != 1;
         my ($conjunction) = keys %$node;

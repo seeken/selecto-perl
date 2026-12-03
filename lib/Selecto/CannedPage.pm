@@ -758,6 +758,11 @@ sub _refuse_withheld_fields {
             );
         }
     };
+    my @relationships =
+      Selecto::Expression->association_references( $base->predicate );
+    Selecto::Expression->validate_references( $domain, $base->predicate,
+        public => 1 )
+      if @relationships;
     $check->( 'dataset', 'entity_key', $key );
     $check->(
         'dataset', 'query',

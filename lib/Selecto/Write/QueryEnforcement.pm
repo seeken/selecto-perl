@@ -128,6 +128,10 @@ sub _filter {
       && !defined( reftype( $filter->[0] ) )
       && defined( $filter->[0] )
       && $fields->{ $filter->[0] };
+    _fail(
+        'query_rule_unsupported_field',
+        'exists is not a portable write guard'
+    ) if defined($first) && $first eq 'exists';
     if ( defined($first) && ( $first eq 'and' || $first eq 'or' ) ) {
         my $children =
             @$filter == 2 && ref( $filter->[1] ) eq 'ARRAY'
@@ -288,6 +292,10 @@ sub _native_filter {
     }
     return [ { '$atom' => 'not' }, _native_filter( $args->[0] ) ]
       if $kind eq 'not';
+    _fail(
+        'query_rule_unsupported_field',
+        'exists is not a portable write guard'
+    ) if $kind eq 'exists';
     _fail(
         'query_rule_unsupported_predicate',
         'captured predicate requires a root field'

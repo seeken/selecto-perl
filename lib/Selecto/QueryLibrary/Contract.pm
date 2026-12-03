@@ -369,7 +369,8 @@ sub _field {
 }
 
 sub _filter_fields {
-    my ( $domain, $filter, $path, $errors, $parameters ) = @_;
+    my ( $domain, $filter, $path, $errors, $parameters, $prefix ) = @_;
+    $prefix //= '';
     unless ( ref($filter) eq 'ARRAY'
         && @$filter
         && defined( $filter->[0] )
@@ -386,7 +387,7 @@ sub _filter_fields {
             _error( $errors, 'invalid_query_library', $path );
             return;
         }
-        _filter_fields( $domain, $_, $path, $errors, $parameters )
+        _filter_fields( $domain, $_, $path, $errors, $parameters, $prefix )
           for @$children;
     }
     elsif ( $operator eq 'not' ) {
@@ -394,7 +395,23 @@ sub _filter_fields {
             _error( $errors, 'invalid_query_library', $path );
             return;
         }
-        _filter_fields( $domain, $args[0], $path, $errors, $parameters );
+        _filter_fields( $domain, $args[0], $path, $errors, $parameters,
+            $prefix );
+    }
+    elsif ( $operator eq 'exists' ) {
+        unless ( ( @args == 1 || @args == 2 )
+            && defined( $args[0] )
+            && !ref( $args[0] )
+            && $args[0] =~
+            /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/
+            && eval { $domain->resolve_association( $prefix . $args[0] ); 1 } )
+        {
+            _error( $errors, 'invalid_query', $path );
+            return;
+        }
+        _filter_fields( $domain, $args[1], $path, $errors, $parameters,
+            "$prefix$args[0]." )
+          if @args == 2;
     }
     else {
         my $arity =
@@ -406,14 +423,15 @@ sub _filter_fields {
             _error( $errors, 'invalid_query_library', $path );
             return;
         }
-        _field( $domain, $args[0], $path, $errors );
-        _operand( $domain, $args[$_], $path, $errors, $parameters )
+        _field( $domain, $prefix . $args[0], $path, $errors );
+        _operand( $domain, $args[$_], $path, $errors, $parameters, $prefix )
           for 1 .. $#args;
     }
 }
 
 sub _operand {
-    my ( $domain, $value, $path, $errors, $parameters ) = @_;
+    my ( $domain, $value, $path, $errors, $parameters, $prefix ) = @_;
+    $prefix //= '';
     return unless ref($value) && !JSON::PP::is_bool($value);
     if ( ref($value) eq 'ARRAY' ) {
         if (   @$value == 2
@@ -421,7 +439,7 @@ sub _operand {
             && !ref( $value->[0] )
             && $value->[0] eq 'field' )
         {
-            _field( $domain, $value->[1], $path, $errors );
+            _field( $domain, $prefix . $value->[1], $path, $errors );
         }
         elsif ( @$value == 2
             && defined( $value->[0] )
@@ -434,7 +452,8 @@ sub _operand {
               && exists( $parameters->{ $value->[1] } );
         }
         else {
-            _operand( $domain, $_, $path, $errors, $parameters ) for @$value;
+            _operand( $domain, $_, $path, $errors, $parameters, $prefix )
+              for @$value;
         }
     }
     else { _error( $errors, 'invalid_query_library', $path ) }

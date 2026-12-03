@@ -298,6 +298,7 @@ sub _shape {
     } keys %$node;
     push @$shape, _scalar($kind), _scalar($alias),
       $node->{_query_filter_list} ? 1 : 0;
+    return if $kind eq 'exists';    # Correlated scopes use normal compilation.
     if ( $kind eq 'field' ) {
         return
           unless @$args == 1 && defined( $args->[0] ) && !ref( $args->[0] );
@@ -398,6 +399,7 @@ sub _predicate {
     my ( $kind, $args ) = @{$node}{qw(kind arguments)};
     return undef unless ref($args) eq 'ARRAY';
     my @next;
+    return if $kind eq 'exists';    # Never reuse a correlated bind layout.
     if ( $kind eq 'literal' ) {
         return if @$args != 1 || ref( $args->[0] );
         @next = ( "\0selecto bind:" . scalar(@$values) . "\0" );

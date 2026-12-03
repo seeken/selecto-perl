@@ -930,7 +930,14 @@ sub _apply_required_filters {
             else {
                 $predicate = Selecto::Expression->from_filter_ast($raw);
             }
-            Selecto::QueryEnforcement::validate( $domain, $predicate );
+            my @associations =
+              Selecto::Expression->association_references($predicate);
+            if (@associations) {
+                Selecto::Expression->validate_references( $domain, $predicate );
+            }
+            else {
+                Selecto::QueryEnforcement::validate( $domain, $predicate );
+            }
             push @predicates, $predicate;
         }
         1;
@@ -1914,17 +1921,36 @@ sub _validate_computed_columns {
             ) unless $ok;
             my @dependencies = _computed_predicate_fields($expression);
             for my $dependency (@dependencies) {
-                Selecto::Error->throw(
-                    'invalid_domain',
-                    'computed predicates may reference only root domain fields',
-                    { field => $field, dependency => $dependency },
-                ) if $dependency =~ /\./;
-                Selecto::Error->throw(
-                    'invalid_domain',
-                    'computed predicate references an unknown field',
-                    { field => $field, dependency => $dependency },
-                ) unless exists $source->{columns}{$dependency};
+                Selecto::Error->throw( 'invalid_domain',
+'computed predicates may reference only root fields outside exists'
+                  )
+                  if $dependency =~ /\./
+                  || !exists $source->{columns}{$dependency};
             }
+            for my $dependency (
+                Selecto::Expression->field_references($expression),
+                map { "$_.*" }
+                Selecto::Expression->association_references($expression)
+              )
+            {
+                my @parts    = split /\./, $dependency;
+                my $leaf     = pop @parts;
+                my $relation = $source;
+                for my $hop (@parts) {
+                    my $edge = $relation->{associations}{$hop};
+                    $relation =
+                      ref($edge) eq 'HASH'
+                      ? $schemas->{ $edge->{queryable} }
+                      : undef;
+                    Selecto::Error->throw( 'invalid_domain',
+                        'computed predicate path is unavailable' )
+                      unless ref($relation) eq 'HASH';
+                }
+                Selecto::Error->throw( 'invalid_domain',
+                    'computed predicate field is unavailable' )
+                  unless $leaf eq '*' || exists $relation->{columns}{$leaf};
+            }
+            @dependencies = grep { !/\./ } @dependencies;
             $predicate_dependencies{$field} = \@dependencies;
             next;
         }
@@ -2331,6 +2357,7 @@ sub _computed_predicate_fields {
     my ($expression) = @_;
     return ()
       unless blessed($expression) && $expression->isa('Selecto::Expression');
+    return () if $expression->kind eq 'exists';
     my $arguments = $expression->arguments;
     return ("$arguments->[0]") if $expression->kind eq 'field';
     my @fields;

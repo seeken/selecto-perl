@@ -44,9 +44,14 @@ sub shape {
     # aggregates, windows or related collections. Other expressions retain
     # the complete classifier below, including its precedence.
     my $fields_only = 1;
-    for my $node (@{ $q->{selections} // [] }) {
-        if (!blessed($node) || !$node->isa('Selecto::Expression')
-            || $node->{kind} ne 'field') { $fields_only = 0; last }
+    for my $node ( @{ $q->{selections} // [] } ) {
+        if (   !blessed($node)
+            || !$node->isa('Selecto::Expression')
+            || $node->{kind} ne 'field' )
+        {
+            $fields_only = 0;
+            last;
+        }
     }
     if ($fields_only) {
         return 'grouping_sets' if ($q->{grouping_mode} // 'plain') ne 'plain';
@@ -127,6 +132,14 @@ sub query {
     $walk = sub {
         my ($e) = @_;
         return unless blessed($e) && $e->isa('Selecto::Expression');
+        if ( $e->{kind} eq 'exists' ) {
+            push @{ $p->{filters} },
+              map { { field => $_, operator => 'other' } }
+              grep {
+                eval { $domain->field_is_public($_) }
+              } Selecto::Expression->field_references($e);
+            return;
+        }
         if ( $e->{kind} eq 'not' ) { $walk->( $e->{arguments}[0] ); return; }
         if ( $e->{kind} eq 'and' || $e->{kind} eq 'or' ) {
             $walk->($_) for @{ $e->{arguments}[0] };

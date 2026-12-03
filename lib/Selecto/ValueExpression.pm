@@ -271,6 +271,31 @@ sub dependencies {
     return grep { !$seen{$_}++ } _dependencies($ast);
 }
 
+# Relationship-only CASE conditions read rows even when they name no field.
+sub association_dependencies {
+    my ( $class,    $node )      = @_;
+    my ( $operator, @arguments ) = @$node;
+    return () if $operator =~ /\A(?:literal|field|json_text|previous)\z/;
+    if ( $operator eq 'case' ) {
+        require Selecto::Expression;
+        return map {
+                $_->[0] eq 'else'
+              ? $class->association_dependencies( $_->[1] )
+              : (
+                Selecto::Expression->association_references(
+                    Selecto::Expression->from_filter_ast( $_->[0] )
+                ),
+                $class->association_dependencies( $_->[1] )
+              )
+        } @arguments;
+    }
+    return $class->association_dependencies( $arguments[0] )
+      if $operator eq 'cast';
+    return
+      map { $class->association_dependencies($_) }
+      grep { ref($_) eq 'ARRAY' } @arguments;
+}
+
 sub _dependencies {
     my ($node) = @_;
     my ( $operator, @arguments ) = @$node;
@@ -300,21 +325,7 @@ sub _dependencies {
 }
 
 sub _filter_fields {
-    my ($expression) = @_;
-    return ()
-      unless blessed($expression) && $expression->isa('Selecto::Expression');
-    my $arguments = $expression->arguments;
-    return ("$arguments->[0]") if $expression->kind eq 'field';
-    my @fields;
-    for my $argument (@$arguments) {
-        if ( blessed($argument) && $argument->isa('Selecto::Expression') ) {
-            push @fields, _filter_fields($argument);
-        }
-        elsif ( ref($argument) eq 'ARRAY' ) {
-            push @fields, map { _filter_fields($_) } @$argument;
-        }
-    }
-    return @fields;
+    return Selecto::Expression->field_references( $_[0] );
 }
 
 # Type inference against a resolver that returns the declared type of a field

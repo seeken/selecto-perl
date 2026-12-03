@@ -704,8 +704,23 @@ sub not {
     return $class->new( 'not', $expression );
 }
 
-# Nesting beyond 64 levels is refused, as in the Go core: compile time grows
-# with depth, and no authored filter needs more.
+# The predicate is relative to the reached relation. Keep its tree intact:
+# prefixing belongs to compilation and dependency inspection, not construction.
+sub exists {
+    my ( $class, $path, @predicate ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'exists requires an association path and at most one predicate' )
+      unless @_ >= 2
+      && @_ <= 3
+      && defined($path)
+      && !ref($path)
+      && "$path" =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/
+      && ( !@predicate
+        || blessed( $predicate[0] ) && $predicate[0]->isa(__PACKAGE__) );
+    return $class->new( 'exists', "$path", @predicate );
+}
+
+# Filter trees share the configured operation budget, including nesting.
 sub from_filter_ast {
     my ( $class, $filter, $depth, $budget ) = @_;
     $budget //= Selecto::OperationBudget->new( code => 'invalid_query' );
@@ -750,6 +765,16 @@ sub _from_filter_ast {
           unless @arguments == 1;
         return $class->not(
             $class->_from_filter_ast( $arguments[0], $depth + 1, $budget ) );
+    }
+
+    if ( $operator eq 'exists' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'exists requires a path and an optional filter' )
+          unless @arguments == 1 || @arguments == 2;
+        return $class->exists( $arguments[0],
+              @arguments == 2
+            ? $class->_from_filter_ast( $arguments[1], $depth + 1, $budget )
+            : () );
     }
 
     my ( $field, $value, $end ) = @arguments;
@@ -887,6 +912,11 @@ sub field_references {
         my ( $kind, $arguments ) = ( $value->kind, $value->arguments );
         return ( $arguments->[0] ) if $kind eq 'field';
         return ()                  if $kind eq 'literal';
+        if ( $kind eq 'exists' ) {
+            return
+              map { "$arguments->[0].$_" }
+              $class->field_references( $arguments->[1] );
+        }
         if ( $kind eq 'value' ) {
             require Selecto::ValueExpression;
             return Selecto::ValueExpression->dependencies( $arguments->[0] );
@@ -939,6 +969,63 @@ sub field_references {
     return map { $class->field_references( $value->{$_} ) } sort keys %$value
       if ref($value) eq 'HASH';
     return ();
+}
+
+# Association paths read by EXISTS, including nodes with no field operands.
+# Public callers must check these as well as field_references.
+sub association_references {
+    my ( $class, $value ) = @_;
+    if ( blessed($value) && $value->isa(__PACKAGE__) ) {
+        my $args = $value->arguments;
+        if ( $value->kind eq 'value' ) {
+            require Selecto::ValueExpression;
+            return Selecto::ValueExpression->association_dependencies(
+                $args->[0] );
+        }
+        return ( $args->[0],
+            map { "$args->[0].$_" }
+              $class->association_references( $args->[1] ) )
+          if $value->kind eq 'exists';
+        return map { $class->association_references($_) } @$args;
+    }
+    return map { $class->association_references($_) } @$value
+      if ref($value) eq 'ARRAY';
+    return
+      map { $class->association_references( $value->{$_} ) } sort keys %$value
+      if ref($value) eq 'HASH';
+    return ();
+}
+
+# Validate relationship-only reads too: an unconditioned EXISTS still probes
+# its target. A relation with no exposed fields is unavailable to the public.
+sub validate_references {
+    my ( $class, $domain, $value, %options ) = @_;
+    my $ok = eval {
+        for my $path ( $class->association_references($value) ) {
+            my @parts = split /\./, $path;
+            for my $i ( 0 .. $#parts ) {
+                my $hop  = join( '.', @parts[ 0 .. $i ] );
+                my $edge = $domain->resolve_association($hop)->{association};
+                Selecto::Error->throw( 'invalid_query',
+                    'association is not exposed' )
+                  if $options{public}
+                  && !grep { $domain->field_is_public("$hop.$_") }
+                  keys %{ $edge->fields };
+            }
+        }
+        for my $field ( $class->field_references($value) ) {
+            $domain->resolve($field);
+            Selecto::Error->throw( 'invalid_query',
+                'filter field is not exposed' )
+              if $options{public} && !$domain->field_is_public($field);
+        }
+        1;
+    };
+    return 1 if $ok;
+    my $error = $@;
+    die $error unless blessed($error) && $error->isa('Selecto::Error');
+    Selecto::Error->throw( 'invalid_query',
+        'filter contains an unavailable field or association' );
 }
 
 sub _filter_field {
@@ -1132,6 +1219,19 @@ collation. An empty prefix matches every non-null value.
 
 C<all> and C<any> also accept a single array reference.
 
+=head2 exists
+
+  Selecto::Expression->exists('orders', Selecto::Expression->gt('total', 500))
+  Selecto::Expression->not(Selecto::Expression->exists('orders'))
+
+A two-valued correlated existence test. Each hop in the declared association
+path must reach a row; the optional predicate resolves at the target and may
+contain dotted fields or nested C<exists>. Tenant pairs, scope keys, bridge
+scope and fixed association policies apply on every hop. This preserves root
+row grain and does not multiply root aggregates. A required predicate using
+C<exists> cannot guard portable writes (C<query_rule_unsupported_field>).
+Invalid paths, arity and inner fields throw C<invalid_query>.
+
 =head2 from_filter_ast
 
   my $predicate = Selecto::Expression->from_filter_ast($ast);
@@ -1141,6 +1241,7 @@ segments, computed predicate columns and API clients:
 
   ['and', [AST, ...]]           ['or', [AST, ...]]           ['not', AST]
   ['eq', FIELD, VALUE]          # also ne gt gte lt lte
+  ['exists', PATH]             ['exists', PATH, AST]
   ['between', FIELD, LOW, HIGH]
   ['on', FIELD, PERIOD]        # absolute local year/month/day/hour/minute
   ['in', FIELD, [VALUE, ...]]
@@ -1164,6 +1265,12 @@ the dependencies of computed values and the children, filters and orderings
 of related collections (prefixed with their association). Literals add
 nothing. Public surfaces use it to refuse expressions that read a field the
 domain withholds (L<Selecto::Domain/field_is_public>).
+
+=head2 association_references
+
+Returns every association path tested by C<exists>, including tests without
+an inner condition. Public surfaces must admit these paths as well as the
+prefixed inner fields from C<field_references>.
 
 =head1 AGGREGATES
 

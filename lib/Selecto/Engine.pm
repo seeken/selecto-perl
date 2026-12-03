@@ -3656,6 +3656,13 @@ sub _association_paths {
         next unless blessed($node) && $node->isa('Selecto::Expression');
         my $kind      = $node->kind;
         my $arguments = $node->arguments;
+        if ($kind eq 'value') {
+            $paths{$_} = 1 for Selecto::Expression->association_references($node);
+        }
+        if ( $kind eq 'exists' ) {
+            $paths{ $arguments->[0] } = 1;
+            next;
+        }
         if ( $kind eq 'field' ) {
             $paths{"$arguments->[0]"} = 1 if "$arguments->[0]" =~ /\./;
             next;
