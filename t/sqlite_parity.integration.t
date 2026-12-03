@@ -267,10 +267,10 @@ subtest 'bounded child collections execute with tenant guards and complete-resul
     $dbh->do('DELETE FROM children WHERE id=5');
     my $ordered = $parent_engine->query->select($x->related_collection('children',['label'],order_by=>[['label','desc']],limit=>1)->as('children'))
         ->where($x->eq('id',1));
-    is_deeply($json->decode($parent_engine->all($ordered)->{rows}[0][0]),[{label=>'third'}], 'per-parent limit follows authored stable ordering');
+    is_deeply($parent_engine->all($ordered)->{rows}[0][0],[{label=>'third'}], 'per-parent limit follows authored stable ordering');
     my $cursor = $parent_engine->query->select($x->related_collection('children',['label'],order_by=>[['label','asc']],limit=>2,
         after=>{parent_key=>1,values=>['first',1]})->as('children'))->where($x->eq('id',1));
-    is_deeply($json->decode($parent_engine->all($cursor)->{rows}[0][0]),[{label=>'third'}],
+    is_deeply($parent_engine->all($cursor)->{rows}[0][0],[{label=>'third'}],
         'per-parent cursor follows child order plus the primary-key tie breaker');
     my $handler = Selecto::API::EngineHandler->new(limits=>$limits);
     my $api = $handler->query($parent_engine,{select=>['id',['children.label','children.active']],limit=>1,row_format=>'objects'});
@@ -306,7 +306,7 @@ subtest 'bounded child collections execute with tenant guards and complete-resul
     my $nested = $nested_engine->all($nested_engine->query->select($x->related_collection('children',[
         'label',{key=>'details',expression=>$x->related_collection('children.details',['body'])}],filters=>[['id',3]])->as('children'))
         ->where($x->eq('id',1)))->{rows}[0][0];
-    is_deeply($json->decode($nested),[{label=>'third',details=>[{body=>'inner'}]}],
+    is_deeply($nested,[{label=>'third',details=>[{body=>'inner'}]}],
         'nested collections retain JSON arrays and enforce inner tenant guards');
 };
 

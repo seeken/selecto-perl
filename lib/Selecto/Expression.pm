@@ -1337,6 +1337,15 @@ equalities), C<order_by> (C<[[field, direction]]>), C<limit> (per parent,
 requires C<order_by>) and C<after> (a keyset cursor). Field entries may also
 be C<< {key => 'name', expression => $expression} >>.
 
+L<Selecto::Engine/all> and L<Selecto::Engine/stream> return a collection
+column as an array reference of hash references, one per child, keyed by
+the field keys: integers are numbers, decimals their exact decimal string,
+booleans C<1> or C<0>, nested collections are decoded the same way and a
+parent without children has C<[]>; see L<Selecto::CollectionValues>.
+
+  # {columns => ['id', 'lines'],
+  #  rows => [[101, [{sku => 'PALLET-48', quantity => 2}, ...]], [102, []]]}
+
 =head2 trim, structured_compare, related_rows
 
 C<trim($field)> removes space padding through the native adapter.

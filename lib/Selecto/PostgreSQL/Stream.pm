@@ -111,9 +111,9 @@ sub next {
     my ($self) = @_;
     if ($self->{_telemetry_parent}) {
         require Selecto::Telemetry::Stream;
-        return Selecto::Telemetry::Stream->next($self, sub { $self->_next_unobserved });
+        return $self->_deliver( Selecto::Telemetry::Stream->next($self, sub { $self->_next_unobserved }) );
     }
-    return $self->_next_unobserved;
+    return $self->_deliver( $self->_next_unobserved );
 }
 sub _next_unobserved {
     my ($self) = @_;

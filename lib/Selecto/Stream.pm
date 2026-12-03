@@ -40,9 +40,28 @@ sub next {
     my ($self) = @_;
     if ($self->{_telemetry_parent}) {
         require Selecto::Telemetry::Stream;
-        return Selecto::Telemetry::Stream->next($self, sub { $self->_next_unobserved });
+        return $self->_deliver( Selecto::Telemetry::Stream->next($self, sub { $self->_next_unobserved }) );
     }
-    return $self->_next_unobserved;
+    return $self->_deliver( $self->_next_unobserved );
+}
+
+# An engine stream decodes its related collection cells (see
+# Selecto::CollectionValues) as each row is handed out. A cell that does not
+# decode fails the stream as a fetch error would.
+sub _deliver {
+    my ( $self, $row ) = @_;
+    my $collections = $self->{_selecto_collections};
+    return $row unless defined($row) && $collections;
+    my $ok = eval {
+        Selecto::CollectionValues->decode_row( $collections->[0], $row,
+            $collections->[1] );
+        1;
+    };
+    return $row if $ok;
+    my $error = $@;
+    Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
+    eval { $self->close };
+    die $error;
 }
 sub _next_unobserved {
     my ($self) = @_;
