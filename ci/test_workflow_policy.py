@@ -2,6 +2,7 @@
 """Keep pull-request code off the private-source beep runners."""
 from pathlib import Path
 import re
+import ast
 import unittest
 
 
@@ -40,6 +41,39 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('ref: ${{ github.sha }}', source)
         self.assertIn('runs-on: [self-hosted, beep-vm]', source)
         self.assertRegex(source, r'(?m)^\s*run: mise exec \S.* -- ci/verify\s*$')
+
+    def test_locked_install_precedes_checkout_and_all_source_execution(self):
+        verify = (ROOT / 'ci/verify').read_text()
+        stages = [line for line in verify.splitlines() if line.startswith('stage ')]
+        self.assertEqual(stages[:2], ['stage dependencies ci/deps',
+                                    'stage checkout python3 -B ci/sources.py checkout'])
+        self.assertEqual(sum('ci/deps' in line for line in stages), 1)
+        self.assertNotRegex('\n'.join(stages[2:]), r'cpanm|installdeps|lock_deps')
+        self.assertIn('TOKEN.unlink(missing_ok=True)', (ROOT / 'ci/sources.py').read_text())
+
+    def test_no_online_dependency_resolution_or_later_installer(self):
+        import deps
+        lock, _ = deps.lockfile(ROOT / 'ci/deps.lock.json')
+        self.assertGreater(len(lock['distributions']), 11, 'transitive closure absent')
+        mirror = Path('/synthetic/locked-mirror')
+        command = deps.install_command('/sdk/perl', Path('/cpan'), mirror, ['/locked/archive'])
+        self.assertEqual(command, ['/sdk/perl', '-x', '-S', 'cpanm', '--notest',
+                                  '--from', mirror.as_uri(), '--local-lib-contained',
+                                  '/cpan', '/locked/archive'])
+        # Options from the runner must not append a public mirror after --from.
+        installer = (ROOT / 'ci/deps.py').read_text()
+        self.assertIn("key.startswith('PERL_CPANM_')", installer)
+        for file in ('ci/required.py', 'ci/diagnostics.py', 'Makefile.PL'):
+            source = (ROOT / file).read_text()
+            self.assertNotRegex(source, r'cpanm|installdeps|CPAN::(?:Shell|HandleConfig)|auto_install')
+        # Only the dependency stage and explicit refresh tool may invoke cpanm.
+        for path in (ROOT / 'ci').glob('*.py'):
+            if path.name in ('deps.py', 'lock_deps.py') or path.name.startswith('test_'):
+                continue
+            tree = ast.parse(path.read_text())
+            strings = [node.value for node in ast.walk(tree)
+                       if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+            self.assertFalse(any('cpanm' in value for value in strings), path.name)
 
 
 if __name__ == '__main__':

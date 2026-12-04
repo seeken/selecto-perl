@@ -1,0 +1,2275 @@
+{
+  "distributions": [
+    {
+      "distribution": "Archive-Zip",
+      "provides": {
+        "Archive::Zip": "1.68"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Compress::Raw::Zlib",
+          "phase": "runtime",
+          "version": "2.017"
+        },
+        {
+          "module": "Encode",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Basename",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Copy",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Find",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Path",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "runtime",
+          "version": "0.80"
+        },
+        {
+          "module": "File::Temp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "IO::File",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "IO::Handle",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "IO::Seekable",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Time::Local",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        }
+      ],
+      "sha256": "984e185d785baf6129c6e75f8eb44411745ac00bf6122fb1c8e822a3861ec650",
+      "url": "https://cpan.metacpan.org/authors/id/P/PH/PHRED/Archive-Zip-1.68.tar.gz",
+      "version": "1.68"
+    },
+    {
+      "distribution": "B-Hooks-EndOfScope",
+      "provides": {
+        "B::Hooks::EndOfScope": "0.28"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Text::ParseWords",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Module::Implementation",
+          "phase": "runtime",
+          "version": "0.05"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Sub::Exporter::Progressive",
+          "phase": "runtime",
+          "version": "0.001006"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006001"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "edac77a17fc36620c8324cc194ce1fad2f02e9fcbe72d08ad0b2c47f0c7fd8ef",
+      "url": "https://cpan.metacpan.org/authors/id/E/ET/ETHER/B-Hooks-EndOfScope-0.28.tar.gz",
+      "version": "0.28"
+    },
+    {
+      "distribution": "Class-Data-Inheritable",
+      "provides": {
+        "Class::Data::Inheritable": "0.10"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        }
+      ],
+      "sha256": "aa1ae68a611357b7bfd9a2f64907cc196ddd6d047cae64ef9d0ad099d98ae54a",
+      "url": "https://cpan.metacpan.org/authors/id/R/RS/RSHERER/Class-Data-Inheritable-0.10.tar.gz",
+      "version": "0.10"
+    },
+    {
+      "distribution": "Class-Inspector",
+      "provides": {
+        "Class::Inspector": "1.36"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "configure",
+          "version": "5.008"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "runtime",
+          "version": "0.80"
+        },
+        {
+          "module": "base",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008"
+        }
+      ],
+      "sha256": "cc295d23a472687c24489d58226ead23b9fdc2588e522f0b5f0747741700694e",
+      "url": "https://cpan.metacpan.org/authors/id/P/PL/PLICEASE/Class-Inspector-1.36.tar.gz",
+      "version": "1.36"
+    },
+    {
+      "distribution": "Class-Singleton",
+      "provides": {
+        "Class::Singleton": "1.6"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "6.64"
+        },
+        {
+          "module": "perl",
+          "phase": "configure",
+          "version": "5.008001"
+        },
+        {
+          "module": "strict",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008001"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "27ba13f0d9512929166bbd8c9ef95d90d630fc80f0c9a1b7458891055e9282a4",
+      "url": "https://cpan.metacpan.org/authors/id/S/SH/SHAY/Class-Singleton-1.6.tar.gz",
+      "version": "1.6"
+    },
+    {
+      "distribution": "Clone",
+      "provides": {
+        "Clone": "0.51"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        }
+      ],
+      "sha256": "f17f66fec97dacca67ac9585701d2d079cfc80539fe6e8160c201c4e55f67507",
+      "url": "https://cpan.metacpan.org/authors/id/A/AT/ATOOMIC/Clone-0.51.tar.gz",
+      "version": "0.51"
+    },
+    {
+      "distribution": "Clone-PP",
+      "provides": {
+        "Clone::PP": "1.09"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "4bb44697ef82105bd8d6204e550796a1eea89ce7108a98e0b7bf3ae4700d1c34",
+      "url": "https://cpan.metacpan.org/authors/id/N/NE/NEILB/Clone-PP-1.09.tar.gz",
+      "version": "1.09"
+    },
+    {
+      "distribution": "Cpanel-JSON-XS",
+      "provides": {
+        "Cpanel::JSON::XS": "4.53"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "Config",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Encode",
+          "phase": "runtime",
+          "version": "1.9801"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Pod::Text",
+          "phase": "runtime",
+          "version": "2.08"
+        },
+        {
+          "module": "XSLoader",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "overload",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "32d7e099c9a71e5693f951b26114c89854de419f17ff7402ad5890fa41dbd819",
+      "url": "https://cpan.metacpan.org/authors/id/R/RU/RURBAN/Cpanel-JSON-XS-4.53.tar.gz",
+      "version": "4.53"
+    },
+    {
+      "distribution": "DBD-Pg",
+      "provides": {
+        "DBD::Pg": "v3.21.2"
+      },
+      "requires": [
+        {
+          "module": "DBI",
+          "phase": "build",
+          "version": "1.614"
+        },
+        {
+          "module": "File::Temp",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "Test::More",
+          "phase": "build",
+          "version": "0.88"
+        },
+        {
+          "module": "Time::HiRes",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "version",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "DBI",
+          "phase": "configure",
+          "version": "1.614"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "6.58"
+        },
+        {
+          "module": "version",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "DBI",
+          "phase": "runtime",
+          "version": "1.614"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008001"
+        },
+        {
+          "module": "version",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "d79179255ccb0c87b029db2eecaea56828e581255c48445d5fc0e79fa4e9245b",
+      "url": "https://cpan.metacpan.org/authors/id/T/TU/TURNSTEP/DBD-Pg-3.21.2.tar.gz",
+      "version": "3.21.2"
+    },
+    {
+      "distribution": "DBD-SQLite",
+      "provides": {
+        "DBD::SQLite": "1.76"
+      },
+      "requires": [
+        {
+          "module": "File::Spec",
+          "phase": "build",
+          "version": "0.82"
+        },
+        {
+          "module": "Test::More",
+          "phase": "build",
+          "version": "0.88"
+        },
+        {
+          "module": "DBI",
+          "phase": "configure",
+          "version": "1.57"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "6.48"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "configure",
+          "version": "0.82"
+        },
+        {
+          "module": "DBI",
+          "phase": "runtime",
+          "version": "1.57"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Tie::Hash",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "0a33a7a935be63371071dbe600cfaefa67cd971b67580a917bbf6ebaf723c584",
+      "url": "https://cpan.metacpan.org/authors/id/I/IS/ISHIGAKI/DBD-SQLite-1.76.tar.gz",
+      "version": "1.76"
+    },
+    {
+      "distribution": "DBI",
+      "provides": {
+        "DBI": "1.654"
+      },
+      "requires": [
+        {
+          "module": "perl",
+          "phase": "build",
+          "version": "5.008001"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "6.48"
+        },
+        {
+          "module": "Module::Load",
+          "phase": "runtime",
+          "version": "0.22"
+        },
+        {
+          "module": "XSLoader",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.012000"
+        }
+      ],
+      "sha256": "da853ff382ae8000e967767ad4ed90c5dc73004858f6dec48fc6f4340c306922",
+      "url": "https://cpan.metacpan.org/authors/id/H/HM/HMBRAND/DBI-1.654.tgz",
+      "version": "1.654"
+    },
+    {
+      "distribution": "DateTime",
+      "provides": {
+        "DateTime": "1.67"
+      },
+      "requires": [
+        {
+          "module": "Dist::CheckConflicts",
+          "phase": "configure",
+          "version": "0.02"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "DateTime::Locale",
+          "phase": "runtime",
+          "version": "1.06"
+        },
+        {
+          "module": "DateTime::TimeZone",
+          "phase": "runtime",
+          "version": "2.44"
+        },
+        {
+          "module": "Dist::CheckConflicts",
+          "phase": "runtime",
+          "version": "0.02"
+        },
+        {
+          "module": "POSIX",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Params::ValidationCompiler",
+          "phase": "runtime",
+          "version": "0.26"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Specio",
+          "phase": "runtime",
+          "version": "0.50"
+        },
+        {
+          "module": "Specio::Declare",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Specio::Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Specio::Library::Builtins",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Specio::Library::Numeric",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Specio::Library::String",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Specio::Subs",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Try::Tiny",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "XSLoader",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "integer",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "namespace::autoclean",
+          "phase": "runtime",
+          "version": "0.19"
+        },
+        {
+          "module": "overload",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "parent",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008004"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings::register",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "ba237fe792c93e8c13879c58fead45de2d1185e53793b792db1a3c9e77dd7b55",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/DateTime-1.67.tar.gz",
+      "version": "1.67"
+    },
+    {
+      "distribution": "DateTime-Locale",
+      "provides": {
+        "DateTime::Locale": "1.47"
+      },
+      "requires": [
+        {
+          "module": "Dist::CheckConflicts",
+          "phase": "configure",
+          "version": "0.02"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "File::ShareDir::Install",
+          "phase": "configure",
+          "version": "0.06"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Dist::CheckConflicts",
+          "phase": "runtime",
+          "version": "0.02"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::ShareDir",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "List::Util",
+          "phase": "runtime",
+          "version": "1.45"
+        },
+        {
+          "module": "Params::ValidationCompiler",
+          "phase": "runtime",
+          "version": "0.13"
+        },
+        {
+          "module": "Specio::Declare",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Specio::Library::String",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Storable",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "namespace::autoclean",
+          "phase": "runtime",
+          "version": "0.19"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008004"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "c0b25e1cdb2825d4469b96c7bbd1d7f20c5fc5fc5ae7f5e2bf6e69e08bfb9ecd",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/DateTime-Locale-1.47.tar.gz",
+      "version": "1.47"
+    },
+    {
+      "distribution": "DateTime-TimeZone",
+      "provides": {
+        "DateTime::TimeZone": "2.71"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Class::Singleton",
+          "phase": "runtime",
+          "version": "1.03"
+        },
+        {
+          "module": "Cwd",
+          "phase": "runtime",
+          "version": "3"
+        },
+        {
+          "module": "File::Basename",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Compare",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Find",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "List::Util",
+          "phase": "runtime",
+          "version": "1.33"
+        },
+        {
+          "module": "Module::Runtime",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Params::ValidationCompiler",
+          "phase": "runtime",
+          "version": "0.13"
+        },
+        {
+          "module": "Specio::Library::Builtins",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Specio::Library::String",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Try::Tiny",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "constant",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "namespace::autoclean",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "parent",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008004"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "c617009adefecbe14cf1c757bd6a964acb23943431fb3a047bdbd87c07c67174",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/DateTime-TimeZone-2.71.tar.gz",
+      "version": "2.71"
+    },
+    {
+      "distribution": "Devel-StackTrace",
+      "provides": {
+        "Devel::StackTrace": "2.05"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "overload",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "63cb6196e986a7e578c4d28b3c780e7194835bfc78b68eeb8f00599d4444888c",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/Devel-StackTrace-2.05.tar.gz",
+      "version": "2.05"
+    },
+    {
+      "distribution": "Dist-CheckConflicts",
+      "provides": {
+        "Dist::CheckConflicts": "0.11"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "6.30"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Module::Runtime",
+          "phase": "runtime",
+          "version": "0.009"
+        },
+        {
+          "module": "base",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "ea844b9686c94d666d9d444321d764490b2cde2f985c4165b4c2c77665caedc4",
+      "url": "https://cpan.metacpan.org/authors/id/D/DO/DOY/Dist-CheckConflicts-0.11.tar.gz",
+      "version": "0.11"
+    },
+    {
+      "distribution": "Eval-Closure",
+      "provides": {
+        "Eval::Closure": "0.14"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "constant",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "overload",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "ea0944f2f5ec98d895bef6d503e6e4a376fea6383a6bc64c7670d46ff2218cad",
+      "url": "https://cpan.metacpan.org/authors/id/D/DO/DOY/Eval-Closure-0.14.tar.gz",
+      "version": "0.14"
+    },
+    {
+      "distribution": "Excel-Writer-XLSX",
+      "provides": {
+        "Excel::Writer::XLSX": "1.10"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Archive::Zip",
+          "phase": "runtime",
+          "version": "1.3"
+        },
+        {
+          "module": "File::Temp",
+          "phase": "runtime",
+          "version": "0.19"
+        },
+        {
+          "module": "IO::File",
+          "phase": "runtime",
+          "version": "1.14"
+        }
+      ],
+      "sha256": "e35891f4575ffd32168aa415abe595bb52e011cfb00c49fa6522da4e539a601c",
+      "url": "https://cpan.metacpan.org/authors/id/J/JM/JMCNAMARA/Excel-Writer-XLSX-1.10.tar.gz",
+      "version": "1.10"
+    },
+    {
+      "distribution": "Exception-Class",
+      "provides": {
+        "Exception::Class": "1.46"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Class::Data::Inheritable",
+          "phase": "runtime",
+          "version": "0.02"
+        },
+        {
+          "module": "Devel::StackTrace",
+          "phase": "runtime",
+          "version": "2.00"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "base",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "overload",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008001"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "e2f8c0708ff8de8b1bb7be1faa3cdb240fdd9774bc741627350577ea7e0e76a1",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/Exception-Class-1.46.tar.gz",
+      "version": "1.46"
+    },
+    {
+      "distribution": "File-ShareDir",
+      "provides": {
+        "File::ShareDir": "1.118"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "File::ShareDir::Install",
+          "phase": "build",
+          "version": "0.13"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "File::ShareDir::Install",
+          "phase": "configure",
+          "version": "0.13"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Class::Inspector",
+          "phase": "runtime",
+          "version": "1.12"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "runtime",
+          "version": "0.80"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "3bb2a20ba35df958dc0a4f2306fc05d903d8b8c4de3c8beefce17739d281c958",
+      "url": "https://cpan.metacpan.org/authors/id/R/RE/REHSACK/File-ShareDir-1.118.tar.gz",
+      "version": "1.118"
+    },
+    {
+      "distribution": "File-ShareDir-Install",
+      "provides": {
+        "File::ShareDir::Install": "0.14"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "configure",
+          "version": "5.006"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "IO::Dir",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "8f9533b198f2d4a9a5288cbc7d224f7679ad05a7a8573745599789428bc5aea0",
+      "url": "https://cpan.metacpan.org/authors/id/E/ET/ETHER/File-ShareDir-Install-0.14.tar.gz",
+      "version": "0.14"
+    },
+    {
+      "distribution": "MIME-Base32",
+      "provides": {
+        "MIME::Base32": "1.303"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "utf8",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "ab21fa99130e33a0aff6cdb596f647e5e565d207d634ba2ef06bdbef50424e99",
+      "url": "https://cpan.metacpan.org/authors/id/R/RE/REHSACK/MIME-Base32-1.303.tar.gz",
+      "version": "1.303"
+    },
+    {
+      "distribution": "MRO-Compat",
+      "provides": {
+        "MRO::Compat": "0.15"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        }
+      ],
+      "sha256": "0d4535f88e43babd84ab604866215fc4d04398bd4db7b21852d4a31b1c15ef61",
+      "url": "https://cpan.metacpan.org/authors/id/H/HA/HAARG/MRO-Compat-0.15.tar.gz",
+      "version": "0.15"
+    },
+    {
+      "distribution": "Module-CPANfile",
+      "provides": {
+        "Module::CPANfile": "1.1004"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "CPAN::Meta",
+          "phase": "runtime",
+          "version": "2.12091"
+        },
+        {
+          "module": "CPAN::Meta::Prereqs",
+          "phase": "runtime",
+          "version": "2.12091"
+        },
+        {
+          "module": "parent",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "88efbe2e9a642dceaa186430fedfcf999aaf0e06f6cced28a714b8e56b514921",
+      "url": "https://cpan.metacpan.org/authors/id/M/MI/MIYAGAWA/Module-CPANfile-1.1004.tar.gz",
+      "version": "1.1004"
+    },
+    {
+      "distribution": "Module-Implementation",
+      "provides": {
+        "Module::Implementation": "0.09"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Module::Runtime",
+          "phase": "runtime",
+          "version": "0.012"
+        },
+        {
+          "module": "Try::Tiny",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "c15f1a12f0c2130c9efff3c2e1afe5887b08ccd033bd132186d1e7d5087fd66d",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/Module-Implementation-0.09.tar.gz",
+      "version": "0.09"
+    },
+    {
+      "distribution": "Module-Runtime",
+      "provides": {
+        "Module::Runtime": "0.018"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006000"
+        }
+      ],
+      "sha256": "0bf77ef68e53721914ff554eada20973596310b4e2cf1401fc958601807de577",
+      "url": "https://cpan.metacpan.org/authors/id/H/HA/HAARG/Module-Runtime-0.018.tar.gz",
+      "version": "0.018"
+    },
+    {
+      "distribution": "Mojolicious",
+      "provides": {
+        "Mojolicious": "9.49"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "IO::Socket::IP",
+          "phase": "runtime",
+          "version": "0.37"
+        },
+        {
+          "module": "Sub::Util",
+          "phase": "runtime",
+          "version": "1.41"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.016"
+        }
+      ],
+      "sha256": "281933d4f9b821f669a3e93a466daaad5596443ea2cb167fa7c019752bce6d66",
+      "url": "https://cpan.metacpan.org/authors/id/S/SR/SRI/Mojolicious-9.49.tar.gz",
+      "version": "9.49"
+    },
+    {
+      "distribution": "Package-Stash",
+      "provides": {
+        "Package::Stash": "0.40"
+      },
+      "requires": [
+        {
+          "module": "Dist::CheckConflicts",
+          "phase": "configure",
+          "version": "0.02"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Text::ParseWords",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "configure",
+          "version": "5.008001"
+        },
+        {
+          "module": "B",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Dist::CheckConflicts",
+          "phase": "runtime",
+          "version": "0.02"
+        },
+        {
+          "module": "Getopt::Long",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Module::Implementation",
+          "phase": "runtime",
+          "version": "0.06"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Symbol",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "constant",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008001"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "5a9722c6d9cb29ee133e5f7b08a5362762a0b5633ff5170642a5b0686e95e066",
+      "url": "https://cpan.metacpan.org/authors/id/E/ET/ETHER/Package-Stash-0.40.tar.gz",
+      "version": "0.40"
+    },
+    {
+      "distribution": "Package-Stash-XS",
+      "provides": {
+        "Package::Stash::XS": "0.32"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "configure",
+          "version": "5.008001"
+        },
+        {
+          "module": "XSLoader",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008001"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "9f961e798c01370f3834eda5f010c9d60c68a96d15c48598d8a5a25ca32f5f11",
+      "url": "https://cpan.metacpan.org/authors/id/E/ET/ETHER/Package-Stash-XS-0.32.tar.gz",
+      "version": "0.32"
+    },
+    {
+      "distribution": "Params-ValidationCompiler",
+      "provides": {
+        "Params::ValidationCompiler": "0.31"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "B",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Eval::Closure",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exception::Class",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "List::Util",
+          "phase": "runtime",
+          "version": "1.29"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "overload",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "7b6497173f1b6adb29f5d51d8cf9ec36d2f1219412b4b2410e9d77a901e84a6d",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/Params-ValidationCompiler-0.31.tar.gz",
+      "version": "0.31"
+    },
+    {
+      "distribution": "Role-Tiny",
+      "provides": {
+        "Role::Tiny": "2.002005",
+        "Role::Tiny::With": "2.002005"
+      },
+      "requires": [
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        }
+      ],
+      "sha256": "4618ec524618c104dc28a8cc86af129a00cad282aea7f4c75060ba05d4c8f4d7",
+      "url": "https://cpan.metacpan.org/authors/id/H/HA/HAARG/Role-Tiny-2.002005.tar.gz",
+      "version": "2.002005"
+    },
+    {
+      "distribution": "Specio",
+      "provides": {
+        "Specio": "0.53",
+        "Specio::Declare": "0.53",
+        "Specio::Exporter": "0.53",
+        "Specio::Library::Builtins": "0.53",
+        "Specio::Library::Numeric": "0.53",
+        "Specio::Library::String": "0.53",
+        "Specio::Subs": "0.53"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "B",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Clone",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Clone::PP",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Devel::StackTrace",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Eval::Closure",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "IO::File",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "List::Util",
+          "phase": "runtime",
+          "version": "1.33"
+        },
+        {
+          "module": "MRO::Compat",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Module::Implementation",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Module::Runtime",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Role::Tiny",
+          "phase": "runtime",
+          "version": "1.003003"
+        },
+        {
+          "module": "Role::Tiny::With",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Sub::Quote",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Test::Fatal",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Test::More",
+          "phase": "runtime",
+          "version": "0.96"
+        },
+        {
+          "module": "Try::Tiny",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "overload",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "parent",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008"
+        },
+        {
+          "module": "re",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "version",
+          "phase": "runtime",
+          "version": "0.83"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "0d0eecfb9e89bd0f5f710fac42e1200a882d513a862f98497eaef5927ac6c183",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/Specio-0.53.tar.gz",
+      "version": "0.53"
+    },
+    {
+      "distribution": "Sub-Exporter-Progressive",
+      "provides": {
+        "Sub::Exporter::Progressive": "0.001013"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        }
+      ],
+      "sha256": "d535b7954d64da1ac1305b1fadf98202769e3599376854b2ced90c382beac056",
+      "url": "https://cpan.metacpan.org/authors/id/F/FR/FREW/Sub-Exporter-Progressive-0.001013.tar.gz",
+      "version": "0.001013"
+    },
+    {
+      "distribution": "Sub-Quote",
+      "provides": {
+        "Sub::Quote": "2.006009"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        }
+      ],
+      "sha256": "967282d54d2d51b198c67935594f93e4dea3e54d1e5bced158c94e29be868a4b",
+      "url": "https://cpan.metacpan.org/authors/id/H/HA/HAARG/Sub-Quote-2.006009.tar.gz",
+      "version": "2.006009"
+    },
+    {
+      "distribution": "Test-Fatal",
+      "provides": {
+        "Test::Fatal": "0.019"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "6.78"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "5.57"
+        },
+        {
+          "module": "Test::Builder",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Try::Tiny",
+          "phase": "runtime",
+          "version": "0.07"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "d8f6b6c87bb399a7d60c295a94a4b741a85b23889cfd6b72f1ff62f0c55cf70b",
+      "url": "https://cpan.metacpan.org/authors/id/R/RJ/RJBS/Test-Fatal-0.019.tar.gz",
+      "version": "0.019"
+    },
+    {
+      "distribution": "Text-CSV",
+      "provides": {
+        "Text::CSV": "2.04"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "IO::Handle",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Test::Harness",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Test::More",
+          "phase": "runtime",
+          "version": "0.92"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006001"
+        }
+      ],
+      "sha256": "4f80122e4ea0b05079cad493e386564030f18c8d7b1f9af561df86985a653fe3",
+      "url": "https://cpan.metacpan.org/authors/id/I/IS/ISHIGAKI/Text-CSV-2.04.tar.gz",
+      "version": "2.04"
+    },
+    {
+      "distribution": "Try-Tiny",
+      "provides": {
+        "Try::Tiny": "0.32"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "configure",
+          "version": "5.006"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "5.57"
+        },
+        {
+          "module": "constant",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "ef2d6cab0bad18e3ab1c4e6125cc5f695c7e459899f512451c8fa3ef83fa7fc0",
+      "url": "https://cpan.metacpan.org/authors/id/E/ET/ETHER/Try-Tiny-0.32.tar.gz",
+      "version": "0.32"
+    },
+    {
+      "distribution": "URI",
+      "provides": {
+        "URI": "5.37"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Cwd",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Data::Dumper",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Encode",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "5.57"
+        },
+        {
+          "module": "MIME::Base32",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "MIME::Base64",
+          "phase": "runtime",
+          "version": "2"
+        },
+        {
+          "module": "Net::Domain",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Scalar::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Unicode::Normalize",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "constant",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "integer",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "overload",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "parent",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008001"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "utf8",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "5a8750ddd8ee743d7cc89bebdd542a9b78a34023164ebe19dea0c248e121c21e",
+      "url": "https://cpan.metacpan.org/authors/id/O/OA/OALDERS/URI-5.37.tar.gz",
+      "version": "5.37"
+    },
+    {
+      "distribution": "Variable-Magic",
+      "provides": {
+        "Variable::Magic": "0.65"
+      },
+      "requires": [
+        {
+          "module": "Carp",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "Config",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "IO::Handle",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "IO::Select",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "IPC::Open3",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "POSIX",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "Socket",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "Test::More",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "XSLoader",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "base",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "lib",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Carp",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "XSLoader",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "base",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008"
+        }
+      ],
+      "sha256": "457bfb1b2369e44c0e2ef3e7b61580831107cbeebf0f5d8c4b9b02368550b91e",
+      "url": "https://cpan.metacpan.org/authors/id/V/VP/VPIT/Variable-Magic-0.65.tar.gz",
+      "version": "0.65"
+    },
+    {
+      "distribution": "XString",
+      "provides": {
+        "XString": "0.005"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008"
+        }
+      ],
+      "sha256": "f247f55c19aee6ba4a1ae73c0804259452e02ea85a9be07f8acf700a5138f884",
+      "url": "https://cpan.metacpan.org/authors/id/A/AT/ATOOMIC/XString-0.005.tar.gz",
+      "version": "0.005"
+    },
+    {
+      "distribution": "namespace-autoclean",
+      "provides": {
+        "namespace::autoclean": "0.31"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "configure",
+          "version": "5.006"
+        },
+        {
+          "module": "B",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "B::Hooks::EndOfScope",
+          "phase": "runtime",
+          "version": "0.12"
+        },
+        {
+          "module": "List::Util",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "namespace::clean",
+          "phase": "runtime",
+          "version": "0.20"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.006"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "d3b32c82e1d2caa9d58b8c8075965240e6cab66ab9350bd6f6bea4ca07e938d6",
+      "url": "https://cpan.metacpan.org/authors/id/E/ET/ETHER/namespace-autoclean-0.31.tar.gz",
+      "version": "0.31"
+    },
+    {
+      "distribution": "namespace-clean",
+      "provides": {
+        "namespace::clean": "0.27"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "B::Hooks::EndOfScope",
+          "phase": "runtime",
+          "version": "0.12"
+        },
+        {
+          "module": "Package::Stash",
+          "phase": "runtime",
+          "version": "0.23"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008001"
+        }
+      ],
+      "sha256": "8a10a83c3e183dc78f9e7b7aa4d09b47c11fb4e7d3a33b9a12912fd22e31af9d",
+      "url": "https://cpan.metacpan.org/authors/id/R/RI/RIBASUSHI/namespace-clean-0.27.tar.gz",
+      "version": "0.27"
+    }
+  ],
+  "perl": "5.40.2",
+  "phases": [
+    "configure",
+    "build",
+    "runtime"
+  ],
+  "schema": "selecto.cpan.lock.v1"
+}

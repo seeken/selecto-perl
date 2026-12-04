@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+TOKEN = Path('/run/selecto-ci/creds/token')
 
 def manifest(root=ROOT):
     config = json.loads((root / 'ci/beep.json').read_text())
@@ -59,13 +60,13 @@ def credential():
     configured = set(Path('/run/selecto-ci/creds/siblings').read_text().splitlines())
     if values.get('protocol') != 'https' or values.get('host') != 'github.com' or path not in allowed & configured:
         return
-    token = Path('/run/selecto-ci/creds/token').read_text().strip()
+    token = TOKEN.read_text().strip()
     if not token or '\n' in token or '\r' in token:
         raise ValueError('missing sibling checkout credential')
     # stdout belongs exclusively to Git's credential pipe, never the job log.
     sys.stdout.write('username=x-access-token\npassword=' + token + '\n')
 
-def checkout():
+def checkout_sources():
     config = manifest(ROOT)
     workspace = Path(os.environ['GITHUB_WORKSPACE']).resolve()
     if ROOT.parent != workspace:
@@ -95,6 +96,15 @@ def checkout():
         if actual != commit:
             raise ValueError('sibling commit mismatch')
         print(json.dumps({'repository': repo, 'requested_ref': revision, 'commit': actual, 'access': source['access']}))
+
+
+def checkout():
+    # This verifier consumes the one-shot token. Fail closed if a runner-owned
+    # read-only mount prevents removal; never continue into source execution.
+    try:
+        checkout_sources()
+    finally:
+        TOKEN.unlink(missing_ok=True)
 
 if __name__ == '__main__':
     if len(sys.argv) >= 2 and sys.argv[1] == 'credential':

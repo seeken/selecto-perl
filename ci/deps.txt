@@ -9,3 +9,9 @@ d79179255ccb0c87b029db2eecaea56828e581255c48445d5fc0e79fa4e9245b https://cpan.me
 88efbe2e9a642dceaa186430fedfcf999aaf0e06f6cced28a714b8e56b514921 https://cpan.metacpan.org/authors/id/M/MI/MIYAGAWA/Module-CPANfile-1.1004.tar.gz
 5a8750ddd8ee743d7cc89bebdd542a9b78a34023164ebe19dea0c248e121c21e https://cpan.metacpan.org/authors/id/O/OA/OALDERS/URI-5.37.tar.gz
 32d7e099c9a71e5693f951b26114c89854de419f17ff7402ad5890fa41dbd819 https://cpan.metacpan.org/authors/id/R/RU/RURBAN/Cpanel-JSON-XS-4.53.tar.gz
+
+# Native configure-time requirements selected by B::Hooks::EndOfScope,
+# Package::Stash and Specio (not declared as unconditional META requires).
+457bfb1b2369e44c0e2ef3e7b61580831107cbeebf0f5d8c4b9b02368550b91e https://cpan.metacpan.org/authors/id/V/VP/VPIT/Variable-Magic-0.65.tar.gz
+9f961e798c01370f3834eda5f010c9d60c68a96d15c48598d8a5a25ca32f5f11 https://cpan.metacpan.org/authors/id/E/ET/ETHER/Package-Stash-XS-0.32.tar.gz
+f247f55c19aee6ba4a1ae73c0804259452e02ea85a9be07f8acf700a5138f884 https://cpan.metacpan.org/authors/id/A/AT/ATOOMIC/XString-0.005.tar.gz

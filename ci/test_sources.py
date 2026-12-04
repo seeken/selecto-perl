@@ -17,7 +17,7 @@ class SourceCheckoutTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
+        self.directory = Path(self.temp.name).resolve()
         self.workspace = self.directory / 'workspace'
         self.root = self.workspace / 'selecto-perl'
         (self.root / 'ci').mkdir(parents=True)
@@ -37,6 +37,8 @@ class SourceCheckoutTests(unittest.TestCase):
         self.git('config', '--file', str(config), 'protocol.file.allow', 'always')
         self.addCleanup(patch.stopall)
         patch.object(sources, 'ROOT', self.root).start()
+        self.token = self.directory / 'token'
+        patch.object(sources, 'TOKEN', self.token).start()
         patch.dict(os.environ, {'GITHUB_WORKSPACE': str(self.workspace),
                                 'GIT_CONFIG_GLOBAL': str(config),
                                 'GIT_CONFIG_NOSYSTEM': '1'}).start()
@@ -63,6 +65,25 @@ class SourceCheckoutTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             sources.checkout()
         return json.loads(output.getvalue())
+
+    def test_checkout_removes_token_on_success_and_failure(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                self.token.write_text('synthetic-token')
+                with patch.object(sources, 'checkout_sources',
+                                  side_effect=ValueError('checkout failed') if fail else None):
+                    if fail:
+                        with self.assertRaises(ValueError):
+                            sources.checkout()
+                    else:
+                        sources.checkout()
+                self.assertFalse(self.token.exists())
+
+    def test_read_only_token_mount_blocks_later_stages(self):
+        with patch.object(sources, 'checkout_sources'), patch.object(
+                Path, 'unlink', side_effect=PermissionError('mounted token')):
+            with self.assertRaises(PermissionError):
+                sources.checkout()
 
     def test_main_uses_latest_tip_and_diagnostics_keep_that_job_snapshot(self):
         source = self.configure(branch='main')
