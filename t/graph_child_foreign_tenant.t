@@ -9,7 +9,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# Lesson 35: under a tenant-bounded root, a graph child that stores no tenant
+# under a tenant-bounded root, a graph child that stores no tenant
 # column is reachable only through its bound parent. An UPDATE or DELETE
 # child always carries "binding key = the bound parent's key" in its WHERE
 # and never assigns the binding key, so tenant 10 cannot reach, change,

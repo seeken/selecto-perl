@@ -9,7 +9,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# Lesson 36: under a tenant-bounded root, a graph or sync relationship's
+# under a tenant-bounded root, a graph or sync relationship's
 # parent_key must be the parent's primary key or exactly a single-column
 # upsert conflict target. Here parts bind to their item by a code that tenant
 # 7's and tenant 8's items share: through tenant 7's item, a two-hop graph

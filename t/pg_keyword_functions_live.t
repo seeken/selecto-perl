@@ -10,7 +10,7 @@ use Selecto::PostgreSQL ();
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# R60, live: text_prefix buckets generate LEFT(...), the one keyword-named call
+# Live text_prefix buckets generate LEFT(...), the one keyword-named call
 # Selecto emits; it runs as PostgreSQL's own left(text, int).
 plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless ($ENV{SELECTO_PERL_TEST_POSTGRES_URL} // '') ne '';
 plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };

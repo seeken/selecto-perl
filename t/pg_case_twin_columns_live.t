@@ -13,7 +13,7 @@ use Selecto::PostgreSQL ();
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# R56: column-keyed catalog facts use the exact column name, following
+# column-keyed catalog facts use the exact column name, following
 # PostgreSQL's folding (an unquoted identifier is lower case, a quoted one
 # exact). With org text and "ORG" citext in one table, folding gave org
 # citext's operators: tenant t1 read and wrote the row of tenant T1, and the

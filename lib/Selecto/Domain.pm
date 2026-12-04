@@ -768,7 +768,7 @@ sub _parse_canonical {
           // $raw->{writes}{scope}{tenant}{tenant_field} )
       : undef;
 
-    # Lessons 41a and 41b: a two-column root (writes.scope.tenant on one
+    # a two-column root (writes.scope.tenant on one
     # column, source.tenant_field on another) makes a tenant family. Every
     # hop of its domain, and of the domains a retarget rebuilds from it
     # ($DERIVED_TENANT_FAMILY), pairs tenant columns by name.
@@ -1078,7 +1078,7 @@ sub _apply_values_foreign_key_metadata {
     }
 }
 
-# The tenant family of a root relation: on a two-column root (lesson 41a)
+# The tenant family of a root relation: on a two-column root
 # {tenant => tenant_field, site => the writes.scope.tenant column}, with both
 # columns as the root's pairing anchors. A domain a retarget rebuilds from it
 # is parsed under $DERIVED_TENANT_FAMILY and anchors only its own tenant
@@ -1108,7 +1108,7 @@ sub _canonical_associations {
         $prefix,   $family,  $anchors, $contract
     ) = @_;
 
-    # Lessons 41a and 41b: in a tenant family every hop pairs a target's
+    # in a tenant family every hop pairs a target's
     # tenant column only with a column of its own name that anchors the
     # parent (the root's two columns; a nested or rebuilt hop's own tenant
     # column), never with the parent's tenant_field by position. A target
@@ -1314,7 +1314,7 @@ sub _canonical_associations {
             }
         }
 
-        # Lessons 41 and 42: every joined relation that declares tenant_field
+        # every joined relation that declares tenant_field
         # is tenant-bounded. When both relations declare one, the join also
         # pairs those tenant fields, even when its authored scope keys pair
         # another column (region_id -> region_id) or it runs through a bridge
@@ -2657,7 +2657,7 @@ sub _portable_associations {
             fields      => [ sort keys %$fields ],
             columns     => \%target_columns,
 
-            # Lesson 42a: a rebuilt domain keeps the target's tenant field, so
+            # a rebuilt domain keeps the target's tenant field, so
             # its joins stay bounded by the engine tenant.
             (
                 defined( $association->target_tenant_field )
@@ -6238,8 +6238,7 @@ refuse at load: use field or relationship C<rules>. Supported deprecated
 C<validators> lower into the same rules; unsupported aliases refuse with named
 replacements such as C<equals_field>, C<when> and C<compare_field>.
 
-See F<docs/field-rules-authoring.md> and the
-L<protocol authoring guide|https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md>
+See F<docs/field-rules-authoring.md>
 for normalization, conditions, canonical named bindings and fifteen checked
 synthetic scenarios, including the limits of pure rules.
 

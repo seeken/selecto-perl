@@ -10,7 +10,7 @@ use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
 
-# Lesson 42: under a trusted engine tenant, a read from a shared root (one
+# under a trusted engine tenant, a read from a shared root (one
 # that declares no tenant_field) binds every joined or through relation that
 # declares tenant_field to the engine tenant, in the join condition so a left
 # join keeps the shared row without another tenant's. Before, the boundary

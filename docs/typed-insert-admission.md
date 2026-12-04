@@ -49,7 +49,7 @@ chain; except numeric). Actual column collation is preserved. A candidate is
 cast to the column's own type (a domain to itself, so its CHECK constraints
 apply as natively, and a violation is a typed `database_check_violation`). A
 citext column compares with citext's own operators, its operands cast to the
-member type (R50). A uuid candidate must be canonical text (lower-case,
+member type. A uuid candidate must be canonical text (lower-case,
 hyphenated) and readable as a uuid, else `query_rule_not_evaluable`; a domain
 field may also be declared `uuid`. Other custom types, generated policy
 columns, and unsupported storage mismatches are refused.

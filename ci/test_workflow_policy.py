@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep pull-request code off the private-source beep runners."""
+"""Keep pull-request code off runners with private-source credentials."""
 from pathlib import Path
 import re
 import ast
@@ -93,7 +93,7 @@ def installer_violations(root):
 
 class WorkflowPolicyTests(unittest.TestCase):
     def test_no_workflow_runs_pull_request_code(self):
-        # Every job runs on beep, which holds private-source credentials, so
+        # Every job runs on a private CI runner, which holds private-source credentials, so
         # no workflow may run on pull requests: only reviewed main commits.
         workflows = sorted(WORKFLOWS.glob('*.y*ml'))
         self.assertTrue(workflows, 'no workflows found')

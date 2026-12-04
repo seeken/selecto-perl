@@ -176,7 +176,7 @@ API documentation: https://metacpan.org/dist/OpenTelemetry
 ## Corpus and evidence
 
 ```sh
-SELECTO_PROTOCOL_DIR=../selecto-protocol script/with-local-deps perl script/telemetry-observations > observations.jsonl
+SELECTO_PROTOCOL_DIR=/path/to/shared-specification script/with-local-deps perl script/telemetry-observations > observations.jsonl
 script/with-local-deps perl script/telemetry-benchmark
 ```
 

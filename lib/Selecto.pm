@@ -4,7 +4,7 @@ use 5.034;
 use strict;
 use warnings;
 
-our $VERSION = '0.5.0';
+our $VERSION = '0.6.0';
 
 use Selecto::Adapter                ();
 use Selecto::Adapter::Registry      ();
@@ -109,7 +109,7 @@ canonical Selecto HTTP contract as plain functions that any web framework can
 call, and the separate Selecto::Components distribution provides a
 Mojolicious user interface.
 
-This is alpha software. Its contracts track the cross-language Selecto
+This is the 0.6.0 beta. Its contracts track the cross-language Selecto
 protocol; interfaces may still change between minor versions.
 
 =head2 A short tour

@@ -75,7 +75,7 @@ for my $backend (@backends) {
             is($state, '1:t1:n 2:t1:n 3:t2:n', "$name $storage: $case leaves every row unchanged");
         }
     }
-    # Item 32: lone inserts and upserts too. An insert expecting 2 rows, a
+    # Lone inserts and upserts too. An insert expecting 2 rows, a
     # RETURNING insert with an unassigned non-AUTO_INCREMENT key, and an
     # AFTER INSERT trigger that SIGNALs all fail after the row is stored; on
     # MEMORY and MyISAM that row stayed. Every MySQL-family write now

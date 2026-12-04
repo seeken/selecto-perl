@@ -610,8 +610,7 @@ C<relationship_rule>, C<input_rule>, C<normalize_field> and C<normalize_input>.
 
 
 
-See F<docs/field-rules-authoring.md> and the
-L<protocol authoring guide|https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md>
+See F<docs/field-rules-authoring.md>
 for locations, defaults, stable IDs, failed-only authored messages, pending
 obligations and rejected legacy forms.
 

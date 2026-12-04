@@ -12,7 +12,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# Lesson 47a: on a two-column domain (source.tenant_field tenant_id,
+# on a two-column domain (source.tenant_field tenant_id,
 # writes.scope.tenant site_id) the engine tenant means tenant_id on writes
 # too, as on reads (41c). Before, writes bound site_id to the engine value:
 # with colliding values (tenant 7 at sites 70 and 71, tenant 8 at site 7) an

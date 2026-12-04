@@ -74,7 +74,7 @@ sub _statement_sql {
     return "$MARIADB_STATEMENT$iterations FOR $sql";
 }
 
-# A host's hand-built statement goes as written (R68).
+# A host's hand-built statement goes as written.
 sub _query_transport_sql {
     my ( $self, $statement ) = @_;
     return $statement->sql if Selecto::SQL::_hand_built($statement);
@@ -83,7 +83,7 @@ sub _query_transport_sql {
         $statement->{_selecto_recursion_depth} );
 }
 
-# R71: a hand-built read runs in the host's session, whatever that session's time zone
+# a hand-built read runs in the host's session, whatever that session's time zone
 # or sql_mode, with no relation guard. Only whose transaction this is matters to it.
 sub _hand_built_session {
     my ($self) = @_;
@@ -893,16 +893,15 @@ sub _identity_predicate_sql {
 }
 
 # Ranges, BETWEEN and the prefix, substring and suffix matches of a host,
-# trusted, required or tenant predicate on a text identity column (brief
-# item R3) compare the utf8mb4 bytes, as PostgreSQL's oracle does for the
+# trusted, required or tenant predicate on a text identity column compare the utf8mb4 bytes, as PostgreSQL's oracle does for the
 # fixture ('t1' never matches 'T1', 't1 ' or 'tı' by collation): a
 # collated range or LIKE would fold case, accents and trailing spaces. An
 # undeclared column compares plainly only when it holds no text (binary
 # collation). The case-insensitive matches cannot be made exact and are
 # refused there. Ordinary caller filters keep the server's comparison.
 
-# R26: whether $operand is a stored field declared integer whose column is
-# stored as text (the catalog type of its own relation and column, R18): a
+# whether $operand is a stored field declared integer whose column is
+# stored as text (the catalog type of its own relation and column): a
 # collated or numeric compare would let '01', ' 1', '1 ' or '1x' stand for
 # 1. Scope compares on it are by the bytes of the canonical integer text
 # (= <> IN), and anything else is refused.
@@ -945,10 +944,10 @@ sub _integer_text_storage {
     return defined($stored) && $stored =~ $TEXT_STORAGE ? 1 : 0;
 }
 
-# The catalog DATA_TYPE of a stored field's own column (R18: its own
+# The catalog DATA_TYPE of a stored field's own column (its own
 # relation), or undef when the catalog cannot describe it (a member or CTE
 # source, a computed field, no live handle).
-# R3 clarification 2: a host, trusted, required or tenant comparison on a
+# a host, trusted, required or tenant comparison on a
 # numeric column compares natively only with a literal the column's type
 # holds exactly, and binds it with an exact cast, never MySQL's
 # string-to-double conversion (BIGINT 9007199254740993 equals
@@ -962,7 +961,7 @@ sub _integer_text_storage {
 # Anything else is refused (query_rule_not_evaluable, reason
 # inexact_literal); '1.4' or '1e0' against an INTEGER would otherwise be
 # rounded. Other non-text columns (DATE, ...) compare as before. The type is
-# the catalog's, of the column's own relation (R18, R31).
+# the catalog's, of the column's own relation.
 my %NUMERIC_KIND = (
     map( { ( $_ => 'integer' ) }
         qw(tinyint smallint mediumint int integer bigint) ),
@@ -1011,7 +1010,7 @@ sub _column_numeric_specs {
         };
     }
 
-    # A view column takes its proven base column's spec (R40b); any other
+    # A view column takes its proven base column's spec; any other
     # view column has none here (its scope compares are refused upstream).
     my $view = $self->_view_column_sources($table);
     return \%specs unless $view;
@@ -1076,7 +1075,7 @@ sub _exact_numeric_marker {
     my $text = "$value";
     if ( $spec->{kind} eq 'integer' ) {
 
-        # Plain notation, an integer value (R3c2 FINAL): no '+', exponent,
+        # Plain notation, an integer value (2 FINAL): no '+', exponent,
         # fraction ('1.0'), whitespace or negative zero.
         $refuse->() unless $text =~ /\A-?[0-9]{1,40}\z/a && $text !~ /\A-0+\z/;
         $refuse->() if $spec->{unsigned} && $text =~ /\A-/;
@@ -1088,7 +1087,7 @@ sub _exact_numeric_marker {
     }
     if ( $spec->{kind} eq 'decimal' ) {
 
-        # Plain notation whose value DECIMAL(p,s) holds exactly (R3c2 FINAL):
+        # Plain notation whose value DECIMAL(p,s) holds exactly (2 FINAL):
         # no non-zero digit beyond the scale ('1.010' fits DECIMAL(10,2),
         # '1.005' does not), no exponent, '+', whitespace or negative zero.
         my ( $sign, $integer, $fraction ) =
@@ -1321,7 +1320,7 @@ sub _identity_text_range_sql {
       . $form->(1) . ' END)';
 }
 
-# Item 62a: a stored function can switch time_zone and back within one MySQL
+# A stored function can switch time_zone and back within one MySQL
 # statement, so a TIMESTAMP compared with a datetime literal is evaluated
 # under whatever zone is current for that row, and no before/after check
 # sees it. Host, trusted, required and tenant comparisons (and every write
@@ -1391,7 +1390,7 @@ sub _timestamp_scope_sql {
         $resolved->{type} );
 
     # A prefix, substring or suffix match reads the TIMESTAMP's text in the
-    # session zone, which a function can switch mid-statement (item R4).
+    # session zone, which a function can switch mid-statement.
     Selecto::Error->throw(
         'query_rule_not_evaluable',
 'a TIMESTAMP scope column can only be compared with =, <>, ranges or IN',
@@ -1413,7 +1412,7 @@ sub _timestamp_scope_sql {
 }
 
 # An association's or bridge's fixed where pins are domain-authored scope
-# too (item 62a): a pin on a TIMESTAMP column of the joined relation compares
+# Too: a pin on a TIMESTAMP column of the joined relation compares
 # by epoch like a host comparison; every other pin compiles as identity.
 sub _constant_join_predicates {
     my ( $self, $alias, $where, $params, $types, $table ) = @_;
@@ -1467,7 +1466,7 @@ sub _timestamp_column {
     return 0;
 }
 
-# R31: relation names are matched as the server resolves them. With
+# relation names are matched as the server resolves them. With
 # lower_case_table_names = 0 they are case-sensitive (rv_v and rv_V are two
 # tables), so catalog lookups compare them in binary and key them exactly;
 # otherwise the server folds them and so does the key. Read once per handle.
@@ -1500,7 +1499,7 @@ sub _table_key {
 # The catalog column types of exactly the relation $table names in the
 # current database (column names fold, as MySQL's do). Rows of more than one
 # relation (an ambiguous match) fail closed.
-# R40, R40b: a VIEW column is trusted only as a direct passthrough of a base
+# VIEW column is trusted only as a direct passthrough of a base
 # column, proven from the view definition: its select item is exactly
 # `[db.]table.column AS name` of this database (no UNION; MySQL also lists
 # the relation in VIEW_TABLE_USAGE), and it then takes that column's type
@@ -1529,7 +1528,7 @@ sub _column_data_types {
           : undef;
 
         # Without proof, a temporal or text column is never taken at its
-        # reported type (R40d amendment): only a numeric or boolean one is.
+        # reported type ( amendment): only a numeric or boolean one is.
         my $reported = $types->{$column} // '';
         my $plain    = $reported !~
 /\A(?:timestamp|datetime|date|time|year|char|varchar|tinytext|text|mediumtext|longtext|enum|set|binary|varbinary|json)\z/;
@@ -1539,7 +1538,7 @@ sub _column_data_types {
     return \%resolved;
 }
 
-# R40d: a MySQL lexer for view definitions. Tokens are [kind, value]:
+# a MySQL lexer for view definitions. Tokens are [kind, value]:
 # 'id' (a backtick identifier, `` unescaped), 'str' (a string literal,
 # backslash escapes and doubled quotes honoured; its text is dropped),
 # 'num', 'word' (lower case) and 'p' (one punctuation character). /* */,
@@ -1563,7 +1562,7 @@ sub _mysql_tokens {
         }
 
         # A backslash in a string makes the scan uncertain (its meaning
-        # depends on NO_BACKSLASH_ESCAPES): no proof (R40d amendment).
+        # depends on NO_BACKSLASH_ESCAPES): no proof ( amendment).
         if ( $text =~ /\G'((?:''|\\.|[^'\\])*)'/gcs ) {
             return undef if index( $1, '\\' ) >= 0;
             push @tokens, [ 'str', '' ];
@@ -1599,7 +1598,7 @@ my %FROM_END = map { ( $_ => 1 ) }
 my %JOIN_WORD = map { ( $_ => 1 ) }
   qw(join inner left right outer cross natural straight_join);
 
-# The proof for a view's columns (R40, R40b, R40c, R40d), or undef when
+# The proof for a view's columns, or undef when
 # $table is no view: {sources => {lower-case column => [base table, base
 # column]}, fallback => 0|1}. A source is proven only when the definition is
 # a single plain SELECT (no UNION, INTERSECT, EXCEPT, WITH or second SELECT,
@@ -1966,7 +1965,7 @@ sub _epoch_compare_sql {
     # UNIX_TIMESTAMP is 0, and it has no instant: it is compared as the
     # server itself compares it (MySQL and MariaDB differ), with the
     # literal's UTC text (the verified session zone), in its own CASE arm, so
-    # the comparison stays a plain boolean under any negation (R5). Every
+    # the comparison stays a plain boolean under any negation. Every
     # other row compares its instant with the literal's epoch.
     my @native = map {
         push @$params, _epoch_utc_text($_);
@@ -2070,8 +2069,7 @@ sub _write_identity_columns {
 # tenant, writes.scope, host scope, the required predicate), its query
 # enforcement and its post-image scope. Only these get the scope-side
 # compare forms (epoch TIMESTAMP compares with their strict literals, exact
-# text ranges); the caller's own predicate keeps the server's semantics
-# (item 55, R12).
+# text ranges); the caller's own predicate keeps the server's semantics.
 sub _write_scope_nodes {
     my ($command) = @_;
     return {} unless blessed($command) && $command->can('scope_predicate');
@@ -2090,7 +2088,7 @@ sub _write_scope_nodes {
 
 # A scope range, BETWEEN or text match in a write predicate on a text
 # column compares bytes, as reads do (_identity_text_range_sql); on a
-# TIMESTAMP column a text match is refused (R4).
+# TIMESTAMP column a text match is refused.
 sub _write_text_range_sql {
     my ( $self, $expression, $params, $timestamps ) = @_;
     my $kind = $expression->kind;
@@ -2177,7 +2175,7 @@ sub _write_text_range_sql {
       . $form->(1) . ' END)';
 }
 
-# The write relation's columns declared integer but stored as text (R26).
+# The write relation's columns declared integer but stored as text.
 sub _write_integer_text_columns {
     my ( $self, $command ) = @_;
     my $dbh = $self->{dbh};
@@ -2272,7 +2270,7 @@ sub _compile_write_predicate {
         && $expression->isa('Selecto::Expression')
         && $expression->kind !~ /\A(?:and|or|not|field|literal)\z/ )
     {
-        # R15: a TIMESTAMP column in write scope is only compared or tested
+        # a TIMESTAMP column in write scope is only compared or tested
         # for NULL, as a direct operand; any expression built on it is
         # zone dependent.
         my $plain = sub {
@@ -2295,7 +2293,7 @@ sub _compile_write_predicate {
           Selecto::Expression->field_references($expression);
     }
 
-    # R3 clarification 2: a scope comparison on a numeric column takes only a
+    # a scope comparison on a numeric column takes only a
     # literal its type holds exactly, bound with an exact cast and its
     # original value.
     my $numeric = $self->{_selecto_write_numeric};
@@ -2710,7 +2708,7 @@ sub _field_sql {
     return $self->SUPER::_field_sql( $domain, $path, $params );
 }
 
-# R15: inside host, trusted, required or tenant scope a TIMESTAMP column may
+# inside host, trusted, required or tenant scope a TIMESTAMP column may
 # only be compared (by epoch, see _timestamp_scope_sql) or tested for NULL.
 # Any other use (a cast, a CASE result, concat, lower, a computed value
 # built on it) renders or converts it in the session zone, which a function
@@ -4369,10 +4367,10 @@ sub execute_query {
     return $self->_apply_formatters( $statement, $result );
 }
 
-# R55: on its own a read is a READ ONLY transaction that ends in ROLLBACK, so a
+# on its own a read is a READ ONLY transaction that ends in ROLLBACK, so a
 # stored function that writes fails with SQLSTATE 25006. autocommit is what opens
 # it: START TRANSACTION would release the host's LOCK TABLES and FLUSH TABLES ...
-# WITH READ LOCK (R66). The ROLLBACK is spelled out because a bare one obeys
+# WITH READ LOCK. The ROLLBACK is spelled out because a bare one obeys
 # completion_type, which can chain a transaction or close the connection.
 # Inside the host's transaction, or on a handle with autocommit off, the read runs
 # as written, and a write it reaches is the host's to commit or undo. A savepoint
@@ -4461,7 +4459,7 @@ sub _hand_built_refusal {
     return undef;
 }
 
-# A hand-built read that locks rows answers as the driver would (R72 correction): in the
+# A hand-built read that locks rows answers as the driver would: in the
 # host's transaction it runs as written, and alone it cannot be READ ONLY, so it runs in a
 # plain transaction of its own that ends in ROLLBACK, where its locks end too.
 sub _hand_built_locks_rows {

@@ -12,11 +12,11 @@ use Selecto::PostgreSQL ();
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# R55: a read in a transaction of Selecto's is READ ONLY and ends in ROLLBACK,
+# a read in a transaction of Selecto's is READ ONLY and ends in ROLLBACK,
 # so nothing it reaches outlives it: a view that writes (one using nextval, or
 # an audit function) refuses. In the host's transaction it runs as written.
-# PostgreSQL, since the user ruling of 2026-11-20 that narrows R55: a generated
-# read (and an unbounded stream, which is one statement too) is one autocommit
+# On PostgreSQL a generated read (and an unbounded stream, which is one
+# statement too) is one autocommit
 # statement in no transaction of Selecto's, so what such a view writes is
 # committed; a bounded stream keeps its cursor's READ ONLY transaction and a
 # hand-built read keeps its own (t/pg_generated_read_live.t). MySQL, MariaDB

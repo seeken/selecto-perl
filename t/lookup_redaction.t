@@ -9,7 +9,7 @@ use Selecto;
 use Selecto::CoDomain ();
 use Selecto::Engine ();
 
-# Lesson 37: a choice source or co-domain lookup returns the value, label and
+# a choice source or co-domain lookup returns the value, label and
 # description fields its declaration names. A declaration that would expose
 # a redacted field is refused when the engine is built (invalid_domain,
 # details code choice_source_redacted_field or co_domain_redacted_field), and

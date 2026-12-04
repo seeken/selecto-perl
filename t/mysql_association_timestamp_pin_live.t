@@ -10,7 +10,7 @@ use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
 
-# Item 62a: an association's or bridge's fixed `where` pin is domain-authored
+# An association's or bridge's fixed `where` pin is domain-authored
 # scope. A stored function can switch time_zone and back within one MySQL
 # statement, so a pin on a TIMESTAMP column compared with a datetime literal
 # would be evaluated under whatever zone is current for that row. Such pins

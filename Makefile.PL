@@ -40,7 +40,7 @@ WriteMakefile(
     },
     META_MERGE => {
         'meta-spec' => { version => 2 },
-        # 4.80 reorders canonical keys outside the BMP (breaks ER005 and fingerprints).
+        # 4.80 reorders canonical keys outside the BMP (breaks canonical encoding and fingerprints).
         prereqs => { runtime => { requires => { 'Cpanel::JSON::XS' => '>= 4.38, < 4.80' } } },
         resources => {
             repository => {

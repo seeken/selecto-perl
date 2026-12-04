@@ -13,7 +13,7 @@ use Selecto::PostgreSQL ();
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# R71: a hand-built read runs in the host's session, and its answer is the driver's.
+# a hand-built read runs in the host's session, and its answer is the driver's.
 my $flat = sub { join '|', map { join ',', map { ref($_) ? join('+', @$_) : $_ // 'NULL' } @$_ } @{$_[0]} };
 my $answer = sub {
     my ($adapter, $name, $sql) = @_;

@@ -15,7 +15,7 @@ case "$backend" in
  postgresql) apt-get install -y --no-install-recommends libpq-dev;;
  mysql|mariadb) apt-get install -y --no-install-recommends libmariadb-dev;;
 esac
-# The perl image ships cpanm; beep egress does not allow cpanmin.us.
+# The perl image ships cpanm; CI egress does not allow cpanmin.us.
 cp "$(command -v cpanm)" /tmp/cpanm
 cp -a /source /tmp/producer; cd /tmp/producer
 # Recommendations are deliberately excluded; they describe development choices.

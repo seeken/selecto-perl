@@ -100,8 +100,7 @@ sub target {
 # and the trusted engine tenant when given) onto the target's tenant_field,
 # failing closed when a scoped root's boundary cannot be carried.
 #
-# The rebuilt domain also carries the root's admitted tenant sets (lesson
-# 41b): its own hops are compiled apart from the context, so an untenanted
+# The rebuilt domain also carries the root's admitted tenant sets: its own hops are compiled apart from the context, so an untenanted
 # target (a shared bin) or a site_id target would otherwise lose the root's
 # boundary for later tenant joins, collections and inline sources.
 sub target_domain {

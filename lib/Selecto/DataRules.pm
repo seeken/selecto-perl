@@ -1309,8 +1309,7 @@ is allowed. Required unavailable stages create pending obligations, not permissi
 C<writes.validations>, list constraints and field constraints refuse at load:
 use field or relationship C<rules>. Supported deprecated C<validators> lower to
 the same candidate artifact; unsupported aliases refuse with named replacements.
-See F<docs/field-rules-authoring.md> and the
-L<protocol authoring guide|https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md>
+See F<docs/field-rules-authoring.md>
 for fifteen checked examples and the separate host policies pure rules cannot
 establish.
 

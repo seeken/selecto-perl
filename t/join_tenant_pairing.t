@@ -11,7 +11,7 @@ use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
 
-# Lesson 41: a join between two relations that both declare tenant_field
+# a join between two relations that both declare tenant_field
 # pairs their tenant fields even when the association authors scope keys on
 # another column (region_id -> region_id), and through associations pair them
 # too. Before, the authored pair replaced the tenant pair, so a tenant 7 read

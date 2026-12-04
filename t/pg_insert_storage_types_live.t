@@ -18,7 +18,7 @@ use TestPostgreSQL ();
 # case variant ('T1' for t1, an upper-case uuid) is refused with
 # tenant_mismatch (as Python does), never admitted by native citext
 # equality. The admission probe compares with the column's own semantics
-# (citext's operators, cast to the member type per R50; a domain's CHECK
+# (citext's operators, cast to the member type per; a domain's CHECK
 # constraints apply), and the post-image re-read still verifies the stored
 # row. Modes: Selecto's own transaction, a host transaction (external) and a
 # transaction_handler.

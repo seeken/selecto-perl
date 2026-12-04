@@ -931,7 +931,7 @@ sub _admit_graph {
                   Selecto::Expression->eq( $child_key, $owner_value );
                 if ( defined $root->scope->{tenant} ) {
 
-                    # Lesson 47a: the engine value binds only the child's
+                    # the engine value binds only the child's
                     # tenant column; a pinned site column takes its pin.
                     my @conditions = $child_engine->_write_tenant_conditions;
                     $predicate =

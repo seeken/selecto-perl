@@ -449,7 +449,7 @@ sub _identity_value_term {
     my $type    = "typeof($column)";
     my $integer = _canonical_integer($text);
 
-    # R26: a column declared integer over VARCHAR storage compares the
+    # a column declared integer over VARCHAR storage compares the
     # canonical integer text by bytes (so '01', ' 1' and '1x' never equal 1);
     # a value that is no integer is refused.
     my $varchar_sql =
@@ -591,8 +591,7 @@ sub _known_cast_type {
       : 0;
 }
 
-# A plain required filter on a non-VARCHAR column compares natively (R3
-# clarification 2), but DuckDB casts the bound text to the column's type with
+# A plain required filter on a non-VARCHAR column compares natively, but DuckDB casts the bound text to the column's type with
 # rounding or truncation: '1.4' and '1e0' equal INTEGER 1, '1.005' equals
 # DECIMAL(10,2) 1.01, '2024-06-02 10:00' equals DATE '2024-06-02'. The
 # native compare runs only for a literal the stored type holds exactly;
@@ -630,7 +629,7 @@ sub _required_native_sql {
     my ( $sign, $whole, $fraction ) =
       defined($text) ? $text =~ /\A(-?)([0-9]+)(?:\.([0-9]+))?\z/ : ();
 
-    # Negative zero ('-0', '-0.00') is not plain notation (R3c2 FINAL).
+    # Negative zero ('-0', '-0.00') is not plain notation (2 FINAL).
     if ( defined($whole)
         && !( $sign && ( $whole . ( $fraction // '' ) ) !~ /[1-9]/ ) )
     {
@@ -731,7 +730,7 @@ sub _declared_type {
 }
 
 # Whether $expression decides tenant, trusted or host-scope identity in the
-# strict sense of item 49: it compares a tenant or scope column, or it is a
+# Strict sense of it compares a tenant or scope column, or it is a
 # node of a trusted predicate (host scope, canned page or co-domain scope,
 # write scope) or of an authored member query.
 sub _strict_identity_node {
@@ -774,10 +773,10 @@ sub _identity_predicate_sql {
       || $self->{_selecto_in_host} ? 1 : 0;
     my $arguments = $expression->arguments;
 
-    # A plain required filter (R3 clarification) on a column that is not a
+    # A plain required filter on a column that is not a
     # tenant or scope column, outside the trusted and authored predicates,
     # compares a VARCHAR by its bytes but every other type natively: the
-    # identity-type refusal (item 49) is not extended to it.
+    # Identity-type refusal is not extended to it.
     local $self->{_selecto_required_only} =
       $host && !$self->_strict_identity_node( $domain, $expression ) ? 1 : 0;
     my ($subject) = @$arguments;
@@ -875,7 +874,7 @@ sub _identity_predicate_sql {
     );
 }
 
-# A prefix, substring or suffix match on an identity column (brief item R3)
+# A prefix, substring or suffix match on an identity column
 # matches the VARCHAR's bytes, under COLLATE posix, whatever the column's or
 # the session's collation (NOCASE would let tenant t1 match T1); on any other
 # column type it is refused. The case-insensitive matches cannot be made
@@ -994,8 +993,7 @@ sub _write_identity_columns {
 
 # Every expression node of a write's scope (scope predicate, query
 # enforcement, post-image scope): only these, and the tenant columns, take
-# the identity compare; the caller's own predicate keeps DuckDB's semantics
-# (item 55, R25).
+# the identity compare; the caller's own predicate keeps DuckDB's semantics.
 sub _write_scope_nodes {
     my ($command) = @_;
     return {} unless blessed($command) && $command->can('scope_predicate');
@@ -1508,7 +1506,7 @@ sub _transaction_statement {
     return;
 }
 
-# R55: a read on its own is a READ ONLY transaction that ends in ROLLBACK, so a
+# a read on its own is a READ ONLY transaction that ends in ROLLBACK, so a
 # view's nextval is refused. Inside an open transaction, the host's or a managed
 # write's, there is nothing to wrap the read in, as DuckDB has no savepoints: it
 # runs as written, and has no triggers or procedures to reach, so a sequence is

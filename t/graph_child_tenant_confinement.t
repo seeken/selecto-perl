@@ -10,7 +10,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# Lesson 33: a graph child, and an owned-sync row, that stores the root's
+# a graph child, and an owned-sync row, that stores the root's
 # tenant column is confined to the root's admitted tenants exactly as the
 # root is, even when only the root's required predicate (no engine tenant)
 # bounds them: tenant 7's graph cannot insert, re-tag, update or delete a

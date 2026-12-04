@@ -12,7 +12,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# Lesson 47: a trusted engine tenant limits every write of a domain that
+# a trusted engine tenant limits every write of a domain that
 # declares source.tenant_field, with or without writes.scope.tenant. Before,
 # a tenant_field domain without writes.scope.tenant was written unbounded:
 # under engine tenant 7 an update or delete with a required or host

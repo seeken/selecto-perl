@@ -176,7 +176,7 @@ for my $isolation ('READ COMMITTED') {
     is($got, "applied $want", "$isolation: a column altered to citext after the snapshot reads as natively");
 }
 
-# Review of f057e61, HIGH 1: guarded updates (single row and bulk) on a
+# guarded updates (single row and bulk) on a
 # table whose tenant column is citext or a domain over citext: the tenant
 # compare's citext casts never leak into the post-image re-read.
 $admin->do($_) for 'DROP TABLE IF EXISTS r50_wt', 'DROP DOMAIN IF EXISTS r50_tenant CASCADE', "CREATE DOMAIN r50_tenant AS $ci";

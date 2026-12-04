@@ -8,7 +8,7 @@ requires 'Digest::SHA';
 requires 'Encode';
 requires 'File::Temp';
 requires 'JSON::PP', '4.06';
-requires 'Cpanel::JSON::XS', '>= 4.38, < 4.80';  # 4.80 reorders canonical keys outside the BMP (breaks ER005 and fingerprints)
+requires 'Cpanel::JSON::XS', '>= 4.38, < 4.80';  # 4.80 reorders canonical keys outside the BMP (breaks canonical encoding and fingerprints)
 requires 'Unicode::Normalize';
 requires 'Math::BigInt';
 requires 'Math::BigRat';

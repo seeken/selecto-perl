@@ -67,7 +67,7 @@ for my $backend (@backends) {
         'external, host transaction' => [{transaction_mode => 'external'}, 1],
         'transactional handler' => [{transaction_handler => $transactional}, 0],
         'autocommit handler' => [{transaction_handler => sub { $_[0]->() }}, 0],
-        # Item 31: a handler that swallows the write's error and commits.
+        # A handler that swallows the write's error and commits.
         'swallowing handler' => [{transaction_handler => sub { $dbh->begin_work; eval { $_[0]->() }; $dbh->commit; 1 }}, 0],
     );
     my %writes = (

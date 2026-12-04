@@ -16,7 +16,7 @@ domain instead of being re-checked in every controller. The core is
 HTTP-neutral: it takes a DBI handle and returns plain Perl data, so it fits
 behind any web framework, job runner or command-line tool.
 
-Selecto is alpha software (version 0.5.0). Its contracts follow the
+Selecto is beta software (version 0.6.0). Its contracts follow the
 cross-language Selecto protocol, and the PostgreSQL adapter is certified
 against the shared specification suite.
 
@@ -37,7 +37,6 @@ database you use:
 | SQLite               | `sqlite`     | `DBD::SQLite` 1.64+                         |
 | MySQL                | `mysql`      | `DBD::MariaDB` 1.24+                        |
 | MariaDB              | `mariadb`    | `DBD::MariaDB` 1.24+                        |
-| Optional SQL Server package | `mssql` | `Selecto-SqlServer`; its own driver dependencies |
 | DuckDB               | `duckdb`     | `DBD::DuckDB` 0.16+                         |
 
 See [Database notes](#database-notes) for what each database supports and what
@@ -375,7 +374,7 @@ single-use grants for confirm-then-execute flows.
 Domains can also declare all 29 portable Data Rules operators and six text
 normalizers. Public writes and collection actions evaluate actual prospective
 stored candidates before dispatch. See [native rule admission](docs/data-rules-native.md)
-for input boundaries and resource limits. Start with [field-local Perl authoring](docs/field-rules-authoring.md) and the [protocol guide](https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md).
+for input boundaries and resource limits. Start with [field-local Perl authoring](docs/field-rules-authoring.md).
 
 ### Errors
 
@@ -402,7 +401,7 @@ for driver limits and cleanup error precedence.
 
 ## Database notes
 
-SQL Server support is provided by the separately selected private [Selecto-SqlServer](https://github.com/seeken/selecto-sqlserver-perl). The default core excludes its implementation and driver dependencies. SQL Server behavior described below applies to that optional package; its native tests and observation entrypoint live there.
+SQL Server support was removed from this package.
 
 On PostgreSQL a generated read is one autocommit statement: no `READ ONLY`
 and no transaction of its own, so a view or function of yours that writes is
@@ -612,8 +611,8 @@ not start. Adapters take `transaction_mode`:
 - `managed` (default): on an idle handle the write runs in its own
   `begin_work` ... `commit`. On a handle that is already inside a transaction
   (`AutoCommit` off after `begin_work`, an `AutoCommit => 0` handle, or a raw
-  `BEGIN` that PostgreSQL or SQL Server reports) it runs in a
-  `SAVEPOINT` instead (`SAVE TRANSACTION` on SQL Server): it commits or rolls
+  `BEGIN` that PostgreSQL reports) it runs in a
+  `SAVEPOINT` instead: it commits or rolls
   back with your transaction, and a failed write rolls back only its
   savepoint, so your transaction stays usable, on PostgreSQL too. DuckDB has
   no savepoints and refuses a managed write inside an open transaction.
@@ -753,7 +752,7 @@ perl Makefile.PL && make test
 
 Tests that need a live server are skipped unless you provide a disposable
 database: `SELECTO_PERL_TEST_POSTGRES_URL`, `SELECTO_PERL_TEST_MYSQL_URL`,
-`SELECTO_PERL_TEST_MARIADB_URL`. The optional package owns the SQL Server tests and `SELECTO_PERL_TEST_MSSQL_URL`. SQLite and
+`SELECTO_PERL_TEST_MARIADB_URL`. SQLite and
 DuckDB tests run in memory when their drivers are installed. Test data must be
 synthetic, and credentials must never appear in fixtures or output.
 
@@ -775,14 +774,9 @@ Typed insert admission and SQLite physical-ownership certification retain
 their narrow storage checks. MySQL/MariaDB updates retain same-transaction
 readback because those backends lack UPDATE RETURNING.
 
-## SQL Server migration
+## SQL Server removal
 
-SQL Server is supplied by the explicitly selected private `Selecto-SqlServer`
-distribution. Its `Selecto::SqlServer` constructor accepts a host-owned DBI
-handle; its `Selecto::SqlServer::Certification` module composes the public
-observer. The optional distribution owns `Selecto::MSSQL` compatibility and
-DBD::ODBC requirements. Importing it does not register a default adapter or
-open a connection. Core-only SQL Server selection names the missing package.
+SQL Server support was removed from this package.
 
 Flat PostgreSQL/SQLite reads use a bounded pure-Perl render-plan cache. See
 [compile cache](docs/compile_cache.md) for its grammar, live checks and opt-out.

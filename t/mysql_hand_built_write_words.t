@@ -7,8 +7,7 @@ use TestSelecto;
 use Selecto;
 use Selecto::Statement;
 
-# In the host's transaction nothing stops a hand-built write, so its words decide
-# (R73): the main verb past a WITH list. This stops honest mistakes, not evasion.
+# In the host's transaction nothing stops a hand-built write, so its words decide: the main verb past a WITH list. This stops honest mistakes, not evasion.
 my $adapter = Selecto->adapter(mysql => (dbh => TestSelecto::DBH->new));
 my %cases = (
     'WITH x AS (SELECT 1) UPDATE vt SET a = 1' => 1,

@@ -9,7 +9,7 @@ use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
 
-# Review finding R3 on DuckDB: a prefix, substring or suffix match in host,
+# Review finding on DuckDB: a prefix, substring or suffix match in host,
 # trusted or required scope on a VARCHAR identity column matches its bytes,
 # whatever the column's COLLATE NOCASE or the session's default_collation,
 # as PostgreSQL's oracle answers for the fixture; a case-insensitive match

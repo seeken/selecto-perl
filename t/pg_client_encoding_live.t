@@ -14,7 +14,7 @@ use Selecto::PostgreSQL ();
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# R65: bound values are sent as UTF-8. Under a session whose client_encoding is
+# bound values are sent as UTF-8. Under a session whose client_encoding is
 # LATIN1 the server reads those bytes as LATIN1, so a tenant 'café' arrives as
 # 'cafÃ©', which is another tenant's name: its rows were read and written. Every
 # path refuses such a session, however it got that way.
@@ -115,7 +115,7 @@ is($admin->selectrow_array(q{SELECT count(*) FROM r65_t WHERE note = 'W'}), 0, '
     $admin->do('DROP SCHEMA "r65_é"');
 }
 
-# A generated read is one autocommit statement (user ruling of 2026-11-20), so
+# A generated read is one autocommit statement, so
 # a session change the host's view makes during it lasts, as it does for the
 # host's own SELECT; the next read refuses the session. A hand-built read keeps
 # its own transaction, and the change ends with it.

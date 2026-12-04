@@ -536,7 +536,7 @@ sub _ensure_read_scope {
     return;
 }
 
-# Lesson 43: every read of a tenant_field domain under a trusted engine
+# every read of a tenant_field domain under a trusted engine
 # tenant is bound to it, intersected with the required predicate and any
 # required tenant filter. One whose tenant condition excludes the engine
 # tenant is refused with tenant_mismatch before any read path runs, rather
@@ -961,8 +961,7 @@ sub _decode_collections {
 # tenants' rows. Query members inherit the added condition through the
 # required predicate. A required predicate whose tenant condition excludes the
 # trusted tenant is a host error rather than an empty result. On a two-column
-# root (writes.scope.tenant on another column) reads bind tenant_field only
-# (lesson 41c); relations tenanted on the write-scope column pair with the
+# root (writes.scope.tenant on another column) reads bind tenant_field only; relations tenanted on the write-scope column pair with the
 # root by name and are never bound to the engine value.
 sub read_domain {
     return Selecto::DieScope::selecto(\&read_domain, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
@@ -1010,8 +1009,7 @@ sub read_domain {
 
 # The tenant boundary public surfaces (the API write and query handlers,
 # canned pages, co-domain lookups) require on a tenant_field domain. Either the
-# engine holds a trusted tenant (which every write binds on tenant_field,
-# lesson 47), or the trusted host scope has a positive tenant conjunct: the required predicate ANDed with any host
+# engine holds a trusted tenant (which every write binds on tenant_field), or the trusted host scope has a positive tenant conjunct: the required predicate ANDed with any host
 # predicate the surface accepts. Any other host predicate, such as a status
 # filter, is not a boundary. Engine::all itself stays available for trusted
 # host reads that deliberately span tenants.
@@ -1029,7 +1027,7 @@ sub assert_tenant_boundary {
         && defined( $self->{scope}{tenant} )
         && defined($column) )
     {
-        # Lesson 47: an engine tenant bounds every write; a host boundary
+        # an engine tenant bounds every write; a host boundary
         # that excludes it is a host error, refused before any write.
         Selecto::Error->throw(
             'tenant_mismatch',
@@ -2103,7 +2101,7 @@ sub _host_required_predicate {
     );
 }
 
-# Lesson 47/47a: how a trusted engine tenant governs writes of this engine's
+# how a trusted engine tenant governs writes of this engine's
 # domain. bind is the column it binds: source.tenant_field, else the
 # writes.scope.tenant field (legacy when writes.scope.tenant names it, and
 # Selecto::Write::Scope applies it). On a two-column domain (writes.scope.tenant
@@ -2223,7 +2221,7 @@ sub _write_tenant_conditions {
     return @conditions;
 }
 
-# Lesson 47: a trusted engine tenant limits every write of a domain with a
+# a trusted engine tenant limits every write of a domain with a
 # tenant column, with or without writes.scope.tenant. Any top-level eq/in
 # conjunct on that column, in the host's required predicate or trusted
 # context filters, the caller's predicate or scope, or query evidence, must
@@ -2293,7 +2291,7 @@ sub _apply_write_tenant {
     return ( $command, \@trusted );
 }
 
-# Lesson 47b: under an engine tenant, a write that sets a pinned column
+# under an engine tenant, a write that sets a pinned column
 # (the site_id of a two-column domain, or a graph child column the root
 # pins) is refused with missing_tenant_scope unless a host trusted-scope or
 # required predicate pins the allowed values (a positive top-level eq/IN
@@ -2609,7 +2607,7 @@ sub _required_tenants {
     return $values && @$values ? $values : undef;
 }
 
-# Lesson 33: a graph child or owned-sync row that stores a root tenant column
+# a graph child or owned-sync row that stores a root tenant column
 # is confined to that column's admitted set exactly as the root is, whether
 # the set comes from the engine tenant or only from the root's required
 # predicate: an update or delete matches only rows inside the set, an insert
@@ -2632,7 +2630,7 @@ sub _confine_child_tenants {
         )
       };
 
-    # Lesson 47: a child insert omitting the column the engine tenant binds
+    # a child insert omitting the column the engine tenant binds
     # on the root carries the tenant, as a root insert does.
     my $tenant = $self->{scope}{tenant};
     my $bound  = defined($tenant) ? $self->_write_tenant_column : undef;
@@ -2680,12 +2678,12 @@ sub _confine_child_tenants {
     );
 }
 
-# Lesson 29e: the admitted tenants of each root tenant column, for reference
+# the admitted tenants of each root tenant column, for reference
 # guards. On a root with at most one tenant column every guard keeps the one
 # trusted set (_trusted_write_tenants). On a two-column root
 # (writes.scope.tenant on one column, source.tenant_field on another) each
 # column has its own set: the engine tenant bounds only the tenant_field
-# column (lesson 47a, as on reads), and the write-scope column is bounded
+# column (as on reads), and the write-scope column is bounded
 # only by the required predicate's conjuncts on it (host trusted-context
 # filters included), never by the engine value. A guard then takes the set
 # of the root column it pairs with (see _tenant_pairs).
@@ -2990,7 +2988,7 @@ sub _foreign_key_guards {
         };
 
         # A foreign key that records no tenancy of its own does not drop the
-        # tenancy an association on the same owner key records (item 34):
+        # Tenancy an association on the same owner key records:
         # its context-owned existence-only exemption applies only when
         # nothing declares the target's tenancy.
         if ( $candidate->{tenancy}[0] eq 'undeclared' ) {
@@ -3077,7 +3075,7 @@ sub _foreign_key_guards {
 
         # Each guarded column of the referenced row and the set it must lie
         # in: the one trusted set, or on a two-column root the set of the root
-        # column it pairs with (lesson 29e). A column whose root column no
+        # column it pairs with. A column whose root column no
         # set bounds is left unguarded; a reference none can confine fails.
         my @conditions =
             $kind ne 'tenant' ? ()
@@ -3206,7 +3204,7 @@ sub _association_tenancy {
       :         ['undeclared'];
 }
 
-# Lesson 29e: on a two-column root, the root tenant column each guarded
+# on a two-column root, the root tenant column each guarded
 # column of a referenced row pairs with, as [guard column, root column].
 #  - A target that is the root's own table or stores both root columns is
 #    guarded on each root column by name, each with its own set.
@@ -3285,7 +3283,7 @@ sub _tenant_pairs {
     return @pairs;
 }
 
-# Lesson 37: a choice source or co-domain lookup hands back the value, label
+# a choice source or co-domain lookup hands back the value, label
 # and description fields its declaration names. A declaration that would
 # expose a redacted (or internal or hidden) field is refused when the engine
 # is built, with invalid_domain: details code choice_source_redacted_field
@@ -3434,7 +3432,7 @@ sub _assert_lookups_public {
     return;
 }
 
-# Lesson 36: under a tenant-bounded root, a graph or sync relationship's
+# under a tenant-bounded root, a graph or sync relationship's
 # parent_key must identify one parent row: the parent's primary key, or
 # exactly a single-column upsert conflict target the parent declares. A
 # non-unique key (a code two tenants' items share) would bind a child, and
@@ -3590,7 +3588,7 @@ sub _assert_reference_agreement {
           };
     }
 
-    # Lesson 29e: on a two-column root every tenant-guarded reference must
+    # on a two-column root every tenant-guarded reference must
     # pair each guarded column with one root tenant column, at admission.
     my @roots = @{ $references->{root_tenant_fields} // [] };
     if ( @roots > 1 ) {
@@ -5402,7 +5400,7 @@ holds an array reference of hash references, one per child, with values
 typed as top-level columns of the same declared type (integers as numbers,
 decimals as exact strings, booleans as C<1> or C<0>, or JSON booleans for
 export scalars); nested collections are decoded too and a parent without
-children has C<[]> (see L<Selecto::CollectionValues>). Before 0.5.0 the cell
+children has C<[]> (see L<Selecto::CollectionValues>). Before 0.6.0 the cell
 was the database's JSON text; C<< collection_json => 1 >> still returns that
 text, for a host that measures or forwards it before decoding.
 
@@ -5532,7 +5530,7 @@ Throws C<missing_tenant_scope> unless a domain with a C<tenant_field> has a
 tenant boundary: a trusted engine tenant, or a positive C<eq>/C<in> conjunct
 on the tenant field in the required predicate or in C<host_predicate>. With
 C<< access => 'write' >> a trusted tenant counts when every write binds it
-to the tenant field (lesson 47), and a required predicate, trusted
+to the tenant field, and a required predicate, trusted
 C<write_context> filter or C<host_predicate> excluding it is refused with
 C<tenant_mismatch>. Returns the engine.
 
@@ -5849,7 +5847,7 @@ C<writes.scope.tenant>.
 
 A trusted engine tenant limits every write of a domain with a
 C<source.tenant_field> whether or not it declares C<writes.scope.tenant>
-(lesson 47): updates, deletes, upserts, batch members, graph roots,
+: updates, deletes, upserts, batch members, graph roots,
 owned-sync cleanup, actions and query-enforced writes add
 C<< tenant_field = tenant >> to their scope; inserts and upserts carry the
 tenant (filled when absent, C<tenant_mismatch> for another value); an
@@ -5865,7 +5863,7 @@ and host conjuncts on it admit.
 
 On a two-column domain (C<source.tenant_field> C<tenant_id>,
 C<writes.scope.tenant> C<site_id>) the engine tenant means C<tenant_id> on
-writes as on reads (lesson 47a): writes bind C<tenant_id> by the rules
+writes as on reads: writes bind C<tenant_id> by the rules
 above, and C<site_id> is never bound to the engine value. It is pinned only
 by a positive top-level C<eq>/C<in> conjunct of the required predicate or a
 trusted C<write_context> filter. The C<writes.scope.tenant> declaration still
@@ -5874,7 +5872,7 @@ a column the root pins, such as a child tenanted on C<site_id>.
 
 Under an engine tenant, a write that sets the pinned C<site_id> (insert,
 update, upsert, batch member, graph root or child, owned-sync row) is
-refused with C<missing_tenant_scope> unless such a pin exists (lesson 47b).
+refused with C<missing_tenant_scope> unless such a pin exists.
 Host and required pins count alike and are intersected (with the root's
 pin for a graph child); a set they leave empty is C<tenant_mismatch>. The
 value must be a literal inside the pin (C<tenant_mismatch>). An insert
@@ -5926,7 +5924,7 @@ value cannot be guarded (C<invalid_write>).
 
 On a two-column root (C<writes.scope.tenant> on one column,
 C<source.tenant_field> on another) each root column has its own admitted
-set: the engine tenant bounds the C<tenant_field> column (lesson 47a), and
+set: the engine tenant bounds the C<tenant_field> column, and
 the required predicate's and trusted C<write_context> filters' C<eq>/C<in>
 conjuncts bound (pin) the write-scope column; the engine value never does. A
 reference guard takes the set of the root column it pairs with. An

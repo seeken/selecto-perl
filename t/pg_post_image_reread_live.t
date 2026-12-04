@@ -10,12 +10,11 @@ use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Write ();
 
-# PostgreSQL post-image re-reads of bound-scope updates (brief items 34, 40,
-# 43, 47, 51, 51a). The re-read and the post-statement trigger/rule checks
+# PostgreSQL post-image re-reads of bound-scope updates. The re-read and the post-statement trigger/rule checks
 # address the relation by the oid and schema-qualified name resolved under
 # the write's lock before the DML (a trigger's DDL or search_path switch
 # cannot substitute another relation), and name the written rows by the
-# (tableoid, ctid) the statement returned (R9), so no key type, collation or
+# (tableoid, ctid) the statement returned, so no key type, collation or
 # session setting can let a decoy row stand in for a moved one, and keys of
 # any type (dates, floats, collated text) work again.
 my $url = $ENV{SELECTO_PERL_TEST_POSTGRES_URL};

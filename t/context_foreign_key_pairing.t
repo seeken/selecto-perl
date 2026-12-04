@@ -11,10 +11,10 @@ use Selecto::Expression ();
 use Selecto::Write ();
 use Selecto::Write::Context ();
 
-# Item 34: a context-sourced foreign key (source ['context', k]) is paired
+# A context-sourced foreign key (source ['context', k]) is paired
 # like an input foreign key. On a two-column root (writes.scope.tenant on
 # site_id, pinned to 7 by the required predicate; source.tenant_field
-# tenant_id, bound to engine tenant 1 since lesson 47a) a reference to
+# tenant_id, bound to engine tenant 1 since ) a reference to
 # people, which store tenant_id, is guarded with the tenant_id set, never
 # the site value. The
 # context-owned existence-only exemption applies only when nothing declares
@@ -135,7 +135,7 @@ for my $backend (@backends) {
         }
 
         # The portable guard description pairs the same way: the context
-        # tenant is the tenant_id value (lesson 47a) and guards tenant_id.
+        # tenant is the tenant_id value  and guards tenant_id.
         my $portable = contract(\%t, references => {tenant_field => 'tenant_id'});
         my $guards = Selecto::Write::Context->foreign_key_guards({schemas => $portable->{schemas}},
             {source => $portable->{source}, scope => $portable->{writes}{scope}, constraints => $portable->{writes}{constraints}},

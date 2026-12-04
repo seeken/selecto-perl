@@ -826,7 +826,7 @@ C<meta.request_id> when present. Invalid clocks return HTTP 422
 C<invalid_query>. The setting has no effect on writes.
 
 C<query.as_of> is part of the shared protocol's C<remote_query.v1> request
-schema (selecto-protocol 210b243), which checks its shape; this handler also
+schema, which checks its shape; this handler also
 rejects impossible dates, times and offsets.
 Backend capabilities are unchanged; bounded remote reads require a backend
 that implements bounded result execution.

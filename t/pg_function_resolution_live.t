@@ -8,8 +8,8 @@ use Selecto::Statement;
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# R60, R62 on a clean database: a call answers as PostgreSQL does. (Planted functions
-# are a DBA's, out of scope since R67.)
+# on a clean database: a call answers as PostgreSQL does. (Planted functions
+# are a DBA's, out of scope since.)
 plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless ($ENV{SELECTO_PERL_TEST_POSTGRES_URL} // '') ne '';
 plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
 my $admin = TestPostgreSQL->connect;

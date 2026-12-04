@@ -7,7 +7,7 @@ use DBI;
 use Mojo::URL;
 
 # The suite's PostgreSQL server is only ever the explicit, owned
-# SELECTO_PERL_TEST_POSTGRES_URL (brief item 36): never a default socket
+# SELECTO_PERL_TEST_POSTGRES_URL: never a default socket
 # or port, whatever other variables (the legacy SELECTO_API_TEST_DATABASE,
 # PGHOST, DATABASE_URL) say. Never embed credentials in diagnostics.
 sub configured {

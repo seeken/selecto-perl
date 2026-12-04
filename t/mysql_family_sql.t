@@ -56,7 +56,7 @@ for my $case (['mysql', '8.4.11'], ['mariadb', '11.4.13-MariaDB-ubu2404']) {
     like($set->sql, qr/\) AS `__selecto_set` ORDER BY \(`__selecto_set`\.`id` IS NULL\) ASC, `__selecto_set`\.`id` ASC\z/,
         "$name orders a set operation by qualified output columns");
 
-    # Lessons 49/49a: an aggregate aliased like a source column is ordered by
+    # an aggregate aliased like a source column is ordered by
     # the derived table's qualified column, never by a bare alias.
     my $grouped = compile_for($name, $version, sub {
         $_[0]->select('person_id', $x->max('score')->as('score'))->group_by('person_id')->order_by($x->max('score'))
@@ -98,7 +98,7 @@ for my $case (['mysql', '8.4.11'], ['mariadb', '11.4.13-MariaDB-ubu2404']) {
     }
     is_deeply($lateral->params, ['open', 0], "$name binds lateral parameters in text order");
 
-    # Lesson 48: anonymous parameters bind in SQL text order.
+    # anonymous parameters bind in SQL text order.
     my $ordered = compile_for($name, $version, sub {
         $_[0]->select('id', $x->value(['coalesce', ['field', 'state'], ['literal', 'none', 'string']])->as('label'))
             ->where($x->eq('state', 'open'))

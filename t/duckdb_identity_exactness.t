@@ -11,7 +11,7 @@ use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Write ();
 
-# DuckDB identity (brief items 37, 38, 41, 45, 46, 48, 49, 49a, 50, 53, 55).
+# DuckDB identity checks.
 # A column deciding tenant, trusted or host-scope identity must be an
 # integer, VARCHAR, UUID or BOOLEAN column, read from the statement itself;
 # VARCHAR compares by bytes under every operator (no NOCASE column or
@@ -86,7 +86,7 @@ subtest 'a tenant range pin and BOOLEAN trusted scope' => sub {
     my $flags = Selecto::Domain->parse({schema_version => 1, name => 'Flags', schemas => {}, joins => {},
         source => {source_table => 'selecto_duck_flags', primary_key => 'id', fields => [qw(active id)],
             columns => {id => {type => 'integer'}, active => {type => 'boolean'}}, associations => {}}});
-    # A plain required filter (R3 clarification) compares a non-text column
+    # A plain required filter compares a non-text column
     # natively: 'maybe' is no boolean, so the statement fails as it does on
     # PostgreSQL rather than being refused as an identity column.
     for my $case ([JSON::PP::true, '1'], ['false', '2'], ['maybe', 'query_error']) {

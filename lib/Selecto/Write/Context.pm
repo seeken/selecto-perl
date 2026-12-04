@@ -483,9 +483,9 @@ sub foreign_key_guards {
             # The trusted context tenant is the column the engine tenant
             # binds. On a two-column root (writes.scope.tenant and
             # source.tenant_field on different columns) that is the
-            # tenant_field column (lesson 47a); it never guards another
+            # tenant_field column; it never guards another
             # tenant column, such as the pinned site column: the governing
-            # engine pairs that column with its own set (item 34), and this
+            # Engine pairs that column with its own set, and this
             # description carries no set, so it cannot be executed as it
             # stands.
             my $scope_field =

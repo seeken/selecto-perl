@@ -11,7 +11,7 @@ use Selecto::Expression;
 use Selecto::QueryEnforcement ();
 use Selecto::Write ();
 
-# Round-3 review R25 and R26 on DuckDB: a write's caller predicate keeps
+# Scoped-write provenance regressions:
 # DuckDB's collation even on a column its query enforcement or host scope
 # compares (the scope stays exact); a column declared integer over VARCHAR
 # storage compares the canonical integer text by bytes in scope, and a range

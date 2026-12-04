@@ -9,7 +9,7 @@ use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
 
-# Round-3 review R40 on MySQL and MariaDB: a VIEW column derived from a
+# Scoped-write provenance regressions:
 # TIMESTAMP (ts + INTERVAL 0 SECOND, COALESCE over a DATETIME) reports
 # DATETIME but may still be converted in the session zone, which a view
 # function can switch within one statement. A scope compare on a temporal
@@ -49,12 +49,12 @@ for my $backend (@backends) {
         'a TIMESTAMP shifted by INTERVAL 0 SECOND' => ['ts + INTERVAL 0 SECOND', 'query_rule_not_evaluable/view_column_unproven'],
         'a COALESCE over a DATETIME' => ['COALESCE(dt)', 'query_rule_not_evaluable/view_column_unproven'],
         'a direct DATETIME column' => ['dt', 'ok 1,3,4'],
-        # R40b: the reported type decides nothing; DATE_FORMAT(ts) reports
+        # the reported type decides nothing; DATE_FORMAT(ts) reports
         # VARCHAR and still reads the session zone.
         'a DATE_FORMAT over a TIMESTAMP' => ["DATE_FORMAT(ts, '%Y-%m-%d %H:%i:%s')", 'query_rule_not_evaluable/view_column_unproven'],
         'a CAST of a TIMESTAMP to DATETIME' => ['CAST(ts AS DATETIME)', 'query_rule_not_evaluable/view_column_unproven'],
     );
-    # R40c/R40d: the proof reads the definition with a real lexer, accepts
+    #/the proof reads the definition with a real lexer, accepts
     # only a single SELECT over base tables, and resolves an alias through
     # that SELECT's own FROM list (never a table merely named like it).
     my ($database) = $dbh->selectrow_array('SELECT DATABASE()');
@@ -92,7 +92,7 @@ for my $backend (@backends) {
     }
     $dbh->do($_) for 'DROP VIEW IF EXISTS svt_view', 'DROP TABLE IF EXISTS svt_base', 'DROP TABLE IF EXISTS svt_decoy', 'DROP FUNCTION IF EXISTS svt_fn';
 
-    # R40d regression: an alias named like a decoy table takes the type of
+    # regression: an alias named like a decoy table takes the type of
     # the table it aliases (VARCHAR), not the decoy's (INT), so tenant 1
     # matches only the exact text '1'.
     $dbh->do($_) for 'DROP VIEW IF EXISTS svt_keys', 'DROP TABLE IF EXISTS svt_items', 'DROP TABLE IF EXISTS svt_dd',
@@ -113,7 +113,7 @@ for my $backend (@backends) {
     }
     $dbh->do($_) for 'DROP VIEW IF EXISTS svt_keys', 'DROP TABLE IF EXISTS svt_items', 'DROP TABLE IF EXISTS svt_dd';
 
-    # R40d amendment: without proof, a text or temporal view column is never
+    # amendment: without proof, a text or temporal view column is never
     # taken at its reported type, even with no TIMESTAMP base table; and a
     # backslash in a view literal makes the scan uncertain.
     $dbh->do($_) for 'DROP VIEW IF EXISTS svt_txt', 'DROP TABLE IF EXISTS svt_plain',

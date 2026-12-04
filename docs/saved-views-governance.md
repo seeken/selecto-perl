@@ -1,7 +1,7 @@
 # Governed saved-view rows
 
 These declarations belong to one domain per host table. They do not require a
-new schema or a database view. They are additive to the unreleased 0.5.0 write
+new schema or a database view. They are additive to the 0.6.0 beta write
 contract. All ordinary operation, field, capability, tenant and parent-reference
 checks still apply. Host bindings are a Perl-only extension pending agreement
 with the other runtimes.

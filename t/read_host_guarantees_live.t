@@ -15,7 +15,7 @@ use Selecto::PostgreSQL ();
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# R66: a read's R55 protection must not weaken what the host's transaction
+# a read's protection must not weaken what the host's transaction
 # guarantees. Each of these passed every other suite while broken in another
 # runtime.
 my $x = 'Selecto::Expression';
@@ -97,7 +97,7 @@ subtest postgresql => sub {
         $d->disconnect;
     }
 
-    # R69: a view's read holds the view and the table under it.
+    # a view's read holds the view and the table under it.
     {
         $admin->do('CREATE VIEW r66_doctors_v AS SELECT id, org, oncall FROM public.r66_doctors');
         my ($v, $ev) = $open->('r66_doctors_v');

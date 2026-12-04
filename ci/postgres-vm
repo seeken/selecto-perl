@@ -1,5 +1,5 @@
 #!/bin/sh
-# Only the disposable beep-vm guest's Docker daemon is used.
+# Only the disposable CI guest's Docker daemon is used.
 set -eu
 image=docker.io/library/postgres:17-trixie@sha256:d74eeac9a635390a49bc21bd49fccd973de707e2a53a76ac49b552b8712ec46f
 name=selecto-perl-ci-postgres

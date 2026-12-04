@@ -10,7 +10,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Query ();
 
-# Lesson 41b: every hop pairs tenant columns by name in a two-column domain
+# every hop pairs tenant columns by name in a two-column domain
 # (source.tenant_field tenant_id, writes.scope.tenant site_id), not only the
 # root hop. Nested hops and the domains a retarget rebuilds at its target
 # had lost the root's write scope and paired positionally: an accounts hop

@@ -9,7 +9,7 @@ use Selecto::CoDomain ();
 use Selecto::Engine ();
 use Selecto::Expression ();
 
-# Lesson 40: a co-domain lookup into a tenant-scoped target runs under the
+# a co-domain lookup into a tenant-scoped target runs under the
 # target engine's read boundary: the engine tenant, or the required tenant
 # predicate, is ANDed into the lookup query, and a host predicate or a named
 # segment on the lookup is intersected with it, never replacing or widening

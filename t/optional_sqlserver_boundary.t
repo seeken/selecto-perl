@@ -7,7 +7,7 @@ my $ok = eval { Selecto->adapter(mssql => (dbh => bless({}, 'UnusedDBH'))); 1 };
 my $error = $@;
 ok(!$ok, 'core-only selection refuses');
 is($error->code, 'missing_adapter', 'specific missing-adapter error');
-like("$error", qr/Selecto-SqlServer/, 'error names the optional package');
+like("$error", qr/SQL Server support was removed/, 'error describes the package boundary');
 ok(!exists($INC{'Selecto/MSSQL.pm'}), 'core did not load SQL Server');
 ok(!exists($INC{'DBD/ODBC.pm'}), 'core did not load the driver');
 done_testing;

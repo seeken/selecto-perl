@@ -8,11 +8,11 @@ use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
 
-# Round-3 review R31 and the R5 note on MySQL and MariaDB:
-# - R31: with lower_case_table_names = 0, `rv_v` and `rv_V` are different
+# Scoped SQL regression coverage:
+# - with lower_case_table_names = 0, `rv_v` and `rv_V` are different
 #   relations; the TIMESTAMP root `rv_v` keeps its zone-independent scope
 #   compare even when a DATETIME `rv_V` is looked up first;
-# - R5: a TIMESTAMP scope compare (epoch form) returns exactly the rows the
+# - a TIMESTAMP scope compare (epoch form) returns exactly the rows the
 #   server's own comparison returns, zero dates and pre-range literals
 #   included, on each server and under NOT.
 my $x = 'Selecto::Expression';

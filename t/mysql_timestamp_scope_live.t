@@ -91,7 +91,7 @@ for my $backend (@backends) {
     for my $kind (sort keys %reads) {
         $dbh->do('SET @selecto_arm = 0');
         is(outcome($reads{$kind}), 'ok in,in3', "$name $kind: an unarmed function changes nothing");
-        # Item 62a: switched and switched back within the statement, the
+        # Switched and switched back within the statement, the
         # TIMESTAMP scope compare is zone independent, so row 2 (03:00 UTC) stays out.
         $dbh->do('SET @selecto_arm = 2');
         is(outcome($reads{$kind}), 'ok in,in3', "$name $kind: a zone switched and back mid-read cannot widen the scope");

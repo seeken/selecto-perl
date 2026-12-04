@@ -8,7 +8,7 @@ use Selecto;
 use Selecto::Engine ();
 use Selecto::Expression ();
 
-# Lessons 41a and 41c: on a two-column root (source.tenant_field tenant_id;
+# on a two-column root (source.tenant_field tenant_id;
 # writes.scope.tenant site_id) reads pair tenant columns by name, never by
 # position, and the engine tenant bounds reads on tenant_id only (41c; 41a
 # had bound site_id). The root binds tenant_id to the engine tenant, a target
@@ -127,7 +127,7 @@ for my $backend (@backends) {
         is_deeply($by_tenant->all($by_tenant->query->with_member('named')->select('id', 'named.name')->order_by('id')->order_by('named.name'))->{rows},
             [[1, 'site 5'], [1, 'site 6'], [2, 'site 5'], [2, 'site 6']], 'a member over a tenant_id relation carries the engine tenant');
 
-        # Writes bind tenant_id too (lesson 47a): the engine value means
+        # Writes bind tenant_id too: the engine value means
         # tenant_id on writes as on reads, never site_id.
         my $assign = sub {
             my ($id) = @_;

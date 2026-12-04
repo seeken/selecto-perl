@@ -74,7 +74,7 @@ sub names ($self) { return [ sort keys %{ $self->adapters } ]; }
 sub build ( $self, $name, %args ) {
     my $class = $self->adapters->{ $name // '' };
     Selecto::Error->throw( 'missing_adapter',
-'SQL Server requires the optional Selecto-SqlServer package; explicitly inject Selecto::SqlServer'
+'SQL Server support was removed from this package'
     ) if !$class && defined($name) && $name eq 'mssql';
     Selecto::Error->throw( 'unknown_adapter',
         "database adapter is not registered: " . ( $name // '' ) )

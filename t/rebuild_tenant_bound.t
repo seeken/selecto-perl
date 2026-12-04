@@ -9,7 +9,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Limits ();
 
-# Lesson 42a: the engine tenant survives every domain rebuild. From a shared
+# the engine tenant survives every domain rebuild. From a shared
 # products root through a shared categories hop to tenant-scoped notes, a
 # tenant 7 read never returns tenant 8's notes: by join, by multi-hop
 # retarget (cat.notes, IN and EXISTS), by retarget to the shared middle hop,

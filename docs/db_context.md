@@ -106,7 +106,7 @@ the stable caller identity once. This profile is documentation only.
 
 ## Evidence and limits
 
-The shared contract lives in `selecto-protocol/spec/db-context-v1.md`; the
+The shared contract lives in `spec/db-context-v1.md` in the shared specification; the
 central harness owns DX001-DX012 and all verdicts. SQLite `:memory:` has refusal
 evidence; MySQL, MariaDB and DuckDB refuse context and have core refusal tests.
 Telemetry records only `selecto.db_context.role`; independent read audit records

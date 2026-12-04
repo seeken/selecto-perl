@@ -11,7 +11,7 @@ use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
 
-# Lesson 41e: on a two-column root (source.tenant_field tenant_id,
+# on a two-column root (source.tenant_field tenant_id,
 # writes.scope.tenant site_id) a relation tenanted on site_id pairs by name
 # only with a hop chained back to the root's tenant-bound rows: the root, or
 # a site_id relation paired with it. A shared hop that merely stores site_id

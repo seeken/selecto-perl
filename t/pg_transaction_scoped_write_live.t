@@ -12,7 +12,7 @@ use Selecto::Write ();
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# PostgreSQL findings of the round-3 review (R9, R13, R17, R33, item 58):
+# PostgreSQL transaction and scoped-write regressions:
 # - same-statement RETURNING checks the written tuple, so a key
 #   renumbering trigger with a decoy cannot pass and keys of any type work;
 # - guarded inserts keep ordinary row triggers (updated_at, audit) and are

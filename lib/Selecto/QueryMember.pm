@@ -424,7 +424,7 @@ sub _source_domain {
 # tenant conditions re-expressed on the member's tenant field and, when the
 # root relation has no tenant field of its own, the trusted engine tenant. A
 # scoped root whose boundary cannot be carried over fails closed with
-# missing_tenant_scope rather than reading every tenant's rows (lesson 39).
+# missing_tenant_scope rather than reading every tenant's rows.
 # The same rule bounds inline CTE, lateral and subquery sources at compile;
 # there an inline source already confined to the root's attached tenant
 # prefix (schema-per-tenant) is admitted as it is (allow_prefix).
@@ -443,7 +443,7 @@ sub bound_source_domain {
       || defined($prefix)
       || $carry;
 
-    # In a tenant family (lessons 41a, 41b) the member's tenant column carries
+    # In a tenant family  the member's tenant column carries
     # the conditions of the root column of its own name, never tenant_field's
     # by position; matching no anchor of the root, nothing is carried.
     my $family = $root->tenant_family;
@@ -457,7 +457,7 @@ sub bound_source_domain {
     my @carried;
 
     # A root rebuilt at an untenanted retarget hop carries the original root's
-    # admitted tenant sets (lesson 41b) onto the member's tenant column.
+    # admitted tenant sets  onto the member's tenant column.
     if (
         $carry
         && ( !$family
@@ -532,7 +532,7 @@ sub bound_source_domain {
     );
 }
 
-# The tenant sets a read domain admits (lessons 41b, 41f): each top-level
+# The tenant sets a read domain admits: each top-level
 # positive conjunct (eq or IN over literals) of its required predicate on its
 # own tenant_field, and the sets a root rebuilt at an untenanted retarget hop
 # carries, as [[field, [values]], ...]. The flag says whether the domain is

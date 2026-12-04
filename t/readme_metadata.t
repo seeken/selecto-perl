@@ -13,7 +13,7 @@ sub contents {
 }
 
 my $version = MM->parse_version("$FindBin::Bin/../lib/Selecto.pm");
-like contents('README.md'), qr/alpha software \(version \Q$version\E\)/,
+like contents('README.md'), qr/beta software \(version \Q$version\E\)/,
     'README reports the VERSION_FROM distribution version';
 my ($floor) = contents('Makefile.PL') =~ /'DBD::Pg'\s*=>\s*'>= ([0-9.]+)'/;
 ok $floor, 'authoritative optional feature declares a PostgreSQL driver floor';

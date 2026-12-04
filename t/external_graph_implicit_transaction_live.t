@@ -10,9 +10,9 @@ use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Write ();
 
-# Item 28: an external-mode graph runs as one unit (one outer savepoint), so
+# An external-mode graph runs as one unit (one outer savepoint), so
 # a later node's refusal undoes the earlier nodes and a host COMMIT keeps
-# nothing. Item 29: a handle with AutoCommit off and nothing pending (an
+# Nothing. a handle with AutoCommit off and nothing pending (an
 # implicit transaction) counts as a host transaction for external mode and
 # for a transaction_handler: writes run, and a refused one is undone.
 my $x = 'Selecto::Expression';

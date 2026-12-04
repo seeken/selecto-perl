@@ -1179,7 +1179,7 @@ sub _association_source_sql {
 # Records a relation as the compiled SQL names it (dialect-quoted, with any
 # schema prefix) in the current compile's relation list, and returns it.
 # Dialect hooks for the comparisons whose operator a database looks up
-# implicitly; PostgreSQL writes them with explicit operators (R46/R47).
+# implicitly; PostgreSQL writes them with explicit operators.
 sub _in_list_sql {
     my ( $self, $operand, $markers ) = @_;
     return "$operand IN (" . join( ', ', @$markers ) . ')';
@@ -1214,7 +1214,7 @@ sub _nullif_sql {
 
 # A relation as generated SQL names it: under the read prefix (a schema the
 # host pinned) when there is one. A dialect may qualify it further
-# (PostgreSQL names the schema it resolves to, R23b).
+# (PostgreSQL names the schema it resolves to).
 sub _relation_sql {
     my ( $self, $prefix, $table ) = @_;
     return ( defined($prefix) ? $self->quote_identifier($prefix) . '.' : '' )
@@ -1864,7 +1864,7 @@ sub _compile_values_joins {
 
 # Every CTE, lateral and subquery source reads its own relation, so the root's
 # trusted tenant boundary is carried onto a tenant-scoped source relation, or
-# the source is refused with missing_tenant_scope (lesson 39). Declared members
+# the source is refused with missing_tenant_scope. Declared members
 # arrive already bounded; inline sources are bounded here.
 sub _bounded_source_domain {
     my ( $self, $root, $source, $label ) = @_;
@@ -2368,8 +2368,7 @@ s/\A(?:EXPLAIN|DESCRIBE|DESC)\s+ANALY[SZ]E\b\s*(?:FORMAT\s*=\s*\w+\s*)?//i;
     return;
 }
 
-# Whether this text, past any EXPLAIN ANALYZE, may write. This stops honest mistakes
-# (R73): a statement that begins with a writing word, or a WITH that goes on to one.
+# Whether this text, past any EXPLAIN ANALYZE, may write. This stops honest mistakes: a statement that begins with a writing word, or a WITH that goes on to one.
 sub _hand_built_may_write {
     my ( $self, $sql ) = @_;
     my $start = _hand_built_start(
@@ -4881,7 +4880,7 @@ sub _join_target_key {
     return "CAST($sql AS VARCHAR)";
 }
 
-# Lesson 41: a join between two relations that both declare tenant_field
+# a join between two relations that both declare tenant_field
 # pairs their tenant fields, even when authored scope keys pair another
 # column or the join runs through a bridge. An authored pair that already is
 # that tenant pair is not repeated.
@@ -5204,14 +5203,14 @@ sub _identity_root_columns {
       $family->{tenant}, $family->{site};
 }
 
-# Lesson 42: a tenant-scoped relation joined from a shared parent (one that
+# a tenant-scoped relation joined from a shared parent (one that
 # declares no tenant_field, such as a shared root) is bound to the trusted
 # engine tenant in its join condition, so a left join keeps the parent row
 # without exposing another tenant's. A tenant-scoped parent is itself bounded
 # (the root by Selecto::Engine::read_domain, a joined parent by this rule or
 # its tenant pair), so its pair carries the bound.
 #
-# Lessons 41b, 41e and 41f: such an unpaired relation is also bound to the
+# such an unpaired relation is also bound to the
 # admitted tenant sets of the compile root (its required tenant conjuncts, or
 # those a retarget carried past an untenanted hop) as IN, so a root bounded
 # only by a required predicate keeps its boundary past a shared hop. In a

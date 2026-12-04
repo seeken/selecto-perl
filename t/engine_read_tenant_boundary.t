@@ -13,7 +13,7 @@ use Selecto::Expression ();
 use Selecto::Limits ();
 use Selecto::Query ();
 
-# Lesson 43: a trusted engine tenant limits every read, not only the public
+# a trusted engine tenant limits every read, not only the public
 # route. Every direct Engine read path (all, compile, stream, projection
 # sums, export scalars, bounded results, canned pages, retargets, related
 # collections, query members, inline sources, laterals, lateral lookups,

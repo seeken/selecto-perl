@@ -498,7 +498,7 @@ sub error_status ($code) {
         || $code eq 'database_lock_timeout' );
 
     # A connection whose session breaks the adapter's contract is host
-    # misconfiguration, not a bad request (lesson 16; R and Haskell agree).
+    # misconfiguration, not a bad request.
     return 500
       if defined($code) && !ref($code) && $code eq 'invalid_connection';
     return defined($code) && !ref($code) && $FORBIDDEN_CODES{$code} ? 403 : 422;

@@ -9,9 +9,9 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# Lesson 29e: on a two-column root (writes.scope.tenant on site_id,
+# on a two-column root (writes.scope.tenant on site_id,
 # source.tenant_field tenant_id) a reference guard takes the admitted set of
-# the root column it pairs with. Since lesson 47a the engine tenant (1)
+# the root column it pairs with. Since  the engine tenant (1)
 # bounds tenant_id on writes as on reads, and site_id is bounded only by a
 # host or required pin (site_id = 7 here), never by the engine value. An authored scope pair (source_scope_key ->
 # target_scope_key) pairs the target column with its source column whatever

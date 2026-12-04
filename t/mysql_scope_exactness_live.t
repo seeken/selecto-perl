@@ -11,7 +11,7 @@ use Selecto::Expression;
 use Selecto::Write ();
 use Selecto::API::EngineHandler ();
 
-# Review findings on the MySQL family (round 3, R2 R3 R4 R5 R11 R12), with
+# MySQL-family scoped-write regressions, with
 # PostgreSQL's answers as the oracle:
 # - host, trusted and required ranges, BETWEEN and prefix/substring/suffix
 #   matches on a text scope column compare bytes ('t1' never matches 'T1',
@@ -49,7 +49,7 @@ for my $backend (@backends) {
     my ($name, $connect) = @$backend;
     my $dbh = $connect->();
 
-    # R2: the bridge of a through association.
+    # the bridge of a through association.
     $dbh->do('DROP TABLE IF EXISTS ' . join(', ', qw(sse_items sse_link sse_acc)));
     $dbh->do('CREATE TABLE sse_items (id INT PRIMARY KEY, org_key VARCHAR(8)) ENGINE=InnoDB');
     $dbh->do(q{INSERT INTO sse_items VALUES (1, 't1'), (2, 't2')});
@@ -74,7 +74,7 @@ for my $backend (@backends) {
     is(outcome($labels), 'ok t1-acc', "$name: the bridged read sees its own rows");
     is(outcome($streamed), q{ok t1-acc}, "$name: and so does a stream");
 
-    # R3, R4, R5: scope exactness.
+    # Scope exactness.
     $dbh->do('DROP TABLE IF EXISTS sse_rows');
     $dbh->do('CREATE TABLE sse_rows (id INT PRIMARY KEY, org_key VARCHAR(8), ts TIMESTAMP NULL, note VARCHAR(10)) ENGINE=InnoDB');
     $dbh->do(q{INSERT INTO sse_rows VALUES (1, 't1', '2024-06-01 00:00:00', 'n'), (2, 'T1', '2024-06-02 00:00:00', 'n'),
@@ -115,7 +115,7 @@ for my $backend (@backends) {
         "$name: so is a substring match");
     is($ids->(undef, $x->starts_with('ts', '2024-06-01')), 'ok 1', "$name: a caller text match on a TIMESTAMP keeps working");
     is($ids->($x->gte('ts', '2024-06-02')), 'ok 2,3,4', "$name: a TIMESTAMP scope range still compares by epoch");
-    # R15: any other use of a TIMESTAMP scope column (a cast, a computed value
+    # any other use of a TIMESTAMP scope column (a cast, a computed value
     # built on it) renders it in the session zone: refused; a NULL test works.
     {
         my $computed = Selecto::Domain->parse({schema_version => 1, name => 'Computed',
@@ -136,7 +136,7 @@ for my $backend (@backends) {
             qr/\Aok /, "$name: a caller filter on it keeps working");
     }
 
-    # R12: caller write predicates keep native semantics.
+    # caller write predicates keep native semantics.
     my $writer = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain->(undef,
         writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}));
     my $update = sub { my ($predicate) = @_; outcome(sub { $writer->execute_write(Selecto::Write::Command->new(operation => 'update',
@@ -153,7 +153,7 @@ for my $backend (@backends) {
         assignments => {note => 'u'}, predicate => $x->eq('id', 1), scope_predicate => $x->starts_with('org_key', 't1')))->{sql},
         qr/CAST\(CONVERT\(`org_key` USING utf8mb4\) AS BINARY\) LIKE CAST/, "$name: a write's scope prefix compares bytes");
 
-    # R5: zero dates.
+    # zero dates.
     $dbh->do('DROP TABLE IF EXISTS sse_zero');
     $dbh->do('CREATE TABLE sse_zero (id INT PRIMARY KEY, ts TIMESTAMP NULL) ENGINE=InnoDB');
     {
@@ -175,7 +175,7 @@ for my $backend (@backends) {
             "$name: a zero date satisfies the scope ts $op $value exactly as natively");
     }
 
-    # R11: streaming on a use_result handle.
+    # streaming on a use_result handle.
     my $unbuffered = $connect->(mariadb_use_result => 1);
     my $plain = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $unbuffered)), domain => $domain->(undef));
     is(outcome(sub { my $s = $plain->stream($plain->query->select('id')->order_by('id')); my @r; while (my $r = $s->next) { push @r, $r->[0] } \@r }),

@@ -17,7 +17,7 @@ use Selecto::Write ();
 # never commit it: PostgreSQL re-reads the inserted row by (tableoid, ctid)
 # under the full guard after the statement and rolls it back
 # (query_rule_not_evaluable, reason transforming_trigger, as TA005 requires), so
-# ordinary row triggers stay allowed (R13); the
+# ordinary row triggers stay allowed; the
 # other backends refuse a guarded insert on a table with insert triggers
 # before any DML.
 my $x = 'Selecto::Expression';

@@ -13,7 +13,7 @@ use Selecto::Write ();
 
 # A bare COMMIT or ROLLBACK obeys the session's completion_type: 1 chains a new
 # transaction, so a later write was never committed, and 2 closes the connection.
-# Selecto's own transactions must end the same way whatever it says (R66).
+# Selecto's own transactions must end the same way whatever it says.
 my $x = 'Selecto::Expression';
 for my $family (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PERL_TEST_MARIADB_URL']) {
     my ($name, $env) = @$family;

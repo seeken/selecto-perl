@@ -9,15 +9,15 @@ use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
 
-# R3 clarification: a plain REQUIRED filter on a VARCHAR column compares by
+# a plain REQUIRED filter on a VARCHAR column compares by
 # bytes on DuckDB (COLLATE NOCASE, default_collation 'nocase') and on MySQL
 # and MariaDB, on a domain with no tenant and no host or trusted scope, for
 # =, <>, IN, ranges, BETWEEN and prefix/substring/suffix matches, under NOT
 # too. Required filters on non-text columns compare natively and are never
-# refused as identity columns (item 49 is not extended to them). Caller
-# filters keep the collation (item 55). Expected values are PostgreSQL's.
+# Refused as identity columns ( is not extended to them). Caller
+# Filters keep the collation. Expected values are PostgreSQL's.
 # The same holds when the column's declared type is a name Selecto does not
-# know (R16): the stored type decides.
+# know: the stored type decides.
 my $x = 'Selecto::Expression';
 sub outcome {
     my ($code) = @_;
@@ -78,14 +78,14 @@ sub run_cases {
         return outcome(sub { [map { $_->[0] } @{$engine->all($query)->{rows}}] });
     };
     is($ids->($_->[1]), "ok $_->[2]", "$label: required $_->[0] on VARCHAR compares bytes") for @text;
-    # R16: a declared type Selecto does not know (email, tenant_code) on a
+    # a declared type Selecto does not know (email, tenant_code) on a
     # VARCHAR column never falls back to the collated compare.
     for my $type (qw(email tenant_code)) {
         is($ids->($_->[1], undef, $type), "ok $_->[2]", "$label: required $_->[0] on a VARCHAR declared $type compares bytes") for @text;
     }
     is($ids->($_->[1]), "ok $_->[2]", "$label: required $_->[0] compares natively") for @other;
     is($ids->(undef, $x->starts_with('k', 't1')), "ok $caller_want", "$label: a caller prefix keeps the collation");
-    # R3 clarification 2: a native compare only for a literal the stored type
+    # a native compare only for a literal the stored type
     # holds exactly; a lossy or non-canonical one is refused, never rounded.
     for my $case (@lossy) {
         my ($name, $required, $want) = @$case;
@@ -127,7 +127,7 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
     $dbh->do('DROP TABLE IF EXISTS selecto_rfe');
     # MySQL compares a numeric column with a string as doubles: BIGINT and
     # wide DECIMAL values beyond 2^53 would match their neighbours. Accepted
-    # literals are bound with an exact cast (R3 clarification 2).
+    # literals are bound with an exact cast.
     $dbh->do('DROP TABLE IF EXISTS selecto_rfe_wide');
     $dbh->do('CREATE TABLE selecto_rfe_wide (id INT PRIMARY KEY, big BIGINT, wide DECIMAL(30,2), u BIGINT UNSIGNED) ENGINE=InnoDB');
     $dbh->do(q{INSERT INTO selecto_rfe_wide VALUES (1, 9007199254740993, 1234567890123456789012345678.91, 18446744073709551615),

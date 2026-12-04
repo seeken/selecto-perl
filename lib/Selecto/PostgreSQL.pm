@@ -34,7 +34,7 @@ has canonical_sql => 0;
 # Each compiled statement's outermost SELECT list: see Canonical values in SQL.
 Hash::Util::FieldHash::fieldhash( my %PROJECTION );
 
-# Accepted and ignored since 0.5.0: relations resolve through the
+# Accepted and ignored since 0.6.0: relations resolve through the
 # connection's search_path, temporary relations included, and no read checks
 # the catalog. See ATTRIBUTES.
 has temporary_relations => 0;
@@ -46,7 +46,7 @@ sub new {
     my ( $class, @args ) = @_;
     my $self = $class->SUPER::new(@args);
 
-    # Removed in 0.5.0. Refused rather than ignored: a host that declared a
+    # Unsupported in 0.6.0. Refused rather than ignored: a host that declared a
     # schema off its search_path would otherwise read a namesake on the path.
     Selecto::Error->throw( 'invalid_adapter',
         q{the schemas option was removed: put the schemas on the connection's }
@@ -2457,8 +2457,7 @@ sub _insert_scope_failure {
 }
 
 # Reads. With no transaction open, a generated read is one autocommit
-# statement: no READ ONLY and no transaction of its own (user ruling of
-# 2026-11-20, which narrows the earlier one), so a view or function of the
+# statement: no READ ONLY and no transaction of its own, so a view or function of the
 # host's that writes is committed, as it is for the host's own SELECT. A
 # hand-built read keeps a READ ONLY transaction of its own, rolled back: that
 # is what refuses a hand-built write (25006), and nothing it changes outlasts
@@ -2600,7 +2599,7 @@ sub _generated {
 sub _identity_correlation_sql { return "$_[1] IS NOT DISTINCT FROM $_[2]"; }
 
 # In the host's transaction nothing stops a write, so a hand-built read that would
-# write refuses by its words first (R73: this stops honest mistakes, not evasion):
+# write refuses by its words first (this stops honest mistakes, not evasion):
 # a data-modifying WITH, SELECT INTO, EXPLAIN ANALYZE of either. A function the
 # host wrote is the host's, as a view's is; a row lock or a sequence's next value
 # in the host's transaction is the host's to take.
@@ -2849,7 +2848,7 @@ types, which needs the session C<DateStyle> to be C<ISO>. C<1> (opt-in):
 canonical decimal, date and timestamp fields are formatted by PostgreSQL,
 always in the ISO form (see L</Canonical values in SQL (opt-in)>).
 
-=head2 Removed in 0.5.0
+=head2 Unsupported in 0.6.0
 
 C<schemas> is refused (C<invalid_adapter>): put the schemas on the
 connection's C<search_path>, or use the engine's tenant prefix.

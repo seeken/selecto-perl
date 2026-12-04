@@ -53,7 +53,7 @@ before reading it into memory. Small constant error envelopes may exceed a tiny
 successful-response ceiling. This does not bound work performed by an arbitrary
 custom handler before it returns its result.
 
-`t/api_security_round2.t` covers default SQL privacy, explicit debug permission,
+`t/api_response_privacy.t` covers default SQL privacy, explicit debug permission,
 callback failure, complete-domain permission, exact encoded byte boundaries,
 XLSX overhead, tighter engine policy and aggregate scalar request admission.
 

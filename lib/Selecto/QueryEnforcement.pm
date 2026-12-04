@@ -132,7 +132,7 @@ sub evaluate {
         my $right = $arguments->[1];
 
         # Never read a column operand as a literal, never compare two
-        # candidate columns in process (wave-3 9i).
+        # candidate columns in process.
         _not_evaluable()
           if blessed($right)
           && $right->isa('Selecto::Expression')

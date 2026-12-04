@@ -9,7 +9,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Query ();
 
-# Lesson 39: a query member reads its own relation, so the root's trusted
+# a query member reads its own relation, so the root's trusted
 # tenant boundary never reaches it through a join. Every member over a
 # tenant-scoped relation (declared CTE, recursive CTE, subquery and lateral
 # members, and the same sources built inline with with_cte,

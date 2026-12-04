@@ -12,7 +12,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# Lesson 47b: on a two-column domain (source.tenant_field tenant_id,
+# on a two-column domain (source.tenant_field tenant_id,
 # writes.scope.tenant site_id) under an engine tenant, a write that sets
 # site_id (insert, update, upsert, batch member, graph root or child, owned
 # sync, API write, action) is refused with missing_tenant_scope unless a host

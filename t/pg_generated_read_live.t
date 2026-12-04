@@ -15,7 +15,7 @@ use Selecto::Statement;
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# User ruling of 2026-11-20 (it narrows the earlier read ruling): with no
+# With no
 # transaction open, a generated read is one autocommit statement, with no
 # READ ONLY and no transaction of its own. A hand-built read keeps its READ
 # ONLY transaction, which is what refuses a hand-built write (25006). A read

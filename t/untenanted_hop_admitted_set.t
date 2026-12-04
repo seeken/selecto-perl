@@ -11,7 +11,7 @@ use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
 
-# Lessons 41b and 41f: a tenant-scoped relation reached past an untenanted
+# a tenant-scoped relation reached past an untenanted
 # (shared) hop, root(tenant) -> shared bin -> tenant notes, is bounded by
 # the root's admitted tenant set, not only by an engine tenant. Pairing is
 # per adjacent edge, so with the root bounded only by a required predicate

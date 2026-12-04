@@ -1,6 +1,6 @@
-# Beep CI
+# CI verification
 
-The complete verifier runs on disposable Beep VM guests only for a `main` push
+The complete verifier runs on disposable CI VM guests only for a `main` push
 or a manual dispatch of `main`, and checks out the event's immutable commit SHA.
 No workflow accepts pull-request events. `ci/test_workflow_policy.py` checks
 these restrictions and the dependency/checkout ordering.
@@ -19,7 +19,7 @@ It also records the exact seed set; installation fails if the seeds drift or
 any configure/build/runtime requirement is absent or version-incompatible with
 the locked providers and Perl 5.40.2 core modules. Dependencies' own test suites are
 not installed or run (`--notest`); the library's complete tests run afterward.
-Optional database drivers outside `ci/beep.json` remain outside this CI profile.
+Optional database drivers outside the CI dependency manifest remain outside this CI profile.
 
 `ci/verify` installs this closure into `SELECTO_CI_CPAN_DIR` **before** sibling
 checkout. It refuses a workspace already containing a declared sibling.
@@ -62,12 +62,12 @@ not an offline historical resolver. Then run the Python
 CI tests and install into a **fresh** scratch CPAN directory with `ci/deps.py`.
 Dynamic configure requirements or platform-specific requirements missing from
 metadata fail against the local mirror; add the corresponding exact archive
-to `ci/deps.txt`, regenerate, and repeat. Verify on Linux Beep as well as any
+to `ci/deps.txt`, regenerate, and repeat. Verify on Linux CI as well as any
 local platform before accepting a refresh. Never fall back to an online install.
 
-## Checkout and the Beep isolation boundary
+## Checkout and the CI isolation boundary
 
-`ci/beep.json` declares sibling sources and paths. The certification runner
+the CI dependency manifest declares sibling sources and paths. The certification runner
 follows the latest `main` at CI time to break the mutual SHA-pin cycle; its
 resolved commit is recorded and checked throughout that job. Other sibling
 references remain immutable commits. Private references use only the
@@ -127,7 +127,7 @@ service that never gives the verification guest the token/job tar, and an
 unprivileged verification job without passwordless sudo after native
 prerequisite setup. Dropping sudo alone is insufficient while the extracted
 token remains runner-owned. These runner changes are outside this repository
-and are not implemented here. A Linux Beep VM run must still confirm the new
+and are not implemented here. A Linux CI VM run must still confirm the new
 uid boundary, cleanup, permission checks and native XS/DBD builds. A shared
 writable cache is not an isolation boundary.
 

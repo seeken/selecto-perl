@@ -518,8 +518,7 @@ Selecto::Write::FieldValidators - bounded legacy write validator translation
 =head1 DESCRIPTION
 
 Application Domains use field-local C<rules>, as described in
-F<docs/field-rules-authoring.md> and the
-L<protocol authoring guide|https://github.com/seeken/selecto-protocol/blob/main/docs/data-rules-authoring.md>.
+F<docs/field-rules-authoring.md>.
 The Domain loader lowers supported deprecated C<validators> into the same
 candidate rules and refuses unsupported aliases, including duplicate length
 options. Unchanged invalid candidate fields can block an update. The methods

@@ -194,7 +194,7 @@ SKIP: {
         is($outcome->(sub { $ids->($ed, $ed->query->select('id')) }), $want, "a required <> on a citext domain chain ($table): $want");
     }
 
-    # Review of 740f540: a member output written as a value expression of a
+    # a member output written as a value expression of a
     # citext column, ("s0"."tag") AS "t2", in a CTE or a lateral, and a
     # computed column that passes a citext column through, keep citext's
     # operators, as a caller filter and as a host required predicate. An

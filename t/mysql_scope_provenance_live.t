@@ -11,13 +11,13 @@ use Selecto::Expression;
 use Selecto::QueryEnforcement ();
 use Selecto::Write ();
 
-# Round-3 review R18 R24 R25 R26 on MySQL and MariaDB:
-# - R24: query-member filters (CTE and lateral members) are host scope:
+# Scoped SQL regression coverage:
+# - query-member filters (CTE and lateral members) are host scope:
 #   text ranges and prefixes compare bytes, TIMESTAMP compares by epoch and a
 #   text match on a TIMESTAMP is refused;
-# - R25: a write's scope is its scope predicate and query enforcement; the
+# - a write's scope is its scope predicate and query enforcement; the
 #   caller's own predicate on the same column keeps the server's collation;
-# - R26/R18: a column declared integer over VARCHAR storage (decided from
+# -/a column declared integer over VARCHAR storage (decided from
 #   the catalog of its own relation) compares the canonical integer text by
 #   bytes, and other scope compares on it are refused; a same-named column
 #   of another type elsewhere changes nothing;
@@ -52,7 +52,7 @@ for my $backend (@backends) {
     my $dbh = $connect->();
     my $adapter = sub { Selecto->adapter($name => (dbh => $dbh)) };
 
-    # R24
+    #
     $dbh->do('DROP TABLE IF EXISTS ' . join(', ', qw(ssp_root ssp_mem)));
     $dbh->do('CREATE TABLE ssp_root (id INT PRIMARY KEY, k VARCHAR(8)) ENGINE=InnoDB');
     $dbh->do(q{INSERT INTO ssp_root VALUES (1, 'x')});
@@ -82,7 +82,7 @@ for my $backend (@backends) {
         }
     }
 
-    # R25
+    #
     my $writes = Selecto::Domain->parse({schema_version => 1, name => 'Writes', source => relation('ssp_w', id => 'integer', k => 'string', note => 'string'),
         schemas => {}, joins => {}, writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
             fields => {note => {updatable => 1}}}});
@@ -115,7 +115,7 @@ for my $backend (@backends) {
         unlike($preview->{sql}, qr/COLLATION/, "$name: decided by the catalog, not COLLATION()");
     }
 
-    # R26 and R18
+    # and
     $dbh->do('DROP TABLE IF EXISTS ' . join(', ', qw(ssp_codes ssp_ints)));
     $dbh->do('CREATE TABLE ssp_codes (id INT PRIMARY KEY, code VARCHAR(8), note VARCHAR(8)) ENGINE=InnoDB');
     $dbh->do(q{INSERT INTO ssp_codes VALUES (1, '1', 'n'), (2, '01', 'n'), (3, ' 1', 'n'), (4, '1x', 'n'), (5, '1 ', 'n'), (6, '5', 'n')});

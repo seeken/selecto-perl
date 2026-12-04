@@ -12,14 +12,14 @@ use Selecto::PostgreSQL ();
 use lib 't/lib';
 use TestPostgreSQL ();
 
-# R63: PREPARE and DEALLOCATE work from plpgsql and survive ROLLBACK, so a named
+# PREPARE and DEALLOCATE work from plpgsql and survive ROLLBACK, so a named
 # statement can be swapped by code running in the session. Selecto's guard,
 # snapshot and post-image statements are prepared afresh each time, and DBD::Pg
 # names a statement only on the second execution of one handle
 # (pg_switch_prepared), so they run unnamed. This pins that: if a guard ever
 # moves to a reused handle, it fails here. (A pin: this held before it was written, so
 # it passes with or without any later fix.)
-# R63 was withdrawn by the user on 2026-11-20: named statements are allowed
+# was withdrawn by the user on 2026-11-20: named statements are allowed
 # again. Nothing here changed with that: a fresh handle per call is still how
 # these statements run, so this now pins what the adapter does, not a rule.
 plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless ($ENV{SELECTO_PERL_TEST_POSTGRES_URL} // '') ne '';
