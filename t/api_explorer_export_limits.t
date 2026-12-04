@@ -1,0 +1,90 @@
+use 5.034;
+use strict;
+use warnings;
+use Test::More;
+use DBI;
+use JSON::PP ();
+use Selecto;
+use Selecto::API::Explorer;
+use Selecto::Limits;
+
+plan skip_all => 'DBD::SQLite unavailable' unless eval { require DBD::SQLite; 1 };
+my $json = JSON::PP->new->utf8->canonical;
+my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError=>1, PrintError=>0});
+$db->do('CREATE TABLE export_rows (id INTEGER PRIMARY KEY, x TEXT, y TEXT)');
+$db->do('INSERT INTO export_rows VALUES (?,?,?)', undef, $_, "x$_", "y$_") for 1..24;
+my $domain = Selecto::Domain->new(name=>'Export rows', table=>'export_rows', primary_key=>'id',
+    fields=>{id=>'integer', x=>'string', y=>'string'});
+my $engine = Selecto::Engine->new(domain=>$domain, adapter=>Selecto->adapter(sqlite=>dbh=>$db));
+sub explorer {
+    Selecto::API::Explorer->new(base_path=>'/bounded', id=>'bounded', publication=>'test',
+        clock=>'2026-12-03T12:00:00Z', @_);
+}
+sub export_request {
+    my ($host, $shape, $accept, $select, $groups, $read_engine) = @_;
+    $read_engine //= $engine;
+    my $features = $json->decode($host->request($read_engine, {method=>'GET', path=>'/bounded/explorer-features'})->{body});
+    return $host->request($read_engine, {method=>'POST', path=>'/bounded/explorer-query',
+        content_type=>'application/json', accept=>$accept,
+        body=>{format=>'selecto.explorer-query', format_version=>1,
+            domain=>{fingerprint=>$features->{domain}{fingerprint}}, features=>{revision=>$features->{revision}},
+            query=>{select=>$select, (@$groups ? (group_by=>$groups) : ()),
+                export=>{all_rows=>JSON::PP::true, shape=>$shape}}}});
+}
+my @formats = ('application/json', 'text/csv', 'text/tab-separated-values');
+push @formats, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    if eval { require Excel::Writer::XLSX; 1 };
+subtest 'acf_b3780a274de976e50e7d68df481d63c1: public sparse grid admission' => sub {
+    for my $format (@formats) {
+        my $small = explorer(limits=>{max_result_cells=>50});
+        my $r = export_request($small, 'grid', $format, ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y']);
+        is $r->{status}, 422, "$format refuses 24 sparse groups expanding to 600 cells";
+        is((($r->{content_type} // '') =~ /json/ ? $json->decode($r->{body})->{error}{code} : undef),
+            'export_limit_exceeded', 'explicit export refusal');
+        my $exact = explorer(limits=>{max_result_cells=>600});
+        is export_request($exact, 'grid', $format, ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y'])->{status},
+            200, "$format accepts exact expanded cell boundary";
+        my $over = explorer(limits=>{max_result_cells=>599});
+        is export_request($over, 'grid', $format, ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y'])->{status},
+            422, "$format refuses one cell over";
+        my $rows = explorer(limits=>{max_result_cells=>47});
+        is export_request($rows, 'rows', $format, ['id','x'], [])->{status}, 422, "$format row exports also admit cells";
+        my $grouped = explorer(limits=>{max_result_cells=>71});
+        is export_request($grouped, 'rows', $format, ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y'])->{status},
+            422, "$format grouped row exports also admit cells";
+        my $row_cap = explorer(limits=>{max_export_rows=>23});
+        is export_request($row_cap, 'grid', $format, ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y'])->{status},
+            422, "$format expanded rows obey export cap";
+    }
+};
+subtest 'engine budget is retained through grid shaping' => sub {
+    my $tight = $engine->with_limits(Selecto::Limits->new(max_total_cells=>599));
+    my $r = export_request(explorer(), 'grid', 'application/json',
+        ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y'], $tight);
+    is $r->{status}, 422, 'tighter engine cell budget cannot be lost at export';
+};
+subtest 'JSON envelope exact byte and preallocation node admission' => sub {
+    # Isolate export encoding from the handler's independently bounded response.
+    my $plan = {export=>{shape=>'grid'}, groups=>[{id=>'x',index=>0,type=>'string',kind=>'field'},{id=>'y',index=>1,type=>'string',kind=>'field'}],
+        columns=>[{id=>'x',role=>'group'},{id=>'y',role=>'group'},{id=>'n',role=>'aggregate'}]};
+    my $result = {rows=>[], merged=>[map {{keys=>["x$_", "y$_"],aggregates=>{n=>1}}} 1..4]};
+    my $ordinary = explorer()->_export_response($plan, $result, 'json');
+    my $bytes = length($ordinary->{body});
+    is explorer(engine_limits=>Selecto::Limits->new(max_response_bytes=>$bytes))
+        ->_export_response($plan, $result, 'json')->{body}, $ordinary->{body}, 'exact encoded bytes accepted';
+    my $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_response_bytes=>$bytes-1))
+        ->_export_response($plan, $result, 'json'); 1 };
+    ok !$ok, 'one encoded byte over refused';
+    is ref($@) && $@->code, 'api_result_limit_exceeded', 'JSON response policy refuses';
+    # Envelope 5 + 5 column leaves + 4 row arrays + 20 cells = 34 nodes.
+    is explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>34))
+        ->_export_response($plan, $result, 'json')->{status}, 200, 'exact expanded nodes accepted';
+    $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>33))
+        ->_export_response($plan, $result, 'json'); 1 };
+    ok !$ok, 'expanded matrix admitted against nodes before allocation';
+    is ref($@) && $@->code, 'export_limit_exceeded', 'dimension admission refuses';
+    $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_total_cells=>19))
+        ->_export_response($plan, $result, 'csv'); 1 };
+    ok !$ok, 'shared total cell budget also bounds expansion';
+};
+done_testing;

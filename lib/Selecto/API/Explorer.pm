@@ -17,6 +17,7 @@ use Selecto::API::EngineHandler   ();
 use Selecto::API::RemoteQuery     ();
 use Selecto::API::NestedDetail    ();
 use Selecto::API::ResultFormatter ();
+use Selecto::API::ResponsePolicy  ();
 use Selecto::DateShortcut         ();
 use Selecto::Error                ();
 use Selecto::Identifier           ();
@@ -988,7 +989,8 @@ sub execute_prepared ( $self, $prepared ) {
       ? { request_id => $body->{request_id} }
       : {};
     $meta->{as_of} = $plan->{as_of} if exists $plan->{as_of};
-    return $self->_export_response( $plan, $result, $format )
+    return $self->_export_response( $plan, $result, $format,
+        $self->engine_limits->intersect($engine->limits) )
       if $plan->{export};
     my $data = {
         format         => 'selecto.explorer-query-result',
@@ -2971,7 +2973,7 @@ sub _guarded_export ( $self, $context, $plan, $format, $request ) {
     my $run = sub {
         my $response = eval {
             $self->_export_response( $plan, $self->_execute( $context, $plan ),
-                $format );
+                $format, $self->engine_limits->intersect($context->{engine}->limits) );
         };
         return $response // $self->_error_response( $@, $request );
     };
@@ -2981,35 +2983,42 @@ sub _guarded_export ( $self, $context, $plan, $format, $request ) {
     return $response;
 }
 
-sub _export_response ( $self, $plan, $result, $format ) {
+sub _export_response ( $self, $plan, $result, $format, $limits = undef ) {
+    $limits = $self->engine_limits->intersect($limits // $self->engine_limits);
     my ( $columns, $rows ) =
       ( [ map { $_->{id} } @{ $plan->{columns} } ], $result->{rows} );
-    $rows =
-      [ map { ref($_) eq 'HASH' ? [ my @r = @$_{@$columns} ] : $_ } @$rows ];
-    ( $columns, $rows ) = _grid( $plan, $result )
-      if $plan->{export}{shape} eq 'grid';
-    _reject('export_limit_exceeded')
-      if @$rows > $self->limits->{max_export_rows};
+    if ( $plan->{export}{shape} eq 'grid' ) {
+        ( $columns, $rows ) = $self->_grid( $plan, $result, $limits );
+    }
+    else {
+        $self->_admit_export_dimensions( scalar(@$rows), scalar(@$columns), $limits );
+        $rows = [ map { ref($_) eq 'HASH' ? [ my @r = @$_{@$columns} ] : $_ } @$rows ];
+    }
     my $specification = Selecto::API::ResultFormatter->specification($format);
-    my $body =
-      $format eq 'json'
-      ? Selecto::API::canonical_json(
-        {
+    my $body;
+    if ( $format eq 'json' ) {
+        my $envelope = {
             data => {
                 columns => $columns,
                 rows    => _numify_rows( $plan, $rows, $columns )
             },
             ok => JSON::PP::true
-        }
-      )
-      : Selecto::API::ResultFormatter->encode_result(
+        };
+        Selecto::API::ResponsePolicy->check_json($envelope, $limits);
+        $body = Selecto::API::canonical_json($envelope);
+        $limits->check_bytes('max_response_bytes', $body,
+            'api_result_limit_exceeded', 'encoded export bytes');
+    }
+    else {
+        $body = Selecto::API::ResultFormatter->encode_result(
         $format,
         {
             columns => $columns,
             rows    => _numify_rows( $plan, $rows, $columns )
         },
-        limits => $self->engine_limits
-      );
+        limits => $limits
+        );
+    }
     my $filename = ( $self->id =~ s/[^A-Za-z0-9_.-]+/_/gr ) . '.'
       . $specification->{extension};
     return {
@@ -3027,7 +3036,21 @@ sub _export_response ( $self, $plan, $result, $format ) {
 
 # One row per first-key value, one column per second-key value (in group
 # order), each cell the aggregate or null.
-sub _grid ( $plan, $result ) {
+sub _admit_export_dimensions ( $self, $rows, $columns, $limits ) {
+    my $cells = $rows * $columns;
+    _reject('export_limit_exceeded')
+      if $rows > $self->limits->{max_export_rows}
+      || $cells > $self->limits->{max_result_cells};
+    $limits->check_count('max_total_cells', $cells,
+        'export_limit_exceeded', 'Export cells');
+    # JSON envelope, columns and row arrays as well as scalar cell slots.
+    # This lower bound also admits non-JSON shapes before copying/formatting;
+    # the formatter checks the complete tree, including nested cell contents.
+    $limits->check_count('max_response_nodes', 5 + $columns + $rows + $cells,
+        'export_limit_exceeded', 'Export nodes');
+}
+
+sub _grid ( $self, $plan, $result, $limits ) {
     my ( $first, $second ) = @{ $plan->{groups} };
     my ($measure) = grep { $_->{role} eq 'aggregate' } @{ $plan->{columns} };
     my ( @firsts, %first_seen, @seconds, %cells );
@@ -3047,6 +3070,7 @@ sub _grid ( $plan, $result ) {
           { $text->($y) . ( defined($y)     ? 'v' : 'n' ) } =
           $item->{aggregates}{ $measure->{id} };
     }
+    $self->_admit_export_dimensions(scalar(@firsts), scalar(@seconds) + 1, $limits);
     @seconds = sort { _compare_key( $second, $a, $b ) } @seconds;
     my @columns = ( $first->{id}, map { $text->($_) } @seconds );
     my @rows    = map {
@@ -3422,6 +3446,10 @@ Temporal values use canonical wire identity independently of SQL binding
 spelling. C<max_buckets> bounds value slots including Other, before multiplying
 by measures; totals use no slots. C<max_result_cells> bounds page rows times
 the expanded width, including row keys and totals (all rows for export).
+Grid export admits the complete Cartesian dimensions against the export row,
+cell and response node limits before allocating its dense rows. Every export
+shape obeys these limits; JSON additionally admits the full envelope and exact
+encoded bytes. The tighter host and engine resource policy wins.
 
 C<query.subtotal_position> is C<before> or C<after> with rollup/cube/sets.
 C<before> matches native subtotal order and NULL handling. Omission and C<after>
