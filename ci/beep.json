@@ -44,7 +44,17 @@
         "both live drivers are required",
         "both DBI drivers are required",
         "DBD::ODBC is not installed",
-        "DBD::MariaDB is not installed"
+        "DBD::MariaDB is not installed",
+        "SELECTO_PERL_TEST_MYSQL_URL is not configured",
+        "SELECTO_PERL_TEST_MYSQL_URL is not set",
+        "SELECTO_PERL_TEST_MARIADB_URL is not configured",
+        "SELECTO_PERL_TEST_MARIADB_URL is not set",
+        "no MySQL or MariaDB test database",
+        "no MySQL adapter without a handle",
+        "DuckDB unavailable",
+        "DuckDB driver unavailable",
+        "PostgreSQL has no integer = text comparison",
+        "driver has no pipeline capability selection"
       ]
     },
     "distribution-configure": {},
@@ -56,7 +66,17 @@
         "both live drivers are required",
         "both DBI drivers are required",
         "DBD::ODBC is not installed",
-        "DBD::MariaDB is not installed"
+        "DBD::MariaDB is not installed",
+        "SELECTO_PERL_TEST_MYSQL_URL is not configured",
+        "SELECTO_PERL_TEST_MYSQL_URL is not set",
+        "SELECTO_PERL_TEST_MARIADB_URL is not configured",
+        "SELECTO_PERL_TEST_MARIADB_URL is not set",
+        "no MySQL or MariaDB test database",
+        "no MySQL adapter without a handle",
+        "DuckDB unavailable",
+        "DuckDB driver unavailable",
+        "PostgreSQL has no integer = text comparison",
+        "driver has no pipeline capability selection"
       ]
     },
     "diagnostics": {},

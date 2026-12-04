@@ -132,7 +132,17 @@ def main():
         status = 'coverage_floor_failed'
     skip_lines = [line for line in output.splitlines() if skip_reason(line) is not None]
     allowed = rule.get('allowed_skip_reasons', [])
-    required_skips = sum(not any(skip_reason(line).lower() == reason.lower() for reason in allowed) for line in skip_lines)
+    required_lines = [line for line in skip_lines
+                      if not any(skip_reason(line).lower() == reason.lower() for reason in allowed)]
+    required_skips = len(required_lines)
+    # Skip reasons are test-authored strings, not assertion output: report the
+    # distinct ones (bounded) so a coverage failure says what was skipped.
+    reason_counts = {}
+    for line in required_lines:
+        reason = skip_reason(line)[:160]
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    required_reasons = [{'reason': reason, 'count': count}
+                        for reason, count in sorted(reason_counts.items(), key=lambda item: (-item[1], item[0]))[:40]]
     if status == 'passed' and rule.get('require_no_skips') and required_skips:
         status = 'required_coverage_skipped'
     report = {'stage': stage, 'status': status, 'exit_code': code,
@@ -141,6 +151,7 @@ def main():
               'harness_file_skips': sum(bool(FILE_SKIP.match(line)) for line in skip_lines),
               'skip_categories': skips,
               'required_skip_directives': required_skips,
+              'required_skip_reasons': required_reasons,
               'failed_tap_files': failed_tap_files(output),
               'minimum_tests': floor, 'require_no_skips': bool(rule.get('require_no_skips'))}
     (evidence / (stage.replace(':', '-') + '.json')).write_text(json.dumps(report, indent=2) + '\n')
