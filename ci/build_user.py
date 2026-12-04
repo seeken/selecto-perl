@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pwd
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -21,11 +22,13 @@ def install_command(perl, prefix, mirror, files):
 
 def stop_user(user):
     # Real and effective uid, including descendants that called setsid().
-    for option in ('-u', '-U'):
-        result = subprocess.run(['pkill', '-KILL', option, user], check=False)
-        if result.returncode not in (0, 1):
-            raise RuntimeError('cannot terminate dependency builders')
+    # Repeat the kill sweep while processes remain, so a racing fork loop
+    # cannot survive the first snapshot. Bound retries and fail closed.
     for _ in range(50):
+        for option in ('-u', '-U'):
+            result = subprocess.run(['pkill', '-KILL', option, user], check=False)
+            if result.returncode not in (0, 1):
+                raise RuntimeError('cannot terminate dependency builders')
         statuses = [subprocess.run(['pgrep', option, user], stdout=subprocess.DEVNULL,
                                    check=False).returncode for option in ('-u', '-U')]
         if statuses == [1, 1]:
@@ -39,6 +42,9 @@ def stop_user(user):
 def publish(source, destination):
     # Never follow a builder-created link as root, or publish an escaping link.
     for path in source.rglob('*'):
+        mode = path.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            raise ValueError('installed dependency has a special file')
         if path.is_symlink() and (path.readlink().is_absolute()
                                   or not path.resolve().is_relative_to(source.resolve())):
             raise ValueError('installed dependency has an escaping symlink')
@@ -55,10 +61,10 @@ def publish(source, destination):
         for path in [target, *target.rglob('*')] if target.is_dir() else [target]:
             os.chown(path, 0, 0, follow_symlinks=False)
             if not path.is_symlink():
-                path.chmod(path.stat().st_mode & ~0o022)
+                path.chmod(path.stat().st_mode & ~0o6022)
 
 
-def check_boundary(user):
+def check_boundary(user, perl):
     # Fail closed if the guest changes its credential/device permissions.
     for path, access in [('/run/selecto-ci/creds', '-r'),
                          ('/run/selecto-ci/creds', '-x'),
@@ -67,6 +73,16 @@ def check_boundary(user):
         if not Path(path).exists():
             raise ValueError('expected guest credential boundary absent')
         subprocess.run(['sudo', '-n', '-u', user, '--', 'test', '!', access, path], check=True)
+
+    # The SDK may live under a runner home that the build uid cannot traverse.
+    # Check actual execution too: test -x alone misses a broken interpreter.
+    try:
+        subprocess.run(['sudo', '-n', '-u', user, '--', 'test', '-x', perl], check=True)
+        subprocess.run(['sudo', '-n', '-u', user, '--', perl, '-e', 'exit 0'],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError('dependency build user cannot execute mise Perl; '
+                           'make the SDK path traversable and executable') from error
 
 
 def build(perl, prefix, mirror, seeds):
@@ -80,7 +96,7 @@ def build(perl, prefix, mirror, seeds):
                         '--shell', '/usr/sbin/nologin', user], check=True)
         try:
             uid = pwd.getpwnam(user).pw_uid
-            check_boundary(user)
+            check_boundary(user, perl)
             local = work / 'mirror'
             shutil.copytree(mirror, local)
             local.chmod(0o755)

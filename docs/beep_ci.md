@@ -84,16 +84,19 @@ Git configuration by this verifier.
 existing sudo permission to run `ci/build_user.py`, which creates a fresh system
 user with its own group, no login shell and no sudo grants. It verifies that
 this uid cannot read/traverse the credentials directory, read the token, or
-read the virtio job disk, then runs the locked installer with `env -i` and
+read the virtio job disk. It also verifies that the uid can execute the mise
+Perl SDK, then runs the locked installer with `env -i` and
 `setpriv --no-new-privs`. Only a copy of the locked mirror, a fresh build HOME,
 temporary directory and install prefix are supplied. Builders never run as
 `runner`. The workflow's own `sudo apt-get` preparation still runs as `runner`.
 
 Before dependency preparation returns, the root supervisor kills **every**
 process with the builder's real or effective uid (including processes that
-called `setsid`), asserts none remain, and copies the installed output into
-root-owned directories with group/other writes disabled. It refuses escaping
-symlinks, removes the throwaway user, and fails closed on cleanup errors. No
+called `setsid`), repeating the uid sweep up to 50 times. It asserts none
+remain and copies the installed output into
+root-owned directories with setuid/setgid and group/other writes disabled. It
+refuses special files (including FIFOs) and escaping symlinks, removes the
+throwaway user, and fails closed on cleanup errors. No
 checkout follows a failed dependency stage. Separately, `ci/run.py` kills each
 stage's process group on success, failure, timeout, output limit or an exception;
 this covers descendants that remain in that group. The uid sweep is the build
@@ -101,6 +104,11 @@ boundary for descendants that leave it. Local macOS `ci/deps.py` verification
 uses the same lock, mirror, environment allowlist and seed arguments without
 creating a Linux user. Unit tests dry-run the Linux supervisor; they do not prove
 the real guest permissions, sudo policy, uid cleanup or Linux XS builds.
+
+The throwaway uid isolates build-time code only. Installed modules are later
+loaded and executed by tests and tools as `runner`, which has passwordless sudo
+and access to the attached job disk. Publication does not sandbox that later
+module execution.
 
 **Runner work remains:** `selecto-ci/images/vm/selecto-ci-guest` extracts the job
 tar from `/dev/disk/by-id/virtio-selecto-ci-job`, then leaves that read-only disk

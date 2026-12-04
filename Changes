@@ -1,6 +1,15 @@
 Revision history for Selecto
 
 0.5.0  Not Released - breaking native builder contract 1.0.0
+    - Lock the CI CPAN dependency closure and verify archive hashes before
+      private source checkout. Build in a disposable uid, verify SDK execution,
+      bound repeated process cleanup, and publish only regular files,
+      directories and contained symlinks without setuid/setgid or shared writes.
+      Installed modules later execute as the privileged CI runner.
+    - Admit Explorer grid exports against expanded dense cells, rows and engine
+      node/cell budgets before allocation, using hash-based key de-duplication.
+      Row exports retain max_export_rows and engine budgets without applying
+      the grid max_result_cells ceiling; node admission matches each format.
     - PostgreSQL query budgets never change the session's statement_timeout.
       With AutoCommit on and no transaction open, Selecto::QueryBudget opens a
       transaction of its own (BEGIN with the transaction-scoped timeout, one

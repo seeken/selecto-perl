@@ -48,10 +48,10 @@ subtest 'acf_b3780a274de976e50e7d68df481d63c1: public sparse grid admission' => 
         is export_request($over, 'grid', $format, ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y'])->{status},
             422, "$format refuses one cell over";
         my $rows = explorer(limits=>{max_result_cells=>47});
-        is export_request($rows, 'rows', $format, ['id','x'], [])->{status}, 422, "$format row exports also admit cells";
+        is export_request($rows, 'rows', $format, ['id','x'], [])->{status}, 200, "$format row exports ignore grid cell ceiling";
         my $grouped = explorer(limits=>{max_result_cells=>71});
         is export_request($grouped, 'rows', $format, ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y'])->{status},
-            422, "$format grouped row exports also admit cells";
+            200, "$format grouped row exports ignore grid cell ceiling";
         my $row_cap = explorer(limits=>{max_export_rows=>23});
         is export_request($row_cap, 'grid', $format, ['x','y',{aggregate=>'count',alias=>'n'}], ['x','y'])->{status},
             422, "$format expanded rows obey export cap";
@@ -83,8 +83,70 @@ subtest 'JSON envelope exact byte and preallocation node admission' => sub {
         ->_export_response($plan, $result, 'json'); 1 };
     ok !$ok, 'expanded matrix admitted against nodes before allocation';
     is ref($@) && $@->code, 'export_limit_exceeded', 'dimension admission refuses';
+    for my $format (grep { $_ ne 'json' } qw(json csv tsv xlsx)) {
+        next if $format eq 'xlsx' && !Selecto::API::ResultFormatter->capabilities->{xlsx};
+        for my $shape ('rows', 'grid') {
+            my $export_plan = {%$plan, export=>{shape=>$shape}};
+            my $export_result = {%$result, rows=>[map {['x', 'y', 1]} 1..4]};
+            # Non-JSON tree is {columns, rows}: grid 3+5+4+20=32,
+            # rows 3+3+4+12=22. Both last two valid nodes must be admitted.
+            my $nodes = $shape eq 'grid' ? 32 : 22;
+            for my $ceiling ($nodes, $nodes+1) {
+                is explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>$ceiling))
+                    ->_export_response($export_plan, $export_result, $format)->{status},
+                    200, "$format $shape accepts node ceiling $ceiling";
+            }
+            my $accepted = eval { explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>$nodes-1))
+                ->_export_response($export_plan, $export_result, $format); 1 };
+            ok !$accepted, "$format $shape refuses one node over";
+            is ref($@) && $@->code, 'export_limit_exceeded', 'dimension admission refuses';
+        }
+    }
     $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_total_cells=>19))
         ->_export_response($plan, $result, 'csv'); 1 };
     ok !$ok, 'shared total cell budget also bounds expansion';
+};
+subtest 'hash de-duplication and early sparse-grid admission' => sub {
+    my $plan = {export=>{shape=>'grid'}, groups=>[
+        {id=>'x',index=>0,type=>'string',kind=>'field'},
+        {id=>'y',index=>1,type=>'string',kind=>'field'}],
+        columns=>[{id=>'x',role=>'group'},{id=>'y',role=>'group'},{id=>'n',role=>'aggregate'}]};
+    my $result = {rows=>[], merged=>[map {{keys=>["x$_", "y$_"],aggregates=>{n=>1}}} 1..40]};
+    my $compare = \&Selecto::API::Explorer::_compare_key;
+    my $comparisons = 0;
+    no warnings 'redefine';
+    local *Selecto::API::Explorer::_compare_key = sub { $comparisons++; $compare->(@_) };
+    my $response = explorer()->_export_response($plan, $result, 'json');
+    is $response->{status}, 200, 'distinct diagonal grid admitted';
+    cmp_ok $comparisons, '<', 400, 'key comparisons are for sorting, not quadratic de-duplication';
+    my $data = $json->decode($response->{body})->{data};
+    is scalar(@{$data->{columns}}), 41, 'one column per distinct second key';
+    push @{$result->{merged}}, {keys=>['x1', 'y1'], aggregates=>{n=>2}};
+    my $duplicate = $json->decode(explorer()->_export_response($plan, $result, 'json')->{body})->{data};
+    is scalar(@{$duplicate->{columns}}), 41, 'repeated second key adds no column';
+    is $duplicate->{rows}[0][1], 2, 'duplicate cell uses the last aggregate';
+    $comparisons = 0;
+    my $ok = eval { explorer(limits=>{max_result_cells=>50})->_export_response($plan, $result, 'json'); 1 };
+    ok !$ok, 'sparse counts refuse dense overflow';
+    is ref($@) && $@->code, 'export_limit_exceeded', 'explicit grid admission error';
+    is $comparisons, 0, 'refusal precedes all key comparisons';
+};
+subtest 'default row exports reach the advertised row limit' => sub {
+    $db->do('INSERT INTO export_rows VALUES (?,?,?)', undef, $_, "x$_", "y$_") for 25..6000;
+    # XLSX's independent temporary-byte reservation also limits large exports.
+    # Exercise the default row contract in the non-spooling formats.
+    for my $format (grep { $_ !~ /spreadsheetml/ } @formats) {
+        my $response = export_request(explorer(), 'rows', $format, ['id','x'], []);
+        is $response->{status}, 200, "$format accepts 6000 rows by two columns with default limits"
+            or diag $response->{body};
+        if ($format eq 'application/json') {
+            is scalar(@{$json->decode($response->{body})->{data}{rows}}), 6000, 'all rows exported';
+        }
+        is export_request(explorer(limits=>{max_export_rows=>5999}), 'rows', $format, ['id','x'], [])->{status},
+            422, "$format still enforces the row ceiling";
+        my $tight = $engine->with_limits(Selecto::Limits->new(max_total_cells=>11999));
+        is export_request(explorer(), 'rows', $format, ['id','x'], [], $tight)->{status},
+            422, "$format still enforces the engine cell budget";
+    }
 };
 done_testing;

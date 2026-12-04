@@ -2988,10 +2988,10 @@ sub _export_response ( $self, $plan, $result, $format, $limits = undef ) {
     my ( $columns, $rows ) =
       ( [ map { $_->{id} } @{ $plan->{columns} } ], $result->{rows} );
     if ( $plan->{export}{shape} eq 'grid' ) {
-        ( $columns, $rows ) = $self->_grid( $plan, $result, $limits );
+        ( $columns, $rows ) = $self->_grid( $plan, $result, $limits, $format );
     }
     else {
-        $self->_admit_export_dimensions( scalar(@$rows), scalar(@$columns), $limits );
+        $self->_admit_export_dimensions( scalar(@$rows), scalar(@$columns), $limits, $format, 0 );
         $rows = [ map { ref($_) eq 'HASH' ? [ my @r = @$_{@$columns} ] : $_ } @$rows ];
     }
     my $specification = Selecto::API::ResultFormatter->specification($format);
@@ -3036,24 +3036,24 @@ sub _export_response ( $self, $plan, $result, $format, $limits = undef ) {
 
 # One row per first-key value, one column per second-key value (in group
 # order), each cell the aggregate or null.
-sub _admit_export_dimensions ( $self, $rows, $columns, $limits ) {
+sub _admit_export_dimensions ( $self, $rows, $columns, $limits, $format, $grid ) {
     my $cells = $rows * $columns;
     _reject('export_limit_exceeded')
       if $rows > $self->limits->{max_export_rows}
-      || $cells > $self->limits->{max_result_cells};
+      || ( $grid && $cells > $self->limits->{max_result_cells} );
     $limits->check_count('max_total_cells', $cells,
         'export_limit_exceeded', 'Export cells');
-    # JSON envelope, columns and row arrays as well as scalar cell slots.
-    # This lower bound also admits non-JSON shapes before copying/formatting;
-    # the formatter checks the complete tree, including nested cell contents.
-    $limits->check_count('max_response_nodes', 5 + $columns + $rows + $cells,
+    # JSON adds data and ok to the formatter tree {columns, rows}. Nested
+    # cell contents are checked by the response policy or formatter afterwards.
+    my $base_nodes = $format eq 'json' ? 5 : 3;
+    $limits->check_count('max_response_nodes', $base_nodes + $columns + $rows + $cells,
         'export_limit_exceeded', 'Export nodes');
 }
 
-sub _grid ( $self, $plan, $result, $limits ) {
+sub _grid ( $self, $plan, $result, $limits, $format ) {
     my ( $first, $second ) = @{ $plan->{groups} };
     my ($measure) = grep { $_->{role} eq 'aggregate' } @{ $plan->{columns} };
-    my ( @firsts, %first_seen, @seconds, %cells );
+    my ( @firsts, %first_seen, @seconds, %second_seen, %cells );
     my $text = sub ($value) {
         !defined($value)              ? ''
           : JSON::PP::is_bool($value) ? ( $value ? 'true' : 'false' )
@@ -3063,14 +3063,19 @@ sub _grid ( $self, $plan, $result, $limits ) {
         my ( $x, $y ) = map { $item->{keys}[ $_->{index} ] } $first, $second;
         push @firsts, $x
           unless $first_seen{ $text->($x) . ( defined($x) ? 'v' : 'n' ) }++;
-        push @seconds, $y unless grep {
-            _compare_key( $second, $_, $y ) == 0 && defined($_) == defined($y)
-        } @seconds;
+        push @seconds, $y
+          unless $second_seen{ $text->($y) . ( defined($y) ? 'v' : 'n' ) }++;
+        # Distinct counts only grow. Refuse before building the rest of the
+        # sparse map, sorting keys, or allocating the dense matrix.
+        $self->_admit_export_dimensions(
+            scalar(@firsts), scalar(@seconds) + 1, $limits, $format, 1 );
         $cells{ $text->($x) . ( defined($x) ? 'v' : 'n' ) }
           { $text->($y) . ( defined($y)     ? 'v' : 'n' ) } =
           $item->{aggregates}{ $measure->{id} };
     }
-    $self->_admit_export_dimensions(scalar(@firsts), scalar(@seconds) + 1, $limits);
+
+    $self->_admit_export_dimensions(
+        scalar(@firsts), scalar(@seconds) + 1, $limits, $format, 1 );
     @seconds = sort { _compare_key( $second, $a, $b ) } @seconds;
     my @columns = ( $first->{id}, map { $text->($_) } @seconds );
     my @rows    = map {
