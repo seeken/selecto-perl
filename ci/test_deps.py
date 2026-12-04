@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Exercise lock admission, archive integrity and the restricted installer boundary."""
 import gzip
+import io
+import shutil
 import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from urllib.parse import urlparse
 from unittest.mock import patch
 
 import deps
@@ -20,6 +23,12 @@ class LockedDependencyTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve() / 'selecto-perl'
         self.root.mkdir()
+        # Never inherit the real job evidence path, even when main is mocked.
+        self.environment = patch.dict(os.environ, {
+            'SELECTO_CI_EVIDENCE_DIR': str(self.root / 'evidence'),
+            'SELECTO_CI_RUNNER_KIND': 'unit-test'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
         self.lock = json.loads((ROOT / 'ci/deps.lock.json').read_text())
         (self.root / 'ci').mkdir()
         (self.root / 'ci/beep.json').write_text(json.dumps({'sources': [
@@ -39,6 +48,15 @@ class LockedDependencyTests(unittest.TestCase):
         path.write_text(json.dumps(self.lock))
         with self.assertRaises(ValueError):
             deps.lockfile(path)
+
+    def test_main_refuses_seed_drift_before_downloading(self):
+        with patch.dict(os.environ, {'SELECTO_CI_CPAN_DIR': str(self.root / 'cpan')}), \
+                patch('sys.argv', ['deps.py']), patch.object(deps, 'ROOT', self.root), \
+                patch.object(deps, 'profile', return_value=[('0' * 64, 'synthetic')]), \
+                patch.object(deps, 'download') as download:
+            with self.assertRaisesRegex(ValueError, 'seeds drifted'):
+                deps.main()
+            download.assert_not_called()
 
     def test_hash_mismatch_aborts_before_installation(self):
         body = b'synthetic archive'
@@ -86,21 +104,50 @@ class LockedDependencyTests(unittest.TestCase):
                 finally:
                     existing.rmdir()
 
+    def test_guest_cannot_use_runner_identity_for_builds(self):
+        item = self.lock['distributions'][0]
+        for arguments in ([], ['--unprivileged']):
+            prefix = self.root / ('isolated' if arguments else 'runner')
+            with self.subTest(arguments=arguments), \
+                    patch.dict(os.environ, {'SELECTO_CI_CPAN_DIR': str(prefix), 'SELECTO_CI_RUNNER_KIND': 'vm'}), \
+                    patch('sys.argv', ['deps.py', *arguments]), patch.object(deps, 'ROOT', self.root), \
+                    patch.object(deps, 'profile', return_value=[(item['sha256'], item['url'])]), \
+                    patch.object(deps, 'validate_lock'), patch.object(deps, 'download', return_value=([], [])), \
+                    patch.object(deps, 'local_mirror'), patch.object(deps.subprocess, 'run') as run:
+                if arguments:
+                    run.return_value.returncode = 0
+                    self.assertEqual(deps.main(), 0)
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[:2], ['sudo', '-n'])
+                    self.assertIn('-I', command)
+                    self.assertIn(str(self.root / 'ci/build_user.py'), command)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'unprivileged identity'):
+                        deps.main()
+                    run.assert_not_called()
+
     def test_installer_cannot_receive_external_options_or_module_paths(self):
         prefix = self.root / 'cpan'
-        archive = self.root / 'Example.tar.gz'
-        archive.write_bytes(b'fixture')
+        files = []
+        for index in range(len(self.lock['distributions'])):
+            archive = self.root / ('Example-' + str(index) + '.tar.gz')
+            archive.write_bytes(b'fixture')
+            files.append(str(archive))
         item = self.lock['distributions'][0]
-        # Exercise main through command execution with a single synthetic archive.
-        lock = {**self.lock, 'distributions': [item]}
+        # Exercise the full lock, but only one seed is an explicit build target.
+        lock = self.lock
         with patch.dict(os.environ, {'SELECTO_CI_CPAN_DIR': str(prefix),
                                      'PERL_CPANM_OPT': '--mirror https://example.invalid',
-                                     'PERL5LIB': '/untrusted', 'PERL5OPT': '-MUntrusted'}), \
+                                     'PERL5LIB': '/untrusted', 'PERL5OPT': '-MUntrusted',
+                                     'PERLLIB': '/untrusted', 'PERL5DB': 'untrusted',
+                                     'MAKEFLAGS': '-f untrusted', 'CC': 'untrusted',
+                                     'LD_PRELOAD': '/untrusted', 'SECRET_TOKEN': 'synthetic'}), \
                 patch('sys.argv', ['deps.py']), \
                 patch.object(deps, 'ROOT', self.root), \
                 patch.object(deps, 'lockfile', return_value=(lock, [])), \
-                patch.object(deps, 'download', return_value=([str(archive)], [])), \
-                patch.object(deps.subprocess, 'check_output', return_value='v5.40.2'), \
+                patch.object(deps, 'download', return_value=(files, [])), \
+                patch.object(deps, 'profile', return_value=[(item['sha256'], item['url'])]), \
+                patch.object(deps, 'validate_lock'), \
                 patch.object(deps.subprocess, 'run') as run:
             run.return_value.returncode = 0
             self.assertEqual(deps.main(), 0)
@@ -110,7 +157,42 @@ class LockedDependencyTests(unittest.TestCase):
             self.assertNotIn('PERL_CPANM_OPT', env)
             self.assertNotIn('PERL5LIB', env)
             self.assertNotIn('PERL5OPT', env)
+            self.assertEqual(set(env) - {'PATH', 'LANG', 'SDKROOT'},
+                             {'HOME', 'TMPDIR', 'PERL_CPANM_HOME'})
             self.assertEqual(env['PERL_CPANM_HOME'], str(prefix / 'cpanm'))
+            self.assertEqual(command[8:], [(Path(urlparse(command[5]).path) / 'authors/id' /
+                item['url'].split('/authors/id/', 1)[1]).as_uri()])
+
+
+class LockClosureTests(unittest.TestCase):
+    def test_committed_seeds_and_every_requirement_agree_with_sdk_core(self):
+        lock, _ = deps.lockfile(ROOT / 'ci/deps.lock.json')
+        seeds = deps.profile(ROOT / 'ci/deps.txt')
+        deps.validate_lock(lock, seeds, shutil.which('perl'), {})
+
+    def test_seed_and_requirement_drift_fail_before_download_or_build(self):
+        lock, _ = deps.lockfile(ROOT / 'ci/deps.lock.json')
+        with self.assertRaisesRegex(ValueError, 'seeds drifted'):
+            deps.validate_lock(lock, [('0' * 64, 'synthetic')], shutil.which('perl'), {})
+        for module, version in [('Missing::Synthetic::Dependency', '0'), ('strict', '9999')]:
+            changed = json.loads(json.dumps(lock))
+            changed['distributions'][0]['requires'].append(
+                {'module': module, 'version': version, 'phase': 'configure'})
+            with self.subTest(module=module), self.assertRaisesRegex(ValueError, 'closure invalid'):
+                deps.validate_lock(changed, deps.profile(ROOT / 'ci/deps.txt'), shutil.which('perl'), {})
+
+
+class EvidenceGuardTests(unittest.TestCase):
+    def test_dependency_test_suite_preserves_real_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            evidence = Path(temporary) / 'cpan-archives.json'
+            content = '{"locked_archives":["REAL synthetic sentinel"]}\n'
+            evidence.write_text(content)
+            with patch.dict(os.environ, {'SELECTO_CI_EVIDENCE_DIR': temporary}):
+                result = unittest.TextTestRunner(stream=io.StringIO()).run(
+                    unittest.defaultTestLoader.loadTestsFromTestCase(LockedDependencyTests))
+            self.assertTrue(result.wasSuccessful(), result.errors or result.failures)
+            self.assertEqual(evidence.read_text(), content)
 
 
 if __name__ == '__main__':

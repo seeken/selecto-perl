@@ -2,6 +2,8 @@
 """Refresh the CPAN closure using MetaCPAN metadata; never execute downloaded code."""
 import argparse
 import json
+import difflib
+import sys
 from pathlib import Path
 import subprocess
 import urllib.parse
@@ -38,7 +40,11 @@ def release(url):
     if not URL.fullmatch(url):
         raise ValueError('unexpected CPAN URL')
     author, archive = url.split('/')[-2:]
-    name = archive.removesuffix('.tar.gz').removesuffix('.tgz').removesuffix('.tar.bz2')
+    name = archive
+    for suffix in ('.tar.gz', '.tar.bz2', '.tar.xz', '.tgz', '.zip'):
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+            break
     result = api('release/' + author + '/' + name)
     return result.get('release', result)
 
@@ -78,6 +84,9 @@ def generate(seeds, cache):
                     {'module': d['module'], 'version': str(d['version'] or '0'), 'phase': d['phase']}
                     for d in meta['dependency'] if d['relationship'] == 'requires'
                     and d['phase'] in ('configure', 'build', 'runtime')]}
+        item['dynamic_config'] = bool(meta['metadata'].get('dynamic_config', True))
+        if item['dynamic_config']:
+            print('REVIEW dynamic_config:', name, file=sys.stderr, flush=True)
         item['requires'].sort(key=lambda d: (d['phase'], d['module'], d['version']))
         if meta.get('main_module'):
             entry_modules.add(meta['main_module'])
@@ -113,6 +122,7 @@ def generate(seeds, cache):
         item['provides'] = {m: v for m, v in item['provides'].items() if m in needed}
     return {'schema': 'selecto.cpan.lock.v1', 'perl': '5.40.2',
             'phases': ['configure', 'build', 'runtime'],
+            'seeds': [{'sha256': digest, 'url': url} for digest, url in seeds],
             'distributions': sorted(locked.values(), key=lambda d: d['distribution'])}
 
 
@@ -121,11 +131,21 @@ def main():
     parser.add_argument('--seeds', type=Path, default=Path('ci/deps.txt'))
     parser.add_argument('--output', type=Path, default=Path('ci/deps.lock.json'))
     parser.add_argument('--cache', type=Path, required=True)
+    parser.add_argument('--check', action='store_true', help='regenerate and compare without writing the lock')
     args = parser.parse_args()
     lock = generate(profile(args.seeds), args.cache)
-    args.output.write_text(json.dumps(lock, indent=2, sort_keys=True) + '\n')
+    content = json.dumps(lock, indent=2, sort_keys=True) + '\n'
+    if args.check:
+        existing = args.output.read_text()
+        if existing != content:
+            sys.stdout.writelines(difflib.unified_diff(existing.splitlines(keepends=True),
+                content.splitlines(keepends=True), fromfile=str(args.output), tofile='regenerated'))
+            return 1
+    else:
+        args.output.write_text(content)
     print(len(lock['distributions']), 'distributions')
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

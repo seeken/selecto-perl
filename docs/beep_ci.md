@@ -14,7 +14,10 @@ pinned SDK/runner baseline; CPAN distributions are locked separately.
 `ci/deps.txt` selects exact top-level archive URLs and hashes.
 `ci/deps.lock.json` contains every non-core distribution needed to configure,
 build and install them, including transitive runtime dependencies, exact
-versions, module providers and SHA-256 hashes. Dependencies' own test suites are
+versions, module providers, dynamic-configuration flags and SHA-256 hashes.
+It also records the exact seed set; installation fails if the seeds drift or
+any configure/build/runtime requirement is absent or version-incompatible with
+the locked providers and Perl 5.40.2 core modules. Dependencies' own test suites are
 not installed or run (`--notest`); the library's complete tests run afterward.
 Optional database drivers outside `ci/beep.json` remain outside this CI profile.
 
@@ -22,10 +25,15 @@ Optional database drivers outside `ci/beep.json` remain outside this CI profile.
 checkout. It refuses a workspace already containing a declared sibling.
 `ci/deps.py` downloads and checks every archive before invoking any builder. It
 creates a fresh local CPAN mirror containing only those archives and providers,
-then invokes cpanm with `--from file:///...` (mirror-only resolution). An absent
+then invokes cpanm with `--from file:///...` (mirror-only resolution). Only
+seed archives are explicit arguments, expressed as local `file://` URLs so
+cpanm retains distribution identities and builds each distribution once.
+Transitive archives are reached through the generated index. An absent
 or incompatible dependency fails; no online resolver or fallback mirror is
-configured. Runner-supplied cpanm options and external Perl module paths are
-removed from the installer environment. Archive hashes and the lock digest are
+configured. The installer environment is allowlisted: PATH, LANG, a fresh HOME and TMPDIR,
+and PERL_CPANM_HOME; local macOS verification also admits SDKROOT. Perl paths,
+compiler/make hooks, loader variables, credentials and cpanm options from the
+job environment are not passed to the installer. Archive hashes and the lock digest are
 recorded in `cpan-archives.json`. The later `Makefile.PL`, `required.py` and
 `diagnostics.py` only configure this library or check installed prerequisites;
 they do not install CPAN code. A new sibling prerequisite must first be added
@@ -38,13 +46,19 @@ To refresh, in a workspace without credentials or private sibling sources:
 sdk_perl=$(mise which perl --tool perl@5.40.2.1)
 export PATH="$(dirname "$sdk_perl"):$PATH"
 python3 -B ci/lock_deps.py --cache /path/to/scratch/lock-cache
+# Regenerate and diff without overwriting the committed lock:
+python3 -B ci/lock_deps.py --check --cache /path/to/scratch/lock-cache
 ```
 
 Update `ci/deps.txt` first when changing top-level versions. The generator uses
 MetaCPAN release/provider metadata and Perl 5.40.2's core module list, resolves
 required configure/build/runtime dependencies, downloads the archives, and
 checks their SHA-256 against MetaCPAN without executing build scripts. Review
-the generated diff, including constraints and providers. Then run the Python
+the generated diff, including constraints, providers and each `dynamic_config`
+flag. Dynamic distributions (including unknown metadata treated conservatively
+as dynamic) also produce an explicit review warning. Transitive resolution uses
+current MetaCPAN metadata, so `--check` detects drift at the time it runs; it is
+not an offline historical resolver. Then run the Python
 CI tests and install into a **fresh** scratch CPAN directory with `ci/deps.py`.
 Dynamic configure requirements or platform-specific requirements missing from
 metadata fail against the local mirror; add the corresponding exact archive
@@ -61,23 +75,53 @@ job-scoped, read-only token file through Git's credential pipe.
 
 `ci/sources.py checkout` removes `/run/selecto-ci/creds/token` in a `finally`
 block on success or failure. If the file is a read-only mount or cannot be
-removed, checkout fails and the verifier stops before later stages. This
-removes the verifier's file access; it does not revoke a token or remove copies
-held by other processes. The credential is never placed in the environment or
-persistent Git configuration by this verifier.
+removed, checkout fails and the verifier stops before later stages. The unlink
+removes that pathname; it neither revokes the token nor removes
+other copies. The credential is never placed in the environment or persistent
+Git configuration by this verifier.
 
-**Runner work remains:** repository ordering cannot prove that Beep has kept
-the token file inaccessible during dependency builds. If Beep mounts it for the
-whole job, even locked build code can read it. Nor does ordering stop a build
-process from persisting until private sources arrive. Beep must prepare the
-locked CPAN tree in a separate credential-free guest/process boundary, terminate
-all builders, and hand an immutable dependency tree to a fresh verification
-guest. Mount the scoped token only for checkout, then revoke/unmount it before
-source execution (or supply a removable one-shot token file owned by the
-verifier). Private sources must not be present in dependency preparation.
-These runner/mount changes are outside this repository; they are not implemented
-by the workflow. A Linux VM run must confirm the mount lifecycle and native XS
-builds. A shared writable cache is not an isolation boundary.
+`ci/deps` requires the disposable Linux guest path. The reviewed job uses its
+existing sudo permission to run `ci/build_user.py`, which creates a fresh system
+user with its own group, no login shell and no sudo grants. It verifies that
+this uid cannot read/traverse the credentials directory, read the token, or
+read the virtio job disk, then runs the locked installer with `env -i` and
+`setpriv --no-new-privs`. Only a copy of the locked mirror, a fresh build HOME,
+temporary directory and install prefix are supplied. Builders never run as
+`runner`. The workflow's own `sudo apt-get` preparation still runs as `runner`.
+
+Before dependency preparation returns, the root supervisor kills **every**
+process with the builder's real or effective uid (including processes that
+called `setsid`), asserts none remain, and copies the installed output into
+root-owned directories with group/other writes disabled. It refuses escaping
+symlinks, removes the throwaway user, and fails closed on cleanup errors. No
+checkout follows a failed dependency stage. Separately, `ci/run.py` kills each
+stage's process group on success, failure, timeout, output limit or an exception;
+this covers descendants that remain in that group. The uid sweep is the build
+boundary for descendants that leave it. Local macOS `ci/deps.py` verification
+uses the same lock, mirror, environment allowlist and seed arguments without
+creating a Linux user. Unit tests dry-run the Linux supervisor; they do not prove
+the real guest permissions, sudo policy, uid cleanup or Linux XS builds.
+
+**Runner work remains:** `selecto-ci/images/vm/selecto-ci-guest` extracts the job
+tar from `/dev/disk/by-id/virtio-selecto-ci-job`, then leaves that read-only disk
+attached. The token remains in that tar even after the extracted token pathname
+is unlinked. `images/vm/user-data.tmpl` gives `runner` passwordless
+`ALL=(ALL) NOPASSWD:ALL` sudo, so later code running as `runner` can still read
+the disk as root and recover the token. The build uid cannot do that; the
+verifier's `runner` uid remains root-capable. The pathname unlink is therefore
+not a credential boundary for source execution.
+
+To close this residual gap, change the runner to detach/remove the job disk
+after extraction and expose a removable one-shot checkout credential with no
+other guest-readable copies, then revoke/remove it before source execution.
+Alternatively, use a separate credential-free dependency guest, a checkout
+service that never gives the verification guest the token/job tar, and an
+unprivileged verification job without passwordless sudo after native
+prerequisite setup. Dropping sudo alone is insufficient while the extracted
+token remains runner-owned. These runner changes are outside this repository
+and are not implemented here. A Linux Beep VM run must still confirm the new
+uid boundary, cleanup, permission checks and native XS/DBD builds. A shared
+writable cache is not an isolation boundary.
 
 The protected workflow runs mandatory PostgreSQL controls and distribution
 tests using synthetic fixtures. Artifacts contain bounded stage statuses, TAP

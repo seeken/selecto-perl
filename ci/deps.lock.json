@@ -2,6 +2,7 @@
   "distributions": [
     {
       "distribution": "Archive-Zip",
+      "dynamic_config": false,
       "provides": {
         "Archive::Zip": "1.68"
       },
@@ -88,6 +89,7 @@
     },
     {
       "distribution": "B-Hooks-EndOfScope",
+      "dynamic_config": true,
       "provides": {
         "B::Hooks::EndOfScope": "0.28"
       },
@@ -139,6 +141,7 @@
     },
     {
       "distribution": "Class-Data-Inheritable",
+      "dynamic_config": true,
       "provides": {
         "Class::Data::Inheritable": "0.10"
       },
@@ -160,6 +163,7 @@
     },
     {
       "distribution": "Class-Inspector",
+      "dynamic_config": false,
       "provides": {
         "Class::Inspector": "1.36"
       },
@@ -196,6 +200,7 @@
     },
     {
       "distribution": "Class-Singleton",
+      "dynamic_config": true,
       "provides": {
         "Class::Singleton": "1.6"
       },
@@ -247,6 +252,7 @@
     },
     {
       "distribution": "Clone",
+      "dynamic_config": true,
       "provides": {
         "Clone": "0.51"
       },
@@ -268,6 +274,7 @@
     },
     {
       "distribution": "Clone-PP",
+      "dynamic_config": true,
       "provides": {
         "Clone::PP": "1.09"
       },
@@ -309,6 +316,7 @@
     },
     {
       "distribution": "Cpanel-JSON-XS",
+      "dynamic_config": false,
       "provides": {
         "Cpanel::JSON::XS": "4.53"
       },
@@ -375,6 +383,7 @@
     },
     {
       "distribution": "DBD-Pg",
+      "dynamic_config": true,
       "provides": {
         "DBD::Pg": "v3.21.2"
       },
@@ -441,6 +450,7 @@
     },
     {
       "distribution": "DBD-SQLite",
+      "dynamic_config": true,
       "provides": {
         "DBD::SQLite": "1.76"
       },
@@ -492,6 +502,7 @@
     },
     {
       "distribution": "DBI",
+      "dynamic_config": true,
       "provides": {
         "DBI": "1.654"
       },
@@ -528,6 +539,7 @@
     },
     {
       "distribution": "DateTime",
+      "dynamic_config": false,
       "provides": {
         "DateTime": "1.67"
       },
@@ -669,6 +681,7 @@
     },
     {
       "distribution": "DateTime-Locale",
+      "dynamic_config": false,
       "provides": {
         "DateTime::Locale": "1.47"
       },
@@ -765,6 +778,7 @@
     },
     {
       "distribution": "DateTime-TimeZone",
+      "dynamic_config": true,
       "provides": {
         "DateTime::TimeZone": "2.71"
       },
@@ -871,6 +885,7 @@
     },
     {
       "distribution": "Devel-StackTrace",
+      "dynamic_config": false,
       "provides": {
         "Devel::StackTrace": "2.05"
       },
@@ -917,6 +932,7 @@
     },
     {
       "distribution": "Dist-CheckConflicts",
+      "dynamic_config": false,
       "provides": {
         "Dist::CheckConflicts": "0.11"
       },
@@ -968,6 +984,7 @@
     },
     {
       "distribution": "Eval-Closure",
+      "dynamic_config": false,
       "provides": {
         "Eval::Closure": "0.14"
       },
@@ -1019,6 +1036,7 @@
     },
     {
       "distribution": "Excel-Writer-XLSX",
+      "dynamic_config": true,
       "provides": {
         "Excel::Writer::XLSX": "1.10"
       },
@@ -1055,6 +1073,7 @@
     },
     {
       "distribution": "Exception-Class",
+      "dynamic_config": false,
       "provides": {
         "Exception::Class": "1.46"
       },
@@ -1116,6 +1135,7 @@
     },
     {
       "distribution": "File-ShareDir",
+      "dynamic_config": true,
       "provides": {
         "File::ShareDir": "1.118"
       },
@@ -1167,6 +1187,7 @@
     },
     {
       "distribution": "File-ShareDir-Install",
+      "dynamic_config": true,
       "provides": {
         "File::ShareDir::Install": "0.14"
       },
@@ -1223,6 +1244,7 @@
     },
     {
       "distribution": "MIME-Base32",
+      "dynamic_config": true,
       "provides": {
         "MIME::Base32": "1.303"
       },
@@ -1249,6 +1271,7 @@
     },
     {
       "distribution": "MRO-Compat",
+      "dynamic_config": true,
       "provides": {
         "MRO::Compat": "0.15"
       },
@@ -1270,6 +1293,7 @@
     },
     {
       "distribution": "Module-CPANfile",
+      "dynamic_config": false,
       "provides": {
         "Module::CPANfile": "1.1004"
       },
@@ -1301,6 +1325,7 @@
     },
     {
       "distribution": "Module-Implementation",
+      "dynamic_config": false,
       "provides": {
         "Module::Implementation": "0.09"
       },
@@ -1342,6 +1367,7 @@
     },
     {
       "distribution": "Module-Runtime",
+      "dynamic_config": false,
       "provides": {
         "Module::Runtime": "0.018"
       },
@@ -1363,6 +1389,7 @@
     },
     {
       "distribution": "Mojolicious",
+      "dynamic_config": false,
       "provides": {
         "Mojolicious": "9.49"
       },
@@ -1399,6 +1426,7 @@
     },
     {
       "distribution": "Package-Stash",
+      "dynamic_config": true,
       "provides": {
         "Package::Stash": "0.40"
       },
@@ -1485,6 +1513,7 @@
     },
     {
       "distribution": "Package-Stash-XS",
+      "dynamic_config": false,
       "provides": {
         "Package::Stash::XS": "0.32"
       },
@@ -1526,6 +1555,7 @@
     },
     {
       "distribution": "Params-ValidationCompiler",
+      "dynamic_config": false,
       "provides": {
         "Params::ValidationCompiler": "0.31"
       },
@@ -1592,6 +1622,7 @@
     },
     {
       "distribution": "Role-Tiny",
+      "dynamic_config": false,
       "provides": {
         "Role::Tiny": "2.002005",
         "Role::Tiny::With": "2.002005"
@@ -1614,6 +1645,7 @@
     },
     {
       "distribution": "Specio",
+      "dynamic_config": true,
       "provides": {
         "Specio": "0.53",
         "Specio::Declare": "0.53",
@@ -1766,6 +1798,7 @@
     },
     {
       "distribution": "Sub-Exporter-Progressive",
+      "dynamic_config": false,
       "provides": {
         "Sub::Exporter::Progressive": "0.001013"
       },
@@ -1782,6 +1815,7 @@
     },
     {
       "distribution": "Sub-Quote",
+      "dynamic_config": true,
       "provides": {
         "Sub::Quote": "2.006009"
       },
@@ -1808,6 +1842,7 @@
     },
     {
       "distribution": "Test-Fatal",
+      "dynamic_config": false,
       "provides": {
         "Test::Fatal": "0.019"
       },
@@ -1854,6 +1889,7 @@
     },
     {
       "distribution": "Text-CSV",
+      "dynamic_config": true,
       "provides": {
         "Text::CSV": "2.04"
       },
@@ -1895,6 +1931,7 @@
     },
     {
       "distribution": "Try-Tiny",
+      "dynamic_config": false,
       "provides": {
         "Try::Tiny": "0.32"
       },
@@ -1946,6 +1983,7 @@
     },
     {
       "distribution": "URI",
+      "dynamic_config": false,
       "provides": {
         "URI": "5.37"
       },
@@ -2052,6 +2090,7 @@
     },
     {
       "distribution": "Variable-Magic",
+      "dynamic_config": true,
       "provides": {
         "Variable::Magic": "0.65"
       },
@@ -2158,6 +2197,7 @@
     },
     {
       "distribution": "XString",
+      "dynamic_config": false,
       "provides": {
         "XString": "0.005"
       },
@@ -2179,6 +2219,7 @@
     },
     {
       "distribution": "namespace-autoclean",
+      "dynamic_config": false,
       "provides": {
         "namespace::autoclean": "0.31"
       },
@@ -2235,6 +2276,7 @@
     },
     {
       "distribution": "namespace-clean",
+      "dynamic_config": true,
       "provides": {
         "namespace::clean": "0.27"
       },
@@ -2271,5 +2313,63 @@
     "build",
     "runtime"
   ],
-  "schema": "selecto.cpan.lock.v1"
+  "schema": "selecto.cpan.lock.v1",
+  "seeds": [
+    {
+      "sha256": "da853ff382ae8000e967767ad4ed90c5dc73004858f6dec48fc6f4340c306922",
+      "url": "https://cpan.metacpan.org/authors/id/H/HM/HMBRAND/DBI-1.654.tgz"
+    },
+    {
+      "sha256": "ba237fe792c93e8c13879c58fead45de2d1185e53793b792db1a3c9e77dd7b55",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/DateTime-1.67.tar.gz"
+    },
+    {
+      "sha256": "c617009adefecbe14cf1c757bd6a964acb23943431fb3a047bdbd87c07c67174",
+      "url": "https://cpan.metacpan.org/authors/id/D/DR/DROLSKY/DateTime-TimeZone-2.71.tar.gz"
+    },
+    {
+      "sha256": "e35891f4575ffd32168aa415abe595bb52e011cfb00c49fa6522da4e539a601c",
+      "url": "https://cpan.metacpan.org/authors/id/J/JM/JMCNAMARA/Excel-Writer-XLSX-1.10.tar.gz"
+    },
+    {
+      "sha256": "281933d4f9b821f669a3e93a466daaad5596443ea2cb167fa7c019752bce6d66",
+      "url": "https://cpan.metacpan.org/authors/id/S/SR/SRI/Mojolicious-9.49.tar.gz"
+    },
+    {
+      "sha256": "4f80122e4ea0b05079cad493e386564030f18c8d7b1f9af561df86985a653fe3",
+      "url": "https://cpan.metacpan.org/authors/id/I/IS/ISHIGAKI/Text-CSV-2.04.tar.gz"
+    },
+    {
+      "sha256": "0a33a7a935be63371071dbe600cfaefa67cd971b67580a917bbf6ebaf723c584",
+      "url": "https://cpan.metacpan.org/authors/id/I/IS/ISHIGAKI/DBD-SQLite-1.76.tar.gz"
+    },
+    {
+      "sha256": "d79179255ccb0c87b029db2eecaea56828e581255c48445d5fc0e79fa4e9245b",
+      "url": "https://cpan.metacpan.org/authors/id/T/TU/TURNSTEP/DBD-Pg-3.21.2.tar.gz"
+    },
+    {
+      "sha256": "88efbe2e9a642dceaa186430fedfcf999aaf0e06f6cced28a714b8e56b514921",
+      "url": "https://cpan.metacpan.org/authors/id/M/MI/MIYAGAWA/Module-CPANfile-1.1004.tar.gz"
+    },
+    {
+      "sha256": "5a8750ddd8ee743d7cc89bebdd542a9b78a34023164ebe19dea0c248e121c21e",
+      "url": "https://cpan.metacpan.org/authors/id/O/OA/OALDERS/URI-5.37.tar.gz"
+    },
+    {
+      "sha256": "32d7e099c9a71e5693f951b26114c89854de419f17ff7402ad5890fa41dbd819",
+      "url": "https://cpan.metacpan.org/authors/id/R/RU/RURBAN/Cpanel-JSON-XS-4.53.tar.gz"
+    },
+    {
+      "sha256": "457bfb1b2369e44c0e2ef3e7b61580831107cbeebf0f5d8c4b9b02368550b91e",
+      "url": "https://cpan.metacpan.org/authors/id/V/VP/VPIT/Variable-Magic-0.65.tar.gz"
+    },
+    {
+      "sha256": "9f961e798c01370f3834eda5f010c9d60c68a96d15c48598d8a5a25ca32f5f11",
+      "url": "https://cpan.metacpan.org/authors/id/E/ET/ETHER/Package-Stash-XS-0.32.tar.gz"
+    },
+    {
+      "sha256": "f247f55c19aee6ba4a1ae73c0804259452e02ea85a9be07f8acf700a5138f884",
+      "url": "https://cpan.metacpan.org/authors/id/A/AT/ATOOMIC/XString-0.005.tar.gz"
+    }
+  ]
 }

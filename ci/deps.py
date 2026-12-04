@@ -9,8 +9,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
+
+from build_user import install_command
 
 URL = re.compile(r"https://cpan\.metacpan\.org/authors/id/[A-Z]/[A-Z]{2}/[A-Z0-9_-]+/[A-Za-z0-9._+-]+\.(?:tar\.gz|tgz|tar\.bz2|tar\.xz|zip)\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -105,11 +108,45 @@ def lockfile(path):
     return lock, items
 
 
-def install_command(perl, prefix, mirror, files):
-    # --from replaces all mirrors AND selects mirror-only resolution. Unknown
-    # modules fail against this generated local index; no public resolver exists.
-    return [perl, '-x', '-S', 'cpanm', '--notest', '--from', mirror.as_uri(),
-            '--local-lib-contained', str(prefix), *files]
+def installer_environment(prefix):
+    # Explicit inputs only: no PERLLIB, make/compiler hooks, loader variables,
+    # credentials, or options inherited from the surrounding job.
+    env = {key: os.environ[key] for key in ('PATH', 'LANG', 'SDKROOT') if key in os.environ}
+    for key, path in {'HOME': prefix / 'home', 'TMPDIR': prefix / 'tmp',
+                      'PERL_CPANM_HOME': prefix / 'cpanm'}.items():
+        path.mkdir(parents=True, exist_ok=True)
+        env[key] = str(path)
+    return env
+
+
+def validate_lock(lock, seeds, perl, env):
+    indexed = {(item['sha256'], item['url']) for item in lock['distributions']}
+    declared = {(item['sha256'], item['url']) for item in lock.get('seeds', [])}
+    if set(seeds) != declared or not set(seeds).issubset(indexed):
+        raise ValueError('dependency seeds drifted from lock; regenerate it')
+    # Check constraints as well as provider presence, against the exact SDK core.
+    program = r'''use Module::CoreList; use CPAN::Meta::Requirements; use JSON::PP;
+die "requires Perl 5.40.2" unless $^V eq v5.40.2;
+local $/; my $lock = decode_json(<STDIN>);
+my %versions = (%{$Module::CoreList::version{5.040002}}, perl => '5.040002');
+for my $dist (@{$lock->{distributions}}) {
+    @versions{keys %{$dist->{provides}}} = values %{$dist->{provides}};
+}
+for my $dist (@{$lock->{distributions}}) {
+    for my $dep (@{$dist->{requires}}) {
+        my ($module, $constraint) = @{$dep}{qw(module version)};
+        my $req = CPAN::Meta::Requirements->new;
+        $req->add_string_requirement($module, $constraint || 0);
+        die "incomplete or incompatible locked requirement: $module\n"
+            unless exists $versions{$module}
+            && $req->accepts_module($module, $versions{$module} // 0);
+    }
+}
+'''
+    result = subprocess.run([perl, '-e', program], input=json.dumps(lock),
+                            text=True, capture_output=True, env=env)
+    if result.returncode:
+        raise ValueError('CPAN lock closure invalid: ' + result.stderr.strip())
 
 
 def local_mirror(lock, files, directory):
@@ -132,6 +169,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--lock', type=Path, default=Path('ci/deps.lock.json'))
     parser.add_argument('--download-only', action='store_true')
+    parser.add_argument('--seeds', type=Path, default=Path('ci/deps.txt'))
+    parser.add_argument('--unprivileged', action='store_true')
     args = parser.parse_args()
     prefix = Path(os.environ['SELECTO_CI_CPAN_DIR']).resolve()
     # A reused workspace must not expose an earlier private checkout to builders.
@@ -144,6 +183,12 @@ def main():
         raise ValueError('locked installation requires a fresh CPAN directory')
     prefix.mkdir(parents=True, exist_ok=True)
     lock, items = lockfile(args.lock)
+    seeds = profile(args.seeds)
+    env = installer_environment(prefix)
+    perl = shutil.which('perl')
+    if not perl:
+        raise ValueError('selected Perl executable unavailable')
+    validate_lock(lock, seeds, perl, env)
     files, proof = download(items, prefix / 'archives')
     report = {'locked_archives': proof, 'resolution': 'locked local mirror only',
               'lock_sha256': hashlib.sha256(args.lock.read_bytes()).hexdigest()}
@@ -154,23 +199,21 @@ def main():
     if args.download_only:
         print(json.dumps(report))
         return 0
-    perl = shutil.which('perl')
-    if not perl:
-        raise ValueError('selected Perl executable unavailable')
-    actual = subprocess.check_output([perl, '-e', 'print $^V'], text=True, stderr=subprocess.DEVNULL)
-    if actual != 'v5.40.2':
-        raise ValueError('dependency installation requires selected Perl 5.40.2')
-    env = os.environ.copy()
-    for key in tuple(env):
-        if key.startswith('PERL_CPANM_') or key in (
-                'PERL5LIB', 'PERL5OPT', 'PERL_LOCAL_LIB_ROOT', 'PERL_MM_OPT', 'PERL_MB_OPT'):
-            del env[key]
-    env['PERL_CPANM_HOME'] = str(prefix / 'cpanm')
     # Fresh mirror contents cannot retain archives removed from a refreshed lock.
     with tempfile.TemporaryDirectory(prefix='locked-mirror-', dir=prefix) as temporary:
         mirror = Path(temporary)
         local_mirror(lock, files, mirror)
-        return subprocess.run(install_command(perl, prefix, mirror, files), env=env).returncode
+        seed_urls = {url for _, url in seeds}
+        seed_files = [str(mirror / 'authors/id' / item['url'].split('/authors/id/', 1)[1])
+                      for item in lock['distributions'] if item['url'] in seed_urls]
+        if args.unprivileged:
+            command = ['sudo', '-n', sys.executable, '-I', '-B', str(ROOT / 'ci/build_user.py'),
+                       '--perl', perl, '--prefix', str(prefix), '--mirror', str(mirror), *seed_files]
+        elif os.environ.get('SELECTO_CI_RUNNER_KIND') == 'vm':
+            raise ValueError('guest dependency builds require the unprivileged identity')
+        else:
+            command = install_command(perl, prefix, mirror, seed_files)
+        return subprocess.run(command, env=env).returncode
 
 
 if __name__ == '__main__':

@@ -106,19 +106,22 @@ def main():
     with tempfile.TemporaryFile() as log:
         env = os.environ.copy()
         env['HARNESS_VERBOSE'] = '1'
-        proc = subprocess.Popen(sys.argv[3:], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
         timeout = int(rule.get('timeout_seconds', 3600))
-        while proc.poll() is None:
-            if time.monotonic() - start > timeout or os.fstat(log.fileno()).st_size > LIMIT:
-                status = 'timeout' if time.monotonic() - start > timeout else 'output_limit'
-                os.killpg(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
-                break
-            time.sleep(0.2)
+        proc = subprocess.Popen(sys.argv[3:], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
+        try:
+            while proc.poll() is None:
+                if time.monotonic() - start > timeout or os.fstat(log.fileno()).st_size > LIMIT:
+                    status = 'timeout' if time.monotonic() - start > timeout else 'output_limit'
+                    break
+                time.sleep(0.2)
+        finally:
+            # A successful parent may leave children with the log open. Kill the
+            # entire stage group on every exit, including exceptions and failure.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
         code = proc.returncode
         if os.fstat(log.fileno()).st_size > LIMIT:
             status = 'output_limit'

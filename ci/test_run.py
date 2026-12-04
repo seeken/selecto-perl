@@ -4,6 +4,11 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+import os
+import subprocess
+import sys
+import tempfile
+import time
 
 spec = importlib.util.spec_from_file_location('ci_run', Path(__file__).with_name('run.py'))
 runner = importlib.util.module_from_spec(spec)
@@ -49,6 +54,36 @@ t/secret?token.t (Wstat: 512 (exited 2) Tests: 2 Failed: 1)
         self.assertEqual(record['failed_test_indexes'], [])
         record = runner.failed_tap_files(prefix + '  Failed tests: 0-5\n')[0]
         self.assertEqual(record['index_parse_status'], 'malformed')
+
+
+class StageProcessTests(unittest.TestCase):
+    def test_descendants_are_killed_after_success_failure_timeout_and_output_limit(self):
+        for mode in ('success', 'failure', 'timeout', 'output_limit'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / 'ci').mkdir()
+                rule = {'timeout_seconds': 1 if mode == 'timeout' else 10}
+                (root / 'ci/beep.json').write_text(json.dumps({'stages': {'probe': rule}}))
+                marker = root / 'escaped'
+                child = 'import pathlib,time; time.sleep(1.5); pathlib.Path(' + repr(str(marker)) + ').touch(); time.sleep(30)'
+                program = ('import subprocess,sys,time; subprocess.Popen([sys.executable,"-c",'
+                           + repr(child) + ']); ')
+                if mode == 'failure':
+                    program += 'sys.exit(2)'
+                elif mode == 'timeout':
+                    program += 'time.sleep(30)'
+                elif mode == 'output_limit':
+                    program += 'sys.stdout.write("x" * (21 * 1024 * 1024)); sys.stdout.flush(); time.sleep(30)'
+                result = subprocess.run([sys.executable, '-B', str(Path(runner.__file__)), 'probe', '--',
+                                         sys.executable, '-c', program], cwd=root,
+                                        env={**os.environ, 'SELECTO_CI_EVIDENCE_DIR': str(root / 'proof')},
+                                        capture_output=True, text=True, timeout=15)
+                report = json.loads((root / 'proof/probe.json').read_text())
+                self.assertEqual(report['status'], {'success': 'passed', 'failure': 'command_failed',
+                    'timeout': 'timeout', 'output_limit': 'output_limit'}[mode])
+                self.assertEqual(result.returncode == 0, mode == 'success')
+                time.sleep(1.6)
+                self.assertFalse(marker.exists(), 'stage descendant survived cleanup')
 
 if __name__ == '__main__':
     unittest.main()

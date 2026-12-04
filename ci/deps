@@ -10,4 +10,4 @@ python_bin=$(dirname -- "$sdk_python")
 export PATH="$sdk_bin:$python_bin:$PATH"
 : "${SELECTO_CI_CPAN_DIR:=${RUNNER_TEMP:?}/selecto-perl-cpan}"
 export SELECTO_CI_CPAN_DIR
-exec python3 -B ci/deps.py
+exec python3 -B ci/deps.py --unprivileged
