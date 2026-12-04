@@ -267,7 +267,7 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
         require Selecto::AsOf;
         my $valid = eval { Selecto::AsOf->validate( $body->{as_of} ); 1 };
         return $self->_bounded_error_response( 422, 'invalid_query',
-            'as_of must be a valid ISO date or timestamp' )
+            'as_of must be a valid ISO date, timestamp, or supported symbolic token' )
           unless $valid;
     }
 
@@ -1031,6 +1031,9 @@ A C<POST /query> body may contain C<< as_of => '2026-03-15' >> (or an ISO
 timestamp). The router validates it; L<Selecto::API::EngineHandler/query>
 applies it to the query and echoes it at C<data.meta.as_of>. See
 L<Selecto::Query/as_of> for accepted forms and date/timezone semantics.
+The five symbolic tokens listed there resolve once against the trusted host
+clock in the query timezone (UTC by default). Token reads echo the original
+token and resolved calendar date at C<data.meta.as_of> and C<data.meta.as_of_date>.
 It changes relative reads only; write timestamps retain the real clock.
 Custom query callbacks must apply this field themselves, normally through
 C<EngineHandler>. No metadata field is added when the setting is absent.

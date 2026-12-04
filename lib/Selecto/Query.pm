@@ -1707,7 +1707,7 @@ SQL Server) reject an unordered paginated query.
 
   my $read = $engine->query->as_of('2026-03-15')->select('id');
   my $rows = $engine->all($read);   # also works with Selecto::BoundedQuery
-  my $clock = $read->as_of;        # original ISO input
+  my $clock = $read->as_of;        # original ISO input or symbolic token
 
 Returns an immutable copy with one read clock. Accepts a valid ISO calendar
 date C<YYYY-MM-DD> or timestamp C<YYYY-MM-DDTHH:MM:SS>, optionally with a
@@ -1717,6 +1717,16 @@ C<invalid_query>. A date names that calendar day and means its start in the quer
 For timestamp inputs, calendar shortcuts and buckets use the query timezone
 when set, otherwise UTC. Date inputs retain their named day in every zone.
 
+Also accepts exactly C<yesterday>, C<end_of_last_week>, C<end_of_last_month>,
+C<end_of_last_quarter> or C<end_of_last_year>. At the start of each read,
+the token resolves once against the trusted host clock's calendar date in
+the query timezone (UTC by default), then behaves exactly like that dated
+read. Weeks start Monday, so the previous week's end is the Sunday before
+this week's Monday. Month, quarter and year ends use the previous calendar
+period. Case variants, padding and unknown words throw C<invalid_query>.
+The immutable query retains the token so a later read resolves it anew.
+Library callers can also use L<Selecto::AsOf/resolve>.
+
 Date shortcuts, elapsed-day counts/ranges, relative-date and month ranges,
 and computed C<current_timestamp> expressions (including temporal deltas,
 ages and NULL end fallbacks) use this clock. The outer query owns the clock
@@ -1725,7 +1735,7 @@ values and derived bounds are parameters. Explicit absolute filter bounds
 remain explicit. Omitting C<as_of> preserves the existing SQL and clock.
 
 This is a read setting only: writes and their C<updated_at> expressions keep
-the real clock. Without an argument, returns this query's ISO input or undef.
+the real clock. Without an argument, returns this query's original input or undef.
 
 =head2 use_timezone
 

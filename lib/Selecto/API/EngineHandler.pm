@@ -16,6 +16,7 @@ use Selecto::OperationBudget      ();
 use Selecto::Engine               ();
 use Selecto::Error                ();
 use Selecto::DateShortcut         ();
+use Selecto::AsOf                 ();
 use Selecto::DateFormat           ();
 use Selecto::Expression           ();
 use Selecto::Identifier           ();
@@ -721,8 +722,16 @@ sub _query ( $self, $engine, $body, %options ) {
 
     my $domain = $engine->domain;
     my $query  = $engine->query;
+    my $as_of_input;
     if ( exists $body->{as_of} ) {
         $query = $query->as_of( $body->{as_of} );
+        $as_of_input = $query->as_of;
+        my $zone = $body->{timezone} // $self->explorer_timezone;
+        if ( Selecto::AsOf->is_token($as_of_input) ) {
+            $query->use_timezone($zone) if defined $zone;
+            $query = $query->as_of(
+                Selecto::AsOf->resolve( $as_of_input, $zone, $self->today ) );
+        }
 
         # Older Explorer hosts supply a trusted today for explicit bounds.
         # The request clock takes precedence without mutating that handler.
@@ -1171,7 +1180,11 @@ sub _query ( $self, $engine, $body, %options ) {
         has_more      => $has_more ? JSON::PP::true : JSON::PP::false,
         query_library => $query->applied_query_library,
         (
-            defined( $query->as_of ) ? ( meta => { as_of => $query->as_of } )
+            defined( $query->as_of ) ? ( meta => {
+                as_of => $as_of_input,
+                ( Selecto::AsOf->is_token($as_of_input)
+                    ? ( as_of_date => $query->as_of ) : () )
+            } )
             : ()
         ),
     };
@@ -1288,6 +1301,23 @@ sub _with_grouping_sets ( $self, $engine, $query, $body ) {
           @$sets );
 }
 
+# Shared by the canonical query, remote reader and Explorer publications.
+sub _as_of_schema ( $class ) {
+    return {
+        anyOf => [
+            {
+                type => 'string', maxLength => 45,
+                pattern =>
+'^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})?)?$',
+                description =>
+'ISO date or timestamp read clock, with optional offset and up to nine fractional digits; calendar validity is checked at execution.'
+            },
+            { type => 'string', enum => Selecto::AsOf->tokens }
+        ],
+        description => 'Read clock. Tokens resolve once using the trusted host clock in the query timezone (UTC by default).'
+    };
+}
+
 # One input budget includes all scalar filters, both range endpoints, membership
 # lists, segment parameters and assignments before normalization or callbacks.
 # The compiler separately counts actual emitted occurrences after composition.
@@ -1394,6 +1424,10 @@ sub describe_openapi ( $self, $api ) {
                                 type        => 'string',
                                 description =>
                                   'Original as_of read clock, when supplied.'
+                            },
+                            as_of_date => {
+                                type => 'string', format => 'date',
+                                description => 'Resolved calendar date for a symbolic as_of.'
                             }
                         }
                     },
@@ -1533,12 +1567,7 @@ sub describe_openapi ( $self, $api ) {
                 maximum => $self->max_offset,
                 default => 0
             },
-            as_of => {
-                type        => 'string',
-                description =>
-                  'ISO date or timestamp replacing now for this read only.',
-                example => '2026-03-15',
-            },
+            as_of => $self->_as_of_schema,
             timezone => {
                 type        => 'string',
                 description =>
@@ -3320,10 +3349,13 @@ C<default_limit>.
 
 =item C<as_of>
 
-ISO date or timestamp overriding now for this read; see
+ISO date, timestamp or symbolic token overriding now for this read; see
 L<Selecto::Query/as_of> for validation and timezone semantics. Applied to the
 immutable query before execution, including named views and projections.
-The response echoes the original value at C<data.meta.as_of>. Overrides a
+Symbolic tokens use the trusted handler C<today> when supplied, otherwise
+the host's current instant in the query timezone (UTC by default). The
+response echoes the original value at C<data.meta.as_of> and adds
+C<data.meta.as_of_date> for a token. Overrides a
 trusted handler C<today> for date shortcuts. Writes keep their real clock.
 
 =item C<timezone>

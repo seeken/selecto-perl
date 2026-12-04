@@ -108,6 +108,11 @@ sub prepare_read {
 /\A(?:row_revision_value|count|count_field|count_distinct|sum|sum_zero|avg|min|max|true_count|false_count|true_percentage|ratio_of_sums|dimension_display|aggregate|window)\z/;
         push @scan, map { ref($_) eq 'ARRAY' ? @$_ : $_ } @{ $e->arguments };
     }
+    # Revision admission and the eventual read must share one resolved date.
+    require Selecto::AsOf;
+    $query = $query->as_of(
+        Selecto::AsOf->resolve( $query->as_of, $query->timezone ) )
+      if Selecto::AsOf->is_token( $query->as_of );
     my $statement =
       $engine->compile($query);    # admit the caller's complete query first
     my @fields   = @{ $class->fields($spec) };

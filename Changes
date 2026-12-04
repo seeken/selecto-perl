@@ -2,6 +2,10 @@ Revision history for Selecto
 
 0.6.0  2026-12-14
     - Beta release. Install with the Selecto 0.6 family.
+    - Bounded and row-revision symbolic reads pin their date before all
+      compilations. JSON exports retain read-clock metadata, including
+      guarded exports, and
+      Explorer tokens reuse the host's accepted trusted instant conversion.
     [Breaking]
     - Query builders compose instead of replacing (native builder contract
       1.0.0): repeated where/filter calls AND their predicates in call order,
@@ -49,6 +53,11 @@ Revision history for Selecto
       PostgreSQL needs DBD::Pg 3.21.2 or later.
 
     [Added]
+    - Symbolic as_of clocks: yesterday, end_of_last_week, end_of_last_month,
+      end_of_last_quarter and end_of_last_year resolve once against the trusted
+      host clock in the query timezone (UTC by default). API responses retain
+      the token at meta.as_of and return its date at meta.as_of_date.
+      OpenAPI and Explorer features advertise the closed token set.
     - Domain schema 2: one top-level tenant declaration, columns as the field
       list with an optional field_order, and a computed RFC 8785 + SHA-256
       fingerprint. Schema 1 domains still load and report

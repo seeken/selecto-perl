@@ -126,6 +126,11 @@ sub compile {
     # The outer read owns one clock, including nested reads/set operands.
     local $self->{_selecto_as_of} =
       $top ? $query->as_of : $self->{_selecto_as_of};
+    if ( $top && defined $self->{_selecto_as_of} ) {
+        require Selecto::AsOf;
+        $self->{_selecto_as_of} = Selecto::AsOf->resolve(
+            $self->{_selecto_as_of}, $query->timezone );
+    }
 
     # Dialects without zoned clocks bind one application-server wall time for
     # the complete compile, including nested queries and date shortcuts.

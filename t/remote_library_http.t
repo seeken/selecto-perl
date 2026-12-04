@@ -129,9 +129,11 @@ q{INSERT INTO remote_library_items VALUES(1,1,'Alpha','North','2026-03-14','hidd
             my $body = $t->tx->res->body;
             my $q = $t->tx->res->json->{paths}{'/api/items/query'}{post}{requestBody}{content}{'application/json'}{schema}{properties}{query};
             is_deeply $q->{not}, {required => ['ordering', 'order_by']}, 'exclusive ordering schema';
-            my $clock = $q->{properties}{as_of};
+            my $clock = $q->{properties}{as_of}{anyOf}[0];
             is $clock->{maxLength}, 45, 'clock bound';
             like '2026-03-14T12:00:00.123456789+01:00', qr/$clock->{pattern}/, 'clock grammar';
+            is_deeply $q->{properties}{as_of}{anyOf}[1],
+                {type => 'string', enum => Selecto::AsOf->tokens}, 'symbolic clock advertisement';
             my $rules = $q->{properties}{filters}{items}{allOf};
             is_deeply $rules->[0], {if => {properties => {op => {enum => ['is_null','is_not_null']}}, required => ['op']}, then => {not => {required => ['value']}}, else => {required => ['value']}}, 'filter value presence schema';
             my $period = $rules->[1]{then}{properties}{value};

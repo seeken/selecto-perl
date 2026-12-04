@@ -97,6 +97,13 @@ sub _prepare_operation {
       if grep { @{ $query->{$_} // [] } }
       qw(set_operations ctes lateral_joins json_rowsets array_rowsets members);
 
+    # Admission and the bounded projection compile the same read. Pin a copy
+    # before either compile so a moving host clock cannot change its meaning.
+    require Selecto::AsOf;
+    $query = $query->as_of(
+        Selecto::AsOf->resolve( $query->as_of, $query->timezone ) )
+      if Selecto::AsOf->is_token( $query->as_of );
+
     # Compiler admission runs before reading/cloning any public expression args.
     $engine->compile($query);
     my ( @select, @collections );

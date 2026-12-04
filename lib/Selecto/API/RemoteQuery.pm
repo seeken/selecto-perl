@@ -320,14 +320,7 @@ sub _request_schema ($self) {
                 maximum => $self->{handler}->max_offset
             },
             timezone => $field,
-            as_of    => {
-                type      => 'string',
-                maxLength => 45,
-                pattern   =>
-'^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})?)?$',
-                description =>
-'ISO date or timestamp read clock, with optional offset and up to nine fractional digits; calendar validity is checked at execution.'
-            },
+            as_of => Selecto::API::EngineHandler->_as_of_schema,
             row_format => { enum => [qw(arrays objects)] }
         }
     };
@@ -662,6 +655,8 @@ sub query ( $self, $engine, $body ) {
       if exists $body->{request_id};
     $answer->{meta}{as_of} = $result->{meta}{as_of}
       if exists $result->{meta}{as_of};
+    $answer->{meta}{as_of_date} = $result->{meta}{as_of_date}
+      if exists $result->{meta}{as_of_date};
     Selecto::API::ResponsePolicy->check_json( $answer, $limits );
     return $answer;
 }
@@ -807,7 +802,9 @@ Selecto::API::RemoteQuery - bounded scalar query transport with optional domain 
 
 =head1 AS-OF READS
 
-Set C<query.as_of> to an ISO date or timestamp (L<Selecto::Query/as_of>).
+Set C<query.as_of> to an ISO date, timestamp or one of the five symbolic
+tokens (L<Selecto::Query/as_of>). Tokens resolve once against the trusted host
+clock in the query timezone (UTC by default), before any compilation.
 The shared engine handler applies the clock to all relative expressions in
 this read. C<on> admits absolute temporal period strings (year, month, day, hour or
 minute; C<T> or space separator), using half-open bounds in C<query.timezone>,
@@ -822,6 +819,7 @@ periods. See L<Selecto::Expression/on>.
 C<date_shortcut> filters are admitted for temporal fields, with a
 shortcut identifier such as C<today> or C<last_7_days> as C<value>.
 Successful responses echo the original input at C<meta.as_of>, alongside
+C<meta.as_of_date> for a symbolic token (its resolved C<YYYY-MM-DD>) and
 C<meta.request_id> when present. Invalid clocks return HTTP 422
 C<invalid_query>. The setting has no effect on writes.
 

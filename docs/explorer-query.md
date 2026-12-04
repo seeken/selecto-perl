@@ -71,7 +71,13 @@ necessarily differs from releases preceding these capabilities.
 
 `query.as_of` accepts exactly the values admitted by `Selecto::Query->as_of`:
 a valid ISO calendar date or timestamp with seconds, optional fractional seconds
-and optional `Z` or numeric offset. Invalid dates, times, scalar types, null and
+and optional `Z` or numeric offset, or exactly one of `yesterday`,
+`end_of_last_week`, `end_of_last_month`, `end_of_last_quarter`,
+`end_of_last_year`. Tokens resolve once against the trusted host clock's date
+in `query.timezone` (UTC by default). Weeks start Monday: last week's end is
+the preceding Sunday. Other period ends use the previous calendar month,
+quarter or year. Case variants, whitespace, unknown words, invalid dates,
+times, scalar types, null and
 containers return `422 invalid_query`. A date retains its calendar day; a
 timestamp determines the date in `query.timezone` (UTC by default).
 
@@ -79,7 +85,12 @@ It overrides the trusted host clock for date shortcuts, elapsed/relative bucket
 bounds and the underlying query's computed clock expressions. It applies to
 all grouping sets, pivot ranking, cells and totals. Successful JSON responses
 echo the original input at top-level `meta.as_of`, alongside `meta.request_id`
-when supplied, exactly as Detail's remote query does. Omission adds no metadata.
+when supplied, exactly as Detail's remote query does. Token reads also return
+`meta.as_of_date`, the resolved `YYYY-MM-DD`. `supports.as_of_tokens` lists the
+five tokens when `supports.as_of` is true; OpenAPI publishes the ISO schema
+and token enum as `anyOf` alternatives. JSON exports, including exports run
+through a host guard, carry the same clock metadata; other export formats retain
+their existing encoding. Omission adds no clock metadata.
 It is a read clock, not historical database snapshot selection. As with native
 queries and Detail, explicit query timezones on SQLite, MySQL/MariaDB and
 DuckDB must be UTC; PostgreSQL accepts IANA zones.

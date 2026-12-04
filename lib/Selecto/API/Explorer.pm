@@ -356,11 +356,7 @@ sub _openapi_response ( $self, $engine, $request ) {
         grouping_sets =>
           $list->( $list->( { type => 'integer', minimum => 0 } ) ),
         export => { type => [ 'object', 'null' ] },
-        as_of  => {
-            type        => 'string',
-            description =>
-'Validated ISO date or timestamp, as in query.as_of on Detail. Overrides the trusted read clock; echoed at meta.as_of.'
-        },
+        as_of => Selecto::API::EngineHandler->_as_of_schema,
         retarget => {
             type => 'string',
             enum => [
@@ -441,7 +437,8 @@ sub _openapi_response ( $self, $engine, $request ) {
                                     type       => 'object',
                                     properties => {
                                         request_id => $string,
-                                        as_of      => $string
+                                        as_of      => $string,
+                                        as_of_date => { type => 'string', format => 'date' }
                                     }
                                 },
                                 data => {
@@ -656,6 +653,7 @@ sub _supports ( $self, $engine ) {
         }
         else { $supports{$name} = $overrides->{$name} ? 1 : 0 }
     }
+    $supports{as_of_tokens} = Selecto::AsOf->tokens if $supports{as_of};
     return \%supports;
 }
 
@@ -989,6 +987,7 @@ sub execute_prepared ( $self, $prepared ) {
       ? { request_id => $body->{request_id} }
       : {};
     $meta->{as_of} = $plan->{as_of} if exists $plan->{as_of};
+    $meta->{as_of_date} = $plan->{as_of_date} if exists $plan->{as_of_date};
     return $self->_export_response( $plan, $result, $format,
         $self->engine_limits->intersect($engine->limits) )
       if $plan->{export};
@@ -1237,10 +1236,14 @@ sub _plan ( $self, $context, $query ) {
         time_zone => $zone
     )->ymd('-');
 
+    my $resolved_as_of;
     if ( exists $query->{as_of} ) {
         my $valid = eval { Selecto::AsOf->validate( $query->{as_of} ); 1 };
         _invalid() unless $valid;
-        $today = Selecto::AsOf->date( $query->{as_of}, $zone );
+        # Reuse the local day derived by the host's trusted instant parser.
+        $resolved_as_of = Selecto::AsOf->resolve(
+            $query->{as_of}, $zone, $today );
+        $today = Selecto::AsOf->date( $resolved_as_of, $zone );
     }
     my $plan = {
         zone       => $zone,
@@ -1250,6 +1253,8 @@ sub _plan ( $self, $context, $query ) {
         groups     => [],
         utc_host   => $context->{supports}{timezones} eq 'utc',
         ( exists( $query->{as_of} ) ? ( as_of => $query->{as_of} ) : () ),
+        ( Selecto::AsOf->is_token( $query->{as_of} )
+            ? ( as_of_date => $resolved_as_of ) : () ),
         (
             exists( $query->{retarget} )
             ? ( retarget => $query->{retarget} )
@@ -2404,7 +2409,8 @@ sub _base_body ( $self, $plan, $extra_filters = [] ) {
     return (
         (
             exists( $plan->{as_of} )
-            ? ( as_of => $plan->{as_of}, timezone => $plan->{zone} )
+            ? ( as_of => $plan->{as_of_date} // $plan->{as_of},
+                timezone => $plan->{zone} )
             : ()
         ),
         ( @filters               ? ( filters  => \@filters )         : () ),
@@ -2997,12 +3003,15 @@ sub _export_response ( $self, $plan, $result, $format, $limits = undef ) {
     my $specification = Selecto::API::ResultFormatter->specification($format);
     my $body;
     if ( $format eq 'json' ) {
+        my %meta = map { exists( $plan->{$_} ) ? ( $_ => $plan->{$_} ) : () }
+          qw(as_of as_of_date);
         my $envelope = {
             data => {
                 columns => $columns,
                 rows    => _numify_rows( $plan, $rows, $columns )
             },
-            ok => JSON::PP::true
+            ok => JSON::PP::true,
+            ( keys(%meta) ? ( meta => \%meta ) : () )
         };
         Selecto::API::ResponsePolicy->check_json($envelope, $limits);
         $body = Selecto::API::canonical_json($envelope);
@@ -3431,10 +3440,12 @@ manifest also carries C<query_capabilities.optional_domain_pin> for remote reads
 
 =head1 AGGREGATE COVERAGE
 
-C<query.as_of> accepts the same validated date/timestamp read clock as
+C<query.as_of> accepts the same validated date/timestamp or symbolic read clock as
 L<Selecto::Query/as_of>, overrides the trusted clock for shortcuts and bucket
 bounds, reaches every constituent query, and echoes the original value at
-C<meta.as_of>.
+C<meta.as_of>. Tokens resolve once against the host's trusted C<clock> in the
+query timezone, and also return C<meta.as_of_date>. C<supports.as_of_tokens>
+lists the five accepted tokens whenever C<supports.as_of> is true.
 
 C<query.retarget> names an explicitly published C<retarget.targets> path.
 Output fields remain root-relative under that path; filters and segments stay

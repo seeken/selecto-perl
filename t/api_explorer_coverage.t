@@ -104,6 +104,7 @@ sub exercise {
     subtest 'publication and optional admission' => sub {
         my $features = $host->features($engine);
         ok $features->{supports}{$_}, "published $_" for qw(as_of retarget pivot subtotal_position);
+        is_deeply $features->{supports}{as_of_tokens}, Selecto::AsOf->tokens, 'all symbolic read clocks advertised';
         is_deeply [map { $_->{path} } @{$features->{retargets}}], ['notes'];
         my %target_fields = map { ($_->{id} => $_) } @{$features->{retargets}[0]{fields}};
         ok !$target_fields{'notes.secret'}, 'retarget catalogue withholds hidden fields';
@@ -111,6 +112,8 @@ sub exercise {
         my $openapi = $json->decode($host->request($engine, {method => 'GET', path => '/coverage/openapi.json'})->{body});
         my $props = $openapi->{paths}{'/coverage/explorer-query'}{post}{requestBody}{content}{'application/json'}{schema}{properties}{query}{properties};
         ok exists $props->{$_}, "OpenAPI describes $_" for qw(as_of retarget pivot subtotal_position);
+        is_deeply $props->{as_of}{anyOf}[1], {type => 'string', enum => Selecto::AsOf->tokens},
+            'Explorer OpenAPI publishes token enum';
         my %requests = (
             as_of => {select => [{aggregate => 'count', alias => 'n'}], as_of => '2026-05-10'},
             retarget => {select => [{aggregate => 'count', alias => 'n'}], retarget => 'notes'},
@@ -119,6 +122,8 @@ sub exercise {
         );
         for my $flag (sort keys %requests) {
             my $restricted = Selecto::API::Explorer->new(%host, supports => {$flag => 0});
+            ok !exists $restricted->features($engine)->{supports}{as_of_tokens},
+                'tokens absent when as_of disabled' if $flag eq 'as_of';
             my ($status, $body) = $call->($requests{$flag}, $restricted);
             is "$status $body->{error}{code}", '501 operation_unsupported', "$flag capability absent";
             isnt $restricted->features($engine)->{revision}, $features->{revision}, 'absence changes revision';
@@ -149,11 +154,121 @@ sub exercise {
         my $sort_rows = sub { [sort { $json->encode($a) cmp $json->encode($b) } @{$_[0]}] };
         is_deeply $sort_rows->($clocked->{data}{rows}), $sort_rows->($native_clock), 'computed clock also preserves native query timezone';
         is $clocked->{meta}{as_of}, $instant, 'offset timestamp echoed unchanged';
+        ok !exists $clocked->{meta}{as_of_date}, 'timestamp does not acquire a calendar-date echo';
         my $plain = $success->({select => ['area', {aggregate => 'count', alias => 'n'}], group_by => ['area']});
         ok !exists $plain->{meta}, 'omitted clock adds no metadata';
-        for my $bad (undef, 'yesterday', '2026-02-30', [], 23, '2026-05-10T25:00:00Z') {
+        for my $bad (undef, 'Yesterday', ' yesterday', 'yesterday ', "yesterday\n",
+            'end_of_last_decade', '2026-02-30', [], {}, $true, 23, '2026-05-10T25:00:00Z') {
             my ($status, $body) = $call->({%$query, as_of => $bad});
             is "$status $body->{error}{code}", '422 invalid_query', 'invalid clock refused';
+        }
+    };
+    subtest 'symbolic read equals fixed date across Explorer execution plans' => sub {
+        my $pinned = Selecto::API::Explorer->new(%host, clock => '2026-05-11T00:30:00Z');
+        my @queries = (
+            {select => ['id', 'age', ['notes.id', 'notes.weight']], count => 'exact'},
+            {select => ['id', 'age'], filters => [{field => 'due_on', op => 'date_shortcut', value => 'today'}]},
+            {select => ['id', 'age'], filters => [{field => 'due_on', op => 'gte', value => '2026-05-01'}]},
+            {select => ['area', {aggregate => 'sum', field => 'age', alias => 'age_sum'}],
+                group_by => ['area'], rollup => $true, count => 'exact'},
+            {select => ['area', 'stage', {aggregate => 'sum', field => 'age', alias => 'age_sum'}],
+                group_by => ['area', 'stage'], grouping_sets => [[0,1], [0], []]},
+            {select => ['area', 'stage', {aggregate => 'sum', field => 'age', alias => 'age_sum'}],
+                group_by => ['area', 'stage'], pivot => {column => 'stage',
+                    top => {limit => 1, measure => 'age_sum'}, other => $true}},
+        );
+        no warnings 'redefine';
+        local *Selecto::AsOf::_now = sub { die 'Explorer must use its trusted host clock' };
+        for my $case ([yesterday => '2026-05-10'], [end_of_last_week => '2026-05-10'],
+            [end_of_last_month => '2026-04-30'], [end_of_last_quarter => '2026-03-31'],
+            [end_of_last_year => '2025-12-31']) {
+            my ($token, $date) = @$case;
+            for my $query (@queries) {
+                my ($status, $symbolic) = $call->({%$query, as_of => $token}, $pinned);
+                is $status, 200, "$token executes" or diag explain $symbolic;
+                my ($dated_status, $dated) = $call->({%$query, as_of => $date}, $pinned);
+                is $dated_status, 200, 'dated counterpart executes';
+                is_deeply $symbolic->{data}, $dated->{data}, 'rows, ages, nested, counts, grouping and pivots match';
+                is_deeply $symbolic->{meta}, {as_of => $token, as_of_date => $date}, 'Explorer echoes token and date';
+            }
+            for my $format (qw(csv json)) {
+                my $request = sub {
+                    $pinned->request($engine, {method => 'POST', path => '/coverage/explorer-query',
+                        accept => $format eq 'csv' ? 'text/csv' : 'application/json',
+                        content_type => 'application/json', body => {format => 'selecto.explorer-query',
+                            format_version => 1, query => {select => ['id', 'age'], as_of => $_[0],
+                                export => {all_rows => $true, shape => 'rows'}}}});
+                };
+                my $symbolic = $request->($token);
+                my $dated = $request->($date);
+                is $symbolic->{status}, 200, 'symbolic export executes';
+                if ($format eq 'json') {
+                    my $token_body = $json->decode($symbolic->{body});
+                    my $date_body = $json->decode($dated->{body});
+                    is_deeply $token_body->{data}, $date_body->{data}, 'JSON export data equals dated read';
+                    is_deeply $token_body->{meta}, {as_of => $token, as_of_date => $date}, 'JSON export echoes clock';
+                    is $date_body->{meta}{as_of}, $date, 'JSON date export echoes input';
+                }
+                else { is $symbolic->{body}, $dated->{body}, 'export bytes equal dated read' }
+            }
+        }
+        if ($backend eq 'postgresql') {
+            my ($status, $symbolic) = $call->({select => ['id', 'age'], as_of => 'end_of_last_week',
+                timezone => 'America/Los_Angeles'}, $pinned);
+            is $status, 200, 'symbolic read accepts IANA zone';
+            is $symbolic->{meta}{as_of_date}, '2026-05-03', 'local Sunday uses the previous Sunday';
+            my (undef, $dated) = $call->({select => ['id', 'age'], as_of => '2026-05-03',
+                timezone => 'America/Los_Angeles'}, $pinned);
+            is_deeply $symbolic->{data}, $dated->{data}, 'zoned ages and rows match dated read';
+        }
+        my $prepared = $pinned->prepare($engine, {format => 'selecto.explorer-query', format_version => 1,
+            query => {select => ['id', 'age'], as_of => 'yesterday'}});
+        is $prepared->{normalized_request}{query}{as_of}, 'yesterday', 'prepared request retains symbolic intent';
+        $pinned->clock('2030-01-01T00:00:00Z');
+        my $executed = $json->decode($pinned->execute_prepared($prepared)->{body});
+        is $executed->{meta}{as_of_date}, '2026-05-10', 'prepared read never re-resolves at execution';
+    };
+    subtest 'trusted clock forms and guarded JSON export metadata' => sub {
+        my $clock_host = Selecto::API::Explorer->new(%host, clock => '2026-05-11t00:30:00z');
+        my $query = {select => ['id', 'age'], as_of => 'yesterday',
+            filters => [{field => 'due_on', op => 'date_shortcut', value => 'today'}]};
+        my ($status, $symbolic) = $call->($query, $clock_host);
+        is $status, 200, 'token accepts already supported lowercase trusted instant';
+        my ($dated_status, $dated) = $call->({%$query, as_of => '2026-05-10'}, $clock_host);
+        is $dated_status, 200, 'dated read accepts trusted instant';
+        is_deeply $symbolic->{data}, $dated->{data}, 'trusted instant yields same dated read';
+        is_deeply $symbolic->{meta}, {as_of => 'yesterday', as_of_date => '2026-05-10'}, 'trusted clock echo';
+        {
+            my $reads = 0;
+            no warnings 'redefine';
+            local *Selecto::API::Explorer::clock = sub {
+                return ++$reads == 1 ? '2026-05-11T23:59:59Z' : '2026-05-12T00:00:00Z';
+            };
+            my ($cross_status, $crossed) = $call->({%$query, count => 'exact'}, $clock_host);
+            is $cross_status, 200, 'Explorer read succeeds across midnight';
+            is $reads, 1, 'one trusted clock sample across planning, rows and count';
+            is_deeply $crossed->{data}{rows}, $dated->{data}{rows}, 'Explorer retains first clock date';
+            is $crossed->{meta}{as_of_date}, '2026-05-10', 'Explorer echoes first resolved date';
+        }
+        my ($bad_status, $bad) = $call->({%$query, as_of => '2026-05-11t00:30:00z'}, $clock_host);
+        is "$bad_status $bad->{error}{code}", '422 invalid_query', 'wire timestamp remains strict';
+        for my $guarded (0, 1) {
+            my $runs = 0;
+            my $export_host = Selecto::API::Explorer->new(%host, clock => '2026-05-11T00:30:00Z',
+                ($guarded ? (export_guard => sub { ++$runs; $_[1]->() }) : ()));
+            for my $clock ('yesterday', '2026-05-10', '2026-05-10T12:00:00Z') {
+                my $response = $export_host->request($engine, {method => 'POST', path => '/coverage/explorer-query',
+                    accept => 'application/json', content_type => 'application/json',
+                    body => {format => 'selecto.explorer-query', format_version => 1, request_id => 'clock-export',
+                        query => {%$query, as_of => $clock, export => {all_rows => $true, shape => 'rows'}}}});
+                is $response->{status}, 200, 'JSON export executes';
+                my $body = $json->decode($response->{body});
+                my (undef, $normal) = $call->({%$query, as_of => $clock}, $export_host);
+                is_deeply $body->{data}{rows}, $normal->{data}{rows}, 'export rows match normal response';
+                is_deeply $body->{meta}, $normal->{meta},
+                    'JSON export shares clock metadata with normal response';
+            }
+            is $runs, $guarded ? 3 : 0, 'guard runs for each guarded export';
         }
     };
     subtest 'retarget preserves context, roles and tenant scope' => sub {

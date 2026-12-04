@@ -67,6 +67,104 @@ subtest 'ISO admission and immutable query state' => sub {
     is(Selecto::AsOf->date($date, 'America/Denver'), $date, 'date means its named calendar day');
 };
 
+my @tokens = qw(yesterday end_of_last_week end_of_last_month end_of_last_quarter end_of_last_year);
+subtest 'symbolic clock calendar boundaries and admission' => sub {
+    is_deeply(Selecto::AsOf->tokens, \@tokens, 'closed advertised token set');
+    my $copy = Selecto::AsOf->tokens;
+    pop @$copy;
+    is_deeply(Selecto::AsOf->tokens, \@tokens, 'callers cannot mutate the token set');
+    for my $case (
+        ['2026-03-16T12:00:00Z', 'UTC', qw(2026-03-15 2026-03-15 2026-02-28 2025-12-31 2025-12-31)],
+        ['2026-03-15T12:00:00Z', 'UTC', qw(2026-03-14 2026-03-08 2026-02-28 2025-12-31 2025-12-31)],
+        ['2026-01-01T00:30:00Z', 'UTC', qw(2025-12-31 2025-12-28 2025-12-31 2025-12-31 2025-12-31)],
+        ['2026-04-01T12:00:00Z', 'UTC', qw(2026-03-31 2026-03-29 2026-03-31 2026-03-31 2025-12-31)],
+        ['2026-03-31T12:00:00Z', 'UTC', qw(2026-03-30 2026-03-29 2026-02-28 2025-12-31 2025-12-31)],
+        ['2024-03-01T12:00:00Z', 'UTC', qw(2024-02-29 2024-02-25 2024-02-29 2023-12-31 2023-12-31)],
+        ['2026-01-01T00:30:00Z', 'America/Los_Angeles', qw(2025-12-30 2025-12-28 2025-11-30 2025-09-30 2024-12-31)],
+        ['2025-12-31T12:30:00Z', 'Pacific/Auckland', qw(2025-12-31 2025-12-28 2025-12-31 2025-12-31 2025-12-31)],
+    ) {
+        my ($clock, $zone, @expected) = @$case;
+        for my $i (0 .. $#tokens) {
+            is(Selecto::AsOf->resolve($tokens[$i], $zone, $clock), $expected[$i],
+                "$tokens[$i] at $clock in $zone");
+        }
+    }
+    for my $token (@tokens) {
+        my $q = Selecto::Query->new(as_of => $token)->use_timezone('UTC')->select('id');
+        is $q->as_of, $token, 'query preserves symbolic intent until read';
+        for my $bad (uc($token), " $token", "$token ", "$token\n") {
+            is error(sub { $q->as_of($bad) }), 'invalid_query', 'case and padding refuse';
+        }
+    }
+    no warnings 'redefine';
+    local *Selecto::AsOf::_now = sub { '2026-03-16T00:30:00Z' };
+    is(Selecto::AsOf->resolve('yesterday'), '2026-03-15', 'default clock date is UTC');
+    is(Selecto::AsOf->date('yesterday', 'America/Los_Angeles'), '2026-03-14', 'library date resolves in zone');
+    is(Selecto::AsOf->timestamp('yesterday', 'America/Los_Angeles'),
+        '2026-03-14 07:00:00+00:00', 'token starts at local midnight like its dated equivalent');
+};
+
+subtest 'calendar resolution ignores hostile process timezone' => sub {
+    local $ENV{TZ} = 'Pacific/Kiritimati';
+    require POSIX;
+    POSIX::tzset();
+    for my $zone ('UTC', 'Pacific/Kiritimati') {
+        my @expected = $zone eq 'UTC'
+            ? qw(1994-12-30 1994-12-25 1994-11-30 1994-09-30 1993-12-31)
+            : qw(1994-12-31 1994-12-25 1994-12-31 1994-12-31 1994-12-31);
+        is_deeply [map { Selecto::AsOf->resolve($_, $zone, '1994-12-31T12:00:00Z') } @tokens],
+            \@expected, "calendar arithmetic in $zone ignores process TZ and skipped local date";
+    }
+};
+
+subtest 'native bounded operation pins one clock across midnight' => sub {
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', undef, undef,
+        {RaiseError => 1, PrintError => 0});
+    $dbh->do('CREATE TABLE as_of_events (id INTEGER PRIMARY KEY, day DATE)');
+    $dbh->do("INSERT INTO as_of_events VALUES (1, '2026-03-15'), (2, '2026-03-16')");
+    my $engine = engine('sqlite', $dbh);
+    my $query = $engine->query->select('id')
+        ->where($x->date_shortcut('day', 'today'))->as_of('yesterday');
+    for my $prepared (0, 1) {
+        my $reads = 0;
+        no warnings 'redefine';
+        local *Selecto::AsOf::_now = sub {
+            return ++$reads == 1 ? '2026-03-16T23:59:59Z' : '2026-03-17T00:00:00Z';
+        };
+        my $result;
+        if ($prepared) {
+            my $plan = Selecto::BoundedQuery->prepare($engine, $query);
+            is $plan->{query}->as_of, '2026-03-15', 'prepared query carries resolved date';
+            $result = Selecto::BoundedQuery->execute($engine, $plan);
+        }
+        else { $result = Selecto::BoundedQuery->all($engine, $query) }
+        is_deeply $result->{rows}, [[1]], 'execution uses first clock sample';
+        is $reads, 1, 'admission and execution compilations share one sample';
+        is $query->as_of, 'yesterday', 'caller retains symbolic query';
+    }
+    my $raw = domain()->as_contract;
+    $raw->{writes} = {operations => {update => {enabled => JSON::PP::true}},
+        fields => {day => {updatable => 1}}, row_revision => {column => 'day'}};
+    my $revisions = Selecto::Engine->new(domain => Selecto::Domain->parse($raw, strict => 1),
+        adapter => Selecto->adapter(sqlite => dbh => $dbh));
+    my $revision_query = $revisions->query->select('id')
+        ->where($x->date_shortcut('day', 'today'))->as_of('yesterday');
+    for my $bounded (0, 1) {
+        my $reads = 0;
+        no warnings 'redefine';
+        local *Selecto::AsOf::_now = sub {
+            return ++$reads == 1 ? '2026-03-16T23:59:59Z' : '2026-03-17T00:00:00Z';
+        };
+        my $result = $bounded ? Selecto::BoundedQuery->all($revisions, $revision_query)
+            : $revisions->all($revision_query);
+        is_deeply $result->{rows}, [[1]], 'revision read retains first date across admission compile';
+        is_deeply $result->{row_revisions}, ['2026-03-15'], 'revision belongs to the same dated row';
+        is $reads, 1, 'revision admission and execution sample clock once';
+        is $revision_query->as_of, 'yesterday', 'revision read preserves caller token';
+    }
+    $dbh->disconnect;
+};
+
 for my $backend (qw(postgresql sqlite duckdb mysql mariadb)) {
     subtest "$backend compilation" => sub {
         my $engine = engine($backend, TestSelecto::DBH->new);
@@ -91,6 +189,22 @@ for my $backend (qw(postgresql sqlite duckdb mysql mariadb)) {
         my $union = $engine->compile($child->union($child)->as_of($date));
         unlike $union->sql, qr/CURRENT_DATE|'now'|2026-03-15/, 'set operands inherit outer read clock';
         ok @{$union->params} >= 4, 'both operands bind their date bounds';
+        my $reads = 0;
+        no warnings 'redefine';
+        local *Selecto::AsOf::_now = sub { ++$reads; '2026-03-16T12:00:00Z' };
+        for my $case ([yesterday => $date], [end_of_last_week => $date],
+            [end_of_last_month => '2026-02-28'], [end_of_last_quarter => '2025-12-31'],
+            [end_of_last_year => '2025-12-31']) {
+            my ($token, $resolved) = @$case;
+            for my $base ($q, $child->union($child)) {
+                my $before = $reads;
+                my $symbolic = $engine->compile($base->as_of($token));
+                is $reads - $before, 1, 'one trusted clock sample for the whole compile';
+                my $dated = $engine->compile($base->as_of($resolved));
+                is $symbolic->sql, $dated->sql, "$token has dated SQL";
+                is_deeply $symbolic->params, $dated->params, "$token has dated binds throughout";
+            }
+        }
         my $write = $engine->adapter->preview_write(Selecto::Write::Command->new(
             operation => 'update', relation => 'as_of_events', assignments => {
                 started => Selecto::Write::Expression->current_timestamp},
@@ -179,7 +293,44 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
         my $data = JSON::PP->new->utf8->decode($response->{body})->{data};
         is_deeply $data->{rows}, [[1]], 'canonical rows relative to requested day';
         is $data->{meta}{as_of}, $date, 'canonical response echoes clock in metadata';
-        is $call->({%$body, as_of => 'yesterday'})->{status}, 422, 'canonical invalid as_of returns validation error';
+        is $call->({%$body, as_of => 'Yesterday'})->{status}, 422, 'canonical invalid as_of returns validation error';
+
+        no warnings 'redefine';
+        my $reads = 0;
+        local *Selecto::AsOf::_now = sub { ++$reads; '2026-03-16T12:00:00Z' };
+        for my $case ([yesterday => $date], [end_of_last_week => $date],
+            [end_of_last_month => '2026-02-28'], [end_of_last_quarter => '2025-12-31'],
+            [end_of_last_year => '2025-12-31']) {
+            my ($token, $resolved) = @$case;
+            my $token_body = {%$body, as_of => $token, select => [qw(id age hours fallback)]};
+            my $before = $reads;
+            my $symbolic = $call->($token_body);
+            is $symbolic->{status}, 200, "$token canonical read";
+            is $reads - $before, 1, 'canonical request samples once before compilation';
+            my $symbolic_data = JSON::PP->new->utf8->decode($symbolic->{body})->{data};
+            my $dated_data = JSON::PP->new->utf8->decode($call->({%$token_body, as_of => $resolved})->{body})->{data};
+            is_deeply $symbolic_data->{rows}, $dated_data->{rows}, 'rows, shortcuts and ages equal dated read';
+            is_deeply $symbolic_data->{meta}, {as_of => $token, as_of_date => $resolved}, 'original token and resolved date echoed';
+            my $bucket = $x->bucket('day', {kind => 'elapsed_days_ranges',
+                ranges => [{minimum => 1, maximum => 6, label => 'match'}]})->as('band');
+            my $relative = $x->bucket('day', {kind => 'date_relative_ranges',
+                ranges => [{minimum => 'today', maximum => 'today', label => 'match'}]})->as('relative_band');
+            my $month = $x->bucket('day', {kind => 'month_ranges',
+                ranges => [{minimum => 1, maximum => 1, label => 'match'}]})->as('month_band');
+            my $base = $engine->query->select(qw(id age hours fallback))->order_by('id');
+            if ($backend eq 'duckdb') {
+                is error(sub { $engine->all($base->select($relative)->as_of($token)) }),
+                    'invalid_query', 'DuckDB token retains relative bucket refusal';
+                is error(sub { $engine->all($base->select($relative)->as_of($resolved)) }),
+                    'invalid_query', 'DuckDB dated read has the same relative bucket refusal';
+            }
+            else { $base = $base->select($bucket, $relative, $month) }
+            is_deeply $engine->all($base->as_of($token))->{rows},
+                $engine->all($base->as_of($resolved))->{rows}, 'native ages and supported buckets equal dated read';
+        }
+        is_deeply $trusted->query($engine, {%$body, as_of => 'end_of_last_year'})->{meta},
+            {as_of => 'end_of_last_year', as_of_date => '2029-12-31'}, 'trusted host today drives tokens';
+        is $trusted->today, '2030-01-01', 'symbolic request does not mutate trusted clock';
 
         if ($bounded) {
             my $remote = Selecto::API::RemoteQuery->new;
@@ -192,6 +343,20 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
             $data = JSON::PP->new->utf8->decode($response->{body});
             is_deeply $data->{data}{rows}, [[1]], 'remote query rows use clock';
             is $data->{meta}{as_of}, $date, 'remote metadata echoes clock without request_id';
+            $request->{query} = {%$body, as_of => 'yesterday'};
+            my $before = $reads;
+            $response = $wire->($request);
+            is $response->{status}, 200, 'remote symbolic read succeeds';
+            is $reads - $before, 1, 'remote query samples the host clock once';
+            $data = JSON::PP->new->utf8->decode($response->{body});
+            is_deeply $data->{data}{rows}, [[1]], 'remote token rows match fixed date';
+            is_deeply $data->{meta}, {as_of => 'yesterday', as_of_date => $date}, 'remote echoes both clocks';
+            for my $bad ('tomorrow', 'Yesterday', ' yesterday', "yesterday\n", undef, 1, JSON::PP::true, [], {}) {
+                $request->{query}{as_of} = $bad;
+                my $refusal = $wire->($request);
+                is $refusal->{status}, 422, 'malformed token refuses at remote boundary';
+                is(JSON::PP->new->utf8->decode($refusal->{body})->{error}{code}, 'invalid_query', 'existing refusal code');
+            }
             $request->{query}{as_of} = [];
             is $wire->($request)->{status}, 422, 'remote invalid clock is a validation error';
         }
