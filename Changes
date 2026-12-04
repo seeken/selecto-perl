@@ -1,6 +1,15 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Keep instant identity across DST folds and nested Explorer cells;
+      start folded calendar days at their first midnight. Scope context and
+      bounded clock sampling with the executing read/cursor, reuse snapshots
+      across legacy SPA reads, and retain SQLite UTC timestamp comparisons
+      without losing formatter milliseconds.
+    - Reads without timezone use the trusted default_timezone option, then
+      the database session zone. Sample CURRENT_DATE and zone once per read;
+      preserve configured clocks and echo meta.timezone in success/JSON export
+      envelopes. SQLite/UTC-only hosts and non-IANA session zones use UTC.
     - Beta release. Install with the Selecto 0.6 family.
     - Bounded and row-revision symbolic reads pin their date before all
       compilations. JSON exports retain read-clock metadata, including

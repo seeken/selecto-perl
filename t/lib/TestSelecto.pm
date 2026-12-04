@@ -102,6 +102,9 @@ sub prepared   { return [@{$_[0]->{prepared}}]; }
 # transaction); every other direct select is unknown to it.
 sub selectrow_array {
     my ($self, $sql) = @_;
+    return ('UTC', '2026-03-16') if $sql eq q{SELECT current_setting('TimeZone'), CURRENT_DATE}
+      || $sql eq q{SELECT current_setting('TimeZone'), to_char(CURRENT_DATE, 'YYYY-MM-DD')};
+    return ('2026-03-16') if $sql eq 'SELECT CURRENT_DATE';
     return TestSelecto::DBH::session_state() if TestSelecto::DBH::state_query($sql);
     die "TestSelecto::DBH has no answer for $sql\n" unless TestSelecto::DBH::session_query($sql);
     return TestSelecto::DBH::session_row($sql);

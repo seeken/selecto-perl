@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -105,7 +107,7 @@ eval { Selecto::Domain->parse($invalid_group_contract, strict => 1) };
 like "$@", qr/references unknown segment missing/,
     'strict domain validation rejects picker groups with missing segment IDs';
 
-my $adapter = Selecto::PostgreSQL->new(dbh => bless({}, 'QueryLibraryDBH'));
+my $adapter = Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 eval { $engine->apply_segments($engine->query, [qw(active inactive)]) };
 like "$@", qr/Active project allows only one choice/,

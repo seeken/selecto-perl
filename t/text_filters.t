@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -33,7 +35,7 @@ my $domain = Selecto::Domain->parse({
 my $handler = Selecto::API::EngineHandler->new;
 for my $adapter_class (qw(TextFilters::PostgreSQL TextFilters::DuckDB)) {
     my $engine = Selecto::Engine->new(domain => $domain,
-        adapter => $adapter_class->new(dbh => bless({}, 'TextFilters::DBH')));
+        adapter => $adapter_class->new(dbh => TestSelecto::DBH->new));
     for my $op (qw(starts_with starts_with_ci text_contains text_contains_ci ends_with ends_with_ci)) {
         my $expression = Selecto::Expression->from_filter_ast([$op, 'name', 'MiX%_!']);
         my $sql = $engine->compile($engine->query->select('id')->where($expression));

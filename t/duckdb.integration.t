@@ -14,6 +14,7 @@ plan skip_all => 'DBD::DuckDB is not installed' unless eval { require DBD::DuckD
 my $dbh = DBI->connect('dbi:DuckDB:dbname=:memory:', undef, undef, {
     RaiseError => 1, PrintError => 0, AutoCommit => 1,
 });
+$dbh->do(q{SET TIME ZONE 'UTC'});
 $dbh->do('CREATE TABLE selecto_perl_duckdb_items (id integer primary key, name varchar not null, active boolean not null, total decimal(12,2) not null, occurred_on timestamp not null, occurred_at bigint not null)');
 $dbh->do(q{INSERT INTO selecto_perl_duckdb_items VALUES (1, 'baseline', true, 10.50, TIMESTAMP '2026-09-11 12:30:45.123456', 1789129845)});
 $dbh->do('CREATE TABLE selecto_perl_duckdb_lines (id integer primary key, item_id integer not null, sku varchar not null, occurred_at bigint not null)');

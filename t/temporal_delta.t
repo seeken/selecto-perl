@@ -139,7 +139,9 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
         my $domain = Selecto::Domain->parse(contract($table, $status, %columns));
         my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($backend => (dbh => $dbh)));
         my @fields = sort keys %columns;
-        my $rows = $engine->all($engine->query->select('id', @fields)->order_by('id'))->{rows};
+        my $query = $engine->query->select('id', @fields)->order_by('id');
+        $query = $query->as_of($fixed =~ s/ /T/r) if $backend eq 'sqlite';
+        my $rows = $engine->all($query)->{rows};
         my @records = map { my %row; @row{'id', @fields} = @$_; \%row } @$rows;
         for my $unit (qw(day hour fractional_day)) {
             my $divisor = $unit eq 'hour' ? 3600 : 86400;
@@ -188,11 +190,10 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
         if ($backend eq 'sqlite') {
             my $query = $engine->query->select('now_hour')->where($x->eq('id', 1));
             my $statement = $engine->compile($query);
-            ok(scalar(grep { $_ eq $fixed } @{$statement->params}), 'server time is bound');
-            my $before = $engine->all($query)->{rows}[0][0];
-            $fixed = '2026-07-03 12:00:00';
-            close_to($engine->all($query)->{rows}[0][0] - $before, 24,
-                'repeated query evaluates fresh clock after a day');
+            like $statement->sql, qr/CURRENT_TIMESTAMP/, 'elapsed time uses the database timestamp';
+            my $before = $engine->all($query->as_of('2026-07-02T12:00:00Z'))->{rows}[0][0];
+            close_to($engine->all($query->as_of('2026-07-03T12:00:00Z'))->{rows}[0][0] - $before, 24,
+                'explicit read clocks change elapsed time by a day');
         }
         if ($backend eq 'postgresql' || $backend eq 'duckdb') {
             # Spring-forward: two local midnights span 23 elapsed hours.

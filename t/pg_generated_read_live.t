@@ -100,7 +100,7 @@ for my $stock (0, 1) {
         my $dbh = TestPostgreSQL->connect;
         bless $dbh, 'Local::StockDB' if $stock;
         $dbh->do('SET client_min_messages TO error');
-        my $adapter = Selecto::PostgreSQL->new(dbh => $dbh);
+        my $adapter = Selecto::PostgreSQL->new(default_timezone => 'UTC', dbh => $dbh);
         my $local = $dbh->can('pg_transaction_status') ? 1 : 0;
         my $engine = sub { Selecto::Engine->new(domain => $domain->($_[0]), adapter => $adapter)->with_scope(tenant => 't1') };
         $admin->do('DELETE FROM gr_log');
@@ -196,7 +196,7 @@ for my $stock (0, 1) {
         my ($dsn, @auth) = TestPostgreSQL->connection;
         my $latin = DBI->connect($dsn . q{;options='-c client_encoding=LATIN1'}, @auth, {RaiseError => 1, PrintError => 0, AutoCommit => 1});
         bless $latin, 'Local::StockDB' if $stock;
-        my $other = Selecto::Engine->new(domain => $domain->('gr_state_v'), adapter => Selecto::PostgreSQL->new(dbh => $latin))->with_scope(tenant => 't1');
+        my $other = Selecto::Engine->new(domain => $domain->('gr_state_v'), adapter => Selecto::PostgreSQL->new(default_timezone => 'UTC', dbh => $latin))->with_scope(tenant => 't1');
         $encoding = failure(sub { $other->all($other->query->select('id', 'note')->order_by('id')) });
         is($encoding && $encoding->details->{reason}, 'client_encoding', 'a connection that begins in LATIN1 is refused too');
         $latin->disconnect;
@@ -207,7 +207,7 @@ for my $stock (0, 1) {
         for my $lost ('backend terminated', 'backend terminated in a host transaction', 'handle disconnected') {
             my $gone = TestPostgreSQL->connect;
             bless $gone, 'Local::StockDB' if $stock;
-            my $reader = Selecto::Engine->new(domain => $domain->('gr_state_v'), adapter => Selecto::PostgreSQL->new(dbh => $gone))->with_scope(tenant => 't1');
+            my $reader = Selecto::Engine->new(domain => $domain->('gr_state_v'), adapter => Selecto::PostgreSQL->new(default_timezone => 'UTC', dbh => $gone))->with_scope(tenant => 't1');
             my $read = $reader->query->select('id', 'note')->order_by('id');
             is(scalar(@{$reader->all($read)->{rows}}), 6, "$lost: the connection reads first");
             $gone->do('BEGIN') if $lost =~ /host transaction/;

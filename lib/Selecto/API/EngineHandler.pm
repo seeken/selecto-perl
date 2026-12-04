@@ -63,6 +63,7 @@ has explorer_extensions => 0;
 has explorer_retarget => undef;
 has explorer_cell     => undef;
 has 'today';
+has 'default_timezone';
 has 'explorer_timezone';
 
 # Optional trusted host callback ($engine, \@primary_keys) returning
@@ -126,9 +127,16 @@ sub new ( $class, @args ) {
         'versioner must be a callback' )
       if defined( $self->versioner ) && ref( $self->versioner ) ne 'CODE';
     Selecto::Error->throw( 'invalid_api_handler',
-        'today must be a trusted ISO date' )
+        'today must be a trusted ISO date or timestamp' )
       if defined( $self->today )
-      && !Selecto::DateShortcut->valid_date( $self->today );
+      && ( Selecto::AsOf->is_token( $self->today )
+        || !eval { Selecto::AsOf->validate( $self->today ); 1 } );
+    for my $zone ( $self->default_timezone ) {
+        Selecto::Error->throw( 'invalid_api_handler',
+            'default_timezone must be an IANA timezone name' )
+          if defined($zone)
+          && ( ref($zone) || !DateTime::TimeZone->is_valid_name($zone) );
+    }
     if ( defined $self->explorer_timezone ) {
         require DateTime::TimeZone;
         Selecto::Error->throw( 'invalid_api_handler',
@@ -421,6 +429,7 @@ sub query ( $self, $engine, $body, %options ) {
 }
 
 sub _query_operation ( $self, $engine, $body, %options ) {
+
     return $self->_query( $engine, $body, %options )
       unless ( $self->versioner
         || blessed($engine)
@@ -691,6 +700,18 @@ sub _selection_name ($selection) {
 }
 
 sub _query ( $self, $engine, $body, %options ) {
+    if (!$options{clock_preflight} && blessed($engine)
+        && $engine->isa('Selecto::Engine')
+        && $engine->adapter->can('_read_clock_scope_needed')
+        && ($engine->adapter->_read_clock_scope_needed
+          || $self->bounded_results && $engine->adapter->_bounded_clock_scope_needed)) {
+        my $statement = $self->_query($engine, $body, %options, clock_preflight => 1);
+        $statement = Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name)
+          if $self->bounded_results;
+        return $engine->adapter->_guarded_read($statement,
+            sub { $self->_query($engine, $body, %options) });
+    }
+
     Selecto::Error->throw( 'invalid_api_host',
         'API query handler requires a Selecto engine',
     ) unless blessed($engine) && $engine->isa('Selecto::Engine');
@@ -720,8 +741,43 @@ sub _query ( $self, $engine, $body, %options ) {
         'Use either ordering or order_by, not both',
     ) if exists( $body->{ordering} ) && exists( $body->{order_by} );
 
+    if ( exists $body->{timezone} ) {
+        my $zone = _required_string( $body->{timezone}, 'timezone' );
+        Selecto::Error->throw( 'invalid_api_query',
+            'timezone must be a valid IANA timezone name' )
+          unless DateTime::TimeZone->is_valid_name($zone);
+    }
+    if (
+        !$options{clock_preflight}
+        && !defined(
+            $body->{timezone} // $self->explorer_timezone
+              // $self->default_timezone
+        )
+      )
+    {
+        $self->_query( $engine, $body, %options, clock_preflight => 1 );
+    }
+    my $clock =
+      $options{clock_preflight}
+      ? {
+        timezone => $body->{timezone} // $self->explorer_timezone
+          // $self->default_timezone // 'UTC',
+        today => '2000-01-01'
+      }
+      : $engine->adapter->read_clock(
+        timezone         => $body->{timezone} // $self->explorer_timezone,
+        default_timezone => $self->default_timezone,
+        today            => $self->today
+      );
+    local $engine->adapter->{_selecto_read_clock} = $clock;
+    $self = bless {
+        %$self,
+        today             => $clock->{today},
+        explorer_timezone => $clock->{timezone}
+      },
+      ref($self);
     my $domain = $engine->domain;
-    my $query  = $engine->query;
+    my $query  = $engine->query->use_timezone( $clock->{timezone} );
     my $as_of_input;
     if ( exists $body->{as_of} ) {
         $query = $query->as_of( $body->{as_of} );
@@ -755,7 +811,7 @@ sub _query ( $self, $engine, $body, %options ) {
     my $timezone =
       exists( $body->{timezone} )
       ? _required_string( $body->{timezone}, 'timezone' )
-      : undef;
+      : $clock->{timezone};
     my $row_format = lc(
         exists( $body->{row_format} )
         ? _required_string( $body->{row_format}, 'row_format' )
@@ -1011,7 +1067,28 @@ sub _query ( $self, $engine, $body, %options ) {
         my $axis = $self->_explorer_groups( $domain, [ $cell->{group} ] )
           ->{expressions}[0];
         my @values = @{ $cell->{values} };
-        my @tests  = map {
+        my $instant_path = ref($cell->{group}) eq 'HASH'
+          && ($cell->{group}{format} // '') eq 'iso8601'
+          ? $cell->{group}{field} : !ref($cell->{group}) ? $cell->{group} : undef;
+        if (defined($instant_path) && $domain->resolve($instant_path)->{type} eq 'utc_datetime') {
+            @values = map {
+                my $value = $_;
+                if (defined $value) {
+                    $value =~ s/ /T/;
+                    my ($instant) = Selecto::AsOf->_parse($value);
+                    $instant->set_time_zone($self->explorer_timezone // 'UTC');
+                    if (ref($cell->{group})) {
+                        my $offset = $instant->strftime('%z');
+                        $offset =~ s/(..)(..)\z/$1:$2/;
+                        $value = $instant->strftime('%Y-%m-%dT%H:%M:%S')
+                          . (($self->explorer_timezone // 'UTC') eq 'UTC' ? 'Z' : $offset);
+                    }
+                    else { $value = $instant->strftime('%Y-%m-%d %H:%M:%S'); }
+                }
+                $value;
+            } @values;
+        }
+        my @tests = map {
             defined($_)
               ? Selecto::Expression->eq( $axis, $_ )
               : Selecto::Expression->is_null($axis)
@@ -1076,6 +1153,8 @@ sub _query ( $self, $engine, $body, %options ) {
             );
         }
     }
+
+    return $engine->compile($query) if $options{clock_preflight};
 
     # A zero-sized page still validates the compiled query, but does not fetch
     # data. SQL Server cannot execute FETCH NEXT 0, so compile with one solely
@@ -1180,12 +1259,21 @@ sub _query ( $self, $engine, $body, %options ) {
         has_more      => $has_more ? JSON::PP::true : JSON::PP::false,
         query_library => $query->applied_query_library,
         (
-            defined( $query->as_of ) ? ( meta => {
-                as_of => $as_of_input,
-                ( Selecto::AsOf->is_token($as_of_input)
-                    ? ( as_of_date => $query->as_of ) : () )
-            } )
-            : ()
+            meta => {
+                timezone => $clock->{timezone},
+                (
+                    defined( $query->as_of )
+                    ? (
+                        as_of => $as_of_input,
+                        (
+                            Selecto::AsOf->is_token($as_of_input)
+                            ? ( as_of_date => $query->as_of )
+                            : ()
+                        )
+                      )
+                    : ()
+                )
+            }
         ),
     };
 
@@ -1314,7 +1402,8 @@ sub _as_of_schema ( $class ) {
             },
             { type => 'string', enum => Selecto::AsOf->tokens }
         ],
-        description => 'Read clock. Tokens resolve once using the trusted host clock in the query timezone (UTC by default).'
+        description =>
+'Read clock. Tokens resolve once using a configured trusted clock, otherwise the sampled connection date when its zone is the default.'
     };
 }
 
@@ -1420,6 +1509,10 @@ sub describe_openapi ( $self, $api ) {
                     meta => {
                         type       => 'object',
                         properties => {
+                            timezone => {
+                                type        => 'string',
+                                description => 'Effective read timezone.'
+                            },
                             as_of => {
                                 type        => 'string',
                                 description =>
@@ -1571,7 +1664,7 @@ sub describe_openapi ( $self, $api ) {
             timezone => {
                 type        => 'string',
                 description =>
-'IANA timezone applied to UTC and epoch datetime fields and filters.',
+'IANA timezone for instants and calendar operations; defaults to the trusted host default_timezone, then the connection session zone (UTC on UTC-only adapters).',
                 example => 'America/New_York',
             },
             row_format => {
@@ -1626,7 +1719,7 @@ sub describe_openapi ( $self, $api ) {
         required                   => [qw(field op)],
         'x-selecto-date-shortcuts' => Selecto::DateShortcut->choices,
         description                =>
-'on matches an absolute local calendar period with inclusive start and exclusive next start; UTC/epoch fields use the query timezone, or else the database session\'s on PostgreSQL (including its DST gap/fold interpretation); SQLite, DuckDB and MySQL/MariaDB retain UTC defaults; date fields accept year/month/day only; as_of does not move it.',
+'on matches an absolute local calendar period with inclusive start and exclusive next start; UTC/epoch fields use the effective read timezone (request, host default, then connection); SQLite and UTC-only adapters default to UTC; gaps match nothing and folds include both occurrences; date fields accept year/month/day only; as_of does not move it.',
         allOf => [
             {
                 if => {
@@ -2495,18 +2588,8 @@ sub _query_filter_expression ( $self, $filter, $operator, $definition,
 
         # A trusted today binds the shortcut's bounds; instants are measured
         # in the explorer zone.
-        return Selecto::DateShortcut->expression(
-            $operand,
-            $shortcut,
-            $self->today,
-            (
-                defined( $self->today )
-                  && defined( $self->explorer_timezone )
-                  && ( $definition->{type} // '' ) eq 'utc_datetime'
-                ? ( timezone => $self->explorer_timezone )
-                : ()
-            )
-        );
+        return Selecto::DateShortcut->expression( $operand, $shortcut,
+            $self->today );
     }
     Selecto::Error->throw( 'invalid_api_query',
         "Unsupported filter operator $operator" )
@@ -3353,7 +3436,7 @@ ISO date, timestamp or symbolic token overriding now for this read; see
 L<Selecto::Query/as_of> for validation and timezone semantics. Applied to the
 immutable query before execution, including named views and projections.
 Symbolic tokens use the trusted handler C<today> when supplied, otherwise
-the host's current instant in the query timezone (UTC by default). The
+the connection's sampled C<CURRENT_DATE> when its zone is the default, otherwise the host's current instant in the effective zone. The
 response echoes the original value at C<data.meta.as_of> and adds
 C<data.meta.as_of_date> for a token. Overrides a
 trusted handler C<today> for date shortcuts. Writes keep their real clock.
@@ -3567,6 +3650,18 @@ C<invalid_api_query>, C<invalid_api_write>, C<hidden_field>,
 C<field_not_public>, C<missing_tenant_scope>, C<resource_not_found>, plus any engine or
 query-library error.
 
+=head1 EFFECTIVE READ TIMEZONE
+
+C<default_timezone> is a trusted constructor option, never a request member.
+A read uses the request timezone, then this default, then the connection's
+session zone (UTC for SQLite and UTC-only hosts). Non-IANA session zones fall
+back to UTC. PostgreSQL and DuckDB sample zone and C<CURRENT_DATE> once after
+C<db_context> setup. Sampling failures fail the read. The zone applies to all
+calendar operations and is echoed as C<meta.timezone>, including JSON exports.
+A configured trusted clock still pins today in the effective zone; otherwise
+a connection-default read uses its sampled date. Explicit and host-default
+zones without a trusted clock use the host's current instant in that zone.
+
 =head1 SEE ALSO
 
 L<Selecto>, L<Selecto::API>, L<Selecto::Engine>, L<Selecto::QueryLibrary>
@@ -3574,6 +3669,7 @@ L<Selecto>, L<Selecto::API>, L<Selecto::Engine>, L<Selecto::QueryLibrary>
 =head1 AUTHOR
 
 Chris Rohlfs <seeken@gmail.com>
+
 
 =head1 COPYRIGHT AND LICENSE
 

@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -105,7 +107,7 @@ is $reparsed->fingerprint, $domain->fingerprint, 'reparsing a contract derives t
 is_deeply $reparsed->action_prerequisite_fields, $domain->action_prerequisite_fields,
     'reparsing keeps one column per action';
 
-my $adapter = TestPrerequisiteColumns::Adapter->new(dbh => bless({}, 'TestPrerequisiteColumns::DBH'));
+my $adapter = TestPrerequisiteColumns::Adapter->new(dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 my $statement = $engine->compile(
     $engine->query->select('id', 'can_archive')->where(Selecto::Expression->eq('can_archive', 0)),

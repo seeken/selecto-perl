@@ -129,7 +129,7 @@ my $x = 'Selecto::Expression';
 sub engine_for {
     my ($handle, %attributes) = @_;
     return Selecto::Engine->new(domain => $domain,
-        adapter => Selecto->adapter(postgresql => (dbh => $handle, %attributes)));
+        adapter => Selecto->adapter(postgresql => (dbh => $handle, default_timezone => 'UTC', %attributes)));
 }
 my $sql_engine = engine_for($dbh, canonical_values => 1, canonical_sql => 1);
 my $perl_engine = engine_for($dbh, canonical_values => 1);   # the default: decoded in Perl

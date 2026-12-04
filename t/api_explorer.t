@@ -239,7 +239,7 @@ subtest 'export' => sub {
     is $export->{body}, "id,title,done\r\n1,Alpha plan,true\r\n2,beta 10%,false\r\n3,Gamma_x,true\r\n4,alpha review,\r\n";
     my (undef, undef, $grid) = post({group_by => ['state', 'done'], select => ['state', 'done', {aggregate => 'count', alias => 'n'}],
         export => {all_rows => $t, shape => 'grid'}}, accept => 'application/json');
-    is $grid->{body}, '{"data":{"columns":["state","","false","true"],"rows":[["done",1,null,1],["open",null,1,1]]},"ok":true}';
+    is $grid->{body}, '{"data":{"columns":["state","","false","true"],"rows":[["done",1,null,1],["open",null,1,1]]},"meta":{"timezone":"UTC"},"ok":true}';
     is refusal({select => ['id'], export => {all_rows => $t}}, accept => 'application/pdf'), '406 response_format_not_acceptable';
 };
 

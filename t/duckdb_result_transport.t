@@ -50,7 +50,7 @@ is_deeply $engine->all($query)->{rows}, $expected,
 
 for my $zone ('UTC', 'Pacific/Honolulu', 'Asia/Kathmandu') {
     $dbh->do("SET TIME ZONE '$zone'"); # Independently authored fixture zones.
-    my $expected_instant = $dbh->selectall_arrayref('SELECT CAST(instant AS VARCHAR) FROM transport_values ORDER BY id');
+    my $expected_instant = $dbh->selectall_arrayref(q{SELECT CAST(instant AT TIME ZONE current_setting('TimeZone') AS VARCHAR) FROM transport_values ORDER BY id});
     for my $row (@$expected_instant) {
         next unless defined $row->[0];
         $row->[0] =~ s/ /T/;

@@ -17,7 +17,7 @@ package VersionedDBH {
     sub selectrow_array {
         my ($self, $sql) = @_;
         return $self->{version} if $sql =~ /SELECT VERSION\(\)\z/;
-        return;
+        return $self->SUPER::selectrow_array($sql);
     }
 }
 

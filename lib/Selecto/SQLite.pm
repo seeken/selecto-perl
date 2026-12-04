@@ -1187,6 +1187,13 @@ sub _compile_value_expression {
     return $self->SUPER::_compile_value_expression( $domain, $node, $params );
 }
 
+sub _read_date_sql {
+    my ( $self, $params ) = @_;
+    return 'CURRENT_DATE' unless $self->_has_read_date;
+    push @$params, $self->_as_of_date;
+    return 'date(' . $self->placeholder( scalar @$params ) . ')';
+}
+
 sub _epoch_instant_sql    { return "DATETIME($_[1], 'unixepoch')"; }
 sub _duration_instant_sql { return $_[1]; }
 
@@ -1396,6 +1403,10 @@ sub _compile_datetime_format {
     Selecto::Error->throw( 'invalid_query',
         'datetime format requires a date or time field' )
       unless $resolved->{type} =~ /(?:date|time)/i;
+    # SQLite calendar functions normalize timestamp offsets themselves. Keep
+    # fractions here, while epoch fields still need their unixepoch conversion.
+    local $self->{_suppress_field_timezone} =
+      $resolved->{type} eq 'utc_datetime' || $self->{_suppress_field_timezone};
     my $sql = $self->_compile_expression( $domain, $field, $params );
     $sql = "DATETIME($sql, 'unixepoch')"
       if $resolved->{type} eq 'epoch_datetime'
@@ -1480,7 +1491,7 @@ sub _compile_datetime_format {
 
 sub _sqlite_read_clock {
     my ( $self, $params ) = @_;
-    return "'now'" unless defined $self->{_selecto_as_of};
+    return "'now'" unless $self->_has_read_date;
     push @$params, $self->_as_of_date;
     return 'DATE(' . $self->placeholder( scalar @$params ) . ')';
 }
@@ -1512,7 +1523,7 @@ sub _compile_count_bucket {
         next unless defined $boundary->[1];
         my @source_params;
         my $value = $self->_compile_expression( $domain, $field,
-            defined( $self->{_selecto_as_of} ) ? \@source_params : $params );
+            $self->_has_read_date ? \@source_params : $params );
         my $clock =
           $mode eq 'elapsed_days' ? $self->_sqlite_read_clock($params) : undef;
 
@@ -1550,8 +1561,7 @@ sub _compile_bucket {
     my @source_params;
     my $source = $self->_compile_expression( $domain, $field, \@source_params );
     my $value  = '__selecto_bucket.value';
-    my $clock =
-      defined( $self->{_selecto_as_of} ) ? '__selecto_bucket.clock' : "'now'";
+    my $clock  = $self->_has_read_date ? '__selecto_bucket.clock' : "'now'";
     my $result;
 
     if ( $kind eq 'numeric_increment' || $kind eq 'year_increment' ) {
@@ -1677,7 +1687,7 @@ sub _compile_bucket {
           . $self->placeholder( scalar @$params ) . ' END';
     }
     my $clock_source =
-      defined( $self->{_selecto_as_of} )
+      $self->_has_read_date
       ? ', ' . $self->_sqlite_read_clock( \@source_params ) . ' AS clock'
       : '';
     push @$params, @source_params;

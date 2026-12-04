@@ -9,6 +9,8 @@ use Selecto::Expression       ();
 use Selecto::Identifier       ();
 use Selecto::QueryEnforcement ();
 
+sub read_timezones { return 'iana'; }
+
 sub name                       { return 'duckdb'; }
 sub dialect                    { return __PACKAGE__; }
 sub _reuses_parameter_identity { return 1; }

@@ -20,7 +20,7 @@ my %ADAPTER_KEYS = map { $_ => 1 }
   qw(dbh compile_cache compile_cache_size canonical_values
   canonical_sql rollup_sort_fix temporary_relations catalog_trust transaction_mode
   transaction_handler query_budget_progress_handler _source_expansions _source_budget
-  allowed_roles allowed_settings db_context tenant_binding);
+  allowed_roles allowed_settings db_context tenant_binding default_timezone today);
 
 sub render {
     my ( $class, $adapter, $domain, $query ) = @_;
@@ -95,6 +95,7 @@ sub render {
         $metadata->{render_fingerprint},
         ref($adapter),
         $adapter->dialect,
+        $adapter->{_selecto_read_clock}{timezone} // '',
         $Selecto::VERSION // 'unloaded',
         $adapter->contract_version,
         (
@@ -353,7 +354,6 @@ sub _flat_query {
     return
          if defined( $query->{row_lock} )
       || defined( $query->{retarget} )
-      || defined( $query->{timezone} )
       || ( $query->{grouping_mode} // '' ) ne 'plain';
     return
       if grep { @{ $query->{$_} // [] } }

@@ -55,7 +55,7 @@ for my $backend (@backends) {
             'CREATE TABLE oj_customers (id INTEGER PRIMARY KEY, name TEXT, active INTEGER, tenant_id INTEGER)',
             'INSERT INTO oj_orders VALUES (1, 1, 7), (2, 2, 7), (3, NULL, 7), (4, 9, 7), (5, 1, 8)',
             q{INSERT INTO oj_customers VALUES (1, 'ann', 1, 7), (2, 'bob', 0, 7), (3, 'cy', 1, 7), (4, 'di', 0, 7), (5, 'eve', 1, 8)};
-        my $adapter = Selecto->adapter($name => (dbh => $dbh));
+        my $adapter = Selecto->adapter($name => (default_timezone => 'UTC', dbh => $dbh));
         # Under a tenant the root's tenant predicate is applied after the
         # join, as any WHERE is: a preserved target row has a NULL root, so
         # it never passes. The target restriction (active) holds either way.
@@ -100,7 +100,7 @@ $dbh->do('CREATE TABLE oj_customers (id INTEGER PRIMARY KEY, name TEXT, active I
 subtest 'an adapter without the join refuses before SQL' => sub {
     my $statements = 0;
     my $count = sub { $statements++; return };
-    my $adapter = bless {%{Selecto->adapter(sqlite => (dbh => $dbh))}}, 'Local::NoFullJoin';
+    my $adapter = bless {%{Selecto->adapter(sqlite => (default_timezone => 'UTC', dbh => $dbh))}}, 'Local::NoFullJoin';
     my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(type => 'full')), adapter => $adapter)
         ->with_tenant(7);
     local $dbh->{Callbacks} = {prepare => $count, prepare_cached => $count, do => $count};
@@ -130,7 +130,7 @@ subtest 'domain refusals' => sub {
     is($error->code, 'invalid_domain', 'two joins with one alias refuse, ignoring case');
     like($error->message, qr/unique/, 'the message says why');
     my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(alias => 's0')),
-        adapter => Selecto->adapter(sqlite => (dbh => $dbh)))->with_tenant(7);
+        adapter => Selecto->adapter(sqlite => (default_timezone => 'UTC', dbh => $dbh)))->with_tenant(7);
     is(caught(sub { $engine->compile($engine->query->select('id', 'customer.name')) })->code, 'invalid_domain',
         'an alias equal to the root alias refuses');
 };

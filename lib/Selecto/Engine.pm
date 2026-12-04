@@ -896,8 +896,28 @@ sub all {
     return $self->_attempt_operation( '_all_operation', @_ );
 }
 
+# Validate before opening a read frame; sample only inside the frame that
+# will execute the admitted statement. A validation clock never reaches SQL.
+sub _with_read_compilation {
+    my ($self, $query, $work) = @_;
+    my $statement;
+    {
+        local $self->adapter->{_selecto_read_clock} =
+          {timezone => $query->timezone // $self->adapter->default_timezone // 'UTC', today => '2000-01-01'};
+        $statement = $self->compile($query);
+    }
+    return $self->adapter->_guarded_read($statement, $work);
+}
+
 sub _all_operation {
     my ( $self, $query, %options ) = @_;
+    return $self->_with_read_compilation($query,
+        sub { $self->_all_operation($query, %options) })
+      if $self->adapter->can('_read_clock_scope_needed')
+      && $self->adapter->_read_clock_scope_needed($query);
+
+    local $self->adapter->{_selecto_read_clock} =
+      $self->adapter->{_selecto_read_clock} // {};
     $self->_check_read_execution_options( \%options );
     my %decode = ( collection_json => delete $options{collection_json} );
     require Selecto::RowRevision;
@@ -1081,6 +1101,13 @@ sub projection_sum {
 
 sub _projection_sum_operation {
     my ( $self, $query, $column, %options ) = @_;
+    return $self->_with_read_compilation($query,
+        sub { $self->_projection_sum_operation($query, $column, %options) })
+      if $self->adapter->can('_read_clock_scope_needed')
+      && $self->adapter->_read_clock_scope_needed($query);
+
+    local $self->adapter->{_selecto_read_clock} =
+      $self->adapter->{_selecto_read_clock} // {};
     Selecto::Error->throw( 'unsupported_feature',
         'configured adapter does not support projection sums' )
       unless $self->{adapter}->supports('projection_sum')
@@ -1107,6 +1134,13 @@ sub stream {
 
 sub _stream_operation {
     my ( $self, $query, %options ) = @_;
+    return $self->_with_read_compilation($query,
+        sub { $self->_stream_operation($query, %options) })
+      if !$options{bounded} && $self->adapter->can('_read_clock_scope_needed')
+      && $self->adapter->_read_clock_scope_needed($query);
+
+    local $self->adapter->{_selecto_read_clock} =
+      $self->adapter->{_selecto_read_clock} // {};
     $self->_check_read_execution_options( \%options );
     my $collection_json = delete $options{collection_json};
     Selecto::Error->throw( 'unsupported_feature',
@@ -1115,7 +1149,18 @@ sub _stream_operation {
       && $self->{adapter}->can('stream_query');
     my %canonical = $self->_canonical_option(%options);
     delete $options{canonical_values};
-    my $statement = $self->compile($query);
+    my $statement;
+    my $deferred = $options{bounded}
+      && $self->adapter->can('_read_clock_scope_needed')
+      && !defined($self->adapter->{_selecto_read_clock}{today});
+    if ($deferred) {
+        local $self->adapter->{_selecto_read_clock} =
+          {timezone => $query->timezone // $self->adapter->default_timezone // 'UTC', today => '2000-01-01'};
+        $statement = $self->compile($query);
+    }
+    else { $statement = $self->compile($query); }
+    local $self->adapter->{_selecto_stream_compile} =
+      $deferred ? sub { $self->compile($query) } : undef;
     $self->assert_domain_identity;
     my $stream = $self->_telemetry_dispatch('SELECT', sub {
       $self->{adapter}->stream_query( $statement, %options, %canonical );

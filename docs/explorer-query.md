@@ -74,12 +74,12 @@ a valid ISO calendar date or timestamp with seconds, optional fractional seconds
 and optional `Z` or numeric offset, or exactly one of `yesterday`,
 `end_of_last_week`, `end_of_last_month`, `end_of_last_quarter`,
 `end_of_last_year`. Tokens resolve once against the trusted host clock's date
-in `query.timezone` (UTC by default). Weeks start Monday: last week's end is
+in the effective read timezone. Weeks start Monday: last week's end is
 the preceding Sunday. Other period ends use the previous calendar month,
 quarter or year. Case variants, whitespace, unknown words, invalid dates,
 times, scalar types, null and
 containers return `422 invalid_query`. A date retains its calendar day; a
-timestamp determines the date in `query.timezone` (UTC by default).
+timestamp determines the date in the effective read timezone.
 
 It overrides the trusted host clock for date shortcuts, elapsed/relative bucket
 bounds and the underlying query's computed clock expressions. It applies to
@@ -90,7 +90,7 @@ when supplied, exactly as Detail's remote query does. Token reads also return
 five tokens when `supports.as_of` is true; OpenAPI publishes the ISO schema
 and token enum as `anyOf` alternatives. JSON exports, including exports run
 through a host guard, carry the same clock metadata; other export formats retain
-their existing encoding. Omission adds no clock metadata.
+their existing encoding. Every successful read, including a JSON export, echoes `meta.timezone`.
 It is a read clock, not historical database snapshot selection. As with native
 queries and Detail, explicit query timezones on SQLite, MySQL/MariaDB and
 DuckDB must be UTC; PostgreSQL accepts IANA zones.
@@ -282,3 +282,26 @@ Explorer; MCP narrows a request-local copy, preserving the original instance.
 without simulating an HTTP request. It retains a safe scalar diagnostic `path`
 when provided and excludes private exception details. MCP uses its own SERVER
 span and keeps `selecto.surface=mcp` throughout native execution.
+
+## Effective read timezone (read_clock 1.2.0)
+
+A read uses the request's `timezone`, then the host constructor's trusted
+`default_timezone`, then the read connection's session timezone. PostgreSQL
+and DuckDB sample the session zone and `CURRENT_DATE` together once; SQLite
+and hosts advertising `supports.timezones: "utc"` use UTC. An unrecognized
+session zone (including POSIX zone strings) falls back to UTC. Sampling errors
+fail the read. The snapshot is reused by counts, exports and pivot discovery.
+Sampling occurs after database context setup on the read connection.
+
+The effective zone follows the explicit-timezone path for shortcuts, buckets,
+group formats and instant formatting. `as_of` still wins over a trusted clock.
+Explorer's required `clock` continues to pin today in the effective zone;
+`EngineHandler` and `RemoteQuery` accept trusted `today` dates or instants.
+Without a trusted clock, a connection-default read uses the sampled date;
+an explicit or host-default zone uses the host's current instant in that zone.
+All success envelopes and JSON exports echo `meta.timezone`, even without
+`as_of`. Writes retain the real clock.
+
+Native library callers can configure `default_timezone` and optional `today`
+on their SQL adapter; a query's `use_timezone` takes precedence. A prepared
+bounded read retains the sampled values used during its preparation.

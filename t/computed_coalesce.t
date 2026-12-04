@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -41,7 +43,7 @@ my $contract = {
 my $domain = Selecto::Domain->parse($contract, strict => 1);
 my $engine = Selecto::Engine->new(
     domain => $domain,
-    adapter => Selecto::PostgreSQL->new(dbh => bless({}, 'Test::ComputedCoalesceDBH')),
+    adapter => Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new),
 );
 my $statement = $engine->compile($engine->query
     ->select('id', 'billto_display_name')

@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -32,16 +34,16 @@ my $domain = Selecto::Domain->parse({
     joins => {},
 });
 my $pg = Selecto::Engine->new(domain => $domain,
-    adapter => Selecto::PostgreSQL->new(dbh => bless({}, 'Test::NoDBH')));
+    adapter => Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new));
 my $duckdb = Selecto::Engine->new(domain => $domain,
-    adapter => Selecto::DuckDB->new(dbh => bless({}, 'Test::NoDBH')));
+    adapter => Selecto::DuckDB->new(dbh => TestSelecto::DBH->new));
 
 my $local = $E->datetime_format('picked_up_at', 'us_datetime', timezone => 'America/New_York');
 my $statement = $pg->compile($pg->query->select('id', $local->as('pickup'))
     ->where($E->gte('picked_up_at', '2026-09-21T04:00:00Z')));
 like $statement->sql, qr/TO_CHAR\(\("s0"\."picked_up_at" AT TIME ZONE \$\d+\), 'MM\/DD\/YYYY FMHH12:MI AM'\)/,
     'us_datetime shows the instant in the requested zone';
-is scalar(() = $statement->sql =~ /AT TIME ZONE/g), 1,
+is scalar(() = $statement->sql =~ /AT TIME ZONE/g), 2,
     'the filter still compares the stored instant';
 ok grep({ $_ eq 'America/New_York' } @{$statement->params}), 'the zone is bound, not interpolated';
 like $pg->compile($pg->query->select($E->datetime_format('delivered_on', 'us_date')->as('day')))->sql,

@@ -119,6 +119,7 @@ has supports         => sub { +{} };
 has services         => sub { +{} };
 has links            => sub { +{} };
 has publish_domain   => 0;
+has 'default_timezone';
 
 # Explicit direct collection publication; ordinary explorer mounts are unchanged.
 has nested_detail => undef;
@@ -153,6 +154,10 @@ sub new ( $class, @args ) {
     $self->label( $self->id ) unless _string( $self->label );
     _host_error('clock must be an RFC 3339 instant')
       unless defined _instant_epoch( $self->clock );
+    _host_error('default_timezone must be an IANA timezone name')
+      if defined( $self->default_timezone )
+      && ( !_string( $self->default_timezone )
+        || !DateTime::TimeZone->is_valid_name( $self->default_timezone ) );
     _host_error('limits must be an object')
       unless ref( $self->limits ) eq 'HASH';
     my %limits = ( %DEFAULT_LIMITS, %{ $self->limits } );
@@ -225,7 +230,13 @@ sub new ( $class, @args ) {
               )
             : ()
         ),
-        base_path      => $base,
+        base_path        => $base,
+        default_timezone => $self->default_timezone,
+        today            => DateTime->from_epoch(
+            epoch     => _instant_epoch( $self->clock ),
+            time_zone => 'UTC'
+          )->iso8601
+          . 'Z',
         publish_domain => $self->publish_domain,
         limits         => $self->engine_limits,
         max_limit      => $limits{max_limit},
@@ -437,8 +448,12 @@ sub _openapi_response ( $self, $engine, $request ) {
                                     type       => 'object',
                                     properties => {
                                         request_id => $string,
+                                        timezone   => $string,
                                         as_of      => $string,
-                                        as_of_date => { type => 'string', format => 'date' }
+                                        as_of_date => {
+                                            type   => 'string',
+                                            format => 'date'
+                                        }
                                     }
                                 },
                                 data => {
@@ -635,7 +650,7 @@ sub _supports ( $self, $engine ) {
 
     # Only adapters that convert instants to any zone advertise iana.
     $supports{timezones} =
-      $engine->adapter->name eq 'postgresql' ? 'iana' : 'utc';
+      $engine->adapter->read_timezones;
     my $formats = Selecto::API::ResultFormatter->capabilities;
     $supports{export} = [ grep { $formats->{$_} } @EXPORT_FORMATS ];
     my $overrides = $self->supports;
@@ -852,6 +867,17 @@ sub prepare ( $self, $engine, $body ) {
 }
 
 sub _query_response ( $self, $engine, $request ) {
+    if ($engine->adapter->can('_bounded_clock_scope_needed')
+        && $engine->adapter->_bounded_clock_scope_needed) {
+        {
+            local $engine->adapter->{_selecto_clock_preflight} = 1;
+            $self->_prepare($engine, $request);
+        }
+        return $engine->adapter->_guarded_read(
+            Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name),
+            sub { $self->_query_response($engine, $request) });
+    }
+
     return $self->execute_prepared($self->_prepare($engine, $request));
 }
 
@@ -986,7 +1012,8 @@ sub execute_prepared ( $self, $prepared ) {
       exists( $body->{request_id} )
       ? { request_id => $body->{request_id} }
       : {};
-    $meta->{as_of} = $plan->{as_of} if exists $plan->{as_of};
+    $meta->{timezone}   = $plan->{zone};
+    $meta->{as_of}      = $plan->{as_of}      if exists $plan->{as_of};
     $meta->{as_of_date} = $plan->{as_of_date} if exists $plan->{as_of_date};
     return $self->_export_response( $plan, $result, $format,
         $self->engine_limits->intersect($engine->limits) )
@@ -1168,7 +1195,10 @@ sub _field_prepass ( $self, $context, $query ) {
 
 sub _check_conversions ( $self, $context, $query ) {
     return unless $context->{supports}{timezones} eq 'utc';
-    my $zone = exists( $query->{timezone} ) ? $query->{timezone} : 'UTC';
+    my $zone =
+      exists( $query->{timezone} )
+      ? $query->{timezone}
+      : ( $self->default_timezone // 'UTC' );
     return
          unless _string($zone)
       && $zone ne 'UTC'
@@ -1228,13 +1258,22 @@ sub _plan ( $self, $context, $query ) {
       qw(select filters group_by order_by segments parameters limit offset
       timezone row_format rollup cube grouping_sets complete count export as_of retarget pivot subtotal_position);
     _invalid() if grep { !$members{$_} } keys %$query;
-    my $zone = exists( $query->{timezone} ) ? $query->{timezone} : 'UTC';
+    my $zone = $query->{timezone} // $self->default_timezone;
     _invalid()
-      unless _string($zone) && DateTime::TimeZone->is_valid_name($zone);
-    my $today = DateTime->from_epoch(
-        epoch     => _instant_epoch( $self->clock ),
-        time_zone => $zone
-    )->ymd('-');
+      if defined($zone)
+      && ( !_string($zone) || !DateTime::TimeZone->is_valid_name($zone) );
+    my $clock = $context->{engine}->adapter->read_clock(
+        timezone  => $zone,
+        timezones => $context->{supports}{timezones},
+        today     => DateTime->from_epoch(
+            epoch     => $context->{engine}->adapter->{_selecto_clock_preflight}
+              ? 946684800 : _instant_epoch( $self->clock ),
+            time_zone => 'UTC'
+          )->iso8601
+          . 'Z'
+    );
+    $zone = $clock->{timezone};
+    my $today = $clock->{today};
 
     my $resolved_as_of;
     if ( exists $query->{as_of} ) {
@@ -2407,6 +2446,7 @@ sub _handler ( $self, $plan ) {
 sub _base_body ( $self, $plan, $extra_filters = [] ) {
     my @filters = ( @{ $plan->{filters} }, @$extra_filters );
     return (
+        timezone => $plan->{zone},
         (
             exists( $plan->{as_of} )
             ? ( as_of => $plan->{as_of_date} // $plan->{as_of},
@@ -2448,7 +2488,8 @@ sub _execute_detail ( $self, $handler, $engine, $plan ) {
         if ( $selection->{kind} eq 'collection' ) {
             my $child = 0;
             push @select,
-              [ map { { field => $_->{path}, alias => 'k' . $child++ } }
+              [ map { { field => $_->{path}, alias => 'k' . $child++,
+                    ($_->{type} eq 'utc_datetime' ? (format => 'iso8601') : ()) } }
                   @{ $selection->{children} } ];
         }
         else {
@@ -2459,6 +2500,8 @@ sub _execute_detail ( $self, $handler, $engine, $plan ) {
                 (
                     defined( $selection->{format} )
                     ? ( format => $selection->{format} )
+                    : $plan->{columns}[$index - 1]{type} eq 'utc_datetime'
+                    ? ( format => 'iso8601' )
                     : ()
                 )
               };
@@ -2534,7 +2577,7 @@ sub _detail_row ( $self, $plan, $raw ) {
             push @values, \@children;
         }
         else {
-            push @values, _wire( $value, $column->{type} );
+            push @values, _wire( $value, $column->{type}, $plan->{zone} );
         }
     }
     return $self->_shape_row( $plan, \@values );
@@ -2675,7 +2718,9 @@ sub _resolve_instant_steps ( $self, $handler, $engine, $plan ) {
 }
 
 sub _group_entry ($group) {
-    return $group->{path} if $group->{kind} eq 'plain';
+    return $group->{path} if $group->{kind} eq 'plain' && $group->{type} ne 'utc_datetime';
+    return {field => $group->{path}, alias => 'g' . $group->{index}, format => 'iso8601'}
+      if $group->{kind} eq 'plain';
     return {
         field  => $group->{path},
         alias  => 'g' . $group->{index},
@@ -2716,7 +2761,7 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
         my @select   = (
             (
                 map {
-                    $_->{kind} eq 'plain'
+                    $_->{kind} eq 'plain' && $_->{type} ne 'utc_datetime'
                       ? { field => $_->{path}, alias => 'g' . $_->{index} }
                       : { group => 'g' . $_->{index} }
                 } @present
@@ -2747,7 +2792,8 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
         for my $raw (@$rows) {
             my @keys = map {
                 exists( $position{$_} )
-                  ? _wire( $raw->[ $position{$_} ], $groups[$_]{type} )
+                  ? _wire( $raw->[ $position{$_} ],
+                    $groups[$_]{type}, $plan->{zone} )
                   : undef
             } 0 .. $#groups;
             my %aggregates = map {
@@ -3003,8 +3049,11 @@ sub _export_response ( $self, $plan, $result, $format, $limits = undef ) {
     my $specification = Selecto::API::ResultFormatter->specification($format);
     my $body;
     if ( $format eq 'json' ) {
-        my %meta = map { exists( $plan->{$_} ) ? ( $_ => $plan->{$_} ) : () }
-          qw(as_of as_of_date);
+        my %meta = (
+            timezone => $plan->{zone},
+            map { exists( $plan->{$_} ) ? ( $_ => $plan->{$_} ) : () }
+              qw(as_of as_of_date)
+        );
         my $envelope = {
             data => {
                 columns => $columns,
@@ -3054,9 +3103,10 @@ sub _admit_export_dimensions ( $self, $rows, $columns, $limits, $format, $grid )
         'export_limit_exceeded', 'Export cells');
     # JSON adds data and ok to the formatter tree {columns, rows}. Nested
     # cell contents are checked by the response policy or formatter afterwards.
-    my $base_nodes = $format eq 'json' ? 5 : 3;
-    $limits->check_count('max_response_nodes', $base_nodes + $columns + $rows + $cells,
-        'export_limit_exceeded', 'Export nodes');
+    my $base_nodes = $format eq 'json' ? 7 : 3;
+    $limits->check_count( 'max_response_nodes',
+        $base_nodes + $columns + $rows + $cells,
+        'export_limit_exceeded', 'Export nodes' );
 }
 
 sub _grid ( $self, $plan, $result, $limits, $format ) {
@@ -3144,7 +3194,7 @@ sub _encoding ($type) {
 }
 
 # A database value as its canonical wire scalar.
-sub _wire ( $value, $type ) {
+sub _wire ( $value, $type, $timezone = undef ) {
     return undef unless defined $value;
     if ( $type eq 'integer' ) {
         my $text = "$value";
@@ -3501,6 +3551,18 @@ response it produced: the file, or the export's own refusal such as 422
 C<export_limit_exceeded>. The guard returns that response. Returning anything
 else without calling C<$run> refuses with 429 C<export_busy>. Without a guard
 an export runs exactly as before.
+
+=head1 EFFECTIVE READ TIMEZONE
+
+C<default_timezone> is a trusted constructor option, never a request member.
+A read uses the request timezone, then this default, then the connection's
+session zone (UTC for SQLite and UTC-only hosts). Non-IANA session zones fall
+back to UTC. PostgreSQL and DuckDB sample zone and C<CURRENT_DATE> once after
+C<db_context> setup. Sampling failures fail the read. The zone applies to all
+calendar operations and is echoed as C<meta.timezone>, including JSON exports.
+A configured trusted clock still pins today in the effective zone; otherwise
+a connection-default read uses its sampled date. Explicit and host-default
+zones without a trusted clock use the host's current instant in that zone.
 
 =head1 SEE ALSO
 

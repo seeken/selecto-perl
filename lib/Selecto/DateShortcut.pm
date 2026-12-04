@@ -253,6 +253,26 @@ sub _day_start {
         };
     }
     die "date has no start in the zone\n" unless $start;
+
+    # DateTime chooses the later occurrence of an ambiguous wall time.
+    # A calendar day includes both occurrences: retain the earliest candidate
+    # that the zone library maps to this same wall time.
+    my $wall   = $start->strftime('%Y-%m-%dT%H:%M:%S');
+    my $epoch  = $start->epoch;
+    my $offset = $start->offset;
+    for my $delta ( -172800, -86400, 86400, 172800 ) {
+        my $near = DateTime->from_epoch(
+            epoch     => $epoch + $delta,
+            time_zone => $timezone
+        );
+        my $candidate = DateTime->from_epoch(
+            epoch     => $epoch + $offset - $near->offset,
+            time_zone => $timezone
+        );
+        $start = $candidate
+          if $candidate->epoch < $start->epoch
+          && $candidate->strftime('%Y-%m-%dT%H:%M:%S') eq $wall;
+    }
     $start->set_time_zone('UTC');
     return $start;
 }

@@ -17,7 +17,7 @@ $dbh->do('CREATE TABLE selecto_dbctx_wire (id integer PRIMARY KEY, name text)');
 $dbh->do(q{INSERT INTO selecto_dbctx_wire VALUES (1,'a')});
 $dbh->do('GRANT SELECT,UPDATE ON selecto_dbctx_wire TO selecto_wire_ctx');
 my $domain = TestSelecto::writable_domain(name=>'WireContext',table=>'selecto_dbctx_wire',fields=>{id=>'integer',name=>'string'});
-my $adapter = Selecto->adapter(postgresql=>dbh=>$dbh,allowed_roles=>['selecto_wire_ctx'],allowed_settings=>['app.']);
+my $adapter = Selecto->adapter(postgresql=>default_timezone => 'UTC', dbh =>$dbh,allowed_roles=>['selecto_wire_ctx'],allowed_settings=>['app.']);
 my $e = Selecto::Engine->new(domain=>$domain,adapter=>$adapter);
 my $ctx = {role=>'selecto_wire_ctx',settings=>{'app.tenant_id'=>'7'}};
 sub wire {

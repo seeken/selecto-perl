@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -36,7 +38,7 @@ my $domain = Selecto::Domain->parse({
         views => {name_probe => {projection => 'public', ordering => 'name_probe'}},
     },
 }, strict => 1);
-my $adapter = AdversarialFieldRoles::Adapter->new(dbh => bless({}, 'AdversarialFieldRoles::DBH'));
+my $adapter = AdversarialFieldRoles::Adapter->new(dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 my $handler = Selecto::API::EngineHandler->new;
 for my $probe (

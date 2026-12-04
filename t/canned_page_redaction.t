@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -55,7 +57,7 @@ sub contract {
 my $domain = Selecto::Domain->parse(contract());
 my $engine = Selecto::Engine->new(
     domain => $domain,
-    adapter => Selecto::PostgreSQL->new(dbh => bless({}, 'Test::CannedPageDBH')),
+    adapter => Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new),
 );
 my $query = $engine->query;
 

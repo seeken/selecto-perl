@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -60,7 +62,7 @@ subtest 'internal columns stay private at every association depth' => sub {
     ok($domain->field_is_public('orders.customer.name'), 'three-segment public column stays public');
     my $engine = Selecto::Engine->new(
         domain => $domain->with_required_predicate(Selecto::Expression->eq('tenant_id', 7)),
-        adapter => Capture::PG->new(dbh => bless({}, 'Offline::DBH')),
+        adapter => Capture::PG->new(dbh => TestSelecto::DBH->new),
     );
     is(code_of(sub { $handler->query($engine, {select => ['id', 'orders.customer.ssn']}) }),
         'hidden_field', 'API select refuses the deep internal column');
@@ -90,7 +92,7 @@ subtest 'redact_fields withhold columns from untrusted surfaces' => sub {
     ok(!$domain->field_is_public('team.budget'), 'schema redact_fields entry is private');
     ok($domain->field_is_public('team.name'), 'unredacted schema column stays public');
     ok($domain->field_metadata('ssn')->{redacted}, 'metadata records the redaction');
-    my $engine = Selecto::Engine->new(domain => $domain, adapter => Capture::PG->new(dbh => bless({}, 'Offline::DBH')));
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => Capture::PG->new(dbh => TestSelecto::DBH->new));
     is(code_of(sub { $handler->query($engine, {select => ['id', 'ssn']}) }), 'hidden_field', 'API select refuses redacted field');
     is(code_of(sub { $handler->query($engine, {select => ['id'], filters => [{field => 'team.budget', op => 'gt', value => 1}]}) }),
         'hidden_field', 'API filter refuses redacted association field');
@@ -110,7 +112,7 @@ subtest 'related collection keys must be identifier paths' => sub {
 subtest 'API query offset is bounded' => sub {
     my $domain = Selecto::Domain->parse({schema_version => 1, name => 'People',
         source => relation('people', id => 'integer'), schemas => {}, joins => {}});
-    my $engine = Selecto::Engine->new(domain => $domain, adapter => Capture::PG->new(dbh => bless({}, 'Offline::DBH')));
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => Capture::PG->new(dbh => TestSelecto::DBH->new));
     is(code_of(sub { $handler->query($engine, {select => ['id'], offset => 100_000}) }), 'ok', 'offset at the cap is accepted');
     is(code_of(sub { $handler->query($engine, {select => ['id'], offset => 100_001}) }), 'invalid_api_query', 'offset past the cap is refused');
     is(code_of(sub { $handler->query($engine, {select => ['id'], offset => '1000000000000000'}) }), 'invalid_api_query', 'huge offset is refused');
@@ -160,7 +162,7 @@ sub member_engine {
     my ($contract, $predicate) = @_;
     my $domain = Selecto::Domain->parse($contract);
     $domain = $domain->with_required_predicate($predicate) if $predicate;
-    return Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => bless({}, 'Offline::DBH'))));
+    return Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => TestSelecto::DBH->new)));
 }
 
 subtest 'query members inherit the root tenant scope' => sub {

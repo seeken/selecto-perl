@@ -85,21 +85,10 @@ for my $backend (qw(postgresql mysql mariadb duckdb sqlite)) {
         }
         for my $field (qw(instant epoch wall legacy day naive_utc computed)) {
             my $statement = $engine->compile($engine->query->select('id')->where($x->on($field, '2026-01-15')));
-            my $session = $backend eq 'postgresql' && $field =~ /^(?:instant|epoch|naive_utc|computed)$/;
-            my @expected = $field eq 'day' ? ('2026-01-15', '2026-01-16')
-                : $field eq 'epoch' && !$session ? (epoch('2026-01-15 00:00:00'), epoch('2026-01-16 00:00:00'))
-                : ('2026-01-15 00:00:00', '2026-01-16 00:00:00');
-            @expected = map { $_ . '+00:00' } @expected
-                if $backend eq 'duckdb' && ($field eq 'instant' || $field eq 'computed');
-            is_deeply $statement->params, \@expected, "$field default bounds";
-            like $statement->sql, qr/>=.+ AND .+ </, "$field default half-open";
-            if ($session) {
-                like $statement->sql, qr/CAST\(\$1 AS TIMESTAMPTZ\)/, "$field session-interpreted bound";
-                like $statement->sql, qr/EXTRACT\(EPOCH FROM CAST\(\$1 AS TIMESTAMPTZ\)\)/,
-                    'epoch conversion stays in SQL' if $field eq 'epoch';
-                like $statement->sql, qr/CAST\(\$1 AS TIMESTAMPTZ\) AT TIME ZONE 'UTC'/,
-                    'UTC wall-time storage converts only bound' if $field eq 'naive_utc';
-            }
+            my $explicit = $engine->compile($engine->query->select('id')->use_timezone('UTC')
+                ->where($x->on($field, '2026-01-15')));
+            is_deeply $statement->params, $explicit->params, "$field default bounds equal explicit sampled zone";
+            is $statement->sql, $explicit->sql, "$field default SQL equals explicit sampled zone";
             unlike $statement->sql, qr/(?:EXTRACT|CAST|TO_TIMESTAMP)\("s0"\./,
                 "$field default leaves column unwrapped";
         }
@@ -152,7 +141,10 @@ for my $backend (qw(sqlite duckdb postgresql)) {
         if ($backend ne 'postgresql') {
             for my $field (qw(instant epoch naive_utc computed)) {
                 is_deeply $engine->all($engine->query->select('id')->order_by('id')
-                    ->where($x->on($field, '2026-01-15')))->{rows}, [[2],[3]], "$field retains UTC default";
+                    ->where($x->on($field, '2026-01-15')))->{rows},
+                    $engine->all($engine->query->select('id')->order_by('id')
+                        ->use_timezone($backend eq 'sqlite' ? 'UTC' : 'Pacific/Honolulu')
+                        ->where($x->on($field, '2026-01-15')))->{rows}, "$field uses connection zone";
             }
         }
         $seed->(map {epoch($_)} ('2026-03-08 08:59:59','2026-03-08 09:00:00'));
@@ -291,20 +283,20 @@ subtest 'PostgreSQL session zone without query timezone' => sub {
     # Reusing the same engine/period must defer zone resolution until execution.
     my $statement = $engine->compile($engine->query->select('id')->where($x->on('instant', '2026-01-15')));
     $dbh->do("SET TIME ZONE 'UTC'");
-    is_deeply $dbh->selectall_arrayref($statement->sql, undef, @{$statement->params}), [[1]], 'compiled bound follows changed session';
+    is_deeply $dbh->selectall_arrayref($statement->sql, undef, @{$statement->params}), [[2]], 'compiled bound retains sampled zone';
     $dbh->do("SET TIME ZONE 'America/Chicago'");
 
     # PostgreSQL resolves ambiguous timestamps to standard time; gap minutes
     # shift forward. Test this separately from the explicit-zone union logic.
     $seed->(map {epoch($_)} ('2026-11-01 06:30:00', '2026-11-01 07:30:00', '2026-11-01 07:30:59', '2026-11-01 08:00:00'));
     for my $field (@fields) {
-        is_deeply $rows->($field, '2026-11-01T01'), [[2],[3]], "$field session fold hour";
-        is_deeply $rows->($field, '2026-11-01T01:30'), [[2],[3]], "$field session fold minute";
+        is_deeply $rows->($field, '2026-11-01T01'), [[1],[2],[3]], "$field session fold hour";
+        is_deeply $rows->($field, '2026-11-01T01:30'), [[1],[2],[3]], "$field session fold minute";
     }
     $seed->(map {epoch($_)} ('2026-03-08 08:29:59', '2026-03-08 08:30:00', '2026-03-08 08:30:59', '2026-03-08 08:31:00'));
     for my $field (@fields) {
         is_deeply $rows->($field, '2026-03-08T02'), [], "$field session gap hour";
-        is_deeply $rows->($field, '2026-03-08T02:30'), [[2],[3]], "$field session gap minute shifts forward";
+        is_deeply $rows->($field, '2026-03-08T02:30'), [], "$field session gap minute is empty like the explicit zone";
     }
 
     my ($today, $start, $next) = $dbh->selectrow_array(q{SELECT CURRENT_DATE::text,

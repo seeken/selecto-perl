@@ -33,7 +33,7 @@ sub domain {
 sub engine {
     my ($backend, $dbh) = @_;
     return Selecto::Engine->new(domain => domain(), adapter => Selecto->adapter($backend =>
-        dbh => $dbh, temporary_relations => 1));
+        dbh => $dbh, default_timezone => 'UTC', temporary_relations => 1));
 }
 sub error {
     my ($code) = @_;
@@ -146,7 +146,7 @@ subtest 'native bounded operation pins one clock across midnight' => sub {
     $raw->{writes} = {operations => {update => {enabled => JSON::PP::true}},
         fields => {day => {updatable => 1}}, row_revision => {column => 'day'}};
     my $revisions = Selecto::Engine->new(domain => Selecto::Domain->parse($raw, strict => 1),
-        adapter => Selecto->adapter(sqlite => dbh => $dbh));
+        adapter => Selecto->adapter(sqlite => dbh => $dbh, default_timezone => 'UTC'));
     my $revision_query = $revisions->query->select('id')
         ->where($x->date_shortcut('day', 'today'))->as_of('yesterday');
     for my $bounded (0, 1) {
@@ -182,7 +182,7 @@ for my $backend (qw(postgresql sqlite duckdb mysql mariadb)) {
         }
         if ($backend eq 'postgresql' || $backend eq 'duckdb') {
             like $normal->sql, qr/CURRENT_TIMESTAMP/, 'default temporal SQL retains backend clock';
-            like $normal->sql, qr/CURRENT_DATE/, 'default shortcut SQL retains backend date';
+            ok scalar(grep { /^\d{4}-\d{2}-\d{2}$/ } @{$normal->params}), 'default shortcut SQL binds one resolved date';
         }
         # One setting owns nested reads, even when the inner query has none.
         my $child = $engine->query->select('id')->where($x->date_shortcut('day', 'today'));
@@ -310,7 +310,7 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
             my $symbolic_data = JSON::PP->new->utf8->decode($symbolic->{body})->{data};
             my $dated_data = JSON::PP->new->utf8->decode($call->({%$token_body, as_of => $resolved})->{body})->{data};
             is_deeply $symbolic_data->{rows}, $dated_data->{rows}, 'rows, shortcuts and ages equal dated read';
-            is_deeply $symbolic_data->{meta}, {as_of => $token, as_of_date => $resolved}, 'original token and resolved date echoed';
+            is_deeply $symbolic_data->{meta}, {timezone => 'UTC', as_of => $token, as_of_date => $resolved}, 'original token and resolved date echoed';
             my $bucket = $x->bucket('day', {kind => 'elapsed_days_ranges',
                 ranges => [{minimum => 1, maximum => 6, label => 'match'}]})->as('band');
             my $relative = $x->bucket('day', {kind => 'date_relative_ranges',
@@ -329,7 +329,7 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
                 $engine->all($base->as_of($resolved))->{rows}, 'native ages and supported buckets equal dated read';
         }
         is_deeply $trusted->query($engine, {%$body, as_of => 'end_of_last_year'})->{meta},
-            {as_of => 'end_of_last_year', as_of_date => '2029-12-31'}, 'trusted host today drives tokens';
+            {timezone => 'UTC', as_of => 'end_of_last_year', as_of_date => '2029-12-31'}, 'trusted host today drives tokens';
         is $trusted->today, '2030-01-01', 'symbolic request does not mutate trusted clock';
 
         if ($bounded) {
@@ -350,7 +350,7 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
             is $reads - $before, 1, 'remote query samples the host clock once';
             $data = JSON::PP->new->utf8->decode($response->{body});
             is_deeply $data->{data}{rows}, [[1]], 'remote token rows match fixed date';
-            is_deeply $data->{meta}, {as_of => 'yesterday', as_of_date => $date}, 'remote echoes both clocks';
+            is_deeply $data->{meta}, {timezone => 'UTC', as_of => 'yesterday', as_of_date => $date}, 'remote echoes both clocks';
             for my $bad ('tomorrow', 'Yesterday', ' yesterday', "yesterday\n", undef, 1, JSON::PP::true, [], {}) {
                 $request->{query}{as_of} = $bad;
                 my $refusal = $wire->($request);

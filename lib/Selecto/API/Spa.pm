@@ -74,6 +74,8 @@ my %OPERATOR = (
 my %NUMERIC = map { $_ => 1 } qw(integer decimal number float);
 
 has 'domains';
+has 'default_timezone';
+has 'today';
 has 'services';
 sub _export_limit ($self, $name, $default, @value) {
     if (@value) {
@@ -171,6 +173,8 @@ sub new ( $class, @args ) {
     $self->{by_id} = \%by_id;
     my $limits = $self->limits;
     $self->{handler} = Selecto::API::EngineHandler->new(
+        default_timezone     => $self->default_timezone,
+        today                => $self->today,
         filter_groups        => 1,
         aggregate_selections => 1,
         explorer_extensions  => 1,
@@ -255,14 +259,26 @@ sub _query ($self, $body, $context, $options) {
           || !_is_string( $_->{direction} // 'asc' )
           || ( $_->{direction} // 'asc' ) !~ /\A(?:asc|desc)\z/
       } @$orders;
-    my $engine =
+    my $engine = $options->{clock_engine} // (
       ref( $domain->{engine} ) eq 'CODE'
       ? $domain->{engine}->($context)
-      : $domain->{engine};
+      : $domain->{engine});
     _host_error('engine factory returned a different domain')
       unless blessed($engine) && $engine->isa('Selecto::Engine')
       && $engine->domain->fingerprint eq $domain->{domain}->fingerprint;
     $engine->assert_tenant_boundary(access => 'read');
+    if (!$options->{validate_only} && $engine->adapter->can('_bounded_clock_scope_needed')
+        && $engine->adapter->_bounded_clock_scope_needed) {
+        {
+            local $engine->adapter->{_selecto_clock_preflight} = 1;
+            $self->_query($body, $context, {%$options, clock_engine => $engine, validate_only => 1});
+        }
+        return $engine->adapter->_guarded_read(
+            Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name),
+            sub { $self->_query($body, $context, {%$options, clock_engine => $engine}) });
+    }
+    local $engine->adapter->{_selecto_read_clock} = $engine->adapter->read_clock(
+        default_timezone => $self->default_timezone, today => $self->today);
     my $library = Selecto::API::Spa::Wire->library($domain, $state);
     my $run = {engine => $engine, filters => [($filter ? $filter : ()), @{$options->{filters} // []}],
         library => $library, validate_only => $options->{validate_only}};
@@ -841,6 +857,10 @@ The module owns only the protocol: it validates each request against the
 host's descriptor (fields, their advertised capabilities, operators and
 aggregate functions, labels, formats and the limits below), translates it into
 canonical query bodies and shapes the results. Every query runs through
+Trusted C<default_timezone> and C<today> options follow the same effective-zone
+and read-clock rules as EngineHandler. One request reuses its snapshot for
+rows, counts and auxiliary queries.
+
 L<Selecto::API::EngineHandler>, the canonical API's handler, with its
 C<filter_groups> and C<aggregate_selections> extensions enabled: field
 visibility, filter translation (including conditional choice filters), tenant

@@ -111,9 +111,9 @@ like($filtered->sql, qr/WHERE \(COALESCE\(.*\)\) = \$2\z/, 'computed fields comp
 
 my $case = $engine->compile($engine->query->select('attention_state'));
 like($case->sql,
-    qr/CASE WHEN "s0"\."retired_at" IS NOT NULL THEN CAST\(\$1 AS TEXT\) WHEN "s0"\."status" IN \(\$2, \$3\) THEN CAST\(\$4 AS TEXT\) ELSE CAST\(\$5 AS TEXT\) END/,
+    qr/CASE WHEN \("s0"\."retired_at" AT TIME ZONE \$1\) IS NOT NULL THEN CAST\(\$2 AS TEXT\) WHEN "s0"\."status" IN \(\$3, \$4\) THEN CAST\(\$5 AS TEXT\) ELSE CAST\(\$6 AS TEXT\) END/,
     'case conditions reuse the portable filter AST');
-is_deeply($case->params, ['Retired', 'maintenance', 'missing', 'Needs attention', 'Ready to reserve'],
+is_deeply($case->params, ['UTC', 'Retired', 'maintenance', 'missing', 'Needs attention', 'Ready to reserve'],
     'case literals and condition values stay bound in order');
 
 my $divide = $engine->compile($engine->query->select('rate_dollars'));

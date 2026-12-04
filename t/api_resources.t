@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -55,7 +57,7 @@ my $domain = Selecto::Domain->parse({
     joins => {lines => {type => 'left'}},
 }, strict => 1);
 
-my $adapter = TestAPIResources::Adapter->new(dbh => bless({}, 'TestAPIResources::DBH'));
+my $adapter = TestAPIResources::Adapter->new(dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 
 sub guard {
@@ -98,7 +100,7 @@ is_deeply(Selecto::API::EngineHandler->resource_date_formats,
     [qw(iso8601 rfc3339_millis epoch_seconds epoch_milliseconds)], 'the handler lists the same values');
 
 # Without a versioner: the primary key and requested fields.
-my $handler = Selecto::API::EngineHandler->new;
+my $handler = Selecto::API::EngineHandler->new(default_timezone => 'UTC');
 ($response, $body) = call($api, $handler, GET => '/api/resources/7');
 is $response->{status}, 200, 'a resource GET succeeds';
 is_deeply $body->{data}, {id => 7}, 'it returns the primary key';
@@ -194,7 +196,7 @@ my $temporal_contract = {
     schemas => {}, joins => {},
 };
 my $dates = Selecto::Domain->parse($temporal_contract, strict => 1);
-my $dates_adapter = TestAPIResources::Adapter->new(dbh => bless({}, 'TestAPIResources::DBH'));
+my $dates_adapter = TestAPIResources::Adapter->new(dbh => TestSelecto::DBH->new);
 my $dates_engine = Selecto::Engine->new(domain => $dates, adapter => $dates_adapter);
 my $dates_api = Selecto::API->new(domain => $dates, base_path => '/api', resources => 1);
 my $dates_call = sub {

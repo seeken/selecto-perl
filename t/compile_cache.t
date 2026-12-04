@@ -10,7 +10,7 @@ use Selecto::Limits;
 my $dbh=DBI->connect('dbi:SQLite:dbname=:memory:','','',{RaiseError=>1,PrintError=>0});
 $dbh->do('CREATE TABLE items (id INTEGER, tenant_id INTEGER, label TEXT)');
 $dbh->do(q{INSERT INTO items VALUES (7,11,'a'),(7,22,'b'),(9,11,'c')});
-my $adapter=Selecto->adapter(sqlite=>dbh=>$dbh);
+my $adapter=Selecto->adapter(sqlite=>default_timezone => 'UTC', dbh =>$dbh);
 my $domain=Selecto::Domain->new(name=>'cache',table=>'items',tenant_field=>'tenant_id',
     fields=>{id=>'integer',tenant_id=>'integer',label=>'string'});
 my $base=Selecto::Engine->new(domain=>$domain,adapter=>$adapter);
@@ -118,7 +118,7 @@ is($renders,$before,'joined plan hits');
 is_deeply($js->relations,['"items"','"labels"'],'hit retains root and joined physical relations');
 parity($je,$jq,'joined evidence');
 
-my $small=Selecto->adapter(sqlite=>dbh=>$dbh,compile_cache_size=>2);
+my $small=Selecto->adapter(sqlite=>default_timezone => 'UTC', dbh =>$dbh,compile_cache_size=>2);
 my $e=Selecto::Engine->new(domain=>$domain,adapter=>$small);
 my @queries=map { Selecto::Query->new->select('id')->limit($_) } 1..3;
 $e->compile($_) for @queries[0,1];
@@ -175,7 +175,7 @@ parity($dynamic,$dq,'callback source');
 
 # Unexpected compiler binds must never produce a reusable candidate plan.
 {
-    my $guard=Selecto->adapter(sqlite=>dbh=>$dbh);
+    my $guard=Selecto->adapter(sqlite=>default_timezone => 'UTC', dbh =>$dbh);
     my $ge=Selecto::Engine->new(domain=>$domain,adapter=>$guard);
     my $gq=Selecto::Query->new->select('id')->where(Selecto::Expression->eq('id',7));
     my $attempts=0;

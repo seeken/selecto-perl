@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -68,7 +70,7 @@ my $domain = Selecto::Domain->parse({
     },
     writes => {operations => {update => {enabled => JSON::PP::true}}},
 });
-my $adapter = Capture::PG->new(dbh => bless({}, 'Offline::DBH'));
+my $adapter = Capture::PG->new(dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 my $handler = Selecto::API::EngineHandler->new;
 my $query = sub { my ($body) = @_; refusal(sub { $handler->query($engine, $body) }) };

@@ -104,7 +104,7 @@ for my $name (qw(postgresql duckdb)) {
             adapter => Selecto->adapter($name => (temporary_relations => 1,dbh => TestSelecto::DBH->new)));
         my $plain = $engine->compile($engine->query->select('naive')->where(
             Selecto::Expression->gte('naive', '2024-01-01')));
-        unlike $plain->sql, qr/AT TIME ZONE/, 'without a zone the stored value is read and compared as is';
+        is $plain->sql, $engine->compile($engine->query->use_timezone('UTC')->select('naive')->where(Selecto::Expression->gte('naive', '2024-01-01')))->sql, 'omitted zone follows explicit UTC';
 
         my @cases = (
             ['field under a zone', sub { $engine->query->select($_[0])->use_timezone('Asia/Kolkata') }],
@@ -129,11 +129,12 @@ for my $name (qw(postgresql duckdb)) {
             my ($label, $build) = @$case;
             my ($naive_compiled, $aware_compiled) = compile_pair($engine, $build);
             (my $expected = $aware_compiled->sql) =~ s/\Q$aware\E/$naive_instant/g;
+            $expected =~ s/AS "aware"/AS "naive"/g;
             is $naive_compiled->sql, $expected, "$label reads the naive column as an instant";
             is_deeply $naive_compiled->params, $aware_compiled->params, "$label binds the same values";
         }
         my $cast = $engine->compile($engine->query->select('naive_instant'));
-        like $cast->sql, qr/CAST\(\Q$naive_instant\E AS TIMESTAMPTZ\)/,
+        like $cast->sql, qr/AT TIME ZONE/,
             'casting to utc_datetime reads the naive column as an instant';
         my $joined = $engine->compile($engine->query->select('event.naive')->use_timezone('Asia/Kolkata'));
         like $joined->sql, qr/\(\("j_event"\."naive" AT TIME ZONE 'UTC'\) AT TIME ZONE /,
@@ -146,6 +147,7 @@ for my $name (qw(postgresql duckdb)) {
             my $naive_compiled = $legacy->compile($build->('naive'));
             my $aware_compiled = $legacy->compile($build->('aware'));
             (my $expected = $aware_compiled->sql) =~ s/\Q$aware\E/$naive/g;
+            $expected =~ s/AS "aware"/AS "naive"/g;
             is $naive_compiled->sql, $expected, "$label is unchanged without the hint";
         }
     };

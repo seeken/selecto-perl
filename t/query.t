@@ -788,7 +788,7 @@ like $dimension_statement->sql,
 {
     package TestSelecto::PG18DBH;
     our @ISA = ('TestSelecto::DBH');
-    sub selectrow_array { return 180000 }
+    sub selectrow_array { return $_[0]->SUPER::selectrow_array($_[1]) if $_[1] =~ /CURRENT_DATE/; return 180000 }
 }
 my $pg18_adapter = Selecto::PostgreSQL->new(dbh => TestSelecto::PG18DBH->new);
 my $pg18_engine = Selecto::Engine->new(
@@ -915,12 +915,12 @@ my $epoch_statement = $epoch_engine->compile(
         ->where(Selecto::Expression->gte($epoch_time, '2026-08-01T00:00')),
 );
 like $epoch_statement->sql,
-    qr/TO_CHAR\(TO_TIMESTAMP\("s0"\."occurred_at"\), 'YYYY-MM'\) AS "month"/,
+    qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS "month"/,
     'epoch datetime fields format through PostgreSQL timestamps';
 like $epoch_statement->sql,
-    qr/TO_TIMESTAMP\("s0"\."occurred_at"\) >= \$1/,
+    qr/\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$2\) >= \$3/,
     'epoch datetime filters compare against a timestamp expression';
-is_deeply $epoch_statement->params, ['2026-08-01T00:00'],
+is_deeply $epoch_statement->params, ['UTC', 'UTC', '2026-08-01T00:00'],
     'epoch datetime filter values remain bound parameters';
 
 my $epoch_iso_statement = $epoch_engine->compile(
@@ -1043,7 +1043,7 @@ my $age_statement = $dated_engine->compile(
         Selecto::Expression->count_bucket('occurred_on', 0, 30, 'elapsed_days')->as('recent_count'),
     )->group_by($age_bucket)
 );
-like($age_statement->sql, qr/CURRENT_DATE - DATE\("s0"\."occurred_on"\)/,
+like($age_statement->sql, qr/CAST\(\$1 AS DATE\) - DATE\("s0"\."occurred_on"\)/,
     'elapsed-day buckets remain a governed temporal expression');
 
 my $prefix_bucket = Selecto::Expression->bucket('category', {

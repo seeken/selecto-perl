@@ -11,6 +11,7 @@ use Selecto::PostgreSQL ();
 
 {
     package CoDomainTest::DBH;
+    sub selectrow_array { return $_[1] =~ /current_setting/ ? ('UTC', '2026-03-16') : ('2026-03-16'); }
     sub ping { 1 }
 }
 

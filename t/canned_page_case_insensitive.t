@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -14,7 +16,7 @@ my $domain = Selecto::Domain->new(
 );
 my $engine = Selecto::Engine->new(
     domain => $domain,
-    adapter => Selecto::PostgreSQL->new(dbh => bless({}, 'Test::CannedPageDBH')),
+    adapter => Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new),
 );
 my $page = Selecto::CannedPage->new(
     id => 'places', domain => $domain,

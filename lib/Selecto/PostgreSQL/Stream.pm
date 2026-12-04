@@ -86,6 +86,9 @@ sub new {
             $self->{savepoint_attempted} = 1;
             $adapter->_pg_begin_budget_read( $self->{name} );
         }
+        # The cursor owns its frame before the clock is sampled and compiled.
+        $args{statement} = $args{compile}->() if $args{compile};
+        $self->{columns} = $args{statement}->columns;
         my $declaration = $dbh->prepare(
             "DECLARE $self->{name} NO SCROLL CURSOR WITHOUT HOLD FOR "
               . $adapter->_query_transport_sql( $args{statement} ) );

@@ -49,8 +49,15 @@ sub _prepare_operation {
     my ( $class, $engine, $query, %args ) = @_;
     $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
-    my $limits      = _limits( $engine, $args{limits} );
-    my $adapter     = $engine->adapter;
+    my $limits  = _limits( $engine, $args{limits} );
+    my $adapter = $engine->adapter;
+    require Selecto::DBContext;
+    local $adapter->{_selecto_db_context} =
+      exists( $args{db_context} )
+      ? Selecto::DBContext->validate( $adapter, $args{db_context} )
+      : $adapter->{_selecto_db_context};
+    local $adapter->{_selecto_read_clock} = $adapter->{_selecto_read_clock}
+      // {};
     my $json_budget = $args{collection_json_budget};
     Selecto::Error->throw( 'invalid_query',
         'invalid projected collection budget' )
@@ -100,12 +107,11 @@ sub _prepare_operation {
     # Admission and the bounded projection compile the same read. Pin a copy
     # before either compile so a moving host clock cannot change its meaning.
     require Selecto::AsOf;
-    $query = $query->as_of(
-        Selecto::AsOf->resolve( $query->as_of, $query->timezone ) )
-      if Selecto::AsOf->is_token( $query->as_of );
 
-    # Compiler admission runs before reading/cloning any public expression args.
+    # Compiler admission precedes clock sampling and cloning public arguments.
     $engine->compile($query);
+    $query = $engine->adapter->resolve_read_query($query)
+      if $engine->adapter->can('resolve_read_query');
     my ( @select, @collections );
     for my $expression ( @{ $query->selections } ) {
         if ( $expression->kind eq 'related_collection' ) {
@@ -227,6 +233,24 @@ sub all {
 
 sub _all_operation {
     my ( $class, $engine, $query, %args ) = @_;
+    require Selecto::DBContext;
+    local $engine->adapter->{_selecto_db_context} =
+      exists( $args{db_context} )
+      ? Selecto::DBContext->validate( $engine->adapter, $args{db_context} )
+      : $engine->adapter->{_selecto_db_context};
+    local $engine->adapter->{_selecto_read_clock} =
+      $engine->adapter->{_selecto_read_clock} // {};
+    if ($engine->adapter->can('_bounded_clock_scope_needed')
+        && $engine->adapter->_bounded_clock_scope_needed) {
+        {
+            local $engine->adapter->{_selecto_read_clock} =
+              {timezone => $query->timezone // $engine->adapter->default_timezone // 'UTC', today => '2000-01-01'};
+            $class->prepare($engine, $query, %args);
+        }
+        return $engine->adapter->_guarded_read(
+            Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name),
+            sub { $class->_all_operation($engine, $query, %args) });
+    }
     require Selecto::RowRevision;
     my ( $read, $plan ) = Selecto::RowRevision->prepare_read( $engine, $query );
     my $result = $class->execute($engine, $class->prepare($engine,$read,%args),%args);

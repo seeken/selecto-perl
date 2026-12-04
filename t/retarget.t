@@ -75,7 +75,7 @@ sub contract {
 }
 
 my $domain = Selecto::Domain->parse(contract());
-my $offline = bless {}, 'Offline::Handle';
+my $offline = TestSelecto::DBH->new;
 my $pg = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => $offline)));
 
 subtest 'query state' => sub {

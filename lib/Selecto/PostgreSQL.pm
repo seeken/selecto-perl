@@ -40,6 +40,16 @@ Hash::Util::FieldHash::fieldhash( my %PROJECTION );
 has temporary_relations => 0;
 has catalog_trust       => '';
 
+sub read_timezones { return 'iana'; }
+
+# DBI returns date text in the session DateStyle; normalize the sampled date
+# in the same statement without changing the host's session formatting.
+sub _read_clock_sql {
+    return $_[1]
+      ? q{SELECT current_setting('TimeZone'), to_char(CURRENT_DATE, 'YYYY-MM-DD')}
+      : q{SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD')};
+}
+
 sub new {
     return Selecto::DieScope::selecto(\&new, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
       if $SIG{__DIE__};
@@ -219,6 +229,12 @@ sub stream_query {
         statement => $canonical && !$options{export_scalars}
         ? $self->_canonical_statement($statement)
         : $statement,
+        compile => $self->{_selecto_stream_compile}
+          ? sub {
+              my $compiled = $self->{_selecto_stream_compile}->();
+              return $canonical && !$options{export_scalars}
+                ? $self->_canonical_statement($compiled) : $compiled;
+          } : undef,
         fetch_size       => $size,
         canonical_values => $canonical
     );
@@ -2464,6 +2480,21 @@ sub _insert_scope_failure {
 # it. One that locks rows keeps a transaction too, not read-only (its locks
 # end with it). In the host's transaction a read runs as written: the host
 # owns that transaction. Nested reads run under the outer one.
+sub _read_clock_scope_needed {
+    my ($self, $query) = @_;
+    return 0 if $self->{_selecto_pg_read_guard}
+      || (ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
+      || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
+    return $self->_execution_db_context || ($query && defined($query->row_lock));
+}
+
+sub _bounded_clock_scope_needed {
+    my ($self) = @_;
+    return !$self->{_selecto_pg_read_guard}
+      && !(ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
+      && !defined($self->default_timezone) && $self->_pg_session_checked;
+}
+
 sub _guarded_read {
     my ( $self, $source, $work ) = @_;
     $self->_assert_connection_usable;

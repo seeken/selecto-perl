@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -34,7 +36,7 @@ sub contract {
 }
 
 my $domain = Selecto::Domain->parse(contract(untyped => {type => 'array'}));
-my $offline = bless {}, 'Offline::Handle';
+my $offline = TestSelecto::DBH->new;
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => $offline)));
 my $x = 'Selecto::Expression';
 

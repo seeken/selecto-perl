@@ -591,3 +591,5 @@ t/remote_library_http.t
 t/related_row_filter_review.t
 t/related_row_filters.t
 t/api_explorer_export_limits.t
+t/read_clock.t
+t/read_clock_round2.t

@@ -22,6 +22,8 @@ has limits          => sub { Selecto::Limits->new };
 has max_limit       => 1000;
 has default_limit   => 100;
 has field_encodings => sub { {} };
+has 'default_timezone';
+has 'today';
 
 sub new ( $class, @args ) {
     my $self = $class->SUPER::new(@args);
@@ -30,10 +32,12 @@ sub new ( $class, @args ) {
       && !grep { !defined($_) || ref($_) || $_ ne 'decimal-string' }
       values %{ $self->field_encodings };
     $self->{handler} = Selecto::API::EngineHandler->new(
-        limits          => $self->limits,
-        max_limit       => $self->max_limit,
-        default_limit   => $self->default_limit,
-        bounded_results => 1,
+        limits           => $self->limits,
+        max_limit        => $self->max_limit,
+        default_limit    => $self->default_limit,
+        bounded_results  => 1,
+        default_timezone => $self->default_timezone,
+        today            => $self->today,
     );
     _reject('internal_failure')
       unless $self->max_limit >= 1 && $self->default_limit >= 1;
@@ -566,11 +570,13 @@ sub query ( $self, $engine, $body ) {
 
     # The shared handler establishes has_more with one bounded lookahead row.
     my $handler = Selecto::API::EngineHandler->new(
-        limits          => $limits,
-        bounded_results => 1,
-        max_limit       => $self->max_limit,
-        default_limit   => $self->default_limit,
-        max_orders      => $self->{handler}->max_orders +
+        limits           => $limits,
+        bounded_results  => 1,
+        default_timezone => $self->default_timezone,
+        today            => $self->today,
+        max_limit        => $self->max_limit,
+        default_limit    => $self->default_limit,
+        max_orders       => $self->{handler}->max_orders +
           $self->{handler}->max_fields
     );
     _reject('invalid_query')
@@ -653,7 +659,8 @@ sub query ( $self, $engine, $body ) {
     };
     $answer->{meta} = { request_id => $body->{request_id} }
       if exists $body->{request_id};
-    $answer->{meta}{as_of} = $result->{meta}{as_of}
+    $answer->{meta}{timezone} = $result->{meta}{timezone};
+    $answer->{meta}{as_of}    = $result->{meta}{as_of}
       if exists $result->{meta}{as_of};
     $answer->{meta}{as_of_date} = $result->{meta}{as_of_date}
       if exists $result->{meta}{as_of_date};
@@ -803,14 +810,13 @@ Selecto::API::RemoteQuery - bounded scalar query transport with optional domain 
 =head1 AS-OF READS
 
 Set C<query.as_of> to an ISO date, timestamp or one of the five symbolic
-tokens (L<Selecto::Query/as_of>). Tokens resolve once against the trusted host
-clock in the query timezone (UTC by default), before any compilation.
+tokens (L<Selecto::Query/as_of>). Tokens resolve once against a configured trusted
+clock, otherwise the sampled connection date when the connection supplies the zone.
 The shared engine handler applies the clock to all relative expressions in
 this read. C<on> admits absolute temporal period strings (year, month, day, hour or
-minute; C<T> or space separator), using half-open bounds in C<query.timezone>,
-or else the database session's on PostgreSQL for UTC/epoch fields. Without a
-query timezone, hour/minute DST gaps and folds follow PostgreSQL's timestamp
-interpretation. SQLite, DuckDB and MySQL/MariaDB retain UTC defaults.
+minute; C<T> or space separator), using half-open bounds in the effective read timezone for UTC/epoch fields.
+SQLite and UTC-only hosts default to UTC; DuckDB and PostgreSQL use their
+session zones when no request or host default is supplied.
 Date fields admit year/month/day only; wall-clock datetime fields are not
 converted. With an explicit zone, missing hours match nothing; repeated hours
 and minutes include both occurrences. Invalid values or
@@ -869,5 +875,17 @@ Responses still return the current fingerprint. Field publication and role
 checks always apply.
 
 The canonical manifest advertises C<query_capabilities.optional_domain_pin>.
+
+=head1 EFFECTIVE READ TIMEZONE
+
+C<default_timezone> is a trusted constructor option, never a request member.
+A read uses the request timezone, then this default, then the connection's
+session zone (UTC for SQLite and UTC-only hosts). Non-IANA session zones fall
+back to UTC. PostgreSQL and DuckDB sample zone and C<CURRENT_DATE> once after
+C<db_context> setup. Sampling failures fail the read. The zone applies to all
+calendar operations and is echoed as C<meta.timezone>, including JSON exports.
+A configured trusted clock still pins today in the effective zone; otherwise
+a connection-default read uses its sampled date. Explicit and host-default
+zones without a trusted clock use the host's current instant in that zone.
 
 =cut

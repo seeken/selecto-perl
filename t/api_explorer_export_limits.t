@@ -65,7 +65,7 @@ subtest 'engine budget is retained through grid shaping' => sub {
 };
 subtest 'JSON envelope exact byte and preallocation node admission' => sub {
     # Isolate export encoding from the handler's independently bounded response.
-    my $plan = {export=>{shape=>'grid'}, groups=>[{id=>'x',index=>0,type=>'string',kind=>'field'},{id=>'y',index=>1,type=>'string',kind=>'field'}],
+    my $plan = {zone=>'UTC', export=>{shape=>'grid'}, groups=>[{id=>'x',index=>0,type=>'string',kind=>'field'},{id=>'y',index=>1,type=>'string',kind=>'field'}],
         columns=>[{id=>'x',role=>'group'},{id=>'y',role=>'group'},{id=>'n',role=>'aggregate'}]};
     my $result = {rows=>[], merged=>[map {{keys=>["x$_", "y$_"],aggregates=>{n=>1}}} 1..4]};
     my $ordinary = explorer()->_export_response($plan, $result, 'json');
@@ -77,9 +77,9 @@ subtest 'JSON envelope exact byte and preallocation node admission' => sub {
     ok !$ok, 'one encoded byte over refused';
     is ref($@) && $@->code, 'api_result_limit_exceeded', 'JSON response policy refuses';
     # Envelope 5 + 5 column leaves + 4 row arrays + 20 cells = 34 nodes.
-    is explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>34))
+    is explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>36))
         ->_export_response($plan, $result, 'json')->{status}, 200, 'exact expanded nodes accepted';
-    $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>33))
+    $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>35))
         ->_export_response($plan, $result, 'json'); 1 };
     ok !$ok, 'expanded matrix admitted against nodes before allocation';
     is ref($@) && $@->code, 'export_limit_exceeded', 'dimension admission refuses';
@@ -107,7 +107,7 @@ subtest 'JSON envelope exact byte and preallocation node admission' => sub {
     ok !$ok, 'shared total cell budget also bounds expansion';
 };
 subtest 'hash de-duplication and early sparse-grid admission' => sub {
-    my $plan = {export=>{shape=>'grid'}, groups=>[
+    my $plan = {zone=>'UTC', export=>{shape=>'grid'}, groups=>[
         {id=>'x',index=>0,type=>'string',kind=>'field'},
         {id=>'y',index=>1,type=>'string',kind=>'field'}],
         columns=>[{id=>'x',role=>'group'},{id=>'y',role=>'group'},{id=>'n',role=>'aggregate'}]};

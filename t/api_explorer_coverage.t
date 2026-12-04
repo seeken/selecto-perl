@@ -59,7 +59,7 @@ sub exercise {
     my $domain = Selecto::Domain->parse($document, strict => 1);
     my $adapter = Selecto->adapter($backend => dbh => $dbh);
     my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 1});
-    my %host = (base_path => '/coverage', id => 'coverage', publication => 'coverage-1', clock => '2026-08-15T00:00:00Z',
+    my %host = (default_timezone => 'UTC', base_path => '/coverage', id => 'coverage', publication => 'coverage-1', clock => '2026-08-15T00:00:00Z',
         default_limit => 30, count_exact => 1, limits => {max_limit => 100, max_groups => 100, max_buckets => 10});
     my $host = Selecto::API::Explorer->new(%host);
     my $call = sub {
@@ -156,7 +156,7 @@ sub exercise {
         is $clocked->{meta}{as_of}, $instant, 'offset timestamp echoed unchanged';
         ok !exists $clocked->{meta}{as_of_date}, 'timestamp does not acquire a calendar-date echo';
         my $plain = $success->({select => ['area', {aggregate => 'count', alias => 'n'}], group_by => ['area']});
-        ok !exists $plain->{meta}, 'omitted clock adds no metadata';
+        is_deeply $plain->{meta}, {timezone => 'UTC'}, 'omitted clock echoes effective zone';
         for my $bad (undef, 'Yesterday', ' yesterday', 'yesterday ', "yesterday\n",
             'end_of_last_decade', '2026-02-30', [], {}, $true, 23, '2026-05-10T25:00:00Z') {
             my ($status, $body) = $call->({%$query, as_of => $bad});
@@ -189,7 +189,7 @@ sub exercise {
                 my ($dated_status, $dated) = $call->({%$query, as_of => $date}, $pinned);
                 is $dated_status, 200, 'dated counterpart executes';
                 is_deeply $symbolic->{data}, $dated->{data}, 'rows, ages, nested, counts, grouping and pivots match';
-                is_deeply $symbolic->{meta}, {as_of => $token, as_of_date => $date}, 'Explorer echoes token and date';
+                is_deeply $symbolic->{meta}, {timezone => 'UTC', as_of => $token, as_of_date => $date}, 'Explorer echoes token and date';
             }
             for my $format (qw(csv json)) {
                 my $request = sub {
@@ -206,7 +206,7 @@ sub exercise {
                     my $token_body = $json->decode($symbolic->{body});
                     my $date_body = $json->decode($dated->{body});
                     is_deeply $token_body->{data}, $date_body->{data}, 'JSON export data equals dated read';
-                    is_deeply $token_body->{meta}, {as_of => $token, as_of_date => $date}, 'JSON export echoes clock';
+                    is_deeply $token_body->{meta}, {timezone => 'UTC', as_of => $token, as_of_date => $date}, 'JSON export echoes clock';
                     is $date_body->{meta}{as_of}, $date, 'JSON date export echoes input';
                 }
                 else { is $symbolic->{body}, $dated->{body}, 'export bytes equal dated read' }
@@ -237,7 +237,7 @@ sub exercise {
         my ($dated_status, $dated) = $call->({%$query, as_of => '2026-05-10'}, $clock_host);
         is $dated_status, 200, 'dated read accepts trusted instant';
         is_deeply $symbolic->{data}, $dated->{data}, 'trusted instant yields same dated read';
-        is_deeply $symbolic->{meta}, {as_of => 'yesterday', as_of_date => '2026-05-10'}, 'trusted clock echo';
+        is_deeply $symbolic->{meta}, {timezone => 'UTC', as_of => 'yesterday', as_of_date => '2026-05-10'}, 'trusted clock echo';
         {
             my $reads = 0;
             no warnings 'redefine';

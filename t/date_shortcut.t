@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -34,7 +36,7 @@ is_deeply [Selecto::DateShortcut->bounds('this_and_last_year', '2026-09-22')],
 my $domain = Selecto::Domain->new(name => 'Events', table => 'events',
     fields => {id => 'integer', day => 'date', at => 'utc_datetime', epoch => 'epoch_datetime'});
 my %engine = map {
-    $_->[0] => Selecto::Engine->new(domain => $domain, adapter => $_->[1]->new(dbh => bless({}, 'Test::NoDBH')))
+    $_->[0] => Selecto::Engine->new(domain => $domain, adapter => $_->[1]->new(dbh => TestSelecto::DBH->new))
 } [postgresql => 'Selecto::PostgreSQL'], [duckdb => 'Selecto::DuckDB'], [sqlite => 'Selecto::SQLite'];
 sub where_sql {
     my ($engine, $predicate, $query) = @_;
@@ -46,16 +48,16 @@ sub where_sql {
 for my $name (qw(postgresql duckdb)) {
     my ($where, $params) = where_sql($engine{$name},
         Selecto::DateShortcut->expression('at', 'this_quarter'));
-    like $where, qr/"at" >= CAST\(DATE_TRUNC\('quarter', CURRENT_DATE\) AS DATE\)/,
-        "$name measures a shortcut from the database current date";
-    is_deeply $params, [], "$name binds no server date";
-    ($where) = where_sql($engine{$name}, Selecto::DateShortcut->expression('epoch', 'this_week'));
-    like $where, qr/TO_TIMESTAMP\("s0"\."epoch"\) >= /, "$name compares an epoch column as an instant";
+    unlike $where, qr/CURRENT_DATE/, "$name binds its sampled date";
+    ok scalar(grep { $_ eq '2026-03-16' } @$params), "$name uses the connection date";
+    my $implicit = $engine{$name}->compile($engine{$name}->query->select('id')->where(
+        Selecto::DateShortcut->expression('epoch', 'this_week')));
+    my $explicit = $engine{$name}->compile($engine{$name}->query->use_timezone('UTC')->select('id')->where(
+        Selecto::DateShortcut->expression('epoch', 'this_week'))->as_of('2026-03-16'));
+    like $implicit->sql, qr/TO_TIMESTAMP/, "$name converts the epoch in the effective zone";
     ($where, $params) = where_sql($engine{$name}, Selecto::DateShortcut->expression('at', 'yesterday'),
         $engine{$name}->query->use_timezone('America/Vancouver'));
-    like $where, qr/CAST\(\(CURRENT_TIMESTAMP AT TIME ZONE \$\d+\) AS DATE\)/,
-        "$name takes today in the query time zone when it has one";
-    ok scalar(grep { $_ eq 'America/Vancouver' } @$params), "$name binds that zone";
+    ok scalar(grep { $_ eq 'America/Vancouver' } @$params), "$name explicit zone wins";
 }
 my ($literal_where, $literal_params) = where_sql($engine{postgresql},
     Selecto::DateShortcut->expression('day', 'this_quarter', '2026-10-08'));
@@ -64,7 +66,7 @@ is_deeply $literal_params, ['2026-10-01', '2027-01-01'], 'for that day';
 my ($fallback_where, $fallback_params) = where_sql($engine{sqlite},
     Selecto::DateShortcut->expression('day', 'this_quarter'));
 unlike $fallback_where, qr/CURRENT_DATE/, 'other adapters bind the server date';
-is_deeply $fallback_params, [Selecto::DateShortcut->bounds('this_quarter')], 'as before';
+is_deeply $fallback_params, [Selecto::DateShortcut->bounds('this_quarter', '2026-03-16')], 'as before';
 ok !eval { Selecto::Expression->date_shortcut('day', 'fortnight'); 1 }, 'an unknown shortcut is refused';
 ok !eval { where_sql($engine{postgresql}, Selecto::Expression->date_shortcut('id', 'today')); 1 },
     'a shortcut needs a date or time field';

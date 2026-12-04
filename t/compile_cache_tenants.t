@@ -10,7 +10,7 @@ my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError=>1, Pri
 $dbh->do('CREATE TABLE items (id INTEGER, tenant_id INTEGER, label TEXT)');
 my $insert = $dbh->prepare('INSERT INTO items VALUES (7,?,?)');
 $insert->execute($_,"tenant $_") for 1..1000;
-my $adapter = Selecto->adapter(sqlite=>dbh=>$dbh);
+my $adapter = Selecto->adapter(sqlite=>default_timezone => 'UTC', dbh =>$dbh);
 my $domain = Selecto::Domain->new(name=>'many tenants',table=>'items',tenant_field=>'tenant_id',
     fields=>{id=>'integer',tenant_id=>'integer',label=>'string'});
 my $base = Selecto::Engine->new(domain=>$domain,adapter=>$adapter);

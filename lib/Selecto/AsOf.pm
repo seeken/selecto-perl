@@ -145,7 +145,9 @@ token; C<is_token($value)> recognizes only the exact lowercase token set.
 C<resolve($value, $timezone, $trusted_clock)> returns an ISO input unchanged
 or resolves a token to C<YYYY-MM-DD>. The optional trusted clock is an ISO
 instant or host-provided local date; absent it, the application server's
-current instant is used. The timezone defaults to UTC. Weeks start Monday,
+current instant is used. This standalone helper defaults to UTC; read entry
+points instead pass the effective timezone and the sampled or trusted date.
+Weeks start Monday,
 so the last week's end is the preceding Sunday. Other period ends are the
 last day of the previous calendar month, quarter or year; yesterday is the
 preceding calendar day. Resolve once before compiling a multi-part read

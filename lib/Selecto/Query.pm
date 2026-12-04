@@ -1712,15 +1712,16 @@ SQL Server) reject an unordered paginated query.
 Returns an immutable copy with one read clock. Accepts a valid ISO calendar
 date C<YYYY-MM-DD> or timestamp C<YYYY-MM-DDTHH:MM:SS>, optionally with a
 fraction (up to nine digits) and C<Z> or C<+/-HH:MM>. Invalid input throws
-C<invalid_query>. A date names that calendar day and means its start in the query timezone
-(or UTC) in timestamp expressions. Unzoned timestamps are UTC; offsets normalize to UTC.
-For timestamp inputs, calendar shortcuts and buckets use the query timezone
-when set, otherwise UTC. Date inputs retain their named day in every zone.
+C<invalid_query>. A date names that calendar day and means its start in the
+effective read timezone in timestamp expressions. Unzoned timestamps are UTC;
+offsets normalize to UTC. Calendar shortcuts and buckets use the query timezone,
+then the SQL adapter's trusted C<default_timezone>, then the connection's session
+zone (UTC for SQLite and UTC-only adapters). Date inputs retain their named day.
 
 Also accepts exactly C<yesterday>, C<end_of_last_week>, C<end_of_last_month>,
 C<end_of_last_quarter> or C<end_of_last_year>. At the start of each read,
-the token resolves once against the trusted host clock's calendar date in
-the query timezone (UTC by default), then behaves exactly like that dated
+the token resolves once against a configured trusted clock, otherwise the
+sampled database calendar date when the connection supplies the zone, then behaves exactly like that dated
 read. Weeks start Monday, so the previous week's end is the Sunday before
 this week's Monday. Month, quarter and year ends use the previous calendar
 period. Case variants, padding and unknown words throw C<invalid_query>.

@@ -110,11 +110,10 @@ sub prepare_read {
     }
     # Revision admission and the eventual read must share one resolved date.
     require Selecto::AsOf;
-    $query = $query->as_of(
-        Selecto::AsOf->resolve( $query->as_of, $query->timezone ) )
-      if Selecto::AsOf->is_token( $query->as_of );
     my $statement =
       $engine->compile($query);    # admit the caller's complete query first
+    $query = $engine->adapter->resolve_read_query($query)
+      if $engine->adapter->can('resolve_read_query');
     my @fields   = @{ $class->fields($spec) };
     my %used     = map { $_ => 1 } @{ $statement->columns };
     my $sequence = 0;

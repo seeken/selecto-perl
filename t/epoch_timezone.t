@@ -41,7 +41,7 @@ for my $name (qw(postgresql duckdb)) {
         like $converted->sql, qr/TO_TIMESTAMP\("s0"\."epoch"\) AT TIME ZONE /,
             'explicit temporal expression retains timezone rendering';
         my $numeric = $engine->compile($engine->query->select('epoch'));
-        unlike $numeric->sql, qr/TO_TIMESTAMP|AT TIME ZONE/, 'without a zone raw storage selection remains numeric';
+        like $numeric->sql, qr/TO_TIMESTAMP.*AT TIME ZONE/, 'omitted zone uses sampled UTC conversion';
     };
 }
 
@@ -70,8 +70,9 @@ sub live_cases {
     is_deeply $objects->{rows}, [map {{id=>$_+1,local_epoch=>$expected[$_],local_instant=>$expected[$_]}} 0..$#expected],
         'aliased object rows retain timezone results and hidden scope';
     my $no_zone = $handler->query($engine, {select => ['epoch'], order_by => [{field => 'id'}]});
-    is_deeply $no_zone->{rows}, [[1,'-0.000001'],[2,'1710055800'],[3,'1730611800'],[4,'1730615400'],[5,undef]],
-        'omitting timezone preserves exact numeric epoch storage strings';
+    is_deeply $no_zone->{rows}, $handler->query($engine, {select => ['epoch'],
+        timezone => 'Pacific/Honolulu', order_by => [{field => 'id'}]})->{rows},
+        'omitting timezone equals the session zone';
     for my $zone ('UTC', 'America/New_York', 'Asia/Kathmandu', 'Australia/Lord_Howe') {
         for my $format (@{Selecto::DateFormat->choices}) {
             my $formatted = $handler->query($engine, {select => [

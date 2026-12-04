@@ -1,3 +1,5 @@
+use lib 't/lib';
+use TestSelecto;
 use 5.034;
 use strict;
 use warnings;
@@ -122,7 +124,7 @@ my $domain = Selecto::Domain->parse({
 );
 
 my $adapter = TestAPIEngineHandler::Adapter->new(
-    dbh => bless({}, 'TestAPIEngineHandler::DBH'),
+    dbh => TestSelecto::DBH->new,
 );
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 my $handler = Selecto::API::EngineHandler->new(
@@ -159,7 +161,7 @@ my $conditional_domain = Selecto::Domain->parse({
     }}},
 }, strict => 1);
 my $conditional_adapter = TestAPIEngineHandler::Adapter->new(
-    dbh => bless({}, 'TestAPIEngineHandler::DBH'),
+    dbh => TestSelecto::DBH->new,
 );
 my $conditional_engine = Selecto::Engine->new(
     domain => $conditional_domain, adapter => $conditional_adapter,
@@ -336,12 +338,12 @@ is $result->{offset}, 5, 'handler reports the effective offset';
 like $adapter->{last_statement}->sql, qr/"s0"\."tenant_id" = \$1/,
     'the engine required predicate survives API query construction';
 like $adapter->{last_statement}->sql,
-    qr/TO_TIMESTAMP\("s0"\."occurred_at"\) BETWEEN \$4 AND \$5/,
+    qr/\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$4\) BETWEEN \$5 AND \$6/,
     'epoch datetime filters use the domain-aware temporal expression';
 like $adapter->{last_statement}->sql, qr/ORDER BY "s0"\."name" DESC/,
     'explicit ordering is compiled through the engine';
 is_deeply $adapter->{last_statement}->params,
-    [41, qw(A P), '2026-01-01', '2026-02-01'],
+    [41, qw(A P), 'UTC', '2026-01-01', '2026-02-01'],
     'all predicate values remain bound parameters';
 
 $result = $handler->query($engine, {
@@ -361,7 +363,7 @@ is_deeply $result->{subtables}, {
     lines => {columns => ['lines.sku', 'line_day'], limit => 100, complete => JSON::PP::true},
 }, 'array-form subtables publish their ordered child columns';
 like $adapter->{last_statement}->sql,
-    qr/JSON_BUILD_OBJECT\('lines\.sku', "c_lines"\."sku", 'line_day', TO_CHAR\(TO_TIMESTAMP\("c_lines"\."occurred_at"\), 'YYYY-MM-DD'\)\)/,
+    qr/JSON_BUILD_OBJECT\('lines\.sku', "c_lines"\."sku", 'line_day', TO_CHAR\(\(TO_TIMESTAMP\("c_lines"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM-DD'\)\)/,
     'nested fields retain full path names, aliases, and governed formats';
 unlike $adapter->{last_statement}->sql, qr/JOIN "record_lines"/,
     'an explicit subtable does not multiply root rows';
@@ -441,7 +443,7 @@ $result = $handler->query($engine, {
 is_deeply $result->{columns}, [qw(occurred_at occurred_day)],
     'formatted API fields use a path name by default and accept an explicit alias';
 like $adapter->{last_statement}->sql,
-    qr/TO_CHAR\(TO_TIMESTAMP\("s0"\."occurred_at"\), 'YYYY-MM'\) AS "occurred_at"/,
+    qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS "occurred_at"/,
     'epoch datetime API fields use the governed temporal formatter';
 
 $result = $handler->query($engine, {
@@ -500,18 +502,14 @@ $handler->query($engine, {
     filters => [{field => 'occurred_at', op => 'date_shortcut', value => 'this_week'}],
 });
 like $adapter->{last_statement}->sql,
-    qr/TO_TIMESTAMP\("s0"\."occurred_at"\) >= CAST\(DATE_TRUNC\('week', CURRENT_DATE\) AS DATE\)\) AND \(TO_TIMESTAMP\("s0"\."occurred_at"\) < \(CAST\(DATE_TRUNC\('week', CURRENT_DATE\) AS DATE\) \+ 7\)/,
-    'date shortcuts compile as a half-open range from the database current date';
-is_deeply $adapter->{last_statement}->params, [41],
-    'so the session time zone, not the server, decides when a day begins';
-
-$handler->query($engine, {
-    select => ['id'],
-    filters => [{field => 'occurred_at', op => 'date_shortcut', value => 'ytd_all_years'}],
-});
-like $adapter->{last_statement}->sql,
-    qr/TO_CHAR\(TO_TIMESTAMP\("s0"\."occurred_at"\), 'MM-DD'\) >= TO_CHAR\(CAST\(DATE_TRUNC\('year', CURRENT_DATE\) AS DATE\), 'MM-DD'\)\).*TO_CHAR\(TO_TIMESTAMP\("s0"\."occurred_at"\), 'MM-DD'\) <= TO_CHAR\(CURRENT_DATE, 'MM-DD'\)/,
-    'all-years date shortcuts compare recurring calendar positions';
+    qr/AT TIME ZONE \$2\) >= \$3.*AT TIME ZONE \$4\) < \$5/,
+    'shortcuts compare in the sampled zone with bound calendar dates';
+is_deeply $adapter->{last_statement}->params, [41, 'UTC', '2026-03-16', 'UTC', '2026-03-23'],
+    'the connection date and zone own the whole shortcut';
+$handler->query($engine, {select => ['id'], filters => [
+    {field => 'occurred_at', op => 'date_shortcut', value => 'ytd_all_years'}]});
+is_deeply $adapter->{last_statement}->params, [41, 'UTC', '01-01', 'UTC', '03-16'],
+    'all-years shortcuts use the same sampled calendar date';
 
 my $shortcut_error = eval {
     $handler->query($engine, {

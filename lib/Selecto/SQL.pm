@@ -35,6 +35,9 @@ our %WRITE_CAPABILITIES = map { $_ => 1 } qw(
 has compile_cache      => 1;
 has compile_cache_size => 256;
 
+has 'default_timezone';
+has 'today';
+
 has transaction_mode => 'managed';
 has 'transaction_handler';
 has 'query_budget_progress_handler';
@@ -106,8 +109,104 @@ sub quote_identifier {
     return qq{"$quoted"};
 }
 
+# A read owns this snapshot; callers with multiple compilations carry it in
+# _selecto_read_clock. Sampling uses the same guarded connection as the read,
+# so PostgreSQL db_context is established before observing session settings.
+sub read_clock {
+    my ( $self, %options ) = @_;
+    require Selecto::AsOf;
+    require DateTime::TimeZone;
+    return {timezone => $options{timezone} // $options{default_timezone}
+        // $self->default_timezone // 'UTC', today => '2000-01-01'}
+      if $self->{_selecto_clock_preflight};
+    my $zone = $options{timezone} // $options{default_timezone}
+      // $self->default_timezone;
+    my $today = $options{today} // $self->today;
+    my $active = $self->{_selecto_read_clock};
+    return {%$active} if ref($active) eq 'HASH' && defined($active->{today})
+      && (!defined($zone) || $zone eq $active->{timezone})
+      && (!defined($today) || Selecto::AsOf->date($today, $active->{timezone}) eq $active->{today});
+    if ( defined $zone ) {
+        Selecto::Error->throw( 'invalid_query',
+            'timezone must be a valid IANA timezone name' )
+          if ref($zone) || !DateTime::TimeZone->is_valid_name($zone);
+    }
+    else {
+        my $iana = ( $options{timezones} // $self->read_timezones ) eq 'iana';
+        $zone = 'UTC';
+        if ( $iana || !defined $today ) {
+            my $sql    = $self->_read_clock_sql($iana);
+            my $sample = sub {
+                my @row;
+                my $ok = eval {
+                    @row = $self->_sample_read_clock($sql);
+                    die _dbi_error( $self->dbh, 'read clock sampling failed' )
+                      unless @row && defined( $row[-1] );
+                    1;
+                };
+                die $self->normalize_error($@) unless $ok;
+                my $date = pop @row;
+                Selecto::Error->throw( 'query_error',
+                    'read clock returned an invalid date' )
+                  unless Selecto::DateShortcut->valid_date($date);
+                $today //= $date;
+                $zone = $row[0]
+                  if $iana
+                  && defined( $row[0] )
+                  && DateTime::TimeZone->is_valid_name( $row[0] );
+                return;
+            };
+            if ( $self->can('_guarded_read') ) {
+                $self->_guarded_read(
+                    Selecto::Statement->new(
+                        sql          => $sql,
+                        params       => [],
+                        columns      => [],
+                        adapter_name => $self->name
+                    ),
+                    $sample
+                );
+            }
+            else {
+                $self->_assert_connection_usable;
+                $self->_execution_db_context;
+                $sample->();
+            }
+        }
+    }
+    $today = Selecto::AsOf->date( $today // Selecto::AsOf->_now, $zone );
+    return { timezone => $zone, today => $today };
+}
+
+sub _read_clock_sql {
+    return $_[1]
+      ? q{SELECT current_setting('TimeZone'), CURRENT_DATE}
+      : 'SELECT CURRENT_DATE';
+}
+
+sub _sample_read_clock { return $_[0]->dbh->selectrow_array( $_[1] ); }
+
+sub read_timezones { return 'utc'; }
+
+sub resolve_read_query {
+    my ( $self, $query ) = @_;
+    require Selecto::AsOf;
+    my $clock = $self->{_selecto_read_clock}
+      // $self->read_clock( timezone => $query->timezone );
+    $query = $query->use_timezone( $clock->{timezone} )
+      unless defined $query->timezone;
+    return Selecto::AsOf->is_token( $query->as_of )
+      ? $query->as_of(
+        Selecto::AsOf->resolve(
+            $query->as_of, $query->timezone, $clock->{today}
+        )
+      )
+      : $query;
+}
+
 sub compile {
-    return Selecto::DieScope::selecto(\&compile, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&compile,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $domain, $query ) = @_;
     $self->_assert_connection_usable;
@@ -123,6 +222,28 @@ sub compile {
     my $top = ref( $self->{_selecto_relation_sink} ) ne 'HASH';
     local $self->{_selecto_cache_top} = $top;
 
+    # Expand trusted source callbacks once before clock-dependent query copies.
+    $query = $self->_expand_query( $domain, $query ) if $top;
+
+    local $self->{_selecto_read_clock} = $self->{_selecto_read_clock} // {};
+    unless ( defined $self->{_selecto_read_clock}{today} ) {
+
+        # Preserve admission-before-I/O: use this same compiler to validate
+        # the complete intent, then sample once and render its effective zone.
+        unless ( defined( $query->timezone // $self->default_timezone ) ) {
+            local $self->{_selecto_read_clock} =
+              { timezone => 'UTC', today => '2000-01-01' };
+            local $self->{_source_budget} = Selecto::OperationBudget->new(
+                limits => $self->{_selecto_compile_limits},
+                code   => 'invalid_query'
+            );
+            Selecto::SQL::compile( $self, $domain, $query );
+        }
+        %{ $self->{_selecto_read_clock} } =
+          %{ $self->read_clock( timezone => $query->timezone ) };
+    }
+    $query = $self->resolve_read_query($query) if $top;
+
     # The outer read owns one clock, including nested reads/set operands.
     local $self->{_selecto_as_of} =
       $top ? $query->as_of : $self->{_selecto_as_of};
@@ -132,11 +253,6 @@ sub compile {
             $self->{_selecto_as_of}, $query->timezone );
     }
 
-    # Dialects without zoned clocks bind one application-server wall time for
-    # the complete compile, including nested queries and date shortcuts.
-    local $self->{_selecto_now} = $self->{_selecto_now}
-      // $self->_server_timestamp
-      unless $self->_current_date_shortcuts;
     local $self->{_selecto_relation_sink} =
       $top ? {} : $self->{_selecto_relation_sink};
     local $self->{_selecto_recursion_sink} =
@@ -319,7 +435,8 @@ sub _compile_single {
     }
     local $self->{_root_alias}  = $options{root_alias} // 's0';
     local $self->{_tenant_root} = $domain;
-    local $self->{_timezone}    = $query->timezone;
+    local $self->{_timezone}    = $query->timezone
+      // $self->{_selecto_read_clock}{timezone};
     local $self->{_read_prefix} = $domain->{_read_prefix};
     my $selections = $query->selections;
     Selecto::Error->throw( 'invalid_query',
@@ -439,6 +556,10 @@ sub _compile_single {
         my $needs_result_alias =
              defined( $_->alias_name )
           || ( $_->kind eq 'field' && $_->arguments->[0] =~ /\./ )
+          || ( $_->kind eq 'field'
+            && defined( $self->{_timezone} )
+            && $domain->resolve( $_->arguments->[0] )->{type} =~
+            /\A(?:utc_datetime|epoch_datetime)\z/ )
           || (
             $_->kind eq 'field'
             && ref(
@@ -4603,20 +4724,7 @@ sub _compile_temporal_operand {
                 $self->{_timezone}, $params )
               : $sql;
         }
-        unless ( $self->_current_date_shortcuts ) {
-            push @$params, $self->{_selecto_now} // $self->_server_timestamp;
-            return
-                'CAST('
-              . $self->placeholder( scalar @$params ) . ' AS '
-              . $self->_value_type_sql('utc_datetime') . ')';
-        }
-        return defined( $self->{_timezone} )
-          && !$elapsed
-          ? $self->_compile_timezone_sql(
-            'CURRENT_TIMESTAMP', 'utc_datetime',
-            $self->{_timezone},  $params
-          )
-          : 'CURRENT_TIMESTAMP';
+        return $elapsed ? 'CURRENT_TIMESTAMP' : $self->_read_date_sql($params);
     }
     if ( $node->[0] eq 'temporal_coalesce' ) {
         return 'COALESCE(' . join(
@@ -4651,13 +4759,24 @@ sub _compile_temporal_operand {
 sub _as_of_date {
     my ($self) = @_;
     require Selecto::AsOf;
+    return $self->{_selecto_read_clock}{today}
+      unless defined $self->{_selecto_as_of};
     return Selecto::AsOf->date( $self->{_selecto_as_of}, $self->{_timezone} );
+}
+
+sub _has_read_date {
+    return defined( $_[0]{_selecto_as_of} )
+      || defined( $_[0]{_selecto_read_clock}{today} );
 }
 
 sub _read_date_sql {
     my ( $self, $params ) = @_;
-    return 'CURRENT_DATE' unless defined $self->{_selecto_as_of};
-    push @$params, $self->_as_of_date;
+    my $today =
+      defined( $self->{_selecto_as_of} )
+      ? $self->_as_of_date
+      : $self->{_selecto_read_clock}{today};
+    return 'CURRENT_DATE' unless defined $today;
+    push @$params, $today;
     return 'CAST(' . $self->placeholder( scalar @$params ) . ' AS DATE)';
 }
 
@@ -4675,8 +4794,8 @@ sub _as_of_timestamp_sql {
 }
 
 sub _server_timestamp {
-    require POSIX;
-    return POSIX::strftime( '%Y-%m-%d %H:%M:%S', localtime );
+    require Selecto::AsOf;
+    return Selecto::AsOf->timestamp( Selecto::AsOf->_now );
 }
 
 sub _epoch_instant_sql { return "TO_TIMESTAMP($_[1])"; }
@@ -7046,11 +7165,11 @@ sub _compile_dialect_expression {
 
 # A dialect that can name its current date compares a shortcut's period with
 # it, so the session (or query) time zone decides when a day begins. Others
-# bind the bounds of the server's date.
+# bind the bounds of the read's sampled or trusted date.
 sub _current_date_shortcuts { return 0 }
 
 # Only dialects with session-aware instant bounds opt in. Keep this separate
-# from CURRENT_DATE support: DuckDB's existing on default remains UTC.
+# from CURRENT_DATE support. Normal reads already carry an effective zone.
 sub _on_session_bounds { return 0 }
 
 sub _compile_on {
@@ -7152,10 +7271,7 @@ sub _compile_date_shortcut {
                 $shortcut,
                 defined( $self->{_selecto_as_of} )
                 ? $self->_as_of_date
-                : substr(
-                    $self->{_selecto_now} // $self->_server_timestamp,
-                    0, 10
-                )
+                : $self->{_selecto_read_clock}{today}
             ),
             $params
         );
@@ -7195,13 +7311,7 @@ sub _date_shortcut_bound_sql {
       unless $anchor =~ /\A(?:today|week|month|quarter|year)\z/
       && "$months"   =~ /\A-?\d+\z/
       && "$days"     =~ /\A-?\d+\z/;
-    my $today =
-        defined( $self->{_selecto_as_of} ) ? $self->_read_date_sql($params)
-      : defined( $self->{_timezone} )      ? 'CAST('
-      . $self->_compile_timezone_sql( 'CURRENT_TIMESTAMP', 'utc_datetime',
-        $self->{_timezone}, $params )
-      . ' AS DATE)'
-      : 'CURRENT_DATE';
+    my $today = $self->_read_date_sql($params);
     my $sql =
         $anchor eq 'today'
       ? $today

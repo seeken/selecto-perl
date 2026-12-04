@@ -76,7 +76,7 @@ sub one_transaction {
 sub connect_pg {
     my $dbh = TestPostgreSQL->connect(PrintWarn => 0);
     $dbh->do('SET client_min_messages TO warning');
-    return ($dbh, Selecto->adapter(postgresql => (temporary_relations => 1, dbh => $dbh)));
+    return ($dbh, Selecto->adapter(postgresql => (temporary_relations => 1, default_timezone => 'UTC', dbh => $dbh)));
 }
 
 sub show { ($_[0]->selectrow_array('SHOW statement_timeout'))[0] }
