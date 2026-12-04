@@ -13,6 +13,11 @@
       "repository": "seeken/selecto-perl-certification",
       "branch": "main",
       "access": "private"
+    },
+    {
+      "repository": "seeken/selecto-protocol",
+      "commit": "8e6ce0b3ea3551cb53476e8c7e927e5526204b2c",
+      "access": "private"
     }
   ],
   "modules": [
@@ -26,7 +31,10 @@
     "DBD::Pg",
     "Selecto",
     "Selecto::Certification",
-    "URI::Escape"
+    "URI::Escape",
+    "OpenTelemetry",
+    "OpenTelemetry::SDK::Trace::TracerProvider",
+    "Object::Pad"
   ],
   "module_sources": {
     "Selecto": "lib",

@@ -86,9 +86,10 @@ subtest 'validation, metadata and legacy identities' => sub {
 for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
     subtest $backend => sub {
         my $driver = {sqlite => 'SQLite', postgresql => 'Pg', duckdb => 'DuckDB', mysql => 'MariaDB', mariadb => 'MariaDB'}->{$backend};
-        eval "require DBD::$driver; 1" or plan skip_all => "$driver driver unavailable";
-        my $url = $backend =~ /^(sqlite|duckdb)$/ ? ':memory:' : $ENV{'SELECTO_PERL_TEST_' . uc($backend eq 'postgresql' ? 'postgres' : $backend) . '_URL'};
-        plan skip_all => 'disposable database URL not configured' unless $url;
+        eval "require DBD::$driver; 1" or plan skip_all => "DBD::$driver is not installed";
+        my $env = 'SELECTO_PERL_TEST_' . uc($backend eq 'postgresql' ? 'postgres' : $backend) . '_URL';
+        my $url = $backend =~ /^(sqlite|duckdb)$/ ? ':memory:' : $ENV{$env};
+        plan skip_all => "$env is not configured" unless $url;
         my ($dsn, $user, $password);
         if ($url eq ':memory:') {
             $dsn = "dbi:$driver:dbname=:memory:";

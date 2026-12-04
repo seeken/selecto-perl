@@ -104,11 +104,12 @@ sub connect_backend {
     my ($backend) = @_;
     my $driver = {sqlite => 'SQLite', postgresql => 'Pg', duckdb => 'DuckDB',
         mysql => 'MariaDB', mariadb => 'MariaDB'}->{$backend};
-    return unless eval "require DBD::$driver; 1";
+    plan skip_all => "DBD::$driver is not installed" unless eval "require DBD::$driver; 1";
     return DBI->connect("dbi:$driver:dbname=:memory:", undef, undef,
         {RaiseError => 1, PrintError => 0}) if $backend eq 'sqlite' || $backend eq 'duckdb';
-    my $url = $ENV{'SELECTO_PERL_TEST_' . uc($backend eq 'postgresql' ? 'postgres' : $backend) . '_URL'};
-    return unless $url;
+    my $env = 'SELECTO_PERL_TEST_' . uc($backend eq 'postgresql' ? 'postgres' : $backend) . '_URL';
+    my $url = $ENV{$env};
+    plan skip_all => "$env is not configured" unless $url;
     my $parsed = Mojo::URL->new($url);
     return DBI->connect("dbi:$driver:dbname=" . substr($parsed->path, 1)
         . ';host=' . $parsed->host . ';port=' . $parsed->port,
@@ -117,7 +118,7 @@ sub connect_backend {
 
 for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
     subtest "$backend live read" => sub {
-        my $dbh = connect_backend($backend) or plan skip_all => 'no configured in-memory backend/driver';
+        my $dbh = connect_backend($backend);
         $dbh->do("SET TIME ZONE 'UTC'") if $backend eq 'postgresql' || $backend eq 'duckdb';
         my $temporary = $backend eq 'sqlite' || $backend eq 'duckdb' ? '' : 'TEMPORARY ';
         my $stamp = $backend eq 'postgresql' || $backend eq 'duckdb' ? 'TIMESTAMPTZ' : 'DATETIME';

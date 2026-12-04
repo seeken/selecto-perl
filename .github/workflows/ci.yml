@@ -9,6 +9,8 @@ permissions:
   contents: read
 
 env:
+  # The isolated CPAN builder cannot traverse the private runner home.
+  MISE_DATA_DIR: /opt/hostedtoolcache/mise
   MISE_PERL_VERSION: "5.40.2.1"
   MISE_PYTHON_VERSION: "3.14.3"
   SELECTO_ECOSYSTEM_USE_LOCAL: "1"
@@ -37,6 +39,8 @@ jobs:
           path: selecto-perl
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Prepare shared toolchain directory
+        run: sudo install -d -m 0755 -o "$(id -un)" -g "$(id -gn)" "$MISE_DATA_DIR"
       - name: Set up pinned toolchains
         uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0
         with:

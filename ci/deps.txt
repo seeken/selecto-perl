@@ -15,3 +15,10 @@ d79179255ccb0c87b029db2eecaea56828e581255c48445d5fc0e79fa4e9245b https://cpan.me
 457bfb1b2369e44c0e2ef3e7b61580831107cbeebf0f5d8c4b9b02368550b91e https://cpan.metacpan.org/authors/id/V/VP/VPIT/Variable-Magic-0.65.tar.gz
 9f961e798c01370f3834eda5f010c9d60c68a96d15c48598d8a5a25ca32f5f11 https://cpan.metacpan.org/authors/id/E/ET/ETHER/Package-Stash-XS-0.32.tar.gz
 f247f55c19aee6ba4a1ae73c0804259452e02ea85a9be07f8acf700a5138f884 https://cpan.metacpan.org/authors/id/A/AT/ATOOMIC/XString-0.005.tar.gz
+
+# Exercise the optional OpenTelemetry bridge against the real in-memory SDK.
+ae2ba9cf0af65ad529aacf71a6e989caf609dae0581a3f04ab33f4ab0ea918d5 https://cpan.metacpan.org/authors/id/J/JJ/JJATRIA/OpenTelemetry-0.040.tar.gz
+1c62e27951d116a038b08d858cba7e57abf89306820b3774866576acd8503bfb https://cpan.metacpan.org/authors/id/J/JJ/JJATRIA/OpenTelemetry-SDK-0.102.tar.gz
+
+# Ref::Util selects its XS provider during native configuration.
+fb64c5a823787f6600257918febd9fbc6f0305936fc3287b81a30c099b65633c https://cpan.metacpan.org/authors/id/X/XS/XSAWYERX/Ref-Util-XS-0.117.tar.gz

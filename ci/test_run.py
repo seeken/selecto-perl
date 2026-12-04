@@ -15,6 +15,15 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 class FailureSummaryTests(unittest.TestCase):
+    def test_only_exact_boundary_messages_are_reported(self):
+        message = runner.BUILD_CHECK_MESSAGES[0]
+        output = ('RuntimeError: ' + message + '\n'
+                  'RuntimeError: postgres://secret-user:secret-password@secret-host/db\n'
+                  'ValueError: ' + message + ' secret-token-value\n')
+        self.assertEqual(runner.build_check_failures(output), [message])
+        self.assertEqual(runner.build_check_failures('RuntimeError: arbitrary builder output'), [])
+
+
     def test_failed_indexes_and_continuations(self):
         records = runner.failed_tap_files('''Test Summary Report
 -------------------

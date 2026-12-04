@@ -73,6 +73,18 @@ def failed_tap_files(output):
             current['index_parse_status'] = 'reported'
     return records
 
+# Only exact, source-authored boundary checks may escape the raw stage log.
+# Never print arbitrary exception text from a dependency build.
+BUILD_CHECK_MESSAGES = (
+    'dependency build user cannot execute mise Perl; make the SDK path traversable and executable',
+    'expected guest credential boundary absent',
+)
+
+def build_check_failures(output):
+    lines = set(output.splitlines())
+    return [message for message in BUILD_CHECK_MESSAGES
+            if any(kind + ': ' + message in lines for kind in ('RuntimeError', 'ValueError'))]
+
 def skip_reason(line):
     match = FILE_SKIP.match(line)
     if match:
@@ -156,6 +168,7 @@ def main():
               'required_skip_directives': required_skips,
               'required_skip_reasons': required_reasons,
               'failed_tap_files': failed_tap_files(output),
+              'failed_build_checks': build_check_failures(output) if stage == 'dependencies' else [],
               'minimum_tests': floor, 'require_no_skips': bool(rule.get('require_no_skips'))}
     (evidence / (stage.replace(':', '-') + '.json')).write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report))

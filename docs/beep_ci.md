@@ -9,6 +9,12 @@ The actual runtime is Perl 5.40.2, relocatable SDK 5.40.2.1, with Mise 2026.10.3
 and Python 3.14.3. Core Perl modules, cpanm and native build tools are part of the
 pinned SDK/runner baseline; CPAN distributions are locked separately.
 
+The workflow installs mise SDKs under `/opt/hostedtoolcache/mise`, prepared
+runner-owned with mode 0755 before mise-action runs. The CPAN build uid can
+execute Perl there while `/home/runner` retains its private permissions.
+Dependency-stage reports include only exact, source-authored boundary failure
+messages; arbitrary builder stderr remains private.
+
 ## Locked CPAN preparation
 
 `ci/deps.txt` selects exact top-level archive URLs and hashes.
@@ -19,7 +25,12 @@ It also records the exact seed set; installation fails if the seeds drift or
 any configure/build/runtime requirement is absent or version-incompatible with
 the locked providers and Perl 5.40.2 core modules. Dependencies' own test suites are
 not installed or run (`--notest`); the library's complete tests run afterward.
-Optional database drivers outside the CI dependency manifest remain outside this CI profile.
+The optional OpenTelemetry bridge is exercised against the locked real API/SDK
+with an in-memory processor. The protocol fixture checkout is pinned in
+`ci/beep.json`. Optional database drivers outside the CI dependency manifest
+remain outside this CI profile; temporal tests name the missing driver or URL
+so the existing backend-specific skip policy does not mask missing PostgreSQL
+or SQLite coverage.
 
 `ci/verify` installs this closure into `SELECTO_CI_CPAN_DIR` **before** sibling
 checkout. It refuses a workspace already containing a declared sibling.

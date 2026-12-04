@@ -119,6 +119,13 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('runs-on: [self-hosted, beep-vm]', source)
         self.assertRegex(source, r'(?m)^\s*run: mise exec \S.* -- ci/verify\s*$')
 
+    def test_sdk_is_shared_without_opening_the_runner_home(self):
+        source = workflow_source(WORKFLOWS / 'ci.yml')
+        self.assertIn('MISE_DATA_DIR: /opt/hostedtoolcache/mise', source)
+        prepare = source.index('sudo install -d -m 0755')
+        self.assertLess(prepare, source.index('uses: jdx/mise-action@'))
+        self.assertNotRegex(source, r'chmod.*(?:/home/runner|\$HOME)')
+
     def test_locked_install_precedes_checkout_and_all_source_execution(self):
         verify = (ROOT / 'ci/verify').read_text()
         stages = [line for line in verify.splitlines() if line.startswith('stage ')]
