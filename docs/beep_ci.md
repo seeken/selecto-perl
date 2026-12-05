@@ -26,9 +26,15 @@ any configure/build/runtime requirement is absent or version-incompatible with
 the locked providers and Perl 5.40.2 core modules. Dependencies' own test suites are
 not installed or run (`--notest`); the library's complete tests run afterward.
 The optional OpenTelemetry bridge is exercised against the locked real API/SDK
-with an in-memory processor. The protocol fixture checkout is pinned in
-`ci/beep.json`. Optional database drivers outside the CI dependency manifest
-remain outside this CI profile; temporal tests name the missing driver or URL
+with an in-memory processor. The protocol fixture and native components
+checkouts are pinned in `ci/beep.json`. Components are required for the native Explorer parity tests;
+`required.py` loads both components modules before the suite and diagnostics
+check their paths against the declared checkout. Their CPAN prerequisites are
+already in the reviewed dependency lock. The components repository must also
+be enrolled in the runner's sibling credential scope and GitHub App access.
+Optional database drivers outside the CI dependency manifest
+remain outside this CI profile (including `DBD::DuckDB unavailable` from
+the read-clock test); temporal tests name the missing driver or URL
 so the existing backend-specific skip policy does not mask missing PostgreSQL
 or SQLite coverage.
 

@@ -32,6 +32,6 @@ die "declared dependency constraint failed" unless $req->accepts_module($module,
 }}}
 for my $module (@$modules) { (my $file = "$module.pm") =~ s!::!/!g; require $file; }
 '''
-subprocess.run(['perl', '-e', program, json.dumps(config['modules']), *cpanfiles], check=True,
+subprocess.run(['perl', '-I../selecto-perl-components/lib', '-e', program, json.dumps(config['modules']), *cpanfiles], check=True,
                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 print('Required runtime, declared dependencies and native-control prerequisites are present.')

@@ -15,6 +15,25 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 class FailureSummaryTests(unittest.TestCase):
+    def test_optional_duckdb_skip_does_not_allow_missing_native_components(self):
+        config = json.loads((Path(runner.__file__).parent / 'beep.json').read_text())
+        for stage in ('unit', 'distribution-test'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / 'ci').mkdir()
+                (root / 'ci/beep.json').write_text(json.dumps(config))
+                env = {**os.environ, 'SELECTO_CI_EVIDENCE_DIR': str(root / 'proof')}
+                for reason, expected in [('DBD::DuckDB unavailable', 'passed'),
+                                         ('native components not installed', 'required_coverage_skipped')]:
+                    output = 'ok 1 # skip ' + reason + '\nFiles=365, Tests=17749\n'
+                    result = subprocess.run([sys.executable, '-B', str(Path(runner.__file__)),
+                                             stage, '--', sys.executable, '-c', 'print(' + repr(output) + ')'],
+                                            cwd=root, env=env, capture_output=True, text=True)
+                    report = json.loads((root / 'proof' / (stage + '.json')).read_text())
+                    self.assertEqual(report['status'], expected)
+                    self.assertEqual(result.returncode == 0, expected == 'passed')
+                    self.assertTrue(report['require_no_skips'])
+
     def test_only_exact_boundary_messages_are_reported(self):
         message = runner.BUILD_CHECK_MESSAGES[0]
         output = ('RuntimeError: ' + message + '\n'

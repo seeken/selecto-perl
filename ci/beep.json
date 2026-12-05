@@ -18,6 +18,11 @@
       "repository": "seeken/selecto-protocol",
       "commit": "51899abe79b82c98ab08d76b8a769c07eb0d48bb",
       "access": "private"
+    },
+    {
+      "repository": "seeken/selecto-perl-components",
+      "commit": "a18dc2c8436f4a4d9a83454345b1eb9b7d6f4a19",
+      "access": "private"
     }
   ],
   "modules": [
@@ -34,11 +39,15 @@
     "URI::Escape",
     "OpenTelemetry",
     "OpenTelemetry::SDK::Trace::TracerProvider",
-    "Object::Pad"
+    "Object::Pad",
+    "Selecto::Components::Config",
+    "Selecto::Components::Explorer"
   ],
   "module_sources": {
     "Selecto": "lib",
-    "Selecto::Certification": "../selecto-perl-certification/lib"
+    "Selecto::Certification": "../selecto-perl-certification/lib",
+    "Selecto::Components::Config": "../selecto-perl-components/lib",
+    "Selecto::Components::Explorer": "../selecto-perl-components/lib"
   },
   "stages": {
     "checkout": {},
@@ -59,6 +68,7 @@
         "SELECTO_PERL_TEST_MARIADB_URL is not set",
         "no MySQL or MariaDB test database",
         "no MySQL adapter without a handle",
+        "DBD::DuckDB unavailable",
         "DuckDB unavailable",
         "DuckDB driver unavailable",
         "PostgreSQL has no integer = text comparison",
@@ -81,6 +91,7 @@
         "SELECTO_PERL_TEST_MARIADB_URL is not set",
         "no MySQL or MariaDB test database",
         "no MySQL adapter without a handle",
+        "DBD::DuckDB unavailable",
         "DuckDB unavailable",
         "DuckDB driver unavailable",
         "PostgreSQL has no integer = text comparison",

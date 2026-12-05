@@ -28,7 +28,7 @@ my @modules; for my $module (@ARGV) { die "invalid module" unless $module =~ /\\
 (my $file = "$module.pm") =~ s!::!/!g; require $file;
 no strict 'refs'; push @modules, {module=>$module, version=>"${$module . '::VERSION'}", path=>$INC{$file}}; }
 print JSON::PP->new->canonical->encode({perl=>"$^V", executable=>$^X, architecture=>$Config{archname}, modules=>\\@modules});'''
-    runtime = json.loads(subprocess.check_output(['perl', '-e', program, *modules], text=True, stderr=subprocess.DEVNULL))
+    runtime = json.loads(subprocess.check_output(['perl', '-I../selecto-perl-components/lib', '-e', program, *modules], text=True, stderr=subprocess.DEVNULL))
     expected_sources = config.get('module_sources', {})
     checkout_roots = [root] + [root.parent / item['repository'].split('/')[1] for item in config['sources']]
     allowed_paths = set()
