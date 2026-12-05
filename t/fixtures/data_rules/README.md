@@ -2,7 +2,7 @@
 
 The JSON files are byte-identical copies of `spec/fixtures/rules/*.json` and
 `spec/fixtures/data-rules/authoring-guide.cases.json` at protocol commit
-`522007b7582dc34c6e6dced0d328ecf641050e31`.
+`51899abe79b82c98ab08d76b8a769c07eb0d48bb`.
 
 The protocol owns these inputs and expected outcomes. Keep every copy in sync.
 `t/data_rules_fixture_sync.t` checks bytes when `SELECTO_PROTOCOL_PATH` or the
