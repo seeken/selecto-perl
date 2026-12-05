@@ -1,0 +1,112 @@
+#!/usr/bin/env perl
+use 5.034;
+use strict;
+use warnings;
+use Getopt::Long qw(GetOptionsFromArray);
+use Encode       qw(decode FB_CROAK LEAVE_SRC);
+use Selecto::Domain;
+use Selecto::Domain::Check;
+use JSON::PP ();
+
+binmode STDOUT, ':encoding(UTF-8)';
+binmode STDERR, ':encoding(UTF-8)';
+my @args    = @ARGV;
+my $command = shift @args // '';
+my ( $format, $strict, $adapter_file ) = ( 'text', 0 );
+Getopt::Long::Configure(qw(no_auto_abbrev no_ignore_case permute));
+
+sub usage {
+    print STDERR
+"Usage: selecto-domain check [--format text|json] [--strict] [--adapter-config file] file...\n";
+    exit 2;
+}
+usage()
+  unless $command eq 'check'
+  && GetOptionsFromArray(
+    \@args,
+    'format=s'         => \$format,
+    'strict'           => \$strict,
+    'adapter-config=s' => \$adapter_file
+  )
+  && $format =~ /\A(?:text|json)\z/
+  && @args;
+
+sub display_path {
+    my ($path) = @_;
+    return eval { decode( 'UTF-8', $path, FB_CROAK | LEAVE_SRC ) } // join( '',
+        map { ord($_) < 128 ? $_ : sprintf( '\\x%02x', ord($_) ) } split //,
+        $path );
+}
+
+sub printable {
+    my ($text) = @_;
+    $text =~
+      s/([\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\p{Cf}])/sprintf('\\u%04x', ord($1))/ge;
+    return $text;
+}
+
+sub read_input {
+    my ($path) = @_;
+    open my $fh, '<:raw', $path or return;
+    my $bytes = '';
+    my $read  = read $fh, $bytes, Selecto::Domain::Check::MAX_BYTES() + 4;
+    close $fh;
+    return unless defined $read;
+
+    # An oversized input is refused by check before decoding its content.
+    return ' ' x ( Selecto::Domain::Check::MAX_BYTES() + 1 )
+      if length($bytes) > Selecto::Domain::Check::MAX_BYTES();
+    return eval { decode( 'UTF-8', $bytes, FB_CROAK | LEAVE_SRC ) };
+}
+my %options;
+if ( defined $adapter_file ) {
+    my $text = read_input($adapter_file);
+    unless ( defined $text ) {
+        print STDERR 'Cannot read adapter configuration: ',
+          printable( display_path($adapter_file) ), ".\n";
+        exit 2;
+    }
+    my $findings = Selecto::Domain::Check->adapter_findings($text);
+    if ( @$findings ) {
+        for my $finding ( @$findings ) {
+            my $diagnostic = Selecto::Domain::Check->diagnostic($finding, 'error');
+            print STDERR 'Adapter configuration ', printable( display_path($adapter_file) ),
+              " [$diagnostic->{code}] $diagnostic->{message}\n";
+        }
+        exit 2;
+    }
+    my $config = Selecto::Domain::Check->input($text);
+    $options{adapter_config} = $config;
+}
+my ( @results, $status );
+$status = 0;
+for my $path (@args) {
+    my $label = display_path($path);
+    my $text  = read_input($path);
+    unless ( defined $text ) {
+        print STDERR 'Cannot read domain input: ', printable($label), ".\n";
+        push @results, { file => $label, unreadable => JSON::PP::true };
+        $status = 2;
+        next;
+    }
+    my $result = Selecto::Domain->check( $text, %options );
+    push @results, $result;
+    $status = 1
+      if $status < 2
+      && ( !$result->{valid} || ( $strict && @{ $result->{warnings} } ) );
+    if ( $format eq 'text' ) {
+        print printable($label), ': ', $result->{valid} ? 'valid' : 'invalid',
+          "\n";
+        for my $kind (qw(errors warnings)) {
+            for my $finding ( @{ $result->{$kind} } ) {
+                print uc( $finding->{severity} ), ' ',
+                  printable( $finding->{pointer} ),
+" [$finding->{code}] $finding->{message}\n  $finding->{suggestion}\n";
+            }
+        }
+    }
+}
+print JSON::PP->new->canonical->encode( @args == 1 ? $results[0] : \@results ),
+  "\n"
+  if $format eq 'json';
+exit $status;

@@ -502,7 +502,9 @@ sub load_nested_domains {
         my $nested = $spec->{domain};
         my @at     = ( @$path, 'writes', 'relationships', $id, 'domain' );
         if ( $class->is_version_2( $nested->{schema_version} ) ) {
-            my $rules = $class->validate($nested);
+            require Selecto::Domain::Check;
+            my $rules = [@{$class->validate($nested)},
+              @{Selecto::Domain::Check->declarations($nested)}];
             if (@$rules) {
                 push @errors, map {
                     { code => $_->{code}, path => [ @at, @{ $_->{path} } ] }

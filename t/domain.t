@@ -653,7 +653,7 @@ $bad_action_contract->{detail_actions}{open_order}{payload}{url_template} =
     '/orders/maint?id={{id}}&secret={{person.secret}}';
 eval { Selecto::Domain->parse($bad_action_contract, strict => 1) };
 $error = $@;
-is($error->code, 'invalid_domain',
+is($error->code, 'unknown_field',
     'detail actions cannot require fields outside the governed domain');
 
 $bad_action_contract = $many->contract;

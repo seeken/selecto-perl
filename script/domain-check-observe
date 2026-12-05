@@ -1,0 +1,180 @@
+#!/usr/bin/env perl
+# Public API observations only; this runner never receives expected results.
+use 5.034;
+use strict;
+use warnings;
+use Getopt::Long qw(GetOptions);
+use JSON::PP     ();
+use Encode       qw(encode_utf8);
+use File::Temp   qw(tempdir);
+use FindBin      qw($Bin);
+use lib "$Bin/../lib";
+use Selecto::Domain;
+my $request;
+GetOptions( 'request=s' => \$request ) or die 'invalid arguments';
+open my $fh, '<:raw', $request or die 'request unavailable';
+my $input = JSON::PP->new->utf8->decode( do { local $/; <$fh> } );
+close $fh;
+my @observations;
+
+sub baseline {
+    {
+        schema_version => 2,
+        name           => 'Items',
+        source         => {
+            source_table => 'items',
+            primary_key  => 'id',
+            columns      => {
+                id     => { type => 'integer', description => 'Identifier' },
+                org_id => { type => 'integer', description => 'Organization' },
+                name   => { type => 'string',  description => 'Display name' }
+            },
+            associations => {}
+        },
+        schemas => {},
+        joins   => {}
+    }
+}
+
+sub recipe_input {
+    my ($probe) = @_;
+    my $recipe = $probe->{input_recipe};
+    return $probe->{document} unless $recipe;
+    my ( $kind, $count ) = @{$recipe}{qw(kind count)};
+    my $doc = baseline();
+    if ( $kind eq 'bytes' ) {
+        my $text = JSON::PP->new->canonical->encode($doc);
+        return $text . ( ' ' x ( $count - length( encode_utf8($text) ) ) );
+    }
+    elsif ( $kind eq 'string' ) { $doc->{name} = 'x' x $count }
+    elsif ( $kind eq 'key' ) { $doc->{extensions} = { ( 'x' x $count ) => 0 } }
+    elsif ( $kind eq 'depth' ) {
+        $doc->{extensions} = {};
+        my $node = $doc->{extensions};
+        for my $edge ( 2 .. $count ) {
+            $node->{deep} =
+              $edge == $count && ( $recipe->{leaf} // '' ) eq 'scalar' ? 0 : {};
+            $node = $node->{deep};
+        }
+    }
+    else { die 'unknown input recipe' }
+    return $doc;
+}
+for my $case ( @{ $input->{cases} } ) {
+    my $fixture = $case->{fixture};
+    my $value;
+    if ( $case->{id} eq 'DCK001' ) {
+        $value = [
+            map {
+                my $probe = $_;
+                my $doc   = recipe_input($probe);
+                my %options =
+                  exists $probe->{adapter_config}
+                  ? ( adapter_config => $probe->{adapter_config} )
+                  : ();
+                my $result = Selecto::Domain->check( $doc, %options );
+                my $again  = Selecto::Domain->check( $doc, %options );
+                my ( $accepted, $fingerprint );
+                {
+                    my $loaded = eval { Selecto::Domain->parse($doc) };
+                    $accepted    = $loaded ? JSON::PP::true : JSON::PP::false;
+                    $fingerprint = $loaded->fingerprint if $loaded;
+                }
+                {
+                    id     => $probe->{id},
+                    result => $result,
+                    repeat => $again,
+                    defined($accepted) ? ( load_accepted => $accepted ) : (),
+                    defined($fingerprint)
+                    ? ( load_fingerprint => $fingerprint )
+                    : ()
+                }
+            } @{ $fixture->{cases} }
+        ];
+    }
+    elsif ( $case->{id} eq 'DCK002' ) {
+        my $dir = tempdir( CLEANUP => 1 );
+        my @values;
+        for my $probe ( @{ $fixture->{cases} } ) {
+            my @files;
+            my $number = 0;
+            for my $entry ( @{ $probe->{files} // [$probe] } ) {
+                my $name = $entry->{filename}
+                  // "$probe->{id}-" . $number++ . '.json';
+                my $file = "$dir/" . encode_utf8($name);
+                push @files, $file;
+                unless ( $entry->{unreadable} ) {
+                    open my $out, '>:raw', $file or die 'fixture unavailable';
+                    my $doc = recipe_input($entry);
+                    print $out exists( $entry->{input_bytes_hex} )
+                      ? pack( 'H*', $entry->{input_bytes_hex} )
+                      : ref($doc) ? JSON::PP->new->utf8->encode($doc)
+                      :             encode_utf8($doc);
+                    close $out;
+                }
+            }
+            my @adapter;
+            if (   exists( $probe->{adapter_config} )
+                || exists( $probe->{adapter_config_text} ) )
+            {
+                my $file = "$dir/adapter.json";
+                open my $out, '>:raw', $file or die;
+                print $out exists( $probe->{adapter_config_text} )
+                  ? $probe->{adapter_config_text}
+                  : JSON::PP->new->utf8->encode( $probe->{adapter_config} );
+                close $out;
+                @adapter = ( '--adapter-config', $file );
+            }
+            my $pid = fork();
+            die 'fork failed' unless defined $pid;
+            if ( !$pid ) {
+                open STDOUT, '>', "$dir/output" or die;
+                open STDERR, '>', "$dir/error"  or die;
+                exec $^X, '-I', "$Bin/../lib", "$Bin/../bin/selecto-domain",
+                  'check', '--format', 'json',
+                  ( $probe->{strict} ? '--strict' : () ), @adapter,
+                  @{ $probe->{arguments} // [] }, @files;
+                die 'exec failed';
+            }
+            waitpid( $pid, 0 );
+            my $status = $? >> 8;
+            my $result;
+            if ( -s "$dir/output" ) {
+                open my $out, '<:raw', "$dir/output" or die;
+                $result =
+                  JSON::PP->new->utf8->decode( do { local $/; <$out> } );
+                close $out;
+            }
+            push @values,
+              {
+                id        => $probe->{id},
+                exit_code => $status,
+                defined($result) ? ( result => $result ) : ()
+              };
+        }
+        $value = \@values;
+    }
+    else { die 'unknown domain check case' }
+    push @observations,
+      {
+        case_id     => $case->{id},
+        status      => 'ok',
+        duration_ms => 0,
+        value       => $value,
+        evidence    => {
+            api => 'Selecto::Domain->check and parse; selecto-domain check',
+            database_used => JSON::PP::false
+        }
+      };
+}
+print JSON::PP->new->canonical->utf8->encode(
+    {
+        protocol_version   => 1,
+        certification_spec => $input->{certification_spec},
+        target             => $input->{target}{key},
+        capabilities       => {},
+        metadata           => { database_used => JSON::PP::false },
+        observations       => \@observations
+    }
+  ),
+  "\n";

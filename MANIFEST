@@ -593,3 +593,11 @@ t/related_row_filters.t
 t/api_explorer_export_limits.t
 t/read_clock.t
 t/read_clock_round2.t
+lib/Selecto/Domain/Check.pm
+lib/Selecto/Validation/Collector.pm
+t/domain_check.t
+bin/selecto-domain
+docs/domain-check.md
+script/domain-check-bench
+script/domain-check-observe
+t/domain_check_review.t

@@ -16,6 +16,7 @@ run = '''
 set -eu
 selecto_test_perl=$(mise which perl)
 script/with-local-deps "$selecto_test_perl" -Ilib -c bin/selecto-certify
+script/with-local-deps "$selecto_test_perl" -Ilib -c bin/selecto-domain
 script/with-local-deps "$selecto_test_perl" "$(dirname "$selecto_test_perl")/prove" --exec "$selecto_test_perl" -lr t
 script/with-local-deps "$selecto_test_perl" Makefile.PL
 script/with-local-deps make test

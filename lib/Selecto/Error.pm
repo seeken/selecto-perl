@@ -78,6 +78,12 @@ BEGIN {
       database_not_null_violation
       database_unique_violation
       declared_fingerprint_dropped
+      domain_input_too_deep
+      domain_input_too_large
+      domain_string_too_long
+      missing_field_description
+      unused_join
+      unused_schema
       domain_composition_collision
       domain_fingerprint_computed
       domain_forbidden

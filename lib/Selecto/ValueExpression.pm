@@ -84,6 +84,7 @@ sub _parse {
     _fail("$label must be a non-empty array")
       unless ref($node) eq 'ARRAY' && @$node;
     my ( $operator, @arguments ) = @$node;
+    $operator //= '';
     _fail("$label operator must be a string")
       if !defined($operator) || ref($operator);
     $operator = lc "$operator";
@@ -291,8 +292,7 @@ sub association_dependencies {
     }
     return $class->association_dependencies( $arguments[0] )
       if $operator eq 'cast';
-    return
-      map { $class->association_dependencies($_) }
+    return map { $class->association_dependencies($_) }
       grep { ref($_) eq 'ARRAY' } @arguments;
 }
 
@@ -340,6 +340,7 @@ sub infer {
 sub _infer {
     my ( $node,     $resolve )   = @_;
     my ( $operator, @arguments ) = @$node;
+    $operator //= '';
     if ( $operator eq 'field' ) {
         return __PACKAGE__->category( $resolve->( $arguments[0] ) );
     }

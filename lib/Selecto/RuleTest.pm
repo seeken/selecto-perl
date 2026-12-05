@@ -167,16 +167,23 @@ sub _keys {
 }
 
 sub _path {
-    my $path = $_[0];
+    my ( $path, $location ) = @_;
+    if ( ref($path) eq 'ARRAY' ) {
+        for my $index ( 0 .. $#$path ) {
+            _fail(
+                'invalid_data_rules_contract',
+                'invalid semantic path element',
+                { relative_path => [ @{ $location // [] }, $index ] }
+              )
+              unless defined( $path->[$index] )
+              && !ref( $path->[$index] )
+              && kind( $path->[$index] ) eq 'text'
+              && length( $path->[$index] );
+        }
+    }
     _fail( 'invalid_data_rules_contract', 'invalid semantic path' )
       unless ref($path) eq 'ARRAY'
-      && @$path
-      && !grep {
-            !defined($_)
-          || ref($_)
-          || Selecto::RuleTest::kind($_) ne 'text'
-          || !length($_)
-      } @$path;
+      && @$path;
     return [@$path];
 }
 
@@ -225,9 +232,10 @@ sub _literal {
 }
 
 sub compile {
-    my ( $class, $test, $limits, $depth, $work ) = @_;
-    $depth //= 0;
-    $work  //= \( my $counter = 0 );
+    my ( $class, $test, $limits, $depth, $work, $location ) = @_;
+    $location //= [];
+    $depth    //= 0;
+    $work     //= \( my $counter = 0 );
     _fail( 'invalid_data_rules_contract', 'logical rule depth exceeds 16' )
       if $depth > 16;
     spend( $limits, $work );
@@ -263,7 +271,8 @@ sub compile {
           if exists( $test->{unit} ) && $test->{unit} ne 'unicode_scalar';
         $prepared->{bounds} =
           _bounds( $test, $limits, $work, $op ne 'collection.sum' );
-        $prepared->{path} = _path( $test->{path} ) if $op eq 'collection.sum';
+        $prepared->{path} = _path( $test->{path}, [ @$location, 'path' ] )
+          if $op eq 'collection.sum';
     }
     elsif ( $op eq 'text.pattern' ) {
         _keys( $test, qw(op profile pattern match flags) );
@@ -321,9 +330,14 @@ sub compile {
     }
     elsif ( $op eq 'path.test' ) {
         _keys( $test, qw(op path test) );
-        $prepared->{path} = _path( $test->{path} );
-        $prepared->{children} =
-          [ $class->compile( $test->{test}, $limits, $depth + 1, $work ) ];
+        $prepared->{path}     = _path( $test->{path}, [ @$location, 'path' ] );
+        $prepared->{children} = [
+            $class->compile(
+                $test->{test}, $limits,
+                $depth + 1,    $work,
+                [ @$location, 'test' ]
+            )
+        ];
     }
     elsif ( $op eq 'value.compare_path' ) {
         _keys( $test, qw(op comparison path) );
@@ -333,7 +347,7 @@ sub compile {
           unless defined( $test->{comparison} )
           && !ref( $test->{comparison} )
           && $test->{comparison} =~ /\A(?:gt|gte|lt|lte|eq|neq)\z/;
-        $prepared->{path} = _path( $test->{path} );
+        $prepared->{path} = _path( $test->{path}, [ @$location, 'path' ] );
     }
     elsif ( $op eq 'collection.unique_by' ) {
         _keys( $test, qw(op paths) );
@@ -343,9 +357,10 @@ sub compile {
           && @{ $test->{paths} }
           && @{ $test->{paths} } <= 1000;
         my %seen;
-        for ( @{ $test->{paths} } ) {
-            my $path = _path($_);
-            my $key  = Cpanel::JSON::XS->new->allow_nonref(1)->encode($path);
+        for my $index ( 0 .. $#{ $test->{paths} } ) {
+            my $path =
+              _path( $test->{paths}[$index], [ @$location, 'paths', $index ] );
+            my $key = Cpanel::JSON::XS->new->allow_nonref(1)->encode($path);
             _fail( 'invalid_data_rules_contract', 'duplicate unique_by path' )
               if $seen{$key}++;
         }
@@ -357,18 +372,29 @@ sub compile {
           unless ref( $test->{rules} ) eq 'ARRAY'
           && @{ $test->{rules} }
           && @{ $test->{rules} } <= 1000;
-        $prepared->{children} =
-          [ map { $class->compile( $_, $limits, $depth + 1, $work ) }
-              @{ $test->{rules} } ];
+        $prepared->{children} = [
+            map {
+                $class->compile( $test->{rules}[$_],
+                    $limits, $depth + 1, $work, [ @$location, 'rules', $_ ] )
+            } 0 .. $#{ $test->{rules} }
+        ];
     }
     elsif ( $op eq 'not' ) {
         _keys( $test, qw(op rule) );
-        $prepared->{children} =
-          [ $class->compile( $test->{rule}, $limits, $depth + 1, $work ) ];
+        $prepared->{children} = [
+            $class->compile(
+                $test->{rule}, $limits,
+                $depth + 1,    $work,
+                [ @$location, 'rule' ]
+            )
+        ];
     }
     else {
-        _fail( 'unsupported_rule_operator',
-            'unsupported portable rule operator' );
+        _fail(
+            'unsupported_rule_operator',
+            'unsupported portable rule operator',
+            { relative_path => [ @$location, 'op' ] }
+        );
     }
     return $prepared;
 }
@@ -403,15 +429,19 @@ sub preflight {
     }
     if ( $op eq 'collection.sum' && ref($value) eq 'ARRAY' ) {
         for (@$value) {
-            my ( $part, $found ) = _related_at( $_, $prepared->{path}, $limits, $work // \(my $local = 0) );
-            $class->preflight( { op => 'number.gt' }, $part, $found, $limits, $root, $work );
+            my ( $part, $found ) = _related_at( $_, $prepared->{path}, $limits,
+                $work // \( my $local = 0 ) );
+            $class->preflight( { op => 'number.gt' },
+                $part, $found, $limits, $root, $work );
         }
     }
     if ( $op eq 'value.compare_path' ) {
-        my ( $related, $found ) = _related_at( $root // {}, $prepared->{path}, $limits, $work // \(my $local = 0) );
+        my ( $related, $found ) = _related_at( $root // {},
+            $prepared->{path}, $limits, $work // \( my $local = 0 ) );
         check_value( $related, $limits, $work ) if $work;
         if ( $prepared->{test}{comparison} !~ /\A(?:eq|neq)\z/
-            && _numeric_order($value, $related) ) {
+            && _numeric_order( $value, $related ) )
+        {
             $class->preflight( { op => 'number.gt' },
                 $value, $present, $limits, $root, $work );
             $class->preflight( { op => 'number.gt' },
@@ -426,8 +456,11 @@ sub preflight {
 # is governed by the text limit, even if one string happens to look numeric.
 sub _numeric_order {
     for (@_) {
-        return 0 unless defined($_) && !ref($_) && !JSON::PP::is_bool($_)
-            && (kind($_) eq 'number' || /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/);
+        return 0
+          unless defined($_)
+          && !ref($_)
+          && !JSON::PP::is_bool($_)
+          && ( kind($_) eq 'number' || /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/ );
     }
     return 1;
 }
@@ -529,13 +562,16 @@ sub evaluate {
             $ok = $comparison eq 'eq' ? $same : !$same;
         }
         else {
-            my $numeric = _numeric_order($value, $related);
-            my $left = $numeric ?
-              _related_number( $value, $limits, $work, $subject_path, $root )
+            my $numeric = _numeric_order( $value, $related );
+            my $left =
+              $numeric
+              ? _related_number( $value, $limits, $work, $subject_path, $root )
               : undef;
-            my $right = $numeric ?
-              _related_number( $related, $limits, $work, $prepared->{path},
-                $root ) : undef;
+            my $right =
+              $numeric
+              ? _related_number( $related, $limits, $work, $prepared->{path},
+                $root )
+              : undef;
             my $order;
             if ( defined($left) && defined($right) ) {
                 $order = $left->bcmp($right);

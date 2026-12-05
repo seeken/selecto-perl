@@ -229,7 +229,7 @@ sub _registry {
 # The checks Selecto::Domain->parse shares with validate: relation
 # source_kind and readonly, and event payload schemas. domain_data and
 # json_schemas stay opaque. Returns the first error or undef.
-sub metadata_error {
+sub metadata_errors {
     my ( $class, $raw ) = @_;
     my $state = {
         errors => [],
@@ -248,7 +248,12 @@ sub metadata_error {
         }
     }
     _events( $state, $raw->{events} ) if exists $raw->{events};
-    return $state->{errors}[0];
+    return $state->{errors};
+}
+
+sub metadata_error {
+    my ($class, $raw) = @_;
+    return $class->metadata_errors($raw)->[0];
 }
 
 sub validate {

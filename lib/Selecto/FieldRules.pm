@@ -1,12 +1,18 @@
 package Selecto::FieldRules;
 use 5.034;
 use strict;
+use Selecto::Validation::Collector ();
 use warnings;
-use JSON::PP           ();
-use Selecto::DataRules ();
-use Selecto::RuleTest  ();
-use Selecto::Limits    ();
-use Selecto::Error     ();
+use JSON::PP              ();
+use Selecto::DataRules    ();
+use Selecto::RuleTest     ();
+use Selecto::Limits       ();
+use Selecto::Error        ();
+use Hash::Util::FieldHash qw(fieldhash);
+fieldhash my %SOURCE_PATHS;
+sub _source_paths { $SOURCE_PATHS{ $_[1] } // {} }
+
+sub _validation_entry { Selecto::Validation::Collector->capture(@_) }
 
 sub _fail { Selecto::Error->throw( 'invalid_field_rules', $_[0] ) }
 
@@ -89,7 +95,8 @@ sub test {
               : $check =~ /one_of/                         ? 'values'
               :                                              'value';
             $test->{$key} = $v;
-            $test->{type} = 'text' if $check eq 'type' && defined($v) && !ref($v) && $v eq 'string';
+            $test->{type} = 'text'
+              if $check eq 'type' && defined($v) && !ref($v) && $v eq 'string';
         }
     }
     elsif ( $check eq 'between' ) {
@@ -183,11 +190,13 @@ sub _condition {
     my %check     = %$v;
     my $has_field = exists $check{field};
     my $field     = delete $check{field};
+
     # Conditions have their own AST root. Reject binding metadata explicitly
     # rather than pretending the condition root is already a nested child.
-    _fail('when accepts checks only') if grep { exists $check{$_} }
-        qw(message when id on stage enforcement version);
-    my $test      = $class->test( \%check );
+    _fail('when accepts checks only')
+      if grep { exists $check{$_} }
+      qw(message when id on stage enforcement version);
+    my $test = $class->test( \%check );
     return $has_field
       ? { op => 'path.test', path => _path($field), test => $test }
       : $test;
@@ -325,7 +334,8 @@ sub lower {
         _object( $lock, 'optimistic_lock' );
         _keys( $lock, 'field' );
         my $revision = $writes->{row_revision};
-        my $column   = ref($revision) eq 'HASH'
+        my $column =
+          ref($revision) eq 'HASH'
           ? (
             $revision->{column} // (
                 ref( $revision->{columns} ) eq 'ARRAY'
@@ -352,6 +362,7 @@ sub lower {
         normalizers => {},
         bindings    => {}
     };
+    my %source_paths;
     my %origins = map { $_ => 'top-level' } keys %{ $rules->{bindings} // {} };
     my @locations;
     for my $kind (qw(fields relationships)) {
@@ -363,191 +374,309 @@ sub lower {
     my $actions = $raw->{actions} // {};
     _object( $actions, 'actions' );
     for my $action ( sort keys %$actions ) {
-        my $inputs = $actions->{$action}{inputs} // {};
-        _object( $inputs, 'action inputs' );
-        push @locations, map {
-            [
-                "$action.$_", $inputs->{$_}, 'action_input', $action,
-                'inputs',     $_
-            ]
-        } sort keys %$inputs;
+        _validation_entry(
+            sub {
+                my $inputs = $actions->{$action}{inputs} // {};
+                _object( $inputs, 'action inputs' );
+                push @locations, map {
+                    [
+                        "$action.$_",   $inputs->{$_},
+                        'action_input', $action,
+                        'inputs',       $_
+                    ]
+                } sort keys %$inputs;
+            },
+            [ 'actions', $action, 'inputs' ]
+        );
     }
     my $changed = 0;
     for my $loc (@locations) {
-        my ( $prefix, $spec, $stage, $action, $kind, $input ) = @$loc;
-        next unless ref($spec) eq 'HASH';
-        if ($kind eq 'fields') {
-            for my $mask (qw(required_on forbidden_on)) {
-                next unless exists $spec->{$mask};
-                my $ops=$spec->{$mask};
-                Selecto::Error->throw('invalid_write_field_operation', 'field operation masks accept insert, update and upsert only', {path=>['writes','fields',$prefix,$mask]})
-                    unless ref($ops) eq 'ARRAY' && !grep { !defined($_) || ref($_) || !/\A(?:insert|update|upsert)\z/ } @$ops;
-            }
-        }
-        if ($kind eq 'relationships') {
-            if (   ( JSON::PP::is_bool( $spec->{host_persisted} ) && ${ $spec->{host_persisted} } )
-                || ( defined( $spec->{host_persisted} ) && !ref( $spec->{host_persisted} ) && "$spec->{host_persisted}" eq '1' ) )
-            {
-                my $has_writable =
-                  ( JSON::PP::is_bool( $spec->{writable} ) && ${ $spec->{writable} } )
-                  || ( defined( $spec->{writable} ) && !ref( $spec->{writable} ) && "$spec->{writable}" eq '1' )
-                  || ( JSON::PP::is_bool( $spec->{enabled} ) && ${ $spec->{enabled} } )
-                  || ( defined( $spec->{enabled} ) && !ref( $spec->{enabled} ) && "$spec->{enabled}" eq '1' )
-                  || defined( $spec->{write} )
-                  || ( ref( $spec->{allowed_ops} ) eq 'ARRAY' && @{ $spec->{allowed_ops} } );
-                Selecto::Error->throw(
-                    'invalid_write_relationship_option',
-                    'host_persisted relationship cannot enable native nested writes',
-                    { path => [ 'writes', 'relationships', $prefix ] }
-                ) if $has_writable;
-            }
-            my $write = $spec->{write} // {};
-            for my $options ($spec, $write) {
-                _fail('relationship write options must be an object') unless ref($options) eq 'HASH';
-                for my $bound (qw(min_items max_items)) {
-                    next unless exists $options->{$bound};
-                    _fail('relationship item bounds must be nonnegative integers')
-                        unless defined($options->{$bound}) && !ref($options->{$bound}) && $options->{$bound} =~ /\A[0-9]{1,9}\z/;
+        _validation_entry(
+            sub {
+                my ( $prefix, $spec, $stage, $action, $kind, $input ) = @$loc;
+                return unless ref($spec) eq 'HASH';
+                my @location_path =
+                  defined($action)
+                  ? ( 'actions', $action, 'inputs', $input )
+                  : ( 'writes', $kind, $prefix );
+                if ( $kind eq 'fields' ) {
+                    for my $mask (qw(required_on forbidden_on)) {
+                        next unless exists $spec->{$mask};
+                        my $ops = $spec->{$mask};
+                        Selecto::Error->throw(
+                            'invalid_write_field_operation',
+'field operation masks accept insert, update and upsert only',
+                            { path => [ 'writes', 'fields', $prefix, $mask ] }
+                          )
+                          unless ref($ops) eq 'ARRAY' && !grep {
+                                !defined($_)
+                              || ref($_)
+                              || !/\A(?:insert|update|upsert)\z/
+                          } @$ops;
+                    }
                 }
-                next unless exists $options->{unique_by};
-                my $groups = $options->{unique_by};
-                my $source = $spec->{domain}{source} // {};
-                my %fields = map { $_ => 1 } @{ $source->{fields} // [] };
-                $fields{$_} = 1 for keys %{ $source->{columns} // {} };
-                _fail('relationship unique_by requires declared child field groups; use relationship rules with unique_by')
-                    unless ref($groups) eq 'ARRAY' && @$groups && !grep {
-                        ref($_) ne 'ARRAY' || !@$_ || grep { !defined($_) || ref($_) || !/\A[A-Za-z_][A-Za-z0-9_]*\z/ || !$fields{$_} } @$_
-                    } @$groups;
-            }
-            my $min = $write->{min_items} // $spec->{min_items} // 0;
-            $min = 1 if $spec->{required} && $min < 1;
-            my $max = $write->{max_items} // $spec->{max_items};
-            _fail('relationship item bounds are inconsistent') if defined($max) && $max < $min;
-        }
-        _fail(
+                if ( $kind eq 'relationships' ) {
+                    if (
+                        (
+                            JSON::PP::is_bool( $spec->{host_persisted} )
+                            && ${ $spec->{host_persisted} }
+                        )
+                        || (   defined( $spec->{host_persisted} )
+                            && !ref( $spec->{host_persisted} )
+                            && "$spec->{host_persisted}" eq '1' )
+                      )
+                    {
+                        my $has_writable =
+                          ( JSON::PP::is_bool( $spec->{writable} )
+                              && ${ $spec->{writable} } )
+                          || ( defined( $spec->{writable} )
+                            && !ref( $spec->{writable} )
+                            && "$spec->{writable}" eq '1' )
+                          || ( JSON::PP::is_bool( $spec->{enabled} )
+                            && ${ $spec->{enabled} } )
+                          || ( defined( $spec->{enabled} )
+                            && !ref( $spec->{enabled} )
+                            && "$spec->{enabled}" eq '1' )
+                          || defined( $spec->{write} )
+                          || ( ref( $spec->{allowed_ops} ) eq 'ARRAY'
+                            && @{ $spec->{allowed_ops} } );
+                        Selecto::Error->throw(
+                            'invalid_write_relationship_option',
+'host_persisted relationship cannot enable native nested writes',
+                            { path => [ 'writes', 'relationships', $prefix ] }
+                        ) if $has_writable;
+                    }
+                    my $write = $spec->{write} // {};
+                    for my $options ( $spec, $write ) {
+                        _fail('relationship write options must be an object')
+                          unless ref($options) eq 'HASH';
+                        for my $bound (qw(min_items max_items)) {
+                            next unless exists $options->{$bound};
+                            _fail(
+'relationship item bounds must be nonnegative integers'
+                              )
+                              unless defined( $options->{$bound} )
+                              && !ref( $options->{$bound} )
+                              && $options->{$bound} =~ /\A[0-9]{1,9}\z/;
+                        }
+                        next unless exists $options->{unique_by};
+                        my $groups = $options->{unique_by};
+                        my $source = $spec->{domain}{source} // {};
+                        my %fields =
+                          map { $_ => 1 } @{ $source->{fields} // [] };
+                        $fields{$_} = 1 for keys %{ $source->{columns} // {} };
+                        _fail(
+'relationship unique_by requires declared child field groups; use relationship rules with unique_by'
+                          )
+                          unless ref($groups) eq 'ARRAY' && @$groups && !grep {
+                            ref($_) ne 'ARRAY' || !@$_ || grep {
+                                    !defined($_)
+                                  || ref($_)
+                                  || !/\A[A-Za-z_][A-Za-z0-9_]*\z/
+                                  || !$fields{$_}
+                            } @$_
+                          } @$groups;
+                    }
+                    my $min = $write->{min_items} // $spec->{min_items} // 0;
+                    $min = 1 if $spec->{required} && $min < 1;
+                    my $max = $write->{max_items} // $spec->{max_items};
+                    _fail('relationship item bounds are inconsistent')
+                      if defined($max) && $max < $min;
+                }
+                _fail(
 'field validations is unsupported; use rules (validators is the deprecated alias)'
-        ) if exists $spec->{validations};
-        Selecto::Error->throw('invalid_field_rules', 'field constraints is not enforced; use field rules')
-          if exists $spec->{constraints};
-        Selecto::Error->throw('unsupported_write_field_validation', 'null validators is unsupported; use rules')
-            if exists($spec->{validators}) && !defined($spec->{validators});
-        next
-          unless exists( $spec->{rules} )
-          || exists( $spec->{normalize} )
-          || exists( $spec->{validators} );
-        _fail(
+                ) if exists $spec->{validations};
+                Selecto::Error->throw( 'invalid_field_rules',
+                    'field constraints is not enforced; use field rules' )
+                  if exists $spec->{constraints};
+                Selecto::Error->throw(
+                    'unsupported_write_field_validation',
+                    'null validators is unsupported; use rules'
+                  )
+                  if exists( $spec->{validators} )
+                  && !defined( $spec->{validators} );
+                return
+                     unless exists( $spec->{rules} )
+                  || exists( $spec->{normalize} )
+                  || exists( $spec->{validators} );
+                _fail(
 'relationship normalize is unsupported; put normalize on child fields'
-        ) if $kind eq 'relationships' && exists $spec->{normalize};
-        _fail('validators is only a write-field alias; use rules')
-          if $kind ne 'fields' && exists $spec->{validators};
-        my $entries = delete( $spec->{rules} ) // [];
-        _fail('rules must be an array') unless ref($entries) eq 'ARRAY';
-        my @entries = map { [ $_, 'field rule' ] } @$entries;
-        push @entries,
-          map { [ $_, 'validator alias' ] }
-          @{ _aliases( delete $spec->{validators} ) }
-          if exists $spec->{validators};
-        my $steps =
-          exists( $spec->{normalize} )
-          ? _steps( delete $spec->{normalize} )
-          : undef;
+                ) if $kind eq 'relationships' && exists $spec->{normalize};
+                _fail('validators is only a write-field alias; use rules')
+                  if $kind ne 'fields' && exists $spec->{validators};
+                my $entries = delete( $spec->{rules} ) // [];
+                _fail('rules must be an array') unless ref($entries) eq 'ARRAY';
+                my @entries = map { [ $_, 'field rule' ] } @$entries;
+                push @entries,
+                  map { [ $_, 'validator alias' ] }
+                  @{ _aliases( delete $spec->{validators} ) }
+                  if exists $spec->{validators};
+                my $steps =
+                  exists( $spec->{normalize} )
+                  ? _steps( delete $spec->{normalize} )
+                  : undef;
 
         # Normalization is a location declaration, independent of the masks
         # and stages of sibling predicates. Only this generated binding owns it.
-        if ($steps) {
-            push @entries,
-              [
-                {
-                    any => [
-                        { present => JSON::PP::true },
-                        { absent  => JSON::PP::true }
-                    ],
-                    id => "$prefix.normalize"
-                },
-                'field rule', 1
-              ];
-        }
-        my $normalizer_id = "$prefix.normalize";
-        if ($steps) {
-            _fail(
+                if ($steps) {
+                    push @entries,
+                      [
+                        {
+                            any => [
+                                { present => JSON::PP::true },
+                                { absent  => JSON::PP::true }
+                            ],
+                            id => "$prefix.normalize"
+                        },
+                        'field rule',
+                        1
+                      ];
+                }
+                my $normalizer_id = "$prefix.normalize";
+                if ($steps) {
+                    _fail(
 "duplicate normalizer id $normalizer_id; use a top-level normalizer binding"
-            ) if exists $rules->{normalizers}{$normalizer_id};
-            $rules->{normalizers}{$normalizer_id} =
-              { version => 1, steps => $steps };
-        }
-        for my $entry (@entries) {
-            my ( $rule, $origin, $pipeline ) = @$entry;
-            my ( $test, $check )  = $class->test($rule);
-            my $id = $rule->{id} // "$prefix.$check";
-            _fail('field rule id must be a nonempty string')
-              unless defined($id) && !ref($id) && Selecto::RuleTest::kind($id) eq 'text' && length($id);
-            _fail("duplicate rule id $id; supply an explicit id")
-              if exists( $rules->{bindings}{$id} )
-              || exists( $rules->{definitions}{$id} );
-            my $scope = $rule->{stage} // $stage;
-            _fail(
+                    ) if exists $rules->{normalizers}{$normalizer_id};
+                    $rules->{normalizers}{$normalizer_id} =
+                      { version => 1, steps => $steps };
+                }
+                for my $entry_index ( 0 .. $#entries ) {
+                    my $entry = $entries[$entry_index];
+                    my ( $source_rule, $source_origin, $source_pipeline ) =
+                      @$entry;
+                    my $source_path = [
+                        @location_path,
+                        $source_pipeline                      ? ('normalize')
+                        : $source_origin eq 'validator alias' ? ('validators')
+                        :   ( 'rules', $entry_index )
+                    ];
+                    _validation_entry(
+                        sub {
+                            my ( $rule, $origin, $pipeline ) = @$entry;
+                            my ( $test, $check ) = $class->test($rule);
+                            my $id = $rule->{id} // "$prefix.$check";
+                            _fail('field rule id must be a nonempty string')
+                              unless defined($id)
+                              && !ref($id)
+                              && Selecto::RuleTest::kind($id) eq 'text'
+                              && length($id);
+                            _fail(
+                                "duplicate rule id $id; supply an explicit id")
+                              if exists( $rules->{bindings}{$id} )
+                              || exists( $rules->{definitions}{$id} );
+                            my $scope = $rule->{stage} // $stage;
+                            _fail(
 'action inputs require action_input stage; write fields cannot use action_input'
-            ) if ( $scope eq 'action_input' ) != ( $stage eq 'action_input' );
-            _fail(
+                              )
+                              if ( $scope eq 'action_input' ) !=
+                              ( $stage eq 'action_input' );
+                            _fail(
 'on must be a nonempty array of operations; delete requires explicit inclusion'
-              )
-              if exists( $rule->{on} )
-              && ( ref( $rule->{on} ) ne 'ARRAY' || !@{ $rule->{on} } );
-            my $version = $rule->{version} // 1;
-            my $operations = $rule->{on} // [qw(insert update upsert)];
-            if (defined $action) {
-                my $operation = $actions->{$action}{execution}{operation};
-                _fail('action input rules require an execution.operation')
-                    unless defined($operation) && !ref($operation) && $operation =~ /\A(?:insert|update|upsert|delete)\z/;
-                Selecto::Error->throw('rule_never_applies', "action $action input rule excludes operation $operation")
-                    if exists($rule->{on}) && !grep { $_ eq $operation } @$operations;
-                $operations = [$operation] unless exists $rule->{on};
-            }
-            elsif ($kind eq 'fields') {
-                my $insert = $spec->{insertable} // 0;
-                my $update = ($spec->{updatable} // 0) && !$spec->{immutable};
-                ($insert, $update) = (0,0) if $spec->{server_managed};
-                my %writable = (insert => $insert, update => $update, upsert => ($insert || $update));
-                $writable{$_} = 0 for @{ $spec->{forbidden_on} // [] };
-                Selecto::Error->throw('rule_never_applies', "field $prefix rule has no writable operation")
-                    if exists($rule->{on}) && !grep { $writable{$_} } @$operations;
-            }
-            $rules->{definitions}{$id} = { version => $version, test => $test };
+                              )
+                              if exists( $rule->{on} )
+                              && ( ref( $rule->{on} ) ne 'ARRAY'
+                                || !@{ $rule->{on} } );
+                            my $version = $rule->{version} // 1;
+                            Selecto::DataRules::_positive($version)
+                              if Selecto::Validation::Collector->current;
+                            my $operations = $rule->{on}
+                              // [qw(insert update upsert)];
 
-            if ( exists $rule->{message} ) {
-                _fail('field rule message must be a string')
-                  unless defined( $rule->{message} )
-                  && !ref( $rule->{message} )
-                  && Selecto::RuleTest::kind( $rule->{message} ) eq 'text';
-                $rules->{definitions}{$id}{message} =
-                  { default => $rule->{message} };
-            }
-            $rules->{bindings}{$id} = {
-                subject => {
-                    scope => $scope,
-                    path  => [ $input // $prefix ],
-                    defined($action) ? ( action => $action ) : ()
-                },
-                operations  => $operations,
-                rule        => { id => $id, version => $version },
-                enforcement => $rule->{enforcement} // 'required',
-                $pipeline
-                ? ( normalizer => { id => $normalizer_id, version => 1 } )
-                : (),
-                exists( $rule->{when} )
-                ? ( condition => $class->_condition( $rule->{when} ) )
-                : ()
-            };
-            $origins{$id} = $origin;
-            $changed = 1;
-        }
+                            if ( defined $action ) {
+                                my $operation =
+                                  $actions->{$action}{execution}{operation};
+                                _fail(
+'action input rules require an execution.operation'
+                                  )
+                                  unless defined($operation)
+                                  && !ref($operation)
+                                  && $operation =~
+                                  /\A(?:insert|update|upsert|delete)\z/;
+                                Selecto::Error->throw( 'rule_never_applies',
+"action $action input rule excludes operation $operation"
+                                  )
+                                  if exists( $rule->{on} )
+                                  && !grep { $_ eq $operation } @$operations;
+                                $operations = [$operation]
+                                  unless exists $rule->{on};
+                            }
+                            elsif ( $kind eq 'fields' ) {
+                                my $insert = $spec->{insertable} // 0;
+                                my $update = ( $spec->{updatable} // 0 )
+                                  && !$spec->{immutable};
+                                ( $insert, $update ) = ( 0, 0 )
+                                  if $spec->{server_managed};
+                                my %writable = (
+                                    insert => $insert,
+                                    update => $update,
+                                    upsert => ( $insert || $update )
+                                );
+                                $writable{$_} = 0
+                                  for @{ $spec->{forbidden_on} // [] };
+                                Selecto::Error->throw( 'rule_never_applies',
+"field $prefix rule has no writable operation"
+                                  )
+                                  if exists( $rule->{on} )
+                                  && !grep { $writable{$_} } @$operations;
+                            }
+                            $rules->{definitions}{$id} =
+                              { version => $version, test => $test };
+
+                            if ( exists $rule->{message} ) {
+                                _fail('field rule message must be a string')
+                                  unless defined( $rule->{message} )
+                                  && !ref( $rule->{message} )
+                                  && Selecto::RuleTest::kind( $rule->{message} )
+                                  eq 'text';
+                                $rules->{definitions}{$id}{message} =
+                                  { default => $rule->{message} };
+                            }
+                            $rules->{bindings}{$id} = {
+                                subject => {
+                                    scope => $scope,
+                                    path  => [ $input // $prefix ],
+                                    defined($action) ? ( action => $action )
+                                    : ()
+                                },
+                                operations => $operations,
+                                rule => { id => $id, version => $version },
+                                enforcement => $rule->{enforcement}
+                                  // 'required',
+                                $pipeline
+                                ? ( normalizer =>
+                                      { id => $normalizer_id, version => 1 } )
+                                : (),
+                                exists( $rule->{when} )
+                                ? ( condition =>
+                                      $class->_condition( $rule->{when} ) )
+                                : ()
+                            };
+                            $origins{$id}      = $origin;
+                            $source_paths{$id} = $source_path;
+                            $changed           = 1;
+                        },
+                        $source_path
+                    );
+                }
+            },
+            [
+                defined( $loc->[3] )
+                ? ( 'actions', $loc->[3], 'inputs', $loc->[5] )
+                : ( 'writes', $loc->[4], $loc->[0] )
+            ]
+        );
     }
-    $raw->{rules} = $rules            if $changed || exists $raw->{rules};
-    if ($changed || exists $raw->{rules}) {
-        $raw->{rules} = Selecto::DataRules->parse($rules)->{raw};
+    $raw->{rules} = $rules if $changed || exists $raw->{rules};
+    if ( $changed || exists $raw->{rules} ) {
+        my $parsed =
+          _validation_entry( sub { Selecto::DataRules->parse($rules) },
+            ['rules'] );
+        $raw->{rules} = $parsed->{raw} if $parsed;
     }
+    $SOURCE_PATHS{$raw} = \%source_paths;
     return ( $raw, \%origins );
 }
+
 1;
 
 __END__

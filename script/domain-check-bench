@@ -1,0 +1,46 @@
+#!/usr/bin/env perl
+use 5.034;
+use strict;
+use warnings;
+use Time::HiRes      qw(time);
+use Cpanel::JSON::XS ();
+use Selecto::Domain;
+my $J = Cpanel::JSON::XS->new->canonical;
+{
+    my $n   = $ARGV[0] // 4000;
+    my $doc = {
+        schema_version => 2,
+        name           => 'Items',
+        source         => {
+            source_table => 'items',
+            primary_key  => 'id',
+            columns      =>
+              { id => { type => 'integer', description => 'Identifier' } },
+            associations => {}
+        },
+        schemas => {},
+        joins   => {}
+    };
+    for my $i ( 1 .. $n ) {
+        $doc->{schemas}{"s$i"} = {
+            source_table => "t$i",
+            primary_key  => 'id',
+            columns      =>
+              { id => { type => 'integer', description => 'Identifier' } }
+        };
+        $doc->{source}{associations}{"a$i"} =
+          { queryable => "s$i", owner_key => 'id', related_key => 'id' };
+    }
+    my $text = $J->encode($doc);
+    my $t    = time;
+    Selecto::Domain->parse($text);
+    my $parse = time - $t;
+    $t = time;
+    my $r     = Selecto::Domain->check($text);
+    my $check = time - $t;
+    die "invalid scaling document" unless $r->{valid};
+    printf "N=%d bytes=%d parse=%.3fs check=%.3fs ratio=%.2f\n", $n,
+      length($text), $parse, $check, $check / $parse;
+    die "check exceeds 4x parse time" if $check > 4 * $parse;
+    exit;
+}

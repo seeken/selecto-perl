@@ -423,7 +423,8 @@ sub _filter_fields {
             _error( $errors, 'invalid_query_library', $path );
             return;
         }
-        _field( $domain, $prefix . $args[0], $path, $errors );
+        _field( $domain, defined( $args[0] ) ? $prefix . $args[0] : undef,
+            $path, $errors );
         _operand( $domain, $args[$_], $path, $errors, $parameters, $prefix )
           for 1 .. $#args;
     }

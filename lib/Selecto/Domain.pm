@@ -16,6 +16,7 @@ use Selecto::Domain::Loaded ();
 # Detached editable copies, including when the source is a sealed private view.
 sub dclone { return Selecto::Domain::Loaded::snapshot( $_[0] ); }
 our $BUILDING;
+use Selecto::Validation::Collector ();
 
 sub _loaded {
     return $BUILDING ? $_[0] : Selecto::Domain::Loaded->seal( $_[0] );
@@ -252,10 +253,11 @@ sub contract_json {
 
 sub new {
     my ( $class, %args ) = @_;
-    Selecto::Error->throw('invalid_field_rules',
-        'writes/actions authoring requires Domain->parse with canonical source.source_table')
-        if exists($args{writes}) || exists($args{actions});
+    Selecto::Error->throw( 'invalid_field_rules',
+'writes/actions authoring requires Domain->parse with canonical source.source_table'
+    ) if exists( $args{writes} ) || exists( $args{actions} );
     my $self = $class->_construct(%args);
+    return if _collector() && !$self;
     $self->validate_query_library;
     return _loaded($self);
 }
@@ -275,7 +277,10 @@ sub _construct {
       && $tenant_required !=
       Selecto::Tenant::Context->boolean( $args{require_tenant},
         'domain require_tenant' );
-    my $fields = _normalize_fields( $args{fields}, 'fields' );
+    my $before_fields = _collector() ? _collector()->count : 0;
+    my $fields =
+      _normalize_fields( $args{fields}, 'fields', $args{field_path} );
+    return if _collector() && _collector()->count > $before_fields;
     my %associations;
     my $input = $args{associations} // {};
     _object( $input, 'associations' );
@@ -293,19 +298,50 @@ sub _construct {
           );
     }
     my $self = bless {
-        name                => _required_string( $args{name}, 'name' ),
-        table               => _identifier( $args{table}, 'table' ),
-        fields              => $fields,
-        associations        => \%associations,
-        components          => _normalize_components( $args{components} ),
-        query_library       => _normalize_query_library( $args{query_library} ),
-        co_domains          => _normalize_co_domains( $args{co_domains} ),
-        domain_dependencies =>
-          _normalize_domain_dependencies( $args{domain_dependencies} ),
-        operations =>
-          _normalize_consumer_registry( $args{operations}, 'operations' ),
-        experiences =>
-          _normalize_consumer_registry( $args{experiences}, 'experiences' ),
+        name         => _required_string( $args{name}, 'name' ),
+        table        => _identifier( $args{table}, 'table' ),
+        fields       => $fields,
+        associations => \%associations,
+        components   => (
+            _validation( sub { _normalize_components( $args{components} ) },
+                ['components'] ) // {}
+        ),
+        query_library => (
+            _validation(
+                sub { _normalize_query_library( $args{query_library} ) },
+                ['query_library'] ) // {}
+        ),
+        co_domains => (
+            _validation( sub { _normalize_co_domains( $args{co_domains} ) },
+                ['co_domains'] ) // {}
+        ),
+        domain_dependencies => (
+            _validation(
+                sub {
+                    _normalize_domain_dependencies(
+                        $args{domain_dependencies} );
+                },
+                ['domain_dependencies']
+            ) // []
+        ),
+        operations => (
+            _validation(
+                sub {
+                    _normalize_consumer_registry( $args{operations},
+                        'operations' );
+                },
+                ['operations']
+            ) // {}
+        ),
+        experiences => (
+            _validation(
+                sub {
+                    _normalize_consumer_registry( $args{experiences},
+                        'experiences' );
+                },
+                ['experiences']
+            ) // {}
+        ),
         detail_actions     => {},
         rules              => undef,
         primary_key        => undef,
@@ -398,7 +434,9 @@ sub _construct {
         $self->{detail_actions} =
           _validate_detail_actions( $self, $args{detail_actions}, );
     }
-    $self->{rules} = Selecto::DataRules->parse( $args{rules} )
+    $self->{rules} =
+      _validation( sub { Selecto::DataRules->parse( $args{rules} ) },
+        ["rules"] )
       if defined $args{rules};
     $self->_refresh_fingerprint;
     return $self;
@@ -567,11 +605,33 @@ sub action_prerequisite_fields {
     };
 }
 
+# The checker uses these same validation stages, collecting independent failures.
+# Ordinary parsing still throws the original exception at the original stage.
+sub _validation { Selecto::Validation::Collector->capture(@_) }
+sub _collector  { Selecto::Validation::Collector->current }
+
+sub check {
+    my ( $class, $document, %options ) = @_;
+    require Selecto::Domain::Check;
+    return Selecto::Domain::Check->check( $class, $document, %options );
+}
+
 sub parse {
-    my ( $class, @args ) = @_;
+    my ( $class, $document, %options ) = @_;
     my $nested = $BUILDING;
     local $BUILDING = 1;
-    my $domain = $class->_parse(@args);
+    require Selecto::Domain::Check;
+    $document = Selecto::Domain::Check->input( $document, native => 1 )
+      unless $nested;
+    my $domain = $class->_parse( $document, %options );
+    unless ($nested) {
+        my $errors = Selecto::Domain::Check->declarations($document);
+        Selecto::Error->throw(
+            'invalid_domain',
+            'domain declaration failed validation',
+            { errors => $errors }
+        ) if @$errors;
+    }
     return $nested ? $domain : Selecto::Domain::Loaded->seal($domain);
 }
 
@@ -590,7 +650,7 @@ sub _parse {
         Selecto::Error->throw(
             'invalid_domain',
             'domain JSON is malformed',
-            { parser => 'JSON::PP' }
+            { parser => 'Cpanel::JSON::XS' }
         ) unless $ok;
     }
     _object( $raw, 'domain' );
@@ -615,7 +675,8 @@ sub _parse {
         my $fingerprint = Selecto::Domain::SchemaV2->fingerprint($raw);
         my $v1          = Selecto::Domain::SchemaV2->to_version_1($raw);
         $v1->{domain_fingerprint} = $fingerprint;
-        my $domain = $class->parse( $v1, %options );
+        my $domain = $class->parse( $v1, %options, _schema_v2_admission => 1 );
+        return if _collector() && !$domain;
         $domain->{schema_version} = 2;
         $domain->{fingerprint}    = $fingerprint;
 
@@ -646,14 +707,30 @@ sub _parse {
     # Relation source_kind/readonly and event payload schemas are checked in
     # every mode, exactly as validate_schema checks them.
     require Selecto::Domain::Schema;
-    if ( my $error = Selecto::Domain::Schema->metadata_error($raw) ) {
-        Selecto::Error->throw(
-            'invalid_domain',
-            "domain metadata: $error->{code} at "
-              . join( '.', @{ $error->{path} } ),
-            { reason => $error->{code}, path => $error->{path} }
-        );
-    }
+    _validation(
+        sub {
+            if ( my $error = Selecto::Domain::Schema->metadata_error($raw) ) {
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    "domain metadata: $error->{code} at "
+                      . join( '.', @{ $error->{path} } ),
+                    {
+                        reason => $error->{code},
+                        path   => $error->{path},
+                        (
+                            _collector()
+                            ? (
+                                errors =>
+                                  Selecto::Domain::Schema->metadata_errors(
+                                    $raw)
+                              )
+                            : ()
+                        )
+                    }
+                );
+            }
+        }
+    );
 
     # fts5_index is a root source key: a schemas relation naming one is
     # refused in every mode, referenced by an association or not.
@@ -682,12 +759,16 @@ sub _parse {
       if defined $raw->{source}{fts5_index};
 
     if ( exists $raw->{source}{source_table} ) {
-        return $class->_parse_canonical( $raw, $raw->{source}, $strict );
+        return $class->_parse_canonical(
+            $raw, $raw->{source}, $strict,
+            $options{_schema_v2_admission},
+            $options{_diagnostic_source_path}
+        );
     }
 
-    Selecto::Error->throw('invalid_field_rules',
-        'writes/actions authoring requires the canonical source.source_table form; source.table cannot enforce these declarations')
-        if exists($raw->{writes}) || exists($raw->{actions});
+    Selecto::Error->throw( 'invalid_field_rules',
+'writes/actions authoring requires the canonical source.source_table form; source.table cannot enforce these declarations'
+    ) if exists( $raw->{writes} ) || exists( $raw->{actions} );
     _reject_unknown( $raw->{source}, \%SIMPLE_SOURCE, 'source' ) if $strict;
     _required_key( $raw,           'name',   'domain' );
     _required_key( $raw->{source}, 'table',  'source' );
@@ -696,6 +777,7 @@ sub _parse {
         name                => $raw->{name},
         table               => $raw->{source}{table},
         fields              => $raw->{source}{fields},
+        field_path          => [ 'source', 'fields' ],
         fts5_index          => $raw->{source}{fts5_index},
         associations        => $raw->{associations} // {},
         components          => $raw->{components},
@@ -708,6 +790,7 @@ sub _parse {
         rules               => $raw->{rules},
         tenant_required => $raw->{tenant_required} // $raw->{require_tenant},
     );
+    return if _collector() && !$domain;
     return _apply_required_filters( $domain, $raw->{required_filters} );
 }
 
@@ -740,7 +823,9 @@ sub _clone_with_rules {
 }
 
 sub _parse_canonical {
-    my ( $class, $raw, $source, $strict ) = @_;
+    my ( $class, $raw, $source, $strict, $schema_v2_admission, $source_path ) =
+      @_;
+    $source_path //= ['source'];
     $raw = _clone_with_rules($raw);
 
     # Domains nested in write relationships may be schema 2: they load here,
@@ -748,8 +833,33 @@ sub _parse_canonical {
     _load_nested_domains($raw);
     require Selecto::FieldRules;
     my $rule_origins;
-    ($raw, $rule_origins) = Selecto::FieldRules->lower($raw);
+    my $lowered =
+      _validation( sub { [ Selecto::FieldRules->lower($raw) ] }, ['writes'] );
+    ( $raw, $rule_origins ) = @$lowered if $lowered;
+    if ( $schema_v2_admission && $lowered ) {
+        _validation(
+            sub {
+                my $errors = Selecto::Domain::Check->rule_references($raw);
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    'domain rule references failed validation',
+                    { errors => $errors }
+                ) if @$errors;
+            },
+            ['rules']
+        );
+    }
     $source = $raw->{source};
+    if ( _collector() ) {
+        _collector()->relations->{ refaddr($source) } = $source_path;
+        if ( ref( $raw->{schemas} ) eq 'HASH' ) {
+            for my $id ( keys %{ $raw->{schemas} } ) {
+                _collector()->relations->{ refaddr( $raw->{schemas}{$id} ) } =
+                  [ 'schemas', $id ]
+                  if ref( $raw->{schemas}{$id} ) eq 'HASH';
+            }
+        }
+    }
     _reject_unknown( $source, \%ROOT_SOURCE, 'source' ) if $strict;
     Selecto::Error->throw( 'invalid_domain',
         'root source must use source_table rather than values',
@@ -778,17 +888,28 @@ sub _parse_canonical {
         $anchors, $raw, );
     _apply_values_foreign_key_metadata( $source, $associations, $raw->{writes},
     );
-    _validate_computed_columns( $source, $associations, $schemas );
-    _validate_array_columns( $source, $schemas );
-    _validate_storage_columns( $source, $schemas );
-    _validate_action_eligibility( $raw, $source );
+    _validation(
+        sub { _validate_computed_columns( $source, $associations, $schemas ) }
+    );
+    _validation( sub { _validate_array_columns( $source, $schemas ) } );
+    _validation( sub { _validate_storage_columns( $source, $schemas ) } );
+    _validation( sub { _validate_action_eligibility( $raw, $source ) } );
 
     _required_key( $raw,    'name',         'domain' );
     _required_key( $source, 'source_table', 'source' );
+    my $field_errors = _collector() ? _collector()->count : 0;
+    my $fields       = _canonical_fields($source);
+    return if _collector() && _collector()->count > $field_errors;
+    return if _collector() && grep {
+             @{ $_->{path} // [] } == 3
+          && $_->{path}[0] eq 'source'
+          && $_->{path}[1] eq 'columns'
+    } @{ _collector()->errors };
     my $domain = $class->_construct(
         name            => $raw->{name},
         table           => $source->{source_table},
-        fields          => _canonical_fields($source),
+        fields          => $fields,
+        field_path      => [ @$source_path, 'columns' ],
         associations    => $associations,
         primary_key     => $source->{primary_key} // 'id',
         fts5_index      => $source->{fts5_index},
@@ -802,8 +923,11 @@ sub _parse_canonical {
         experiences         => $raw->{experiences},
         rules               => $raw->{rules},
     );
+    return                              if _collector() && !$domain;
     $domain->{_tenant_family} = $family if $family;
-    _apply_required_filters( $domain, $raw->{required_filters} );
+    _validation(
+        sub { _apply_required_filters( $domain, $raw->{required_filters} ) },
+        ["required_filters"] );
     if ( $domain->{rules} ) {
         $domain->{rules}{origins} = $rule_origins;
         my %host_persisted;
@@ -839,7 +963,9 @@ sub _parse_canonical {
     }
     $domain->{canonical_schemas} = dclone($schemas);
     $domain->{canonical_joins}   = dclone($joins);
-    _validate_value_expressions( $domain, $source, $raw->{writes} );
+    _validation(
+        sub { _validate_value_expressions( $domain, $source, $raw->{writes} ) }
+    );
 
     # The write scope is known before members are validated: on a two-column
     # root a member's tenant column pairs with the root column of its name.
@@ -849,24 +975,33 @@ sub _parse_canonical {
         tenant_field => $source->{tenant_field},
     );
     require Selecto::QueryMember;
-    Selecto::QueryMember->validate($domain);
-    _validate_conditional_filter_choices($domain);
-    _validate_picker_visible_id_paths($domain);
+    _validation( sub { Selecto::QueryMember->validate($domain) } );
+    _validation( sub { _validate_conditional_filter_choices($domain) } );
+    _validation( sub { _validate_picker_visible_id_paths($domain) } );
     require Selecto::Retarget;
-    Selecto::Retarget->validate_config( $domain, $raw->{retarget},
-        strict => $strict );
-    $domain->{editors} = _validate_editors( $domain, $raw->{editors} );
+    _validation(
+        sub {
+            Selecto::Retarget->validate_config( $domain, $raw->{retarget},
+                strict => $strict );
+        },
+        ["retarget"]
+    );
+    $domain->{editors} =
+      _validation( sub { _validate_editors( $domain, $raw->{editors} ) },
+        ["editors"] ) // {};
     $domain->{contract}{editors} = dclone( $domain->{editors} )
       if keys %{ $domain->{editors} };
     $domain->{detail_actions} =
-      _validate_detail_actions( $domain, $raw->{detail_actions}, );
-    $domain->validate_query_library;
+      _validation(
+        sub { _validate_detail_actions( $domain, $raw->{detail_actions} ) },
+        ["detail_actions"] ) // {};
+    _validation( sub { $domain->validate_query_library } );
 
     if ( exists $raw->{ratio_measures} ) {
         require Selecto::RatioMeasures;
         Selecto::RatioMeasures->definitions($domain);
     }
-    _validate_synonyms( $raw, $domain );
+    _validation( sub { _validate_synonyms( $raw, $domain ) } );
     my $fingerprint_document = _clone_with_rules($raw);
     delete $fingerprint_document->{domain_fingerprint};
     $domain->{fingerprint} =
@@ -967,18 +1102,36 @@ sub _validate_array_columns {
         for my $name ( sort keys %{ $spec->{columns} } ) {
             my $column = $spec->{columns}{$name};
             next unless ref($column) eq 'HASH' && exists $column->{items};
-            my $items = $column->{items};
-            Selecto::Error->throw(
-                'invalid_domain',
-                "$label column $name declares items but is not an array",
-                { field => $name }
-            ) unless lc( $column->{type} // '' ) eq 'array';
-            Selecto::Error->throw(
-                'invalid_domain',
-                "$label column $name items must be one of "
-                  . join( ', ', sort keys %ARRAY_ITEMS ),
-                { field => $name }
-            ) unless defined($items) && !ref($items) && $ARRAY_ITEMS{$items};
+            _validation(
+                sub {
+                    my $items = $column->{items};
+                    Selecto::Error->throw(
+                        'invalid_domain',
+"$label column $name declares items but is not an array",
+                        { field => $name }
+                    ) unless lc( $column->{type} // '' ) eq 'array';
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "$label column $name items must be one of "
+                          . join( ', ', sort keys %ARRAY_ITEMS ),
+                        { field => $name }
+                      )
+                      unless defined($items)
+                      && !ref($items)
+                      && $ARRAY_ITEMS{$items};
+                },
+                [
+                    @{
+                        (
+                              _collector()
+                            ? _collector()->relations->{ refaddr($spec) }
+                            : undef
+                        ) // ['source']
+                    },
+                    'columns',
+                    $name, 'items'
+                ]
+            );
         }
     }
 }
@@ -986,6 +1139,7 @@ sub _validate_array_columns {
 # A utc_datetime column may declare how the instant is stored. The default is
 # a zone-aware column (PostgreSQL timestamptz, DuckDB TIMESTAMPTZ); naive_utc
 # is a zone-less column holding UTC wall time, such as a Rails datetime.
+
 sub _validate_storage_columns {
     my ( $source, $schemas ) = @_;
     my @relations = (
@@ -996,27 +1150,45 @@ sub _validate_storage_columns {
         my ( $label, $spec ) = @$relation;
         next unless ref($spec) eq 'HASH' && ref( $spec->{columns} ) eq 'HASH';
         for my $name ( sort keys %{ $spec->{columns} } ) {
-            my $column = $spec->{columns}{$name};
-            next unless ref($column) eq 'HASH' && exists $column->{storage};
-            Selecto::Error->throw(
-                'invalid_domain',
+            _validation(
+                sub {
+                    my $column = $spec->{columns}{$name};
+                    return
+                      unless ref($column) eq 'HASH'
+                      && exists $column->{storage};
+                    Selecto::Error->throw(
+                        'invalid_domain',
 "$label column $name declares storage but is not a utc_datetime column",
-                { field => $name }
-            ) unless lc( $column->{type} // '' ) eq 'utc_datetime';
-            Selecto::Error->throw(
-                'invalid_domain',
-                "$label column $name declares storage but is computed",
-                { field => $name }
-            ) if exists $column->{computed};
-            my $storage = $column->{storage};
-            Selecto::Error->throw(
-                'invalid_domain',
-                "$label column $name storage must be naive_utc",
-                { field => $name }
-              )
-              unless defined($storage)
-              && !ref($storage)
-              && $storage eq 'naive_utc';
+                        { field => $name }
+                    ) unless lc( $column->{type} // '' ) eq 'utc_datetime';
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "$label column $name declares storage but is computed",
+                        { field => $name }
+                    ) if exists $column->{computed};
+                    my $storage = $column->{storage};
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "$label column $name storage must be naive_utc",
+                        { field => $name }
+                      )
+                      unless defined($storage)
+                      && !ref($storage)
+                      && $storage eq 'naive_utc';
+                },
+                [
+                    @{
+                        (
+                              _collector()
+                            ? _collector()->relations->{ refaddr($spec) }
+                            : undef
+                        ) // ['source']
+                    },
+                    'columns',
+                    $name,
+                    'storage'
+                ]
+            );
         }
     }
 }
@@ -1141,309 +1313,366 @@ sub _canonical_associations {
     _object( $source_associations,
         $prefix eq '' ? 'source associations' : "schema $prefix associations" );
     my %associations;
-    for my $name ( keys %$source_associations ) {
-        my $association = $source_associations->{$name};
-        my $path        = $prefix eq '' ? "$name" : "$prefix.$name";
-        _object( $association, "association $path" );
-        _reject_unknown( $association, \%ASSOCIATION, "association $path" )
-          if $strict;
-        _required_key( $association, 'queryable', "association $path" );
-        _identifier( $association->{field}, 'association field' )
-          if exists $association->{field};
-        my $queryable = $association->{queryable};
-        Selecto::Error->throw( 'invalid_domain', "missing schema $queryable" )
-          unless exists $schemas->{$queryable};
-        my $target = $schemas->{$queryable};
-        _object( $target, "schema $queryable" );
-        _reject_unknown( $target, \%RELATION, "schema $queryable" ) if $strict;
-        my $join = _canonical_join( $joins, $path, $name );
-        _object( $join, "join $path" );
-        _reject_unknown( $join, \%JOIN, "join $path" ) if $strict;
-
-        for my $key (qw(owner_key related_key)) {
-            _required_key( $association, $key, "association $path" );
-        }
-        _validate_computed_owner_key( $relation, $association, $path,
-            $contract );
-        my $has_table  = exists $target->{source_table};
-        my $has_values = exists $target->{values};
-        Selecto::Error->throw(
-            'invalid_domain',
-"schema $queryable must declare exactly one of source_table or values",
-        ) unless $has_table != $has_values;
-
-        # Canonical portable joins may repeat relation identity. Repetition
-        # cannot replace the source association or its declared target schema.
-        if ( exists $join->{source} ) {
-            Selecto::Error->throw( 'invalid_domain',
-                "join $path source conflicts with its schema" )
-              unless !ref( $join->{source} )
-              && defined( $target->{source_table} )
-              && $join->{source} eq $target->{source_table};
-        }
-        if ( exists $join->{fields} ) {
-            _object( $join->{fields}, "join $path fields" );
-            my $expected = _canonical_fields($target);
-            my %given;
-            for my $field ( keys %{ $join->{fields} } ) {
-                _object( $join->{fields}{$field}, "join $path field $field" );
-                $given{$field} = $join->{fields}{$field}{type};
-            }
-            Selecto::Error->throw( 'invalid_domain',
-                "join $path fields conflict with its schema" )
-              unless Selecto::ConfiguredDomain->digest( \%given, {} ) eq
-              Selecto::ConfiguredDomain->digest( $expected, {} );
-        }
-        if ( exists $join->{on} ) {
-            my $on = $join->{on};
-            Selecto::Error->throw( 'invalid_domain',
-                "join $path conditions conflict with its association" )
-              unless ref($on) eq 'ARRAY'
-              && @$on == 1
-              && ref( $on->[0] ) eq 'HASH'
-              && keys( %{ $on->[0] } ) == 2
-              && defined( $on->[0]{left} )
-              && !ref( $on->[0]{left} )
-              && defined( $on->[0]{right} )
-              && !ref( $on->[0]{right} )
-              && $on->[0]{left} eq $association->{owner_key}
-              && $on->[0]{right} eq $association->{related_key};
-        }
-        my $target_fields = _canonical_fields($target);
-        for my $field ( keys %{ $association->{where} // {} } ) {
-            my $v = $association->{where}{$field};
-            next unless ref($v) eq 'ARRAY';
-            Selecto::Error->throw( 'invalid_domain',
-                'association inequality requires physical local fields' )
-              unless @$v == 2
-              && !ref( $v->[0] )
-              && $v->[0] eq 'ne'
-              && ref( $v->[1] ) eq 'ARRAY'
-              && @{ $v->[1] } == 2
-              && $v->[1][0] eq 'field'
-              && !grep {
-                    !defined($_)
-                  || ref($_)
-                  || !exists( $target_fields->{$_} )
-                  || exists( $target->{columns}{$_}{computed} )
-              } ( $field, $v->[1][1] );
-        }
-        my $values =
-          $has_values
-          ? _canonical_relation_values( $target, "schema $queryable" )
-          : undef;
-        my $join_mode =
-          lc( _required_string( $join->{type} // 'left', 'join type' ) );
-        Selecto::Error->throw( 'invalid_domain',
-            "unsupported join type $join_mode" )
-          unless grep { $_ eq $join_mode } @JOIN_TYPES;
-        my $target_primary_key = $target->{primary_key} // 'id';
-        my $display_fallback;
-        if ( exists $join->{display_fallback} ) {
-            Selecto::Error->throw(
-                'invalid_domain',
-                'display fallback is available only for star dimensions',
-                { association => $path },
-            ) unless $join_mode eq 'star_dimension';
-            $display_fallback = lc(
-                _required_string(
-                    $join->{display_fallback},
-                    'star dimension display fallback'
-                )
-            );
-            Selecto::Error->throw(
-                'invalid_domain',
-                'star dimension display fallback must be dimension_key',
-                { association => $path },
-            ) unless $display_fallback eq 'dimension_key';
-            my $display_field = $join->{display_field} // 'name';
-            my $owner_column =
-              ref( $relation->{columns} ) eq 'HASH'
-              ? $relation->{columns}{ $association->{owner_key} }
-              : undef;
-            my $display_column =
-              ref( $target->{columns} ) eq 'HASH'
-              ? $target->{columns}{$display_field}
-              : undef;
-            my $owner_type =
-              ref($owner_column) eq 'HASH' ? $owner_column->{type} : undef;
-            my $display_type =
-              ref($display_column) eq 'HASH' ? $display_column->{type} : undef;
-            Selecto::Error->throw(
-                'invalid_domain',
-'star dimension display fallback requires matching display and key types',
-                { association => $path },
-              )
-              unless defined($owner_type)
-              && defined($display_type)
-              && $owner_type eq $display_type;
-        }
-        my $cardinality = $association->{cardinality};
-        $cardinality =
-          $association->{related_key} eq $target_primary_key ? 'one' : 'many'
-          unless defined $cardinality;
-        my %scope_keys = map { ( $_ => $association->{$_} ) }
-          grep { exists $association->{$_} }
-          qw(source_scope_key target_scope_key);
-
-        # Only a direct edge with two declared tenant columns has enough
-        # relation metadata to infer scope. Preserve authored pairs (including
-        # partial pairs, which the association validator must reject).
-        if (   !keys(%scope_keys)
-            && !exists( $association->{through} )
-            && defined( $relation->{tenant_field} )
-            && defined( $target->{tenant_field} ) )
-        {
-            my $target_key =
-              _identifier( $target->{tenant_field}, 'tenant field' );
-            $family_column->( $target_key, $path );
-            my $source_key = $paired_source->( $target_key, $path );
-            if ( defined $source_key ) {
-                my $source_fields = _canonical_fields($relation);
+    for my $name ( sort keys %$source_associations ) {
+        _validation(
+            sub {
+                my $association = $source_associations->{$name};
+                my $path        = $prefix eq '' ? "$name" : "$prefix.$name";
+                _object( $association, "association $path" );
+                _reject_unknown( $association, \%ASSOCIATION,
+                    "association $path" )
+                  if $strict;
+                _required_key( $association, 'queryable', "association $path" );
+                _identifier( $association->{field}, 'association field' )
+                  if exists $association->{field};
+                my $queryable = $association->{queryable};
                 Selecto::Error->throw(
                     'invalid_domain',
-                    'tenant field must be a relation field',
-                    { association => $path },
+                    "missing schema " . ( $queryable // '' ),
+                    {
+                        path => [
+                            @{
+                                _collector()
+                                ? ( _collector()
+                                      ->relations->{ refaddr($relation) }
+                                      // ['source'] )
+                                : ['source']
+                            },
+                            'associations',
+                            $name,
+                            'queryable'
+                        ]
+                    }
                   )
-                  unless exists( $source_fields->{$source_key} )
-                  && exists( $target_fields->{$target_key} );
-                %scope_keys = (
-                    source_scope_key => $source_key,
-                    target_scope_key => $target_key
-                );
-            }
-        }
+                  unless defined($queryable)
+                  && !ref($queryable)
+                  && exists $schemas->{$queryable};
+                my $target = $schemas->{$queryable};
+                _object( $target, "schema $queryable" );
+                _reject_unknown( $target, \%RELATION, "schema $queryable" )
+                  if $strict;
+                my $join = _canonical_join( $joins, $path, $name );
+                _object( $join, "join $path" );
+                _reject_unknown( $join, \%JOIN, "join $path" ) if $strict;
 
-        # every joined relation that declares tenant_field
-        # is tenant-bounded. When both relations declare one, the join also
-        # pairs those tenant fields, even when its authored scope keys pair
-        # another column (region_id -> region_id) or it runs through a bridge
-        # (authored pairs are kept as well); otherwise a tenant 7 row reaches
-        # tenant 8's row sharing that column or bridge. When only the target
-        # declares one (a shared parent), compilation binds the target's
-        # tenant field to the trusted engine tenant (Selecto::SQL).
-        my %tenant_keys;
-        if ( defined $target->{tenant_field} ) {
-            my $target_key =
-              _identifier( $target->{tenant_field}, 'tenant field' );
-            $family_column->( $target_key, $path );
-            my $source_key =
-              defined( $relation->{tenant_field} )
-              ? $paired_source->( $target_key, $path )
-              : undef;
-            my $source_fields = _canonical_fields($relation);
-            Selecto::Error->throw(
-                'invalid_domain',
-'an association to a tenant-scoped relation must be able to bound its tenant field',
-                {
-                    association => $path,
-                    code        => 'foreign_key_tenant_scope_undeclared'
-                },
-              )
-              unless exists( $target_fields->{$target_key} )
-              && (!defined($source_key)
-                || exists( $source_fields->{$source_key} ) );
-            %tenant_keys = (
-                target_tenant_field => $target_key,
-                (
-                    defined($source_key)
-                    ? ( source_tenant_field => $source_key )
-                    : ()
-                )
-            );
-        }
-        my $conditions;
-        if ( exists $association->{conditions} ) {
-            my $owner_fields = _canonical_fields($relation);
+                for my $key (qw(owner_key related_key)) {
+                    _required_key( $association, $key, "association $path" );
+                }
+                _validate_computed_owner_key( $relation, $association, $path,
+                    $contract );
+                my $has_table  = exists $target->{source_table};
+                my $has_values = exists $target->{values};
+                Selecto::Error->throw(
+                    'invalid_domain',
+"schema $queryable must declare exactly one of source_table or values",
+                ) unless $has_table != $has_values;
 
-            # A condition reads physical columns only, and never a redacted
-            # one: its comparison would disclose what redaction withholds.
-            my $physical = sub {
-                my ( $side, $field ) = @_;
-                my ( $spec, $redacted_path ) =
-                  $side eq 'owner'
-                  ? ( $relation, $prefix eq '' ? $field : "$prefix.$field" )
-                  : ( $target, "$path.$field" );
-                my $column = $spec->{columns}{$field};
-                return 'computed'
-                  if ref($column) eq 'HASH' && exists $column->{computed};
-                return 'redacted'
-                  if ( ref($column) eq 'HASH' && $column->{redacted} )
-                  || _redacted( $spec,     $field )
-                  || _redacted( $contract, $redacted_path );
-                return;
-            };
-            $conditions = _join_conditions(
-                $association->{conditions}, $path, $owner_fields,
-                $target_fields,
-                through  => exists( $association->{through} ),
-                values   => $has_values,
-                physical => $physical
-            );
-        }
-        $associations{$name} = Selecto::Domain::Association->new(
-            name => $name,
-            (
-                defined($conditions)
-                ? ( owner_fields => _canonical_fields($relation) )
-                : ()
-            ),
-            value => {
-                table => $target->{source_table}
-                  // "__selecto_values_$queryable",
-                fields => $target_fields,
-                (
-                    defined($values)
-                    ? (
-                        values       => $values,
-                        value_fields => [ @{ $target->{fields} } ],
+          # Canonical portable joins may repeat relation identity. Repetition
+          # cannot replace the source association or its declared target schema.
+                if ( exists $join->{source} ) {
+                    Selecto::Error->throw( 'invalid_domain',
+                        "join $path source conflicts with its schema" )
+                      unless !ref( $join->{source} )
+                      && defined( $target->{source_table} )
+                      && $join->{source} eq $target->{source_table};
+                }
+                if ( exists $join->{fields} ) {
+                    _object( $join->{fields}, "join $path fields" );
+                    my $expected = _canonical_fields($target);
+                    my %given;
+                    for my $field ( keys %{ $join->{fields} } ) {
+                        _object(
+                            $join->{fields}{$field},
+                            "join $path field $field"
+                        );
+                        $given{$field} = $join->{fields}{$field}{type};
+                    }
+                    Selecto::Error->throw( 'invalid_domain',
+                        "join $path fields conflict with its schema" )
+                      unless Selecto::ConfiguredDomain->digest( \%given, {} )
+                      eq Selecto::ConfiguredDomain->digest( $expected, {} );
+                }
+                if ( exists $join->{on} ) {
+                    my $on = $join->{on};
+                    Selecto::Error->throw( 'invalid_domain',
+                        "join $path conditions conflict with its association" )
+                      unless ref($on) eq 'ARRAY'
+                      && @$on == 1
+                      && ref( $on->[0] ) eq 'HASH'
+                      && keys( %{ $on->[0] } ) == 2
+                      && defined( $on->[0]{left} )
+                      && !ref( $on->[0]{left} )
+                      && defined( $on->[0]{right} )
+                      && !ref( $on->[0]{right} )
+                      && $on->[0]{left} eq ( $association->{owner_key} // '' )
+                      && $on->[0]{right} eq
+                      ( $association->{related_key} // '' );
+                }
+                my $target_fields = _canonical_fields($target);
+                for my $field ( keys %{ $association->{where} // {} } ) {
+                    my $v = $association->{where}{$field};
+                    next unless ref($v) eq 'ARRAY';
+                    Selecto::Error->throw( 'invalid_domain',
+                        'association inequality requires physical local fields'
                       )
-                    : ()
-                ),
-                owner_key          => $association->{owner_key},
-                related_key        => $association->{related_key},
-                target_primary_key => $target_primary_key,
-                cardinality        => $cardinality,
-                join_type          => $join_mode eq 'star_dimension'
-                ? 'left'
-                : $join_mode,
-                join_mode => $join_mode,
-                ( exists( $join->{alias} ) ? ( alias => $join->{alias} ) : () ),
-                queryable => "$queryable",
-                %scope_keys,
-                %tenant_keys,
-                (
-                    exists( $association->{through} )
-                    ? ( through => $association->{through} )
-                    : ()
-                ),
-                (
-                    exists( $association->{where} )
-                    ? ( where => $association->{where} )
-                    : ()
-                ),
-                (
-                    exists( $association->{join_strategy} )
-                    ? ( join_strategy => $association->{join_strategy}, )
-                    : ()
-                ),
-                ( defined($conditions) ? ( conditions => $conditions ) : () ),
-                (
-                    $join_mode eq 'star_dimension'
-                    ? (
-                        display_field => $join->{display_field} // 'name',
-                        dimension_key => $join->{dimension_key}
-                          // $association->{owner_key},
-                        display_name => $join->{name} // $name,
+                      unless @$v == 2
+                      && !ref( $v->[0] )
+                      && $v->[0] eq 'ne'
+                      && ref( $v->[1] ) eq 'ARRAY'
+                      && @{ $v->[1] } == 2
+                      && $v->[1][0] eq 'field'
+                      && !grep {
+                            !defined($_)
+                          || ref($_)
+                          || !exists( $target_fields->{$_} )
+                          || exists( $target->{columns}{$_}{computed} )
+                      } ( $field, $v->[1][1] );
+                }
+                my $values =
+                  $has_values
+                  ? _canonical_relation_values( $target, "schema $queryable" )
+                  : undef;
+                my $join_mode =
+                  lc(
+                    _required_string( $join->{type} // 'left', 'join type' ) );
+                Selecto::Error->throw( 'invalid_domain',
+                    "unsupported join type $join_mode" )
+                  unless grep { $_ eq $join_mode } @JOIN_TYPES;
+                my $target_primary_key = $target->{primary_key} // 'id';
+                my $display_fallback;
+                if ( exists $join->{display_fallback} ) {
+                    Selecto::Error->throw(
+                        'invalid_domain',
+'display fallback is available only for star dimensions',
+                        { association => $path },
+                    ) unless $join_mode eq 'star_dimension';
+                    $display_fallback = lc(
+                        _required_string(
+                            $join->{display_fallback},
+                            'star dimension display fallback'
+                        )
+                    );
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        'star dimension display fallback must be dimension_key',
+                        { association => $path },
+                    ) unless $display_fallback eq 'dimension_key';
+                    my $display_field = $join->{display_field} // 'name';
+                    my $owner_column =
+                      ref( $relation->{columns} ) eq 'HASH'
+                      ? $relation->{columns}{ $association->{owner_key} }
+                      : undef;
+                    my $display_column =
+                      ref( $target->{columns} ) eq 'HASH'
+                      ? $target->{columns}{$display_field}
+                      : undef;
+                    my $owner_type =
+                      ref($owner_column) eq 'HASH'
+                      ? $owner_column->{type}
+                      : undef;
+                    my $display_type =
+                      ref($display_column) eq 'HASH'
+                      ? $display_column->{type}
+                      : undef;
+                    Selecto::Error->throw(
+                        'invalid_domain',
+'star dimension display fallback requires matching display and key types',
+                        { association => $path },
+                      )
+                      unless defined($owner_type)
+                      && defined($display_type)
+                      && $owner_type eq $display_type;
+                }
+                my $cardinality = $association->{cardinality};
+                $cardinality =
+                  ( $association->{related_key} // '' ) eq $target_primary_key
+                  ? 'one'
+                  : 'many'
+                  unless defined $cardinality;
+                my %scope_keys = map { ( $_ => $association->{$_} ) }
+                  grep { exists $association->{$_} }
+                  qw(source_scope_key target_scope_key);
+
+          # Only a direct edge with two declared tenant columns has enough
+          # relation metadata to infer scope. Preserve authored pairs (including
+          # partial pairs, which the association validator must reject).
+                if (   !keys(%scope_keys)
+                    && !exists( $association->{through} )
+                    && defined( $relation->{tenant_field} )
+                    && defined( $target->{tenant_field} ) )
+                {
+                    my $target_key =
+                      _identifier( $target->{tenant_field}, 'tenant field' );
+                    $family_column->( $target_key, $path );
+                    my $source_key = $paired_source->( $target_key, $path );
+                    if ( defined $source_key ) {
+                        my $source_fields = _canonical_fields($relation);
+                        Selecto::Error->throw(
+                            'invalid_domain',
+                            'tenant field must be a relation field',
+                            { association => $path },
+                          )
+                          unless exists( $source_fields->{$source_key} )
+                          && exists( $target_fields->{$target_key} );
+                        %scope_keys = (
+                            source_scope_key => $source_key,
+                            target_scope_key => $target_key
+                        );
+                    }
+                }
+
+           # every joined relation that declares tenant_field
+           # is tenant-bounded. When both relations declare one, the join also
+           # pairs those tenant fields, even when its authored scope keys pair
+           # another column (region_id -> region_id) or it runs through a bridge
+           # (authored pairs are kept as well); otherwise a tenant 7 row reaches
+           # tenant 8's row sharing that column or bridge. When only the target
+           # declares one (a shared parent), compilation binds the target's
+           # tenant field to the trusted engine tenant (Selecto::SQL).
+                my %tenant_keys;
+                if ( defined $target->{tenant_field} ) {
+                    my $target_key =
+                      _identifier( $target->{tenant_field}, 'tenant field' );
+                    $family_column->( $target_key, $path );
+                    my $source_key =
+                      defined( $relation->{tenant_field} )
+                      ? $paired_source->( $target_key, $path )
+                      : undef;
+                    my $source_fields = _canonical_fields($relation);
+                    Selecto::Error->throw(
+                        'invalid_domain',
+'an association to a tenant-scoped relation must be able to bound its tenant field',
+                        {
+                            association => $path,
+                            code        => 'foreign_key_tenant_scope_undeclared'
+                        },
+                      )
+                      unless exists( $target_fields->{$target_key} )
+                      && (!defined($source_key)
+                        || exists( $source_fields->{$source_key} ) );
+                    %tenant_keys = (
+                        target_tenant_field => $target_key,
                         (
-                            defined($display_fallback)
-                            ? ( display_fallback => $display_fallback )
+                            defined($source_key)
+                            ? ( source_tenant_field => $source_key )
+                            : ()
+                        )
+                    );
+                }
+                my $conditions;
+                if ( exists $association->{conditions} ) {
+                    my $owner_fields = _canonical_fields($relation);
+
+                 # A condition reads physical columns only, and never a redacted
+                 # one: its comparison would disclose what redaction withholds.
+                    my $physical = sub {
+                        my ( $side, $field ) = @_;
+                        my ( $spec, $redacted_path ) =
+                          $side eq 'owner'
+                          ? (
+                            $relation,
+                            $prefix eq '' ? $field : "$prefix.$field"
+                          )
+                          : ( $target, "$path.$field" );
+                        my $column = $spec->{columns}{$field};
+                        return 'computed'
+                          if ref($column) eq 'HASH'
+                          && exists $column->{computed};
+                        return 'redacted'
+                          if ( ref($column) eq 'HASH' && $column->{redacted} )
+                          || _redacted( $spec,     $field )
+                          || _redacted( $contract, $redacted_path );
+                        return;
+                    };
+                    $conditions = _join_conditions(
+                        $association->{conditions}, $path, $owner_fields,
+                        $target_fields,
+                        through  => exists( $association->{through} ),
+                        values   => $has_values,
+                        physical => $physical
+                    );
+                }
+                $associations{$name} = Selecto::Domain::Association->new(
+                    name => $name,
+                    (
+                        defined($conditions)
+                        ? ( owner_fields => _canonical_fields($relation) )
+                        : ()
+                    ),
+                    value => {
+                        table => $target->{source_table}
+                          // "__selecto_values_$queryable",
+                        fields => $target_fields,
+                        (
+                            defined($values)
+                            ? (
+                                values       => $values,
+                                value_fields => [ @{ $target->{fields} } ],
+                              )
                             : ()
                         ),
-                      )
-                    : ()
-                ),
+                        owner_key          => $association->{owner_key},
+                        related_key        => $association->{related_key},
+                        target_primary_key => $target_primary_key,
+                        cardinality        => $cardinality,
+                        join_type          => $join_mode eq 'star_dimension'
+                        ? 'left'
+                        : $join_mode,
+                        join_mode => $join_mode,
+                        (
+                            exists( $join->{alias} )
+                            ? ( alias => $join->{alias} )
+                            : ()
+                        ),
+                        queryable => "$queryable",
+                        %scope_keys,
+                        %tenant_keys,
+                        (
+                            exists( $association->{through} )
+                            ? ( through => $association->{through} )
+                            : ()
+                        ),
+                        (
+                            exists( $association->{where} )
+                            ? ( where => $association->{where} )
+                            : ()
+                        ),
+                        (
+                            exists( $association->{join_strategy} )
+                            ? ( join_strategy => $association->{join_strategy},
+                              )
+                            : ()
+                        ),
+                        (
+                            defined($conditions)
+                            ? ( conditions => $conditions )
+                            : ()
+                        ),
+                        (
+                            $join_mode eq 'star_dimension'
+                            ? (
+                                display_field => $join->{display_field}
+                                  // 'name',
+                                dimension_key => $join->{dimension_key}
+                                  // $association->{owner_key},
+                                display_name => $join->{name} // $name,
+                                (
+                                    defined($display_fallback)
+                                    ? ( display_fallback => $display_fallback )
+                                    : ()
+                                ),
+                              )
+                            : ()
+                        ),
+                    },
+                );
             },
+            [
+                $prefix eq "" ? "source" : "schemas",
+                ( $prefix eq "" ? () : $prefix ),
+                "associations",
+                $name
+            ]
         );
     }
     return \%associations;
@@ -1453,6 +1682,7 @@ sub _canonical_associations {
 # $owner_types and $target_types map each side's fields to declared types;
 # $physical, when given, refuses a computed or redacted field
 # ($physical->('owner' | 'target', $field) returns the reason).
+
 sub _join_conditions {
     my ( $conditions, $path, $owner_types, $target_types, %options ) = @_;
     my $refuse = sub {
@@ -1661,53 +1891,73 @@ sub _canonical_fields {
       unless ref( $relation->{fields} ) eq 'ARRAY' && @{ $relation->{fields} };
     _object( $relation->{columns}, 'relation columns' );
     my %result;
-    for my $field ( @{ $relation->{fields} } ) {
-        Selecto::Error->throw( 'invalid_domain',
-            'relation field names must be strings' )
-          if ref($field);
-        Selecto::Error->throw( 'invalid_domain', "missing column $field" )
-          unless exists $relation->{columns}{$field};
-        my $column = $relation->{columns}{$field};
-        _object( $column, "column $field" );
-        _required_key( $column, 'type', "column $field" );
-        require Selecto::Analytics::UnitRegistry;
-        $column =
-          Selecto::Analytics::UnitRegistry->normalize_column_metadata( $column,
-            "column $field",
-          );
-        if ( exists $column->{text_case} ) {
-            my $text_case = lc(
-                _required_string(
-                    $column->{text_case}, "column $field text_case",
-                )
-            );
-            Selecto::Error->throw(
-                'invalid_domain',
-                'column text_case must be uppercase or lowercase',
-                { field => $field },
-            ) unless $text_case eq 'uppercase' || $text_case eq 'lowercase';
-            Selecto::Error->throw(
-                'invalid_domain',
-                'column text_case is available only for string fields',
-                { field => $field },
-            ) unless ( $column->{type} // '' ) eq 'string';
-            $column->{text_case} = $text_case;
-        }
-        $column->{description} =
-          _description( $column->{description}, "column $field description" )
-          if exists $column->{description};
-        $column->{synonyms} =
-          _synonym_list( $column->{synonyms}, "column $field synonyms" )
-          if exists $column->{synonyms};
-        $relation->{columns}{$field} = $column
-          unless Selecto::Domain::Loaded::is_sealed($relation);
-        $result{$field} = $column->{type};
+    for my $field_index ( 0 .. $#{ $relation->{fields} } ) {
+        my $field = $relation->{fields}[$field_index];
+        _validation(
+            sub {
+                Selecto::Error->throw( 'invalid_domain',
+                    'relation field names must be strings' )
+                  if !defined($field) || ref($field);
+                Selecto::Error->throw( 'invalid_domain',
+                    "missing column $field" )
+                  unless exists $relation->{columns}{$field};
+                my $column = $relation->{columns}{$field};
+                _object( $column, "column $field" );
+                _required_key( $column, 'type', "column $field" );
+                require Selecto::Analytics::UnitRegistry;
+                $column =
+                  Selecto::Analytics::UnitRegistry->normalize_column_metadata(
+                    $column, "column $field",
+                  );
+                if ( exists $column->{text_case} ) {
+                    my $text_case = lc(
+                        _required_string(
+                            $column->{text_case}, "column $field text_case",
+                        )
+                    );
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        'column text_case must be uppercase or lowercase',
+                        { field => $field },
+                      )
+                      unless $text_case eq 'uppercase'
+                      || $text_case eq 'lowercase';
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        'column text_case is available only for string fields',
+                        { field => $field },
+                    ) unless ( $column->{type} // '' ) eq 'string';
+                    $column->{text_case} = $text_case;
+                }
+                $column->{description} = _description( $column->{description},
+                    "column $field description" )
+                  if exists $column->{description};
+                $column->{synonyms} =
+                  _synonym_list( $column->{synonyms}, "column $field synonyms" )
+                  if exists $column->{synonyms};
+                $relation->{columns}{$field} = $column
+                  unless Selecto::Domain::Loaded::is_sealed($relation);
+                $result{$field} = $column->{type};
+            },
+            [
+                @{
+                    (
+                          _collector()
+                        ? _collector()->relations->{ refaddr($relation) }
+                        : undef
+                    ) // ["source"]
+                },
+                defined($field) && !ref($field) ? ( "columns", "$field" )
+                : ( "fields", $field_index )
+            ]
+        );
     }
     return \%result;
 }
 
 # A conditional owner key stays local to its owner. In particular it cannot
 # introduce a join dependency (or a cycle through the association it joins).
+
 sub _validate_computed_owner_key {
     my ( $relation, $association, $path, $contract ) = @_;
     my $key = $association->{owner_key};
@@ -1758,363 +2008,395 @@ sub _validate_computed_columns {
     my ( $source, $associations, $schemas ) = @_;
     my %predicate_dependencies;
     for my $field ( @{ $source->{fields} // [] } ) {
+        next unless defined($field) && !ref($field);
         my $column = $source->{columns}{$field};
         next unless ref($column) eq 'HASH' && exists $column->{computed};
-        my $computed = $column->{computed};
-        _object( $computed, "computed column $field" );
-        my $kind =
-          _required_string( $computed->{kind}, "computed column $field kind" );
-        if ( $kind eq 'temporal_delta' || $kind eq 'bucket' ) {
+        _validation(
+            sub {
+                my $computed = $column->{computed};
+                _object( $computed, "computed column $field" );
+                my $kind =
+                  _required_string( $computed->{kind},
+                    "computed column $field kind" );
+                if ( $kind eq 'temporal_delta' || $kind eq 'bucket' ) {
 
-            # Shorthand: the column is stored and behaves as the expression
-            # it stands for.
-            require Selecto::Domain::Synthetic;
-            $computed = $column->{computed} = {
-                kind       => 'expression',
-                expression => Selecto::Domain::Synthetic->expand(
-                    $field,
-                    $computed,
-                    sub {
-                        # The declared type of a root field or of a field one
-                        # association away; deeper paths are left to the query.
-                        my ( $relation, @rest ) =
-                          ( $source, split /\./, $_[0] );
-                        if ( @rest == 2 ) {
-                            my $association =
-                              ref( $source->{associations} ) eq 'HASH'
-                              ? $source->{associations}{ shift @rest }
-                              : undef;
-                            $relation =
-                                 ref($association) eq 'HASH'
-                              && defined( $association->{queryable} )
-                              && ref($schemas) eq 'HASH'
-                              ? $schemas->{ $association->{queryable} }
-                              : undef;
-                        }
-                        return undef
-                          unless @rest == 1
-                          && ref($relation) eq 'HASH'
-                          && ref( $relation->{columns} ) eq 'HASH'
-                          && ref( $relation->{columns}{ $rest[0] } ) eq 'HASH';
-                        return $relation->{columns}{ $rest[0] }{type};
-                    }
-                ),
-            };
-            $kind = 'expression';
-        }
-        my %allowed =
-          map { $_ => 1 } $kind eq 'predicate'
-          || $kind eq 'expression'     ? qw(kind expression)
-          : $kind eq 'coalesce_fields' ? qw(kind fields)
-          : $kind eq 'association_aggregate'
-          ? qw(kind association function field where default through_owner_keys through_exclude_owner_field)
-          : qw(kind association);
-        _reject_unknown( $computed, \%allowed, "computed column $field" );
-        Selecto::Error->throw( 'invalid_domain',
-            "unsupported computed column kind $kind" )
-          unless $kind eq 'association_exists'
-          || $kind eq 'predicate'
-          || $kind eq 'expression'
-          || $kind eq 'coalesce_fields'
-          || $kind eq 'association_aggregate';
-        if ( $kind eq 'expression' ) {
-            Selecto::Error->throw(
-                'invalid_domain',
-                'expression computed columns require an expression',
-                { field => $field },
-            ) unless exists $computed->{expression};
-            require Selecto::ValueExpression;
-            my ( $ast, $error );
-            my $ok = eval {
-                $ast =
-                  Selecto::ValueExpression->parse( $computed->{expression} );
-                1;
-            };
-            $error = $@;
-            Selecto::Error->throw(
-                'invalid_domain',
-                'computed value expression is invalid',
-                {
-                    field  => $field,
-                    reason => ( blessed($error) ? $error->message : 'invalid' )
-                },
-            ) unless $ok;
-            $computed->{expression} = $ast;
-
-            # Root-level dependencies take part in cycle detection; association
-            # paths are type-checked once the domain is complete.
-            $predicate_dependencies{$field} =
-              [ grep { !/\./ } Selecto::ValueExpression->dependencies($ast) ];
-            next;
-        }
-        if ( $kind eq 'coalesce_fields' ) {
-            my $fields = $computed->{fields};
-            Selecto::Error->throw(
-                'invalid_domain',
-'coalesced computed columns require one direct association field and one root fallback field',
-                { field => $field },
-              )
-              unless ref($fields) eq 'ARRAY'
-              && @$fields == 2
-              && defined( $fields->[0] )
-              && !ref( $fields->[0] )
-              && defined( $fields->[1] )
-              && !ref( $fields->[1] )
-              && $fields->[0] =~
-              /\A([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\z/
-              && $fields->[1] =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
-            my ( $association_name, $preferred_field ) = split /\./,
-              $fields->[0];
-            my $association = $associations->{$association_name};
-            Selecto::Error->throw(
-                'invalid_domain',
-'coalesced computed column requires a left-joined one-to-one association',
-                { field => $field, association => $association_name },
-              )
-              unless $association
-              && $association->cardinality eq 'one'
-              && $association->join_type eq 'left'
-              && !$association->through;
-            my $fallback = $source->{columns}{ $fields->[1] };
-            my $schema   = $schemas->{ $association->queryable };
-            my $preferred =
-              ref($schema) eq 'HASH'
-              ? $schema->{columns}{$preferred_field}
-              : undef;
-            Selecto::Error->throw(
-                'invalid_domain',
-'coalesced computed column fields must exist and have the declared type',
-                { field => $field },
-              )
-              unless $fields->[1] ne $field
-              && exists( $association->fields->{$preferred_field} )
-              && ref($preferred) eq 'HASH'
-              && !exists( $preferred->{computed} )
-              && ref($fallback) eq 'HASH'
-              && !exists( $fallback->{computed} )
-              && ( $preferred->{type} // '' ) eq $column->{type}
-              && ( $fallback->{type}  // '' ) eq $column->{type};
-            next;
-        }
-        if ( $kind eq 'predicate' ) {
-            Selecto::Error->throw(
-                'invalid_domain',
-                'predicate computed columns must be boolean',
-                { field => $field },
-            ) unless ( $column->{type} // '' ) eq 'boolean';
-            Selecto::Error->throw(
-                'invalid_domain',
-                'predicate computed columns require an expression',
-                { field => $field },
-            ) unless exists $computed->{expression};
-            require Selecto::Expression;
-            my $expression;
-            my $ok = eval {
-                $expression = Selecto::Expression->from_filter_ast(
-                    $computed->{expression} );
-                1;
-            };
-            Selecto::Error->throw(
-                'invalid_domain',
-                'computed predicate expression is invalid',
-                { field => $field },
-            ) unless $ok;
-            my @dependencies = _computed_predicate_fields($expression);
-            for my $dependency (@dependencies) {
-                Selecto::Error->throw( 'invalid_domain',
-'computed predicates may reference only root fields outside exists'
-                  )
-                  if $dependency =~ /\./
-                  || !exists $source->{columns}{$dependency};
-            }
-            for my $dependency (
-                Selecto::Expression->field_references($expression),
-                map { "$_.*" }
-                Selecto::Expression->association_references($expression)
-              )
-            {
-                my @parts    = split /\./, $dependency;
-                my $leaf     = pop @parts;
-                my $relation = $source;
-                for my $hop (@parts) {
-                    my $edge = $relation->{associations}{$hop};
-                    $relation =
-                      ref($edge) eq 'HASH'
-                      ? $schemas->{ $edge->{queryable} }
-                      : undef;
-                    Selecto::Error->throw( 'invalid_domain',
-                        'computed predicate path is unavailable' )
-                      unless ref($relation) eq 'HASH';
+                 # Shorthand: the column is stored and behaves as the expression
+                 # it stands for.
+                    require Selecto::Domain::Synthetic;
+                    $computed = $column->{computed} = {
+                        kind       => 'expression',
+                        expression => Selecto::Domain::Synthetic->expand(
+                            $field,
+                            $computed,
+                            sub {
+                         # The declared type of a root field or of a field one
+                         # association away; deeper paths are left to the query.
+                                my ( $relation, @rest ) =
+                                  ( $source, split /\./, $_[0] );
+                                if ( @rest == 2 ) {
+                                    my $association =
+                                      ref( $source->{associations} ) eq 'HASH'
+                                      ? $source->{associations}{ shift @rest }
+                                      : undef;
+                                    $relation =
+                                         ref($association) eq 'HASH'
+                                      && defined( $association->{queryable} )
+                                      && ref($schemas) eq 'HASH'
+                                      ? $schemas->{ $association->{queryable} }
+                                      : undef;
+                                }
+                                return undef
+                                  unless @rest == 1
+                                  && ref($relation) eq 'HASH'
+                                  && ref( $relation->{columns} ) eq 'HASH'
+                                  && ref( $relation->{columns}{ $rest[0] } ) eq
+                                  'HASH';
+                                return $relation->{columns}{ $rest[0] }{type};
+                            }
+                        ),
+                    };
+                    $kind = 'expression';
                 }
+                my %allowed =
+                  map { $_ => 1 } $kind eq 'predicate'
+                  || $kind eq 'expression'     ? qw(kind expression)
+                  : $kind eq 'coalesce_fields' ? qw(kind fields)
+                  : $kind eq 'association_aggregate'
+                  ? qw(kind association function field where default through_owner_keys through_exclude_owner_field)
+                  : qw(kind association);
+                _reject_unknown( $computed, \%allowed,
+                    "computed column $field" );
                 Selecto::Error->throw( 'invalid_domain',
-                    'computed predicate field is unavailable' )
-                  unless $leaf eq '*' || exists $relation->{columns}{$leaf};
-            }
-            @dependencies = grep { !/\./ } @dependencies;
-            $predicate_dependencies{$field} = \@dependencies;
-            next;
-        }
-        my $association = _identifier( $computed->{association},
-            "computed column $field association" );
-        Selecto::Error->throw(
-            'invalid_domain',
-            'computed column association is not governed',
-            { field => $field, association => $association },
-        ) unless exists $associations->{$association};
-        if ( $kind eq 'association_aggregate' ) {
-            my $edge     = $associations->{$association};
-            my $function = _required_string( $computed->{function},
-                'association aggregate function' );
-            my $target_field =
-              _identifier( $computed->{field}, 'association aggregate field' );
-            my $target   = $schemas->{ $edge->queryable };
-            my $metadata = $target->{columns}{$target_field};
-            Selecto::Error->throw(
-                'invalid_domain',
-'association aggregate requires a to-many association and numeric field',
-                { field => $field }
-              )
-              unless $edge->cardinality eq 'many'
-              && $function =~ /\A(?:sum|count|min|max)\z/
-              && ref($metadata) eq 'HASH'
-              && !exists( $metadata->{computed} )
-              && ( $function eq 'count'
-                || ( $metadata->{type} // '' ) =~
-                /\A(?:integer|decimal|float|number|numeric)\z/ )
-              && ( $column->{type} // '' ) =~ (
-                $function eq 'count'
-                ? qr/\Ainteger\z/
-                : qr/\A(?:decimal|float|number|numeric|integer)\z/
-              );
-            Selecto::Error->throw(
-                'invalid_domain',
-                'association aggregate default must be a finite number',
-                { field => $field }
-              )
-              if exists( $computed->{default} )
-              && (!defined( $computed->{default} )
-                || ref( $computed->{default} )
-                || !Scalar::Util::looks_like_number( $computed->{default} )
-                || !POSIX::isfinite( $computed->{default} ) );
-            if (   exists( $computed->{through_owner_keys} )
-                || exists( $computed->{through_exclude_owner_field} ) )
-            {
-                my $bridge = $edge->through;
-                my ($bridge_schema) =
-                  $bridge
-                  ? grep { ( $_->{source_table} // '' ) eq $bridge->{table} }
-                  ( $source, values %$schemas )
-                  : ();
-                Selecto::Error->throw(
-                    'invalid_domain',
-                    'aggregate bridge keys require a declared bridge relation',
-                    { field => $field }
-                ) unless $bridge && $bridge_schema;
-                my $keys = $computed->{through_owner_keys}
-                  // [ $bridge->{owner_key} ];
-                my %seen;
-                Selecto::Error->throw(
-                    'invalid_domain',
-'aggregate through_owner_keys requires 1 to 8 unique bridge keys including owner_key',
-                    { field => $field }
-                  )
-                  unless ref($keys) eq 'ARRAY'
-                  && @$keys
-                  && @$keys <= 8
-                  && !grep { !defined($_) || ref($_) || $seen{$_}++ } @$keys;
-                Selecto::Error->throw(
-                    'invalid_domain',
-'aggregate through_owner_keys must include the declared bridge owner_key',
-                    { field => $field }
-                ) unless grep { $_ eq $bridge->{owner_key} } @$keys;
-                for my $key ( @$keys,
-                    exists( $computed->{through_exclude_owner_field} )
-                    ? ( $computed->{through_exclude_owner_field} )
-                    : () )
-                {
-                    _identifier( $key, 'aggregate bridge key' );
-                    my $meta = $bridge_schema->{columns}{$key};
+                    "unsupported computed column kind $kind" )
+                  unless $kind eq 'association_exists'
+                  || $kind eq 'predicate'
+                  || $kind eq 'expression'
+                  || $kind eq 'coalesce_fields'
+                  || $kind eq 'association_aggregate';
+                if ( $kind eq 'expression' ) {
                     Selecto::Error->throw(
                         'invalid_domain',
-'aggregate bridge keys must be physical and match the owner key type',
-                        { field => $field }
-                      )
-                      unless ref($meta) eq 'HASH'
-                      && !exists( $meta->{computed} )
-                      && $meta->{type} eq
-                      $source->{columns}{ $edge->owner_key }{type};
+                        'expression computed columns require an expression',
+                        { field => $field },
+                    ) unless exists $computed->{expression};
+                    require Selecto::ValueExpression;
+                    my ( $ast, $error );
+                    my $ok = eval {
+                        $ast =
+                          Selecto::ValueExpression->parse(
+                            $computed->{expression} );
+                        1;
+                    };
+                    $error = $@;
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        'computed value expression is invalid',
+                        {
+                            field  => $field,
+                            reason =>
+                              ( blessed($error) ? $error->message : 'invalid' )
+                        },
+                    ) unless $ok;
+                    $computed->{expression} = $ast;
+
+             # Root-level dependencies take part in cycle detection; association
+             # paths are type-checked once the domain is complete.
+                    $predicate_dependencies{$field} =
+                      [ grep { !/\./ }
+                          Selecto::ValueExpression->dependencies($ast) ];
+                    return;
                 }
-            }
-            if ( exists $computed->{where} ) {
-                my $condition = eval {
-                    Selecto::Expression->from_filter_ast( $computed->{where} );
-                };
+                if ( $kind eq 'coalesce_fields' ) {
+                    my $fields = $computed->{fields};
+                    Selecto::Error->throw(
+                        'invalid_domain',
+'coalesced computed columns require one direct association field and one root fallback field',
+                        { field => $field },
+                      )
+                      unless ref($fields) eq 'ARRAY'
+                      && @$fields == 2
+                      && defined( $fields->[0] )
+                      && !ref( $fields->[0] )
+                      && defined( $fields->[1] )
+                      && !ref( $fields->[1] )
+                      && $fields->[0] =~
+                      /\A([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\z/
+                      && $fields->[1] =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+                    my ( $association_name, $preferred_field ) = split /\./,
+                      $fields->[0];
+                    my $association = $associations->{$association_name};
+                    Selecto::Error->throw(
+                        'invalid_domain',
+'coalesced computed column requires a left-joined one-to-one association',
+                        { field => $field, association => $association_name },
+                      )
+                      unless $association
+                      && $association->cardinality eq 'one'
+                      && $association->join_type eq 'left'
+                      && !$association->through;
+                    my $fallback = $source->{columns}{ $fields->[1] };
+                    my $schema   = $schemas->{ $association->queryable };
+                    my $preferred =
+                      ref($schema) eq 'HASH'
+                      ? $schema->{columns}{$preferred_field}
+                      : undef;
+                    Selecto::Error->throw(
+                        'invalid_domain',
+'coalesced computed column fields must exist and have the declared type',
+                        { field => $field },
+                      )
+                      unless $fields->[1] ne $field
+                      && exists( $association->fields->{$preferred_field} )
+                      && ref($preferred) eq 'HASH'
+                      && !exists( $preferred->{computed} )
+                      && ref($fallback) eq 'HASH'
+                      && !exists( $fallback->{computed} )
+                      && ( $preferred->{type} // '' ) eq $column->{type}
+                      && ( $fallback->{type}  // '' ) eq $column->{type};
+                    return;
+                }
+                if ( $kind eq 'predicate' ) {
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        'predicate computed columns must be boolean',
+                        { field => $field },
+                    ) unless ( $column->{type} // '' ) eq 'boolean';
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        'predicate computed columns require an expression',
+                        { field => $field },
+                    ) unless exists $computed->{expression};
+                    require Selecto::Expression;
+                    my $expression;
+                    my $ok = eval {
+                        $expression = Selecto::Expression->from_filter_ast(
+                            $computed->{expression} );
+                        1;
+                    };
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        'computed predicate expression is invalid',
+                        { field => $field },
+                    ) unless $ok;
+                    my @dependencies = _computed_predicate_fields($expression);
+                    for my $dependency (@dependencies) {
+                        Selecto::Error->throw( 'invalid_domain',
+'computed predicates may reference only root fields outside exists'
+                          )
+                          if $dependency =~ /\./
+                          || !exists $source->{columns}{$dependency};
+                    }
+                    for my $dependency (
+                        Selecto::Expression->field_references($expression),
+                        map { "$_.*" }
+                        Selecto::Expression->association_references(
+                            $expression)
+                      )
+                    {
+                        my @parts    = split /\./, $dependency;
+                        my $leaf     = pop @parts;
+                        my $relation = $source;
+                        for my $hop (@parts) {
+                            my $edge = $relation->{associations}{$hop};
+                            $relation =
+                              ref($edge) eq 'HASH'
+                              ? $schemas->{ $edge->{queryable} }
+                              : undef;
+                            Selecto::Error->throw( 'invalid_domain',
+                                'computed predicate path is unavailable' )
+                              unless ref($relation) eq 'HASH';
+                        }
+                        Selecto::Error->throw( 'invalid_domain',
+                            'computed predicate field is unavailable' )
+                          unless $leaf eq '*'
+                          || exists $relation->{columns}{$leaf};
+                    }
+                    @dependencies = grep { !/\./ } @dependencies;
+                    $predicate_dependencies{$field} = \@dependencies;
+                    return;
+                }
+                my $association = _identifier( $computed->{association},
+                    "computed column $field association" );
                 Selecto::Error->throw(
                     'invalid_domain',
-                    'association aggregate where must be a filter AST',
-                    { field => $field }
-                ) unless $condition;
-                _validate_aggregate_filter( $condition, $target, $schemas,
-                    $field, 0 );
-            }
-            next;
-        }
-        Selecto::Error->throw(
-            'invalid_domain',
-            'association-exists computed columns require a direct association',
-            { field => $field, association => $association },
-        ) if $associations->{$association}->through;
+                    'computed column association is not governed',
+                    { field => $field, association => $association },
+                ) unless exists $associations->{$association};
+                if ( $kind eq 'association_aggregate' ) {
+                    my $edge     = $associations->{$association};
+                    my $function = _required_string( $computed->{function},
+                        'association aggregate function' );
+                    my $target_field =
+                      _identifier( $computed->{field},
+                        'association aggregate field' );
+                    my $target   = $schemas->{ $edge->queryable };
+                    my $metadata = $target->{columns}{$target_field};
+                    Selecto::Error->throw(
+                        'invalid_domain',
+'association aggregate requires a to-many association and numeric field',
+                        { field => $field }
+                      )
+                      unless $edge->cardinality eq 'many'
+                      && $function =~ /\A(?:sum|count|min|max)\z/
+                      && ref($metadata) eq 'HASH'
+                      && !exists( $metadata->{computed} )
+                      && ( $function eq 'count'
+                        || ( $metadata->{type} // '' ) =~
+                        /\A(?:integer|decimal|float|number|numeric)\z/ )
+                      && ( $column->{type} // '' ) =~ (
+                        $function eq 'count'
+                        ? qr/\Ainteger\z/
+                        : qr/\A(?:decimal|float|number|numeric|integer)\z/
+                      );
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        'association aggregate default must be a finite number',
+                        { field => $field }
+                      )
+                      if exists( $computed->{default} )
+                      && (
+                          !defined( $computed->{default} )
+                        || ref( $computed->{default} )
+                        || !Scalar::Util::looks_like_number(
+                            $computed->{default}
+                        )
+                        || !POSIX::isfinite( $computed->{default} )
+                      );
+                    if (   exists( $computed->{through_owner_keys} )
+                        || exists( $computed->{through_exclude_owner_field} ) )
+                    {
+                        my $bridge = $edge->through;
+                        my ($bridge_schema) = $bridge
+                          ? grep {
+                            ( $_->{source_table} // '' ) eq $bridge->{table}
+                          } ( $source, values %$schemas )
+                          : ();
+                        Selecto::Error->throw(
+                            'invalid_domain',
+'aggregate bridge keys require a declared bridge relation',
+                            { field => $field }
+                        ) unless $bridge && $bridge_schema;
+                        my $keys = $computed->{through_owner_keys}
+                          // [ $bridge->{owner_key} ];
+                        my %seen;
+                        Selecto::Error->throw(
+                            'invalid_domain',
+'aggregate through_owner_keys requires 1 to 8 unique bridge keys including owner_key',
+                            { field => $field }
+                          )
+                          unless ref($keys) eq 'ARRAY'
+                          && @$keys
+                          && @$keys <= 8
+                          && !grep { !defined($_) || ref($_) || $seen{$_}++ }
+                          @$keys;
+                        Selecto::Error->throw(
+                            'invalid_domain',
+'aggregate through_owner_keys must include the declared bridge owner_key',
+                            { field => $field }
+                        ) unless grep { $_ eq $bridge->{owner_key} } @$keys;
+                        for my $key ( @$keys,
+                            exists( $computed->{through_exclude_owner_field} )
+                            ? ( $computed->{through_exclude_owner_field} )
+                            : () )
+                        {
+                            _identifier( $key, 'aggregate bridge key' );
+                            my $meta = $bridge_schema->{columns}{$key};
+                            Selecto::Error->throw(
+                                'invalid_domain',
+'aggregate bridge keys must be physical and match the owner key type',
+                                { field => $field }
+                              )
+                              unless ref($meta) eq 'HASH'
+                              && !exists( $meta->{computed} )
+                              && $meta->{type} eq
+                              $source->{columns}{ $edge->owner_key }{type};
+                        }
+                    }
+                    if ( exists $computed->{where} ) {
+                        my $condition = eval {
+                            Selecto::Expression->from_filter_ast(
+                                $computed->{where} );
+                        };
+                        Selecto::Error->throw(
+                            'invalid_domain',
+                            'association aggregate where must be a filter AST',
+                            { field => $field }
+                        ) unless $condition;
+                        _validate_aggregate_filter( $condition, $target,
+                            $schemas, $field, 0 );
+                    }
+                    return;
+                }
+                Selecto::Error->throw(
+                    'invalid_domain',
+'association-exists computed columns require a direct association',
+                    { field => $field, association => $association },
+                ) if $associations->{$association}->through;
+            },
+            [ 'source', 'columns', $field, 'computed' ]
+        );
     }
     _validate_computed_predicate_cycles( \%predicate_dependencies, $source );
 }
 
 # Type-check expression computed columns against the complete domain. Paths
 # may cross associations; the declared column type must match the result.
+
 sub _validate_value_expressions {
     my ( $domain, $source, $writes ) = @_;
     my $write_fields = ref($writes) eq 'HASH'
       && ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
     for my $field ( @{ $source->{fields} // [] } ) {
+        next unless defined($field) && !ref($field);
         my $column = $source->{columns}{$field};
         next
           unless ref($column) eq 'HASH' && ref( $column->{computed} ) eq 'HASH';
-        my $write = $write_fields->{$field};
-        Selecto::Error->throw(
-            'invalid_domain',
-            'computed columns cannot be insertable or updatable',
-            { field => $field },
-          )
-          if ref($write) eq 'HASH'
-          && ( $write->{insertable} || $write->{updatable} );
-        next unless $column->{computed}{kind} eq 'expression';
-        require Selecto::ValueExpression;
-        my ( $category, $ok, $error );
-        $ok = eval {
-            $category =
-              Selecto::ValueExpression->infer( $column->{computed}{expression},
-                resolve => sub { return $domain->resolve( $_[0] )->{type}; }, );
-            1;
-        };
-        $error = $@;
-        Selecto::Error->throw(
-            'invalid_domain',
-            'computed value expression does not type-check',
-            {
-                field  => $field,
-                reason => ( blessed($error) ? $error->message : 'invalid' )
-            },
-        ) unless $ok;
-        Selecto::Error->throw(
-            'invalid_domain',
+        _validation(
+            sub {
+                my $write = $write_fields->{$field};
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    'computed columns cannot be insertable or updatable',
+                    { field => $field },
+                  )
+                  if ref($write) eq 'HASH'
+                  && ( $write->{insertable} || $write->{updatable} );
+                return
+                  unless ( $column->{computed}{kind} // '' ) eq 'expression';
+                require Selecto::ValueExpression;
+                my ( $category, $ok, $error );
+                $ok = eval {
+                    $category = Selecto::ValueExpression->infer(
+                        $column->{computed}{expression},
+                        resolve =>
+                          sub { return $domain->resolve( $_[0] )->{type}; },
+                    );
+                    1;
+                };
+                $error = $@;
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    'computed value expression does not type-check',
+                    {
+                        field  => $field,
+                        reason =>
+                          ( blessed($error) ? $error->message : 'invalid' )
+                    },
+                ) unless $ok;
+                Selecto::Error->throw(
+                    'invalid_domain',
 'computed value expression type does not match the declared column type',
-            {
-                field    => $field,
-                declared => $column->{type},
-                inferred => $category
+                    {
+                        field    => $field,
+                        declared => $column->{type},
+                        inferred => $category
+                    },
+                  )
+                  unless Selecto::ValueExpression->compatible( $column->{type},
+                    $category );
             },
-          )
-          unless Selecto::ValueExpression->compatible( $column->{type},
-            $category );
+            [ 'source', 'columns', $field, 'computed' ]
+        );
     }
 }
 
@@ -2123,84 +2405,99 @@ sub _validate_action_eligibility {
     my $actions = $contract->{actions} // {};
     _object( $actions, 'actions' );
     for my $action_id ( sort keys %$actions ) {
-        my $action = $actions->{$action_id};
-        _object( $action, "action $action_id" );
-        if ( exists $action->{inputs} ) {
-            my $inputs = $action->{inputs};
-            _object( $inputs, "action $action_id inputs" );
-            for my $input_id ( sort keys %$inputs ) {
-                _identifier( $input_id, "action $action_id input" );
-                my $input = $inputs->{$input_id};
-                _object( $input, "action $action_id input $input_id" );
-                if ( exists $input->{type} ) {
-                    _nonblank_string( $input->{type},
-                        "action $action_id input $input_id type" );
+        _validation(
+            sub {
+                my $action = $actions->{$action_id};
+                _object( $action, "action $action_id" );
+                if ( exists $action->{inputs} ) {
+                    my $inputs = $action->{inputs};
+                    _object( $inputs, "action $action_id inputs" );
+                    for my $input_id ( sort keys %$inputs ) {
+                        _validation(
+                            sub {
+                                _identifier( $input_id,
+                                    "action $action_id input" );
+                                my $input = $inputs->{$input_id};
+                                _object( $input,
+                                    "action $action_id input $input_id" );
+                                if ( exists $input->{type} ) {
+                                    _nonblank_string( $input->{type},
+                                        "action $action_id input $input_id type"
+                                    );
+                                }
+                                if ( exists $input->{required} ) {
+                                    my $required = $input->{required};
+                                    my $boolean  = JSON::PP::is_bool($required)
+                                      || ( !ref($required)
+                                        && "$required" =~ /\A(?:0|1)\z/ );
+                                    Selecto::Error->throw(
+                                        'invalid_domain',
+"action $action_id input $input_id required must be boolean",
+                                    ) unless $boolean;
+                                }
+                            },
+                            [ 'actions', $action_id, 'inputs', $input_id ]
+                        );
+                    }
                 }
-                if ( exists $input->{required} ) {
-                    my $required = $input->{required};
-                    my $boolean  = JSON::PP::is_bool($required)
-                      || ( !ref($required) && "$required" =~ /\A(?:0|1)\z/ );
+                return unless exists $action->{selection};
+                my $selection = $action->{selection};
+                _object( $selection, "action $action_id selection" );
+                my $mode = $selection->{mode} // 'rows';
+                Selecto::Error->throw( 'invalid_domain',
+                    "action $action_id selection mode must be rows or groups",
+                ) if ref($mode) || "$mode" !~ /\A(?:rows|groups)\z/;
+                for my $key (qw(min_rows max_rows)) {
+                    next unless exists $selection->{$key};
+                    my $value = $selection->{$key};
                     Selecto::Error->throw(
                         'invalid_domain',
-"action $action_id input $input_id required must be boolean",
-                    ) unless $boolean;
-                }
-            }
-        }
-        next unless exists $action->{selection};
-        my $selection = $action->{selection};
-        _object( $selection, "action $action_id selection" );
-        my $mode = $selection->{mode} // 'rows';
-        Selecto::Error->throw( 'invalid_domain',
-            "action $action_id selection mode must be rows or groups",
-        ) if ref($mode) || "$mode" !~ /\A(?:rows|groups)\z/;
-        for my $key (qw(min_rows max_rows)) {
-            next unless exists $selection->{$key};
-            my $value = $selection->{$key};
-            Selecto::Error->throw(
-                'invalid_domain',
 "action $action_id selection $key must be an integer from 1 to 1000",
-              )
-              if ref($value)
-              || "$value" !~ /\A\d+\z/
-              || $value < 1
-              || $value > 1000;
-        }
-        Selecto::Error->throw( 'invalid_domain',
-            "action $action_id selection max_rows must be at least min_rows",
-          )
-          if exists( $selection->{min_rows} )
-          && exists( $selection->{max_rows} )
-          && $selection->{max_rows} < $selection->{min_rows};
-        my $presentation = $selection->{presentation} // 'toolbar';
-        Selecto::Error->throw(
-            'invalid_domain',
+                      )
+                      if ref($value)
+                      || "$value" !~ /\A\d+\z/
+                      || $value < 1
+                      || $value > 1000;
+                }
+                Selecto::Error->throw(
+                    'invalid_domain',
+"action $action_id selection max_rows must be at least min_rows",
+                  )
+                  if exists( $selection->{min_rows} )
+                  && exists( $selection->{max_rows} )
+                  && $selection->{max_rows} < $selection->{min_rows};
+                my $presentation = $selection->{presentation} // 'toolbar';
+                Selecto::Error->throw(
+                    'invalid_domain',
 "action $action_id selection presentation must be toolbar, row_dialog, or row_inline",
-          )
-          if ref($presentation)
-          || "$presentation" !~ /\A(?:toolbar|row_dialog|row_inline)\z/;
-        if ( $presentation ne 'toolbar' ) {
-            Selecto::Error->throw(
-                'invalid_domain',
+                  )
+                  if ref($presentation)
+                  || "$presentation" !~ /\A(?:toolbar|row_dialog|row_inline)\z/;
+                if ( $presentation ne 'toolbar' ) {
+                    Selecto::Error->throw(
+                        'invalid_domain',
 "action $action_id $presentation presentation requires rows mode and max_rows 1",
-              )
-              unless $mode eq 'rows'
-              && exists( $selection->{max_rows} )
-              && $selection->{max_rows} == 1;
-        }
-        next unless exists $selection->{eligibility_field};
-        my $field = _identifier(
-            $selection->{eligibility_field},
-            "action $action_id eligibility field",
+                      )
+                      unless $mode eq 'rows'
+                      && exists( $selection->{max_rows} )
+                      && $selection->{max_rows} == 1;
+                }
+                return unless exists $selection->{eligibility_field};
+                my $field = _identifier(
+                    $selection->{eligibility_field},
+                    "action $action_id eligibility field",
+                );
+                my $column = $source->{columns}{$field};
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    'eligibility_field must name a boolean root field',
+                    { action => $action_id, field => $field },
+                  )
+                  unless ref($column) eq 'HASH'
+                  && ( $column->{type} // '' ) eq 'boolean';
+            },
+            [ 'actions', $action_id ]
         );
-        my $column = $source->{columns}{$field};
-        Selecto::Error->throw(
-            'invalid_domain',
-            'eligibility_field must name a boolean root field',
-            { action => $action_id, field => $field },
-          )
-          unless ref($column) eq 'HASH'
-          && ( $column->{type} // '' ) eq 'boolean';
     }
 }
 
@@ -2220,6 +2517,7 @@ my %PREREQUISITE_COMPARATOR = (
 # earlier parse carry action_prerequisites and are derived again here.
 # Malformed prerequisites get no column: plan() rejects the action itself. A
 # declared field already named can_<action> is left as it is.
+
 sub _derive_action_prerequisite_columns {
     my ($raw)   = @_;
     my $source  = $raw->{source};
@@ -2232,7 +2530,8 @@ sub _derive_action_prerequisite_columns {
           && exists $columns->{$_}{action_prerequisites}
     } keys %$columns;
     delete @$columns{ keys %stale };
-    $source->{fields} = [ grep { !$stale{$_} } @{ $source->{fields} } ];
+    $source->{fields} = [ grep { !defined($_) || ref($_) || !$stale{$_} }
+          @{ $source->{fields} } ];
 
     my $actions = $raw->{actions};
     my %derived;
@@ -2250,7 +2549,8 @@ sub _derive_action_prerequisite_columns {
         my $field      = "can_$action_id";
         next
           if exists( $columns->{$field} )
-          || grep { $_ eq $field } @{ $source->{fields} };
+          || grep { defined($_) && !ref($_) && $_ eq $field }
+          @{ $source->{fields} };
         my $label =
           ( defined( $action->{label} )
               && !ref( $action->{label} ) ? "$action->{label}" : $action_id )
@@ -2331,7 +2631,9 @@ sub _validate_aggregate_filter {
         for my $name ( split /\./, $path ) {
             my $edge = $schema->{associations}{$name};
             my $next =
-              ref($edge) eq 'HASH' ? $schemas->{ $edge->{queryable} } : undef;
+              ref($edge) eq 'HASH' && defined( $edge->{queryable} )
+              ? $schemas->{ $edge->{queryable} }
+              : undef;
             Selecto::Error->throw(
                 'invalid_domain',
                 'aggregate filter association is unavailable',
@@ -3029,6 +3331,7 @@ sub field_storage {
 sub field_unit {
     my ( $self, $path ) = @_;
     require Selecto::Analytics::UnitRegistry;
+
     # It reads the column and returns fresh values, so no copy is needed.
     return Selecto::Analytics::UnitRegistry->column_unit(
         $self->_field_metadata_view($path) );
@@ -3053,8 +3356,7 @@ sub association_synonyms {
     my ( $self, $name ) = @_;
     my $contract = $self->{contract};
     my $associations =
-         ref($contract) eq 'HASH'
-      && ref( $contract->{source} ) eq 'HASH'
+      ref($contract) eq 'HASH' && ref( $contract->{source} ) eq 'HASH'
       ? $contract->{source}{associations}
       : undef;
     my $association =
@@ -3072,7 +3374,7 @@ sub synonyms {
 
 sub _synonym_copy {
     my ($synonyms) = @_;
-    return ref($synonyms) eq 'ARRAY' ? [ map {"$_"} @$synonyms ] : [];
+    return ref($synonyms) eq 'ARRAY' ? [ map { "$_" } @$synonyms ] : [];
 }
 
 # The public fields and root associations a person's or agent's word names, by
@@ -3083,8 +3385,8 @@ sub _synonym_copy {
 sub resolve_term {
     my ( $self, $term ) = @_;
     return [] unless defined($term) && !ref($term);
-    my $key          = _synonym_key($term);
-    my $named        = sub {
+    my $key   = _synonym_key($term);
+    my $named = sub {
         my ( $name, $synonyms ) = @_;
         return _synonym_key($name) eq $key
           || grep { _synonym_key($_) eq $key } @$synonyms;
@@ -3112,6 +3414,7 @@ sub resolve_term {
 sub field_behavior {
     my ( $self, $path ) = @_;
     require Selecto::Analytics::UnitRegistry;
+
     # It reads the column and returns fresh values, so no copy is needed.
     return Selecto::Analytics::UnitRegistry->column_behavior(
         $self->_field_metadata_view($path) );
@@ -3124,14 +3427,19 @@ sub field_is_public {
 }
 
 sub _normalize_fields {
-    my ( $value, $label ) = @_;
+    my ( $value, $label, $field_path ) = @_;
     _object( $value, $label );
     Selecto::Error->throw( 'invalid_domain', "$label must not be empty" )
       unless keys %$value;
     my %fields;
-    for my $name ( keys %$value ) {
-        $fields{ _identifier( $name, 'field' ) } =
-          _required_string( $value->{$name}, "$label type" );
+    for my $name ( sort keys %$value ) {
+        _validation(
+            sub {
+                $fields{ _identifier( $name, 'field' ) } =
+                  _required_string( $value->{$name}, "$label type" );
+            },
+            [ @{ $field_path // [ "source", "columns" ] }, $name ]
+        );
     }
     return \%fields;
 }
@@ -3145,7 +3453,9 @@ sub _normalize_components {
     if ( exists $value->{query_params} ) {
         my $query_params = $value->{query_params};
         my $boolean      = JSON::PP::is_bool($query_params)
-          || ( !ref($query_params) && "$query_params" =~ /\A(?:0|1)\z/ );
+          || ( defined($query_params)
+            && !ref($query_params)
+            && "$query_params" =~ /\A(?:0|1)\z/ );
         Selecto::Error->throw( 'invalid_domain',
             'components query_params must be a boolean' )
           unless $boolean;
@@ -3156,92 +3466,102 @@ sub _normalize_components {
         _object( $filters, 'components filter_choices' );
         my %normalized;
         for my $path ( sort keys %$filters ) {
-            Selecto::Error->throw( 'invalid_domain',
-                'filter choice field path is invalid' )
-              unless $path =~
-              /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-            my $spec = $filters->{$path};
-            _object( $spec, "filter choices for $path" );
-            _reject_unknown(
-                $spec,
-                {
-                    label         => 1,
-                    description   => 1,
-                    choices       => 1,
-                    conditional   => 1,
-                    picker_hidden => 1
-                },
-                "filter choices for $path"
-            );
-            my $label = _nonblank_string( $spec->{label},
-                "filter choices for $path label" );
-            my $choices = $spec->{choices};
-            Selecto::Error->throw( 'invalid_domain',
-                "filter choices for $path need 1-500 items" )
-              unless ref($choices) eq 'ARRAY'
-              && @$choices >= 1
-              && @$choices <= 500;
-            my ( %seen, @items );
-
-            for my $choice (@$choices) {
-                _object( $choice, "filter choice for $path" );
-                _reject_unknown(
-                    $choice,
-                    { value => 1, label => 1 },
-                    "filter choice for $path"
-                );
-                my $item_value = _nonblank_string( $choice->{value},
-                    "filter choice value for $path" );
-                Selecto::Error->throw( 'invalid_domain',
-                    "filter choice value for $path cannot contain a comma" )
-                  if $item_value =~ /,/;
-                Selecto::Error->throw( 'invalid_domain',
-                    "duplicate filter choice value for $path" )
-                  if $seen{$item_value}++;
-                push @items,
-                  {
-                    value => $item_value,
-                    label => _nonblank_string(
-                        $choice->{label}, "filter choice label for $path"
-                    ),
-                  };
-            }
-            my %normalized_spec = ( label => $label, choices => \@items );
-            $normalized_spec{description} =
-              _description( $spec->{description},
-                "filter choices for $path description" )
-              if exists $spec->{description};
-            if ( exists $spec->{conditional} ) {
-                my $conditional = $spec->{conditional};
-                _object( $conditional, "conditional filter choices for $path" );
-                _reject_unknown(
-                    $conditional,
-                    {
-                        map { $_ => 1 }
-                          qw(when_field present_field absent_field)
-                    },
-                    "conditional filter choices for $path"
-                );
-                for my $key (qw(when_field present_field absent_field)) {
-                    my $field = _nonblank_string( $conditional->{$key},
-                        "conditional filter choices for $path $key" );
+            _validation(
+                sub {
                     Selecto::Error->throw( 'invalid_domain',
-"conditional filter choices for $path $key is not a field path"
-                      )
-                      unless $field =~
+                        'filter choice field path is invalid' )
+                      unless $path =~
                       /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-                }
-                $normalized_spec{conditional} = {%$conditional};
-            }
-            if ( exists $spec->{picker_hidden} ) {
-                my $hidden = $spec->{picker_hidden};
-                Selecto::Error->throw( 'invalid_domain',
-                    "filter choices for $path picker_hidden must be a boolean" )
-                  unless JSON::PP::is_bool($hidden)
-                  || ( !ref($hidden) && "$hidden" =~ /\A(?:0|1)\z/ );
-                $normalized_spec{picker_hidden} = $hidden ? 1 : 0;
-            }
-            $normalized{$path} = \%normalized_spec;
+                    my $spec = $filters->{$path};
+                    _object( $spec, "filter choices for $path" );
+                    _reject_unknown(
+                        $spec,
+                        {
+                            label         => 1,
+                            description   => 1,
+                            choices       => 1,
+                            conditional   => 1,
+                            picker_hidden => 1
+                        },
+                        "filter choices for $path"
+                    );
+                    my $label = _nonblank_string( $spec->{label},
+                        "filter choices for $path label" );
+                    my $choices = $spec->{choices};
+                    Selecto::Error->throw( 'invalid_domain',
+                        "filter choices for $path need 1-500 items" )
+                      unless ref($choices) eq 'ARRAY'
+                      && @$choices >= 1
+                      && @$choices <= 500;
+                    my ( %seen, @items );
+
+                    for my $choice (@$choices) {
+                        _object( $choice, "filter choice for $path" );
+                        _reject_unknown(
+                            $choice,
+                            { value => 1, label => 1 },
+                            "filter choice for $path"
+                        );
+                        my $item_value = _nonblank_string( $choice->{value},
+                            "filter choice value for $path" );
+                        Selecto::Error->throw( 'invalid_domain',
+"filter choice value for $path cannot contain a comma"
+                        ) if $item_value =~ /,/;
+                        Selecto::Error->throw( 'invalid_domain',
+                            "duplicate filter choice value for $path" )
+                          if $seen{$item_value}++;
+                        push @items,
+                          {
+                            value => $item_value,
+                            label => _nonblank_string(
+                                $choice->{label},
+                                "filter choice label for $path"
+                            ),
+                          };
+                    }
+                    my %normalized_spec =
+                      ( label => $label, choices => \@items );
+                    $normalized_spec{description} =
+                      _description( $spec->{description},
+                        "filter choices for $path description" )
+                      if exists $spec->{description};
+                    if ( exists $spec->{conditional} ) {
+                        my $conditional = $spec->{conditional};
+                        _object( $conditional,
+                            "conditional filter choices for $path" );
+                        _reject_unknown(
+                            $conditional,
+                            {
+                                map { $_ => 1 }
+                                  qw(when_field present_field absent_field)
+                            },
+                            "conditional filter choices for $path"
+                        );
+                        for my $key (qw(when_field present_field absent_field))
+                        {
+                            my $field = _nonblank_string( $conditional->{$key},
+                                "conditional filter choices for $path $key" );
+                            Selecto::Error->throw( 'invalid_domain',
+"conditional filter choices for $path $key is not a field path"
+                              )
+                              unless $field =~
+/\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+                        }
+                        $normalized_spec{conditional} = {%$conditional};
+                    }
+                    if ( exists $spec->{picker_hidden} ) {
+                        my $hidden = $spec->{picker_hidden};
+                        Selecto::Error->throw( 'invalid_domain',
+"filter choices for $path picker_hidden must be a boolean"
+                          )
+                          unless JSON::PP::is_bool($hidden)
+                          || ( !ref($hidden) && "$hidden" =~ /\A(?:0|1)\z/ );
+                        $normalized_spec{picker_hidden} = $hidden ? 1 : 0;
+                    }
+                    $normalized{$path} = \%normalized_spec;
+                },
+                [ 'components', 'filter_choices', $path ]
+            );
         }
         $components{filter_choices} = \%normalized;
     }
@@ -3287,28 +3607,48 @@ sub _validate_conditional_filter_choices {
     my ($domain) = @_;
     my $choices = $domain->components->{filter_choices} // {};
     for my $path ( sort keys %$choices ) {
-        my $conditional = $choices->{$path}{conditional};
-        next unless ref($conditional) eq 'HASH';
-        Selecto::Error->throw( 'invalid_domain',
-            "conditional filter $path conflicts with a domain field" )
-          if eval { $domain->resolve($path) };
-        my %resolved;
-        for my $key (qw(when_field present_field absent_field)) {
-            my $field = $conditional->{$key};
-            my $entry = eval { $domain->resolve($field) };
-            Selecto::Error->throw( 'invalid_domain',
-                "conditional filter $path references unavailable $key $field" )
-              unless $entry;
-            Selecto::Error->throw( 'invalid_domain',
-                "conditional filter $path cannot use a to-many $key" )
-              if grep { $_->cardinality eq 'many' }
-              @{ $entry->{associations} // [] };
-            $resolved{$key} = $entry;
-        }
-        Selecto::Error->throw( 'invalid_domain',
-            "conditional filter $path must compare the same field type" )
-          unless $resolved{present_field}{type} eq
-          $resolved{absent_field}{type};
+        _validation(
+            sub {
+                my $conditional = $choices->{$path}{conditional};
+                return unless ref($conditional) eq 'HASH';
+                Selecto::Error->throw( 'invalid_domain',
+                    "conditional filter $path conflicts with a domain field" )
+                  if eval { $domain->resolve($path) };
+                my %resolved;
+                my $conditional_errors = _collector() ? _collector()->count : 0;
+                for my $key (qw(when_field present_field absent_field)) {
+                    _validation(
+                        sub {
+                            my $field = $conditional->{$key};
+                            my $entry = eval { $domain->resolve($field) };
+                            Selecto::Error->throw( 'invalid_domain',
+"conditional filter $path references unavailable $key $field"
+                            ) unless $entry;
+                            Selecto::Error->throw( 'invalid_domain',
+"conditional filter $path cannot use a to-many $key"
+                              )
+                              if grep { $_->cardinality eq 'many' }
+                              @{ $entry->{associations} // [] };
+                            $resolved{$key} = $entry;
+                        },
+                        [
+                            'components', 'filter_choices',
+                            $path,        'conditional',
+                            $key
+                        ]
+                    );
+                }
+                return
+                  if _collector()
+                  && _collector()->count > $conditional_errors;
+                Selecto::Error->throw( 'invalid_domain',
+                    "conditional filter $path must compare the same field type"
+                  )
+                  unless $resolved{present_field}{type} eq
+                  $resolved{absent_field}{type};
+            },
+            [ 'components', 'filter_choices', $path, 'conditional' ]
+        );
     }
 }
 
@@ -3429,118 +3769,137 @@ sub _normalize_co_domains {
       map { $_ => 1 } qw(value_field label_field description_fields);
 
     for my $raw_id ( sort keys %$value ) {
-        my $id         = _identifier( $raw_id, 'co-domain' );
-        my $definition = $value->{$raw_id};
-        _object( $definition, "co-domain $id" );
-        _reject_unknown( $definition, \%known, "co-domain $id" );
-        my %normalized = ( domain =>
-              _identifier( $definition->{domain}, "co-domain $id domain" ), );
-        for my $key (qw(view projection ordering)) {
-            next unless exists $definition->{$key};
-            $normalized{$key} =
-              _identifier( $definition->{$key}, "co-domain $id $key", );
-        }
-        if ( exists $definition->{segments} ) {
-            Selecto::Error->throw( 'invalid_domain',
-                "co-domain $id segments must be an array",
-            ) unless ref( $definition->{segments} ) eq 'ARRAY';
-            $normalized{segments} =
-              [ map { _identifier( $_, "co-domain $id segment" ) }
-                  @{ $definition->{segments} } ];
-        }
-        Selecto::Error->throw( 'invalid_domain',
-            "co-domain $id requires exactly one of view or projection",
-          )
-          unless ( defined( $normalized{view} ) ? 1 : 0 ) +
-          ( defined( $normalized{projection} ) ? 1 : 0 ) == 1;
-        Selecto::Error->throw( 'invalid_domain',
-            "co-domain $id view cannot be combined with segments or ordering",
-          )
-          if defined( $normalized{view} )
-          && ( exists( $normalized{segments} )
-            || defined( $normalized{ordering} ) );
-        if ( exists $definition->{parameters} ) {
-            _object( $definition->{parameters}, "co-domain $id parameters" );
-            $normalized{parameters} = dclone( $definition->{parameters} );
-        }
-
-        my $search = $definition->{search};
-        _object( $search, "co-domain $id search" );
-        _reject_unknown( $search, \%search_known, "co-domain $id search" );
-        Selecto::Error->throw( 'invalid_domain',
-            "co-domain $id search fields must be a non-empty array",
-          )
-          unless ref( $search->{fields} ) eq 'ARRAY' && @{ $search->{fields} };
-        my %normalized_search = (
-            fields => [
-                map {
-                    my $field =
-                      _required_string( $_, "co-domain $id search field" );
+        _validation(
+            sub {
+                my $id         = _identifier( $raw_id, 'co-domain' );
+                my $definition = $value->{$raw_id};
+                _object( $definition, "co-domain $id" );
+                _reject_unknown( $definition, \%known, "co-domain $id" );
+                my %normalized = (
+                    domain => _identifier(
+                        $definition->{domain}, "co-domain $id domain"
+                    ),
+                );
+                for my $key (qw(view projection ordering)) {
+                    next unless exists $definition->{$key};
+                    $normalized{$key} =
+                      _identifier( $definition->{$key}, "co-domain $id $key", );
+                }
+                if ( exists $definition->{segments} ) {
                     Selecto::Error->throw( 'invalid_domain',
-                        "co-domain $id search field is invalid" )
+                        "co-domain $id segments must be an array",
+                    ) unless ref( $definition->{segments} ) eq 'ARRAY';
+                    $normalized{segments} =
+                      [ map { _identifier( $_, "co-domain $id segment" ) }
+                          @{ $definition->{segments} } ];
+                }
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    "co-domain $id requires exactly one of view or projection",
+                  )
+                  unless ( defined( $normalized{view} ) ? 1 : 0 ) +
+                  ( defined( $normalized{projection} ) ? 1 : 0 ) == 1;
+                Selecto::Error->throw(
+                    'invalid_domain',
+"co-domain $id view cannot be combined with segments or ordering",
+                  )
+                  if defined( $normalized{view} )
+                  && ( exists( $normalized{segments} )
+                    || defined( $normalized{ordering} ) );
+                if ( exists $definition->{parameters} ) {
+                    _object( $definition->{parameters},
+                        "co-domain $id parameters" );
+                    $normalized{parameters} =
+                      dclone( $definition->{parameters} );
+                }
+
+                my $search = $definition->{search};
+                _object( $search, "co-domain $id search" );
+                _reject_unknown( $search, \%search_known,
+                    "co-domain $id search" );
+                Selecto::Error->throw( 'invalid_domain',
+                    "co-domain $id search fields must be a non-empty array",
+                  )
+                  unless ref( $search->{fields} ) eq 'ARRAY'
+                  && @{ $search->{fields} };
+                my %normalized_search = (
+                    fields => [
+                        map {
+                            my $field =
+                              _required_string( $_,
+                                "co-domain $id search field" );
+                            Selecto::Error->throw( 'invalid_domain',
+                                "co-domain $id search field is invalid" )
+                              unless $field =~
+/\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+                            $field;
+                        } @{ $search->{fields} }
+                    ],
+                    configuration => lc(
+                        _nonblank_string(
+                            $search->{configuration} // 'simple',
+                            "co-domain $id search configuration",
+                        )
+                    ),
+                    mode => lc(
+                        _required_string(
+                            $search->{mode} // 'plain',
+                            "co-domain $id search mode",
+                        )
+                    ),
+                );
+                Selecto::Error->throw( 'invalid_domain',
+                    "co-domain $id search mode is not available" )
+                  unless $normalized_search{mode} =~
+                  /\A(?:plain|phrase|websearch|prefix)\z/;
+                if ( exists $search->{rank} ) {
+                    my $rank    = $search->{rank};
+                    my $boolean = JSON::PP::is_bool($rank)
+                      || ( !ref($rank) && "$rank" =~ /\A(?:0|1)\z/ );
+                    Selecto::Error->throw( 'invalid_domain',
+                        "co-domain $id search rank must be a boolean",
+                    ) unless $boolean;
+                    $normalized_search{rank} = $rank ? 1 : 0;
+                }
+                $normalized{search} = \%normalized_search;
+
+                my $result = $definition->{result};
+                _object( $result, "co-domain $id result" );
+                _reject_unknown( $result, \%result_known,
+                    "co-domain $id result" );
+                my %normalized_result;
+                for my $key (qw(value_field label_field)) {
+                    my $field =
+                      _required_string( $result->{$key},
+                        "co-domain $id result $key" );
+                    Selecto::Error->throw( 'invalid_domain',
+                        "co-domain $id result $key is invalid" )
                       unless $field =~
                       /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-                    $field;
-                } @{ $search->{fields} }
-            ],
-            configuration => lc(
-                _nonblank_string(
-                    $search->{configuration} // 'simple',
-                    "co-domain $id search configuration",
-                )
-            ),
-            mode => lc(
-                _required_string(
-                    $search->{mode} // 'plain',
-                    "co-domain $id search mode",
-                )
-            ),
+                    $normalized_result{$key} = $field;
+                }
+                my $description_fields = $result->{description_fields} // [];
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    "co-domain $id result description_fields must be an array",
+                ) unless ref($description_fields) eq 'ARRAY';
+                $normalized_result{description_fields} = [
+                    map {
+                        my $field =
+                          _required_string( $_,
+                            "co-domain $id description field" );
+                        Selecto::Error->throw( 'invalid_domain',
+                            "co-domain $id description field is invalid" )
+                          unless $field =~
+/\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+                        $field;
+                    } @$description_fields
+                ];
+                $normalized{result} = \%normalized_result;
+                $co_domains{$id} = \%normalized;
+            },
+            [ 'co_domains', $raw_id ]
         );
-        Selecto::Error->throw( 'invalid_domain',
-            "co-domain $id search mode is not available" )
-          unless $normalized_search{mode} =~
-          /\A(?:plain|phrase|websearch|prefix)\z/;
-        if ( exists $search->{rank} ) {
-            my $rank    = $search->{rank};
-            my $boolean = JSON::PP::is_bool($rank)
-              || ( !ref($rank) && "$rank" =~ /\A(?:0|1)\z/ );
-            Selecto::Error->throw( 'invalid_domain',
-                "co-domain $id search rank must be a boolean",
-            ) unless $boolean;
-            $normalized_search{rank} = $rank ? 1 : 0;
-        }
-        $normalized{search} = \%normalized_search;
-
-        my $result = $definition->{result};
-        _object( $result, "co-domain $id result" );
-        _reject_unknown( $result, \%result_known, "co-domain $id result" );
-        my %normalized_result;
-        for my $key (qw(value_field label_field)) {
-            my $field =
-              _required_string( $result->{$key}, "co-domain $id result $key" );
-            Selecto::Error->throw( 'invalid_domain',
-                "co-domain $id result $key is invalid" )
-              unless $field =~
-              /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-            $normalized_result{$key} = $field;
-        }
-        my $description_fields = $result->{description_fields} // [];
-        Selecto::Error->throw( 'invalid_domain',
-            "co-domain $id result description_fields must be an array",
-        ) unless ref($description_fields) eq 'ARRAY';
-        $normalized_result{description_fields} = [
-            map {
-                my $field =
-                  _required_string( $_, "co-domain $id description field" );
-                Selecto::Error->throw( 'invalid_domain',
-                    "co-domain $id description field is invalid" )
-                  unless $field =~
-                  /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-                $field;
-            } @$description_fields
-        ];
-        $normalized{result} = \%normalized_result;
-        $co_domains{$id} = \%normalized;
     }
     return \%co_domains;
 }
@@ -3558,31 +3917,38 @@ sub _normalize_domain_dependencies {
     my @dependencies;
 
     for my $index ( 0 .. $#$value ) {
-        my $dependency = $value->[$index];
-        _object( $dependency, "domain dependency $index" );
-        _reject_unknown( $dependency, \%known, "domain dependency $index" );
-        _nonblank_string( $dependency->{provider},
-            "domain dependency $index provider" );
-        _nonblank_string( $dependency->{contract},
-            "domain dependency $index contract" );
-        for my $key (qw(accepts expected_fingerprint)) {
-            _nonblank_string( $dependency->{$key},
-                "domain dependency $index $key" )
-              if exists $dependency->{$key};
-        }
-        if ( exists $dependency->{uses} ) {
-            _object( $dependency->{uses}, "domain dependency $index uses" );
-            _reject_unknown( $dependency->{uses}, \%uses_known,
-                "domain dependency $index uses" );
-            _identifier_list(
-                $dependency->{uses}{$_},
-                "domain dependency $index uses $_",
-            ) for keys %{ $dependency->{uses} };
-        }
-        _identifier_list( $dependency->{satisfies},
-            "domain dependency $index satisfies" )
-          if exists $dependency->{satisfies};
-        push @dependencies, dclone($dependency);
+        _validation(
+            sub {
+                my $dependency = $value->[$index];
+                _object( $dependency, "domain dependency $index" );
+                _reject_unknown( $dependency, \%known,
+                    "domain dependency $index" );
+                _nonblank_string( $dependency->{provider},
+                    "domain dependency $index provider" );
+                _nonblank_string( $dependency->{contract},
+                    "domain dependency $index contract" );
+                for my $key (qw(accepts expected_fingerprint)) {
+                    _nonblank_string( $dependency->{$key},
+                        "domain dependency $index $key" )
+                      if exists $dependency->{$key};
+                }
+                if ( exists $dependency->{uses} ) {
+                    _object( $dependency->{uses},
+                        "domain dependency $index uses" );
+                    _reject_unknown( $dependency->{uses}, \%uses_known,
+                        "domain dependency $index uses" );
+                    _identifier_list(
+                        $dependency->{uses}{$_},
+                        "domain dependency $index uses $_",
+                    ) for keys %{ $dependency->{uses} };
+                }
+                _identifier_list( $dependency->{satisfies},
+                    "domain dependency $index satisfies" )
+                  if exists $dependency->{satisfies};
+                push @dependencies, dclone($dependency);
+            },
+            [ 'domain_dependencies', $index ]
+        );
     }
     return \@dependencies;
 }
@@ -3593,9 +3959,14 @@ sub _normalize_consumer_registry {
     _object( $value, $section );
     my %registry;
     for my $id ( keys %$value ) {
-        _nonblank_string( $id, "$section id" );
-        _object( $value->{$id}, "$section entry $id" );
-        $registry{$id} = dclone( $value->{$id} );
+        _validation(
+            sub {
+                _nonblank_string( $id, "$section id" );
+                _object( $value->{$id}, "$section entry $id" );
+                $registry{$id} = dclone( $value->{$id} );
+            },
+            [ $section, $id ]
+        );
     }
     return \%registry;
 }
@@ -3613,310 +3984,354 @@ sub _validate_detail_actions {
     _object( $value, 'detail_actions' );
     my %actions;
     for my $raw_id ( sort keys %$value ) {
-        my $id     = _identifier( $raw_id, 'detail action' );
-        my $action = $value->{$raw_id};
-        _object( $action, "detail action $id" );
-        _reject_unknown( $action, \%DETAIL_ACTION, "detail action $id" );
-        my $name =
-          _required_string( $action->{name}, "detail action $id name" );
-        my $type =
-          lc _required_string( $action->{type}, "detail action $id type" );
-        Selecto::Error->throw(
-            'invalid_domain',
-            "unsupported detail action type $type",
-            { action => $id },
-          )
-          unless $type eq 'external_link'
-          || $type eq 'iframe_modal'
-          || $type eq 'record_editor';
-        my $description;
+        _validation(
+            sub {
+                my $id     = _identifier( $raw_id, 'detail action' );
+                my $action = $value->{$raw_id};
+                _object( $action, "detail action $id" );
+                _reject_unknown( $action, \%DETAIL_ACTION,
+                    "detail action $id" );
+                my $name =
+                  _required_string( $action->{name}, "detail action $id name" );
+                my $type =
+                  lc _required_string( $action->{type},
+                    "detail action $id type" );
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    "unsupported detail action type $type",
+                    { action => $id },
+                  )
+                  unless $type eq 'external_link'
+                  || $type eq 'iframe_modal'
+                  || $type eq 'record_editor';
+                my $description;
 
-        if ( defined( $action->{description} ) ) {
-            $description = _required_string(
-                $action->{description},
-                "detail action $id description",
-            );
-        }
-        my $capability;
-        if ( defined( $action->{capability} ) ) {
-            $capability =
-              _required_string( $action->{capability},
-                "detail action $id capability",
-              );
-        }
-        my $required_fields = $action->{required_fields} // [];
-        Selecto::Error->throw( 'invalid_domain',
-            "detail action $id required_fields must be an array",
-        ) unless ref($required_fields) eq 'ARRAY';
-        my ( @fields, %seen_field );
-        for my $raw_field (@$required_fields) {
-            Selecto::Error->throw( 'invalid_domain',
-                "detail action $id required field must be a field path",
-              )
-              if !defined($raw_field)
-              || ref($raw_field)
-              || "$raw_field" !~
-              /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-            my $field = "$raw_field";
-            next if $seen_field{$field}++;
-            my $resolved = eval { $domain->resolve($field) };
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id required field is not queryable",
-                { action => $id, field => $field },
-            ) unless $resolved;
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id required field cannot denormalize rows",
-                { action => $id, field => $field },
-              )
-              if grep { $_->cardinality eq 'many' }
-              @{ $resolved->{associations} // [] };
-            push @fields, $field;
-        }
-        my $payload = $action->{payload};
-        _object( $payload, "detail action $id payload" );
-        _reject_unknown( $payload, \%DETAIL_ACTION_PAYLOAD,
-            "detail action $id payload" );
-        if ( $type eq 'record_editor' ) {
-            my @unsupported = grep { exists $payload->{$_} } qw(
-              url_template target allow referrer_policy sandbox
-            );
-            Selecto::Error->throw(
-                'invalid_domain',
+                if ( defined( $action->{description} ) ) {
+                    $description = _required_string(
+                        $action->{description},
+                        "detail action $id description",
+                    );
+                }
+                my $capability;
+                if ( defined( $action->{capability} ) ) {
+                    $capability =
+                      _required_string( $action->{capability},
+                        "detail action $id capability",
+                      );
+                }
+                my $required_fields = $action->{required_fields} // [];
+                Selecto::Error->throw( 'invalid_domain',
+                    "detail action $id required_fields must be an array",
+                ) unless ref($required_fields) eq 'ARRAY';
+                my ( @fields, %seen_field );
+                my $required_errors = _collector() ? _collector()->count : 0;
+                for my $required_index ( 0 .. $#$required_fields ) {
+                    _validation(
+                        sub {
+                            my $raw_field = $required_fields->[$required_index];
+                            Selecto::Error->throw(
+                                'invalid_domain',
+"detail action $id required field must be a field path",
+                              )
+                              if !defined($raw_field)
+                              || ref($raw_field)
+                              || "$raw_field" !~
+/\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+                            my $field = "$raw_field";
+                            return if $seen_field{$field}++;
+                            my $resolved = eval { $domain->resolve($field) };
+                            Selecto::Error->throw(
+                                'unknown_field',
+"detail action $id required field is not queryable",
+                                { action => $id, field => $field },
+                            ) unless $resolved;
+                            Selecto::Error->throw(
+                                'invalid_domain',
+"detail action $id required field cannot denormalize rows",
+                                { action => $id, field => $field },
+                              )
+                              if grep { $_->cardinality eq 'many' }
+                              @{ $resolved->{associations} // [] };
+                            push @fields, $field;
+                        },
+                        [
+                            'detail_actions',  $id,
+                            'required_fields', $required_index
+                        ]
+                    );
+                }
+                return
+                  if _collector()
+                  && _collector()->count > $required_errors;
+                my $payload = $action->{payload};
+                _object( $payload, "detail action $id payload" );
+                _reject_unknown( $payload, \%DETAIL_ACTION_PAYLOAD,
+                    "detail action $id payload" );
+                if ( $type eq 'record_editor' ) {
+                    my @unsupported = grep { exists $payload->{$_} } qw(
+                      url_template target allow referrer_policy sandbox
+                    );
+                    Selecto::Error->throw(
+                        'invalid_domain',
 "detail action $id record editor payload contains unsupported settings",
-                { action => $id, settings => \@unsupported },
-            ) if @unsupported;
-            my $editor =
-              _identifier( $payload->{editor},
-                "detail action $id payload editor",
-              );
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id references an unknown editor",
-                { action => $id, editor => $editor },
-            ) unless exists( $domain->{editors}{$editor} );
-            my $target_field = _identifier(
-                $payload->{target_field} // $domain->primary_key,
-                "detail action $id payload target_field",
-            );
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id target_field is not a required field",
-                { action => $id, field => $target_field },
-            ) unless grep { $_ eq $target_field } @fields;
-            my $title =
-              defined( $payload->{title} )
-              ? _required_string( $payload->{title},
-                "detail action $id payload title" )
-              : $name;
-            my %required           = map { $_ => 1 } @fields;
-            my @title_placeholders = $title =~ /\{\{\s*([^}]+?)\s*\}\}/g;
+                        { action => $id, settings => \@unsupported },
+                    ) if @unsupported;
+                    my $editor =
+                      _identifier( $payload->{editor},
+                        "detail action $id payload editor",
+                      );
+                    return if _collector() && grep {
+                             @{ $_->{path} // [] } >= 2
+                          && $_->{path}[0] eq 'editors'
+                          && $_->{path}[1] eq $editor
+                    } @{ _collector()->errors };
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "detail action $id references an unknown editor",
+                        { action => $id, editor => $editor },
+                    ) unless exists( $domain->{editors}{$editor} );
+                    my $target_field = _identifier(
+                        $payload->{target_field} // $domain->primary_key,
+                        "detail action $id payload target_field",
+                    );
+                    Selecto::Error->throw(
+                        'invalid_domain',
+"detail action $id target_field is not a required field",
+                        { action => $id, field => $target_field },
+                    ) unless grep { $_ eq $target_field } @fields;
+                    my $title =
+                      defined( $payload->{title} )
+                      ? _required_string( $payload->{title},
+                        "detail action $id payload title" )
+                      : $name;
+                    my %required = map { $_ => 1 } @fields;
+                    my @title_placeholders =
+                      $title =~ /\{\{\s*([^}]+?)\s*\}\}/g;
 
-            for my $placeholder (@title_placeholders) {
-                Selecto::Error->throw(
-                    'invalid_domain',
+                    for my $placeholder (@title_placeholders) {
+                        Selecto::Error->throw(
+                            'invalid_domain',
 "detail action $id title placeholder is not a required field",
-                    { action => $id, field => $placeholder },
-                ) unless $required{$placeholder};
-            }
-            my $title_without_placeholders = $title;
-            $title_without_placeholders =~ s/\{\{\s*[^}]+?\s*\}\}//g;
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id title has malformed placeholders",
-                { action => $id },
-            ) if $title_without_placeholders =~ /[{}]/;
-            my $size =
-              defined( $payload->{size} )
-              ? lc _required_string( $payload->{size},
-                "detail action $id payload size" )
-              : 'lg';
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id editor size is not available",
-                { action => $id, size => $size },
-            ) unless $size =~ /\A(?:sm|md|lg|xl|full|third|fullscreen)\z/;
-            my $navigation_enabled =
-              exists( $payload->{navigation_enabled} )
-              ? $payload->{navigation_enabled}
-              : 1;
-            my $boolean = JSON::PP::is_bool($navigation_enabled)
-              || ( !ref($navigation_enabled)
-                && "$navigation_enabled" =~ /\A(?:0|1)\z/ );
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id navigation_enabled must be a boolean",
-                { action => $id },
-            ) unless $boolean;
-            $actions{$id} = {
-                name            => $name,
-                type            => $type,
-                required_fields => \@fields,
-                payload         => {
-                    editor             => $editor,
-                    target_field       => $target_field,
-                    title              => $title,
-                    size               => $size,
-                    navigation_enabled => $navigation_enabled ? 1 : 0,
-                },
-                (
-                    defined($description) ? ( description => $description ) : ()
-                ),
-                ( defined($capability) ? ( capability => $capability ) : () ),
-            };
-            next;
-        }
-        my $url_template = _required_string(
-            $payload->{url_template},
-            "detail action $id payload url_template",
-        );
-        my $url_safety = $url_template;
-        $url_safety =~ s/\{\{ *[A-Za-z_][A-Za-z0-9_.]* *\}\}/field/g;
-        Selecto::Error->throw(
-            'invalid_domain',
-            "detail action $id URL template is not safe",
-            { action => $id },
-          )
-          if $url_safety   =~ /[\x00-\x20\x7f\\]/
-          || $url_template =~ m{\A//}
-          || $url_template =~ /\A(?:javascript|data|vbscript):/i
-          || $url_template =~ /\A(?!https?:)[A-Za-z][A-Za-z0-9+.-]*:/i;
-        my %required     = map { $_ => 1 } @fields;
-        my @placeholders = $url_template =~ /\{\{\s*([^}]+?)\s*\}\}/g;
-        Selecto::Error->throw(
-            'invalid_domain',
-            "detail action $id URL template requires placeholders",
-            { action => $id },
-        ) unless @placeholders;
-
-        for my $placeholder (@placeholders) {
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id URL placeholder is not a required field",
-                { action => $id, field => $placeholder },
-            ) unless $required{$placeholder};
-        }
-        my $without_placeholders = $url_template;
-        $without_placeholders =~ s/\{\{\s*[^}]+?\s*\}\}//g;
-        Selecto::Error->throw(
-            'invalid_domain',
-            "detail action $id URL template has malformed placeholders",
-            { action => $id },
-        ) if $without_placeholders =~ /[{}]/;
-        my %normalized_payload = ( url_template => $url_template );
-        if ( $type eq 'external_link' ) {
-            for my $key (
-                qw(title size allow referrer_policy sandbox navigation_enabled))
-            {
+                            { action => $id, field => $placeholder },
+                        ) unless $required{$placeholder};
+                    }
+                    my $title_without_placeholders = $title;
+                    $title_without_placeholders =~ s/\{\{\s*[^}]+?\s*\}\}//g;
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "detail action $id title has malformed placeholders",
+                        { action => $id },
+                    ) if $title_without_placeholders =~ /[{}]/;
+                    my $size =
+                      defined( $payload->{size} )
+                      ? lc _required_string( $payload->{size},
+                        "detail action $id payload size" )
+                      : 'lg';
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "detail action $id editor size is not available",
+                        { action => $id, size => $size },
+                      )
+                      unless $size =~
+                      /\A(?:sm|md|lg|xl|full|third|fullscreen)\z/;
+                    my $navigation_enabled =
+                      exists( $payload->{navigation_enabled} )
+                      ? $payload->{navigation_enabled}
+                      : 1;
+                    my $boolean = JSON::PP::is_bool($navigation_enabled)
+                      || ( !ref($navigation_enabled)
+                        && "$navigation_enabled" =~ /\A(?:0|1)\z/ );
+                    Selecto::Error->throw(
+                        'invalid_domain',
+"detail action $id navigation_enabled must be a boolean",
+                        { action => $id },
+                    ) unless $boolean;
+                    $actions{$id} = {
+                        name            => $name,
+                        type            => $type,
+                        required_fields => \@fields,
+                        payload         => {
+                            editor             => $editor,
+                            target_field       => $target_field,
+                            title              => $title,
+                            size               => $size,
+                            navigation_enabled => $navigation_enabled ? 1 : 0,
+                        },
+                        (
+                            defined($description)
+                            ? ( description => $description )
+                            : ()
+                        ),
+                        (
+                            defined($capability) ? ( capability => $capability )
+                            : ()
+                        ),
+                    };
+                    return;
+                }
+                my $url_template = _required_string(
+                    $payload->{url_template},
+                    "detail action $id payload url_template",
+                );
+                my $url_safety = $url_template;
+                $url_safety =~ s/\{\{ *[A-Za-z_][A-Za-z0-9_.]* *\}\}/field/g;
                 Selecto::Error->throw(
                     'invalid_domain',
+                    "detail action $id URL template is not safe",
+                    { action => $id },
+                  )
+                  if $url_safety   =~ /[\x00-\x20\x7f\\]/
+                  || $url_template =~ m{\A//}
+                  || $url_template =~ /\A(?:javascript|data|vbscript):/i
+                  || $url_template =~ /\A(?!https?:)[A-Za-z][A-Za-z0-9+.-]*:/i;
+                my %required     = map { $_ => 1 } @fields;
+                my @placeholders = $url_template =~ /\{\{\s*([^}]+?)\s*\}\}/g;
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    "detail action $id URL template requires placeholders",
+                    { action => $id },
+                ) unless @placeholders;
+
+                for my $placeholder (@placeholders) {
+                    Selecto::Error->throw(
+                        'invalid_domain',
+"detail action $id URL placeholder is not a required field",
+                        { action => $id, field => $placeholder },
+                    ) unless $required{$placeholder};
+                }
+                my $without_placeholders = $url_template;
+                $without_placeholders =~ s/\{\{\s*[^}]+?\s*\}\}//g;
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    "detail action $id URL template has malformed placeholders",
+                    { action => $id },
+                ) if $without_placeholders =~ /[{}]/;
+                my %normalized_payload = ( url_template => $url_template );
+                if ( $type eq 'external_link' ) {
+                    for my $key (
+                        qw(title size allow referrer_policy sandbox navigation_enabled)
+                      )
+                    {
+                        Selecto::Error->throw(
+                            'invalid_domain',
 "detail action $id payload $key is only available for iframe_modal",
-                    { action => $id },
-                ) if exists $payload->{$key};
-            }
-            my $target =
-              defined( $payload->{target} )
-              ? _required_string( $payload->{target},
-                "detail action $id payload target" )
-              : '_self';
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id target is not available",
-                { action => $id, target => $target },
-            ) unless $target =~ /\A_(?:self|blank|parent|top)\z/;
-            $normalized_payload{target} = $target;
-        }
-        else {
-            Selecto::Error->throw(
-                'invalid_domain',
+                            { action => $id },
+                        ) if exists $payload->{$key};
+                    }
+                    my $target =
+                      defined( $payload->{target} )
+                      ? _required_string( $payload->{target},
+                        "detail action $id payload target" )
+                      : '_self';
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "detail action $id target is not available",
+                        { action => $id, target => $target },
+                    ) unless $target =~ /\A_(?:self|blank|parent|top)\z/;
+                    $normalized_payload{target} = $target;
+                }
+                else {
+                    Selecto::Error->throw(
+                        'invalid_domain',
 "detail action $id payload target is only available for external_link",
-                { action => $id },
-            ) if exists $payload->{target};
-            my $title =
-              defined( $payload->{title} )
-              ? _required_string( $payload->{title},
-                "detail action $id payload title" )
-              : $name;
-            my @title_placeholders = $title =~ /\{\{\s*([^}]+?)\s*\}\}/g;
-            for my $placeholder (@title_placeholders) {
-                Selecto::Error->throw(
-                    'invalid_domain',
+                        { action => $id },
+                    ) if exists $payload->{target};
+                    my $title =
+                      defined( $payload->{title} )
+                      ? _required_string( $payload->{title},
+                        "detail action $id payload title" )
+                      : $name;
+                    my @title_placeholders =
+                      $title =~ /\{\{\s*([^}]+?)\s*\}\}/g;
+                    for my $placeholder (@title_placeholders) {
+                        Selecto::Error->throw(
+                            'invalid_domain',
 "detail action $id title placeholder is not a required field",
-                    { action => $id, field => $placeholder },
-                ) unless $required{$placeholder};
-            }
-            my $title_without_placeholders = $title;
-            $title_without_placeholders =~ s/\{\{\s*[^}]+?\s*\}\}//g;
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id title has malformed placeholders",
-                { action => $id },
-            ) if $title_without_placeholders =~ /[{}]/;
-            my $size =
-              defined( $payload->{size} )
-              ? lc _required_string( $payload->{size},
-                "detail action $id payload size" )
-              : 'xl';
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id iframe size is not available",
-                { action => $id, size => $size },
-            ) unless $size =~ /\A(?:sm|md|lg|xl|full|third|fullscreen)\z/;
-            my $referrer_policy =
-              defined( $payload->{referrer_policy} )
-              ? lc _required_string(
-                $payload->{referrer_policy},
-                "detail action $id payload referrer_policy",
-              )
-              : 'strict-origin-when-cross-origin';
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id iframe referrer policy is not available",
-                { action => $id, referrer_policy => $referrer_policy },
-              )
-              unless $referrer_policy =~
+                            { action => $id, field => $placeholder },
+                        ) unless $required{$placeholder};
+                    }
+                    my $title_without_placeholders = $title;
+                    $title_without_placeholders =~ s/\{\{\s*[^}]+?\s*\}\}//g;
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "detail action $id title has malformed placeholders",
+                        { action => $id },
+                    ) if $title_without_placeholders =~ /[{}]/;
+                    my $size =
+                      defined( $payload->{size} )
+                      ? lc _required_string( $payload->{size},
+                        "detail action $id payload size" )
+                      : 'xl';
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "detail action $id iframe size is not available",
+                        { action => $id, size => $size },
+                      )
+                      unless $size =~
+                      /\A(?:sm|md|lg|xl|full|third|fullscreen)\z/;
+                    my $referrer_policy =
+                      defined( $payload->{referrer_policy} )
+                      ? lc _required_string(
+                        $payload->{referrer_policy},
+                        "detail action $id payload referrer_policy",
+                      )
+                      : 'strict-origin-when-cross-origin';
+                    Selecto::Error->throw(
+                        'invalid_domain',
+"detail action $id iframe referrer policy is not available",
+                        { action => $id, referrer_policy => $referrer_policy },
+                      )
+                      unless $referrer_policy =~
 /\A(?:no-referrer|no-referrer-when-downgrade|origin|origin-when-cross-origin|same-origin|strict-origin|strict-origin-when-cross-origin|unsafe-url)\z/;
-            my $navigation_enabled =
-              exists( $payload->{navigation_enabled} )
-              ? $payload->{navigation_enabled}
-              : 1;
-            my $boolean = JSON::PP::is_bool($navigation_enabled)
-              || ( !ref($navigation_enabled)
-                && "$navigation_enabled" =~ /\A(?:0|1)\z/ );
-            Selecto::Error->throw(
-                'invalid_domain',
-                "detail action $id navigation_enabled must be a boolean",
-                { action => $id },
-            ) unless $boolean;
-            $normalized_payload{title}           = $title;
-            $normalized_payload{size}            = $size;
-            $normalized_payload{referrer_policy} = $referrer_policy;
-            $normalized_payload{navigation_enabled} =
-              $navigation_enabled ? 1 : 0;
+                    my $navigation_enabled =
+                      exists( $payload->{navigation_enabled} )
+                      ? $payload->{navigation_enabled}
+                      : 1;
+                    my $boolean = JSON::PP::is_bool($navigation_enabled)
+                      || ( !ref($navigation_enabled)
+                        && "$navigation_enabled" =~ /\A(?:0|1)\z/ );
+                    Selecto::Error->throw(
+                        'invalid_domain',
+"detail action $id navigation_enabled must be a boolean",
+                        { action => $id },
+                    ) unless $boolean;
+                    $normalized_payload{title}           = $title;
+                    $normalized_payload{size}            = $size;
+                    $normalized_payload{referrer_policy} = $referrer_policy;
+                    $normalized_payload{navigation_enabled} =
+                      $navigation_enabled ? 1 : 0;
 
-            for my $key (qw(allow sandbox)) {
-                next unless exists $payload->{$key};
-                my $setting =
-                  _required_string( $payload->{$key},
-                    "detail action $id payload $key",
-                  );
-                Selecto::Error->throw(
-                    'invalid_domain',
-                    "detail action $id iframe $key contains unsafe characters",
-                    { action => $id },
-                ) if $setting =~ /[\x00-\x1f\x7f<>"'`]/;
-                $normalized_payload{$key} = $setting;
-            }
-        }
-        $actions{$id} = {
-            name            => $name,
-            type            => $type,
-            required_fields => \@fields,
-            payload         => \%normalized_payload,
-            ( defined($description) ? ( description => $description ) : () ),
-            ( defined($capability)  ? ( capability  => $capability )  : () ),
-        };
+                    for my $key (qw(allow sandbox)) {
+                        next unless exists $payload->{$key};
+                        my $setting =
+                          _required_string( $payload->{$key},
+                            "detail action $id payload $key",
+                          );
+                        Selecto::Error->throw(
+                            'invalid_domain',
+"detail action $id iframe $key contains unsafe characters",
+                            { action => $id },
+                        ) if $setting =~ /[\x00-\x1f\x7f<>"'`]/;
+                        $normalized_payload{$key} = $setting;
+                    }
+                }
+                $actions{$id} = {
+                    name            => $name,
+                    type            => $type,
+                    required_fields => \@fields,
+                    payload         => \%normalized_payload,
+                    (
+                        defined($description) ? ( description => $description )
+                        : ()
+                    ),
+                    (
+                        defined($capability) ? ( capability => $capability )
+                        : ()
+                    ),
+                };
+            },
+            [ 'detail_actions', $raw_id ]
+        );
     }
     return \%actions;
 }
@@ -3938,333 +4353,395 @@ sub _validate_editors {
     my %editors;
 
     for my $raw_id ( sort keys %$value ) {
-        my $id     = _identifier( $raw_id, 'editor' );
-        my $editor = $value->{$raw_id};
-        _object( $editor, "editor $id" );
-        _reject_unknown( $editor, \%EDITOR, "editor $id" );
-        Selecto::Error->throw(
-            'invalid_domain',
-            "editor $id requires an enabled update write operation",
-            { editor => $id },
-        ) unless ref($update) eq 'HASH' && $update->{enabled};
-        my $label =
-          _required_string( $editor->{label} // $id, "editor $id label" );
-        my $fields = $editor->{fields};
-        Selecto::Error->throw( 'invalid_domain',
-            "editor $id fields must be a non-empty array",
-        ) unless ref($fields) eq 'ARRAY' && @$fields;
-        my ( @normalized_fields, %seen );
+        _validation(
+            sub {
+                my $id     = _identifier( $raw_id, 'editor' );
+                my $editor = $value->{$raw_id};
+                _object( $editor, "editor $id" );
+                _reject_unknown( $editor, \%EDITOR, "editor $id" );
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    "editor $id requires an enabled update write operation",
+                    { editor => $id },
+                ) unless ref($update) eq 'HASH' && $update->{enabled};
+                my $label = _required_string( $editor->{label} // $id,
+                    "editor $id label" );
+                my $fields = $editor->{fields};
+                Selecto::Error->throw( 'invalid_domain',
+                    "editor $id fields must be a non-empty array",
+                ) unless ref($fields) eq 'ARRAY' && @$fields;
+                my ( @normalized_fields, %seen );
 
-        for my $index ( 0 .. $#$fields ) {
-            my $entry = $fields->[$index];
-            $entry = { field => $entry } if defined($entry) && !ref($entry);
-            _object( $entry, "editor $id field $index" );
-            _reject_unknown( $entry, \%EDITOR_FIELD,
-                "editor $id field $index" );
-            my $field = _required_string( $entry->{field}, "editor $id field" );
-            Selecto::Error->throw(
-                'invalid_domain',
-                "editor $id field path is invalid",
-                { editor => $id, field => $field },
-              )
-              unless $field =~
-              /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-            Selecto::Error->throw(
-                'invalid_domain',
-                "editor $id field is duplicated",
-                { editor => $id, field => $field },
-            ) if $seen{$field}++;
-            my $resolved = $domain->resolve($field);
-            Selecto::Error->throw(
-                'invalid_domain',
-                "editor $id field is not public",
-                { editor => $id, field => $field },
-            ) unless $domain->field_is_public($field);
-            my %normalized = ( field => $field );
+                for my $index ( 0 .. $#$fields ) {
+                    _validation(
+                        sub {
+                            my $entry = $fields->[$index];
+                            $entry = { field => $entry }
+                              if defined($entry) && !ref($entry);
+                            _object( $entry, "editor $id field $index" );
+                            _reject_unknown( $entry, \%EDITOR_FIELD,
+                                "editor $id field $index" );
+                            my $field = _required_string( $entry->{field},
+                                "editor $id field" );
+                            Selecto::Error->throw(
+                                'invalid_domain',
+                                "editor $id field path is invalid",
+                                { editor => $id, field => $field },
+                              )
+                              unless $field =~
+/\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+                            Selecto::Error->throw(
+                                'invalid_domain',
+                                "editor $id field is duplicated",
+                                { editor => $id, field => $field },
+                            ) if $seen{$field}++;
+                            my $resolved = $domain->resolve($field);
+                            Selecto::Error->throw(
+                                'invalid_domain',
+                                "editor $id field is not public",
+                                { editor => $id, field => $field },
+                            ) unless $domain->field_is_public($field);
+                            my %normalized = ( field => $field );
 
-            for my $key (qw(label placeholder help section)) {
-                $normalized{$key} =
-                  _required_string( $entry->{$key},
-                    "editor $id field $field $key",
-                  ) if exists $entry->{$key};
-            }
-            my $control =
-              exists( $entry->{control} )
-              ? lc _required_string( $entry->{control},
-                "editor $id field $field control" )
-              : '';
-            Selecto::Error->throw( 'invalid_domain',
-                "editor $id field $field control is not available",
-              )
-              if length($control)
-              && $control !~
+                            for my $key (qw(label placeholder help section)) {
+                                $normalized{$key} =
+                                  _required_string( $entry->{$key},
+                                    "editor $id field $field $key",
+                                  ) if exists $entry->{$key};
+                            }
+                            my $control =
+                              exists( $entry->{control} )
+                              ? lc _required_string( $entry->{control},
+                                "editor $id field $field control" )
+                              : '';
+                            Selecto::Error->throw(
+                                'invalid_domain',
+"editor $id field $field control is not available",
+                              )
+                              if length($control)
+                              && $control !~
 /\A(?:text|textarea|number|date|datetime-local|checkbox|select)\z/;
-            $normalized{control} = $control if length $control;
-            for my $key (qw(required nullable readonly)) {
-                next unless exists $entry->{$key};
-                my $setting = $entry->{$key};
-                my $boolean = JSON::PP::is_bool($setting)
-                  || ( !ref($setting) && "$setting" =~ /\A(?:0|1)\z/ );
-                Selecto::Error->throw( 'invalid_domain',
-                    "editor $id field $field $key must be a boolean",
-                ) unless $boolean;
-                $normalized{$key} = $setting ? 1 : 0;
-            }
-            Selecto::Error->throw(
-                'invalid_domain',
-                "editor $id field is not updatable",
-                { editor => $id, field => $field },
-              )
-              unless $normalized{readonly}
-              || !$resolved->{association}
-              && ref( $write_fields->{$field} ) eq 'HASH'
-              && $write_fields->{$field}{updatable};
-            Selecto::Error->throw(
-                'invalid_domain',
-                "editor $id readonly field cannot be required",
-                { editor => $id, field => $field },
-            ) if $normalized{readonly} && $normalized{required};
-            if ( exists $entry->{rows} ) {
-                my $rows = $entry->{rows};
-                Selecto::Error->throw( 'invalid_domain',
-                    "editor $id field $field rows must be from 2 to 20",
-                  )
-                  if ref($rows)
-                  || "$rows" !~ /\A\d+\z/
-                  || $rows < 2
-                  || $rows > 20;
-                $normalized{rows} = 0 + $rows;
-            }
-            if ( exists $entry->{options} ) {
-                my $options = $entry->{options};
-                Selecto::Error->throw(
-                    'invalid_domain',
-                    "editor $id field $field options must be a non-empty array",
-                ) unless ref($options) eq 'ARRAY' && @$options;
-                my @options;
-                for my $option (@$options) {
-                    _object( $option, "editor $id field $field option" );
-                    _reject_unknown(
-                        $option,
-                        { value => 1, label => 1 },
-                        "editor $id field $field option"
+                            $normalized{control} = $control if length $control;
+                            for my $key (qw(required nullable readonly)) {
+                                next unless exists $entry->{$key};
+                                my $setting = $entry->{$key};
+                                my $boolean = JSON::PP::is_bool($setting)
+                                  || ( defined($setting)
+                                    && !ref($setting)
+                                    && "$setting" =~ /\A(?:0|1)\z/ );
+                                Selecto::Error->throw(
+                                    'invalid_domain',
+"editor $id field $field $key must be a boolean",
+                                ) unless $boolean;
+                                $normalized{$key} = $setting ? 1 : 0;
+                            }
+                            Selecto::Error->throw(
+                                'invalid_domain',
+                                "editor $id field is not updatable",
+                                { editor => $id, field => $field },
+                              )
+                              unless $normalized{readonly}
+                              || !$resolved->{association}
+                              && ref( $write_fields->{$field} ) eq 'HASH'
+                              && $write_fields->{$field}{updatable};
+                            Selecto::Error->throw(
+                                'invalid_domain',
+                                "editor $id readonly field cannot be required",
+                                { editor => $id, field => $field },
+                              )
+                              if $normalized{readonly} && $normalized{required};
+                            if ( exists $entry->{rows} ) {
+                                my $rows = $entry->{rows};
+                                Selecto::Error->throw(
+                                    'invalid_domain',
+"editor $id field $field rows must be from 2 to 20",
+                                  )
+                                  if ref($rows)
+                                  || "$rows" !~ /\A\d+\z/
+                                  || $rows < 2
+                                  || $rows > 20;
+                                $normalized{rows} = 0 + $rows;
+                            }
+                            if ( exists $entry->{options} ) {
+                                my $options = $entry->{options};
+                                Selecto::Error->throw(
+                                    'invalid_domain',
+"editor $id field $field options must be a non-empty array",
+                                  )
+                                  unless ref($options) eq 'ARRAY' && @$options;
+                                my @options;
+                                for my $option (@$options) {
+                                    _object( $option,
+                                        "editor $id field $field option" );
+                                    _reject_unknown(
+                                        $option,
+                                        { value => 1, label => 1 },
+                                        "editor $id field $field option"
+                                    );
+                                    Selecto::Error->throw(
+                                        'invalid_domain',
+"editor $id field $field option value must be scalar",
+                                      )
+                                      if !exists( $option->{value} )
+                                      || ref( $option->{value} );
+                                    push @options,
+                                      {
+                                        value => $option->{value},
+                                        label => _required_string(
+                                            $option->{label},
+"editor $id field $field option label",
+                                        ),
+                                      };
+                                }
+                                $normalized{options} = \@options;
+                                $normalized{control} //= 'select';
+                            }
+                            push @normalized_fields, \%normalized;
+                        },
+                        [ 'editors', $id, 'fields', $index ]
                     );
-                    Selecto::Error->throw( 'invalid_domain',
-                        "editor $id field $field option value must be scalar",
-                      )
-                      if !exists( $option->{value} ) || ref( $option->{value} );
-                    push @options,
-                      {
-                        value => $option->{value},
-                        label => _required_string(
-                            $option->{label},
-                            "editor $id field $field option label",
-                        ),
-                      };
                 }
-                $normalized{options} = \@options;
-                $normalized{control} //= 'select';
-            }
-            push @normalized_fields, \%normalized;
-        }
-        my $editor_actions = $editor->{actions} // [];
-        Selecto::Error->throw( 'invalid_domain',
-            "editor $id actions must be an array",
-        ) unless ref($editor_actions) eq 'ARRAY';
-        my ( @normalized_actions, %seen_action );
-        for my $raw_action (@$editor_actions) {
-            my $action = _identifier( $raw_action, "editor $id action" );
-            next if $seen_action{$action}++;
-            Selecto::Error->throw(
-                'invalid_domain',
-                "editor $id action is not published",
-                { editor => $id, action => $action },
-            ) unless ref( $actions->{$action} ) eq 'HASH';
-            my $selection = $actions->{$action}{selection} // {};
-            Selecto::Error->throw(
-                'invalid_domain',
-                "editor $id action must accept a row target",
-                { editor => $id, action => $action },
-              )
-              if ref($selection) eq 'HASH'
-              && ( $selection->{mode} // 'rows' ) eq 'groups';
-            push @normalized_actions, $action;
-        }
-        my $editor_collections = $editor->{collections} // [];
-        Selecto::Error->throw( 'invalid_domain',
-            "editor $id collections must be an array",
-        ) unless ref($editor_collections) eq 'ARRAY';
-        my ( @normalized_collections, %seen_collection );
-        for my $index ( 0 .. $#$editor_collections ) {
-            my $collection = $editor_collections->[$index];
-            _object( $collection, "editor $id collection $index" );
-            _reject_unknown( $collection, \%EDITOR_COLLECTION,
-                "editor $id collection $index" );
-            my $collection_id =
-              _identifier( $collection->{id}, "editor $id collection", );
-            Selecto::Error->throw(
-                'invalid_domain',
-                "editor $id collection is duplicated",
-                { editor => $id, collection => $collection_id },
-            ) if $seen_collection{$collection_id}++;
-            my $collection_fields = $collection->{fields};
-            Selecto::Error->throw(
-                'invalid_domain',
+                my $editor_actions = $editor->{actions} // [];
+                Selecto::Error->throw( 'invalid_domain',
+                    "editor $id actions must be an array",
+                ) unless ref($editor_actions) eq 'ARRAY';
+                my ( @normalized_actions, %seen_action );
+                for my $raw_action (@$editor_actions) {
+                    my $action =
+                      _identifier( $raw_action, "editor $id action" );
+                    next if $seen_action{$action}++;
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "editor $id action is not published",
+                        { editor => $id, action => $action },
+                    ) unless ref( $actions->{$action} ) eq 'HASH';
+                    my $selection = $actions->{$action}{selection} // {};
+                    Selecto::Error->throw(
+                        'invalid_domain',
+                        "editor $id action must accept a row target",
+                        { editor => $id, action => $action },
+                      )
+                      if ref($selection) eq 'HASH'
+                      && ( $selection->{mode} // 'rows' ) eq 'groups';
+                    push @normalized_actions, $action;
+                }
+                my $editor_collections = $editor->{collections} // [];
+                Selecto::Error->throw( 'invalid_domain',
+                    "editor $id collections must be an array",
+                ) unless ref($editor_collections) eq 'ARRAY';
+                my ( @normalized_collections, %seen_collection );
+                for my $index ( 0 .. $#$editor_collections ) {
+                    _validation(
+                        sub {
+                            my $collection = $editor_collections->[$index];
+                            _object( $collection,
+                                "editor $id collection $index" );
+                            _reject_unknown( $collection, \%EDITOR_COLLECTION,
+                                "editor $id collection $index" );
+                            my $collection_id =
+                              _identifier( $collection->{id},
+                                "editor $id collection",
+                              );
+                            Selecto::Error->throw(
+                                'invalid_domain',
+                                "editor $id collection is duplicated",
+                                { editor => $id, collection => $collection_id },
+                            ) if $seen_collection{$collection_id}++;
+                            my $collection_fields = $collection->{fields};
+                            Selecto::Error->throw(
+                                'invalid_domain',
 "editor $id collection $collection_id fields must be a non-empty array",
-              )
-              unless ref($collection_fields) eq 'ARRAY' && @$collection_fields;
-            my ( @fields, $association_name );
+                              )
+                              unless ref($collection_fields) eq 'ARRAY'
+                              && @$collection_fields;
+                            my ( @fields, $association_name );
 
-            for my $field_index ( 0 .. $#$collection_fields ) {
-                my $field_spec = $collection_fields->[$field_index];
-                $field_spec = { field => $field_spec }
-                  if defined($field_spec) && !ref($field_spec);
-                _object( $field_spec,
-                    "editor $id collection $collection_id field $field_index" );
-                _reject_unknown( $field_spec, \%EDITOR_COLLECTION_FIELD,
-                    "editor $id collection $collection_id field $field_index",
-                );
-                my $path =
-                  _required_string( $field_spec->{field},
-                    "editor $id collection $collection_id field",
-                  );
-                my $resolved = $domain->resolve($path);
-                Selecto::Error->throw(
-                    'invalid_domain',
-                    "editor $id collection field is not public",
-                    {
-                        editor     => $id,
-                        collection => $collection_id,
-                        field      => $path
-                    },
-                ) unless $domain->field_is_public($path);
-                my $associations = $resolved->{associations};
-                Selecto::Error->throw(
-                    'invalid_domain',
+                            for my $field_index ( 0 .. $#$collection_fields ) {
+                                _validation(
+                                    sub {
+                                        my $field_spec =
+                                          $collection_fields->[$field_index];
+                                        $field_spec = { field => $field_spec }
+                                          if defined($field_spec)
+                                          && !ref($field_spec);
+                                        _object( $field_spec,
+"editor $id collection $collection_id field $field_index"
+                                        );
+                                        _reject_unknown(
+                                            $field_spec,
+                                            \%EDITOR_COLLECTION_FIELD,
+"editor $id collection $collection_id field $field_index",
+                                        );
+                                        my $path = _required_string(
+                                            $field_spec->{field},
+"editor $id collection $collection_id field",
+                                        );
+                                        my $resolved = $domain->resolve($path);
+                                        Selecto::Error->throw(
+                                            'invalid_domain',
+"editor $id collection field is not public",
+                                            {
+                                                editor     => $id,
+                                                collection => $collection_id,
+                                                field      => $path
+                                            },
+                                          )
+                                          unless $domain->field_is_public(
+                                            $path);
+                                        my $associations =
+                                          $resolved->{associations};
+                                        Selecto::Error->throw(
+                                            'invalid_domain',
 "editor $id collection field must belong to a to-many association",
-                    {
-                        editor     => $id,
-                        collection => $collection_id,
-                        field      => $path
-                    },
-                  )
-                  unless ref($associations) eq 'ARRAY'
-                  && @$associations
-                  && $associations->[0]->cardinality eq 'many';
-                my ($root_association) = split /\./, $path, 2;
-                $association_name //= $root_association;
-                Selecto::Error->throw(
-                    'invalid_domain',
-                    "editor $id collection fields must share one association",
-                    {
-                        editor     => $id,
-                        collection => $collection_id,
-                        field      => $path
-                    },
-                ) unless $association_name eq $root_association;
-                push @fields,
-                  {
-                    field => $path,
-                    (
-                        exists( $field_spec->{label} )
-                        ? (
-                            label => _required_string(
-                                $field_spec->{label},
+                                            {
+                                                editor     => $id,
+                                                collection => $collection_id,
+                                                field      => $path
+                                            },
+                                          )
+                                          unless ref($associations) eq 'ARRAY'
+                                          && @$associations
+                                          && $associations->[0]->cardinality eq
+                                          'many';
+                                        my ($root_association) = split /\./,
+                                          $path, 2;
+                                        $association_name //= $root_association;
+                                        Selecto::Error->throw(
+                                            'invalid_domain',
+"editor $id collection fields must share one association",
+                                            {
+                                                editor     => $id,
+                                                collection => $collection_id,
+                                                field      => $path
+                                            },
+                                          )
+                                          unless $association_name eq
+                                          $root_association;
+                                        push @fields,
+                                          {
+                                            field => $path,
+                                            (
+                                                exists( $field_spec->{label} )
+                                                ? (
+                                                    label => _required_string(
+                                                        $field_spec->{label},
 "editor $id collection $collection_id field label",
+                                                    ),
+                                                  )
+                                                : ()
+                                            ),
+                                          };
+                                    },
+                                    [
+                                        'editors',     $id,
+                                        'collections', $index,
+                                        'fields',      $field_index
+                                    ]
+                                );
+                            }
+                            my @orders;
+                            for my $order ( @{ $collection->{order_by} // [] } )
+                            {
+                                if ( ref($order) eq 'HASH' ) {
+                                    _reject_unknown(
+                                        $order,
+                                        { field => 1, direction => 1 },
+"editor $id collection $collection_id order",
+                                    );
+                                    $order =
+                                      [ $order->{field}, $order->{direction} ];
+                                }
+                                Selecto::Error->throw(
+                                    'invalid_domain',
+"editor $id collection $collection_id order_by entries must be arrays",
+                                  )
+                                  unless ref($order) eq 'ARRAY'
+                                  && @$order >= 1
+                                  && @$order <= 2;
+                                my $field = _required_string(
+                                    $order->[0],
+"editor $id collection $collection_id order field",
+                                );
+                                $domain->resolve($field);
+                                my ($root_association) = split /\./, $field, 2;
+                                Selecto::Error->throw(
+                                    'invalid_domain',
+"editor $id collection order must use its association",
+                                  )
+                                  unless $root_association eq $association_name;
+                                my $direction = lc( $order->[1] // 'asc' );
+                                Selecto::Error->throw(
+                                    'invalid_domain',
+"editor $id collection order direction must be asc or desc",
+                                  )
+                                  unless $direction eq 'asc'
+                                  || $direction eq 'desc';
+                                push @orders,
+                                  { field => $field, direction => $direction };
+                            }
+                            my $limit = $collection->{limit} // 50;
+                            Selecto::Error->throw(
+                                'invalid_domain',
+"editor $id collection $collection_id limit must be from 1 to 100",
+                              )
+                              if ref($limit)
+                              || "$limit" !~ /\A\d+\z/
+                              || $limit < 1
+                              || $limit > 100;
+                            push @normalized_collections,
+                              {
+                                id    => $collection_id,
+                                label => _required_string(
+                                    $collection->{label} // $collection_id,
+"editor $id collection $collection_id label",
+                                ),
+                                fields   => \@fields,
+                                order_by => \@orders,
+                                limit    => 0 + $limit,
+                                (
+                                    exists( $collection->{empty_label} )
+                                    ? (
+                                        empty_label => _required_string(
+                                            $collection->{empty_label},
+"editor $id collection $collection_id empty_label",
+                                        ),
+                                      )
+                                    : ()
+                                ),
+                              };
+                        },
+                        [ 'editors', $id, 'collections', $index ]
+                    );
+                }
+                $editors{$id} = {
+                    label       => $label,
+                    fields      => \@normalized_fields,
+                    actions     => \@normalized_actions,
+                    collections => \@normalized_collections,
+                    (
+                        exists( $editor->{description} )
+                        ? (
+                            description => _required_string(
+                                $editor->{description},
+                                "editor $id description"
                             ),
                           )
                         : ()
                     ),
-                  };
-            }
-            my @orders;
-            for my $order ( @{ $collection->{order_by} // [] } ) {
-                if ( ref($order) eq 'HASH' ) {
-                    _reject_unknown(
-                        $order,
-                        { field => 1, direction => 1 },
-                        "editor $id collection $collection_id order",
-                    );
-                    $order = [ $order->{field}, $order->{direction} ];
-                }
-                Selecto::Error->throw(
-                    'invalid_domain',
-"editor $id collection $collection_id order_by entries must be arrays",
-                  )
-                  unless ref($order) eq 'ARRAY' && @$order >= 1 && @$order <= 2;
-                my $field =
-                  _required_string( $order->[0],
-                    "editor $id collection $collection_id order field",
-                  );
-                $domain->resolve($field);
-                my ($root_association) = split /\./, $field, 2;
-                Selecto::Error->throw( 'invalid_domain',
-                    "editor $id collection order must use its association",
-                ) unless $root_association eq $association_name;
-                my $direction = lc( $order->[1] // 'asc' );
-                Selecto::Error->throw(
-                    'invalid_domain',
-                    "editor $id collection order direction must be asc or desc",
-                ) unless $direction eq 'asc' || $direction eq 'desc';
-                push @orders, { field => $field, direction => $direction };
-            }
-            my $limit = $collection->{limit} // 50;
-            Selecto::Error->throw(
-                'invalid_domain',
-"editor $id collection $collection_id limit must be from 1 to 100",
-              )
-              if ref($limit)
-              || "$limit" !~ /\A\d+\z/
-              || $limit < 1
-              || $limit > 100;
-            push @normalized_collections,
-              {
-                id    => $collection_id,
-                label => _required_string(
-                    $collection->{label} // $collection_id,
-                    "editor $id collection $collection_id label",
-                ),
-                fields   => \@fields,
-                order_by => \@orders,
-                limit    => 0 + $limit,
-                (
-                    exists( $collection->{empty_label} )
-                    ? (
-                        empty_label => _required_string(
-                            $collection->{empty_label},
-                            "editor $id collection $collection_id empty_label",
-                        ),
-                      )
-                    : ()
-                ),
-              };
-        }
-        $editors{$id} = {
-            label       => $label,
-            fields      => \@normalized_fields,
-            actions     => \@normalized_actions,
-            collections => \@normalized_collections,
-            (
-                exists( $editor->{description} )
-                ? (
-                    description => _required_string(
-                        $editor->{description},
-                        "editor $id description"
+                    (
+                        exists( $editor->{submit_label} )
+                        ? (
+                            submit_label => _required_string(
+                                $editor->{submit_label},
+                                "editor $id submit_label"
+                            ),
+                          )
+                        : ()
                     ),
-                  )
-                : ()
-            ),
-            (
-                exists( $editor->{submit_label} )
-                ? (
-                    submit_label => _required_string(
-                        $editor->{submit_label},
-                        "editor $id submit_label"
-                    ),
-                  )
-                : ()
-            ),
-        };
+                };
+            },
+            [ 'editors', $raw_id ]
+        );
     }
     return \%editors;
 }
@@ -4298,6 +4775,17 @@ sub _constant_predicates {
 sub _reject_unknown {
     my ( $value, $allowed, $location ) = @_;
     my @unknown = sort grep { !$allowed->{$_} } keys %$value;
+    if ( @unknown && _collector() ) {
+        my $path =
+            $location eq 'domain'           ? []
+          : $location eq 'source'           ? ['source']
+          : $location =~ /\Aschema (\w+)\z/ ? [ 'schemas', $1 ]
+          :                                   _collector()->path // [];
+        push @{ _collector()->errors },
+          map { { code => 'unknown_domain_key', path => [ @$path, $_ ] } }
+          @unknown;
+        return;
+    }
     Selecto::Error->throw(
         'unknown_domain_key',
         "unknown keys in $location",
@@ -4379,11 +4867,10 @@ sub _synonym_list {
         Selecto::Error->throw( 'invalid_domain',
             "$label entries cannot begin or end with a space or repeat one" )
           if "$synonym" =~ /\A | \z|  /;
-        Selecto::Error->throw( 'invalid_domain',
-            "$label repeats '$synonym'" )
+        Selecto::Error->throw( 'invalid_domain', "$label repeats '$synonym'" )
           if $seen{ _synonym_key($synonym) }++;
     }
-    return [ map {"$_"} @$value ];
+    return [ map { "$_" } @$value ];
 }
 
 # Every synonym names one thing: no two declarations in the domain's columns
@@ -4411,7 +4898,7 @@ sub _validate_synonyms {
             $owner{$key} = $where;
         }
     };
-    my $schemas = ref( $raw->{schemas} ) eq 'HASH' ? $raw->{schemas} : {};
+    my $schemas   = ref( $raw->{schemas} ) eq 'HASH' ? $raw->{schemas} : {};
     my @relations = (
         [ 'source', $raw->{source} ],
         map { [ "schema $_", $schemas->{$_} ] } sort keys %$schemas
@@ -4424,9 +4911,10 @@ sub _validate_synonyms {
         if ( ref($columns) eq 'HASH' ) {
             for my $field ( sort keys %$columns ) {
                 my $column = $columns->{$field};
-                $claim->( $column->{synonyms},
-                    $root ? "column $field" : "$label column $field" )
-                  if ref($column) eq 'HASH' && exists $column->{synonyms};
+                $claim->(
+                    $column->{synonyms},
+                    $root ? "column $field" : "$label column $field"
+                ) if ref($column) eq 'HASH' && exists $column->{synonyms};
             }
         }
         my $associations = $relation->{associations};
@@ -4437,7 +4925,7 @@ sub _validate_synonyms {
               unless ref($association) eq 'HASH'
               && exists $association->{synonyms};
             Selecto::Error->throw( 'invalid_domain',
-                "$label association $name: synonyms are available only on root associations"
+"$label association $name: synonyms are available only on root associations"
             ) unless $root;
             $claim->( $association->{synonyms}, "association $name" );
         }
@@ -4448,9 +4936,11 @@ sub _validate_synonyms {
         keys %{ $domain->fields },
         map {
             my $association = $_;
-            ( $association,
+            (
+                $association,
                 map { "$association.$_" }
-                  keys %{ $associations->{$association}->fields } )
+                  keys %{ $associations->{$association}->fields }
+            )
         } keys %$associations
       )
     {
@@ -5355,11 +5845,34 @@ refuses its writes with C<write_policy_missing>.
 
 =head1 CONSTRUCTORS
 
+=head2 check
+
+C<< Selecto::Domain->check($document, %options) >> returns the offline
+C<domain_check> 1.0.0 result. Input is JSON text as a decoded character string, or a plain hash.
+No UTF-8 byte detection or implicit decoding is performed: callers that read
+bytes must decode them first. This also applies to C<parse>. The CLI reads
+and strictly decodes UTF-8 file bytes itself. The result has
+C<valid>, C<domain>, C<schema_version>, C<errors>, C<warnings>, and C<fingerprint>
+only when valid (schema 1 uses null; schema 2 uses the public loaded
+fingerprint). Each finding has C<code>, C<severity>, C<path>, C<pointer>,
+C<message> and C<suggestion>. Independent findings are collected and sorted by
+path then code; failed prerequisites suppress dependent validation. The same
+load rules are used by C<parse>, whose ordinary first-exception API remains.
+
+C<adapter_config> optionally supplies static adapter DB-context declarations
+whose findings appear separately in C<adapter_errors>, relative to the configuration,
+and C<context>; no adapter connection is constructed. See C<docs/domain-check.md>
+and L<selecto-domain> for limits, warning semantics, and CLI exit statuses.
+
 =head2 parse
 
   my $domain = Selecto::Domain->parse($json_string_or_hashref, strict => 1);
 
-Parses and validates a domain document. Strict mode, the default, rejects
+Parses and validates a domain document. JSON text must be a decoded character
+string, including native Latin-1 character scalars; raw UTF-8 bytes are not
+auto-detected. All top-level parses enforce 16777216 UTF-8 text bytes,
+64 edges including scalar leaves, and 65536 UTF-8 bytes per string/object key.
+Strict mode, the default, rejects
 unknown keys at every level with C<unknown_domain_key>;
 C<< strict => 0 >> ignores them, except a top-level C<tenant> on a document that
 is not schema 2, which always refuses. Other problems throw C<invalid_domain> with

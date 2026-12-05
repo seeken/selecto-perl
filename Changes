@@ -10,12 +10,28 @@ Revision history for Selecto
       the database session zone. Sample CURRENT_DATE and zone once per read;
       preserve configured clocks and echo meta.timezone in success/JSON export
       envelopes. SQLite/UTC-only hosts and non-IANA session zones use UTC.
+    - Added offline Domain->check and selecto-domain check (domain_check 1.0.0),
+      bounded inputs, exhaustive independent findings and shared v2 admission.
     - Beta release. Install with the Selecto 0.6 family.
     - Bounded and row-revision symbolic reads pin their date before all
       compilations. JSON exports retain read-clock metadata, including
       guarded exports, and
       Explorer tokens reuse the host's accepted trusted instant conversion.
+    - Domain checks preserve JSON false, caller scalar kinds and nested v2 admission;
+      diagnostics use a scoped collector and bounded-memory traversal. CLI decodes
+      UTF-8 strictly and defines unreadable entries and adapter usage failures.
     [Breaking]
+    - Schema 2 load admission now refuses unresolved association keys,
+      conflicting write flags, explicitly writable redacted fields, unresolved
+      rule subject/related paths, and malformed extensions.catalog declarations.
+      These rules also apply to nested v2 write-relationship domains.
+      Detail-action required fields use unknown_field instead of invalid_domain.
+    - Every top-level Domain->parse now enforces 16777216 UTF-8 text bytes,
+      64 edges including scalar leaves, and 65536 UTF-8 bytes per string/key
+      (domain_input_too_large, domain_input_too_deep, domain_string_too_long).
+      JSON arguments are decoded character strings, as with the original parser.
+      Unsupported schema_version declarations refuse, including 99, "bogus",
+      "+01", "1.0", 1.5, true and string "2". Schema 1 check fingerprints are null.
     - Query builders compose instead of replacing (native builder contract
       1.0.0): repeated where/filter calls AND their predicates in call order,
       and repeated select calls append, keeping duplicates. Use replace_where,

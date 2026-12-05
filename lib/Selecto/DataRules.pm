@@ -1,6 +1,7 @@
 package Selecto::DataRules;
 use 5.034;
 use strict;
+use Selecto::Validation::Collector ();
 use warnings;
 no overloading;
 use B                        ();
@@ -230,6 +231,10 @@ sub _measure_proof_work {
     );
 }
 
+# Domain checks collect per-declaration failures; standalone rule parsing and
+# ordinary domain loading keep their original first-exception behavior.
+sub _validation_entry { Selecto::Validation::Collector->capture(@_) }
+
 sub parse {
     my ( $class, $raw, %options ) = @_;
     my $limits = $options{limits} // Selecto::Limits->new;
@@ -249,34 +254,43 @@ sub parse {
         }
       )
     {
-        _fail( 'invalid_data_rules_contract', 'definition id is invalid' )
-          unless _id($id);
-        my $entry = $raw->{definitions}{$id};
-        _hash( $entry, 'invalid_data_rules_contract', 'definition' );
-        _keys( $entry, [qw(version test message)], 'definition' );
-        if ( exists $entry->{message} ) {
-            my $message =
-              _hash( $entry->{message}, 'invalid_data_rules_contract',
-                'message' );
-            _keys( $message, [qw(key default)], 'message' );
-            _fail( 'invalid_data_rules_contract',
-                'message key must be nonempty text and default must be text' )
-              if exists( $message->{key} ) && ( !_id( $message->{key} )
-                || Selecto::RuleTest::kind( $message->{key} ) ne 'text' )
-              || exists( $message->{default} )
-              && (!defined( $message->{default} )
-                || ref( $message->{default} )
-                || Selecto::RuleTest::kind( $message->{default} ) ne 'text' );
-        }
-        $entry->{version} = _positive( $entry->{version} );
-        my $prepared = _test( $entry->{test}, $limits );
-        _canonical_aliases($entry->{test});
-        $definitions{$id} = {
-            version  => $entry->{version},
-            test     => $entry->{test},
-            message  => $entry->{message} // {},
-            prepared => $prepared
-        };
+        _validation_entry(
+            sub {
+                _fail( 'invalid_data_rules_contract',
+                    'definition id is invalid' )
+                  unless _id($id);
+                my $entry = $raw->{definitions}{$id};
+                _hash( $entry, 'invalid_data_rules_contract', 'definition' );
+                _keys( $entry, [qw(version test message)], 'definition' );
+                if ( exists $entry->{message} ) {
+                    my $message =
+                      _hash( $entry->{message}, 'invalid_data_rules_contract',
+                        'message' );
+                    _keys( $message, [qw(key default)], 'message' );
+                    _fail( 'invalid_data_rules_contract',
+'message key must be nonempty text and default must be text'
+                      )
+                      if exists( $message->{key} ) && ( !_id( $message->{key} )
+                        || Selecto::RuleTest::kind( $message->{key} ) ne
+                        'text' )
+                      || exists( $message->{default} )
+                      && (!defined( $message->{default} )
+                        || ref( $message->{default} )
+                        || Selecto::RuleTest::kind( $message->{default} ) ne
+                        'text' );
+                }
+                $entry->{version} = _positive( $entry->{version} );
+                my $prepared = _test( $entry->{test}, $limits );
+                _canonical_aliases( $entry->{test} );
+                $definitions{$id} = {
+                    version  => $entry->{version},
+                    test     => $entry->{test},
+                    message  => $entry->{message} // {},
+                    prepared => $prepared
+                };
+            },
+            [ 'rules', 'definitions', $id ]
+        );
     }
     for my $id (
         keys %{
@@ -287,37 +301,49 @@ sub parse {
         }
       )
     {
-        _fail( 'invalid_data_rules_contract', 'normalizer id is invalid' )
-          unless _id($id);
-        my $entry = $raw->{normalizers}{$id};
-        _hash( $entry, 'invalid_data_rules_contract', 'normalizer' );
-        _keys( $entry, [qw(version steps)], 'normalizer' );
-        $entry->{version} = _positive( $entry->{version} );
-        _fail( 'invalid_data_rules_contract', 'normalizer steps are invalid' )
-          unless ref( $entry->{steps} ) eq 'ARRAY' && @{ $entry->{steps} };
-        for my $step ( @{ $entry->{steps} } ) {
-            _hash( $step, 'invalid_data_rules_contract', 'normalizer step' );
-            _keys( $step, [qw(op profile)], 'normalizer step' );
-            my $ok = ( $step->{op} // '' ) eq 'text.trim'
-              && ( ( $step->{profile} // '' ) eq 'ascii_v1'
-                || ( $step->{profile} // '' ) eq 'ascii_whitespace_v1' );
-            $ok ||=
-              (      ( $step->{op} // '' ) eq 'text.uppercase'
-                  || ( $step->{op} // '' ) eq 'text.lowercase' )
-              && ( $step->{profile} // '' ) eq 'ascii_v1';
-            $ok ||= ( $step->{op} // '' ) eq 'text.nfc'
-              && ( $step->{profile} // '' ) eq 'unicode_nfc_v1';
-            $ok ||=
-              (      ( $step->{op} // '' ) eq 'text.line_endings'
-                  || ( $step->{op} // '' ) eq 'text.empty_to_null' )
-              && !exists( $step->{profile} );
-            _fail(
-                'invalid_data_rules_contract',
-                'normalizer step is unsupported'
-            ) unless $ok;
-        }
-        $normalizers{$id} =
-          { version => $entry->{version}, steps => $entry->{steps} };
+        _validation_entry(
+            sub {
+                _fail( 'invalid_data_rules_contract',
+                    'normalizer id is invalid' )
+                  unless _id($id);
+                my $entry = $raw->{normalizers}{$id};
+                _hash( $entry, 'invalid_data_rules_contract', 'normalizer' );
+                _keys( $entry, [qw(version steps)], 'normalizer' );
+                $entry->{version} = _positive( $entry->{version} );
+                _fail(
+                    'invalid_data_rules_contract',
+                    'normalizer steps are invalid'
+                  )
+                  unless ref( $entry->{steps} ) eq 'ARRAY'
+                  && @{ $entry->{steps} };
+                for my $step ( @{ $entry->{steps} } ) {
+                    _hash( $step, 'invalid_data_rules_contract',
+                        'normalizer step' );
+                    _keys( $step, [qw(op profile)], 'normalizer step' );
+                    my $ok = ( $step->{op} // '' ) eq 'text.trim'
+                      && ( ( $step->{profile} // '' ) eq 'ascii_v1'
+                        || ( $step->{profile} // '' ) eq
+                        'ascii_whitespace_v1' );
+                    $ok ||=
+                      (      ( $step->{op} // '' ) eq 'text.uppercase'
+                          || ( $step->{op} // '' ) eq 'text.lowercase' )
+                      && ( $step->{profile} // '' ) eq 'ascii_v1';
+                    $ok ||= ( $step->{op} // '' ) eq 'text.nfc'
+                      && ( $step->{profile} // '' ) eq 'unicode_nfc_v1';
+                    $ok ||=
+                      (      ( $step->{op} // '' ) eq 'text.line_endings'
+                          || ( $step->{op} // '' ) eq 'text.empty_to_null' )
+                      && !exists( $step->{profile} );
+                    _fail(
+                        'invalid_data_rules_contract',
+                        'normalizer step is unsupported'
+                    ) unless $ok;
+                }
+                $normalizers{$id} =
+                  { version => $entry->{version}, steps => $entry->{steps} };
+            },
+            [ 'rules', 'normalizers', $id ]
+        );
     }
     for my $id (
         keys %{
@@ -327,80 +353,104 @@ sub parse {
         }
       )
     {
-        _fail( 'invalid_data_rules_contract', 'binding id is invalid' )
-          unless _id($id);
-        my $entry = $raw->{bindings}{$id};
-        _hash( $entry, 'invalid_data_rules_contract', 'binding' );
-        _keys( $entry,
-            [qw(subject operations rule normalizer condition enforcement)],
-            'binding' );
-        _fail( 'invalid_data_rules_contract', 'invalid rule enforcement' )
-          if exists( $entry->{enforcement} )
-          && (!defined( $entry->{enforcement} )
-            || ref( $entry->{enforcement} )
-            || $entry->{enforcement} !~ /\A(?:required|advisory)\z/ );
-        my $condition =
-          exists( $entry->{condition} )
-          ? _test( $entry->{condition}, $limits )
-          : undef;
-        _canonical_aliases($entry->{condition}) if $condition;
-        my $subject = $entry->{subject};
-        _hash( $subject, 'invalid_data_rules_contract', 'subject' );
-        _keys( $subject, [qw(scope path action)], 'subject' );
-        my $scope = $subject->{scope} // '';
-        my $path  = _path( $subject->{path} );
-        my $action_ok =
-          defined( $subject->{action} ) && _id( $subject->{action} );
-        _fail( 'invalid_data_rules_contract', 'subject is invalid' )
-          unless $scope =~
-          /\A(?:input|action_input|candidate|transaction|evidence)\z/
-          && ( ( $scope eq 'action_input' ) == $action_ok );
-        my $rule = _ref( $entry->{rule} );
-        _fail( 'unresolved_rule_reference', 'rule reference does not resolve' )
-          unless exists( $definitions{ $rule->{id} } )
-          && "$definitions{$rule->{id}}{version}" eq "$rule->{version}";
-        my $ops = $entry->{operations} // [];
-        _fail( 'invalid_data_rules_contract', 'operations are invalid' )
-          unless ref($ops) eq 'ARRAY';
-        my %seen;
-        _fail( 'invalid_data_rules_contract', 'operations are invalid' )
-          if grep {
-                 !defined($_)
-              || !/\A(?:insert|update|delete|upsert)\z/
-              || $seen{$_}++
-          } @$ops;
-        my $normalizer;
-        if ( exists $entry->{normalizer} ) {
-            $normalizer = _ref( $entry->{normalizer} );
-            _fail( 'unresolved_rule_reference',
-                'normalizer reference does not resolve' )
-              unless exists( $normalizers{ $normalizer->{id} } )
-              && "$normalizers{$normalizer->{id}}{version}" eq
-              "$normalizer->{version}";
-        }
-        $bindings{$id} = {
-            enforcement => $entry->{enforcement} // 'required',
-            subject     => {
-                scope => $scope,
-                path  => $path,
-                (
-                    defined( $subject->{action} )
-                    ? ( action => $subject->{action} )
-                    : ()
-                )
-            },
-            operations => [@$ops],
-            rule       => $rule,
-            ( defined($normalizer) ? ( normalizer => $normalizer ) : () ),
-            (
-                defined($condition)
-                ? (
-                    condition          => $entry->{condition},
-                    prepared_condition => $condition
+        _validation_entry(
+            sub {
+                _fail( 'invalid_data_rules_contract', 'binding id is invalid' )
+                  unless _id($id);
+                my $entry = $raw->{bindings}{$id};
+                _hash( $entry, 'invalid_data_rules_contract', 'binding' );
+                _keys(
+                    $entry,
+                    [
+                        qw(subject operations rule normalizer condition enforcement)
+                    ],
+                    'binding'
+                );
+                _fail( 'invalid_data_rules_contract',
+                    'invalid rule enforcement' )
+                  if exists( $entry->{enforcement} )
+                  && (!defined( $entry->{enforcement} )
+                    || ref( $entry->{enforcement} )
+                    || $entry->{enforcement} !~ /\A(?:required|advisory)\z/ );
+                my $condition =
+                  exists( $entry->{condition} )
+                  ? _test( $entry->{condition}, $limits, 'condition' )
+                  : undef;
+                _canonical_aliases( $entry->{condition} ) if $condition;
+                my $subject = $entry->{subject};
+                _hash( $subject, 'invalid_data_rules_contract', 'subject' );
+                _keys( $subject, [qw(scope path action)], 'subject' );
+                my $scope = $subject->{scope} // '';
+                my $path  = _path( $subject->{path}, [ 'subject', 'path' ] );
+                my $action_ok =
+                  defined( $subject->{action} ) && _id( $subject->{action} );
+                _fail( 'invalid_data_rules_contract', 'subject is invalid' )
+                  unless $scope =~
+                  /\A(?:input|action_input|candidate|transaction|evidence)\z/
+                  && ( ( $scope eq 'action_input' ) == $action_ok );
+                my $rule = _ref( $entry->{rule} );
+                return
+                     if Selecto::Validation::Collector->current
+                  && exists( $raw->{definitions}{ $rule->{id} } )
+                  && !exists( $definitions{ $rule->{id} } );
+                _fail(
+                    'unresolved_rule_reference',
+                    'rule reference does not resolve'
                   )
-                : ()
-            )
-        };
+                  unless exists( $definitions{ $rule->{id} } )
+                  && "$definitions{$rule->{id}}{version}" eq "$rule->{version}";
+                my $ops = $entry->{operations} // [];
+                _fail( 'invalid_data_rules_contract', 'operations are invalid' )
+                  unless ref($ops) eq 'ARRAY';
+                my %seen;
+                _fail( 'invalid_data_rules_contract', 'operations are invalid' )
+                  if grep {
+                         !defined($_)
+                      || !/\A(?:insert|update|delete|upsert)\z/
+                      || $seen{$_}++
+                  } @$ops;
+                my $normalizer;
+                if ( exists $entry->{normalizer} ) {
+                    $normalizer = _ref( $entry->{normalizer} );
+                    return
+                         if Selecto::Validation::Collector->current
+                      && exists( $raw->{normalizers}{ $normalizer->{id} } )
+                      && !exists( $normalizers{ $normalizer->{id} } );
+                    _fail( 'unresolved_rule_reference',
+                        'normalizer reference does not resolve' )
+                      unless exists( $normalizers{ $normalizer->{id} } )
+                      && "$normalizers{$normalizer->{id}}{version}" eq
+                      "$normalizer->{version}";
+                }
+                $bindings{$id} = {
+                    enforcement => $entry->{enforcement} // 'required',
+                    subject     => {
+                        scope => $scope,
+                        path  => $path,
+                        (
+                            defined( $subject->{action} )
+                            ? ( action => $subject->{action} )
+                            : ()
+                        )
+                    },
+                    operations => [@$ops],
+                    rule       => $rule,
+                    (
+                        defined($normalizer) ? ( normalizer => $normalizer )
+                        : ()
+                    ),
+                    (
+                        defined($condition)
+                        ? (
+                            condition          => $entry->{condition},
+                            prepared_condition => $condition
+                          )
+                        : ()
+                    )
+                };
+            },
+            [ 'rules', 'bindings', $id ]
+        );
     }
     my %locations;
     for my $binding ( values %bindings ) {
@@ -559,8 +609,8 @@ sub _evaluate_request {
     # One pipeline per location, before any condition or predicate. Identical
     # pipelines shared by several bindings do not repeat transformations/work.
     my $unavailable = ( $stage eq 'transaction' || $stage eq 'evidence' )
-        && ( $request{authoritative_stage} // '' ) ne $stage;
-    unless ($test_only || $unavailable) {
+      && ( $request{authoritative_stage} // '' ) ne $stage;
+    unless ( $test_only || $unavailable ) {
         for my $id (@ids) {
             my $binding = $self->{bindings}{$id};
             next unless my $normalizer = $binding->{normalizer};
@@ -591,12 +641,12 @@ sub _evaluate_request {
     }
     my $resource;
     for my $id (@ids) {
-        my $binding     = $self->{bindings}{$id};
-        my $rule        = $binding->{rule};
-        my $definition  = $self->{definitions}{ $rule->{id} };
-        my $path        = $binding->{subject}{path};
-        my ( $value,       $present ) = _at( $normalized, $path );
-        my ( $disposition, $code )    = ( 'passed', undef );
+        my $binding    = $self->{bindings}{$id};
+        my $rule       = $binding->{rule};
+        my $definition = $self->{definitions}{ $rule->{id} };
+        my $path       = $binding->{subject}{path};
+        my ( $value, $present )    = _at( $normalized, $path );
+        my ( $disposition, $code ) = ( 'passed', undef );
         my $ok = eval {
 
             # Always admit every consumed branch, even when normalization or
@@ -605,7 +655,7 @@ sub _evaluate_request {
                 $value, $present, $limits, $normalized, $work );
             Selecto::RuleTest->preflight( $binding->{prepared_condition},
                 $value, $present, $limits, $normalized, $work )
-                if $binding->{prepared_condition};
+              if $binding->{prepared_condition};
             my $applies = 1;
             if ( $binding->{prepared_condition} ) {
                 ($applies) =
@@ -715,7 +765,10 @@ sub applicable_paths {
     ];
 }
 
-sub _test { Selecto::RuleTest->compile( $_[0], $_[1] ) }
+sub _test {
+    Selecto::RuleTest->compile( $_[0], $_[1], undef, undef,
+        [ $_[2] // 'test' ] );
+}
 
 sub _evaluate {
     my ( $t, $v, $present, $prepared, $limits, $work ) = @_;
@@ -775,7 +828,13 @@ sub _keys {
     _fail( 'unknown_rule_option', "unknown member in $l" )
       if grep { !$a{$_} } keys %$v;
 }
-sub _id { defined( $_[0] ) && !ref( $_[0] ) && Selecto::RuleTest::kind($_[0]) eq 'text' && length( $_[0] ) > 0 }
+
+sub _id {
+    defined( $_[0] )
+      && !ref( $_[0] )
+      && Selecto::RuleTest::kind( $_[0] ) eq 'text'
+      && length( $_[0] ) > 0;
+}
 
 sub _positive {
     my ($v) = @_;
@@ -808,16 +867,23 @@ sub _ref {
 }
 
 sub _path {
-    my $v = $_[0];
+    my ( $v, $location ) = @_;
+    if ( ref($v) eq 'ARRAY' ) {
+        for my $index ( 0 .. $#$v ) {
+            _fail(
+                'invalid_data_rules_contract',
+                'path element is invalid',
+                { relative_path => [ @{ $location // [] }, $index ] }
+              )
+              unless defined( $v->[$index] )
+              && !ref( $v->[$index] )
+              && Selecto::RuleTest::kind( $v->[$index] ) eq 'text'
+              && length( $v->[$index] );
+        }
+    }
     _fail( 'invalid_data_rules_contract', 'path is invalid' )
       unless ref $v eq 'ARRAY'
-      && @$v
-      && !grep {
-            !defined($_)
-          || ref($_)
-          || Selecto::RuleTest::kind($_) ne 'text'
-          || $_ eq ''
-      } @$v;
+      && @$v;
     [@$v];
 }
 
@@ -901,7 +967,8 @@ sub _outcome {
         disposition  => $disposition,
         code         => $code,
         message      => defined($code)
-        ? ( ($disposition eq 'failed' ? $message->{default} : undef) // $MESSAGES{$code} // 'rule failed' )
+        ? ( ( $disposition eq 'failed' ? $message->{default} : undef )
+              // $MESSAGES{$code} // 'rule failed' )
         : undef,
         message_key => $message->{key},
         details     => {}
@@ -927,17 +994,17 @@ sub _canonical_aliases {
     my ($t) = @_;
     $t->{type} = 'text' if $t->{op} eq 'type.is' && $t->{type} eq 'string';
     _canonical_aliases($_) for @{ $t->{rules} // [] };
-    _canonical_aliases($t->{$_}) for grep { exists $t->{$_} } qw(rule test);
+    _canonical_aliases( $t->{$_} ) for grep { exists $t->{$_} } qw(rule test);
 }
 
 sub _test_defaults {
     my ($test) = @_;
     my %t = %$test;
-    $t{rules} = [map { _test_defaults($_) } @{$t{rules}}] if $t{rules};
-    $t{$_} = _test_defaults($t{$_}) for grep {exists $t{$_}} qw(rule test);
-    $t{flags} //= [] if $t{op} eq 'text.pattern';
-    $t{unit} //= 'unicode_scalar' if $t{op} eq 'text.length';
-    if ($t{op} eq 'number.range') {
+    $t{rules} = [ map { _test_defaults($_) } @{ $t{rules} } ] if $t{rules};
+    $t{$_} = _test_defaults( $t{$_} ) for grep { exists $t{$_} } qw(rule test);
+    $t{flags} //= []               if $t{op} eq 'text.pattern';
+    $t{unit}  //= 'unicode_scalar' if $t{op} eq 'text.length';
+    if ( $t{op} eq 'number.range' ) {
         $t{include_min} //= JSON::PP::true;
         $t{include_max} //= JSON::PP::true;
     }
@@ -966,9 +1033,9 @@ sub _compiled_test {
     $t{rules} = [ map { _compiled_test($_) } @{ $t{rules} } ] if $t{rules};
     $t{rule}  = _compiled_test( $t{rule} )                    if $t{rule};
     $t{test}  = _compiled_test( $t{test} )                    if $t{test};
-    $t{flags} //= [] if $t{op} eq 'text.pattern';
-    $t{unit} //= 'unicode_scalar' if $t{op} eq 'text.length';
-    if ($t{op} eq 'number.range') {
+    $t{flags} //= []               if $t{op} eq 'text.pattern';
+    $t{unit}  //= 'unicode_scalar' if $t{op} eq 'text.length';
+    if ( $t{op} eq 'number.range' ) {
         $t{include_min} //= JSON::PP::true;
         $t{include_max} //= JSON::PP::true;
     }
@@ -1078,29 +1145,29 @@ sub fingerprint       { $_[0]->compiled->{fingerprint} }
 sub required_features { $_[0]->compiled->{required_features} }
 
 sub explain {
-    my ($self) = @_;
+    my ($self)     = @_;
     my $host_paths = $self->{host_persisted_paths} // {};
-    my $rows = [
+    my $rows       = [
         map {
-            my $id = $_;
-            my $b  = $self->{bindings}{$id};
-            my $d  = $self->{definitions}{ $b->{rule}{id} };
-            my $host_evaluated =
-              @{ $b->{subject}{path} }
+            my $id             = $_;
+            my $b              = $self->{bindings}{$id};
+            my $d              = $self->{definitions}{ $b->{rule}{id} };
+            my $host_evaluated = @{ $b->{subject}{path} }
               && $host_paths->{ $b->{subject}{path}[0] } ? 1 : 0;
             {
-                id                => $id,
-                path              => [ @{ $b->{subject}{path} } ],
-                stage             => $b->{subject}{scope},
-                operations        => [ @{ $b->{operations} } ],
-                enforcement       => $b->{enforcement},
-                test              => _test_defaults($d->{test}),
-                message           => $d->{message},
-                origin            => $self->{origins}{$id} // 'top-level',
+                id          => $id,
+                path        => [ @{ $b->{subject}{path} } ],
+                stage       => $b->{subject}{scope},
+                operations  => [ @{ $b->{operations} } ],
+                enforcement => $b->{enforcement},
+                test        => _test_defaults( $d->{test} ),
+                message     => $d->{message},
+                origin      => $self->{origins}{$id} // 'top-level',
                 ( $host_evaluated ? ( host_evaluated => JSON::PP::true ) : () ),
                 host_requirements => [
                     (
-                          $b->{subject}{scope} eq 'candidate' ? 'complete_candidate'
+                        $b->{subject}{scope} eq 'candidate'
+                        ? 'complete_candidate'
                         : $b->{subject}{scope} eq 'transaction'
                         ? 'authoritative_transaction'
                         : $b->{subject}{scope} eq 'evidence'

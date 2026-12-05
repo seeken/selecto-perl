@@ -3,6 +3,7 @@ package Selecto::QueryMember;
 use 5.034;
 use strict;
 use warnings;
+use Selecto::Validation::Collector ();
 use Scalar::Util        ();
 use Storable            qw(dclone);
 use Selecto::Error      ();
@@ -67,7 +68,12 @@ sub validate {
                   unless $report->{valid};
                 next;
             }
-            $class->_source( $domain, $group, $name, $specs->{$name} );
+            Selecto::Validation::Collector->capture(
+                sub {
+                    $class->_source( $domain, $group, $name, $specs->{$name} );
+                },
+                [ 'query_members', $group, $name ]
+            );
         }
     }
     return 1;
@@ -259,6 +265,7 @@ sub _source {
     }
     my $member_domain =
       _source_domain( $domain, $spec->{source}, $label, $tenant );
+    return if Selecto::Validation::Collector->current && !$member_domain;
     if ( $group eq 'subqueries' ) {
         _keys( $spec,
             [qw(source query columns on type join_id kind capability)],
@@ -405,8 +412,11 @@ sub _source_domain {
             source         => { %{ dclone($relation) }, associations => {} },
             schemas        => {},
             joins          => {},
-        }
+        },
+        _diagnostic_source_path => [ 'schemas', "$source" ]
     );
+    return if Selecto::Validation::Collector->current && !$member;
+
     if ( defined $domain->{_read_prefix} ) {
         $member =
           $member->_derive_metadata( _read_prefix => $domain->{_read_prefix} );

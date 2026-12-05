@@ -5,6 +5,7 @@ use ExtUtils::MakeMaker;
 
 WriteMakefile(
     NAME             => 'Selecto',
+    EXE_FILES        => ['bin/selecto-domain'],
     VERSION_FROM     => 'lib/Selecto.pm',
     ABSTRACT_FROM    => 'lib/Selecto.pm',
     AUTHOR           => 'Chris Rohlfs <seeken@gmail.com>',
