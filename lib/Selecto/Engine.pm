@@ -824,7 +824,15 @@ sub compile {
 }
 
 sub _compile_operation {
-    my ( $self, $query ) = @_;
+    my ( $self, $query, %options ) = @_;
+    Selecto::Error->throw('invalid_query', 'invalid compilation options')
+      if grep { $_ ne 'driver_values' } keys %options;
+    Selecto::Error->throw('invalid_query', 'driver_values must be a boolean')
+      if exists($options{driver_values})
+      && (!defined($options{driver_values}) || ref($options{driver_values})
+        || "$options{driver_values}" !~ /\A[01]\z/);
+    local $self->adapter->{_selecto_driver_values} = exists($options{driver_values})
+      ? $options{driver_values} : $self->adapter->{_selecto_driver_values};
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
 
@@ -5549,6 +5557,12 @@ Returns the L<Selecto::Statement> the adapter would execute for a query. Its
 SQL is for inspection: do not send it to the database yourself, see
 L<Selecto::Statement/DESCRIPTION>. Execute the statement through
 C<< $engine->adapter->execute_query >>, or use L</all> or L</stream>.
+
+C<< $engine->compile($query, driver_values => 1) >> keeps plain
+C<utc_datetime> projections and group keys in their native driver type, with
+their offset and fractional precision. Use this when a typed consumer owns
+instant normalization. Explicit calendar formats still use the effective
+timezone. Compile inside the read transaction after installing C<db_context>.
 
 =head2 projection_sum
 

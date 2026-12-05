@@ -63,8 +63,14 @@ my ($literal_where, $literal_params) = where_sql($engine{postgresql},
     Selecto::DateShortcut->expression('day', 'this_quarter', '2026-10-08'));
 unlike $literal_where, qr/CURRENT_DATE/, 'an explicit today binds literal dates';
 is_deeply $literal_params, ['2026-10-01', '2027-01-01'], 'for that day';
-my ($fallback_where, $fallback_params) = where_sql($engine{sqlite},
-    Selecto::DateShortcut->expression('day', 'this_quarter'));
+my ($fallback_where, $fallback_params);
+{
+    # UTC-only connections do not sample CURRENT_DATE under spec 4.10.0.
+    no warnings 'redefine';
+    local *Selecto::AsOf::_now = sub { '2026-03-16T12:00:00Z' };
+    ($fallback_where, $fallback_params) = where_sql($engine{sqlite},
+        Selecto::DateShortcut->expression('day', 'this_quarter'));
+}
 unlike $fallback_where, qr/CURRENT_DATE/, 'other adapters bind the server date';
 is_deeply $fallback_params, [Selecto::DateShortcut->bounds('this_quarter', '2026-03-16')], 'as before';
 ok !eval { Selecto::Expression->date_shortcut('day', 'fortnight'); 1 }, 'an unknown shortcut is refused';

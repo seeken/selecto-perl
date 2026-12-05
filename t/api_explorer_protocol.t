@@ -100,8 +100,13 @@ for my $case (@{$vectors->{cases}}) {
         # no success fields, bindings, paging or metadata are discarded.
         $body->{error}{message} = $case->{response}{error}{message}
             if $body->{error} && $case->{response}{error};
+        my $expected = $json->decode($json->encode($case->{response}));
+        # Spec 4.10.0 requires the effective zone on every success. These
+        # older advanced vectors omit it; this fixture runs on UTC SQLite.
+        $expected->{meta}{timezone} = $case->{request}{query}{timezone} // 'UTC'
+            if $case->{status} == 200;
         is $response->{status}, $case->{status}, 'exact status';
-        is_deeply $body, $case->{response}, 'exact response (illustrative error message excepted)';
+        is_deeply $body, $expected, 'exact response (illustrative error message excepted)';
     };
 }
 if (my $path = $ENV{SELECTO_EXPLORER_OBSERVATIONS}) {

@@ -96,6 +96,7 @@ sub render {
         ref($adapter),
         $adapter->dialect,
         $adapter->{_selecto_read_clock}{timezone} // '',
+        $adapter->{_selecto_driver_values} ? 1 : 0,
         $Selecto::VERSION // 'unloaded',
         $adapter->contract_version,
         (

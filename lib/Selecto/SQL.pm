@@ -134,7 +134,7 @@ sub read_clock {
     else {
         my $iana = ( $options{timezones} // $self->read_timezones ) eq 'iana';
         $zone = 'UTC';
-        if ( $iana || !defined $today ) {
+        if ( $iana ) {
             my $sql    = $self->_read_clock_sql($iana);
             my $sample = sub {
                 my @row;
@@ -526,6 +526,9 @@ sub _compile_single {
         # handles GROUPING before its dimension, unselected sort keys, and a
         # selected expression that contains a grouped expression.
         for my $group (@$groups) {
+            local $self->{_suppress_field_timezone} =
+              $self->{_suppress_field_timezone}
+              || ($self->{_selecto_driver_values} && _plain_instant_field($domain, $group));
             my $group_sql =
               $self->_compile_expression( $domain, $group, \@params );
             $self->{_group_expression_sql}
@@ -545,6 +548,11 @@ sub _compile_single {
         my $collection;
         my $expression_sql = do {
             local $self->{_selecto_collection_out} = \$collection;
+            # Typed consumers can request a plain instant's driver type and
+            # precision. Calendar formats still localize explicitly.
+            local $self->{_suppress_field_timezone} =
+              $self->{_suppress_field_timezone}
+              || ($self->{_selecto_driver_values} && _plain_instant_field($domain, $_));
             $self->_compile_selection_expression( $domain, $_, \@params,
                 \%compiled_selections, \%options, );
         };
@@ -639,6 +647,9 @@ sub _compile_single {
     my $group_sql = join(
         ', ',
         map {
+            local $self->{_suppress_field_timezone} =
+              $self->{_suppress_field_timezone}
+              || ($self->{_selecto_driver_values} && _plain_instant_field($domain, $_));
             my $key = _expression_key($_);
             $self->_reuses_parameter_identity
               && exists( $compiled_selections{$key} )
@@ -1140,6 +1151,16 @@ sub _compile_exists {
       . $self->quote_identifier("rrf${depth}_anchor") . ' '
       . $joins
       . ( defined($condition) ? " WHERE $condition" : '' ) . ')';
+}
+
+sub _plain_instant_field {
+    my ($domain, $expression) = @_;
+    return 0 unless $expression->kind eq 'field';
+    # Query-source fields are resolved by the compiler, rather than by the
+    # root domain catalogue. Let that normal admission path handle them.
+    local $@;
+    my $resolved = eval { $domain->resolve($expression->arguments->[0]) };
+    return $resolved && $resolved->{type} eq 'utc_datetime';
 }
 
 sub _compile_group_expression {

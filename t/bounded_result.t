@@ -145,10 +145,17 @@ subtest 'PostgreSQL per-parent bounded aggregation and transfer' => sub {
         fields=>{id=>'integer',label=>'string',amount=>'decimal'}),adapter=>Selecto->adapter(postgresql=>(temporary_relations => 1,dbh=>$dbh)));
     my $page=$page_engine->query->select('id','label','amount')->order_by('id');
     my @fetch_sizes;
+    my @direct_rows;
     {
         no warnings 'redefine';
         my $original=\&Selecto::PostgreSQL::stream_query;
         local *Selecto::PostgreSQL::stream_query=sub { my($self,$statement,%options)=@_; push @fetch_sizes,$options{fetch_size}; return $original->(@_) };
+        my $execute=\&Selecto::PostgreSQL::execute_query;
+        local *Selecto::PostgreSQL::execute_query=sub {
+            my ($self,$statement)=@_;
+            push @direct_rows, $statement->sql if $statement->sql =~ /selecto_transfer_overflow/;
+            return $execute->(@_);
+        };
         is_deeply(Selecto::BoundedQuery->all($page_engine,$page,max_rows=>1000)->{rows},$page_engine->all($page)->{rows},
             'batched bounded rows equal ordinary execution, in order, across fetches');
         is_deeply(Selecto::BoundedQuery->all($page_engine,$page->limit(50),max_rows=>50)->{rows},$page_engine->all($page->limit(50))->{rows},
@@ -158,7 +165,9 @@ subtest 'PostgreSQL per-parent bounded aggregation and transfer' => sub {
         assert_rejected(sub{Selecto::BoundedQuery->all($page_engine,$page,max_rows=>1000,limits=>Selecto::Limits->new(max_result_cell_bytes=>64))},
             'transfer guard still rejects an oversized cell inside a batch');
     }
-    is_deeply(\@fetch_sizes,[100,51,100,100],'fetch size is min(max_rows + 1, 100)');
+    is_deeply(\@fetch_sizes,[100,100,100],'larger bounded reads stream in batches of 100');
+    is scalar(@direct_rows),1,'small page executes directly inside the read clock transaction';
+    like $direct_rows[0],qr/LIMIT 51/,'direct page retains its cap plus one transfer guard';
     is $dbh->selectrow_array('SELECT 1'),1,'PG handle usable after batched bounded reads';
     my $sqlite=engine('sqlite',child_domain(),DBI->connect('dbi:SQLite:dbname=:memory:','','',{RaiseError=>1,PrintError=>0}));
     my $downgrade=assert_rejected(sub{Selecto::BoundedQuery->prepare($sqlite,$query)},

@@ -200,6 +200,13 @@ sub new ( $class, @args ) {
             _host_error('supports.timezones must be utc or iana')
               unless _string($value) && $value =~ /\A(?:utc|iana)\z/;
         }
+        elsif ( $name eq 'as_of_tokens' ) {
+            my %seen;
+            _host_error('supports.as_of_tokens must list supported tokens')
+              unless ref($value) eq 'ARRAY' && !grep {
+                !Selecto::AsOf->is_token($_) || $seen{$_}++
+              } @$value;
+        }
         else {
             _host_error("unknown supports flag $name")
               unless grep { $_ eq $name } @SUPPORT_FLAGS;
@@ -367,7 +374,7 @@ sub _openapi_response ( $self, $engine, $request ) {
         grouping_sets =>
           $list->( $list->( { type => 'integer', minimum => 0 } ) ),
         export => { type => [ 'object', 'null' ] },
-        as_of => Selecto::API::EngineHandler->_as_of_schema,
+        as_of => $self->_as_of_schema($supports),
         retarget => {
             type => 'string',
             enum => [
@@ -644,6 +651,14 @@ sub _public_segment ($self, $domain, $library, $name, $seen = undef) {
     return 1;
 }
 
+sub _as_of_schema ( $self, $supports ) {
+    my $schema = Selecto::API::EngineHandler->_as_of_schema;
+    my $tokens = $supports->{as_of_tokens} // [];
+    if (@$tokens) { $schema->{anyOf}[1]{enum} = [@$tokens] }
+    else { pop @{$schema->{anyOf}} }
+    return $schema;
+}
+
 sub _supports ( $self, $engine ) {
     my %supports = map { ( $_ => 1 ) } @SUPPORT_FLAGS;
     $supports{count_exact} = $self->count_exact ? 1 : 0;
@@ -666,9 +681,15 @@ sub _supports ( $self, $engine ) {
         elsif ( $name eq 'timezones' ) {
             $supports{timezones} = 'utc' if $overrides->{timezones} eq 'utc';
         }
-        else { $supports{$name} = $overrides->{$name} ? 1 : 0 }
+        elsif ( $name ne 'as_of_tokens' ) {
+            $supports{$name} = $overrides->{$name} ? 1 : 0;
+        }
     }
-    $supports{as_of_tokens} = Selecto::AsOf->tokens if $supports{as_of};
+    $supports{as_of_tokens} = [grep {
+        my $token = $_;
+        !exists($overrides->{as_of_tokens})
+          || grep { $_ eq $token } @{$overrides->{as_of_tokens}}
+    } @{Selecto::AsOf->tokens}] if $supports{as_of};
     return \%supports;
 }
 
@@ -863,10 +884,16 @@ sub _public_field ($entry) {
 # Transport-neutral admission and planning. No SQL is executed here. The
 # prepared value is request-local and contains the trusted engine; never cache it.
 sub prepare ( $self, $engine, $body ) {
-    return $self->_prepare($engine, {body => $body, content_type => 'application/json', accept => 'application/json'});
+    # Admission is connection-free. Resolve the execution clock only when the
+    # host enters its read transaction (which may install db_context first).
+    local $engine->adapter->{_selecto_clock_preflight} = 1;
+    my $prepared = $self->_prepare($engine, {body => $body, content_type => 'application/json', accept => 'application/json'});
+    $prepared->{clock_deferred} = 1;
+    $prepared->{clock_host} = bless {%$self}, ref($self);
+    return $prepared;
 }
 
-sub _query_response ( $self, $engine, $request ) {
+sub _query_response ( $self, $engine, $request, $deferred = 0 ) {
     if ($engine->adapter->can('_bounded_clock_scope_needed')
         && $engine->adapter->_bounded_clock_scope_needed) {
         {
@@ -875,10 +902,11 @@ sub _query_response ( $self, $engine, $request ) {
         }
         return $engine->adapter->_guarded_read(
             Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name),
-            sub { $self->_query_response($engine, $request) });
+            sub { $self->_query_response($engine, $request, $deferred) });
     }
 
-    return $self->execute_prepared($self->_prepare($engine, $request));
+    my $prepared = $self->_prepare($engine, $request);
+    return $deferred ? $self->_execute_prepared($prepared) : $self->execute_prepared($prepared);
 }
 
 sub _prepare ( $self, $engine, $request ) {
@@ -999,8 +1027,15 @@ sub _prepare ( $self, $engine, $request ) {
         request => $request, normalized_request => $normalized};
 }
 
-# Uses exactly the plan admitted by prepare; response bytes match HTTP.
+# Rebind a deferred clock inside execution; response bytes match HTTP. The
+# trusted handler configuration is the snapshot admitted by prepare.
 sub execute_prepared ( $self, $prepared ) {
+    return $prepared->{clock_host}->_query_response($prepared->{context}{engine}, $prepared->{request}, 1)
+      if $prepared->{clock_deferred};
+    return $self->_execute_prepared($prepared);
+}
+
+sub _execute_prepared ( $self, $prepared ) {
     my ($context, $plan, $format, $request) = @{$prepared}{qw(context plan format request)};
     my $engine = $context->{engine};
     my $features = $context->{features};
@@ -1060,6 +1095,9 @@ sub _check_supports ( $self, $context, $query ) {
     $unsupported->($_)
       for grep { exists $query->{$_} }
       qw(as_of retarget pivot subtotal_position);
+    _invalid()
+      if Selecto::AsOf->is_token($query->{as_of})
+      && !grep { $_ eq $query->{as_of} } @{$supports->{as_of_tokens} // []};
     $unsupported->('count_exact')
       if _string( $query->{count} ) && $query->{count} eq 'exact';
     $unsupported->('rollup')
