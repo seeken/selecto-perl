@@ -33,6 +33,10 @@ subtest 'UTC SQLite clock never samples SQL or rewrites stored instants' => sub 
         'UTC-only default uses one host instant without SQL';
     is_deeply $e->adapter->execute_query($e->compile($e->query->select('instant'), driver_values => 1))->{rows}, [[$instant]],
         'plain instant preserves offset and microseconds for typed consumers';
+    my $prepared = explorer()->prepare($e, {format => 'selecto.explorer-query', format_version => 1,
+        query => {select => ['id']}});
+    is $prepared->{normalized_request}{query}{timezone}, 'UTC',
+        'UTC-only admission retains its known effective zone';
     $dbh->disconnect;
 };
 
@@ -99,6 +103,8 @@ subtest 'Explorer admission defers its clock until the contextual read' => sub {
     my $p = $x->prepare($e, {format => 'selecto.explorer-query', format_version => 1,
         query => {select => ['id'], count => 'exact'}});
     is scalar(@samples), 0, 'prepare admits without a context or a database sample';
+    ok !exists($p->{normalized_request}{query}{timezone}),
+        'admission preserves an unresolved connection zone instead of fabricating UTC';
     my ($response, $transaction);
     $e->transaction(sub {
         $transaction = $dbh->selectrow_array('SELECT txid_current()');

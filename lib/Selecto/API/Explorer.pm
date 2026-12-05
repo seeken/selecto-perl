@@ -888,6 +888,12 @@ sub prepare ( $self, $engine, $body ) {
     # host enters its read transaction (which may install db_context first).
     local $engine->adapter->{_selecto_clock_preflight} = 1;
     my $prepared = $self->_prepare($engine, {body => $body, content_type => 'application/json', accept => 'application/json'});
+    # A validation clock is not a connection-default zone. Preserve omission
+    # so a client cannot turn that placeholder into an explicit UTC request.
+    delete $prepared->{normalized_request}{query}{timezone}
+      if $prepared->{context}{supports}{timezones} eq 'iana'
+      && !defined($body->{query}{timezone} // $self->default_timezone
+        // $engine->adapter->default_timezone);
     $prepared->{clock_deferred} = 1;
     $prepared->{clock_host} = bless {%$self}, ref($self);
     return $prepared;
