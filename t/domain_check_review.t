@@ -192,6 +192,29 @@ ok(
     'nested QueryMember source finding stays at submitted schema'
 );
 $doc = document();
+$doc->{joins} = { map { $_ => {} } qw(a a.b ab c d) };
+$doc->{default_selected}  = [ 'a.b.x', 'join.c.y', 'ab' ];
+$doc->{required_selected} = [ 7, 'd' ];
+is_deeply(
+    [
+        map  { $_->{path} }
+        grep { $_->{code} eq 'unused_join' }
+          @{ Selecto::Domain->check($doc)->{warnings} }
+    ],
+    [ [ 'joins', 'ab' ], [ 'joins', 'd' ] ],
+    'a join is used only by a selection under its dotted prefix'
+);
+$doc->{joins} = { map { ( "j$_" => {} ) } 1 .. 20_000 };
+$doc->{default_selected} = [ map {"x$_"} 1 .. 20_000 ];
+my $started = time;
+is(
+    scalar( grep { $_->{code} eq 'unused_join' }
+          @{ Selecto::Domain->check($doc)->{warnings} } ),
+    20_000,
+    'every join unused across a large selection'
+);
+cmp_ok( time - $started, '<', 20, 'unused joins are found without a pairwise scan' );
+$doc = document();
 $doc->{writes}{relationships}{children} = { domain => document() };
 $doc->{writes}{relationships}{children}{domain}{writes}{fields}{name} =
   { updatable => JSON::PP::true, immutable => JSON::PP::true };

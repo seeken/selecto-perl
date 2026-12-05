@@ -186,6 +186,19 @@ sub _hash  { ref( $_[0] ) eq 'HASH'  ? { %{ $_[0] } } : {} }
 sub _array { ref( $_[0] ) eq 'ARRAY' ? $_[0]          : [] }
 sub _name  { defined( $_[0] ) && !ref( $_[0] ) }
 
+# True when some string in the sorted list starts with the prefix: the first
+# string not below the prefix is the only candidate.
+sub _has_prefix {
+    my ( $sorted, $prefix ) = @_;
+    my ( $low, $high ) = ( 0, scalar @$sorted );
+    while ( $low < $high ) {
+        my $middle = int( ( $low + $high ) / 2 );
+        if   ( $sorted->[$middle] lt $prefix ) { $low  = $middle + 1 }
+        else                                   { $high = $middle }
+    }
+    return $low < @$sorted && index( $sorted->[$low], $prefix ) == 0;
+}
+
 # Schema 1's historical string "1" remains accepted; schema 2 requires the
 # number 2. Unsupported declarations have no validated schema version.
 sub version {
@@ -562,7 +575,9 @@ sub check {
         push @warnings,
           map { { code => 'unused_schema', path => [ 'schemas', $_ ] } }
           grep { !$used{$_} } sort keys %$schemas;
-        my @selected = (
+        # Names sharing a prefix are contiguous once sorted, so each join needs
+        # one binary search per prefix rather than a scan of every selection.
+        my @selected = sort grep { _name($_) } (
             @{ _array( $raw->{default_selected} ) },
             @{ _array( $raw->{required_selected} ) }
         );
@@ -571,11 +586,8 @@ sub check {
             { code => 'unused_join', path => [ 'joins', $join ] }
           }
           grep {
-            my $j = $_;
-            !grep {
-                _name($_)
-                  && ( index( $_, "$j." ) == 0 || index( $_, "join.$j." ) == 0 )
-            } @selected
+            !_has_prefix( \@selected, "$_." )
+              && !_has_prefix( \@selected, "join.$_." )
           } sort keys %{ _hash( $raw->{joins} ) };
     }
     my @adapter_errors =
