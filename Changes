@@ -1,6 +1,6 @@
 Revision history for Selecto
 
-0.6.0  2026-12-14
+0.6.0  Unreleased
     - Compare instant storage directly in predicates and ordering: convert
       local comparison bounds on the bound side, preserve numeric epochs,
       and reuse on's calendar engine for shortcut bounds in the effective
@@ -24,6 +24,10 @@ Revision history for Selecto
     - Domain checks preserve JSON false, caller scalar kinds and nested v2 admission;
       diagnostics use a scoped collector and bounded-memory traversal. CLI decodes
       UTF-8 strictly and defines unreadable entries and adapter usage failures.
+      Admit nested domains once, validate unused schemas and explicit null
+      registries/rules, require schema-1 child names, and report malformed
+      containers and unsafe schema-2 fingerprint integers as structured errors.
+      Large valid nested trees use the universal domain input budget.
     [Breaking]
     - Schema 2 load admission now refuses unresolved association keys,
       conflicting write flags, explicitly writable redacted fields, unresolved
