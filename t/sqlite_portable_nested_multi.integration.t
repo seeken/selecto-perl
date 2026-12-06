@@ -90,7 +90,6 @@ subtest 'portable modes, identity and validation precede SQL' => sub {
 };
 subtest 'deep native topology and ordered root input' => sub {
     my $deep=copy($raw);my $child=$deep->{writes}{relationships}{children}{domain};
-    delete $child->{name};
     $child->{writes}{relationships}{grandchildren}={cardinality=>'many',ownership=>'owned',writable=>JSON::PP::true,
         allowed_ops=>['insert'],child_key=>'child_id',identity_fields=>['id'],domain=>domain('grandchildren',[qw(id tenant_id child_id name)])};
     my $op=Selecto::Write::Operation->new($deep)->insert([['name','deep-root'],['children',[{name=>'deep-child',grandchildren=>[{name=>'deep-grand'}]}]]]);
@@ -140,7 +139,7 @@ subtest 'generated keys obey public returning policy' => sub {
         'deep none-policy graph really binds both generated ancestors';
 };
 subtest 'real cross-domain atomic Multi' => sub {
-    my $other=domain('others',[qw(id tenant_id name)]);delete $other->{name};my $host=engine($raw,$adapter);
+    my $other=domain('others',[qw(id tenant_id name)]);my $host=engine($raw,$adapter);
     my $multi=Selecto::Write::Multi->new->insert('parent',$raw,{name=>'multi-parent'})->insert('other',$other,{name=>'multi-other'});
     my $result=$multi->run($host);
     is_deeply [sort keys %$result],[qw(other parent)],'complete operation/result map';

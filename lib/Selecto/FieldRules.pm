@@ -357,7 +357,7 @@ sub lower {
           && $revision->{required};
     }
     my $rules_invalid =
-      defined( $raw->{rules} ) && ref( $raw->{rules} ) ne 'HASH';
+      exists( $raw->{rules} ) && ref( $raw->{rules} ) ne 'HASH';
     my $rules =
       !$rules_invalid && defined( $raw->{rules} )
       ? $raw->{rules}
@@ -384,6 +384,9 @@ sub lower {
     for my $action ( sort keys %$actions ) {
         _validation_entry(
             sub {
+                Selecto::Error->throw( 'invalid_domain',
+                    'action declaration must be an object', { path => [] } )
+                  unless ref( $actions->{$action} ) eq 'HASH';
                 my $inputs = $actions->{$action}{inputs} // {};
                 _object( $inputs, 'action inputs' );
                 push @locations, map {

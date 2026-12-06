@@ -14,7 +14,8 @@ use Digest::SHA  ();
 use Encode       ();
 use JSON::PP     ();
 use POSIX        ();
-use Scalar::Util qw(blessed reftype);
+use Scalar::Util qw(blessed reftype refaddr);
+use Selecto::Error ();
 
 my @SOURCES     = qw(trusted_context prefix filter payload);
 my %SOURCES     = map { $_ => 1 } @SOURCES;
@@ -39,7 +40,8 @@ sub _number {
     my ($value) = @_;
     if ( _is_integer($value) ) {
         die "integer outside the range JCS represents exactly\n"
-          if abs($value) > 2**53;
+          if $value > 9_007_199_254_740_992
+          || $value < -9_007_199_254_740_992;
         return "$value";
     }
     die "JCS has no representation for NaN or Infinity\n"
@@ -121,7 +123,91 @@ sub fingerprint {
     my ( $class, $document ) = @_;
     my %body = %$document;
     delete $body{domain_fingerprint};
-    return Digest::SHA::sha256_hex( Encode::encode_utf8( _jcs( \%body ) ) );
+    my $json = eval { _jcs( \%body ) };
+    Selecto::Error->throw( 'invalid_domain',
+        'domain fingerprint cannot represent submitted JSON',
+        { reason => 'domain_fingerprint_unrepresentable', path => [] } )
+      if $@;
+    return Digest::SHA::sha256_hex( Encode::encode_utf8($json) );
+}
+
+# Each local declaration is walked once. Propagate representability through
+# child domains so every schema-2 ancestor whose JCS body contains an invalid
+# value gets its own finding, without serializing every descendant subtree.
+sub fingerprint_errors {
+    my ( $class, $document ) = @_;
+    my ( @errors, %active, %domains );
+    my ( $plain, $domain );
+    $plain = sub {
+        my ($value) = @_;
+        return 0 unless defined($value);
+        my $class = ref($value);
+        return 0 if $class eq 'JSON::PP::Boolean'
+          || $class eq 'Types::Serialiser::Boolean'
+          || $class eq 'JSON::XS::Boolean';
+        # Do not ask host objects isa/is_bool or invoke their traversal hooks.
+        return 1 if defined blessed($value);
+        my $type = reftype($value);
+        if ( !defined $type ) {
+            return 0 unless _is_number($value);
+            return eval { _number($value); 1 } ? 0 : 1;
+        }
+        return 1 unless $type eq 'HASH' || $type eq 'ARRAY';
+        my $id = refaddr($value);
+        return 1 if $active{$id};
+        local $active{$id} = 1;
+        my $bad = 0;
+        if ($type eq 'HASH') {
+            $bad |= $plain->($_) for values %$value;
+        } else {
+            $bad |= $plain->($_) for @$value;
+        }
+        return $bad;
+    };
+    $domain = sub {
+        my ( $doc, $path ) = @_;
+        return $plain->($doc) unless ref($doc) eq 'HASH';
+        my $id = refaddr($doc);
+        return 1 if $domains{$id};
+        local $domains{$id} = 1;
+        my $local = _strip_nested_domains($doc);
+        my $v2 = $class->is_version_2($doc->{schema_version});
+        if ($v2 && exists $local->{domain_fingerprint}) {
+            $local = {%$local};
+            delete $local->{domain_fingerprint};
+        }
+        my $bad = $plain->($local);
+        my @entries;
+        if (ref($doc->{writes}) eq 'HASH'
+            && ref($doc->{writes}{relationships}) eq 'HASH') {
+            for my $name (keys %{$doc->{writes}{relationships}}) {
+                my $spec = $doc->{writes}{relationships}{$name};
+                push @entries, [$spec->{domain}, [@$path, 'writes', 'relationships', $name, 'domain']]
+                  if ref($spec) eq 'HASH' && exists $spec->{domain};
+            }
+        }
+        if (ref($doc->{source}) eq 'HASH'
+            && ref($doc->{source}{associations}) eq 'HASH') {
+            for my $name (keys %{$doc->{source}{associations}}) {
+                my $spec = $doc->{source}{associations}{$name};
+                push @entries, [$spec->{write}{domain}, [@$path, 'source', 'associations', $name, 'write', 'domain']]
+                  if ref($spec) eq 'HASH' && ref($spec->{write}) eq 'HASH'
+                  && exists $spec->{write}{domain};
+            }
+        }
+        $bad |= $domain->(@$_) for @entries;
+        push @errors, { code => 'domain_fingerprint_unrepresentable', path => $path }
+          if $bad && $v2;
+        # The local label is excluded from its own digest, but is JSON in
+        # any containing domain's body.
+        $bad |= $plain->($doc->{domain_fingerprint})
+          if $v2 && exists $doc->{domain_fingerprint};
+        return $bad;
+    };
+    $domain->($document, []);
+    undef $domain;
+    undef $plain;
+    return \@errors;
 }
 
 # ------------------------------------------------------------------ validation
@@ -172,6 +258,22 @@ sub validate {
     my $version = $document->{schema_version};
     $error->( 'invalid_schema_version', ['schema_version'] )
       unless $class->is_version_2($version);
+    # Shape errors remain independent of tenancy/column errors. In particular,
+    # unused registry entries must not escape admission just because no
+    # association constructs them.
+    my $source = $document->{source};
+    my $bad_shape = !exists( $document->{name} )
+      || ref($source) ne 'HASH'
+      || ( !exists( $source->{source_table} ) && !exists( $source->{table} ) );
+    for my $registry (qw(schemas joins writes actions)) {
+        next unless exists $document->{$registry};
+        my $entries = $document->{$registry};
+        $bad_shape = 1
+          if ref($entries) ne 'HASH'
+          || (($registry eq 'schemas' || $registry eq 'joins')
+              && grep { ref($_) ne 'HASH' } values %{ ref($entries) eq 'HASH' ? $entries : {} });
+    }
+    $error->( 'invalid_domain', [] ) if $bad_shape;
     for my $relation ( _relations($document) ) {
         my ( $path, $spec ) = @$relation;
         my $columns = $spec->{columns};
@@ -631,7 +733,8 @@ sub load_nested_domains {
             next;
         }
         my $probe = _strip_nested_domains($nested);
-        if (   !$class->is_version_2( $probe->{schema_version} )
+        if (   $options{write_contract}
+            && !$class->is_version_2( $probe->{schema_version} )
             && !exists( $probe->{name} )
             && ref( $probe->{source} ) eq 'HASH'
             && defined( $probe->{source}{source_table} )

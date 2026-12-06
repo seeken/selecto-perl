@@ -147,7 +147,7 @@ subtest 'native trusted authority and atomic references' => sub {
     isnt(error_code(sub{$engine->execute_batch($atomic,engines=>[$engine,$other])}),'ok','later native constraint failure is refused');
     is($dbh->selectrow_array('SELECT count(*) FROM items WHERE id=20'),0,'cross-domain later failure rolls back the first domain');
     $dbh->do('CREATE TABLE children(id INTEGER PRIMARY KEY,tenant_id TEXT,account_id INTEGER,name TEXT,parent_id INTEGER)');
-    my $child=raw_domain('children');delete $child->{name};
+    my $child=raw_domain('children');
     push @{$child->{source}{fields}},'parent_id';$child->{source}{columns}{parent_id}={type=>'integer'};
     $child->{writes}{fields}{parent_id}={insertable=>1};
     my $parent_raw=raw_domain('items');
@@ -160,7 +160,7 @@ subtest 'native trusted authority and atomic references' => sub {
     $zero->('nested context mismatch refuses before root prefix','foreign_key_source_mismatch',sub{$parent_engine->execute_graph($graph->(43))});
     is(error_code(sub{$parent_engine->execute_graph($graph->())}),'ok','nested actual domain inherits independently trusted context');
     is_deeply($dbh->selectall_arrayref('SELECT * FROM children'),[[30,'tenant-a',42,'child',30]],'native child receives exact context, tenant and actual parent binding');
-    ok(!exists($child->{name}),'native optional-name bridge leaves authored child domain unchanged');
+    is($child->{name},'Context authority','nested admission leaves the authored child name unchanged');
     for my $returning ([],['name']) {
         my $protected=raw_domain('items');
         my $protected_child=Selecto::Domain::QueryContract->copy_declaration($child);

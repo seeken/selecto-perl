@@ -22,7 +22,7 @@ sub domain {
 }
 sub composition {
     my ($mode)=@_;my $parent=domain('parents',[qw(id tenant_id name)]);
-    my $child=domain('children',[qw(id tenant_id parent_id name)]);delete $child->{name};
+    my $child=domain('children',[qw(id tenant_id parent_id name)]);
     $parent->{writes}{relationships}{children}={cardinality=>'many',ownership=>'composition',domain=>$child,
         child_key=>'parent_id',identity_fields=>['id'],write=>{modes=>[$mode],
             create=>JSON::PP::true,update=>JSON::PP::true,delete=>JSON::PP::true,

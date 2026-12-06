@@ -466,4 +466,236 @@ for my $bad_domain ( 5, undef ) {
         'load refuses branching tree leaf error' );
 }
 
+# Review regressions: full admission includes shapes that do not participate in
+# query construction, explicit nulls, and schema-1 required root declarations.
+sub signatures {
+    return [ map { +{ code => $_->{code}, path => $_->{path} } }
+          @{ $_[0]{errors} } ];
+}
+
+for my $version (1, 2) {
+    for my $registry (qw(schemas joins writes actions)) {
+        my $doc = nested_doc(sub {
+            $_[0]{schema_version} = $version;
+            $_[0]{source}{fields} = ['id'] if $version == 1;
+            $_[0]{$registry} = undef;
+        });
+        is_deeply(signatures(Selecto::Domain->check($doc)),
+            [{code => 'invalid_domain', path => [qw(writes relationships child domain)]}],
+            "schema $version explicitly null $registry registry refuses at D");
+        ok(!eval { Selecto::Domain->parse($doc); 1 },
+            "load refuses schema $version explicitly null $registry registry");
+    }
+    for my $case (
+        [ missing_name => sub { delete $_[0]{name} }, 'invalid_domain', [] ],
+        [ null_rules => sub { $_[0]{rules} = undef },
+            'invalid_data_rules_contract', ['rules'] ],
+        [ unused_scalar_schema => sub { $_[0]{schemas}{unused} = 5 },
+            'invalid_domain', [] ],
+        [ unused_null_type => sub {
+            $_[0]{schemas}{'a~/b'} = {
+                source_table => 'unused', fields => ['id'],
+                columns => { id => { type => undef, description => 'ID' } }
+            };
+            delete $_[0]{schemas}{'a~/b'}{fields} if $version == 2;
+        }, 'invalid_domain', [ 'schemas', 'a~/b', 'columns', 'id' ] ],
+        [ unused_unknown_key => sub {
+            $_[0]{schemas}{'a~/b'} = {
+                source_table => 'unused', fields => ['id'],
+                columns => { id => { type => 'integer', description => 'ID' } },
+                unexpected => 1
+            };
+            delete $_[0]{schemas}{'a~/b'}{fields} if $version == 2;
+        }, 'unknown_domain_key', [ 'schemas', 'a~/b', 'unexpected' ] ],
+      )
+    {
+        my ( $label, $mutate, $code, $path ) = @$case;
+        my $doc = nested_doc(sub {
+            $_[0]{schema_version} = $version;
+            $_[0]{source}{fields} = ['id'] if $version == 1;
+            $mutate->($_[0]);
+        });
+        my $result = Selecto::Domain->check($doc);
+        is_deeply( signatures($result),
+            [{ code => $code, path => [qw(writes relationships child domain), @$path] }],
+            "schema $version nested $label has the exact admission finding" );
+        ok( !eval { Selecto::Domain->parse($doc); 1 },
+            "load refuses schema $version nested $label" );
+    }
+}
+
+# A malformed v2 source and independent tenancy findings must coexist.
+{
+    my $doc = nested_doc(sub {
+        $_[0]{source} = [];
+        $_[0]{tenant} = { field => 'id' };
+    });
+    is_deeply( signatures(Selecto::Domain->check($doc)), [
+        { code => 'invalid_domain', path => [qw(writes relationships child domain)] },
+        { code => 'invalid_tenant_field', path => [qw(writes relationships child domain tenant field)] }
+    ], 'source shape does not suppress the independent static tenant finding' );
+}
+
+# Row metadata needs only its local relation. It must not start another nested
+# admission walk after the domain loader has already admitted those children.
+{
+    my $root = base_domain('Root');
+    my $cur = $root;
+    for my $depth (1 .. 7) {
+        $cur->{writes}{unique_keys} = {};
+        my $child = base_domain("Child$depth");
+        $cur->{writes}{relationships}{child}{domain} = $child;
+        $cur = $child;
+    }
+    my $original = \&Selecto::Domain::_parse;
+    for my $mode (qw(check parse)) {
+        my %visits;
+        {
+            no warnings 'redefine';
+            local *Selecto::Domain::_parse = sub {
+                my ( $class, $doc, %options ) = @_;
+                ++$visits{$doc->{name}}
+                  if ref($doc) eq 'HASH' && !$options{_schema_v2_admission};
+                return $original->(@_);
+            };
+            my $value = Selecto::Domain->$mode($root);
+            ok( $mode eq 'parse' || $value->{valid}, "$mode admits governed chain" );
+        }
+        is_deeply( \%visits, { map { $_ => 1 } ('Root', map { "Child$_" } 1 .. 7) },
+            "$mode processes every domain exactly once, including governed row metadata" );
+    }
+}
+
+# These formerly escaped the public load boundary as Perl dereference errors.
+{
+    for my $number (9_007_199_254_740_993, -9_007_199_254_740_993) {
+        for my $root_version (1, 2) {
+            my $doc = nested_doc(sub { $_[0]{extensions}{n} = $number });
+            $doc->{schema_version} = $root_version;
+            $doc->{source}{fields} = ['id'] if $root_version == 1;
+            my @paths = $root_version == 2 ? ([]) : ();
+            push @paths, [qw(writes relationships child domain)];
+            is_deeply(signatures(Selecto::Domain->check($doc)),
+                [map { +{code => 'domain_fingerprint_unrepresentable', path => $_} } @paths],
+                'unrepresentable integer marks exactly its containing schema-2 domains');
+            ok(!eval { Selecto::Domain->parse($doc); 1 },
+                'load refuses an unrepresentable nested fingerprint body');
+        }
+    }
+    my $doc = nested_doc(sub { $_[0]{extensions}{n} = 9_007_199_254_740_992 });
+    ok(Selecto::Domain->check($doc)->{valid}, 'the exact integer boundary remains representable');
+    my $fingerprint = Selecto::Domain::SchemaV2->fingerprint(
+        $doc->{writes}{relationships}{child}{domain});
+    $doc->{writes}{relationships}{child}{domain}{domain_fingerprint} = $fingerprint;
+    ok(Selecto::Domain->check($doc)->{valid}, 'nested declared fingerprint uses the complete authored body');
+    my $bad = nested_doc(sub { $_[0]{extensions}{n} = 9_007_199_254_740_993 });
+    $bad->{tenant} = 5;
+    ok(has_finding(Selecto::Domain->check($bad)->{errors}, 'invalid_tenant', ['tenant']),
+        'JCS refusal does not suppress independent shape findings');
+}
+
+for my $version (1, 3, 1.5, '2') {
+    for my $key (qw(fields columns)) {
+        for my $bad ({}, [], 5, 'bad', JSON::PP::true) {
+            next if ($key eq 'fields' && ref($bad) eq 'ARRAY')
+              || ($key eq 'columns' && ref($bad) eq 'HASH');
+            my $doc = base_domain('Malformed');
+            $doc->{schema_version} = $version;
+            $doc->{source}{fields} = ['id'];
+            $doc->{source}{$key} = $bad;
+            my $loaded = eval { Selecto::Domain->parse($doc) };
+            my $error = $@;
+            ok( !$loaded && Scalar::Util::blessed($error)
+                  && $error->isa('Selecto::Error'),
+                "malformed schema $version $key has a structured load refusal" );
+        }
+    }
+}
+for my $bad ([], 5, 'bad', JSON::PP::true) {
+    my $doc = base_domain('MalformedAction');
+    $doc->{actions}{submit} = $bad;
+    my $loaded = eval { Selecto::Domain->parse($doc) };
+    my $error = $@;
+    ok( !$loaded && Scalar::Util::blessed($error)
+          && $error->isa('Selecto::Error'),
+        'malformed action has a structured load refusal' );
+}
+
+# Swapping containers at each authored depth must return a result, and load
+# must either agree or throw its documented structured refusal.
+{
+    require Scalar::Util;
+    my $json = JSON::PP->new->canonical->allow_nonref;
+    my $root = base_domain('Root');
+    my $cur = $root;
+    for (1 .. 3) {
+        my $child = base_domain("Child$_");
+        $cur->{writes}{relationships}{child}{domain} = $child;
+        $cur = $child;
+    }
+    my @paths;
+    my $walk;
+    $walk = sub {
+        my ($node, $path) = @_;
+        push @paths, $path;
+        if (ref($node) eq 'HASH') {
+            $walk->($node->{$_}, [@$path, $_]) for sort keys %$node;
+        } elsif (ref($node) eq 'ARRAY') {
+            $walk->($node->[$_], [@$path, $_]) for 0 .. $#$node;
+        }
+    };
+    $walk->($root, []);
+    undef $walk;
+    my @bad;
+    for my $path (@paths) {
+        for my $swap ({}, [], undef, 5, 'bad', JSON::PP::true) {
+            my $doc = $json->decode($json->encode($root));
+            if (@$path) {
+                my $holder = $doc;
+                $holder = $holder->{$path->[$_]} for 0 .. $#$path - 1;
+                $holder->{$path->[-1]} = $swap;
+            } else { $doc = $swap }
+            my $text = $json->encode($doc);
+            my $result = eval { Selecto::Domain->check($text) };
+            my $crash = $@;
+            my $loaded = eval { Selecto::Domain->parse($text) };
+            my $error = $@;
+            push @bad, $path if $crash || !$result
+              || (!!$loaded != !!$result->{valid})
+              || ($error && !(Scalar::Util::blessed($error) && $error->isa('Selecto::Error')));
+        }
+    }
+    is_deeply( \@bad, [], 'all container/scalar swaps at every nested path are total and load agrees' );
+}
+
+{
+    my $doc = nested_doc(sub {
+        $_[0]{schemas}{"s$_"} = [] for 1 .. 20_000;
+    });
+    my $start = time;
+    my $result = Selecto::Domain->check($doc);
+    is_deeply( signatures($result),
+        [{ code => 'invalid_domain', path => [qw(writes relationships child domain)] }],
+        '20k malformed nested registry entries refuse at the domain root' );
+    cmp_ok(time - $start, '<', 10, '20k invalid shapes stay bounded');
+}
+
+{
+    my $build;
+    $build = sub {
+        my ($depth, $name) = @_;
+        my $doc = base_domain($name);
+        $doc->{writes}{relationships}{"b$_"}{domain} = $build->($depth - 1, "${name}_$_")
+          for $depth ? (1 .. 3) : ();
+        return $doc;
+    };
+    my $doc = $build->(6, 'Root');
+    undef $build;
+    my $started = time;
+    ok(Selecto::Domain->check($doc)->{valid},
+        '1093 valid nested domains do not consume one expression-sized copy budget');
+    ok(eval { Selecto::Domain->parse($doc); 1 }, 'load admits the same 1093-domain tree');
+    cmp_ok(time - $started, '<', 15, 'large branching check and load remain bounded');
+}
+
 done_testing;

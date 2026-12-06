@@ -658,6 +658,18 @@ sub _parse {
   # Domain schema 2 (certification specification 3.0): its rules first, then the
   # version 1 form the rest of this parser reads. The fingerprint is computed.
     require Selecto::Domain::SchemaV2;
+    unless ( $options{_nested} || $options{_schema_v2_admission} ) {
+        my $errors = Selecto::Domain::SchemaV2->fingerprint_errors($raw);
+        if (@$errors) {
+            if (my $collector = _collector()) {
+                push @{ $collector->errors }, @$errors;
+            } else {
+                Selecto::Error->throw( 'invalid_domain',
+                    'domain fingerprint cannot represent submitted JSON',
+                    { errors => $errors } );
+            }
+        }
+    }
     if ( Selecto::Domain::SchemaV2->is_version_2( $raw->{schema_version} ) ) {
         my $errors = Selecto::Domain::SchemaV2->validate(
             $raw, $options{_fingerprint_source}
@@ -695,6 +707,9 @@ sub _parse {
         return $domain;
     }
     require Selecto::Tenant::Context;
+    for my $registry (qw(schemas joins writes actions)) {
+        _object( $raw->{$registry}, $registry ) if exists $raw->{$registry};
+    }
     Selecto::Tenant::Context->boolean( $raw->{$_}, "domain $_" )
       for grep { defined $raw->{$_} } qw(tenant_required require_tenant);
     Selecto::Error->throw( 'invalid_tenant_context',
@@ -804,6 +819,7 @@ sub _parse {
 
 sub _clone_with_rules {
     my ($raw) = @_;
+    require Selecto::Domain::Check;
 
     # Preserve canonical rules, write validators and action values before
     # Storable sees them. Nested relationship domains are in the same write
@@ -811,9 +827,18 @@ sub _clone_with_rules {
     my %policy;
     for my $part (qw(rules writes actions)) {
         next unless exists $raw->{$part};
+        # writes contains whole nested domains, not one expression. The
+        # universal domain boundary already bounds that tree; expression-sized
+        # copy budgets would reject wide valid trees before child admission.
+        my $limits = $part eq 'writes'
+          ? Selecto::Limits->new(
+            max_expression_nodes => Selecto::Domain::Check::MAX_BYTES(),
+            max_state_bytes      => Selecto::Domain::Check::MAX_BYTES(),
+          )
+          : Selecto::Limits->new;
         $policy{$part} = Selecto::DataRules::_copy_plain(
             $raw->{$part},
-            Selecto::Limits->new,
+            $limits,
             $part eq 'rules'    ? 'invalid_data_rules_contract'
             : $part eq 'writes' ? 'invalid_write_contract'
             : 'invalid_action_contract',
@@ -878,7 +903,19 @@ sub _parse_canonical {
     my $joins   = $raw->{joins}   // {};
     _object( $schemas, 'schemas' );
     _object( $joins,   'joins' );
+    _object( $joins->{$_}, "join $_" ) for keys %$joins;
     _join_aliases($joins);
+    for my $id ( sort keys %$schemas ) {
+        _validation(
+            sub {
+                my $relation = $schemas->{$id};
+                _object( $relation, "schema $id" );
+                _reject_unknown( $relation, \%RELATION, "schema $id",
+                    [ 'schemas', $id ] ) if $strict;
+                _canonical_fields($relation);
+            }
+        );
+    }
     my $scope_tenant =
          ref( $raw->{writes} ) eq 'HASH'
       && ref( $raw->{writes}{scope} ) eq 'HASH'
@@ -963,7 +1000,8 @@ sub _parse_canonical {
     {
         require Selecto::Domain::WriteContract;
         my $errors =
-          Selecto::Domain::WriteContract->validate_row_metadata($raw);
+          Selecto::Domain::WriteContract->validate_row_metadata(
+            Selecto::Domain::SchemaV2::_strip_nested_domains($raw) );
         Selecto::Error->throw(
             'invalid_domain',
             'invalid governed row metadata',
@@ -1372,7 +1410,8 @@ sub _canonical_associations {
                   && exists $schemas->{$queryable};
                 my $target = $schemas->{$queryable};
                 _object( $target, "schema $queryable" );
-                _reject_unknown( $target, \%RELATION, "schema $queryable" )
+                _reject_unknown( $target, \%RELATION, "schema $queryable",
+                    [ 'schemas', $queryable ] )
                   if $strict;
                 my $join = _canonical_join( $joins, $path, $name );
                 _object( $join, "join $path" );
@@ -1927,6 +1966,9 @@ sub _canonical_fields {
                 my $column = $relation->{columns}{$field};
                 _object( $column, "column $field" );
                 _required_key( $column, 'type', "column $field" );
+                Selecto::Error->throw( 'invalid_domain',
+                    "column $field type must be a non-null scalar" )
+                  unless defined( $column->{type} ) && !ref( $column->{type} );
                 require Selecto::Analytics::UnitRegistry;
                 $column =
                   Selecto::Analytics::UnitRegistry->normalize_column_metadata(
@@ -2029,6 +2071,10 @@ sub _validate_computed_owner_key {
 
 sub _validate_computed_columns {
     my ( $source, $associations, $schemas ) = @_;
+    # Canonical field admission owns malformed containers. Computed checks
+    # cannot dereference them before that prerequisite has been established.
+    return unless ref( $source->{fields} ) eq 'ARRAY'
+      && ref( $source->{columns} ) eq 'HASH';
     my %predicate_dependencies;
     for my $field ( @{ $source->{fields} // [] } ) {
         next unless defined($field) && !ref($field);
@@ -4796,14 +4842,14 @@ sub _constant_predicates {
 }
 
 sub _reject_unknown {
-    my ( $value, $allowed, $location ) = @_;
+    my ( $value, $allowed, $location, $diagnostic_path ) = @_;
     my @unknown = sort grep { !$allowed->{$_} } keys %$value;
     if ( @unknown && _collector() ) {
-        my $path =
+        my $path = $diagnostic_path // (
             $location eq 'domain'           ? []
           : $location eq 'source'           ? ['source']
           : $location =~ /\Aschema (\w+)\z/ ? [ 'schemas', $1 ]
-          :                                   _collector()->path // [];
+          :                                   _collector()->path // [] );
         push @{ _collector()->errors },
           map { { code => 'unknown_domain_key', path => [ @$path, $_ ] } }
           @unknown;
