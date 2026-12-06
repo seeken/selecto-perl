@@ -1240,6 +1240,13 @@ sub _compile_timezone_sql {
       : "DATETIME($sql)";
 }
 
+sub _instant_operand {
+    my $instant = shift->SUPER::_instant_operand(@_);
+    # SQLite accepts offset-bearing timestamp text in stored UTC fields.
+    # Retain its UTC representation normalization; numeric epochs are raw.
+    return $instant && $instant->{type} eq 'epoch_datetime' ? $instant : undef;
+}
+
 sub _governed_dialect_field {
     my ( $self, $domain, $field ) = @_;
     Selecto::Error->throw( 'invalid_query',

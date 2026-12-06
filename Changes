@@ -1,6 +1,10 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Compare instant storage directly in predicates and ordering: convert
+      local comparison bounds on the bound side, preserve numeric epochs,
+      and reuse on's calendar engine for shortcut bounds in the effective
+      read zone. Preserve local projections, formats and grouping buckets.
     - Keep instant identity across DST folds and nested Explorer cells;
       start folded calendar days at their first midnight. Scope context and
       bounded clock sampling with the executing read/cursor, reuse snapshots

@@ -43,7 +43,7 @@ my $statement = $pg->compile($pg->query->select('id', $local->as('pickup'))
     ->where($E->gte('picked_up_at', '2026-09-21T04:00:00Z')));
 like $statement->sql, qr/TO_CHAR\(\("s0"\."picked_up_at" AT TIME ZONE \$\d+\), 'MM\/DD\/YYYY FMHH12:MI AM'\)/,
     'us_datetime shows the instant in the requested zone';
-is scalar(() = $statement->sql =~ /AT TIME ZONE/g), 2,
+is scalar(() = $statement->sql =~ /AT TIME ZONE/g), 1,
     'the filter still compares the stored instant';
 ok grep({ $_ eq 'America/New_York' } @{$statement->params}), 'the zone is bound, not interpolated';
 like $pg->compile($pg->query->select($E->datetime_format('delivered_on', 'us_date')->as('day')))->sql,

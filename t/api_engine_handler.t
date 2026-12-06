@@ -338,12 +338,12 @@ is $result->{offset}, 5, 'handler reports the effective offset';
 like $adapter->{last_statement}->sql, qr/"s0"\."tenant_id" = \$1/,
     'the engine required predicate survives API query construction';
 like $adapter->{last_statement}->sql,
-    qr/\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$4\) BETWEEN \$5 AND \$6/,
-    'epoch datetime filters use the domain-aware temporal expression';
+    qr/"s0"\."occurred_at" BETWEEN EXTRACT\(EPOCH FROM \(CAST\(\$4 AS TIMESTAMP\) AT TIME ZONE \$5\)\) AND EXTRACT\(EPOCH FROM \(CAST\(\$6 AS TIMESTAMP\) AT TIME ZONE \$7\)\)/,
+    'epoch datetime filters convert bound timestamps to epochs';
 like $adapter->{last_statement}->sql, qr/ORDER BY "s0"\."name" DESC/,
     'explicit ordering is compiled through the engine';
 is_deeply $adapter->{last_statement}->params,
-    [41, qw(A P), 'UTC', '2026-01-01', '2026-02-01'],
+    [41, qw(A P), '2026-01-01', 'UTC', '2026-02-01', 'UTC'],
     'all predicate values remain bound parameters';
 
 $result = $handler->query($engine, {
@@ -482,10 +482,10 @@ like $adapter->{last_statement}->sql,
     qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM'\)/,
     'the requested timezone governs formatted epoch fields';
 like $adapter->{last_statement}->sql,
-    qr/\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$3\) >= \$4/,
+    qr/"s0"\."occurred_at" >= EXTRACT\(EPOCH FROM \(CAST\(\$3 AS TIMESTAMP\) AT TIME ZONE \$4\)\)/,
     'the requested timezone also governs temporal filters';
 is_deeply $adapter->{last_statement}->params,
-    ['America/New_York', 41, 'America/New_York', '2026-09-01T00:00:00'],
+    ['America/New_York', 41, '2026-09-01T00:00:00', 'America/New_York'],
     'timezone names and filter values remain bound parameters';
 
 my $timezone_error = eval {
@@ -502,9 +502,9 @@ $handler->query($engine, {
     filters => [{field => 'occurred_at', op => 'date_shortcut', value => 'this_week'}],
 });
 like $adapter->{last_statement}->sql,
-    qr/AT TIME ZONE \$2\) >= \$3.*AT TIME ZONE \$4\) < \$5/,
+    qr/"s0"\."occurred_at" >= \$2.*"s0"\."occurred_at" < \$3/,
     'shortcuts compare in the sampled zone with bound calendar dates';
-is_deeply $adapter->{last_statement}->params, [41, 'UTC', '2026-03-16', 'UTC', '2026-03-23'],
+is_deeply $adapter->{last_statement}->params, [41, 1773619200, 1774224000],
     'the connection date and zone own the whole shortcut';
 $handler->query($engine, {select => ['id'], filters => [
     {field => 'occurred_at', op => 'date_shortcut', value => 'ytd_all_years'}]});

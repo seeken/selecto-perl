@@ -64,7 +64,7 @@ sub live_cases {
         'raw epoch selection matches stored instants across negative microseconds, DST gap/fold and NULL';
     my $filtered = $handler->query($engine, {%$request, filters => [{field => 'epoch', op => 'between',
         value => '2024-11-03T01:00:00', end => '2024-11-03T02:00:00'}]});
-    is_deeply [map {$_->[0]} @{$filtered->{rows}}], [3,4], 'epoch filters use local calendar values and preserve both fold instants';
+    is_deeply [map {$_->[0]} @{$filtered->{rows}}], [4], 'epoch local bounds resolve to one instant (standard-time fold occurrence)';
     my $objects = $handler->query($engine, {%$request, row_format => 'objects', select => [
         {field => 'epoch', alias => 'local_epoch'}, {field => 'instant', alias => 'local_instant'}]});
     is_deeply $objects->{rows}, [map {{id=>$_+1,local_epoch=>$expected[$_],local_instant=>$expected[$_]}} 0..$#expected],

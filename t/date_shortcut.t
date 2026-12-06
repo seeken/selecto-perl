@@ -49,15 +49,15 @@ for my $name (qw(postgresql duckdb)) {
     my ($where, $params) = where_sql($engine{$name},
         Selecto::DateShortcut->expression('at', 'this_quarter'));
     unlike $where, qr/CURRENT_DATE/, "$name binds its sampled date";
-    ok scalar(grep { $_ eq '2026-03-16' } @$params), "$name uses the connection date";
+    is_deeply $params, ['2026-01-01 00:00:00+00:00', '2026-04-01 00:00:00+00:00'], "$name derives quarter bounds from the connection date";
     my $implicit = $engine{$name}->compile($engine{$name}->query->select('id')->where(
         Selecto::DateShortcut->expression('epoch', 'this_week')));
     my $explicit = $engine{$name}->compile($engine{$name}->query->use_timezone('UTC')->select('id')->where(
         Selecto::DateShortcut->expression('epoch', 'this_week'))->as_of('2026-03-16'));
-    like $implicit->sql, qr/TO_TIMESTAMP/, "$name converts the epoch in the effective zone";
+    unlike $implicit->sql, qr/TO_TIMESTAMP|AT TIME ZONE/, "$name compares the raw epoch";
     ($where, $params) = where_sql($engine{$name}, Selecto::DateShortcut->expression('at', 'yesterday'),
-        $engine{$name}->query->use_timezone('America/Vancouver'));
-    ok scalar(grep { $_ eq 'America/Vancouver' } @$params), "$name explicit zone wins";
+        $engine{$name}->query->use_timezone('America/Vancouver')->as_of('2026-03-16'));
+    is_deeply $params, ['2026-03-15 07:00:00+00:00', '2026-03-16 07:00:00+00:00'], "$name explicit zone sets the bound instants";
 }
 my ($literal_where, $literal_params) = where_sql($engine{postgresql},
     Selecto::DateShortcut->expression('day', 'this_quarter', '2026-10-08'));

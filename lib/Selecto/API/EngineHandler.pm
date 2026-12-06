@@ -2586,8 +2586,11 @@ sub _query_filter_expression ( $self, $filter, $operator, $definition,
             { value => $shortcut }
         ) unless Selecto::DateShortcut->valid($shortcut);
 
-        # A trusted today binds the shortcut's bounds; instants are measured
-        # in the explorer zone.
+        # Keep absolute instant periods intact until the adapter can reuse
+        # on's gap/fold boundaries with this read's already pinned clock.
+        return Selecto::Expression->date_shortcut($operand, $shortcut)
+          if ($definition->{type} // '') =~ /\A(?:utc_datetime|epoch_datetime)\z/
+          && Selecto::DateShortcut->terms($shortcut)->{kind} eq 'range';
         return Selecto::DateShortcut->expression( $operand, $shortcut,
             $self->today );
     }

@@ -918,9 +918,9 @@ like $epoch_statement->sql,
     qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS "month"/,
     'epoch datetime fields format through PostgreSQL timestamps';
 like $epoch_statement->sql,
-    qr/\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$2\) >= \$3/,
-    'epoch datetime filters compare against a timestamp expression';
-is_deeply $epoch_statement->params, ['UTC', 'UTC', '2026-08-01T00:00'],
+    qr/"s0"\."occurred_at" >= EXTRACT\(EPOCH FROM \(CAST\(\$2 AS TIMESTAMP\) AT TIME ZONE \$3\)\)/,
+    'epoch datetime filters compare raw storage to converted bounds';
+is_deeply $epoch_statement->params, ['UTC', '2026-08-01T00:00', 'UTC'],
     'epoch datetime filter values remain bound parameters';
 
 my $epoch_iso_statement = $epoch_engine->compile(

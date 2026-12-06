@@ -435,6 +435,7 @@ sub _compile_single {
     }
     local $self->{_root_alias}  = $options{root_alias} // 's0';
     local $self->{_tenant_root} = $domain;
+    local $self->{_selecto_order_grouped} = 0;
     local $self->{_timezone}    = $query->timezone
       // $self->{_selecto_read_clock}{timezone};
     local $self->{_read_prefix} = $domain->{_read_prefix};
@@ -627,7 +628,7 @@ sub _compile_single {
             $_->{outer},
             $_->{exact}
           )
-          : $self->_compile_expression( $domain, $_->[0], \@params ) . ' = '
+          : $self->_compile_storage_operand( $domain, $_->[0], \@params ) . ' = '
           . $_->[1]
     } @{ $options{correlations} // [] };
     if (@predicates) {
@@ -685,6 +686,7 @@ sub _compile_single {
         }
     }
     my $orders = $query->orders;
+    local $self->{_selecto_order_grouped} = @$groups ? 1 : 0;
     if ( $query->grouping_mode ne 'plain' && @$orders ) {
         my $single_grouping_position =
           _single_rollup_grouping_position( $selections, $groups,
@@ -758,16 +760,17 @@ sub _compile_single {
                 my $direction = uc( $_->[1] );
                 my $expression_sql =
                      @$groups
+                  && !$self->_instant_operand( $domain, $_->[0] )
                   && $self->_reuses_parameter_identity
                   && exists( $compiled_selections{$key} )
                   ? $compiled_selections{$key}
-                  : $self->_compile_expression( $domain, $_->[0], \@params );
+                  : $self->_compile_order_expression( $domain, $_->[0], \@params );
 
                # Anonymous parameters bind by occurrence: the NULL-placement key
                # compiles the expression again rather than repeating its SQL.
                 $self->_null_ordered_terms
                   ? "($expression_sql IS NULL) $direction, "
-                  . $self->_compile_expression( $domain, $_->[0], \@params )
+                  . $self->_compile_order_expression( $domain, $_->[0], \@params )
                   . " $direction"
                   : "$expression_sql $direction";
             } @$orders
@@ -1166,6 +1169,115 @@ sub _plain_instant_field {
 sub _compile_group_expression {
     my ( $self, $domain, $expression, $params ) = @_;
     return $self->_compile_expression( $domain, $expression, $params );
+}
+
+# Instant predicates and ordering use storage identity. Formats and buckets
+# still go through the ordinary renderer, since their keys are local values.
+sub _instant_operand {
+    my ( $self, $domain, $expression ) = @_;
+    return unless blessed($expression);
+    $expression = $expression->arguments->[0]
+      if $expression->kind =~ /\A(?:min|max)\z/;
+    my $epoch = $expression->kind eq 'epoch_datetime';
+    $expression = $expression->arguments->[0] if $epoch;
+    return unless $expression->kind eq 'field';
+    my $path = $expression->arguments->[0];
+    # Query-source columns have their own admission/rendering path.
+    local $@;
+    my $resolved = eval { $domain->resolve($path) };
+    return unless $resolved;
+    my $type = $resolved->{type} // '';
+    return unless $type =~ /\A(?:utc_datetime|epoch_datetime)\z/;
+    return if $epoch && $type ne 'epoch_datetime';
+    return { type => $type, storage => $domain->field_storage($path) };
+}
+
+sub _compile_storage_operand {
+    my ( $self, $domain, $expression, $params ) = @_;
+    my $instant = $self->_instant_operand( $domain, $expression );
+    local $self->{_selecto_on_raw} = $self->{_selecto_on_raw} || $instant;
+    my $operand = $instant && $expression->kind eq 'epoch_datetime'
+      ? $expression->arguments->[0] : $expression;
+    return $self->_compile_expression( $domain, $operand, $params );
+}
+
+sub _compile_order_expression {
+    my ( $self, $domain, $expression, $params ) = @_;
+    my $sql = $self->_compile_storage_operand( $domain, $expression, $params );
+    # A local group may contain several instants (a fold). Sort the group by
+    # its first instant, without changing its local projection or membership.
+    return $self->{_selecto_order_grouped}
+      && $expression->kind =~ /\A(?:field|epoch_datetime)\z/
+      && $self->_instant_operand( $domain, $expression ) ? "MIN($sql)" : $sql;
+}
+
+sub _compile_compare_operand {
+    my ( $self, $domain, $expression, $other, $params ) = @_;
+    my $instant = $self->_instant_operand( $domain, $expression );
+    if ($instant) {
+        return $self->_compile_storage_operand( $domain, $expression, $params );
+    }
+    $instant = $self->_instant_operand( $domain, $other );
+    return $self->_compile_expression( $domain, $expression, $params )
+      unless $instant && $expression->kind eq 'literal';
+    return $self->_compile_instant_bound( $domain, $instant,
+        $expression->arguments->[0], $params );
+}
+
+sub _compile_instant_bound {
+    my ( $self, $domain, $instant, $value, $params ) = @_;
+    # UTC-only dialects store naive UTC timestamps. Preserve numeric epochs;
+    # only timestamp text on an epoch field needs a representation change.
+    Selecto::Error->throw( 'unsupported_feature',
+        'adapter requires UTC for query timezones' )
+      if ( $self->{_timezone} // 'UTC' ) ne 'UTC';
+    if ( $instant->{type} eq 'epoch_datetime' && defined($value)
+        && !ref($value) && !Scalar::Util::looks_like_number($value) )
+    {
+        require Selecto::AsOf;
+        ( my $text = $value ) =~ s/ /T/;
+        $text =~ s/(T\d\d:\d\d)(?=Z|[+-]\d\d:\d\d|$)/$1:00/;
+        my ( $dt, undef, $fraction ) = Selecto::AsOf->_parse($text);
+        $value = $dt->epoch + ( $fraction || 0 );
+    }
+    elsif ( $instant->{type} eq 'utc_datetime' && defined($value)
+        && !ref($value) && $value =~ /(?:Z|[+-]\d\d:\d\d)\z/ )
+    {
+        # DATETIME storage has no offset parser. Normalize ISO bounds in Perl.
+        require Selecto::AsOf;
+        ( my $text = $value ) =~ s/ /T/;
+        my ( $dt, undef, $fraction ) = Selecto::AsOf->_parse($text);
+        $value = $dt->strftime('%Y-%m-%d %H:%M:%S') . $fraction;
+    }
+    push @$params, $value;
+    return $self->placeholder( scalar @$params );
+}
+
+# PostgreSQL and DuckDB have zone-aware native storage. Only local text needs
+# the effective zone; explicit offsets already identify an instant. Cast the
+# bound, never the stored column, including the naive_utc storage variant.
+sub _compile_zoned_instant_bound {
+    my ( $self, $domain, $instant, $value, $params ) = @_;
+    push @$params, $value;
+    my $bound = $self->placeholder( scalar @$params );
+    return $bound if !defined($value)
+      || ( $instant->{type} eq 'epoch_datetime'
+        && !ref($value) && Scalar::Util::looks_like_number($value) );
+    my $offset = !ref($value) && $value =~ /(?:Z|[+-]\d\d:\d\d)\z/i;
+    if ($offset) {
+        $bound = "CAST($bound AS TIMESTAMPTZ)";
+    }
+    else {
+        push @$params, $self->{_timezone} // 'UTC';
+        $bound = '(CAST(' . $bound . ' AS TIMESTAMP) AT TIME ZONE '
+          . $self->placeholder( scalar @$params ) . ')';
+    }
+    return "EXTRACT(EPOCH FROM $bound)"
+      if $instant->{type} eq 'epoch_datetime';
+    my $naive = ( $instant->{storage} // '' ) eq 'naive_utc';
+    return "($bound AT TIME ZONE 'UTC')" if $naive;
+    # Let the column type infer an already offset-bearing timestamp parameter.
+    return $offset ? $self->placeholder( scalar(@$params) ) : $bound;
 }
 
 # A group key reusing a selection's compiled SQL (dialects with numbered
@@ -3264,9 +3376,9 @@ sub _compile_expression {
             lte => '<=',
         }->{$kind};
         return
-            $self->_compile_expression( $domain, $arguments->[0], $params )
+            $self->_compile_compare_operand( $domain, $arguments->[0], $arguments->[1], $params )
           . " $operator "
-          . $self->_compile_expression( $domain, $arguments->[1], $params );
+          . $self->_compile_compare_operand( $domain, $arguments->[1], $arguments->[0], $params );
     }
     if ( $kind =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
         my $literal = $arguments->[1];
@@ -3285,16 +3397,16 @@ sub _compile_expression {
     }
     if ( $kind eq 'between' ) {
         my $value =
-          $self->_compile_expression( $domain, $arguments->[0], $params );
+          $self->_compile_compare_operand( $domain, $arguments->[0], $arguments->[1], $params );
         my $low =
-          $self->_compile_expression( $domain, $arguments->[1], $params );
+          $self->_compile_compare_operand( $domain, $arguments->[1], $arguments->[0], $params );
         return $self->_between_sql( $value, $low,
-            $self->_compile_expression( $domain, $arguments->[2], $params ) );
+            $self->_compile_compare_operand( $domain, $arguments->[2], $arguments->[0], $params ) );
     }
-    return $self->_compile_expression( $domain, $arguments->[0], $params )
+    return $self->_compile_storage_operand( $domain, $arguments->[0], $params )
       . ' IS NULL'
       if $kind eq 'is_null';
-    return $self->_compile_expression( $domain, $arguments->[0], $params )
+    return $self->_compile_storage_operand( $domain, $arguments->[0], $params )
       . ' IS NOT NULL'
       if $kind eq 'not_null';
     if (   $kind eq 'array_contains'
@@ -3344,10 +3456,13 @@ sub _compile_expression {
         # Anonymous markers bind by SQL occurrence, including parameters from
         # computed/association-existence operands on the left of IN.
         my $operand =
-          $self->_compile_expression( $domain, $arguments->[0], $params );
-        my @markers =
-          map { push @$params, $_; $self->placeholder( scalar @$params ) }
-          @$values;
+          $self->_compile_storage_operand( $domain, $arguments->[0], $params );
+        my $instant = $self->_instant_operand( $domain, $arguments->[0] );
+        my @markers = map {
+            $instant
+              ? $self->_compile_instant_bound( $domain, $instant, $_, $params )
+              : do { push @$params, $_; $self->placeholder( scalar @$params ) }
+        } @$values;
         return $self->_in_list_sql( $operand, \@markers );
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
@@ -3530,12 +3645,12 @@ sub _compile_window {
                 (
                     $null_keys
                     ? '('
-                      . $self->_compile_expression( $domain, $_->[0], $params )
+                      . $self->_compile_order_expression( $domain, $_->[0], $params )
                       . ' IS NULL) '
                       . uc( $_->[1] ) . ', '
                     : ''
                   )
-                  . $self->_compile_expression( $domain, $_->[0], $params )
+                  . $self->_compile_order_expression( $domain, $_->[0], $params )
                   . ' '
                   . uc( $_->[1] );
             } @$orders
@@ -7208,6 +7323,14 @@ sub _compile_on {
     Selecto::Error->throw( 'invalid_query',
         'on hour/minute precision requires a datetime field' )
       if $type eq 'date' && $period->{precision} =~ /\A(?:hour|minute)\z/;
+    return $self->_compile_period_range( $domain, $operand, $period,
+        $fallback_timezone, $params );
+}
+
+sub _compile_period_range {
+    my ( $self, $domain, $operand, $period, $fallback_timezone, $params ) = @_;
+    my $path = $operand->arguments->[0];
+    my $type = $domain->resolve($path)->{type};
     my $cast_type = $type eq 'date' ? 'date' : 'datetime';
     my $timezone  = $self->{_timezone} // $fallback_timezone;
     my $session_bounds =
@@ -7283,6 +7406,16 @@ sub _compile_date_shortcut {
     my ( $self, $domain, $expression, $params ) = @_;
     my ( $operand, $shortcut ) = @{ $expression->arguments };
     require Selecto::DateShortcut;
+    if ( $self->_instant_operand( $domain, $operand ) ) {
+        $operand = $operand->arguments->[0] if $operand->kind eq 'epoch_datetime';
+        my $plan = Selecto::DateShortcut->plan( $shortcut, $self->_as_of_date );
+        if ( $plan->{kind} eq 'range' ) {
+            my $period = Selecto::DateShortcut->period( $plan->{start} );
+            $period->{next} = Selecto::DateShortcut->period( $plan->{end} )->{start};
+            return $self->_compile_period_range( $domain, $operand, $period,
+                undef, $params );
+        }
+    }
     unless ( $self->_current_date_shortcuts ) {
         require POSIX;
         return $self->_compile_expression(

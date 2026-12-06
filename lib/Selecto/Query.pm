@@ -1742,19 +1742,30 @@ the real clock. Without an argument, returns this query's original input or unde
 
   $query->use_timezone('America/Chicago');
 
-Interprets date/time selections, filters and formats in an IANA time zone.
-On PostgreSQL and DuckDB, raw C<epoch_datetime> fields are converted to an
-instant before the zone is applied.
+Interprets local date/time bounds, selections and calendar formats in the
+effective IANA timezone. The request timezone takes precedence over the
+adapter's C<default_timezone>, then the sampled connection zone. SQLite and
+UTC-only adapters retain UTC.
 
-A C<utc_datetime> field is taken to be a zone-aware column (PostgreSQL
-C<timestamptz>, DuckDB C<TIMESTAMPTZ>) and becomes
-C<(column AT TIME ZONE $zone)>. A zone-less column holding UTC, such as a
-Rails C<datetime>, must declare C<< storage => 'naive_utc' >> (see
-L<Selecto::Domain/CANONICAL FORMAT>); it then becomes
-C<((column AT TIME ZONE 'UTC') AT TIME ZONE $zone)>, so selections, filters,
-calendar formats, buckets and date shortcuts see the same local time as for a
-zone-aware column. Without the hint, C<AT TIME ZONE> would read the UTC wall
-time as local time in C<$zone> and shift every value the wrong way.
+Filters on C<utc_datetime> and C<epoch_datetime> compare the stored column.
+Offset-bearing or C<Z> timestamp bounds already identify an instant; numeric
+epoch bounds stay numbers. Local timestamp text is converted on the bound side.
+PostgreSQL and DuckDB use their timestamp interpretation for an ambiguous or
+missing local time (the standard-time occurrence of a fold). Use an explicit
+offset to select a particular occurrence, or C<on> to match both occurrences of
+a repeated calendar period. Sorts use raw instant order, including folds.
+
+Selections retain local rendering: PostgreSQL and DuckDB render an instant as
+C<(column AT TIME ZONE $zone)> and first convert numeric epoch storage to an
+instant. UTC wall-time storage declared C<< storage => 'naive_utc' >> converts
+on the bound side for predicates and retains its instant conversion for display.
+Formatted or bucketed grouping keys (day, month and similar) remain local by
+definition. Existing local grouping semantics are retained; ordering an instant
+group uses its earliest stored instant. Recurring all-years shortcuts compare
+local month/day buckets rather than one absolute instant range.
+
+SQLite retains UTC normalization of stored timestamp text, which can contain
+explicit offsets; numeric epoch predicates and ordering use raw numbers.
 
 =head2 for_share
 

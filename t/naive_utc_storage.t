@@ -128,6 +128,13 @@ for my $name (qw(postgresql duckdb)) {
         for my $case (@cases) {
             my ($label, $build) = @$case;
             my ($naive_compiled, $aware_compiled) = compile_pair($engine, $build);
+            if ($label eq 'filter under a zone' || $label eq 'date shortcut') {
+                like $naive_compiled->sql, qr/WHERE.*"s0"\."naive" >=/,
+                    "$label compares raw naive UTC storage";
+                unlike $naive_compiled->sql, qr/\("s0"\."naive" AT TIME ZONE/,
+                    "$label converts only bounds";
+                next;
+            }
             (my $expected = $aware_compiled->sql) =~ s/\Q$aware\E/$naive_instant/g;
             $expected =~ s/AS "aware"/AS "naive"/g;
             is $naive_compiled->sql, $expected, "$label reads the naive column as an instant";
