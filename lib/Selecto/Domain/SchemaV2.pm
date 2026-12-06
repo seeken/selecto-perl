@@ -164,7 +164,7 @@ sub _scalar {
 
 # The version 2 rules: a list of {code, path}. Everything else is version 1's.
 sub validate {
-    my ( $class, $document ) = @_;
+    my ( $class, $document, $fingerprint_source ) = @_;
     my @errors;
     my $error = sub { push @errors, { code => $_[0], path => $_[1] } };
     return [ { code => 'invalid_domain', path => [] } ]
@@ -270,7 +270,7 @@ sub validate {
         $error->( 'domain_fingerprint_mismatch', ['domain_fingerprint'] )
           unless defined($declared)
           && !ref($declared)
-          && $declared eq $class->fingerprint($document);
+          && $declared eq $class->fingerprint( $fingerprint_source // $document );
     }
     return \@errors;
 }
@@ -481,44 +481,208 @@ sub to_version_1 {
 
 # ------------------------------------------------------------------ nested domains
 
-# The domains nested in write relationships (writes.relationships.*.domain),
-# at any depth, loaded in place into the schema 1 form the write engine reads:
-# a schema 2 one by its own rules and to_version_1 (its tenant becomes
-# source.tenant_field and writes.scope.tenant), and one that is not schema 2
-# refuses a top-level tenant as a top-level domain does. Returns a list of
-# {code, path}; a domain that breaks a rule is left as it was.
-sub load_nested_domains {
-    my ( $class, $document, $path ) = @_;
-    $path //= [];
-    my @errors;
-    return \@errors
-      unless ref($document) eq 'HASH'
-      && ref( $document->{writes} ) eq 'HASH'
-      && ref( $document->{writes}{relationships} ) eq 'HASH';
-    my $relationships = $document->{writes}{relationships};
-    for my $id ( sort keys %$relationships ) {
-        my $spec = $relationships->{$id};
-        next unless ref($spec) eq 'HASH' && ref( $spec->{domain} ) eq 'HASH';
-        my $nested = $spec->{domain};
-        my @at     = ( @$path, 'writes', 'relationships', $id, 'domain' );
-        if ( $class->is_version_2( $nested->{schema_version} ) ) {
-            require Selecto::Domain::Check;
-            my $rules = [@{$class->validate($nested)},
-              @{Selecto::Domain::Check->declarations($nested)}];
-            if (@$rules) {
-                push @errors, map {
-                    { code => $_->{code}, path => [ @at, @{ $_->{path} } ] }
-                } @$rules;
-                next;
-            }
-            $nested = $spec->{domain} = $class->to_version_1($nested);
+sub _strip_nested_domains {
+    my ($doc) = @_;
+    return $doc unless ref($doc) eq 'HASH';
+    my $copy;
+    if (   ref( $doc->{writes} ) eq 'HASH'
+        && ref( $doc->{writes}{relationships} ) eq 'HASH' )
+    {
+        my %rels    = %{ $doc->{writes}{relationships} };
+        my $changed = 0;
+        for my $id ( keys %rels ) {
+            my $spec = $rels{$id};
+            next unless ref($spec) eq 'HASH' && exists $spec->{domain};
+            my %s = %$spec;
+            delete $s{domain};
+            $rels{$id} = \%s;
+            $changed   = 1;
         }
-        elsif ( exists $nested->{tenant} ) {
-            push @errors,
-              { code => 'unknown_domain_key', path => [ @at, 'tenant' ] };
+        if ($changed) {
+            $copy = {%$doc};
+            $copy->{writes} = { %{ $doc->{writes} }, relationships => \%rels };
+        }
+    }
+    if (   ref( $doc->{source} ) eq 'HASH'
+        && ref( $doc->{source}{associations} ) eq 'HASH' )
+    {
+        my %assocs  = %{ $doc->{source}{associations} };
+        my $changed = 0;
+        for my $id ( keys %assocs ) {
+            my $assoc = $assocs{$id};
+            next
+              unless ref($assoc) eq 'HASH'
+              && ref( $assoc->{write} ) eq 'HASH'
+              && exists $assoc->{write}{domain};
+            my %w = %{ $assoc->{write} };
+            delete $w{domain};
+            $assocs{$id} = { %$assoc, write => \%w };
+            $changed     = 1;
+        }
+        if ($changed) {
+            $copy //= {%$doc};
+            $copy->{source} =
+              { %{ $doc->{source} }, associations => \%assocs };
+        }
+    }
+    return $copy // $doc;
+}
+
+sub _to_version_1_shallow {
+    my ( $class, $v2 ) = @_;
+    my %saved_rel;
+    if (   ref( $v2->{writes} ) eq 'HASH'
+        && ref( $v2->{writes}{relationships} ) eq 'HASH' )
+    {
+        for my $id ( keys %{ $v2->{writes}{relationships} } ) {
+            my $spec = $v2->{writes}{relationships}{$id};
+            next unless ref($spec) eq 'HASH' && exists $spec->{domain};
+            $saved_rel{$id} = $spec->{domain};
+        }
+    }
+    my %saved_assoc;
+    if (   ref( $v2->{source} ) eq 'HASH'
+        && ref( $v2->{source}{associations} ) eq 'HASH' )
+    {
+        for my $id ( keys %{ $v2->{source}{associations} } ) {
+            my $assoc = $v2->{source}{associations}{$id};
+            next
+              unless ref($assoc) eq 'HASH'
+              && ref( $assoc->{write} ) eq 'HASH'
+              && exists $assoc->{write}{domain};
+            $saved_assoc{$id} = $assoc->{write}{domain};
+        }
+    }
+    my $probe = _strip_nested_domains($v2);
+    my $v1    = $class->to_version_1($probe);
+    for my $id ( keys %saved_rel ) {
+        $v1->{writes}{relationships}{$id}{domain} = $saved_rel{$id};
+    }
+    for my $id ( keys %saved_assoc ) {
+        $v1->{source}{associations}{$id}{write}{domain} = $saved_assoc{$id};
+    }
+    return $v1;
+}
+
+# The domains nested in write relationships (writes.relationships.*.domain) and
+# association write shorthand (source.associations.*.write.domain), at any
+# depth, validated with the full domain admission collector and loaded in place
+# into the schema 1 form the write engine reads. Each nested domain is visited
+# once without deep-copying its descendants, keeping deep and branching trees
+# linear. Returns a list of {code, path}; an invalid domain is left as it was.
+sub load_nested_domains {
+    my ( $class, $document, $path, %options ) = @_;
+    $path //= [];
+    my $strict  = exists( $options{strict} ) ? $options{strict} : 1;
+    my $dry_run = $options{dry_run};
+    my $origins = $options{relationship_paths} // {};
+    my @errors;
+    return \@errors unless ref($document) eq 'HASH';
+
+    my @entries;
+    if (   ref( $document->{writes} ) eq 'HASH'
+        && ref( $document->{writes}{relationships} ) eq 'HASH' )
+    {
+        my $relationships = $document->{writes}{relationships};
+        for my $id ( sort keys %$relationships ) {
+            my $spec = $relationships->{$id};
+            next unless ref($spec) eq 'HASH' && exists $spec->{domain};
+            my $base = $origins->{$id} // [ 'writes', 'relationships', $id ];
+            push @entries, [ $spec, [ @$path, @$base, 'domain' ] ];
+        }
+    }
+    if (   ref( $document->{source} ) eq 'HASH'
+        && ref( $document->{source}{associations} ) eq 'HASH' )
+    {
+        my $associations = $document->{source}{associations};
+        for my $id ( sort keys %$associations ) {
+            my $assoc = $associations->{$id};
+            next
+              unless ref($assoc) eq 'HASH'
+              && ref( $assoc->{write} ) eq 'HASH'
+              && exists $assoc->{write}{domain};
+            push @entries,
+              [
+                $assoc->{write},
+                [ @$path, 'source', 'associations', $id, 'write', 'domain' ]
+              ];
+        }
+    }
+    return \@errors unless @entries;
+
+    require Selecto::Domain;
+    require Selecto::Domain::Check;
+    require Selecto::Validation::Collector;
+
+    for my $entry (@entries) {
+        my ( $holder, $at ) = @$entry;
+        my $nested = $holder->{domain};
+        if ( ref($nested) ne 'HASH' ) {
+            push @errors, { code => 'invalid_domain', path => $at };
             next;
         }
-        push @errors, @{ $class->load_nested_domains( $nested, \@at ) };
+        if (   $options{write_contract}
+            && !$class->is_version_2( $nested->{schema_version} )
+            && !exists( $nested->{source} ) )
+        {
+            push @errors,
+              { code => 'unknown_domain_key', path => [ @$at, 'tenant' ] }
+              if exists $nested->{tenant};
+            next;
+        }
+        my $probe = _strip_nested_domains($nested);
+        if (   !$class->is_version_2( $probe->{schema_version} )
+            && !exists( $probe->{name} )
+            && ref( $probe->{source} ) eq 'HASH'
+            && defined( $probe->{source}{source_table} )
+            && !ref( $probe->{source}{source_table} )
+            && length( $probe->{source}{source_table} ) )
+        {
+            $probe = { %$probe, name => $probe->{source}{source_table} };
+        }
+        my @local_errors;
+        Selecto::Validation::Collector->scope(
+            \@local_errors,
+            sub { Selecto::Domain::Check->findings(@_) },
+            sub {
+                local $Selecto::Domain::BUILDING = 1;
+                Selecto::Validation::Collector->capture(
+                    sub {
+                        Selecto::Domain->_parse(
+                            $probe,
+                            strict              => $strict,
+                            _nested             => 1,
+                            _fingerprint_source => $nested,
+                        );
+                    },
+                    []
+                );
+            }
+        );
+        push @local_errors, @{ Selecto::Domain::Check->declarations($probe) };
+        if (@local_errors) {
+            push @errors, map {
+                {
+                    code => $_->{code},
+                    path => [ @$at, @{ $_->{path} // [] } ]
+                }
+            } @local_errors;
+        }
+        elsif ( !$dry_run
+            && $class->is_version_2( $nested->{schema_version} ) )
+        {
+            $nested = $holder->{domain} =
+              $class->_to_version_1_shallow($nested);
+        }
+        push @errors,
+          @{
+            $class->load_nested_domains(
+                $nested, $at,
+                strict         => $strict,
+                dry_run        => $dry_run,
+                write_contract => $options{write_contract},
+            )
+          };
     }
     return \@errors;
 }

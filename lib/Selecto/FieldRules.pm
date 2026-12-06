@@ -356,14 +356,22 @@ sub lower {
           && JSON::PP::is_bool( $revision->{required} )
           && $revision->{required};
     }
-    my $rules = $raw->{rules} // {
+    my $rules_invalid =
+      defined( $raw->{rules} ) && ref( $raw->{rules} ) ne 'HASH';
+    my $rules =
+      !$rules_invalid && defined( $raw->{rules} )
+      ? $raw->{rules}
+      : {
         schema      => 'selecto.data_rules.v1',
         definitions => {},
         normalizers => {},
         bindings    => {}
-    };
+      };
     my %source_paths;
-    my %origins = map { $_ => 'top-level' } keys %{ $rules->{bindings} // {} };
+    my %origins =
+      ref( $rules->{bindings} ) eq 'HASH'
+      ? map { $_ => 'top-level' } keys %{ $rules->{bindings} }
+      : ();
     my @locations;
     for my $kind (qw(fields relationships)) {
         my $specs = $writes->{$kind} // {};
@@ -666,10 +674,12 @@ sub lower {
             ]
         );
     }
-    $raw->{rules} = $rules if $changed || exists $raw->{rules};
+    $raw->{rules} = $rules
+      if !$rules_invalid && ( $changed || exists $raw->{rules} );
     if ( $changed || exists $raw->{rules} ) {
-        my $parsed =
-          _validation_entry( sub { Selecto::DataRules->parse($rules) },
+        my $candidate = $rules_invalid ? $raw->{rules} : $rules;
+        my $parsed    = _validation_entry(
+            sub { Selecto::DataRules->parse($candidate) },
             ['rules'] );
         $raw->{rules} = $parsed->{raw} if $parsed;
     }

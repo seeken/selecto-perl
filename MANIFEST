@@ -596,6 +596,7 @@ t/read_clock_round2.t
 lib/Selecto/Domain/Check.pm
 lib/Selecto/Validation/Collector.pm
 t/domain_check.t
+t/domain_check_nested.t
 bin/selecto-domain
 docs/domain-check.md
 script/domain-check-bench

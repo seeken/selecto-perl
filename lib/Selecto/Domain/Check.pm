@@ -505,6 +505,111 @@ sub adapter_findings {
     return [];
 }
 
+sub _collect_warnings {
+    my ( $class, $doc, $prefix, $warnings ) = @_;
+    return unless ref($doc) eq 'HASH';
+    push @$warnings,
+      {
+        code => 'domain_schema_deprecated',
+        path => [ @$prefix, 'schema_version' ]
+      }
+      if defined( $class->version($doc) ) && $class->version($doc) == 1;
+    my $source  = _hash( $doc->{source} );
+    my $schemas = _hash( $doc->{schemas} );
+    my ( %used, %schema_ids_by_table );
+    for my $id ( keys %$schemas ) {
+        my $table = _hash( $schemas->{$id} )->{source_table};
+        push @{ $schema_ids_by_table{$table} }, $id if _name($table);
+    }
+
+    for my $pair (
+        [ ['source'], $source ],
+        map { [ [ 'schemas', $_ ], _hash( $schemas->{$_} ) ] }
+        sort keys %$schemas
+      )
+    {
+        my ( $at, $rel ) = @$pair;
+        my $cols = _hash( $rel->{columns} );
+        push @$warnings, map {
+            {
+                code => 'missing_field_description',
+                path => [ @$prefix, @$at, 'columns', $_, 'description' ]
+            }
+          }
+          grep {
+            my $description = _hash( $cols->{$_} )->{description};
+            !defined($description)
+              || ( !ref($description)
+                && Selecto::RuleTest::kind($description) eq 'text'
+                && $description eq '' )
+          } sort keys %$cols;
+        for my $association ( values %{ _hash( $rel->{associations} ) } ) {
+            next unless ref($association) eq 'HASH';
+            my $queryable = $association->{queryable};
+            $used{$queryable} = 1 if _name($queryable);
+            my $through = _hash( $association->{through} );
+            if ( exists $through->{table} && _name( $through->{table} ) ) {
+                $used{$_} = 1
+                  for @{ $schema_ids_by_table{ $through->{table} } // [] };
+            }
+        }
+    }
+    for my $group ( values %{ _hash( $doc->{query_members} ) } ) {
+        for my $member ( values %{ _hash($group) } ) {
+            my $source = _hash($member)->{source};
+            $used{$source} = 1 if _name($source);
+        }
+    }
+    push @$warnings,
+      map { { code => 'unused_schema', path => [ @$prefix, 'schemas', $_ ] } }
+      grep { !$used{$_} } sort keys %$schemas;
+
+    # Names sharing a prefix are contiguous once sorted, so each join needs
+    # one binary search per prefix rather than a scan of every selection.
+    my @selected = sort grep { _name($_) } (
+        @{ _array( $doc->{default_selected} ) },
+        @{ _array( $doc->{required_selected} ) }
+    );
+    push @$warnings, map {
+        my $join = $_;
+        { code => 'unused_join', path => [ @$prefix, 'joins', $join ] }
+      }
+      grep {
+        !_has_prefix( \@selected, "$_." )
+          && !_has_prefix( \@selected, "join.$_." )
+      } sort keys %{ _hash( $doc->{joins} ) };
+
+    if (   ref( $doc->{writes} ) eq 'HASH'
+        && ref( $doc->{writes}{relationships} ) eq 'HASH' )
+    {
+        for my $id ( sort keys %{ $doc->{writes}{relationships} } ) {
+            my $spec = $doc->{writes}{relationships}{$id};
+            next unless ref($spec) eq 'HASH' && ref( $spec->{domain} ) eq 'HASH';
+            $class->_collect_warnings(
+                $spec->{domain},
+                [ @$prefix, 'writes', 'relationships', $id, 'domain' ],
+                $warnings
+            );
+        }
+    }
+    if (   ref( $doc->{source} ) eq 'HASH'
+        && ref( $doc->{source}{associations} ) eq 'HASH' )
+    {
+        for my $id ( sort keys %{ $doc->{source}{associations} } ) {
+            my $assoc = $doc->{source}{associations}{$id};
+            next
+              unless ref($assoc) eq 'HASH'
+              && ref( $assoc->{write} ) eq 'HASH'
+              && ref( $assoc->{write}{domain} ) eq 'HASH';
+            $class->_collect_warnings(
+                $assoc->{write}{domain},
+                [ @$prefix, 'source', 'associations', $id, 'write', 'domain' ],
+                $warnings
+            );
+        }
+    }
+}
+
 sub check {
     my ( $class, $domain_class, $document, %options ) = @_;
     my ( @errors, @warnings, $raw, $loaded );
@@ -521,74 +626,14 @@ sub check {
                 local $Selecto::Domain::BUILDING = 1;
                 Selecto::Validation::Collector->capture(
                     sub { $loaded = $domain_class->_parse($raw) }, [] );
-            }
-        );
-        push @warnings,
-          { code => 'domain_schema_deprecated', path => ['schema_version'] }
-          if defined( $class->version($raw) ) && $class->version($raw) == 1;
-        my $source  = _hash( $raw->{source} );
-        my $schemas = _hash( $raw->{schemas} );
-        my ( %used, %schema_ids_by_table );
-        for my $id ( keys %$schemas ) {
-            my $table = _hash( $schemas->{$id} )->{source_table};
-            push @{ $schema_ids_by_table{$table} }, $id if _name($table);
-        }
-
-        for my $pair (
-            [ ['source'], $source ],
-            map { [ [ 'schemas', $_ ], _hash( $schemas->{$_} ) ] }
-            sort keys %$schemas
-          )
-        {
-            my ( $at, $rel ) = @$pair;
-            my $cols = _hash( $rel->{columns} );
-            push @warnings, map {
+                if ( !Selecto::Validation::Collector->current->{nested_checked} )
                 {
-                    code => 'missing_field_description',
-                    path => [ @$at, 'columns', $_, 'description' ]
-                }
-              }
-              grep {
-                my $description = _hash( $cols->{$_} )->{description};
-                !defined($description)
-                  || ( !ref($description)
-                    && Selecto::RuleTest::kind($description) eq 'text'
-                    && $description eq '' )
-              } sort keys %$cols;
-            for my $association ( values %{ _hash( $rel->{associations} ) } ) {
-                next unless ref($association) eq 'HASH';
-                my $queryable = $association->{queryable};
-                $used{$queryable} = 1 if _name($queryable);
-                my $through = _hash( $association->{through} );
-                if ( exists $through->{table} && _name( $through->{table} ) ) {
-                    $used{$_} = 1
-                      for @{ $schema_ids_by_table{ $through->{table} } // [] };
+                    Selecto::Domain::_load_nested_domains( $raw, 1,
+                        dry_run => 1 );
                 }
             }
-        }
-        for my $group ( values %{ _hash( $raw->{query_members} ) } ) {
-            for my $member ( values %{ _hash($group) } ) {
-                my $source = _hash($member)->{source};
-                $used{$source} = 1 if _name($source);
-            }
-        }
-        push @warnings,
-          map { { code => 'unused_schema', path => [ 'schemas', $_ ] } }
-          grep { !$used{$_} } sort keys %$schemas;
-        # Names sharing a prefix are contiguous once sorted, so each join needs
-        # one binary search per prefix rather than a scan of every selection.
-        my @selected = sort grep { _name($_) } (
-            @{ _array( $raw->{default_selected} ) },
-            @{ _array( $raw->{required_selected} ) }
         );
-        push @warnings, map {
-            my $join = $_;
-            { code => 'unused_join', path => [ 'joins', $join ] }
-          }
-          grep {
-            !_has_prefix( \@selected, "$_." )
-              && !_has_prefix( \@selected, "join.$_." )
-          } sort keys %{ _hash( $raw->{joins} ) };
+        $class->_collect_warnings( $raw, [], \@warnings );
     }
     my @adapter_errors =
       exists $options{adapter_config}
@@ -597,14 +642,19 @@ sub check {
       : ();
     @errors   = map { _typed_path( $_, $raw ) } @errors;
     @warnings = map { _typed_path( $_, $raw, undef ) } @warnings;
-    my %seen;
+    my ( %seen, %seen_warnings );
     @errors = sort { _compare( $a, $b ) } grep {
         !$seen{ JSON::PP->new->canonical->encode(
                 [ $_->{path} // [], $_->{code} ]
             )
         }++
     } @errors;
-    @warnings = sort { _compare( $a, $b ) } @warnings;
+    @warnings = sort { _compare( $a, $b ) } grep {
+        !$seen_warnings{ JSON::PP->new->canonical->encode(
+                [ $_->{path} // [], $_->{code} ]
+            )
+        }++
+    } @warnings;
 
     # Perl's legacy name admission stringifies scalar names. Report that
     # public name as JSON text, preserving the result's wire type.

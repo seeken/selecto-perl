@@ -185,7 +185,12 @@ sub _normalize {
                     canonical_path => [ 'writes', $to, $id ]
                 );
             }
-            else { $writes->{$to}{$id} = $spec }
+            else {
+                $writes->{$to}{$id} = $spec;
+                $state->{relationship_paths}{$id} =
+                  [ 'source', $from, $id, 'write' ]
+                  if $to eq 'relationships';
+            }
         }
     }
     return $domain;
@@ -226,7 +231,13 @@ sub _schema_2 {
         $domain = $v2->to_version_1($domain);
     }
     _error( $state, $_->{code}, $_->{path} )
-      for @{ $v2->load_nested_domains($domain) };
+      for @{
+        $v2->load_nested_domains(
+            $domain, [],
+            relationship_paths => $state->{relationship_paths},
+            write_contract     => 1,
+        )
+      };
     return $domain;
 }
 

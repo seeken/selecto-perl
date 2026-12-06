@@ -659,7 +659,9 @@ sub _parse {
   # version 1 form the rest of this parser reads. The fingerprint is computed.
     require Selecto::Domain::SchemaV2;
     if ( Selecto::Domain::SchemaV2->is_version_2( $raw->{schema_version} ) ) {
-        my $errors = Selecto::Domain::SchemaV2->validate($raw);
+        my $errors = Selecto::Domain::SchemaV2->validate(
+            $raw, $options{_fingerprint_source}
+        );
         Selecto::Error->throw(
             q{invalid_domain},
             "domain schema 2: $errors->[0]{code}",
@@ -672,19 +674,24 @@ sub _parse {
 
       # The computed fingerprint is the domain's identity, so the version 1 form
       # carries it as domain_fingerprint (the canonical API reads it there).
-        my $fingerprint = Selecto::Domain::SchemaV2->fingerprint($raw);
-        my $v1          = Selecto::Domain::SchemaV2->to_version_1($raw);
-        $v1->{domain_fingerprint} = $fingerprint;
+        my $fingerprint =
+          $options{_nested}
+          ? undef
+          : Selecto::Domain::SchemaV2->fingerprint($raw);
+        my $v1 = Selecto::Domain::SchemaV2->to_version_1($raw);
+        $v1->{domain_fingerprint} = $fingerprint if defined $fingerprint;
         my $domain = $class->parse( $v1, %options, _schema_v2_admission => 1 );
         return if _collector() && !$domain;
         $domain->{schema_version} = 2;
-        $domain->{fingerprint}    = $fingerprint;
+        if ( !$options{_nested} ) {
+            $domain->{fingerprint} = $fingerprint;
 
-        # The schema 2 document itself, for as_document and compose.
-        my $document = Selecto::Domain::SchemaV2->copy($raw);
-        delete $document->{domain_fingerprint};
-        $domain->{schema_v2_document} = $document;
-        $domain->_refresh_fingerprint if $DERIVED_TENANT_FAMILY;
+            # The schema 2 document itself, for as_document and compose.
+            my $document = Selecto::Domain::SchemaV2->copy($raw);
+            delete $document->{domain_fingerprint};
+            $domain->{schema_v2_document} = $document;
+            $domain->_refresh_fingerprint if $DERIVED_TENANT_FAMILY;
+        }
         return $domain;
     }
     require Selecto::Tenant::Context;
@@ -762,7 +769,8 @@ sub _parse {
         return $class->_parse_canonical(
             $raw, $raw->{source}, $strict,
             $options{_schema_v2_admission},
-            $options{_diagnostic_source_path}
+            $options{_diagnostic_source_path},
+            $options{_nested}
         );
     }
 
@@ -823,14 +831,15 @@ sub _clone_with_rules {
 }
 
 sub _parse_canonical {
-    my ( $class, $raw, $source, $strict, $schema_v2_admission, $source_path ) =
-      @_;
+    my ( $class, $raw, $source, $strict, $schema_v2_admission, $source_path,
+        $nested_domain )
+      = @_;
     $source_path //= ['source'];
     $raw = _clone_with_rules($raw);
 
     # Domains nested in write relationships may be schema 2: they load here,
     # once, into the schema 1 form every write path reads.
-    _load_nested_domains($raw);
+    _load_nested_domains( $raw, $strict ) unless $nested_domain;
     require Selecto::FieldRules;
     my $rule_origins;
     my $lowered =
@@ -1002,30 +1011,44 @@ sub _parse_canonical {
         Selecto::RatioMeasures->definitions($domain);
     }
     _validation( sub { _validate_synonyms( $raw, $domain ) } );
-    my $fingerprint_document = _clone_with_rules($raw);
-    delete $fingerprint_document->{domain_fingerprint};
-    $domain->{fingerprint} =
-      'sha256:'
-      . sha256_hex(
-        encode_utf8( Selecto::CanonicalJSON->encode($fingerprint_document) ) );
-    $domain->_refresh_fingerprint if $DERIVED_TENANT_FAMILY;
+    unless ($nested_domain) {
+        my $fingerprint_document = _clone_with_rules($raw);
+        delete $fingerprint_document->{domain_fingerprint};
+        $domain->{fingerprint} =
+          'sha256:'
+          . sha256_hex(
+            encode_utf8( Selecto::CanonicalJSON->encode($fingerprint_document) )
+          );
+        $domain->_refresh_fingerprint if $DERIVED_TENANT_FAMILY;
+    }
     return $domain;
 }
 
 sub _load_nested_domains {
-    my ($raw) = @_;
+    my ( $raw, $strict, %options ) = @_;
     require Selecto::Domain::SchemaV2;
-    my $errors = Selecto::Domain::SchemaV2->load_nested_domains($raw);
+    if ( my $collector = _collector() ) {
+        $collector->{nested_checked} = 1;
+    }
+    my $errors = Selecto::Domain::SchemaV2->load_nested_domains(
+        $raw, [],
+        strict  => ( defined $strict ? $strict : 1 ),
+        dry_run => $options{dry_run},
+    );
     return unless @$errors;
+    if ( my $collector = _collector() ) {
+        push @{ $collector->errors }, @$errors;
+        return;
+    }
     my $first = $errors->[0];
     Selecto::Error->throw(
         'unknown_domain_key',
         'unknown keys in nested relationship domain',
-        { keys => ['tenant'], path => $first->{path} }
+        { keys => [ $first->{path}[-1] ], path => $first->{path} }
     ) if $first->{code} eq 'unknown_domain_key';
     Selecto::Error->throw(
         q{invalid_domain},
-        "nested domain schema 2: $first->{code}",
+        "nested domain: $first->{code}",
         { reason => $first->{code}, path => $first->{path}, errors => $errors }
     );
 }
