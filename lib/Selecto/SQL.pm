@@ -261,18 +261,34 @@ sub _compile_without_clock {
       && !defined( $self->today )
       && ( ref($self) eq 'Selecto::PostgreSQL'
         || ref($self) eq 'Selecto::DuckDB' );
-    my $budget = $self->{_source_budget};
-    my $counts = { %{ $budget->{counts} } };
-    my $probe  = {};
-    local $self->{_selecto_read_clock} =
-      { timezone => 'UTC', today => '2000-01-01' };
-    local $self->{_selecto_clock_probe} = $probe;
-    my $statement = $self->_compile_with_clock( $domain, $query, $top );
-    return $statement if $provable && !$probe->{used};
+    my $probe = {};
+    my $trial = Selecto::OperationBudget->new(
+        limits => $self->{_selecto_compile_limits},
+        code   => 'invalid_query'
+    );
+    my $statement;
+    {
+        local $self->{_source_budget} = $trial;
+        local $self->{_selecto_read_clock} =
+          { timezone => 'UTC', today => '2000-01-01' };
+        local $self->{_selecto_clock_probe} = $probe;
+        $statement = $self->_compile_with_clock( $domain, $query, $top );
+    }
+    return unless $provable && !$probe->{used};
 
-    # The discarded statement is not charged to the read.
-    $budget->{counts} = $counts;
-    return;
+    # Charge the read what compiling it again would, without the sources that
+    # are already expanded. If that is too much, the second compilation refuses.
+    my $budget = $self->{_source_budget};
+    my %counts = %{ $budget->{counts} };
+    for my $limit ( keys %{ $trial->{counts} } ) {
+        $counts{$limit} +=
+          $trial->{counts}{$limit} - ( $trial->{expanded}{$limit} // 0 );
+        return
+          if $counts{$limit} >
+          $budget->limits->get( $limit =~ s/\Atree_bytes://r );
+    }
+    $budget->{counts} = \%counts;
+    return $statement;
 }
 
 sub _compile_with_clock {
@@ -338,17 +354,24 @@ sub _compile_query {
     $query = $self->_expand_query( $domain, $query );
     $query = Selecto::QueryPolicy->apply( $domain, $query,
         $self->{_selecto_compile_limits} );
-    Selecto::OperationBudget->new(
+    my $bytes = _engine_admitted( $self, $query )
+      ? 0
+      : Selecto::OperationBudget->new(
         limits => $self->{_selecto_compile_limits},
         code   => 'invalid_query'
-    )->check_tree(
+      )->check_tree(
         $query,
         label           => 'query',
         allowed_classes => [
             qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association)
         ],
         allowed_base_classes => ['Selecto::Query']
-    ) unless _engine_admitted( $self, $query );
+      );
+
+    # The name of the zone is part of the query. This close to the limit, its
+    # length decides. The longest IANA name has 32 bytes.
+    $self->_note_read_clock
+      if $bytes + 64 > $self->{_source_budget}->limits->get('max_state_bytes');
     my $operations = $query->set_operations;
     Selecto::Error->throw( 'invalid_query',
         'row locks cannot be combined with set operations' )
@@ -1848,7 +1871,10 @@ sub _expand_query {
     my $key = refaddr($domain) . ':' . refaddr($query);
     return $self->{_source_expansions}{$key}
       if exists $self->{_source_expansions}{$key};
-    $self->{_source_budget}->consume_count( 'max_expression_nodes', 1,
+    my $budget  = $self->{_source_budget};
+    my $before  = { %{ $budget->{counts} } };
+    my $already = $budget->{expanded} // {};
+    $budget->consume_count( 'max_expression_nodes', 1,
         label => 'named source expansions' );
     require Selecto::QueryMember;
     my $engine = Selecto::QueryBinding->owner($query)
@@ -1862,7 +1888,7 @@ sub _expand_query {
         limit_value    => $query->limit_value,
         offset_value   => $query->offset_value
     ) if $has_set;
-    $self->{_source_budget}->check_tree(
+    $budget->check_tree(
         $expanded,
         label           => 'expanded source query',
         allowed_classes => [
@@ -1870,6 +1896,15 @@ sub _expand_query {
         ],
         allowed_base_classes => ['Selecto::Query']
     );
+
+    # What this cost, with any expansion inside it: a compilation that finds it
+    # in _source_expansions is not charged again.
+    $budget->{expanded} = {
+        map {
+            ( $_ => ( $already->{$_} // 0 ) +
+                  $budget->{counts}{$_} - ( $before->{$_} // 0 ) )
+        } keys %{ $budget->{counts} }
+    };
     return $self->{_source_expansions}{$key} = $expanded;
 }
 
