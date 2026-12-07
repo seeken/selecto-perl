@@ -1,6 +1,11 @@
 Revision history for Selecto
 
 0.6.0  Unreleased
+    - Normalize field comparison bounds to the filtered instant's storage,
+      retain authored naive-UTC computed casts, and use grouped window keys.
+      Validate explicit offset suffixes and refuse ambiguous zone text. Preserve
+      exact decimal epoch bounds, retain bigint index guards, and isolate live
+      extension tests from parallel database-wide extension changes.
     - Recognize native short offsets and lowercase UTC bounds without local
       reinterpretation; normalize minute-precision bounds on UTC-only adapters.
       Preserve raw min/max epoch operands, numify finite epoch parameters, and

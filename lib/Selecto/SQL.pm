@@ -435,7 +435,6 @@ sub _compile_single {
     }
     local $self->{_root_alias}  = $options{root_alias} // 's0';
     local $self->{_tenant_root} = $domain;
-    local $self->{_selecto_order_grouped} = 0;
     local $self->{_timezone}    = $query->timezone
       // $self->{_selecto_read_clock}{timezone};
     local $self->{_read_prefix} = $domain->{_read_prefix};
@@ -517,6 +516,7 @@ sub _compile_single {
     ) if @duplicate_columns;
 
     my $groups = $query->groups;
+    local $self->{_selecto_window_groups} = { map { _expression_key($_) => 1 } @$groups };
     local $self->{_field_types}              = {};
     local $self->{_group_expression_sql}     = {};
     local $self->{_group_expression_params}  = \@params;
@@ -1189,6 +1189,8 @@ sub _instant_operand {
     local $@;
     my $resolved = eval { $domain->resolve($path) };
     return unless $resolved;
+    # Computed instants retain their authored interpretation and presentation.
+    return if ref($domain->_field_metadata_view($path)->{computed}) eq 'HASH';
     my $type = $resolved->{type} // '';
     return unless $type =~ /\A(?:utc_datetime|epoch_datetime)\z/;
     return if $epoch && $type ne 'epoch_datetime';
@@ -1232,13 +1234,53 @@ sub _compile_order_expression {
       : $sql;
 }
 
+# A nonliteral RHS is a bound too. Convert it to the filtered operand's
+# storage representation; never coerce the indexed left column.
+sub _compile_field_instant_bound {
+    my ( $self, $domain, $expression, $instant, $params ) = @_;
+    my $source = $self->_instant_operand( $domain, $expression );
+    my $sql;
+    if ($source) {
+        $sql = $self->_compile_storage_operand( $domain, $expression, $params );
+        return $sql if $source->{type} eq $instant->{type}
+          && ($source->{storage} // '') eq ($instant->{storage} // '');
+        $sql = "TO_TIMESTAMP($sql)" if $source->{type} eq 'epoch_datetime';
+        $sql = "($sql AT TIME ZONE 'UTC')"
+          if ($source->{storage} // '') eq 'naive_utc';
+    }
+    else {
+        $sql = $self->_compile_expression( $domain, $expression, $params );
+        # A local datetime is a wall clock in the effective request zone.
+        push @$params, $self->{_timezone} // 'UTC';
+        $sql = '(' . $sql . ' AT TIME ZONE '
+          . $self->placeholder(scalar @$params) . ')';
+    }
+    return "EXTRACT(EPOCH FROM $sql)" if $instant->{type} eq 'epoch_datetime';
+    return "($sql AT TIME ZONE 'UTC')"
+      if ($instant->{storage} // '') eq 'naive_utc';
+    return $sql;
+}
+
 sub _compile_compare_operand {
-    my ( $self, $domain, $expression, $other, $params ) = @_;
-    my $instant = $self->_instant_operand( $domain, $expression );
-    if ($instant) {
+    my ( $self, $domain, $expression, $other, $params, $bound ) = @_;
+    my $instant = $self->_instant_operand( $domain, $other );
+    if ($bound && !$instant && $other->kind eq 'field'
+        && $self->_instant_operand($domain, $expression)
+        && $self->name =~ /\A(?:postgresql|duckdb)\z/) {
+        my $type = $domain->resolve($other->arguments->[0])->{type};
+        if ($type =~ /\A(?:datetime|naive_datetime)\z/) {
+            my $sql = $self->_compile_field_instant_bound($domain, $expression, {type => 'utc_datetime'}, $params);
+            push @$params, $self->{_timezone} // 'UTC';
+            return '(' . $sql . ' AT TIME ZONE ' . $self->placeholder(scalar @$params) . ')';
+        }
+    }
+    if ($bound && $instant && $expression->kind ne 'literal'
+        && $self->name =~ /\A(?:postgresql|duckdb)\z/) {
+        return $self->_compile_field_instant_bound($domain, $expression, $instant, $params);
+    }
+    if ( $self->_instant_operand( $domain, $expression ) ) {
         return $self->_compile_storage_operand( $domain, $expression, $params );
     }
-    $instant = $self->_instant_operand( $domain, $other );
     return $self->_compile_expression( $domain, $expression, $params )
       unless $instant && $expression->kind eq 'literal';
     return $self->_compile_instant_bound( $domain, $instant,
@@ -1249,8 +1291,19 @@ sub _compile_compare_operand {
 # Recognize all of them before deciding that a bound is a local wall clock.
 sub _offset_instant_bound {
     my ($value) = @_;
-    return defined($value) && !ref($value)
-      && $value =~ /[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?(?::\d{2})?)\z/i;
+    return 0 unless defined($value) && !ref($value);
+    return $value =~ /[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|UTC|[+-]\d{2}(?::?\d{2})?(?::\d{2})?)\z/i;
+}
+
+sub _validate_instant_bound_text {
+    my ($value) = @_;
+    return unless defined($value) && !ref($value)
+      && $value =~ /\A\d{4}-\d{2}-\d{2}[T ]/;
+    # Validate explicit offsets and refuse trailing zone-like text rather than
+    # letting CAST(... AS TIMESTAMP) discard it and silently shift the bound.
+    _parse_instant_bound($value);
+    Selecto::Error->throw('invalid_query', 'timestamp bound exceeds microsecond precision')
+      if $value =~ /[T ]\d{2}:\d{2}:\d{2}\.\d{6}\d*[1-9]/;
 }
 
 sub _numeric_instant_bound {
@@ -1259,10 +1312,32 @@ sub _numeric_instant_bound {
       && defined($value) && !ref($value)
       && Scalar::Util::looks_like_number($value);
     require POSIX;
-    my $number = 0 + $value;
     Selecto::Error->throw( 'invalid_query', 'epoch bound must be finite' )
-      unless POSIX::isfinite($number);
-    return $number;
+      unless POSIX::isfinite(0 + $value);
+    require Math::BigFloat;
+    my $decimal = Math::BigFloat->new("$value")->bstr;
+    # Integer scalar flags preserve bigint inference and its B-tree plan.
+    return 0 + $decimal if $decimal =~ /\A-?\d+\z/
+      && Math::BigFloat->new($decimal)->bcmp('-9223372036854775808') >= 0
+      && Math::BigFloat->new($decimal)->bcmp('9223372036854775807') <= 0;
+    Selecto::Error->throw('invalid_query', 'integer epoch bound exceeds signed 64-bit storage')
+      if $decimal =~ /\A-?\d+\z/;
+    my $number = 0 + $value;
+    return $number if Math::BigFloat->new(sprintf('%.15g', $number))->bcmp($decimal) == 0
+      && Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($decimal) == 0;
+    return $decimal;
+}
+
+sub _numeric_epoch_bound_sql {
+    my ( $self, $bound, $value ) = @_;
+    return $bound if $value =~ /\A-?\d+\z/ && length($value) < 19;
+    # UTC-only adapters may use an exact numeric scalar when the decimal
+    # roundtrips through the driver without losing any digits.
+    require Math::BigFloat;
+    my $number = 0 + $value;
+    Selecto::Error->throw('invalid_query', 'epoch bound cannot be represented exactly')
+      unless Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($value) == 0;
+    return $bound;
 }
 
 # Reuse the existing strict calendar parser for UTC-only storage, adapting the
@@ -1271,7 +1346,9 @@ sub _parse_instant_bound {
     my ($value) = @_;
     require Selecto::AsOf;
     ( my $text = $value ) =~ s/ /T/;
+    $text =~ s/\s*UTC\z/Z/i;
     $text =~ s/z\z/Z/;
+    $text =~ s/\s+(?=Z|[+-]\d{2})//;
     my $offset_seconds = 0;
     if ( _offset_instant_bound($text)
         && $text =~ /([+-])(\d{2})(?::?(\d{2}))?(?::(\d{2}))?\z/ ) {
@@ -1290,12 +1367,14 @@ sub _parse_instant_bound {
 sub _compile_instant_bound {
     my ( $self, $domain, $instant, $value, $params ) = @_;
     $self->_validate_instant_timezone( $self->{_timezone} );
+    _validate_instant_bound_text($value);
     $value = _numeric_instant_bound( $instant, $value );
     if ( $instant->{type} eq 'epoch_datetime' && defined($value)
         && !ref($value) && !Scalar::Util::looks_like_number($value) )
     {
         my ( $dt, undef, $fraction ) = _parse_instant_bound($value);
-        $value = $dt->epoch + ( $fraction || 0 );
+        require Math::BigFloat;
+        $value = _numeric_instant_bound($instant, Math::BigFloat->new($dt->epoch)->badd($fraction || 0)->bstr);
     }
     elsif ( $instant->{type} eq 'utc_datetime' && _offset_instant_bound($value) )
     {
@@ -1303,7 +1382,10 @@ sub _compile_instant_bound {
         $value = $dt->strftime('%Y-%m-%d %H:%M:%S') . $fraction;
     }
     push @$params, $value;
-    return $self->placeholder( scalar @$params );
+    my $bound = $self->placeholder( scalar @$params );
+    return $self->_numeric_epoch_bound_sql($bound, $value)
+      if $instant->{type} eq 'epoch_datetime' && defined($value);
+    return $bound;
 }
 
 # PostgreSQL and DuckDB have zone-aware native storage. Only local text needs
@@ -1311,14 +1393,20 @@ sub _compile_instant_bound {
 # bound, never the stored column, including the naive_utc storage variant.
 sub _compile_zoned_instant_bound {
     my ( $self, $domain, $instant, $value, $params ) = @_;
+    _validate_instant_bound_text($value);
     $value = _numeric_instant_bound( $instant, $value );
-    # DuckDB's parser spells the UTC designator with an uppercase Z.
-    $value =~ s/z\z/Z/ if defined($value) && !ref($value);
+    if (_offset_instant_bound($value)) {
+        # Bind an unambiguous UTC spelling shared by PG and DuckDB, including
+        # offsets with seconds and a whitespace-separated UTC designator.
+        my ($dt, undef, $fraction) = _parse_instant_bound($value);
+        $value = $dt->strftime('%Y-%m-%d %H:%M:%S') . $fraction . '+00:00';
+    }
     push @$params, $value;
     my $bound = $self->placeholder( scalar @$params );
-    return $bound if !defined($value)
-      || ( $instant->{type} eq 'epoch_datetime'
-        && !ref($value) && Scalar::Util::looks_like_number($value) );
+    return $bound unless defined($value);
+    return $self->_numeric_epoch_bound_sql($bound, $value)
+      if $instant->{type} eq 'epoch_datetime' && !ref($value)
+        && Scalar::Util::looks_like_number($value);
     my $offset = _offset_instant_bound($value);
     if ($offset) {
         $bound = "CAST($bound AS TIMESTAMPTZ)";
@@ -3439,7 +3527,7 @@ sub _compile_expression {
         my $left = $self->_compile_compare_operand( $domain,
             $arguments->[0], $arguments->[1], $params );
         my $right = $self->_compile_compare_operand( $domain,
-            $arguments->[1], $arguments->[0], $params );
+            $arguments->[1], $arguments->[0], $params, 1 );
         my $guard;
         if ( $arguments->[1]->kind eq 'literal' ) {
             $guard = $self->_instant_range_guard( $domain, $arguments->[0],
@@ -3473,9 +3561,9 @@ sub _compile_expression {
         my $value =
           $self->_compile_compare_operand( $domain, $arguments->[0], $arguments->[1], $params );
         my $low =
-          $self->_compile_compare_operand( $domain, $arguments->[1], $arguments->[0], $params );
+          $self->_compile_compare_operand( $domain, $arguments->[1], $arguments->[0], $params, 1 );
         my $high = $self->_compile_compare_operand( $domain,
-            $arguments->[2], $arguments->[0], $params );
+            $arguments->[2], $arguments->[0], $params, 1 );
         my @guards;
         for my $index ( 1, 2 ) {
             next unless $arguments->[$index]->kind eq 'literal';
@@ -3738,12 +3826,12 @@ sub _compile_window {
                 (
                     $null_keys
                     ? '('
-                      . $self->_compile_order_expression( $domain, $_->[0], $params )
+                      . $self->_compile_window_order( $domain, $_->[0], $params, uc($_->[1]) )
                       . ' IS NULL) '
                       . uc( $_->[1] ) . ', '
                     : ''
                   )
-                  . $self->_compile_order_expression( $domain, $_->[0], $params )
+                  . $self->_compile_window_order( $domain, $_->[0], $params, uc($_->[1]) )
                   . ' '
                   . uc( $_->[1] );
             } @$orders
@@ -3752,6 +3840,13 @@ sub _compile_window {
     push @clauses, $self->_compile_window_frame( $over->{frame} )
       if exists( $over->{frame} );
     return $call . ' OVER (' . join( ' ', @clauses ) . ')';
+}
+
+sub _compile_window_order {
+    my ( $self, $domain, $expression, $params, $direction ) = @_;
+    return $self->_compile_expression($domain, $expression, $params)
+      if ($self->{_selecto_window_groups} // {})->{_expression_key($expression)};
+    return $self->_compile_order_expression($domain, $expression, $params, $direction);
 }
 
 sub _compile_window_frame {

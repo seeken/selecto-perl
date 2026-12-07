@@ -214,6 +214,16 @@ sub _server_version_at_least {
 
 # Neither server orders rollup NULLs with NULLS FIRST/LAST, and MariaDB has
 # no GROUPING(): rollups compile as UNION ALL grouping branches.
+sub _numeric_epoch_bound_sql {
+    my ( $self, $bound, $value ) = @_;
+    return $bound if $value =~ /\A-?\d+\z/;
+    my ($whole, $fraction) = $value =~ /\A-?(\d+)(?:\.(\d+))?\z/;
+    my $scale = length($fraction // '');
+    Selecto::Error->throw('invalid_query', 'epoch bound exceeds exact decimal precision')
+      unless defined($whole) && length($whole) + $scale <= 65 && $scale <= 30;
+    return 'CAST(' . $bound . ' AS DECIMAL(65,' . $scale . '))';
+}
+
 sub _compile_timezone_sql {
     my ( $self, $sql, $type, $timezone ) = @_;
     Selecto::Error->throw( 'unsupported_feature',

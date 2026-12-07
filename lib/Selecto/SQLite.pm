@@ -1254,6 +1254,15 @@ sub _instant_operand {
     return $instant && $instant->{type} eq 'epoch_datetime' ? $instant : undef;
 }
 
+sub _compile_compare_operand {
+    my ( $self, $domain, $expression, $other, $params, @rest ) = @_;
+    my $instant = $self->SUPER::_instant_operand($domain, $other);
+    if ($instant && $instant->{type} eq 'utc_datetime' && $expression->kind eq 'literal') {
+        return $self->_compile_instant_bound($domain, $instant, $expression->arguments->[0], $params);
+    }
+    return $self->SUPER::_compile_compare_operand($domain, $expression, $other, $params, @rest);
+}
+
 sub _governed_dialect_field {
     my ( $self, $domain, $field ) = @_;
     Selecto::Error->throw( 'invalid_query',

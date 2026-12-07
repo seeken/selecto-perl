@@ -1748,12 +1748,23 @@ adapter's C<default_timezone>, then the sampled connection zone. SQLite and
 UTC-only adapters retain UTC.
 
 Filters on C<utc_datetime> and C<epoch_datetime> compare the stored column.
-Offset-bearing or C<Z> timestamp bounds already identify an instant; numeric
-epoch bounds stay numbers. Local timestamp text is converted on the bound side.
+Accepted instant suffixes are C<Z> or C<z>, C< UTC>, and offsets C<+HH>,
+C<-HH>, C<+HHMM>, C<-HHMM>, C<+HH:MM>, C<-HH:MM>, C<+HH:MM:SS> or
+C<-HH:MM:SS>. Whitespace before an offset is accepted (including Ruby's
+C< +0000> form). Hours, minutes and seconds must be two digits and valid;
+one-digit offsets such as C<+5>, named zones and other trailing text raise
+C<invalid_query>. These suffixes identify an instant; integer epoch bounds
+stay integers. Fractional epoch bounds use exact decimal casts on PostgreSQL,
+DuckDB and MySQL/MariaDB. Bounds exceeding a dialect's exact precision raise
+C<invalid_query>; timestamp text is limited to microseconds. SQLite refuses
+fractional epochs that cannot roundtrip exactly through its numeric storage. Local timestamp text is converted on the bound side.
 PostgreSQL and DuckDB use their timestamp interpretation for an ambiguous or
 missing local time (the standard-time occurrence of a fold). Use an explicit
 offset to select a particular occurrence, or C<on> to match both occurrences of
-a repeated calendar period. Sorts use raw instant order, including folds.
+a repeated calendar period. Plain stored-field sorts use raw instant order,
+including folds. Field bounds on PostgreSQL and DuckDB convert to the left
+filtered column's representation; local datetime fields use the effective zone.
+Computed instants retain their authored conversion, including naive-UTC casts.
 
 Selections retain local rendering: PostgreSQL and DuckDB render an instant as
 C<(column AT TIME ZONE $zone)> and first convert numeric epoch storage to an
@@ -1766,7 +1777,17 @@ definition. Existing local grouping semantics are retained; ordering an instant
 group uses its earliest stored instant for ASC and latest for DESC. Across a
 DST fold this intentionally differs from the displayed local key order: the
 instant determines the order, while grouping still uses the local key. Fields
-not present in GROUP BY do not acquire an implicit aggregate. Recurring all-years shortcuts compare
+not present in GROUP BY do not acquire an implicit aggregate. MIN for ASC and
+MAX for DESC intentionally need not reverse fold groups: a group spanning
+both occurrences can precede a middle group in both directions. Window ORDER
+BY on an actual grouped key uses that grouped expression, matching GROUP BY.
+Set-operation ORDER BY references selected output positions; rollup/cube/
+grouping-set ORDER BY references grouped outputs. When those outputs are
+localized timestamps, their order is local wall-clock order, including folds.
+Only those projected keys exist at that stage: adding hidden raw keys would
+change UNION/DISTINCT identity or grouping/subtotal semantics. An unlocalized
+instant output retains instant order. Formatted outputs always sort by their
+formatted value. Recurring all-years shortcuts compare
 local month/day buckets rather than one absolute instant range.
 
 SQLite retains UTC normalization of stored timestamp text, which can contain

@@ -1411,6 +1411,15 @@ sub _compile_timezone_sql {
       . $self->placeholder( scalar @$params ) . ')';
 }
 
+sub _numeric_epoch_bound_sql {
+    my ( $self, $bound, $value ) = @_;
+    return $bound if $value =~ /\A-?\d+\z/;
+    my ($whole, $fraction) = $value =~ /\A-?(\d+)\.(\d+)\z/;
+    Selecto::Error->throw('invalid_query', 'epoch bound exceeds exact decimal precision')
+      unless defined($fraction) && length($whole) + length($fraction) <= 38;
+    return 'CAST(' . $bound . ' AS DECIMAL(38,' . length($fraction) . '))';
+}
+
 sub _validate_instant_timezone { return; }
 
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }

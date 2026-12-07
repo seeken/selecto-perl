@@ -1641,12 +1641,19 @@ sub _epoch_bound_sql {
     return $value =~ /\.\d*[1-9]/ ? $epoch : "CAST($epoch AS BIGINT)";
 }
 
+sub _numeric_epoch_bound_sql {
+    my ( $self, $bound, $value ) = @_;
+    return $bound if $value =~ /\A-?\d+\z/;
+    return "CAST($bound AS NUMERIC)";
+}
+
 sub _instant_range_guard {
     my ( $self, $domain, $operand, $value, $column, $bound, $operator ) = @_;
     my $instant = $self->_instant_operand( $domain, $operand );
     return unless $instant && $instant->{type} eq 'epoch_datetime'
       && defined($value) && !ref($value)
-      && $value =~ /[T ]\d{2}:\d{2}:\d{2}\.\d*[1-9]/;
+      && ($value =~ /[T ]\d{2}:\d{2}:\d{2}\.\d*[1-9]/
+        || Scalar::Util::looks_like_number($value) && $value =~ /\./);
     return "($column >= CAST(FLOOR($bound) AS BIGINT))"
       if $operator eq '>' || $operator eq '>=';
     return "($column <= CAST(CEIL($bound) AS BIGINT))"

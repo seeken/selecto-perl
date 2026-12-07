@@ -41,7 +41,7 @@ for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
                     '2026-12-01T09:00:00+09:00', $field eq 'due_epoch' ? (1764547200, '1764547200', -0.25, 1e9) : ()) {
                     my $predicate = $x->$op($field, $value, $value);
                     my $statement = $engine->compile($query->where($predicate));
-                    like $statement->sql, qr/WHERE \Q$column\E /, "$op $field leaves column raw";
+                    like $statement->sql, qr/WHERE .*?\Q$column\E /, "$op $field leaves column raw";
                     unlike $statement->sql, qr/(?:TO_TIMESTAMP|FROM_UNIXTIME|DATETIME)\(\Q$column\E/, 'no storage conversion';
                     if ($field eq 'due_epoch' && Scalar::Util::looks_like_number($value)) {
                         for my $param (@{$statement->params}) {
@@ -257,12 +257,17 @@ for my $backend (qw(postgresql duckdb sqlite)) {
                     is_deeply $got, [[2],[3]], 'offset instant is not shifted by the session zone';
                 }
             }
-            $seed->(epoch('2026-11-01T06:30:00Z'), epoch('2026-11-01T06:45:00Z'), epoch('2026-11-01T07:30:00Z'));
+            $seed->(epoch('2026-11-01T06:30:00Z'), epoch('2026-11-01T06:45:00Z'), epoch('2026-11-01T07:30:00Z'), epoch('2026-11-01T08:00:00Z'));
             for my $field (qw(shipped_at due_epoch)) {
                 for my $direction (qw(asc desc)) {
                     my $q = $engine->query->select($x->min('id')->as('first_id'), $x->count->as('n'))
                         ->group_by($field)->order_by($field, $direction);
-                    is_deeply $engine->all($q)->{rows}, [[1,2],[2,1]], "$backend $field fold group $direction uses endpoint instant";
+                    my $aggregate = $direction eq 'asc' ? 'MIN' : 'MAX';
+                    my $local = $field eq 'due_epoch' ? "TO_TIMESTAMP($field)" : $field;
+                    my $want = $direction eq 'asc' ? [[1,2],[2,1],[4,1]] : [[4,1],[1,2],[2,1]];
+                    is_deeply $engine->all($q)->{rows}, $want, "$backend $field $direction orders the earliest/latest endpoint of each fold group";
+                    my $native = $dbh->selectall_arrayref("SELECT MIN(id), COUNT(*) FROM shipments GROUP BY ($local AT TIME ZONE 'America/Chicago') ORDER BY $aggregate($field) \U$direction");
+                    is_deeply $engine->all($q)->{rows}, $native, "$backend $field fold group $direction follows native $aggregate endpoint order";
                 }
             }
         }
@@ -284,8 +289,8 @@ for my $backend (qw(postgresql duckdb sqlite)) {
                 1767225600 + n FROM generate_series(100,50100) n});
             $dbh->do('ANALYZE shipments');
             for my $field (qw(shipped_at due_epoch)) {
-                for my $kind (qw(offset local fractional shortcut), $field eq 'due_epoch' ? ('numeric') : ()) {
-                    my $bound = $kind eq 'numeric' ? 1767268800 : $kind eq 'offset' ? '2026-01-01T12:00:00Z' : $kind eq 'fractional' ? '2026-01-01T06:00:00.5' : '2026-01-01T06:00:00';
+                for my $kind (qw(offset local fractional shortcut), $field eq 'due_epoch' ? ('numeric', 'string_integer', 'string_fractional', 'numeric_fractional') : ()) {
+                    my $bound = $kind eq 'string_integer' ? '1767268800' : $kind eq 'string_fractional' ? '1767268800.9999999' : $kind eq 'numeric_fractional' ? 1767268800.5 : $kind eq 'numeric' ? 1767268800 : $kind eq 'offset' ? '2026-01-01T12:00:00Z' : $kind eq 'fractional' ? '2026-01-01T06:00:00.5' : '2026-01-01T06:00:00';
                     my $q = $engine->query->select('id')->as_of('2026-01-01')->where(
                         $kind eq 'shortcut' ? $x->date_shortcut($field, 'today') : $x->gte($field, $bound))
                         ->order_by($field)->limit(26);
