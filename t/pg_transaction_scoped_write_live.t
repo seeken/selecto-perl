@@ -22,6 +22,7 @@ use TestPostgreSQL ();
 #   relation never hides it.
 plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless ($ENV{SELECTO_PERL_TEST_POSTGRES_URL} // '') ne '';
 plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
+TestPostgreSQL->isolate_database;
 my $connect = sub {
     my $dbh = TestPostgreSQL->connect;
     $dbh->do('SET client_min_messages TO warning');

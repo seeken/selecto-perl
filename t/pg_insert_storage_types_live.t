@@ -24,6 +24,7 @@ use TestPostgreSQL ();
 # transaction_handler.
 plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless ($ENV{SELECTO_PERL_TEST_POSTGRES_URL} // '') ne '';
 plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
+TestPostgreSQL->isolate_database;
 my $admin = TestPostgreSQL->connect(pg_bool_tf => 1);
 $admin->do('SET client_min_messages TO warning');
 my $preinstalled = ($admin->selectrow_array(q{SELECT count(*) FROM pg_extension WHERE extname = 'citext'}))[0];

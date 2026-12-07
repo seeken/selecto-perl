@@ -34,4 +34,27 @@ sub connect {
         {RaiseError => 1, PrintError => 0, AutoCommit => 1, pg_enable_utf8 => 1, %attributes});
 }
 
+# Extensions are database-wide, even when their types live in a private schema.
+# Files that install, move or drop them need their own database under prove -j.
+my @isolated_databases;
+sub isolate_database {
+    my ($class) = @_;
+    my $owner = $class->connect;
+    my $database = 'selecto_test_' . $$ . '_' . int(rand(1_000_000));
+    $owner->do(qq{CREATE DATABASE "$database"});
+    push @isolated_databases, [$owner, $database];
+    my $url = Mojo::URL->new($ENV{SELECTO_PERL_TEST_POSTGRES_URL});
+    $url->path("/$database");
+    $ENV{SELECTO_PERL_TEST_POSTGRES_URL} = "$url";
+    return;
+}
+
+# Registered before each caller's cleanup, so this runs after file-local ENDs.
+END {
+    for my $entry (reverse @isolated_databases) {
+        my ($owner, $database) = @$entry;
+        eval { $owner->do(qq{DROP DATABASE IF EXISTS "$database" WITH (FORCE)}) };
+    }
+}
+
 1;

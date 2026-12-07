@@ -23,15 +23,7 @@ use TestPostgreSQL ();
 plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not set' unless ($ENV{SELECTO_PERL_TEST_POSTGRES_URL} // '') ne '';
 plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
 my $x = 'Selecto::Expression';
-# This file moves extension schemas. A private database isolates those
-# database-wide objects from other live test files under parallel prove.
-my $database = 'selecto_ext_' . $$ . '_' . int(rand(1_000_000));
-my $owner = TestPostgreSQL->connect;
-$owner->do(qq{CREATE DATABASE "$database"});
-my $test_url = Mojo::URL->new($ENV{SELECTO_PERL_TEST_POSTGRES_URL});
-$test_url->path("/$database");
-$ENV{SELECTO_PERL_TEST_POSTGRES_URL} = "$test_url";
-END { eval { $owner->do(qq{DROP DATABASE IF EXISTS "$database" WITH (FORCE)}) } if $owner && $database }
+TestPostgreSQL->isolate_database;
 my $admin = TestPostgreSQL->connect;
 $admin->do('SET client_min_messages TO warning');
 my $preinstalled = ($admin->selectrow_array(q{SELECT count(*) FROM pg_extension WHERE extname = 'citext'}))[0];
