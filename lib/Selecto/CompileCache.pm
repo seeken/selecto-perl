@@ -133,6 +133,7 @@ sub render {
     # resulting parameter vector must consist exclusively of those markers.
         my $statement;
         my @relations;
+        my $clock_probe = {};
         {
             local $adapter->{_selecto_relation_sink} = {};
             my $source_counts = { %{ $adapter->{_source_budget}{counts} } };
@@ -144,6 +145,7 @@ sub render {
 
             # Speculation never charges the real request budget. An unexpected
             # bind or refusal returns to the complete compiler below.
+            local $adapter->{_selecto_clock_probe} = $clock_probe;
             $statement = eval {
                 $adapter->_compile_single( $render_domain, $render_query );
             };
@@ -155,7 +157,8 @@ sub render {
             columns          => $statement->columns,
             slots            => $statement->params,
             relations        => \@relations,
-            association_work => $metadata->{association_work}
+            association_work => $metadata->{association_work},
+            clock_used       => $clock_probe->{used} ? 1 : 0
         };
         for my $slot ( @{ $entry->{slots} } ) {
 
@@ -190,6 +193,10 @@ sub render {
     Selecto::QueryEnforcement::combine( $domain->required_predicate,
         $query->predicate )
       if defined( $domain->required_predicate ) && defined( $query->predicate );
+
+    # A hit does not run the compiler, so it repeats whether rendering this
+    # entry read the clock. (The clock itself is never kept.)
+    $adapter->_note_read_clock if $entry->{clock_used};
     $entry->{used} = ++$cache->{clock};
     while ( keys( %{ $cache->{entries} } ) > $size ) {
         my ($oldest) =

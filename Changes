@@ -1,6 +1,12 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - PostgreSQL and DuckDB reads that use neither a time zone nor today's
+      date no longer ask the database for them first. A plain read is one
+      statement again, with no transaction of its own, and compiling one sends
+      nothing. Reads with date shortcuts, ages, date formats, as_of or instants
+      shown in the read's zone still take one sample, and so do responses that
+      report meta.timezone.
     - Honor adapter normalization for stored instant field pairs, including
       SQLite aware text offsets. Render mixed field/literal BETWEEN operands
       consistently with the ordinary selection expressions.

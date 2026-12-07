@@ -305,3 +305,4 @@ All success envelopes and JSON exports echo `meta.timezone`, even without
 Native library callers can configure `default_timezone` and optional `today`
 on their SQL adapter; a query's `use_timezone` takes precedence. A prepared
 bounded read retains the sampled values used during its preparation.
+A native read whose SQL uses neither the zone nor today takes no sample.

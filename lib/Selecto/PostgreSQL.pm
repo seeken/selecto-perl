@@ -1403,9 +1403,9 @@ sub _compile_dialect_expression {
         my $sql = 'TO_TIMESTAMP('
           . $self->_compile_expression( $domain, $field, $params ) . ')';
         return
-          defined( $self->{_timezone} )
+          defined( $self->_read_timezone )
           ? $self->_compile_timezone_sql( $sql, 'utc_datetime',
-            $self->{_timezone}, $params )
+            $self->_read_timezone, $params )
           : $sql;
     }
     if ( $kind eq 'datetime_format' ) {
@@ -1431,7 +1431,11 @@ sub _compile_dialect_expression {
             us_datetime     => 'MM/DD/YYYY FMHH12:MI AM',
         );
         my ( $field, $format, $timezone ) = @$arguments;
-        local $self->{_timezone} = $timezone // $self->{_timezone};
+
+        # Read even under a zone of its own: reuse of a grouped expression
+        # inside the format depends on whether the two zones are the same.
+        my $read_timezone = $self->_read_timezone;
+        local $self->{_timezone} = $timezone // $read_timezone;
         Selecto::Error->throw( 'invalid_query',
             'datetime format field must be a governed temporal field' )
           unless blessed($field)
@@ -1465,7 +1469,7 @@ sub _compile_dialect_expression {
             if (   $resolved->{type} eq 'utc_datetime'
                 || $resolved->{type} eq 'epoch_datetime' )
             {
-                my $timezone = $self->{_timezone};
+                my $timezone = $self->_read_timezone;
                 local $self->{_suppress_field_timezone} = 1;
                 local $self->{_timezone};
                 my $instant_sql =
@@ -1482,7 +1486,7 @@ sub _compile_dialect_expression {
 /\A(?:rfc3339_millis|epoch_seconds|epoch_milliseconds|timezone_offset)\z/
           )
         {
-            my $timezone = $self->{_timezone};
+            my $timezone = $self->_read_timezone;
             local $self->{_suppress_field_timezone} = 1;
             local $self->{_timezone};
             my $instant_sql =

@@ -114,6 +114,7 @@ sub quote_identifier {
 # so PostgreSQL db_context is established before observing session settings.
 sub read_clock {
     my ( $self, %options ) = @_;
+    $self->_note_read_clock;
     require Selecto::AsOf;
     require DateTime::TimeZone;
     return {timezone => $options{timezone} // $options{default_timezone}
@@ -191,8 +192,13 @@ sub read_timezones { return 'utc'; }
 sub resolve_read_query {
     my ( $self, $query ) = @_;
     require Selecto::AsOf;
+    $self->_note_read_clock if defined $query->as_of;
     my $clock = $self->{_selecto_read_clock}
       // $self->read_clock( timezone => $query->timezone );
+
+    # An empty clock belongs to a read whose compilation proved it needs none.
+    # A later compilation of the same read still samples if it uses one.
+    return $query unless defined $clock->{today};
     $query = $query->use_timezone( $clock->{timezone} )
       unless defined $query->timezone;
     return Selecto::AsOf->is_token( $query->as_of )
@@ -228,20 +234,49 @@ sub compile {
     local $self->{_selecto_read_clock} = $self->{_selecto_read_clock} // {};
     unless ( defined $self->{_selecto_read_clock}{today} ) {
 
-        # Preserve admission-before-I/O: use this same compiler to validate
-        # the complete intent, then sample once and render its effective zone.
+        # Admission before I/O: compile the complete intent without a clock
+        # first. A statement that never consulted one is the read's statement;
+        # any other is discarded, the clock sampled once and the read rendered.
         unless ( defined( $query->timezone // $self->default_timezone ) ) {
-            local $self->{_selecto_read_clock} =
-              { timezone => 'UTC', today => '2000-01-01' };
-            local $self->{_source_budget} = Selecto::OperationBudget->new(
-                limits => $self->{_selecto_compile_limits},
-                code   => 'invalid_query'
-            );
-            Selecto::SQL::compile( $self, $domain, $query );
+            my $statement =
+              $self->_compile_without_clock( $domain, $query, $top );
+            return $statement if $statement;
         }
         %{ $self->{_selecto_read_clock} } =
           %{ $self->read_clock( timezone => $query->timezone ) };
     }
+    return $self->_compile_with_clock( $domain, $query, $top );
+}
+
+# Compiles under a placeholder clock and reports what the compiler consulted:
+# the statement when it used neither the zone nor today, so it is the same for
+# every clock, and nothing when the read needs its real one. Refusals are the
+# read's own. Only the bundled compilers are known to read the clock through
+# the recording accessors (see _note_read_clock); a subclass, another adapter
+# and a host's configured clock always take the real one.
+sub _compile_without_clock {
+    my ( $self, $domain, $query, $top ) = @_;
+    my $provable =
+         $top
+      && !defined( $self->today )
+      && ( ref($self) eq 'Selecto::PostgreSQL'
+        || ref($self) eq 'Selecto::DuckDB' );
+    my $budget = $self->{_source_budget};
+    my $counts = { %{ $budget->{counts} } };
+    my $probe  = {};
+    local $self->{_selecto_read_clock} =
+      { timezone => 'UTC', today => '2000-01-01' };
+    local $self->{_selecto_clock_probe} = $probe;
+    my $statement = $self->_compile_with_clock( $domain, $query, $top );
+    return $statement if $provable && !$probe->{used};
+
+    # The discarded statement is not charged to the read.
+    $budget->{counts} = $counts;
+    return;
+}
+
+sub _compile_with_clock {
+    my ( $self, $domain, $query, $top ) = @_;
     $query = $self->resolve_read_query($query) if $top;
 
     # The outer read owns one clock, including nested reads/set operands.
@@ -566,9 +601,9 @@ sub _compile_single {
              defined( $_->alias_name )
           || ( $_->kind eq 'field' && $_->arguments->[0] =~ /\./ )
           || ( $_->kind eq 'field'
-            && defined( $self->{_timezone} )
             && $domain->resolve( $_->arguments->[0] )->{type} =~
-            /\A(?:utc_datetime|epoch_datetime)\z/ )
+            /\A(?:utc_datetime|epoch_datetime)\z/
+            && defined( $self->_read_timezone ) )
           || (
             $_->kind eq 'field'
             && ref(
@@ -1207,7 +1242,7 @@ sub _validate_instant_timezone {
 sub _compile_storage_operand {
     my ( $self, $domain, $expression, $params ) = @_;
     my $instant = $self->_instant_operand( $domain, $expression );
-    $self->_validate_instant_timezone( $self->{_timezone} ) if $instant;
+    $self->_validate_instant_timezone( $self->_read_timezone ) if $instant;
     local $self->{_selecto_on_raw} = $self->{_selecto_on_raw} || $instant;
     # min/max preserve instant identity, including an explicit epoch wrapper.
     # Recurse only after normal governed-field admission recognized the operand.
@@ -1252,7 +1287,7 @@ sub _same_stored_instant_representation {
 sub _compile_field_instant_bound {
     my ( $self, $domain, $expression, $other, $params ) = @_;
     my $raw = $self->_same_stored_instant_representation( $domain, $expression, $other );
-    $self->_validate_instant_timezone( $self->{_timezone} ) if $raw;
+    $self->_validate_instant_timezone( $self->_read_timezone ) if $raw;
     local $self->{_selecto_on_raw} = $self->{_selecto_on_raw} || $raw;
     return $self->_compile_expression( $domain, $expression, $params );
 }
@@ -1353,7 +1388,7 @@ sub _parse_instant_bound {
 
 sub _compile_instant_bound {
     my ( $self, $domain, $instant, $value, $params ) = @_;
-    $self->_validate_instant_timezone( $self->{_timezone} );
+    $self->_validate_instant_timezone( $self->_read_timezone );
     _validate_instant_bound_text($value);
     $value = _numeric_instant_bound( $instant, $value );
     if ( $instant->{type} eq 'epoch_datetime' && defined($value)
@@ -1399,7 +1434,7 @@ sub _compile_zoned_instant_bound {
         $bound = "CAST($bound AS TIMESTAMPTZ)";
     }
     else {
-        push @$params, $self->{_timezone} // 'UTC';
+        push @$params, $self->_read_timezone // 'UTC';
         $bound = '(CAST(' . $bound . ' AS TIMESTAMP) AT TIME ZONE '
           . $self->placeholder( scalar @$params ) . ')';
     }
@@ -4712,12 +4747,11 @@ sub _field_sql {
         # _canonical_kind.
         $self->{_field_types}{"$path"} = $resolved->{type};
     }
-    my $localize =
-         !$self->{_selecto_on_raw}
-      && defined( $self->{_timezone} )
+    my $localize = !$self->{_selecto_on_raw}
       && ( $resolved->{type} eq 'utc_datetime'
         || $resolved->{type} eq 'epoch_datetime' )
-      && !$self->{_suppress_field_timezone};
+      && !$self->{_suppress_field_timezone}
+      && defined( $self->_read_timezone );
 
     # A naive column holding UTC becomes a true instant wherever the value is
     # used as one: before a zone conversion, and in instant formats.
@@ -4730,7 +4764,7 @@ sub _field_sql {
       && ( $domain->field_storage($path) // '' ) eq 'naive_utc';
     return $sql unless $localize;
     return $self->_compile_timezone_sql( $sql, $resolved->{type},
-        $self->{_timezone}, $params, );
+        $self->_read_timezone, $params, );
 }
 
 sub _value_field_type {
@@ -5040,10 +5074,10 @@ sub _compile_temporal_operand {
     if ( $node->[0] eq 'current_timestamp' ) {
         if ( defined $self->{_selecto_as_of} ) {
             my $sql = $self->_as_of_timestamp_sql($params);
-            return defined( $self->{_timezone} )
+            return defined( $self->_read_timezone )
               && !$elapsed
               ? $self->_compile_timezone_sql( $sql, 'utc_datetime',
-                $self->{_timezone}, $params )
+                $self->_read_timezone, $params )
               : $sql;
         }
         return $elapsed ? 'CURRENT_TIMESTAMP' : $self->_read_date_sql($params);
@@ -5070,25 +5104,51 @@ sub _compile_temporal_operand {
 
         # _field_sql already converts an epoch when it localizes it.
         $sql = $self->_epoch_instant_sql($sql)
-          unless !$elapsed && defined( $self->{_timezone} );
+          unless !$elapsed && defined( $self->_read_timezone );
     }
     return $elapsed
       ? $self->_duration_instant_sql( $sql, $type, $params )
       : $sql;
 }
 
+# The zone and today of the read being compiled. Compilers read them only here,
+# so _compile_without_clock learns of every use: in dialect hooks, computed
+# fields, policies, joins and nested or set branches alike. SQL the database
+# evaluates in its own session zone does not count. {_timezone} and
+# {_selecto_read_clock} themselves are touched only to set the context and to
+# key one compilation's group expressions (t/read_clock_independence.t).
+sub _note_read_clock {
+    my ($self) = @_;
+    $self->{_selecto_clock_probe}{used} = 1
+      if $self->{_selecto_clock_probe};
+    return;
+}
+
+sub _read_timezone {
+    my ($self) = @_;
+    $self->_note_read_clock;
+    return $self->{_timezone};
+}
+
+sub _read_today {
+    my ($self) = @_;
+    $self->_note_read_clock;
+    return $self->{_selecto_read_clock}{today};
+}
+
 # Only read compilers call these helpers. Write expressions retain their clock.
 sub _as_of_date {
     my ($self) = @_;
     require Selecto::AsOf;
-    return $self->{_selecto_read_clock}{today}
+    return $self->_read_today
       unless defined $self->{_selecto_as_of};
-    return Selecto::AsOf->date( $self->{_selecto_as_of}, $self->{_timezone} );
+    return Selecto::AsOf->date( $self->{_selecto_as_of},
+        $self->_read_timezone );
 }
 
 sub _has_read_date {
     return defined( $_[0]{_selecto_as_of} )
-      || defined( $_[0]{_selecto_read_clock}{today} );
+      || defined( $_[0]->_read_today );
 }
 
 sub _read_date_sql {
@@ -5096,7 +5156,7 @@ sub _read_date_sql {
     my $today =
       defined( $self->{_selecto_as_of} )
       ? $self->_as_of_date
-      : $self->{_selecto_read_clock}{today};
+      : $self->_read_today;
     return 'CURRENT_DATE' unless defined $today;
     push @$params, $today;
     return 'CAST(' . $self->placeholder( scalar @$params ) . ' AS DATE)';
@@ -5106,7 +5166,8 @@ sub _as_of_timestamp_sql {
     my ( $self, $params ) = @_;
     require Selecto::AsOf;
     my $timestamp =
-      Selecto::AsOf->timestamp( $self->{_selecto_as_of}, $self->{_timezone} );
+      Selecto::AsOf->timestamp( $self->{_selecto_as_of},
+        $self->_read_timezone );
     $timestamp =~ s/\+00:00\z// unless $self->_current_date_shortcuts;
     push @$params, $timestamp;
     return
@@ -5124,8 +5185,8 @@ sub _epoch_instant_sql { return "TO_TIMESTAMP($_[1])"; }
 
 sub _duration_instant_sql {
     my ( $self, $sql, $type, $params ) = @_;
-    if ( ( $type // '' ) eq 'date' && defined( $self->{_timezone} ) ) {
-        push @$params, $self->{_timezone};
+    if ( ( $type // '' ) eq 'date' && defined( $self->_read_timezone ) ) {
+        push @$params, $self->_read_timezone;
         return
             '(CAST('
           . $sql
@@ -7518,16 +7579,17 @@ sub _compile_period_range {
     my $path = $operand->arguments->[0];
     my $type = $domain->resolve($path)->{type};
     my $cast_type = $type eq 'date' ? 'date' : 'datetime';
-    my $timezone  = $self->{_timezone} // $fallback_timezone;
+
+    # A period over a date or a naive time is the same in every zone.
+    my $instant  = $type eq 'utc_datetime' || $type eq 'epoch_datetime';
+    my $timezone = $instant
+      ? $self->_read_timezone // $fallback_timezone
+      : undef;
     my $session_bounds =
-         !defined($timezone)
-      && $self->_on_session_bounds
-      && ( $type eq 'utc_datetime' || $type eq 'epoch_datetime' );
+      $instant && !defined($timezone) && $self->_on_session_bounds;
     my $ranges;
 
-    if ( !$session_bounds
-        && ( $type eq 'utc_datetime' || $type eq 'epoch_datetime' ) )
-    {
+    if ( $instant && !$session_bounds ) {
         $ranges = Selecto::DateShortcut->period_instant_ranges( $period,
             $timezone // 'UTC' );
         if ( $type eq 'utc_datetime' ) {
@@ -7596,7 +7658,7 @@ sub _compile_date_shortcut {
         'date shortcut requires a date or time field' )
       if $operand->kind =~ /\A(?:min|max)\z/;
     if ( $self->_instant_operand( $domain, $operand ) ) {
-        $self->_validate_instant_timezone( $self->{_timezone} );
+        $self->_validate_instant_timezone( $self->_read_timezone );
         $operand = $operand->arguments->[0] if $operand->kind eq 'epoch_datetime';
         my $plan = Selecto::DateShortcut->plan( $shortcut, $self->_as_of_date );
         if ( $plan->{kind} eq 'range' ) {
@@ -7615,7 +7677,7 @@ sub _compile_date_shortcut {
                 $shortcut,
                 defined( $self->{_selecto_as_of} )
                 ? $self->_as_of_date
-                : $self->{_selecto_read_clock}{today}
+                : $self->_read_today
             ),
             $params
         );
