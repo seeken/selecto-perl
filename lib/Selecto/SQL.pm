@@ -1331,7 +1331,7 @@ sub _numeric_instant_bound {
 
 sub _numeric_epoch_bound_sql {
     my ( $self, $bound, $value ) = @_;
-    return $bound if $value =~ /\A-?\d+\z/ && length($value) < 19;
+    return $bound if $value =~ /\A-?\d+\z/;
     # UTC-only adapters may use an exact numeric scalar when the decimal
     # roundtrips through the driver without losing any digits.
     require Math::BigFloat;

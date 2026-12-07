@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI;
+use B ();
 use Selecto;
 use lib 't/lib';
 use TestPostgreSQL;
@@ -18,6 +19,13 @@ my $domain = Selecto::Domain->parse({schema_version => 1, name => 'instant revie
 for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
     subtest "$backend offset admission" => sub {
         my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($backend => dbh => TestSelecto::DBH->new));
+        for my $value ('9223372036854775807', '-9223372036854775808') {
+            my $st = eval { $engine->compile($engine->query->select('id')->where($x->eq('epoch', $value))) };
+            ok $st, 'signed bigint endpoint remains admissible' or do { diag "$@"; next };
+            my $param = $st->params->[0];
+            ok B::svref_2object(\$param)->FLAGS & B::SVf_IOK, 'signed bigint endpoint has integer scalar flags';
+            is "$param", $value, 'signed bigint endpoint binds exactly';
+        }
         for my $suffix (' +0000', ' +00:00', ' UTC', 'Z', 'z', '+00', '+0000', '+00:00', '+00:00:00') {
             my $st = eval { $engine->compile($engine->query->select('id')->where($x->gte('epoch', "2026-12-01 05:00:00$suffix"))) };
             ok $st, "accepts $suffix" or diag "$@";
