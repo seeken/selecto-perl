@@ -584,6 +584,7 @@ t/fixtures/data_rules/result.cases.json
 t/fixtures/data_rules/shape.cases.json
 t/wrapped_driver_errors.t
 lib/Selecto/DieScope.pm
+lib/Selecto/ReadScope.pm
 t/die_scope.t
 t/fixtures/remote_library_domain.json
 t/fixtures/remote_library_http.json
@@ -609,6 +610,7 @@ t/postgresql_isolation.t
 t/instant_field_pairs.t
 t/lib/InstantFieldMatrix.pm
 t/read_clock_independence.t
+t/read_clock_nested.t
 t/lib/TestReadClock.pm
 t/read_clock_limits.t
 t/lib/TestReadClockOracle.pm

@@ -6,6 +6,7 @@ use warnings;
 use Scalar::Util              qw(blessed refaddr reftype);
 use Mojo::JSON                qw(decode_json);
 use Selecto::Error            ();
+use Selecto::ReadScope        ();
 use Selecto::Telemetry        ();
 use Selecto::Expression       ();
 use Selecto::Limits           ();
@@ -56,6 +57,7 @@ sub _prepare_operation {
       exists( $args{db_context} )
       ? Selecto::DBContext->validate( $adapter, $args{db_context} )
       : $adapter->{_selecto_db_context};
+    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($adapter);
     local $adapter->{_selecto_read_clock} = $adapter->{_selecto_read_clock}
       // {};
     my $json_budget = $args{collection_json_budget};
@@ -238,6 +240,7 @@ sub _all_operation {
       exists( $args{db_context} )
       ? Selecto::DBContext->validate( $engine->adapter, $args{db_context} )
       : $engine->adapter->{_selecto_db_context};
+    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
     local $engine->adapter->{_selecto_read_clock} =
       $engine->adapter->{_selecto_read_clock} // {};
     if ($engine->adapter->can('_bounded_clock_scope_needed')

@@ -1,6 +1,6 @@
 package Selecto::QueryBinding;
 
-use Selecto::DieScope ();
+use Selecto::ReadScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -282,7 +282,7 @@ sub builder {
         'portable callback markers require an explicit host member builder',
         { member => $name, group => $group }
     ) unless $builder;
-    my $query = Selecto::DieScope::host($builder, $engine);
+    my $query = Selecto::ReadScope::host($builder, $engine);
     Selecto::Error->throw( 'invalid_query_members',
         'host member builder must return a configured Selecto query' )
       unless blessed($query)

@@ -20,6 +20,7 @@ use Selecto::API::ResultFormatter ();
 use Selecto::API::ResponsePolicy  ();
 use Selecto::DateShortcut         ();
 use Selecto::Error                ();
+use Selecto::ReadScope            ();
 use Selecto::Identifier           ();
 use Selecto::Limits               ();
 use Selecto::QueryLibrary         ();
@@ -886,6 +887,7 @@ sub _public_field ($entry) {
 sub prepare ( $self, $engine, $body ) {
     # Admission is connection-free. Resolve the execution clock only when the
     # host enters its read transaction (which may install db_context first).
+    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
     local $engine->adapter->{_selecto_clock_preflight} = 1;
     my $prepared = $self->_prepare($engine, {body => $body, content_type => 'application/json', accept => 'application/json'});
     # A validation clock is not a connection-default zone. Preserve omission
@@ -903,6 +905,7 @@ sub _query_response ( $self, $engine, $request, $deferred = 0 ) {
     if ($engine->adapter->can('_bounded_clock_scope_needed')
         && $engine->adapter->_bounded_clock_scope_needed) {
         {
+            local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
             local $engine->adapter->{_selecto_clock_preflight} = 1;
             $self->_prepare($engine, $request);
         }

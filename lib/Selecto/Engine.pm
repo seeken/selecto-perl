@@ -1,6 +1,7 @@
 package Selecto::Engine;
 
 use Selecto::DieScope ();
+use Selecto::ReadScope ();
 use 5.034;
 use strict;
 use warnings;
@@ -790,6 +791,7 @@ sub _attempt_operation {
 sub _attempt_operation_unscoped {
     my ( $self, $method, @args ) = @_;
     require Selecto::Write::Session;
+    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($self->adapter);
     if ($self->{telemetry} || $Selecto::Telemetry::SCOPE) {
         require Selecto::Telemetry::Engine;
         return Selecto::Telemetry::Engine->attempt($self, $method, \@args, sub {
@@ -5396,7 +5398,9 @@ configured engine and must return a query made by a compatible configured
 engine. This registry is outside portable metadata. Inert
 C<{kind =E<gt> 'declared_callback'}> declarations never execute themselves.
 Scope mismatches, changed configured domains and unconfigured scoped children
-are refused. Hosts remain responsible for effects inside callbacks they supply.
+are refused. A read that a builder runs itself is separate from the one being
+built and has its own zone, today and C<as_of>. Hosts remain responsible for
+effects inside callbacks they supply.
 
 Throws C<invalid_domain>, C<invalid_adapter>, C<invalid_tenant_scope> or
 C<invalid_write_policy>.

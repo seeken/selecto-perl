@@ -9,6 +9,7 @@ use Digest::SHA                   qw(sha1_hex);
 use Scalar::Util                  qw(blessed refaddr);
 use Time::HiRes                   qw(sleep);
 use Selecto::Error                ();
+use Selecto::ReadScope            ();
 use Selecto::Telemetry            ();
 use Selecto::Expression           ();
 use Selecto::Identifier           ();
@@ -216,6 +217,7 @@ sub compile {
       if $SIG{__DIE__};
     my ( $self, $domain, $query ) = @_;
     $self->_assert_connection_usable;
+    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($self);
     local $self->{_source_expansions} = $self->{_source_expansions} // {};
     local $self->{_source_budget}     = $self->{_source_budget}
       // Selecto::OperationBudget->new(

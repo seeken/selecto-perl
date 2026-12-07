@@ -178,7 +178,7 @@ for my $backend (qw(postgresql duckdb)) {
                     $nested = $engine->all($engine->query->select('id')->where($filter{$inner}))->{rows};
                     return $engine->query->select('id');
                 }});
-            for my $case (['plain', 'plain', 0], ['plain', 'dated', 1], ['dated', 'plain', 1], ['dated', 'dated', 1]) {
+            for my $case (['plain', 'plain', 0], ['plain', 'dated', 1], ['dated', 'plain', 1], ['dated', 'dated', 2]) {
                 (my $outer, $inner, my $count) = @$case;
                 my $rows;
                 is $sampled->(sub {$rows = $builds->all($builds->query->select('id')->where($filter{$outer})->with_member('built'))->{rows}}),

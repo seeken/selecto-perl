@@ -11,6 +11,7 @@ use List::Util                  qw(max min);
 use Scalar::Util                qw(blessed);
 use Selecto::API::EngineHandler ();
 use Selecto::Error              ();
+use Selecto::ReadScope          ();
 use Selecto::API::Spa::Wire     ();
 use Storable qw(dclone);
 
@@ -270,6 +271,7 @@ sub _query ($self, $body, $context, $options) {
     if (!$options->{validate_only} && $engine->adapter->can('_bounded_clock_scope_needed')
         && $engine->adapter->_bounded_clock_scope_needed) {
         {
+            local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
             local $engine->adapter->{_selecto_clock_preflight} = 1;
             $self->_query($body, $context, {%$options, clock_engine => $engine, validate_only => 1});
         }
@@ -277,6 +279,7 @@ sub _query ($self, $body, $context, $options) {
             Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name),
             sub { $self->_query($body, $context, {%$options, clock_engine => $engine}) });
     }
+    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
     local $engine->adapter->{_selecto_read_clock} = $engine->adapter->read_clock(
         default_timezone => $self->default_timezone, today => $self->today);
     my $library = Selecto::API::Spa::Wire->library($domain, $state);

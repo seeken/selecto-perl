@@ -1,6 +1,12 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - A read that a member builder or a telemetry observer runs on the same
+      adapter now answers as it does on its own. Inside a set operand, CTE or
+      subquery, or while an outer read was being checked, it could run as if it
+      were 2000-01-01 in UTC; elsewhere it took the outer read's zone, as_of or
+      today, and a zone of its own could change the outer read's. Each read now
+      takes its own clock, so a nested read that needs one samples it.
     - PostgreSQL and DuckDB reads that use neither a time zone nor today's
       date no longer ask the database for them first. A plain read is one
       statement again, with no transaction of its own, and compiling one sends

@@ -15,6 +15,7 @@ use Selecto::BoundedQuery         ();
 use Selecto::OperationBudget      ();
 use Selecto::Engine               ();
 use Selecto::Error                ();
+use Selecto::ReadScope            ();
 use Selecto::DateShortcut         ();
 use Selecto::AsOf                 ();
 use Selecto::DateFormat           ();
@@ -769,6 +770,7 @@ sub _query ( $self, $engine, $body, %options ) {
         default_timezone => $self->default_timezone,
         today            => $self->today
       );
+    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
     local $engine->adapter->{_selecto_read_clock} = $clock;
     $self = bless {
         %$self,
