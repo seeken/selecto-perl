@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.6.0  Unreleased
+    - Honor adapter normalization for stored instant field pairs, including
+      SQLite aware text offsets. Render mixed field/literal BETWEEN operands
+      consistently with the ordinary selection expressions.
     - Compare same-representation stored instant fields raw; render every other
       field pair with the ordinary selection expressions on every dialect.
       Preserve PostgreSQL test URL credentials and clean up isolated databases

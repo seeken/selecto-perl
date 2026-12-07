@@ -53,7 +53,8 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                         my ($where, $params) = InstantFieldMatrix::oracle($backend, $left, $op, $right,
                             $zoned ? ($zone // 'America/Chicago') : 'UTC');
                         my $sql_where = ($st->sql =~ / WHERE (.*?) ORDER BY /)[0];
-                        if ($left eq $right && $left =~ /\A(?:aware|epoch|naive)\z/) {
+                        if ($left eq $right && $left =~ /\A(?:aware|epoch|naive)\z/
+                            && ($backend ne 'sqlite' || $left eq 'epoch')) {
                             my $quote = $backend =~ /mysql|mariadb/ ? '`' : '"';
                             my $col = "$quote" . "s0$quote.$quote$left$quote";
                             my $operator = {eq => '=', ne => '<>', gt => '>', gte => '>=', lt => '<', lte => '<='}->{$op};
@@ -84,18 +85,45 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                         next;
                     }
                     ok $st, 'distinct stored fields compile' or do { diag "$@"; next };
-                    my $quote = $backend =~ /mysql|mariadb/ ? '`' : '"';
-                    my $col = "$quote" . "s0$quote.$quote$field$quote";
-                    my $rhs = "$quote" . "s0$quote.$quote$peer$quote";
-                    my $operator = {eq => '=', ne => '<>', gt => '>', gte => '>=', lt => '<', lte => '<='}->{$op};
-                    my $where = $op eq 'between' ? "$col BETWEEN $rhs AND $rhs" : "$col $operator $rhs";
-                    is(($st->sql =~ / WHERE (.*?) ORDER BY /)[0], $where, 'distinct fields with matching storage compare raw');
-                    is_deeply $st->params, [], 'matching storage needs no conversion parameters';
-                    if ($live) {
-                        my $expected = $op =~ /^(?:eq|gte|lte|between)$/
-                          ? ($field eq 'aware' ? [[1],[2],[3],[4]] : [[1],[2],[3],[4],[6]]) : [];
-                        is_deeply eval { $engine->all($q)->{rows} }, $expected, 'matching storage preserves rows and null semantics';
+                    my ($oracle, $params) = InstantFieldMatrix::oracle($backend, $field, $op, $peer,
+                        $zoned ? ($zone // 'America/Chicago') : 'UTC');
+                    my $where = $oracle;
+                    if ($backend ne 'sqlite' || $field eq 'epoch') {
+                        my $quote = $backend =~ /mysql|mariadb/ ? '`' : '"';
+                        my $col = "$quote" . "s0$quote.$quote$field$quote";
+                        my $rhs = "$quote" . "s0$quote.$quote$peer$quote";
+                        my $operator = {eq => '=', ne => '<>', gt => '>', gte => '>=', lt => '<', lte => '<='}->{$op};
+                        $where = $op eq 'between' ? "$col BETWEEN $rhs AND $rhs" : "$col $operator $rhs";
+                        $params = [];
                     }
+                    is(($st->sql =~ / WHERE (.*?) ORDER BY /)[0], $where, 'matching storage respects adapter normalization');
+                    is_deeply $st->params, $params, 'matching storage keeps expected parameters';
+                    if ($live) {
+                        my ($oracle_where, $oracle_params) = InstantFieldMatrix::oracle($backend, $field, $op, $peer,
+                            $zoned ? ($zone // 'America/Chicago') : 'UTC');
+                        my $expected = $dbh->selectall_arrayref('SELECT "s0"."id" FROM "instant_field_pairs" AS "s0" WHERE '
+                            . $oracle_where . ' ORDER BY "s0"."id"', undef, @$oracle_params);
+                        is_deeply eval { $engine->all($q)->{rows} }, $expected, 'matching storage preserves main rows and null semantics';
+                    }
+                }
+            }
+            for my $case (InstantFieldMatrix::between_cases()) {
+                my ($label, $value, $low, $high) = @$case;
+                my $q = $base->where($x->new('between', $value, $low, $high));
+                my $st = eval { $engine->compile($q) };
+                if (!$zoned && defined($zone)) {
+                    ok !$st && ref($@) && $@->code eq 'unsupported_feature', "$label refuses unsupported Tokyo rendering";
+                    next;
+                }
+                ok $st, "$label compiles" or do { diag "$@"; next };
+                my ($where, $params) = InstantFieldMatrix::oracle($backend, $value, 'between', $low,
+                    $zoned ? ($zone // 'America/Chicago') : 'UTC', $high);
+                is(($st->sql =~ / WHERE (.*?) ORDER BY /)[0], $where, "$label renders every operand like main");
+                is_deeply $st->params, $params, "$label keeps main literal and zone parameters";
+                if ($live) {
+                    my $expected = $dbh->selectall_arrayref('SELECT "s0"."id" FROM "instant_field_pairs" AS "s0" WHERE '
+                        . $where . ' ORDER BY "s0"."id"', undef, @$params);
+                    is_deeply eval { $engine->all($q)->{rows} }, $expected, "$label returns main rows";
                 }
             }
             # Different low/high kinds must choose one representation for all

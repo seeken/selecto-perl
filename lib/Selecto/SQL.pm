@@ -1241,7 +1241,7 @@ sub _same_stored_instant_representation {
     my $representation;
     for my $operand (@operands) {
         return 0 unless $operand->kind eq 'field';
-        my $instant = _instant_operand( $self, $domain, $operand ) or return 0;
+        my $instant = $self->_instant_operand( $domain, $operand ) or return 0;
         my $key = join ':', $instant->{type}, $instant->{storage} // '';
         return 0 if defined($representation) && $representation ne $key;
         $representation = $key;
@@ -1251,8 +1251,7 @@ sub _same_stored_instant_representation {
 
 sub _compile_field_instant_bound {
     my ( $self, $domain, $expression, $other, $params ) = @_;
-    my $raw = !$self->{_selecto_compare_render}
-      && $self->_same_stored_instant_representation( $domain, $expression, $other );
+    my $raw = $self->_same_stored_instant_representation( $domain, $expression, $other );
     $self->_validate_instant_timezone( $self->{_timezone} ) if $raw;
     local $self->{_selecto_on_raw} = $self->{_selecto_on_raw} || $raw;
     return $self->_compile_expression( $domain, $expression, $params );
@@ -3546,11 +3545,17 @@ sub _compile_expression {
         return $self->_compile_text_match( $kind, $field_sql, $text, $params );
     }
     if ( $kind eq 'between' ) {
-        # A single BETWEEN value cannot use two storage representations.
-        local $self->{_selecto_compare_render} =
-          !(grep { $_->kind eq 'literal' } @$arguments)
-          ? !$self->_same_stored_instant_representation( $domain, @$arguments )
-          : 0;
+        # Field bounds choose one representation for the entire BETWEEN.
+        # Mixed fields/literals retain main's rendering, including the literal.
+        if ( $arguments->[1]->kind ne 'literal'
+            || $arguments->[2]->kind ne 'literal' ) {
+            my $raw = $self->_same_stored_instant_representation( $domain, @$arguments );
+            return $self->_between_sql( map {
+                $raw
+                  ? $self->_compile_storage_operand( $domain, $_, $params )
+                  : $self->_compile_expression( $domain, $_, $params )
+            } @$arguments );
+        }
         my $value =
           $self->_compile_compare_operand( $domain, $arguments->[0], $arguments->[1], $params );
         my $low =
