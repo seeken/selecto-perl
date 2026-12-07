@@ -51,4 +51,23 @@ for my $version (120000, 130000, 180000) {
     like join('', @warnings), qr/cleanup failed.*manual cleanup required/, 'failure cannot leak silently';
     unlike join('', @warnings), qr/private driver detail/, 'diagnostic omits driver details';
 }
+{
+    require IPC::Open3;
+    require Symbol;
+    my ($output, $error) = (Symbol::gensym(), Symbol::gensym());
+    my $pid = IPC::Open3::open3(undef, $output, $error, $^X, '-It/lib', '-MTestPostgreSQL', '-e', q{
+        package FailedCleanupOwner;
+        sub do { die "synthetic private driver detail\n" if $_[1] =~ /DROP DATABASE/; 1 }
+        package main;
+        no warnings 'redefine';
+        local *TestPostgreSQL::connect = sub { bless {pg_server_version => 120000}, 'FailedCleanupOwner' };
+        local $ENV{SELECTO_PERL_TEST_POSTGRES_URL} = 'postgres://fixture_role@db.example:5433/base';
+        TestPostgreSQL->isolate_database;
+    });
+    my $diagnostic = do { local $/; <$error> };
+    waitpid($pid, 0);
+    is $? >> 8, 1, 'END cleanup failure makes the process fail';
+    like $diagnostic, qr/cleanup failed.*manual cleanup required/, 'END cleanup failure is visible';
+    unlike $diagnostic, qr/private driver detail/, 'END cleanup failure does not expose driver text';
+}
 done_testing;

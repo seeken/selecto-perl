@@ -71,7 +71,7 @@ sub _drop_isolated_database {
 # Registered before each caller's cleanup, so this runs after file-local ENDs.
 END {
     for my $entry (reverse @isolated_databases) {
-        $? = 1 << 8 unless __PACKAGE__->_drop_isolated_database(@$entry);
+        $? = 1 unless __PACKAGE__->_drop_isolated_database(@$entry);
     }
 }
 
