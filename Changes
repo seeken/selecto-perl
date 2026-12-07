@@ -1,6 +1,9 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Reads that do need the database's clock compile faster: a query is checked
+      against its size limits once, not again for each copy the compiler makes
+      to set its zone. The limits and their errors are unchanged.
     - A read that a member builder or a telemetry observer runs on the same
       adapter now answers as it does on its own. Inside a set operand, CTE or
       subquery, or while an outer read was being checked, it could run as if it

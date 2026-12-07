@@ -19,7 +19,7 @@ our $READ;
 # compiles and then returns is expanded, and charged, once.
 my @STATE = map { "_selecto_$_" }
   qw(read_clock clock_probe clock_preflight relation_sink recursion_sink
-  as_of cache_top admitted_query driver_values compile_engine
+  as_of cache_top admitted_query admitted_size driver_values compile_engine
   compile_limits compile_cache compile_cache_size);
 
 # Whatever sets the state of a read makes this frame current first:

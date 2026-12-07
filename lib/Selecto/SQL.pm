@@ -200,8 +200,11 @@ sub resolve_read_query {
     # An empty clock belongs to a read whose compilation proved it needs none.
     # A later compilation of the same read still samples if it uses one.
     return $query unless defined $clock->{today};
-    $query = $query->use_timezone( $clock->{timezone} )
-      unless defined $query->timezone;
+    unless ( defined $query->timezone ) {
+        my $zoned = $query->use_timezone( $clock->{timezone} );
+        $self->_admit_zoned( $query, $zoned, $clock->{timezone} );
+        $query = $zoned;
+    }
     return Selecto::AsOf->is_token( $query->as_of )
       ? $query->as_of(
         Selecto::AsOf->resolve(
@@ -295,6 +298,7 @@ sub _compile_without_clock {
 
 sub _compile_with_clock {
     my ( $self, $domain, $query, $top ) = @_;
+    local $self->{_selecto_admitted_query} = $self->{_selecto_admitted_query};
     $query = $self->resolve_read_query($query) if $top;
 
     # The outer read owns one clock, including nested reads/set operands.
@@ -327,7 +331,8 @@ sub _compile_with_clock {
     }
 
     # Selecto::Engine::compile admits these parameters itself, with the same
-    # limits, code and label, as soon as this returns.
+    # limits, code and label, as soon as this returns. A statement compiled
+    # without a clock may be discarded instead, and refuses before the sample.
     $self->admit_parameters(
         Selecto::OperationBudget->new(
             limits => $self->{_selecto_compile_limits},
@@ -335,7 +340,9 @@ sub _compile_with_clock {
         ),
         $statement->params,
         label => 'statement parameter'
-    ) unless _engine_admitted( $self, $query );
+      )
+      unless _engine_admitted( $self, $query )
+      && !$self->{_selecto_clock_probe};
     return $statement;
 }
 
@@ -348,6 +355,24 @@ sub _engine_admitted {
          ref($admitted)
       && ref($query)
       && refaddr($admitted) == refaddr($query) ? 1 : 0;
+}
+
+# The compiler's own copy of an admitted query, with the read's zone set, has
+# the same nodes and depth and only the bytes of the zone more. It is admitted
+# unless those come close to the limit (see _compile_query); then it is checked
+# like any other query. So is a copy made by a subclass, and every copy once host
+# code has run, because that code could have changed the query.
+sub _admit_zoned {
+    my ( $self, $query, $zoned, $zone ) = @_;
+    return
+      unless _engine_admitted( $self, $query )
+      && ref($query) eq 'Selecto::Query';
+    my ( $bytes, $host_calls ) = @{ $self->{_selecto_admitted_size} // return };
+    $bytes += do { use bytes; length($zone) };
+    $self->{_selecto_admitted_query} = $zoned
+      if $host_calls == $Selecto::DieScope::HOST_CALLS
+      && $bytes + 64 <= $self->{_selecto_compile_limits}->get('max_state_bytes');
+    return;
 }
 
 sub _compile_query {

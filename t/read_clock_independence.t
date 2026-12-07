@@ -71,7 +71,7 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         SQL resolve_read_query: $query->as_of, $query->timezone, $clock->{today}
         SQL resolve_read_query: // $self->read_clock( timezone => $query->timezone );
         SQL resolve_read_query: my $clock = $self->{_selecto_read_clock}
-        SQL resolve_read_query: unless defined $query->timezone;
+        SQL resolve_read_query: unless ( defined $query->timezone ) {
 LINES
     my (%found, %files);
     File::Find::find({no_chdir => 1, wanted => sub {$files{$_} = 1 if /\.pm\z/}}, 'lib/Selecto');

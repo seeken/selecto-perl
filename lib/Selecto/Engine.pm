@@ -841,7 +841,8 @@ sub _compile_operation {
     # read_domain below is part of this same synchronous compile. Keep scope
     # validation per call, without repeating it when obtaining that domain.
     local $self->{_read_scope_checked} = 1;
-    Selecto::OperationBudget->new(
+    my $host_calls = $Selecto::DieScope::HOST_CALLS;
+    my $bytes      = Selecto::OperationBudget->new(
         limits => $self->{limits},
         code   => 'invalid_query'
     )->check_tree(
@@ -857,16 +858,16 @@ sub _compile_operation {
         require Selecto::Telemetry::Engine;
         return Selecto::Telemetry::Engine->compile($self, $query, sub {
             local $self->{_telemetry_compiling} = 1;
-            $self->_compile_admitted_query($query);
+            $self->_compile_admitted_query( $query, $bytes, $host_calls );
         }) if Selecto::Telemetry->current_span;
     }
-    return $self->_compile_admitted_query($query);
+    return $self->_compile_admitted_query( $query, $bytes, $host_calls );
 }
 
 # Called only after the live scope, tree budget and query binding admission
 # above. Telemetry wraps this body without re-entering and repeating admission.
 sub _compile_admitted_query {
-    my ( $self, $query ) = @_;
+    my ( $self, $query, $bytes, $host_calls ) = @_;
     if ( ( $query->row_lock // '' ) eq 'update' ) {
         require Selecto::Write::Session;
         Selecto::Write::Session->require_live($self);
@@ -886,6 +887,7 @@ sub _compile_admitted_query {
     # admitted below under them too, so the SQL adapter skips repeating the
     # identical checks for this exact query (nested queries are still checked).
     local $self->{adapter}{_selecto_admitted_query} = $query;
+    local $self->{adapter}{_selecto_admitted_size} = [ $bytes, $host_calls ];
     my $statement = $self->{adapter}->compile( $self->read_domain, $query );
     $self->{adapter}->admit_parameters(
         Selecto::OperationBudget->new(

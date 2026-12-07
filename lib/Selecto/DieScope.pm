@@ -10,6 +10,9 @@ my %HANDLES;
 # host() leaves ACTIVE set: reentry must remember the original host hook.
 our ($ACTIVE, $HOST_HOOK);
 
+# Counts calls to host code, which may change what was checked before them.
+our $HOST_CALLS = 0;
+
 # Entry methods call this only when a hook is installed. The second call to
 # the real method sees no hook, so nested library calls do just their check.
 sub selecto {
@@ -38,6 +41,7 @@ sub selecto {
 
 sub host {
     my $work = shift;
+    ++$HOST_CALLS;
     local $SIG{__DIE__} = $ACTIVE ? $HOST_HOOK : $SIG{__DIE__};
     my @handles = grep { !$_->{paused} } values %HANDLES;
     return $work->(@_) unless @handles;
