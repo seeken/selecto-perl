@@ -1,6 +1,6 @@
 Revision history for Selecto
 
-0.6.0  Unreleased
+0.6.0  2026-12-14
     - Honor adapter normalization for stored instant field pairs, including
       SQLite aware text offsets. Render mixed field/literal BETWEEN operands
       consistently with the ordinary selection expressions.
