@@ -1633,6 +1633,31 @@ sub _compile_timezone_sql {
       . $self->placeholder( scalar @$params ) . ')';
 }
 
+# Whole-second bounds are bigint so PostgreSQL can use a bigint column's
+# B-tree operator family. Keep fractional bounds exact instead of rounding them.
+sub _epoch_bound_sql {
+    my ( $self, $bound, $value ) = @_;
+    my $epoch = "EXTRACT(EPOCH FROM $bound)";
+    return $value =~ /\.\d*[1-9]/ ? $epoch : "CAST($epoch AS BIGINT)";
+}
+
+sub _instant_range_guard {
+    my ( $self, $domain, $operand, $value, $column, $bound, $operator ) = @_;
+    my $instant = $self->_instant_operand( $domain, $operand );
+    return unless $instant && $instant->{type} eq 'epoch_datetime'
+      && defined($value) && !ref($value)
+      && $value =~ /[T ]\d{2}:\d{2}:\d{2}\.\d*[1-9]/;
+    return "($column >= CAST(FLOOR($bound) AS BIGINT))"
+      if $operator eq '>' || $operator eq '>=';
+    return "($column <= CAST(CEIL($bound) AS BIGINT))"
+      if $operator eq '<' || $operator eq '<=';
+    return "($column >= CAST(FLOOR($bound) AS BIGINT) AND "
+      . "$column <= CAST(CEIL($bound) AS BIGINT))" if $operator eq '=';
+    return;
+}
+
+sub _validate_instant_timezone { return; }
+
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }
 
 sub _compile_iso8601_instant_sql {

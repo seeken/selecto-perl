@@ -686,7 +686,8 @@ sub _compile_single {
         }
     }
     my $orders = $query->orders;
-    local $self->{_selecto_order_grouped} = @$groups ? 1 : 0;
+    local $self->{_selecto_order_groups} =
+      { map { _expression_key($_) => 1 } @$groups };
     if ( $query->grouping_mode ne 'plain' && @$orders ) {
         my $single_grouping_position =
           _single_rollup_grouping_position( $selections, $groups,
@@ -764,13 +765,15 @@ sub _compile_single {
                   && $self->_reuses_parameter_identity
                   && exists( $compiled_selections{$key} )
                   ? $compiled_selections{$key}
-                  : $self->_compile_order_expression( $domain, $_->[0], \@params );
+                  : $self->_compile_order_expression( $domain, $_->[0],
+                    \@params, $direction );
 
                # Anonymous parameters bind by occurrence: the NULL-placement key
                # compiles the expression again rather than repeating its SQL.
                 $self->_null_ordered_terms
                   ? "($expression_sql IS NULL) $direction, "
-                  . $self->_compile_order_expression( $domain, $_->[0], \@params )
+                  . $self->_compile_order_expression( $domain, $_->[0],
+                    \@params, $direction )
                   . " $direction"
                   : "$expression_sql $direction";
             } @$orders
@@ -1192,23 +1195,41 @@ sub _instant_operand {
     return { type => $type, storage => $domain->field_storage($path) };
 }
 
+sub _validate_instant_timezone {
+    my ( $self, $timezone ) = @_;
+    Selecto::Error->throw( 'unsupported_feature',
+        'adapter requires UTC for query timezones' )
+      if ( $timezone // 'UTC' ) ne 'UTC';
+}
+
 sub _compile_storage_operand {
     my ( $self, $domain, $expression, $params ) = @_;
     my $instant = $self->_instant_operand( $domain, $expression );
+    $self->_validate_instant_timezone( $self->{_timezone} ) if $instant;
     local $self->{_selecto_on_raw} = $self->{_selecto_on_raw} || $instant;
+    # min/max preserve instant identity, including an explicit epoch wrapper.
+    # Recurse only after normal governed-field admission recognized the operand.
+    if ( $instant && $expression->kind =~ /\A(?:min|max)\z/ ) {
+        return uc( $expression->kind ) . '('
+          . $self->_compile_storage_operand( $domain,
+            $expression->arguments->[0], $params ) . ')';
+    }
     my $operand = $instant && $expression->kind eq 'epoch_datetime'
       ? $expression->arguments->[0] : $expression;
     return $self->_compile_expression( $domain, $operand, $params );
 }
 
 sub _compile_order_expression {
-    my ( $self, $domain, $expression, $params ) = @_;
+    my ( $self, $domain, $expression, $params, $direction ) = @_;
     my $sql = $self->_compile_storage_operand( $domain, $expression, $params );
-    # A local group may contain several instants (a fold). Sort the group by
-    # its first instant, without changing its local projection or membership.
-    return $self->{_selecto_order_grouped}
+    # Only an actual local grouping key needs an endpoint representative.
+    # Folds keep instant order: earliest for ASC, latest for DESC.
+    my $groups = $self->{_selecto_order_groups} // {};
+    return $groups->{ _expression_key($expression) }
       && $expression->kind =~ /\A(?:field|epoch_datetime)\z/
-      && $self->_instant_operand( $domain, $expression ) ? "MIN($sql)" : $sql;
+      && $self->_instant_operand( $domain, $expression )
+      ? ( ( $direction // 'ASC' ) eq 'DESC' ? 'MAX' : 'MIN' ) . "($sql)"
+      : $sql;
 }
 
 sub _compile_compare_operand {
@@ -1224,29 +1245,61 @@ sub _compile_compare_operand {
         $expression->arguments->[0], $params );
 }
 
+# Native comparisons have always admitted the database's short offset forms.
+# Recognize all of them before deciding that a bound is a local wall clock.
+sub _offset_instant_bound {
+    my ($value) = @_;
+    return defined($value) && !ref($value)
+      && $value =~ /[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?(?::\d{2})?)\z/i;
+}
+
+sub _numeric_instant_bound {
+    my ( $instant, $value ) = @_;
+    return $value unless $instant->{type} eq 'epoch_datetime'
+      && defined($value) && !ref($value)
+      && Scalar::Util::looks_like_number($value);
+    require POSIX;
+    my $number = 0 + $value;
+    Selecto::Error->throw( 'invalid_query', 'epoch bound must be finite' )
+      unless POSIX::isfinite($number);
+    return $number;
+}
+
+# Reuse the existing strict calendar parser for UTC-only storage, adapting the
+# native comparison grammar without changing as_of's deliberately closed grammar.
+sub _parse_instant_bound {
+    my ($value) = @_;
+    require Selecto::AsOf;
+    ( my $text = $value ) =~ s/ /T/;
+    $text =~ s/z\z/Z/;
+    my $offset_seconds = 0;
+    if ( _offset_instant_bound($text)
+        && $text =~ /([+-])(\d{2})(?::?(\d{2}))?(?::(\d{2}))?\z/ ) {
+        my ( $sign, $hour, $minute, $second ) = ( $1, $2, $3 // '00', $4 // 0 );
+        $offset_seconds = $second * ( $sign eq '-' ? -1 : 1 );
+        $text =~ s/[+-]\d{2}(?::?\d{2})?(?::\d{2})?\z/$sign$hour:$minute/;
+    }
+    $text =~ s/(T\d\d:\d\d)(?=Z|[+-]\d\d:\d\d|$)/$1:00/;
+    my @parsed = eval { Selecto::AsOf->_parse($text) };
+    Selecto::Error->throw( 'invalid_query', 'instant bound must be a valid ISO date or timestamp' )
+      unless @parsed && abs($offset_seconds) < 60;
+    $parsed[0]->subtract( seconds => $offset_seconds ) if $offset_seconds;
+    return @parsed;
+}
+
 sub _compile_instant_bound {
     my ( $self, $domain, $instant, $value, $params ) = @_;
-    # UTC-only dialects store naive UTC timestamps. Preserve numeric epochs;
-    # only timestamp text on an epoch field needs a representation change.
-    Selecto::Error->throw( 'unsupported_feature',
-        'adapter requires UTC for query timezones' )
-      if ( $self->{_timezone} // 'UTC' ) ne 'UTC';
+    $self->_validate_instant_timezone( $self->{_timezone} );
+    $value = _numeric_instant_bound( $instant, $value );
     if ( $instant->{type} eq 'epoch_datetime' && defined($value)
         && !ref($value) && !Scalar::Util::looks_like_number($value) )
     {
-        require Selecto::AsOf;
-        ( my $text = $value ) =~ s/ /T/;
-        $text =~ s/(T\d\d:\d\d)(?=Z|[+-]\d\d:\d\d|$)/$1:00/;
-        my ( $dt, undef, $fraction ) = Selecto::AsOf->_parse($text);
+        my ( $dt, undef, $fraction ) = _parse_instant_bound($value);
         $value = $dt->epoch + ( $fraction || 0 );
     }
-    elsif ( $instant->{type} eq 'utc_datetime' && defined($value)
-        && !ref($value) && $value =~ /(?:Z|[+-]\d\d:\d\d)\z/ )
+    elsif ( $instant->{type} eq 'utc_datetime' && _offset_instant_bound($value) )
     {
-        # DATETIME storage has no offset parser. Normalize ISO bounds in Perl.
-        require Selecto::AsOf;
-        ( my $text = $value ) =~ s/ /T/;
-        my ( $dt, undef, $fraction ) = Selecto::AsOf->_parse($text);
+        my ( $dt, undef, $fraction ) = _parse_instant_bound($value);
         $value = $dt->strftime('%Y-%m-%d %H:%M:%S') . $fraction;
     }
     push @$params, $value;
@@ -1258,12 +1311,15 @@ sub _compile_instant_bound {
 # bound, never the stored column, including the naive_utc storage variant.
 sub _compile_zoned_instant_bound {
     my ( $self, $domain, $instant, $value, $params ) = @_;
+    $value = _numeric_instant_bound( $instant, $value );
+    # DuckDB's parser spells the UTC designator with an uppercase Z.
+    $value =~ s/z\z/Z/ if defined($value) && !ref($value);
     push @$params, $value;
     my $bound = $self->placeholder( scalar @$params );
     return $bound if !defined($value)
       || ( $instant->{type} eq 'epoch_datetime'
         && !ref($value) && Scalar::Util::looks_like_number($value) );
-    my $offset = !ref($value) && $value =~ /(?:Z|[+-]\d\d:\d\d)\z/i;
+    my $offset = _offset_instant_bound($value);
     if ($offset) {
         $bound = "CAST($bound AS TIMESTAMPTZ)";
     }
@@ -1272,13 +1328,18 @@ sub _compile_zoned_instant_bound {
         $bound = '(CAST(' . $bound . ' AS TIMESTAMP) AT TIME ZONE '
           . $self->placeholder( scalar @$params ) . ')';
     }
-    return "EXTRACT(EPOCH FROM $bound)"
+    return $self->_epoch_bound_sql( $bound, $value )
       if $instant->{type} eq 'epoch_datetime';
     my $naive = ( $instant->{storage} // '' ) eq 'naive_utc';
     return "($bound AT TIME ZONE 'UTC')" if $naive;
-    # Let the column type infer an already offset-bearing timestamp parameter.
     return $offset ? $self->placeholder( scalar(@$params) ) : $bound;
 }
+
+# Optional dialect guard: a broad integral range plus the exact fractional
+# comparison can use an integer index without rounding the actual predicate.
+sub _instant_range_guard { return undef; }
+
+sub _epoch_bound_sql { return "EXTRACT(EPOCH FROM $_[1])"; }
 
 # A group key reusing a selection's compiled SQL (dialects with numbered
 # parameters); a dialect that groups member keys exactly wraps it.
@@ -3375,10 +3436,23 @@ sub _compile_expression {
             lt  => '<',
             lte => '<=',
         }->{$kind};
-        return
-            $self->_compile_compare_operand( $domain, $arguments->[0], $arguments->[1], $params )
-          . " $operator "
-          . $self->_compile_compare_operand( $domain, $arguments->[1], $arguments->[0], $params );
+        my $left = $self->_compile_compare_operand( $domain,
+            $arguments->[0], $arguments->[1], $params );
+        my $right = $self->_compile_compare_operand( $domain,
+            $arguments->[1], $arguments->[0], $params );
+        my $guard;
+        if ( $arguments->[1]->kind eq 'literal' ) {
+            $guard = $self->_instant_range_guard( $domain, $arguments->[0],
+                $arguments->[1]->arguments->[0], $left, $right, $operator );
+        }
+        elsif ( $arguments->[0]->kind eq 'literal' ) {
+            my $reverse = { '=' => '=', '<>' => '<>', '>' => '<', '>=' => '<=',
+                '<' => '>', '<=' => '>=' }->{$operator};
+            $guard = $self->_instant_range_guard( $domain, $arguments->[1],
+                $arguments->[0]->arguments->[0], $right, $left, $reverse );
+        }
+        my $comparison = "$left $operator $right";
+        return defined($guard) ? "($guard AND ($comparison))" : $comparison;
     }
     if ( $kind =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
         my $literal = $arguments->[1];
@@ -3400,8 +3474,19 @@ sub _compile_expression {
           $self->_compile_compare_operand( $domain, $arguments->[0], $arguments->[1], $params );
         my $low =
           $self->_compile_compare_operand( $domain, $arguments->[1], $arguments->[0], $params );
-        return $self->_between_sql( $value, $low,
-            $self->_compile_compare_operand( $domain, $arguments->[2], $arguments->[0], $params ) );
+        my $high = $self->_compile_compare_operand( $domain,
+            $arguments->[2], $arguments->[0], $params );
+        my @guards;
+        for my $index ( 1, 2 ) {
+            next unless $arguments->[$index]->kind eq 'literal';
+            my $guard = $self->_instant_range_guard( $domain, $arguments->[0],
+                $arguments->[$index]->arguments->[0], $value,
+                $index == 1 ? $low : $high, $index == 1 ? '>=' : '<=' );
+            push @guards, $guard if defined $guard;
+        }
+        my $comparison = $self->_between_sql( $value, $low, $high );
+        return @guards ? '(' . join( ' AND ', @guards, "($comparison)" ) . ')'
+          : $comparison;
     }
     return $self->_compile_storage_operand( $domain, $arguments->[0], $params )
       . ' IS NULL'
@@ -3463,6 +3548,14 @@ sub _compile_expression {
               ? $self->_compile_instant_bound( $domain, $instant, $_, $params )
               : do { push @$params, $_; $self->placeholder( scalar @$params ) }
         } @$values;
+        my @guards = map {
+            $self->_instant_range_guard( $domain, $arguments->[0],
+                $values->[$_], $operand, $markers[$_], '=' )
+        } 0 .. $#$values;
+        return '(' . join( ' OR ', map {
+            my $comparison = "$operand = $markers[$_]";
+            defined($guards[$_]) ? "($guards[$_] AND ($comparison))" : "($comparison)";
+        } 0 .. $#$values ) . ')' if grep { defined } @guards;
         return $self->_in_list_sql( $operand, \@markers );
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
@@ -7406,7 +7499,11 @@ sub _compile_date_shortcut {
     my ( $self, $domain, $expression, $params ) = @_;
     my ( $operand, $shortcut ) = @{ $expression->arguments };
     require Selecto::DateShortcut;
+    Selecto::Error->throw( 'invalid_query',
+        'date shortcut requires a date or time field' )
+      if $operand->kind =~ /\A(?:min|max)\z/;
     if ( $self->_instant_operand( $domain, $operand ) ) {
+        $self->_validate_instant_timezone( $self->{_timezone} );
         $operand = $operand->arguments->[0] if $operand->kind eq 'epoch_datetime';
         my $plan = Selecto::DateShortcut->plan( $shortcut, $self->_as_of_date );
         if ( $plan->{kind} eq 'range' ) {

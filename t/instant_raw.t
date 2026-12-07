@@ -3,6 +3,8 @@ use strict;
 use warnings;
 use Test::More;
 use DBI;
+use B ();
+use JSON::PP ();
 use DateTime;
 use lib 't/lib';
 use TestSelecto;
@@ -36,12 +38,15 @@ for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
                 . $engine->adapter->quote_identifier($field);
             for my $op (qw(eq ne gt gte lt lte between in)) {
                 for my $value ('2026-12-01T00:00:00', '2026-12-01T00:00', '2026-12-01T00:00:00Z',
-                    '2026-12-01T09:00:00+09:00', $field eq 'due_epoch' ? (1764547200, -0.25, 1e9) : ()) {
+                    '2026-12-01T09:00:00+09:00', $field eq 'due_epoch' ? (1764547200, '1764547200', -0.25, 1e9) : ()) {
                     my $predicate = $x->$op($field, $value, $value);
                     my $statement = $engine->compile($query->where($predicate));
                     like $statement->sql, qr/WHERE \Q$column\E /, "$op $field leaves column raw";
                     unlike $statement->sql, qr/(?:TO_TIMESTAMP|FROM_UNIXTIME|DATETIME)\(\Q$column\E/, 'no storage conversion';
                     if ($field eq 'due_epoch' && Scalar::Util::looks_like_number($value)) {
+                        for my $param (@{$statement->params}) {
+                            ok B::svref_2object(\$param)->FLAGS & (B::SVf_IOK | B::SVf_NOK), 'epoch parameter has a numeric scalar flag';
+                        }
                         is_deeply $statement->params, [($value) x ($op eq 'between' || $op eq 'in' ? 2 : 1)],
                             'epoch numbers remain numeric parameters';
                     }
@@ -90,6 +95,77 @@ for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
         }
     };
 }
+
+subtest 'instant review compile regressions' => sub {
+    for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
+        my $engine = engine($backend, TestSelecto::DBH->new);
+        my $query = $engine->query->select('id')->as_of('2026-12-05');
+        my $zone = $backend =~ /postgresql|duckdb/ ? 'America/Chicago' : 'UTC';
+        $query = $query->use_timezone($zone);
+        for my $agg (qw(min max)) {
+            my $operand = $x->$agg($x->epoch_datetime('due_epoch'));
+            my $statement = eval { $engine->compile($query->replace_selections($x->gte($operand, 1764547200))->order_by($operand)) };
+            ok $statement, "$backend aggregate storage compilation succeeds" or do { diag "$@"; next };
+            unlike $statement->sql, qr/TO_TIMESTAMP|FROM_UNIXTIME|DATETIME\(/, "$backend $agg epoch wrapper stays raw in comparison and sort";
+            is_deeply $statement->params, [1764547200], 'aggregate bound uses the same representation';
+        }
+        for my $value ('Inf', '-Inf', 'NaN', 'infinity', '1e999') {
+            my $ok = eval { $engine->compile($query->where($x->gte('due_epoch', $value))); 1 };
+            ok !$ok && ref($@) && $@->code eq 'invalid_query', "$backend refuses nonfinite epoch $value";
+        }
+        for my $agg (qw(min max)) {
+            my $ok = eval { $engine->compile($query->where($x->date_shortcut($x->$agg('shipped_at'), 'today'))); 1 };
+            ok !$ok && ref($@) && $@->code eq 'invalid_query', "$backend $agg shortcut has structured validation";
+            unlike "$@", qr/HASH\(|as_of/, 'validation does not expose an object address or unrelated clock';
+        }
+        for my $value ('2026-12-01 00:00:00+00', '2026-12-01T09:00:00+0900', '2026-11-30T19:00:00-05',
+            '2026-12-01T05:30:00+05:30:00', '2026-12-01T00:00:00z', '2026-12-01T00:00Z') {
+            for my $field (qw(shipped_at due_epoch)) {
+                next if $backend eq 'sqlite' && $field eq 'shipped_at';
+                my $statement = eval { $engine->compile($query->where($x->gte($field, $value))) };
+                ok $statement, "$backend $field accepts existing instant form $value" or do { diag "$@"; next };
+                ok !(grep { defined($_) && $_ eq 'America/Chicago' } @{$statement->params}), 'offset is never reinterpreted in the local zone';
+                if ($backend =~ /mysql|mariadb|sqlite/) {
+                    my $expected = $field eq 'due_epoch' ? epoch('2026-12-01T00:00:00Z') : '2026-12-01 00:00:00';
+                    is_deeply $statement->params, [$expected], 'UTC-only instant normalized on the bound side';
+                }
+            }
+        }
+        if ($backend =~ /mysql|mariadb|sqlite/) {
+            for my $field (qw(shipped_at due_epoch)) {
+                for my $kind (qw(compare shortcut order)) {
+                    my $q = $query->use_timezone('America/Chicago');
+                    $q = $kind eq 'order' ? $q->order_by($field) : $q->where(
+                        $kind eq 'compare' ? $x->gte($field, '2026-12-01T00:00:00Z') :
+                        $kind eq 'on' ? $x->on($field, '2026-12-01') : $x->date_shortcut($field, 'today'));
+                    my $ok = eval { $engine->compile($q); 1 };
+                    ok !$ok && ref($@) && $@->code eq 'unsupported_feature', "$backend $field $kind consistently refuses non-UTC";
+                }
+            }
+        }
+        if ($backend =~ /postgresql|duckdb/) {
+            for my $case (['2026-03-08','America/Chicago'], ['2026-11-01','America/Chicago'],
+                ['2026-03-08','America/Havana'], ['2026-11-01','America/Havana']) {
+                my ($day, $tz) = @$case;
+                for my $field (qw(shipped_at due_epoch)) {
+                    my $q = $query->use_timezone($tz)->as_of($day);
+                    is_deeply $engine->compile($q->where($x->date_shortcut($field, 'today')))->params,
+                        $engine->compile($q->where($x->on($field, $day)))->params, "$backend $field offline shortcut/on DST parity";
+                }
+            }
+            for my $field (qw(shipped_at due_epoch)) {
+                for my $direction (qw(asc desc)) {
+                    my $q = $query->replace_selections($field, $x->count)->group_by($field)->order_by($field, $direction);
+                    my $aggregate = $direction eq 'asc' ? 'MIN' : 'MAX';
+                    like $engine->compile($q)->sql, qr/ORDER BY $aggregate\("s0"\."$field"\) \U$direction\E/, 'group sort uses the appropriate endpoint instant';
+                }
+                my $q = $query->replace_selections('id', $x->count)->group_by('id')->order_by($field);
+                unlike $engine->compile($q)->sql, qr/ORDER BY (?:MIN|MAX)\(/, 'ordering an ungrouped field does not invent an aggregate';
+            }
+        }
+    }
+};
+
 for my $backend (qw(postgresql duckdb sqlite)) {
     subtest "$backend executed instants" => sub {
         my $dbh;
@@ -161,18 +237,67 @@ for my $backend (qw(postgresql duckdb sqlite)) {
                 }
             }
         }
+        # Select an aggregate comparison so the public native query API emits
+        # valid aggregate SQL without requiring a separate HAVING builder.
+        $seed->(1764547199, 1764547201);
+        for my $agg (qw(min max)) {
+            my $operand = $x->$agg($x->epoch_datetime('due_epoch'));
+            my $q = $engine->query->select($x->gte($operand, 1764547200)->as('matches'));
+            my $got = eval { $engine->all($q)->{rows}[0][0] };
+            ok !$@, "$backend $agg epoch comparison executes" or diag "$@";
+            is !!$got, $agg eq 'max' ? 1 : '', "$backend $agg compares numeric epochs correctly";
+        }
+        if ($backend ne 'sqlite') {
+            $seed->(epoch('2026-11-30T23:59:59Z'), epoch('2026-12-01T00:00:00Z'), epoch('2026-12-01T00:00:01Z'));
+            for my $value ('2026-12-01 00:00:00+00', '2026-12-01T09:00:00+0900', '2026-11-30T19:00:00-05',
+                '2026-12-01T00:00:00z') {
+                for my $field (qw(shipped_at due_epoch)) {
+                    my $got = eval { rows($engine, $x->gte($field, $value)) };
+                    ok !$@, "$backend $field offset executes $value" or diag "$@";
+                    is_deeply $got, [[2],[3]], 'offset instant is not shifted by the session zone';
+                }
+            }
+            $seed->(epoch('2026-11-01T06:30:00Z'), epoch('2026-11-01T06:45:00Z'), epoch('2026-11-01T07:30:00Z'));
+            for my $field (qw(shipped_at due_epoch)) {
+                for my $direction (qw(asc desc)) {
+                    my $q = $engine->query->select($x->min('id')->as('first_id'), $x->count->as('n'))
+                        ->group_by($field)->order_by($field, $direction);
+                    is_deeply $engine->all($q)->{rows}, [[1,2],[2,1]], "$backend $field fold group $direction uses endpoint instant";
+                }
+            }
+        }
         if ($backend eq 'postgresql') {
+            my $bad = $engine->query->select('due_epoch', $x->count)->group_by('due_epoch')->order_by('shipped_at');
+            my $ok = eval { $engine->all($bad); 1 };
+            ok !$ok, 'ungrouped instant ordering still refuses at the database';
+            $seed->(epoch('2026-01-01T12:00:00Z'), epoch('2026-01-01T12:00:01Z'));
+            for my $case ([eq => []], [ne => [[1],[2]]], [gt => [[2]]], [gte => [[2]]],
+                [lt => [[1]]], [lte => [[1]]], [between => []], [in => []]) {
+                my ($op, $expected) = @$case;
+                my $bound = '2026-01-01T12:00:00.5Z';
+                is_deeply rows($engine, $x->$op('due_epoch', $bound, $bound)), $expected,
+                    "fractional epoch $op retains exact comparison semantics";
+            }
+            # Restore fixtures before filling a large indexed relation.
+            $seed->();
             $dbh->do(q{INSERT INTO shipments SELECT n, TIMESTAMPTZ '2026-01-01 00:00:00+00' + n * INTERVAL '1 second',
                 1767225600 + n FROM generate_series(100,50100) n});
             $dbh->do('ANALYZE shipments');
             for my $field (qw(shipped_at due_epoch)) {
-                my $bound = $field eq 'shipped_at' ? '2026-01-01T12:00:00Z' : 1767268800;
-                my $q = $engine->query->select('id')->where($x->gte($field, $bound))->order_by($field)->limit(26);
-                my $statement = $engine->compile($q);
-                my $plan = join "\n", map {@$_} @{$dbh->selectall_arrayref('EXPLAIN ' . $statement->sql, undef, @{$statement->params})};
-                like $plan, qr/Index Scan using shipments_\Q${field}\E_idx/, "$field range plus ordered limit uses index naturally";
-                unlike $plan, qr/Sort/, "$field avoids a sort node";
-                note $plan;
+                for my $kind (qw(offset local fractional shortcut)) {
+                    my $bound = $kind eq 'offset' ? '2026-01-01T12:00:00Z' : $kind eq 'fractional' ? '2026-01-01T06:00:00.5' : '2026-01-01T06:00:00';
+                    my $q = $engine->query->select('id')->as_of('2026-01-01')->where(
+                        $kind eq 'shortcut' ? $x->date_shortcut($field, 'today') : $x->gte($field, $bound))
+                        ->order_by($field)->limit(26);
+                    my $statement = $engine->compile($q);
+                    my $plan = join "\n", map {@$_} @{$dbh->selectall_arrayref('EXPLAIN ' . $statement->sql, undef, @{$statement->params})};
+                    like $plan, qr/Index Scan using shipments_\Q${field}\E_idx/, "$field $kind range plus ordered limit uses index naturally";
+                    like $plan, qr/Index Cond:/, "$field $kind range is an index condition";
+                    unlike $plan, qr/Sort/, "$field $kind avoids sort and column coercion";
+                    my $index_condition = ( $plan =~ /(Index Cond:.*)/ )[0] // '';
+                    unlike $index_condition, qr/\(due_epoch\)::numeric/, 'index condition keeps bigint storage';
+                    note $statement->sql, ' ', JSON::PP->new->encode($statement->params), "\n", $plan;
+                }
             }
         }
         $dbh->disconnect;

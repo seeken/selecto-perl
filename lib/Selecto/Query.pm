@@ -1759,9 +1759,14 @@ Selections retain local rendering: PostgreSQL and DuckDB render an instant as
 C<(column AT TIME ZONE $zone)> and first convert numeric epoch storage to an
 instant. UTC wall-time storage declared C<< storage => 'naive_utc' >> converts
 on the bound side for predicates and retains its instant conversion for display.
+PostgreSQL whole-second text bounds on epochs use bigint. Fractional text
+bounds retain exact comparisons with broad integral ranges for index use.
 Formatted or bucketed grouping keys (day, month and similar) remain local by
 definition. Existing local grouping semantics are retained; ordering an instant
-group uses its earliest stored instant. Recurring all-years shortcuts compare
+group uses its earliest stored instant for ASC and latest for DESC. Across a
+DST fold this intentionally differs from the displayed local key order: the
+instant determines the order, while grouping still uses the local key. Fields
+not present in GROUP BY do not acquire an implicit aggregate. Recurring all-years shortcuts compare
 local month/day buckets rather than one absolute instant range.
 
 SQLite retains UTC normalization of stored timestamp text, which can contain

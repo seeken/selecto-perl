@@ -338,7 +338,7 @@ is $result->{offset}, 5, 'handler reports the effective offset';
 like $adapter->{last_statement}->sql, qr/"s0"\."tenant_id" = \$1/,
     'the engine required predicate survives API query construction';
 like $adapter->{last_statement}->sql,
-    qr/"s0"\."occurred_at" BETWEEN EXTRACT\(EPOCH FROM \(CAST\(\$4 AS TIMESTAMP\) AT TIME ZONE \$5\)\) AND EXTRACT\(EPOCH FROM \(CAST\(\$6 AS TIMESTAMP\) AT TIME ZONE \$7\)\)/,
+    qr/"s0"\."occurred_at" BETWEEN CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$4 AS TIMESTAMP\) AT TIME ZONE \$5\)\) AS BIGINT\) AND CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$6 AS TIMESTAMP\) AT TIME ZONE \$7\)\) AS BIGINT\)/,
     'epoch datetime filters convert bound timestamps to epochs';
 like $adapter->{last_statement}->sql, qr/ORDER BY "s0"\."name" DESC/,
     'explicit ordering is compiled through the engine';
@@ -482,7 +482,7 @@ like $adapter->{last_statement}->sql,
     qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM'\)/,
     'the requested timezone governs formatted epoch fields';
 like $adapter->{last_statement}->sql,
-    qr/"s0"\."occurred_at" >= EXTRACT\(EPOCH FROM \(CAST\(\$3 AS TIMESTAMP\) AT TIME ZONE \$4\)\)/,
+    qr/"s0"\."occurred_at" >= CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$3 AS TIMESTAMP\) AT TIME ZONE \$4\)\) AS BIGINT\)/,
     'the requested timezone also governs temporal filters';
 is_deeply $adapter->{last_statement}->params,
     ['America/New_York', 41, '2026-09-01T00:00:00', 'America/New_York'],

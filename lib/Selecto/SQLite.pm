@@ -1240,6 +1240,13 @@ sub _compile_timezone_sql {
       : "DATETIME($sql)";
 }
 
+sub _validate_instant_timezone {
+    my ( $self, $timezone ) = @_;
+    Selecto::Error->throw( 'unsupported_feature',
+        'SQLite requires UTC for explicit query timezones' )
+      if ( $timezone // 'UTC' ) ne 'UTC';
+}
+
 sub _instant_operand {
     my $instant = shift->SUPER::_instant_operand(@_);
     # SQLite accepts offset-bearing timestamp text in stored UTC fields.

@@ -1411,6 +1411,8 @@ sub _compile_timezone_sql {
       . $self->placeholder( scalar @$params ) . ')';
 }
 
+sub _validate_instant_timezone { return; }
+
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }
 
 sub _compile_iso8601_instant_sql {
