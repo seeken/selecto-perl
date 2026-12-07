@@ -1868,8 +1868,11 @@ sub _expand_query {
         Selecto::QueryBinding->validate( $owner, $query );
     }
     return $query unless @{ $query->members };
+
+    # An entry holds its domain and query: were they freed, a later query at
+    # the same address would be given this expansion.
     my $key = refaddr($domain) . ':' . refaddr($query);
-    return $self->{_source_expansions}{$key}
+    return $self->{_source_expansions}{$key}[0]
       if exists $self->{_source_expansions}{$key};
     my $budget  = $self->{_source_budget};
     my $before  = { %{ $budget->{counts} } };
@@ -1905,7 +1908,8 @@ sub _expand_query {
                   $budget->{counts}{$_} - ( $before->{$_} // 0 ) )
         } keys %{ $budget->{counts} }
     };
-    return $self->{_source_expansions}{$key} = $expanded;
+    $self->{_source_expansions}{$key} = [ $expanded, $domain, $query ];
+    return $expanded;
 }
 
 sub _physical_relations {

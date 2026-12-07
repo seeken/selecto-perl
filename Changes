@@ -10,6 +10,9 @@ Revision history for Selecto
       As a result, compile alone no longer reports a lost connection, an unsafe
       transaction state or a db_context that cannot be applied for a plain read.
       Running the statement reports them.
+    - A member builder that runs several reads of its own always gets each
+      read's rows. Now and then, one read was given the members of another that
+      it had already dropped, and so the wrong rows.
     - Honor adapter normalization for stored instant field pairs, including
       SQLite aware text offsets. Render mixed field/literal BETWEEN operands
       consistently with the ordinary selection expressions.
