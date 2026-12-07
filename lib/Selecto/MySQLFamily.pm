@@ -2230,10 +2230,11 @@ sub _write_tenant_fields {
     };
 }
 
-# The eq node standing for a scoped ne node is scoped as well.
+# The eq node standing for a scoped ne node is scoped as well. The entry holds
+# it: were it freed, a later node at the same address would count as scoped.
 sub _scope_alias {
     my ( $self, $from, $to ) = @_;
-    $self->{_selecto_write_scope_nodes}{ refaddr($to) } = 1
+    $self->{_selecto_write_scope_nodes}{ refaddr($to) } = $to
       if $self->{_selecto_write_scope_nodes}
       && $self->{_selecto_write_scope_nodes}{ refaddr($from) };
     return $to;
@@ -2363,8 +2364,15 @@ sub _compile_write_predicate {
             my $kind = $expression->kind;
             return 'NOT ('
               . $self->_compile_write_predicate(
-                Selecto::Expression->new( 'eq', @{ $expression->arguments } ),
-                $params )
+                _scope_alias(
+                    $self,
+                    $expression,
+                    Selecto::Expression->new(
+                        'eq', @{ $expression->arguments }
+                    )
+                ),
+                $params
+              )
               . ')'
               if $kind eq 'ne';
             _refuse_integer_text_storage()

@@ -23,6 +23,11 @@ Revision history for Selecto
       read's rows. Now and then, one read was given the members of another that
       it had already dropped, and so the wrong rows.
     - Loading a domain copies and walks less of it.
+    - On MySQL and MariaDB, a write whose scope says "not equal" on an integer
+      field stored as text now compares that field exactly as a read does. It
+      compared loosely, so with a value such as '01', or under a negation, the
+      write's scope could take in a row that the read leaves out. A value that
+      is not an integer is now refused there, as it already was for reads.
     - Honor adapter normalization for stored instant field pairs, including
       SQLite aware text offsets. Render mixed field/literal BETWEEN operands
       consistently with the ordinary selection expressions.
