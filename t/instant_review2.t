@@ -98,6 +98,10 @@ for my $backend (qw(postgresql duckdb)) {
                 ok !$ok && ref($@) && $@->code eq 'invalid_query', 'unrepresentable precision refused before execution';
             }
         }
+        for my $bound ('9223372036854775808.5', '-9223372036854775808.5') {
+            my $ok = eval { $engine->compile($base->where($x->gt('epoch', $bound))); 1 };
+            ok !$ok && ref($@) && $@->code eq 'invalid_query', 'out-of-range fractional guard refuses cleanly';
+        }
         $dbh->disconnect;
     };
 }

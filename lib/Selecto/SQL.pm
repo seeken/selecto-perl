@@ -1316,12 +1316,13 @@ sub _numeric_instant_bound {
       unless POSIX::isfinite(0 + $value);
     require Math::BigFloat;
     my $decimal = Math::BigFloat->new("$value")->bstr;
+    # Integral guards must themselves fit signed bigint. Refuse out-of-range
+    # bounds before a FLOOR/CEIL guard could overflow during execution.
+    Selecto::Error->throw('invalid_query', 'epoch bound exceeds signed 64-bit comparison range')
+      if Math::BigFloat->new($decimal)->bcmp('-9223372036854775808') < 0
+      || Math::BigFloat->new($decimal)->bcmp('9223372036854775807') > 0;
     # Integer scalar flags preserve bigint inference and its B-tree plan.
-    return 0 + $decimal if $decimal =~ /\A-?\d+\z/
-      && Math::BigFloat->new($decimal)->bcmp('-9223372036854775808') >= 0
-      && Math::BigFloat->new($decimal)->bcmp('9223372036854775807') <= 0;
-    Selecto::Error->throw('invalid_query', 'integer epoch bound exceeds signed 64-bit storage')
-      if $decimal =~ /\A-?\d+\z/;
+    return 0 + $decimal if $decimal =~ /\A-?\d+\z/;
     my $number = 0 + $value;
     return $number if Math::BigFloat->new(sprintf('%.15g', $number))->bcmp($decimal) == 0
       && Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($decimal) == 0;
