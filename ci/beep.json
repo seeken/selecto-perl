@@ -11,17 +11,17 @@
   "sources": [
     {
       "repository": "seeken/selecto-perl-certification",
-      "branch": "main",
-      "access": "private"
+      "access": "private",
+      "commit": "f1b844c699810b6a590fc30492e5c27264519676"
     },
     {
       "repository": "seeken/selecto-protocol",
-      "commit": "51899abe79b82c98ab08d76b8a769c07eb0d48bb",
+      "commit": "c7bdc8a9b339a010df5e56bf13a9001626a17468",
       "access": "private"
     },
     {
       "repository": "seeken/selecto-perl-components",
-      "commit": "4906af4f5f4e1425f8f8d6fd3ee71c4e38202949",
+      "commit": "1e1d8f24cf67c11a9419132a7676a240eea53ca8",
       "access": "private"
     }
   ],
