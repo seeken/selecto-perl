@@ -284,8 +284,8 @@ for my $backend (qw(postgresql duckdb sqlite)) {
                 1767225600 + n FROM generate_series(100,50100) n});
             $dbh->do('ANALYZE shipments');
             for my $field (qw(shipped_at due_epoch)) {
-                for my $kind (qw(offset local fractional shortcut)) {
-                    my $bound = $kind eq 'offset' ? '2026-01-01T12:00:00Z' : $kind eq 'fractional' ? '2026-01-01T06:00:00.5' : '2026-01-01T06:00:00';
+                for my $kind (qw(offset local fractional shortcut), $field eq 'due_epoch' ? ('numeric') : ()) {
+                    my $bound = $kind eq 'numeric' ? 1767268800 : $kind eq 'offset' ? '2026-01-01T12:00:00Z' : $kind eq 'fractional' ? '2026-01-01T06:00:00.5' : '2026-01-01T06:00:00';
                     my $q = $engine->query->select('id')->as_of('2026-01-01')->where(
                         $kind eq 'shortcut' ? $x->date_shortcut($field, 'today') : $x->gte($field, $bound))
                         ->order_by($field)->limit(26);
