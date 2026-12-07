@@ -76,13 +76,26 @@ subtest 'JSON envelope exact byte and preallocation node admission' => sub {
         ->_export_response($plan, $result, 'json'); 1 };
     ok !$ok, 'one encoded byte over refused';
     is ref($@) && $@->code, 'api_result_limit_exceeded', 'JSON response policy refuses';
-    # Envelope 5 + 5 column leaves + 4 row arrays + 20 cells = 34 nodes.
-    is explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>36))
+    # Direct call envelope 9 (root, ok, data, columns, rows, format,
+    # format_version, meta, timezone) + 5 column leaves + 4 row arrays + 20 cells = 38 nodes.
+    is explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>38))
         ->_export_response($plan, $result, 'json')->{status}, 200, 'exact expanded nodes accepted';
-    $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>35))
+    $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>37))
         ->_export_response($plan, $result, 'json'); 1 };
     ok !$ok, 'expanded matrix admitted against nodes before allocation';
     is ref($@) && $@->code, 'export_limit_exceeded', 'dimension admission refuses';
+    # Envelope 14 (adds domain/{fingerprint}, features/{revision}, meta.request_id)
+    # + 5 column leaves + 4 row arrays + 20 cells = 43 nodes.
+    my $context = {engine => $engine, features => {revision => 'sha256:test-rev'}};
+    my $req = {body => {request_id => 'r1'}};
+    is explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>43))
+        ->_export_response($plan, $result, 'json', undef, $context, $req)->{status},
+        200, 'publication JSON export accepts exact envelope node ceiling';
+    $ok = eval { explorer(engine_limits=>Selecto::Limits->new(max_response_nodes=>42))
+        ->_export_response($plan, $result, 'json', undef, $context, $req); 1 };
+    ok !$ok, 'publication JSON export refuses one node over ceiling';
+    is ref($@) && $@->code, 'export_limit_exceeded',
+        'publication JSON export refuses during dimension admission';
     for my $format (grep { $_ ne 'json' } qw(json csv tsv xlsx)) {
         next if $format eq 'xlsx' && !Selecto::API::ResultFormatter->capabilities->{xlsx};
         for my $shape ('rows', 'grid') {

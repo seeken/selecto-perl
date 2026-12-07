@@ -89,8 +89,12 @@ when supplied, exactly as Detail's remote query does. Token reads also return
 `meta.as_of_date`, the resolved `YYYY-MM-DD`. `supports.as_of_tokens` lists the
 five tokens when `supports.as_of` is true; OpenAPI publishes the ISO schema
 and token enum as `anyOf` alternatives. JSON exports, including exports run
-through a host guard, carry the same clock metadata; other export formats retain
-their existing encoding. Every successful read, including a JSON export, echoes `meta.timezone`.
+through a host guard, carry the result envelope's publication members
+(`data.format`, `data.format_version`, `data.domain.fingerprint`,
+`data.features.revision`), `meta.request_id` when supplied, `meta.timezone`,
+and any read-clock metadata (`meta.as_of`, `meta.as_of_date`); other export
+formats retain their existing encoding. Every successful read, including a JSON
+export, echoes `meta.timezone`.
 It is a read clock, not historical database snapshot selection. As with native
 queries and Detail, explicit query timezones on SQLite, MySQL/MariaDB and
 DuckDB must be UTC; PostgreSQL accepts IANA zones.

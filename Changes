@@ -1,6 +1,12 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Explorer JSON downloads now carry the same envelope as other Explorer
+      results: data.format, data.format_version, data.domain.fingerprint and
+      data.features.revision, plus meta.request_id when the request gave
+      one. Columns, rows and the clock metadata are unchanged, as are CSV,
+      TSV and XLSX downloads. Clients that compare the exact bytes of a JSON
+      download, or count its nodes, will see the added members.
     - Reads that do need the database's clock compile faster: a query is checked
       against its size limits once, not again for each copy the compiler makes
       to set its zone. The limits and their errors are unchanged.

@@ -237,9 +237,30 @@ subtest 'export' => sub {
     is $status, 200;
     is $export->{content_type}, 'text/csv; charset=utf-8';
     is $export->{body}, "id,title,done\r\n1,Alpha plan,true\r\n2,beta 10%,false\r\n3,Gamma_x,true\r\n4,alpha review,\r\n";
+    my (undef, undef, $rows_json) = post({select => ['id', 'title', 'done'], order_by => [{field => 'id'}],
+        export => {all_rows => $t, shape => 'rows'}}, accept => 'application/json');
+    is $rows_json->{body},
+        '{"data":{"columns":["id","title","done"],"domain":{"fingerprint":"sha256:explorer-test-v1"},"features":{"revision":"'
+        . $features->{revision}
+        . '"},"format":"selecto.explorer-query-result","format_version":1,"rows":[[1,"Alpha plan",true],[2,"beta 10%",false],[3,"Gamma_x",true],[4,"alpha review",null]]},"meta":{"request_id":"r1","timezone":"UTC"},"ok":true}',
+        'row JSON export carries publication members and request_id';
+    my (undef, $no_req_id) = post({select => ['id'], order_by => [{field => 'id'}],
+        export => {all_rows => $t, shape => 'rows'}}, accept => 'application/json',
+        body => {format => 'selecto.explorer-query', format_version => 1,
+            query => {select => ['id'], order_by => [{field => 'id'}],
+                export => {all_rows => $t, shape => 'rows'}}});
+    is $no_req_id->{data}{format}, 'selecto.explorer-query-result', 'row JSON export without request_id keeps format';
+    is $no_req_id->{data}{format_version}, 1, 'row JSON export without request_id keeps format_version';
+    is_deeply $no_req_id->{data}{domain}, {fingerprint => 'sha256:explorer-test-v1'}, 'row JSON export without request_id keeps domain fingerprint';
+    is_deeply $no_req_id->{data}{features}, {revision => $features->{revision}}, 'row JSON export without request_id keeps features revision';
+    is_deeply $no_req_id->{meta}, {timezone => 'UTC'}, 'row JSON export omits request_id when absent';
     my (undef, undef, $grid) = post({group_by => ['state', 'done'], select => ['state', 'done', {aggregate => 'count', alias => 'n'}],
         export => {all_rows => $t, shape => 'grid'}}, accept => 'application/json');
-    is $grid->{body}, '{"data":{"columns":["state","","false","true"],"rows":[["done",1,null,1],["open",null,1,1]]},"meta":{"timezone":"UTC"},"ok":true}';
+    is $grid->{body},
+        '{"data":{"columns":["state","","false","true"],"domain":{"fingerprint":"sha256:explorer-test-v1"},"features":{"revision":"'
+        . $features->{revision}
+        . '"},"format":"selecto.explorer-query-result","format_version":1,"rows":[["done",1,null,1],["open",null,1,1]]},"meta":{"request_id":"r1","timezone":"UTC"},"ok":true}',
+        'grid JSON export carries publication members and request_id';
     is refusal({select => ['id'], export => {all_rows => $t}}, accept => 'application/pdf'), '406 response_format_not_acceptable';
 };
 
@@ -264,6 +285,17 @@ subtest 'export guard' => sub {
     });
     is $send->($guarded, $query), '200', 'a guard that runs returns the file';
     is_deeply \@calls, [['csv', 200]], 'the guard sees the format and the outcome';
+    my $guarded_json = $guarded->request($engine, {method => 'POST', path => '/x/tasks/explorer-query',
+        content_type => 'application/json', accept => 'application/json',
+        body => {format => 'selecto.explorer-query', format_version => 1,
+            domain => {fingerprint => $features->{domain}{fingerprint}},
+            features => {revision => $features->{revision}}, request_id => 'guarded-json', query => $query}});
+    is $guarded_json->{status}, 200, 'guarded JSON export succeeds';
+    is $guarded_json->{body},
+        '{"data":{"columns":["id"],"domain":{"fingerprint":"sha256:explorer-test-v1"},"features":{"revision":"'
+        . $features->{revision}
+        . '"},"format":"selecto.explorer-query-result","format_version":1,"rows":[[1],[2],[3],[4]]},"meta":{"request_id":"guarded-json","timezone":"UTC"},"ok":true}',
+        'guarded JSON export retains publication members and request_id';
     @calls = ();
     is $send->($guarded, {select => ['id'], export => {all_rows => $t}}, engine => $unscoped), '403 missing_tenant_scope';
     is $send->($guarded, $query, content_type => undef), '415 unsupported_media_type';
