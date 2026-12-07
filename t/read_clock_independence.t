@@ -12,6 +12,7 @@ use Selecto::BoundedQuery;
 use lib 't/lib';
 use TestPostgreSQL;
 use TestReadClock;
+use TestReadClockOracle ();
 
 # A read whose compilation consults neither the zone nor today takes no clock
 # sample. Compilers must therefore read both through _read_timezone and
@@ -20,44 +21,75 @@ use TestReadClock;
 my $x    = 'Selecto::Expression';
 my $json = JSON::PP->new->canonical->allow_nonref->allow_blessed;
 
-# Everything a statement carries, including what decodes its rows.
-sub shape { return $json->encode({%{$_[0]}}) }
-
 subtest 'compilers read the clock only through the recording accessors' => sub {
-    my %expected = (
-        # Lines that set, sample or resolve the clock, or ask whether one is needed.
-        'SQL.pm' => {
-            compile => 3, _compile_without_clock => 1, _compile_with_clock => 1, _compile_single => 2,
-            read_clock => 2, _read_clock_sql => 2, resolve_read_query => 3,
-            _read_timezone => 1, _read_today => 1, _group_expression_key => 1,
-            # The database's own now, and its today once _read_today found none.
-            _compile_temporal_operand => 1, _read_date_sql => 1,
-            # Writes, which keep the database's own clock.
-            _compile_mutation_expression => 1, _server_timestamp => 1,
-        },
-        'PostgreSQL.pm'   => {_bounded_clock_scope_needed => 1, _read_clock_scope_needed => 2, _read_clock_sql => 2},
-        'CompileCache.pm' => {render => 1},
-    );
-    my $raw = qr/\{_timezone\}|\{_selecto_read_clock\}\{|->timezone\b|->today\b|\bCURRENT_(?:DATE|TIME)|->_now\b|\blocaltime\b/;
-    my %found;
-    # The other adapters always take the clock (_compile_without_clock), and
-    # engines, handlers and writes are not compilers of a read.
-    my @compilers = grep {-e} map {"lib/Selecto/$_"} qw(SQL.pm PostgreSQL.pm DuckDB.pm CompileCache.pm
-        CollectionValues.pm QueryMember.pm QueryPolicy.pm QueryEnforcement.pm QueryBinding.pm Retarget.pm
-        ValueExpression.pm RatioMeasures.pm Statement.pm Stream.pm);
-    File::Find::find({no_chdir => 1, wanted => sub {push @compilers, $_ if /\.pm\z/}}, 'lib/Selecto/SQL');
-    for my $file (@compilers) {
+    # These set a read's clock, are handed one, or belong to an adapter that
+    # always takes it. Every other file may compile a read that keeps none.
+    my %excluded = map {("lib/Selecto/$_.pm" => 1)} qw(
+      Engine BoundedQuery CannedPage API/EngineHandler API/Explorer API/RemoteQuery API/Spa Write/LockedQuery
+      Query Expression AsOf DateShortcut
+      MySQLFamily MySQLFamily/DateFormat SQLite);
+
+    # The keys, however they are reached, a query's own zone, an adapter's
+    # configured today, and the current time of Perl or the database.
+    my $clock = qr/\b_timezone\b|\b_selecto_read_clock\b|->timezone\b|->today\b|\bCURRENT_(?:DATE|TIME)|->_now\b|\blocaltime\b/;
+
+    # Lines that set, sample or resolve the clock, ask whether one is needed, or
+    # are the accessors themselves. Writes keep the database's own clock.
+    my %expected = map {($_ => 1)} grep {length} map {s/\A\s+//r} split /\n/, <<'LINES';
+        CompileCache render: $adapter->{_selecto_read_clock}{timezone} // '',
+        DuckDB _compile_dialect_expression: local $self->{_timezone} = $timezone // $read_timezone;
+        DuckDB _compile_dialect_expression: local $self->{_timezone};
+        PostgreSQL _bounded_clock_scope_needed: && !(ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
+        PostgreSQL _compile_dialect_expression: local $self->{_timezone} = $timezone // $read_timezone;
+        PostgreSQL _compile_dialect_expression: local $self->{_timezone};
+        PostgreSQL _read_clock_scope_needed: || (ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
+        PostgreSQL _read_clock_scope_needed: || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
+        PostgreSQL _read_clock_sql: : q{SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD')};
+        PostgreSQL _read_clock_sql: ? q{SELECT current_setting('TimeZone'), to_char(CURRENT_DATE, 'YYYY-MM-DD')}
+        SQL _compile_mutation_expression: return 'CURRENT_TIMESTAMP' if $kind eq 'current_timestamp';
+        SQL _compile_single: // $self->{_selecto_read_clock}{timezone};
+        SQL _compile_single: local $self->{_timezone} = $query->timezone
+        SQL _compile_temporal_operand: return $elapsed ? 'CURRENT_TIMESTAMP' : $self->_read_date_sql($params);
+        SQL _compile_with_clock: $self->{_selecto_as_of}, $query->timezone );
+        SQL _compile_without_clock: && !defined( $self->today )
+        SQL _compile_without_clock: local $self->{_selecto_read_clock} =
+        SQL _group_expression_key: $self->{_timezone},
+        SQL _read_clock_sql: : 'SELECT CURRENT_DATE';
+        SQL _read_clock_sql: ? q{SELECT current_setting('TimeZone'), CURRENT_DATE}
+        SQL _read_date_sql: return 'CURRENT_DATE' unless defined $today;
+        SQL _read_timezone: return $self->{_timezone};
+        SQL _read_today: return $self->{_selecto_read_clock}{today};
+        SQL _server_timestamp: return Selecto::AsOf->timestamp( Selecto::AsOf->_now );
+        SQL compile: %{ $self->read_clock( timezone => $query->timezone ) };
+        SQL compile: %{ $self->{_selecto_read_clock} } =
+        SQL compile: local $self->{_selecto_read_clock} = $self->{_selecto_read_clock} // {};
+        SQL compile: unless ( defined $self->{_selecto_read_clock}{today} ) {
+        SQL compile: unless ( defined( $query->timezone // $self->default_timezone ) ) {
+        SQL read_clock: $today = Selecto::AsOf->date( $today // Selecto::AsOf->_now, $zone );
+        SQL read_clock: my $active = $self->{_selecto_read_clock};
+        SQL read_clock: my $today = $options{today} // $self->today;
+        SQL resolve_read_query: $query->as_of, $query->timezone, $clock->{today}
+        SQL resolve_read_query: // $self->read_clock( timezone => $query->timezone );
+        SQL resolve_read_query: my $clock = $self->{_selecto_read_clock}
+        SQL resolve_read_query: unless defined $query->timezone;
+LINES
+    my (%found, %files);
+    File::Find::find({no_chdir => 1, wanted => sub {$files{$_} = 1 if /\.pm\z/}}, 'lib/Selecto');
+    is_deeply [grep {!$files{$_}} sort keys %excluded], [], 'every excluded file exists';
+    for my $file (grep {!$excluded{$_}} sort keys %files) {
         open my $fh, '<', $file or die "$file: $!";
-        my $sub = '';
+        my ($sub, $pod) = ('', 0);
         while (my $line = <$fh>) {
             last if $line =~ /\A__END__/;
+            $pod = $1 ne 'cut' if $line =~ /\A=(\w+)/;
             $sub = $1 if $line =~ /\A\s*sub (\w+)/;
-            next if $line =~ /\A\s*#/ || $line =~ /\A\s*local \$self->\{_timezone\}(?:;| = \$timezone \/\/ \$read_timezone;)/;
-            $found{$file =~ s{\Alib/Selecto/}{}r}{$sub}++ if $line =~ $raw;
+            next if $pod || $line =~ /\A\s*#/ || $line !~ $clock;
+            $found{($file =~ s{\Alib/Selecto/|\.pm\z}{}gr) . " $sub: " . join ' ', split ' ', $line} = 1;
         }
         close $fh;
     }
-    is_deeply \%found, \%expected, 'no other line reads a zone or a date directly';
+    is_deeply [grep {!$expected{$_}} sort keys %found], [], 'no other line reads a zone or a date directly';
+    is_deeply [grep {!$found{$_}} sort keys %expected], [], 'and every line expected to is there';
 };
 
 for my $backend (qw(postgresql duckdb)) {
@@ -87,12 +119,29 @@ for my $backend (qw(postgresql duckdb)) {
             my $statement;
             is $sampled->(sub {$statement = $e->compile($query)}), $dependent, "$label: samples";
             next if $dependent;
-            my %shapes = (shape($statement) => 1);
+            my %shapes = (TestReadClockOracle::shape($statement) => 1);
             for my $clock (['UTC', '2026-12-31'], ['Asia/Tokyo', '2026-03-15'], ['Pacific/Kiritimati', '2028-02-29']) {
                 local $a->{_selecto_read_clock} = {timezone => $clock->[0], today => $clock->[1]};
-                $shapes{shape($e->compile($query))} = 1;
+                $shapes{TestReadClockOracle::shape($e->compile($query))} = 1;
             }
             is scalar(keys %shapes), 1, "$label: one statement for every clock";
+        }
+
+        # Typed consumers get an instant as the driver has it.
+        is $sampled->(sub {$e->compile($e->query->select('instant'), driver_values => 1)}), 1, 'an instant as a driver value samples';
+
+        # A use that goes unrecorded, as TestReadClockOracle sees it.
+        {
+            my @reports;
+            local $TestReadClockOracle::REPORT = sub {push @reports, @_};
+            local *Selecto::SQL::_compile_without_clock = TestReadClockOracle::checked(Selecto::SQL->can('_compile_without_clock'));
+            $e->compile($e->query->select($_)) for qw(id instant);
+            is_deeply \@reports, [], 'the suite-wide check accepts a plain read and one that samples';
+            local *Selecto::SQL::_read_timezone = sub {$_[0]{_timezone}};
+            $e->compile($e->query->select('id'));
+            is_deeply \@reports, [], 'and a plain read still, with an accessor that records nothing';
+            $e->compile($e->query->select('day_hours'));
+            cmp_ok scalar(@reports), '>', 0, 'but reports a zone read through it';
         }
 
         # A cached plan does not run the compiler again. (Only a domain without

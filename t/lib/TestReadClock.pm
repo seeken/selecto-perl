@@ -30,7 +30,7 @@ sub setup {
 
 # Fields by whether selecting one needs the zone or today.
 our %FIELDS = (id => 0, day => 0, naive => 0, code => 0,
-    instant => 1, epoch => 1, in_march => 1, age => 1, hours => 0, local_day => 1);
+    instant => 1, epoch => 1, in_march => 1, age => 1, hours => 0, day_hours => 1, local_day => 1);
 
 sub domain {
     my (%options) = @_;
@@ -43,6 +43,7 @@ sub domain {
         in_march => {type => 'boolean', computed => {kind => 'predicate', expression => ['on', 'instant', '2026-03']}},
         age => {type => 'integer', computed => {kind => 'temporal_delta', from => 'day', to => 'now'}},
         hours => {type => 'decimal', computed => {kind => 'temporal_delta', from => 'instant', to => 'now', unit => 'hour'}},
+        day_hours => {type => 'decimal', computed => {kind => 'temporal_delta', from => 'day', to => 'now', unit => 'hour'}},
         local_day => {type => 'integer', computed => {kind => 'temporal_delta', from => 'naive', to => 'instant'}});
     my $relation = {source_table => 'pf_clock', primary_key => 'id',
         fields => [sort keys %columns], columns => \%columns, associations => {}};
@@ -141,6 +142,10 @@ sub cases {
 
         ['epoch compared with a number', $q->('id')->where($x->eq('epoch', 1773552600)), 1],
         ['instant compared with an offset time', $q->('id')->where($x->eq('instant', '2026-03-15T05:30:00Z')), 1],
+        ['epoch compared with itself', $q->('id')->where($x->eq('epoch', $x->field('epoch'))), 1],
+        ['instants compared', $q->('id')->where($x->eq('instant', $x->field('peer.instant'))), 1],
+        ['epoch as an instant', $q->($x->epoch_datetime('epoch')->as('v'))->order_by('id'), 1],
+        ['filter on an instant', $q->('id')->where($x->date_shortcut('instant', 'today')), 1],
         ['instant compared with a local time', $q->('id')->where($x->gt('instant', '2026-03-14T23:30:00')), 1],
     );
     # DuckDB has neither these nor buckets.

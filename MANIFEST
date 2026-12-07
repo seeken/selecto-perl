@@ -611,3 +611,4 @@ t/lib/InstantFieldMatrix.pm
 t/read_clock_independence.t
 t/lib/TestReadClock.pm
 t/read_clock_limits.t
+t/lib/TestReadClockOracle.pm
