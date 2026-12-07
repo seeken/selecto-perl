@@ -134,6 +134,7 @@ sub fingerprint {
 # Each local declaration is walked once. Propagate representability through
 # child domains so every schema-2 ancestor whose JCS body contains an invalid
 # value gets its own finding, without serializing every descendant subtree.
+# Outside every schema-2 domain there is no fingerprint body to walk.
 sub fingerprint_errors {
     my ( $class, $document ) = @_;
     my ( @errors, %active, %domains );
@@ -165,18 +166,22 @@ sub fingerprint_errors {
         return $bad;
     };
     $domain = sub {
-        my ( $doc, $path ) = @_;
-        return $plain->($doc) unless ref($doc) eq 'HASH';
+        my ( $doc, $path, $within ) = @_;
+        return $within ? $plain->($doc) : 0 unless ref($doc) eq 'HASH';
         my $id = refaddr($doc);
         return 1 if $domains{$id};
         local $domains{$id} = 1;
-        my $local = _strip_nested_domains($doc);
         my $v2 = $class->is_version_2($doc->{schema_version});
-        if ($v2 && exists $local->{domain_fingerprint}) {
-            $local = {%$local};
-            delete $local->{domain_fingerprint};
+        $within ||= $v2;
+        my $bad = 0;
+        if ($within) {
+            my $local = _strip_nested_domains($doc);
+            if ($v2 && exists $local->{domain_fingerprint}) {
+                $local = {%$local};
+                delete $local->{domain_fingerprint};
+            }
+            $bad = $plain->($local);
         }
-        my $bad = $plain->($local);
         my @entries;
         if (ref($doc->{writes}) eq 'HASH'
             && ref($doc->{writes}{relationships}) eq 'HASH') {
@@ -195,7 +200,7 @@ sub fingerprint_errors {
                   && exists $spec->{write}{domain};
             }
         }
-        $bad |= $domain->(@$_) for @entries;
+        $bad |= $domain->( @$_, $within ) for @entries;
         push @errors, { code => 'domain_fingerprint_unrepresentable', path => $path }
           if $bad && $v2;
         # The local label is excluded from its own digest, but is JSON in
@@ -204,7 +209,7 @@ sub fingerprint_errors {
           if $v2 && exists $doc->{domain_fingerprint};
         return $bad;
     };
-    $domain->($document, []);
+    $domain->( $document, [], 0 );
     undef $domain;
     undef $plain;
     return \@errors;

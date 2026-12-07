@@ -199,10 +199,10 @@ sub _pairs {
 
 sub _members {
     my ($domain) = @_;
-    my $contract = $domain->contract          // {};
+    my $contract = $domain->contract_view     // {};
     my $members  = $contract->{query_members} // {};
     _fail('query_members must be an object') unless ref($members) eq 'HASH';
-    return $members;
+    return Selecto::Domain::dclone($members);
 }
 
 # Builds (and so validates) a member. With $query, adds it as a source.

@@ -818,7 +818,7 @@ sub _parse {
 }
 
 sub _clone_with_rules {
-    my ($raw) = @_;
+    my ( $raw, %options ) = @_;
     require Selecto::Domain::Check;
 
     # Preserve canonical rules, write validators and action values before
@@ -850,7 +850,7 @@ sub _clone_with_rules {
     # can populate an IV cache on an NV-only 1.0 in the source record.
     my %other = %$raw;
     delete @other{ keys %policy };
-    my $copy = dclone( \%other );
+    my $copy = $options{shared} ? \%other : dclone( \%other );
     @{$copy}{ keys %policy } = values %policy;
     return $copy;
 }
@@ -868,7 +868,8 @@ sub _parse_canonical {
     require Selecto::FieldRules;
     my $rule_origins;
     my $lowered =
-      _validation( sub { [ Selecto::FieldRules->lower($raw) ] }, ['writes'] );
+      _validation( sub { [ Selecto::FieldRules->lower( $raw, shared => 1 ) ] },
+        ['writes'] );
     ( $raw, $rule_origins ) = @$lowered if $lowered;
     if ( $schema_v2_admission && $lowered ) {
         _validation(

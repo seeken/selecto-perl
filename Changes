@@ -22,6 +22,7 @@ Revision history for Selecto
     - A member builder that runs several reads of its own always gets each
       read's rows. Now and then, one read was given the members of another that
       it had already dropped, and so the wrong rows.
+    - Loading a domain copies and walks less of it.
     - Honor adapter normalization for stored instant field pairs, including
       SQLite aware text offsets. Render mixed field/literal BETWEEN operands
       consistently with the ordinary selection expressions.

@@ -58,7 +58,9 @@ sub _copy {
         $seen->{$id} = $result;
         my $data = $sealed ? $DATA{ tied(%$result) } : $result;
         for my $key ( keys %$value ) {
-            $data->{$key} = _copy( $value->{$key}, $seen, $sealed );
+            my $item = $value->{$key};
+            $data->{$key} =
+              length( ref($item) ) ? _copy( $item, $seen, $sealed ) : $item;
         }
     }
     elsif ( $type eq 'ARRAY' ) {
@@ -71,7 +73,10 @@ sub _copy {
         bless $result, $class if defined $class;
         $seen->{$id} = $result;
         my $data = $sealed ? $DATA{ tied(@$result) } : $result;
-        push @$data, _copy( $_, $seen, $sealed ) for @$value;
+        for my $item (@$value) {
+            push @$data,
+              length( ref($item) ) ? _copy( $item, $seen, $sealed ) : $item;
+        }
     }
     elsif ( $type eq 'SCALAR' || $type eq 'REF' ) {
         my $scalar;

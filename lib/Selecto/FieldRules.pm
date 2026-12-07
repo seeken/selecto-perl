@@ -305,11 +305,13 @@ sub _aliases {
     return \@rules;
 }
 
-# Returns an independent lowered Domain and nonsemantic origin metadata.
+# Returns an independent lowered Domain and nonsemantic origin metadata. Only
+# rules, writes and actions are changed: with shared => 1 the rest of the result
+# is the given Domain's own.
 sub lower {
-    my ( $class, $given ) = @_;
+    my ( $class, $given, %options ) = @_;
     require Selecto::Domain;
-    my $raw = Selecto::Domain::_clone_with_rules($given);
+    my $raw = Selecto::Domain::_clone_with_rules( $given, %options );
     _object( $raw, 'domain' );
     my $writes = $raw->{writes} // {};
     _object( $writes, 'writes' );
