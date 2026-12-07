@@ -266,11 +266,15 @@ sub _compile_without_clock {
       && !defined( $self->today )
       && ( ref($self) eq 'Selecto::PostgreSQL'
         || ref($self) eq 'Selecto::DuckDB' );
-    my $probe = {};
-    my $trial = Selecto::OperationBudget->new(
+    my $probe  = {};
+    my $budget = $self->{_source_budget};
+    my $nested = $self->{_selecto_nested_budget};
+    my $trial  = $nested ? $budget : Selecto::OperationBudget->new(
         limits => $self->{_selecto_compile_limits},
         code   => 'invalid_query'
     );
+    my %before  = %{ $trial->{counts} };
+    my %already = %{ $trial->{expanded} // {} };
     my $statement;
     {
         local $self->{_source_budget} = $trial;
@@ -279,11 +283,24 @@ sub _compile_without_clock {
         local $self->{_selecto_clock_probe} = $probe;
         $statement = $self->_compile_with_clock( $domain, $query, $top );
     }
-    return unless $provable && !$probe->{used};
+    my $kept = $provable && !$probe->{used};
+    if ($nested) {
+
+        # The second compilation is charged for all but the expanded sources.
+        $budget->{counts} = {
+            map {
+                ( $_ => ( $before{$_} // 0 ) +
+                      ( $budget->{expanded}{$_} // 0 ) -
+                      ( $already{$_}            // 0 ) )
+            } keys %{ $budget->{counts} }
+          }
+          unless $kept;
+        return $kept ? $statement : ();
+    }
+    return unless $kept;
 
     # Charge the read what compiling it again would, without the sources that
     # are already expanded. If that is too much, the second compilation refuses.
-    my $budget = $self->{_source_budget};
     my %counts = %{ $budget->{counts} };
     for my $limit ( keys %{ $trial->{counts} } ) {
         $counts{$limit} +=

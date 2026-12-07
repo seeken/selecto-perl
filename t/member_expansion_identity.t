@@ -5,6 +5,7 @@ use DBI ();
 use Scalar::Util qw(weaken);
 use Test::More;
 use Selecto;
+use Selecto::Limits;
 
 # One compilation expands each query's members once. The reads that a member
 # builder runs share that memory, and Perl gives the address of a query they
@@ -54,4 +55,32 @@ ok $kept, 'a query stays allocated as long as its expansion is remembered';
 $built = 0;
 is scalar(@{$engine->all($engine->query->select('id')->with_member('tried'))->{rows}}), 3, 'a builder may run the read it returns';
 is $built, 1, 'and the members of that read are built once';
+
+# A builder that compiles itself is stopped by the limits of the first read,
+# wherever its member is used.
+{
+    local $SIG{__WARN__} = sub {warn @_ unless $_[0] =~ /\ADeep recursion/};
+    my %within = (
+        'the read'      => sub {$_[0]->query->select('id')->with_member('outer')},
+        'a set operand' => sub {$_[0]->query->select('id')->union_all($_[0]->query->select('id')->with_member('outer'))},
+        'a subquery'    => sub {$_[0]->query->select('id')->subquery_join('child', $domain,
+                $_[0]->query->select('id')->with_member('outer'), on => [{left => 'id', right => 'id'}])},
+    );
+    for my $place (sort keys %within) {
+        for my $zone (undef, 'UTC') {
+            my $calls   = 0;
+            my $endless = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => dbh => $db),
+                limits => Selecto::Limits->new(max_expression_nodes => 150), member_builders => {'ctes:outer' => sub {
+                    die "still nesting\n" if ++$calls > 200;
+                    $_[0]->compile($within{$place}->($_[0]));
+                    return $_[0]->query->select('id');
+                }});
+            my $read = $within{$place}->($endless);
+            $read = $read->use_timezone($zone) if $zone;
+            eval {$endless->compile($read)};
+            is_deeply [ref($@) ? $@->code : $@, $calls > 1], ['invalid_query', !!1],
+              "a builder that compiles itself in $place, " . ($zone // 'no zone') . ': refused';
+        }
+    }
+}
 done_testing;

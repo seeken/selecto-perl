@@ -31,6 +31,12 @@ sub host {
     return &Selecto::DieScope::host unless $READ;
     my ( $adapter, $outer ) = @$READ;
     local $READ = $outer;
+
+    # Once the read in progress has a clock, reads inside it are checked on its
+    # source budget, not on one of their own: builders could nest without end.
+    my $clock = $adapter->{_selecto_read_clock} // {};
+    local $adapter->{_selecto_nested_budget} =
+      $adapter->{_selecto_nested_budget} || defined $clock->{today};
     local @{$adapter}{@STATE};
     return host(@_);
 }

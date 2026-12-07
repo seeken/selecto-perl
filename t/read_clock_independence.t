@@ -46,6 +46,7 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         PostgreSQL _read_clock_scope_needed: || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
         PostgreSQL _read_clock_sql: : q{SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD')};
         PostgreSQL _read_clock_sql: ? q{SELECT current_setting('TimeZone'), to_char(CURRENT_DATE, 'YYYY-MM-DD')}
+        ReadScope host: my $clock = $adapter->{_selecto_read_clock} // {};
         SQL _compile_mutation_expression: return 'CURRENT_TIMESTAMP' if $kind eq 'current_timestamp';
         SQL _compile_single: // $self->{_selecto_read_clock}{timezone};
         SQL _compile_single: local $self->{_timezone} = $query->timezone
