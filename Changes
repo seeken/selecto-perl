@@ -7,6 +7,9 @@ Revision history for Selecto
       nothing. Reads with date shortcuts, ages, date formats, as_of or instants
       shown in the read's zone still take one sample, and so do responses that
       report meta.timezone.
+      As a result, compile alone no longer reports a lost connection, an unsafe
+      transaction state or a db_context that cannot be applied for a plain read.
+      Running the statement reports them.
     - Honor adapter normalization for stored instant field pairs, including
       SQLite aware text offsets. Render mixed field/literal BETWEEN operands
       consistently with the ordinary selection expressions.
