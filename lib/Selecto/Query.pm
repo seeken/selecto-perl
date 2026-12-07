@@ -1753,7 +1753,10 @@ C<-HH>, C<+HHMM>, C<-HHMM>, C<+HH:MM>, C<-HH:MM>, C<+HH:MM:SS> or
 C<-HH:MM:SS>. Whitespace before an offset is accepted (including Ruby's
 C< +0000> form). Hours, minutes and seconds must be two digits and valid;
 one-digit offsets such as C<+5>, named zones and other trailing text raise
-C<invalid_query>. These suffixes identify an instant; integer epoch bounds
+C<invalid_query>. Date-only bounds with a zone suffix (C<2026-12-01Z>)
+and hour-only timestamps (C<2026-12-01T05>) also raise C<invalid_query>;
+use a full timestamp with minutes for an explicitly zoned midnight.
+These suffixes identify an instant; integer epoch bounds
 stay integers. Fractional epoch bounds use exact decimal casts on PostgreSQL,
 DuckDB and MySQL/MariaDB. Bounds exceeding a dialect's exact precision raise
 C<invalid_query>; timestamp text is limited to microseconds. SQLite refuses
@@ -1762,8 +1765,11 @@ PostgreSQL and DuckDB use their timestamp interpretation for an ambiguous or
 missing local time (the standard-time occurrence of a fold). Use an explicit
 offset to select a particular occurrence, or C<on> to match both occurrences of
 a repeated calendar period. Plain stored-field sorts use raw instant order,
-including folds. Field bounds on PostgreSQL and DuckDB convert to the left
-filtered column's representation; local datetime fields use the effective zone.
+including folds. Two stored instant fields compare raw only when both have the
+same storage representation (aware, epoch, or naive-UTC). All other field
+comparisons render both operands as selections do on every dialect, including
+dates, local datetimes and computed instants. Field-bound BETWEEN uses raw
+storage only when all three operands share that representation.
 Computed instants retain their authored conversion, including naive-UTC casts.
 
 Selections retain local rendering: PostgreSQL and DuckDB render an instant as

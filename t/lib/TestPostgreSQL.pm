@@ -45,15 +45,33 @@ sub isolate_database {
     push @isolated_databases, [$owner, $database];
     my $url = Mojo::URL->new($ENV{SELECTO_PERL_TEST_POSTGRES_URL});
     $url->path("/$database");
-    $ENV{SELECTO_PERL_TEST_POSTGRES_URL} = "$url";
+    $ENV{SELECTO_PERL_TEST_POSTGRES_URL} = $url->to_unsafe_string;
     return;
+}
+
+# PostgreSQL 13 introduced FORCE. Older servers need their sessions ended
+# explicitly; do not hide a failed DROP and silently leave a database behind.
+sub _drop_isolated_database {
+    my ($class, $owner, $database) = @_;
+    my $ok = eval {
+        if (($owner->{pg_server_version} // 0) < 130000) {
+            $owner->do(q{SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                WHERE datname = ? AND pid <> pg_backend_pid()}, undef, $database);
+            $owner->do(qq{DROP DATABASE IF EXISTS "$database"});
+        } else {
+            $owner->do(qq{DROP DATABASE IF EXISTS "$database" WITH (FORCE)});
+        }
+        1;
+    };
+    warn "PostgreSQL test cleanup failed for isolated database $database; manual cleanup required\n"
+      unless $ok;
+    return $ok;
 }
 
 # Registered before each caller's cleanup, so this runs after file-local ENDs.
 END {
     for my $entry (reverse @isolated_databases) {
-        my ($owner, $database) = @$entry;
-        eval { $owner->do(qq{DROP DATABASE IF EXISTS "$database" WITH (FORCE)}) };
+        $? = 1 << 8 unless __PACKAGE__->_drop_isolated_database(@$entry);
     }
 }
 

@@ -1,7 +1,13 @@
 Revision history for Selecto
 
 0.6.0  Unreleased
-    - Normalize field comparison bounds to the filtered instant's storage,
+    - Compare same-representation stored instant fields raw; render every other
+      field pair with the ordinary selection expressions on every dialect.
+      Preserve PostgreSQL test URL credentials and clean up isolated databases
+      on servers before PostgreSQL 13, reporting cleanup failures. Refuse zoned
+      date-only bounds such as '2026-12-01Z' and hour-only timestamp bounds
+      such as '2026-12-01T05' with invalid_query.
+    - Convert literal comparison bounds to the filtered instant's storage,
       retain authored naive-UTC computed casts, and use grouped window keys.
       Validate explicit offset suffixes and refuse ambiguous zone text. Preserve
       exact decimal epoch bounds, retain bigint index guards, and isolate live

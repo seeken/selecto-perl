@@ -605,3 +605,6 @@ t/domain_check_review.t
 t/read_clock_regress.t
 t/instant_raw.t
 t/instant_review2.t
+t/postgresql_isolation.t
+t/instant_field_pairs.t
+t/lib/InstantFieldMatrix.pm

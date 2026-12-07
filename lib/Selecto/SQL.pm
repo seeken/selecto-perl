@@ -1234,50 +1234,35 @@ sub _compile_order_expression {
       : $sql;
 }
 
-# A nonliteral RHS is a bound too. Convert it to the filtered operand's
-# storage representation; never coerce the indexed left column.
+# Field comparisons use storage only for matching stored representations.
+# Every other pair retains the ordinary projection renderer on both sides.
+sub _same_stored_instant_representation {
+    my ( $self, $domain, @operands ) = @_;
+    my $representation;
+    for my $operand (@operands) {
+        return 0 unless $operand->kind eq 'field';
+        my $instant = _instant_operand( $self, $domain, $operand ) or return 0;
+        my $key = join ':', $instant->{type}, $instant->{storage} // '';
+        return 0 if defined($representation) && $representation ne $key;
+        $representation = $key;
+    }
+    return 1;
+}
+
 sub _compile_field_instant_bound {
-    my ( $self, $domain, $expression, $instant, $params ) = @_;
-    my $source = $self->_instant_operand( $domain, $expression );
-    my $sql;
-    if ($source) {
-        $sql = $self->_compile_storage_operand( $domain, $expression, $params );
-        return $sql if $source->{type} eq $instant->{type}
-          && ($source->{storage} // '') eq ($instant->{storage} // '');
-        $sql = "TO_TIMESTAMP($sql)" if $source->{type} eq 'epoch_datetime';
-        $sql = "($sql AT TIME ZONE 'UTC')"
-          if ($source->{storage} // '') eq 'naive_utc';
-    }
-    else {
-        $sql = $self->_compile_expression( $domain, $expression, $params );
-        # A local datetime is a wall clock in the effective request zone.
-        push @$params, $self->{_timezone} // 'UTC';
-        $sql = '(' . $sql . ' AT TIME ZONE '
-          . $self->placeholder(scalar @$params) . ')';
-    }
-    return "EXTRACT(EPOCH FROM $sql)" if $instant->{type} eq 'epoch_datetime';
-    return "($sql AT TIME ZONE 'UTC')"
-      if ($instant->{storage} // '') eq 'naive_utc';
-    return $sql;
+    my ( $self, $domain, $expression, $other, $params ) = @_;
+    my $raw = !$self->{_selecto_compare_render}
+      && $self->_same_stored_instant_representation( $domain, $expression, $other );
+    $self->_validate_instant_timezone( $self->{_timezone} ) if $raw;
+    local $self->{_selecto_on_raw} = $self->{_selecto_on_raw} || $raw;
+    return $self->_compile_expression( $domain, $expression, $params );
 }
 
 sub _compile_compare_operand {
-    my ( $self, $domain, $expression, $other, $params, $bound ) = @_;
+    my ( $self, $domain, $expression, $other, $params ) = @_;
+    return $self->_compile_field_instant_bound( $domain, $expression, $other, $params )
+      if $expression->kind ne 'literal' && $other->kind ne 'literal';
     my $instant = $self->_instant_operand( $domain, $other );
-    if ($bound && !$instant && $other->kind eq 'field'
-        && $self->_instant_operand($domain, $expression)
-        && $self->name =~ /\A(?:postgresql|duckdb)\z/) {
-        my $type = $domain->resolve($other->arguments->[0])->{type};
-        if ($type =~ /\A(?:datetime|naive_datetime)\z/) {
-            my $sql = $self->_compile_field_instant_bound($domain, $expression, {type => 'utc_datetime'}, $params);
-            push @$params, $self->{_timezone} // 'UTC';
-            return '(' . $sql . ' AT TIME ZONE ' . $self->placeholder(scalar @$params) . ')';
-        }
-    }
-    if ($bound && $instant && $expression->kind ne 'literal'
-        && $self->name =~ /\A(?:postgresql|duckdb)\z/) {
-        return $self->_compile_field_instant_bound($domain, $expression, $instant, $params);
-    }
     if ( $self->_instant_operand( $domain, $expression ) ) {
         return $self->_compile_storage_operand( $domain, $expression, $params );
     }
@@ -1297,8 +1282,10 @@ sub _offset_instant_bound {
 
 sub _validate_instant_bound_text {
     my ($value) = @_;
-    return unless defined($value) && !ref($value)
-      && $value =~ /\A\d{4}-\d{2}-\d{2}[T ]/;
+    return unless defined($value) && !ref($value);
+    Selecto::Error->throw('invalid_query', 'date-only instant bounds cannot include a zone suffix')
+      if $value =~ /\A\d{4}-\d{2}-\d{2}(?:[Zz]|\s*UTC|[+-])/;
+    return unless $value =~ /\A\d{4}-\d{2}-\d{2}[T ]/;
     # Validate explicit offsets and refuse trailing zone-like text rather than
     # letting CAST(... AS TIMESTAMP) discard it and silently shift the bound.
     _parse_instant_bound($value);
@@ -3559,6 +3546,11 @@ sub _compile_expression {
         return $self->_compile_text_match( $kind, $field_sql, $text, $params );
     }
     if ( $kind eq 'between' ) {
+        # A single BETWEEN value cannot use two storage representations.
+        local $self->{_selecto_compare_render} =
+          !(grep { $_->kind eq 'literal' } @$arguments)
+          ? !$self->_same_stored_instant_representation( $domain, @$arguments )
+          : 0;
         my $value =
           $self->_compile_compare_operand( $domain, $arguments->[0], $arguments->[1], $params );
         my $low =
