@@ -1056,9 +1056,11 @@ sub _execute_prepared ( $self, $prepared ) {
     $meta->{timezone}   = $plan->{zone};
     $meta->{as_of}      = $plan->{as_of}      if exists $plan->{as_of};
     $meta->{as_of_date} = $plan->{as_of_date} if exists $plan->{as_of_date};
-    return $self->_export_response( $plan, $result, $format,
-        $self->engine_limits->intersect($engine->limits) )
-      if $plan->{export};
+    return $self->_export_response(
+        $plan, $result, $format,
+        $self->engine_limits->intersect( $engine->limits ),
+        $context, $request
+    ) if $plan->{export};
     my $data = {
         format         => 'selecto.explorer-query-result',
         format_version => 1,
@@ -3068,8 +3070,14 @@ sub _compare_value ( $x, $y, $type ) {
 sub _guarded_export ( $self, $context, $plan, $format, $request ) {
     my $run = sub {
         my $response = eval {
-            $self->_export_response( $plan, $self->_execute( $context, $plan ),
-                $format, $self->engine_limits->intersect($context->{engine}->limits) );
+            $self->_export_response(
+                $plan,
+                $self->_execute( $context, $plan ),
+                $format,
+                $self->engine_limits->intersect( $context->{engine}->limits ),
+                $context,
+                $request
+            );
         };
         return $response // $self->_error_response( $@, $request );
     };
@@ -3079,46 +3087,89 @@ sub _guarded_export ( $self, $context, $plan, $format, $request ) {
     return $response;
 }
 
-sub _export_response ( $self, $plan, $result, $format, $limits = undef ) {
-    $limits = $self->engine_limits->intersect($limits // $self->engine_limits);
-    my ( $columns, $rows ) =
-      ( [ map { $_->{id} } @{ $plan->{columns} } ], $result->{rows} );
-    if ( $plan->{export}{shape} eq 'grid' ) {
-        ( $columns, $rows ) = $self->_grid( $plan, $result, $limits, $format );
-    }
-    else {
-        $self->_admit_export_dimensions( scalar(@$rows), scalar(@$columns), $limits, $format, 0 );
-        $rows = [ map { ref($_) eq 'HASH' ? [ my @r = @$_{@$columns} ] : $_ } @$rows ];
-    }
-    my $specification = Selecto::API::ResultFormatter->specification($format);
-    my $body;
+sub _export_response ( $self, $plan, $result, $format, $limits = undef,
+    $context = undef, $request = undef )
+{
+    $limits = $self->engine_limits->intersect( $limits // $self->engine_limits );
+    my ( %meta, %publication );
+    my $base_nodes = 3;
     if ( $format eq 'json' ) {
-        my %meta = (
+        my $body_in = ref($request) eq 'HASH' ? $request->{body} : undef;
+        %meta = (
+            (
+                ref($body_in) eq 'HASH' && exists( $body_in->{request_id} )
+                ? ( request_id => $body_in->{request_id} )
+                : ()
+            ),
             timezone => $plan->{zone},
             map { exists( $plan->{$_} ) ? ( $_ => $plan->{$_} ) : () }
               qw(as_of as_of_date)
         );
+        %publication = (
+            format         => 'selecto.explorer-query-result',
+            format_version => 1,
+            (
+                ref($context) eq 'HASH' && blessed( $context->{engine} )
+                ? (
+                    domain =>
+                      { fingerprint => _fingerprint( $context->{engine} ) }
+                  )
+                : ()
+            ),
+            (
+                ref($context) eq 'HASH' && ref( $context->{features} ) eq 'HASH'
+                ? (
+                    features => { revision => $context->{features}{revision} }
+                  )
+                : ()
+            ),
+        );
+
+        # Root, ok, data, columns, rows, format and format_version (7), plus
+        # domain/{fingerprint} (+2), features/{revision} (+2) and meta (+1+keys).
+        $base_nodes =
+          7 +
+          ( exists $publication{domain}   ? 2                       : 0 ) +
+          ( exists $publication{features} ? 2                       : 0 ) +
+          ( keys(%meta)                   ? 1 + scalar( keys %meta ) : 0 );
+    }
+    my ( $columns, $rows ) =
+      ( [ map { $_->{id} } @{ $plan->{columns} } ], $result->{rows} );
+    if ( $plan->{export}{shape} eq 'grid' ) {
+        ( $columns, $rows ) =
+          $self->_grid( $plan, $result, $limits, $format, $base_nodes );
+    }
+    else {
+        $self->_admit_export_dimensions( scalar(@$rows), scalar(@$columns),
+            $limits, $format, 0, $base_nodes );
+        $rows =
+          [ map { ref($_) eq 'HASH' ? [ my @r = @$_{@$columns} ] : $_ } @$rows ];
+    }
+    my $specification = Selecto::API::ResultFormatter->specification($format);
+    my $body;
+    if ( $format eq 'json' ) {
         my $envelope = {
             data => {
+                %publication,
                 columns => $columns,
                 rows    => _numify_rows( $plan, $rows, $columns )
             },
             ok => JSON::PP::true,
             ( keys(%meta) ? ( meta => \%meta ) : () )
         };
-        Selecto::API::ResponsePolicy->check_json($envelope, $limits);
+        Selecto::API::ResponsePolicy->check_json( $envelope, $limits );
         $body = Selecto::API::canonical_json($envelope);
-        $limits->check_bytes('max_response_bytes', $body,
-            'api_result_limit_exceeded', 'encoded export bytes');
+        $limits->check_bytes( 'max_response_bytes', $body,
+            'api_result_limit_exceeded', 'encoded export bytes' );
     }
     else {
         $body = Selecto::API::ResultFormatter->encode_result(
-        $format,
-        {
-            columns => $columns,
-            rows    => _numify_rows( $plan, $rows, $columns )
-        },
-        limits => $limits
+            $format,
+            {
+                columns => $columns,
+                rows    => _numify_rows( $plan, $rows, $columns )
+            },
+            limits => $limits
         );
     }
     my $filename = ( $self->id =~ s/[^A-Za-z0-9_.-]+/_/gr ) . '.'
@@ -3138,22 +3189,25 @@ sub _export_response ( $self, $plan, $result, $format, $limits = undef ) {
 
 # One row per first-key value, one column per second-key value (in group
 # order), each cell the aggregate or null.
-sub _admit_export_dimensions ( $self, $rows, $columns, $limits, $format, $grid ) {
+sub _admit_export_dimensions ( $self, $rows, $columns, $limits, $format, $grid,
+    $base_nodes = undef )
+{
     my $cells = $rows * $columns;
     _reject('export_limit_exceeded')
       if $rows > $self->limits->{max_export_rows}
       || ( $grid && $cells > $self->limits->{max_result_cells} );
-    $limits->check_count('max_total_cells', $cells,
-        'export_limit_exceeded', 'Export cells');
-    # JSON adds data and ok to the formatter tree {columns, rows}. Nested
-    # cell contents are checked by the response policy or formatter afterwards.
-    my $base_nodes = $format eq 'json' ? 7 : 3;
+    $limits->check_count( 'max_total_cells', $cells,
+        'export_limit_exceeded', 'Export cells' );
+
+    # JSON adds the result envelope and optional publication/meta members to
+    # {columns, rows}. Nested cell contents are checked afterwards.
+    $base_nodes //= $format eq 'json' ? 9 : 3;
     $limits->check_count( 'max_response_nodes',
         $base_nodes + $columns + $rows + $cells,
         'export_limit_exceeded', 'Export nodes' );
 }
 
-sub _grid ( $self, $plan, $result, $limits, $format ) {
+sub _grid ( $self, $plan, $result, $limits, $format, $base_nodes = undef ) {
     my ( $first, $second ) = @{ $plan->{groups} };
     my ($measure) = grep { $_->{role} eq 'aggregate' } @{ $plan->{columns} };
     my ( @firsts, %first_seen, @seconds, %second_seen, %cells );
@@ -3168,17 +3222,22 @@ sub _grid ( $self, $plan, $result, $limits, $format ) {
           unless $first_seen{ $text->($x) . ( defined($x) ? 'v' : 'n' ) }++;
         push @seconds, $y
           unless $second_seen{ $text->($y) . ( defined($y) ? 'v' : 'n' ) }++;
+
         # Distinct counts only grow. Refuse before building the rest of the
         # sparse map, sorting keys, or allocating the dense matrix.
         $self->_admit_export_dimensions(
-            scalar(@firsts), scalar(@seconds) + 1, $limits, $format, 1 );
+            scalar(@firsts), scalar(@seconds) + 1,
+            $limits,         $format, 1, $base_nodes
+        );
         $cells{ $text->($x) . ( defined($x) ? 'v' : 'n' ) }
           { $text->($y) . ( defined($y)     ? 'v' : 'n' ) } =
           $item->{aggregates}{ $measure->{id} };
     }
 
     $self->_admit_export_dimensions(
-        scalar(@firsts), scalar(@seconds) + 1, $limits, $format, 1 );
+        scalar(@firsts), scalar(@seconds) + 1,
+        $limits,         $format, 1, $base_nodes
+    );
     @seconds = sort { _compare_key( $second, $a, $b ) } @seconds;
     my @columns = ( $first->{id}, map { $text->($_) } @seconds );
     my @rows    = map {
@@ -3604,6 +3663,9 @@ session zone (UTC for SQLite and UTC-only hosts). Non-IANA session zones fall
 back to UTC. PostgreSQL and DuckDB sample zone and C<CURRENT_DATE> once after
 C<db_context> setup. Sampling failures fail the read. The zone applies to all
 calendar operations and is echoed as C<meta.timezone>, including JSON exports.
+JSON exports also carry the result envelope's publication members
+(C<data.format>, C<data.format_version>, C<data.domain.fingerprint>,
+C<data.features.revision>) and echo C<meta.request_id> when supplied.
 A configured trusted clock still pins today in the effective zone; otherwise
 a connection-default read uses its sampled date. Explicit and host-default
 zones without a trusted clock use the host's current instant in that zone.

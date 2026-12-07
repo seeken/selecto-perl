@@ -265,8 +265,12 @@ sub exercise {
                 my $body = $json->decode($response->{body});
                 my (undef, $normal) = $call->({%$query, as_of => $clock}, $export_host);
                 is_deeply $body->{data}{rows}, $normal->{data}{rows}, 'export rows match normal response';
-                is_deeply $body->{meta}, $normal->{meta},
-                    'JSON export shares clock metadata with normal response';
+                for my $member (qw(format format_version domain features)) {
+                    is_deeply $body->{data}{$member}, $normal->{data}{$member},
+                        "JSON export shares data.$member with normal response";
+                }
+                is_deeply $body->{meta}, {%{$normal->{meta}}, request_id => 'clock-export'},
+                    'JSON export shares clock metadata with normal response and echoes request_id';
             }
             is $runs, $guarded ? 3 : 0, 'guard runs for each guarded export';
         }
