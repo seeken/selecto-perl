@@ -4500,6 +4500,11 @@ sub _validate_command_against_contract {
     my $domain_fields = $context{fields};
     my $permission    = $operation eq 'insert'
       || $operation eq 'upsert' ? 'insertable' : 'updatable';
+
+    # assignments() returns an owned copy. Reuse this validation's snapshot,
+    # especially while checking many required fields, instead of copying the
+    # whole command once for every field. No snapshot survives this call.
+    my $assignments = $operation eq 'delete' ? {} : $command->assignments;
     if ( defined($fields_spec) && !$context{reference_only}
         && ( $operation eq 'insert' || $operation eq 'upsert' ) )
     {
@@ -4509,7 +4514,7 @@ sub _validate_command_against_contract {
             ref($spec) eq 'HASH'
               && $spec->{required}
               && !grep({ $_ eq $field } @{ $context{bound_fields} // [] })
-              && _required_write_value_missing( $command->assignments, $_ )
+              && _required_write_value_missing( $assignments, $_ )
         } keys %$fields_spec;
         Selecto::Error->throw(
             'missing_required_write_fields',
@@ -4522,7 +4527,7 @@ sub _validate_command_against_contract {
         ) if @missing;
     }
     if ( $domain_fields && $operation ne 'delete' ) {
-        for my $field ( sort keys %{ $command->assignments } ) {
+        for my $field ( sort keys %{ $assignments } ) {
             Selecto::Error->throw(
                 'unknown_field',
                 "write field is not declared by $label",
@@ -4545,7 +4550,7 @@ sub _validate_command_against_contract {
                 { field => $field },
             ) unless ref($spec) eq 'HASH' && $spec->{$permission};
         }
-        for my $field ( _mutation_reference_fields( $command->assignments ) ) {
+        for my $field ( _mutation_reference_fields( $assignments ) ) {
             Selecto::Error->throw(
                 'unknown_field',
                 "mutation expression field is not declared by $label",
@@ -4567,7 +4572,7 @@ sub _validate_command_against_contract {
               && !( $context{computed} && $context{computed}->($field) );
         }
     }
-    _validate_values_foreign_keys( $command->assignments,
+    _validate_values_foreign_keys( $assignments,
         $context{values_foreign_keys}, $label, )
       if $operation ne 'delete';
     if ( !$domain_fields ) {

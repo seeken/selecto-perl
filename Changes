@@ -12,6 +12,9 @@ Revision history for Selecto
       one. Columns, rows and the clock metadata are unchanged, as are CSV,
       TSV and XLSX downloads. Clients that compare the exact bytes of a JSON
       download, or count its nodes, will see the added members.
+    - Check required write fields without copying every assigned value again
+      for each field. Wide inserts and batches keep the same field permissions,
+      tenant checks and refusal details.
     - Reads that do need the database's clock compile faster: a query is checked
       against its size limits once, not again for each copy the compiler makes
       to set its zone. The limits and their errors are unchanged.

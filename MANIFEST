@@ -398,6 +398,7 @@ t/domain_write_contract.t
 t/portable_write_operation.t
 t/sqlite_write_capabilities.integration.t
 t/sqlite_write_cardinality.integration.t
+t/write_batch_snapshots.t
 t/write_capabilities.t
 t/write_capabilities_measured.t
 t/write_policy_bounds.t
