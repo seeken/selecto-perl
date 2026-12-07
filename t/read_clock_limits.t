@@ -88,8 +88,12 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
         my $zoned   = $backend =~ /\A(?:postgresql|duckdb)\z/;
 
         # The session's zone becomes part of the query. These are the shortest
-        # name, a usual one and the longest.
-        for my $zone ('UTC', $zoned ? ('America/Denver', 'America/Argentina/ComodRivadavia') : ()) {
+        # name, a usual one and the longest this server knows: a server on the
+        # system's zone files may lack the old 32-character name.
+        my ($longest) = grep {eval {$db->do("SET TIME ZONE '$_'"); 1}}
+          'America/Argentina/ComodRivadavia', 'America/North_Dakota/New_Salem' if $zoned;
+        die "$backend knows neither long zone name\n" if $zoned && !defined $longest;
+        for my $zone ('UTC', $zoned ? ('America/Denver', $longest) : ()) {
             $db->do("SET TIME ZONE '$zone'") if $zoned;
             for my $name (sort keys %queries) {
                 my ($nodes, $depth, $bytes) = @{$least{$name}};
