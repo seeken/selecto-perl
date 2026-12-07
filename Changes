@@ -26,8 +26,13 @@ Revision history for Selecto
       transaction state or a db_context that cannot be applied for a plain read.
       Running the statement reports them.
     - A member builder that runs several reads of its own always gets each
-      read's rows. Now and then, one read was given the members of another that
-      it had already dropped, and so the wrong rows.
+      read's rows. Now and then, one read could be given the members and
+      filters of another read that the builder had already dropped, including
+      filters the host had added with where, and so that read's rows.
+    - A member builder whose reads set no zone may run more of them within one
+      outer read before that read is refused, as it already could when the
+      outer read was only compiled. A caller's own read has the same limits as
+      before.
     - Loading a domain copies and walks less of it.
     - On MySQL and MariaDB, a write whose scope says "not equal" on an integer
       field stored as text now compares that field exactly as a read does. It

@@ -30,8 +30,9 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
       MySQLFamily MySQLFamily/DateFormat SQLite);
 
     # The keys, however they are reached, a query's own zone, an adapter's
-    # configured today, and the current time of Perl or the database.
-    my $clock = qr/\b_timezone\b|\b_selecto_read_clock\b|->timezone\b|->today\b|\bCURRENT_(?:DATE|TIME)|->_now\b|\blocaltime\b/;
+    # configured today, either one read as a hash key, and the current time
+    # of Perl or the database.
+    my $clock = qr/\b_timezone\b|\b_selecto_read_clock\b|->timezone\b|->today\b|\{\s*'?(?:timezone|today)'?\s*\}|\bCURRENT_(?:DATE|TIME)|->_now\b|\blocaltime\b/;
 
     # Lines that set, sample or resolve the clock, ask whether one is needed, or
     # are the accessors themselves. Writes keep the database's own clock.
@@ -46,6 +47,7 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         PostgreSQL _read_clock_scope_needed: || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
         PostgreSQL _read_clock_sql: : q{SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD')};
         PostgreSQL _read_clock_sql: ? q{SELECT current_setting('TimeZone'), to_char(CURRENT_DATE, 'YYYY-MM-DD')}
+        ReadScope host: $adapter->{_selecto_nested_budget} || defined $clock->{today};
         ReadScope host: my $clock = $adapter->{_selecto_read_clock} // {};
         SQL _compile_mutation_expression: return 'CURRENT_TIMESTAMP' if $kind eq 'current_timestamp';
         SQL _compile_single: // $self->{_selecto_read_clock}{timezone};
@@ -67,11 +69,19 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         SQL compile: unless ( defined $self->{_selecto_read_clock}{today} ) {
         SQL compile: unless ( defined( $query->timezone // $self->default_timezone ) ) {
         SQL read_clock: $today = Selecto::AsOf->date( $today // Selecto::AsOf->_now, $zone );
+        SQL read_clock: && (!defined($today) || Selecto::AsOf->date($today, $active->{timezone}) eq $active->{today});
+        SQL read_clock: && (!defined($zone) || $zone eq $active->{timezone})
         SQL read_clock: my $active = $self->{_selecto_read_clock};
         SQL read_clock: my $today = $options{today} // $self->today;
+        SQL read_clock: my $zone = $options{timezone} // $options{default_timezone}
+        SQL read_clock: return {%$active} if ref($active) eq 'HASH' && defined($active->{today})
+        SQL read_clock: return {timezone => $options{timezone} // $options{default_timezone}
         SQL resolve_read_query: $query->as_of, $query->timezone, $clock->{today}
+        SQL resolve_read_query: $self->_admit_zoned( $query, $zoned, $clock->{timezone} );
         SQL resolve_read_query: // $self->read_clock( timezone => $query->timezone );
         SQL resolve_read_query: my $clock = $self->{_selecto_read_clock}
+        SQL resolve_read_query: my $zoned = $query->use_timezone( $clock->{timezone} );
+        SQL resolve_read_query: return $query unless defined $clock->{today};
         SQL resolve_read_query: unless ( defined $query->timezone ) {
 LINES
     my (%found, %files);

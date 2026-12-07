@@ -2,14 +2,14 @@ use 5.034;
 use strict;
 use warnings;
 use DBI ();
-use Scalar::Util qw(weaken);
+use Scalar::Util qw(refaddr weaken);
 use Test::More;
 use Selecto;
 use Selecto::Limits;
 
 # One compilation expands each query's members once. The reads that a member
 # builder runs share that memory, and Perl gives the address of a query they
-# have dropped to the next one.
+# have dropped to a later one, which must not be taken for it.
 
 my $x  = 'Selecto::Expression';
 my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
@@ -21,20 +21,40 @@ my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Members', sch
     query_members => {ctes => {map {($_ => {%built})} qw(low high outer tried)}},
     source => {source_table => 'pf_members', primary_key => 'id', fields => ['id'], columns => {id => {type => 'integer'}}, associations => {}}});
 
-my (%wrong, $turn, $kept, $built);
+my (%wrong, $kept, $built, $reused);
 my %rows   = (low => '1 2 3', high => '7 8 9');
-my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => dbh => $db), member_builders => {
-    'ctes:low'   => sub {++$built; $_[0]->query->select('id')->where($x->lt('id', 4))},
-    'ctes:high'  => sub {$_[0]->query->select('id')->where($x->gt('id', 6))},
+my $adapter = Selecto->adapter(sqlite => dbh => $db);
+my %members = (
+    'ctes:low'  => sub {++$built; $_[0]->query->select('id')->where($x->lt('id', 4))},
+    'ctes:high' => sub {$_[0]->query->select('id')->where($x->gt('id', 6))});
+my $reader = Selecto::Engine->new(domain => $domain, adapter => $adapter, member_builders => {%members});
+my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter,
+    limits => Selecto::Limits->new(max_expression_nodes => 100_000), member_builders => {%members,
     'ctes:outer' => sub {
         my ($nested) = @_;
-        for (1 .. 8) {
-            my $member = ++$turn % 2 ? 'low' : 'high';
-            my @spacer = map {{}} 1 .. $turn % 31;
-            my $read   = $nested->query->select('id')->with_member($member)->order_by('id');
-            undef @spacer;
-            my $got = join ' ', map {$_->[0]} @{$nested->all($read)->{rows}};
-            $wrong{"$member: $got"}++ if $got ne $rows{$member};
+        my $rows = sub {join ' ', map {$_->[0]} @{$reader->all($_[0])->{rows}}};
+        my $key  = sub {refaddr($reader->read_domain) . ':' . refaddr($_[0])};
+
+        # Drop reads, building others in between and holding them and other
+        # values, until one is given a dropped read's address. Run that one.
+        my %dropped;
+      ROUND: for (1 .. 60) {
+            my $read = $reader->query->select('id')->with_member('low')->order_by('id');
+            my $got  = $rows->($read);
+            $wrong{"low: $got"}++ if $got ne $rows{low};
+            $dropped{ $key->($read) } = 1;
+            undef $read;
+            my @held;
+            for my $try (1 .. 60) {
+                my $read = $reader->query->select('id')->with_member('high')->order_by('id');
+                if ($dropped{ $key->($read) }) {
+                    ++$reused;
+                    my $got = $rows->($read);
+                    $wrong{"high: $got"}++ if $got ne $rows{high};
+                    last ROUND;
+                }
+                push @held, $try % 3 ? $read : {};
+            }
         }
         my $read = $nested->query->select('id')->with_member('low')->use_timezone('UTC');
         $nested->compile($read);
@@ -48,7 +68,7 @@ my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter
         $nested->all($read);
         return $read;
     }});
-$engine->all($engine->query->select('id')->with_member('outer')) for 1 .. 100;
+$engine->all($engine->query->select('id')->with_member('outer')) for 1 .. 5;
 is_deeply \%wrong, {}, "each read of a builder gets its own member's rows";
 ok $kept, 'a query stays allocated as long as its expansion is remembered';
 

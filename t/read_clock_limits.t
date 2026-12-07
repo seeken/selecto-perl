@@ -9,8 +9,11 @@ use lib 't/lib';
 use TestPostgreSQL;
 
 # A read compiles first without a clock. What that costs, and whether the
-# statement is kept, must not move any limit. The numbers are those of the
-# release before reads could do without the clock's sample.
+# statement is kept, must not move the limits of a caller's read. The numbers
+# are those of the release before reads could do without the clock's sample.
+# Reads without a zone that a member builder runs itself are charged less, as
+# they already were when the outer read was only compiled, so a builder may
+# now run more of them before the outer read is refused; never fewer.
 
 my $x    = 'Selecto::Expression';
 my %join = (join => {owner_key => 'id', related_key => 'id', type => 'inner'});
