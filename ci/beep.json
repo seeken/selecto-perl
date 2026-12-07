@@ -12,7 +12,7 @@
     {
       "repository": "seeken/selecto-perl-certification",
       "access": "private",
-      "commit": "e5ecdbb805e23b5449b503a2ad2de79cc1fd84a7"
+      "commit": "5c0acf11ee5cdbaf8a6e96fe293031f1ce2b5558"
     },
     {
       "repository": "seeken/selecto-protocol",
@@ -21,7 +21,7 @@
     },
     {
       "repository": "seeken/selecto-perl-components",
-      "commit": "0dcb8a55a98fe6b6f5b8a259980be7fbc5465ce8",
+      "commit": "bb51110f2044ae515ab360d505f73de10fe4fc7b",
       "access": "private"
     }
   ],
