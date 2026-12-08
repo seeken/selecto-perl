@@ -3824,9 +3824,10 @@ C<client_identity>, or declare only C<write.modes> other than C<append_only>
 and C<full_set>. Any other name is refused exactly as an unknown field
 (C<unknown_field>), whether or not the domain declares it. A relationship
 named like a root field is never admitted: the key stays that field, with
-the scalar answers it always had. (With children in the same request the
-core reads such a key as its relationship and refuses the insert, writing
-nothing; give the relationship another name.)
+the scalar answers it always had, with or without children in the request.
+Several relationships may declare the same child table and key (for
+example narrower views of one table); each child row is governed by the
+relationship it was sent under.
 
 Whatever the domain says, a request carries at most 8 relationships, 100
 rows per relationship and 20 fields per row (a lower C<max_items> wins).

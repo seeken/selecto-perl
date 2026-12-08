@@ -4762,9 +4762,13 @@ sub _validate_graph_node {
         Selecto::Error->throw( 'invalid_write_graph',
             "graph binding references unavailable node $binding->{from}" )
           unless $parent;
+        # A node the core nested write compiled names its relationship, so
+        # several declarations of one physical edge stay distinguishable.
+        my $named = eval { $command->metadata->{nested_graph}{relationship} };
         my $found =
           $self->_match_relationship( $parent, $binding, $command->relation,
-            $relationship_work );
+            $relationship_work,
+            defined($named) && !ref($named) ? "$named" : undef );
         Selecto::Error->throw(
             'write_relation_mismatch',
 'graph binding does not match a declared writable relationship of its parent',
@@ -4988,11 +4992,15 @@ sub _native_relationship_domain {
 }
 
 sub _match_relationship {
-    my ( undef, $parent_context, $binding, $relation, $relationship_work ) = @_;
+    my ( undef, $parent_context, $binding, $relation, $relationship_work,
+        $named )
+      = @_;
     my $relationships = $parent_context->{relationships};
     return undef unless ref($relationships) eq 'HASH';
+    $named = undef unless defined($named) && exists $relationships->{$named};
     my $chosen;
     for my $name ( sort keys %$relationships ) {
+        next if defined($named) && $name ne $named;
         my $spec = $relationships->{$name};
         next unless ref($spec) eq 'HASH';
         my $policy = _relationship_policy( $spec, $relationship_work );
@@ -5038,7 +5046,8 @@ sub _match_relationship {
           && !exists( $candidate->{fields}{$child_key} );
 
         # Duplicate declarations of one physical edge must not let naming
-        # order pick the governing policy.
+        # order pick the governing policy (a named node considers only its
+        # own relationship).
         if ($chosen) {
             Selecto::Error->throw(
                 'invalid_domain',

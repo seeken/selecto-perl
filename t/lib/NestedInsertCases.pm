@@ -631,20 +631,46 @@ sub run {
         my ($priority) = $dbh->selectrow_array(q{SELECT priority FROM ni_work_orders WHERE reference = 'WO-collide'});
         is( $priority, 4, 'a scalar insert stores the value in the field' );
 
-        # With children the core reads the key as its relationship and
-        # refuses the whole insert (a core limitation, reported): a refusal
-        # that writes nothing, never a 500 or a partial write.
-        $before = _snapshot($dbh);
-        $error = _error( sub { $handler->write( $on, $insert->( { reference => 'WO-collide-2',
-            priority => 4, steps => [ { position => 1 } ] } ) ) } );
-        ok( $error, 'with children: refused by the core' );
-        is( Selecto::API::error_status( $error && $error->code ), 422, 'as a 422' );
-        is_deeply( _snapshot($dbh), $before, 'writing nothing' );
+        # With children the core nested write also reads the key as the field.
+        $result = $accept->( $on, $insert->( { reference => 'WO-collide-2', priority => 5,
+            steps => [ { position => 1 } ] } ) );
+        ($priority) = $dbh->selectrow_array(q{SELECT priority FROM ni_work_orders WHERE reference = 'WO-collide-2'});
+        is( $priority, 5, 'with children: the value is stored in the field' );
+        my ($count) = $dbh->selectrow_array(q{SELECT count(*) FROM ni_collide});
+        is( $count, 0, 'and nothing reaches the same-named relationship' );
         my $api2 = Selecto::API->new( domain => $collide, base_path => '/api' );
         $handler->describe_openapi($api2);
         my $props = $api2->openapi_document->{components}{schemas}{SelectoWrite}{properties}{assignments}{properties};
         ok( !( $props->{priority} && ( $props->{priority}{type} // '' ) eq 'array' ),
             'the relationship is not published' );
+    };
+
+    _case "$kind: several relationships over one child table each govern their own rows" => sub {
+        my $variant = dclone($raw);
+        my $narrow = steps_domain();
+        $narrow->{writes}{fields} = { position => { insertable => $T, required => $T },
+            tenant_id => { insertable => $T }, work_order_id => { insertable => $T } };
+        $variant->{writes}{relationships}{brief} = { writable => $T, cardinality => 'many',
+            ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id',
+            max_items => 2, domain => $narrow };
+        my $domain2 = Selecto::Domain->parse($variant);
+        my $on = Selecto::Engine->new( domain => $domain2, adapter => $adapter, scope => { tenant => 'A' } );
+        ok( Selecto::API::NestedInsert->admitted($domain2)->{brief}, 'a second relationship on the steps table is admitted' );
+        my $result = $accept->( $on, $insert->( { reference => 'WO-two-views',
+            steps => [ { position => 1, note => 'full view' } ], brief => [ { position => 2 } ] } ) );
+        is( $result->{affected_rows}, 1, 'both relationships in one insert' );
+        my $rows = $dbh->selectall_arrayref(q{SELECT s.position, s.note FROM ni_steps s
+            JOIN ni_work_orders w ON w.id = s.work_order_id WHERE w.reference = 'WO-two-views' ORDER BY s.position});
+        is_deeply( $rows, [ [ 1, 'full view' ], [ 2, undef ] ], 'each row stored' );
+        my $before = _snapshot($dbh);
+        my $error = _error( sub { $handler->write( $on, $insert->( { reference => 'WO-narrow',
+            steps => [ { position => 1 } ], brief => [ { position => 2, note => 'x' } ] } ) ) } );
+        is( $error && $error->details->{issue}, 'nested_child_field_not_writable',
+            'the narrow relationship keeps its own field list' );
+        $error = _error( sub { $handler->write( $on, $insert->( { reference => 'WO-narrow',
+            steps => [ { position => 1 } ], brief => [ map { { position => $_ } } 1 .. 3 ] } ) ) } );
+        is( $error && $error->details->{issue}, 'nested_items_above_maximum', 'and its own bounds' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
     };
 
     # Scalar answers for keys that are not admitted relationships are the

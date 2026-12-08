@@ -71,7 +71,7 @@ sub _split {
     my ( %flat, %nested );
     for my $key ( sort keys %$values ) {
         my $rel = $contract->{relationships}{$key};
-        if ( exists $contract->{relationships}{$key}
+        if ( _relationship_key( $contract, $key )
             && !( ref($rel) eq 'HASH' && _true( $rel->{host_persisted} ) ) )
         {
             $nested{$key} = $values->{$key};
@@ -93,9 +93,20 @@ sub nested {
     my $values = _object_values( $state->{values}, [] );
     return scalar grep {
         my $rel = $contract->{relationships}{$_};
-        exists $contract->{relationships}{$_}
+        _relationship_key( $contract, $_ )
           && !( ref($rel) eq 'HASH' && _true( $rel->{host_persisted} ) )
     } keys %$values;
+}
+
+# A key names a relationship only when it is not a column of the domain: a
+# field and a relationship of the same name leave the key to the field.
+sub _relationship_key {
+    my ( $contract, $key ) = @_;
+    return 0 unless exists $contract->{relationships}{$key};
+    my $source = ref( $contract->{source} ) eq 'HASH' ? $contract->{source} : {};
+    return 0
+      if ref( $source->{columns} ) eq 'HASH' && exists $source->{columns}{$key};
+    return 1;
 }
 
 sub _primary {

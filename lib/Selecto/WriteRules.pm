@@ -838,6 +838,13 @@ sub _admit_graph {
               && ( $edge->{domain}{source}{source_table}
                 // $edge->{domain}{table} // '' ) eq $node->{command}->relation
         } keys %{ $relationships // {} };
+        if ( @names > 1 ) {
+            my $named = eval {
+                $node->{command}->metadata->{nested_graph}{relationship};
+            };
+            @names = grep { $_ eq $named } @names
+              if defined($named) && !ref($named);
+        }
         _pending('candidate edge must resolve one declared relationship')
           unless @names == 1;
         $edges{ $node->{id} } = $relationships->{ $names[0] };
@@ -898,6 +905,10 @@ sub _admit_graph {
             $names{$name} = 1 if Selecto::Write::Policy->has_collection_flags({$name=>$relationships->{$name}});
         }
         %names = () if $command->operation eq 'delete';
+
+        # A relationship named like a field of this row never replaces the
+        # field's value in the candidate: the key belongs to the field.
+        delete @names{ grep { exists $engine->domain->fields->{$_} } keys %names };
         for my $name ( sort keys %names ) {
             my $edge = $relationships->{$name};
             _pending('host-persisted relationship rules must be evaluated via evaluate_host_candidate')

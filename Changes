@@ -30,7 +30,13 @@ Revision history for Selecto
       no table, relation or constraint, and a field only when it is public;
       PostgreSQL decides the constraint kind by its integrity SQLSTATE and
       reads names only from the server's primary message, so a written value
-      can no longer make a CHECK or UNIQUE failure look like a NOT NULL one. A
+      can no longer make a CHECK or UNIQUE failure look like a NOT NULL one.
+      Core nested writes: a key that is both a root column and a declared
+      relationship is the column (Selecto::Write::NestedGraph and the rule
+      candidate), and a child row compiled under a named relationship is
+      governed by that relationship when several declare the same physical
+      edge (Selecto::Engine, Selecto::WriteRules); unnamed rows on such an
+      edge are still refused as before. A
       relationship that is not admitted is refused exactly as an unknown
       field and is not published. describe_openapi lists the admitted ones
       under SelectoWrite assignments. Public error details now keep issue,
