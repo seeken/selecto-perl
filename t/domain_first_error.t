@@ -102,4 +102,15 @@ for my $case (@cases) {
     is_deeply [ map { join '.', @{ $_->{path} } } @{ $report->{errors} } ], $paths, "$label: a check reports every finding";
 }
 
+# The finding path is built only for a check, so an ordinary construction no
+# longer reads field_path (a private argument) and an odd one is not an error.
+for my $field_path ( 'bogus', {}, \'s' ) {
+    my $label = ref($field_path) || $field_path;
+    my %args  = ( name => 'X', table => 't', field_path => $field_path );
+    ok eval { Selecto::Domain->new( %args, fields => { id => 'integer' } ) }, "field_path $label: a domain builds";
+    my $error = eval { Selecto::Domain->new( %args, fields => { id => 'integer', 'Bad Name' => 'string' } ); undef } // $@;
+    is_deeply blessed($error) ? [ ref($error), $error->code ] : ["$error"], [ 'Selecto::Error', 'invalid_identifier' ],
+      "field_path $label: a bad field raises the normal error";
+}
+
 done_testing;
