@@ -123,7 +123,7 @@ sub run {
             if ( my $g = $L->{flags}{unique_by} ) { my %s; $report->( $levels[ $l + 1 ]{rules}[0] ? 'flag (child domain has rules)' : 'flag (child domain has no rules)', "unique_by $g->[0][0] under $nid broken by stored " . $JSON->encode($kids) ) if grep { defined $_->{ $g->[0][0] } && $s{ $_->{ $g->[0][0] } }++ } @$kids }
             $report->( 'flag max_items', $nid ) if @$kids > 4; }
     }
-    $trials = $ran;
+    $trials = $ran if %only;
     note "$trials trials on $kind seed $seed: accepted $accepted, domains refused $loadfail, refusals " . $JSON->encode( \%tally );
     if (%only) { is( $ran, scalar keys %only, "$kind seed $seed: the chosen trials ran" ) }
     else { ok( $accepted > $trials / 4, "$kind seed $seed: enough graphs are accepted to test ($accepted)" ) }

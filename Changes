@@ -63,6 +63,19 @@ Revision history for Selecto
       SQLite (on PostgreSQL the candidate path's cast answers query_error
       first). On SQLite it also dies when the field is one of an edge's
       identity_fields in execute_graph.
+    - Correction, SQLite: the data rule collection.unique_by now finds two
+      equal fractional decimals equal. SQLite returns a stored fractional
+      decimal as a native float, which the rule read as "not a number" and
+      so never as a duplicate: two child rows sent as 1.5 and 1.5 (or 1.5
+      and "1.50", 9.99 and "9.99") under a parent rule unique_by [amount]
+      were both stored. In a write, after the row's values are read back as
+      stored, such a float is now compared by the shortest decimal that
+      reads back as the same double, which is equal exactly when the stored
+      values are; the rule answers duplicate_collection_value. Anywhere
+      else (a rule evaluated on a caller's subject) a binary float in a
+      unique_by field answers invalid_type, as collection.sum already did,
+      instead of passing. PostgreSQL, MySQL and MariaDB return decimals as
+      text and were not affected; DuckDB does not evaluate stored rules.
     - Faster domain load: a relation's canonical fields are worked out once
       per parse. No behaviour change.
     - Faster domain load: validation stages skip the findings collector

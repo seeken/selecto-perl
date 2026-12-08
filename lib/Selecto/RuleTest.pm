@@ -726,6 +726,12 @@ sub evaluate {
         my $ok = _within( $prepared->{bounds}, $total );
         return ( $ok, $ok ? undef : 'invalid_collection_sum' );
     }
+    # Each part keeps its exact number beside it. Inside native write
+    # preparation (after physical projection) a native float, as SQLite
+    # returns a stored fractional decimal, is compared by the shortest
+    # decimal that reads back as the same double: equal exactly when the
+    # stored values are. Any other number without an exact decimal is
+    # refused, as collection.sum refuses it.
     my @seen;
     for my $row (@$value) {
         return ( 0, 'invalid_collection_item' ) unless ref($row) eq 'HASH';
@@ -733,11 +739,25 @@ sub evaluate {
         for my $path ( @{ $test->{paths} } ) {
             my ( $part, $found ) = at( $row, $path );
             return ( 0, 'missing_unique_field' ) unless $found;
-            push @tuple, $part;
+            my $number;
+            if ( kind($part) eq 'number' ) {
+                $number = number( $part, $limits, $work, 0 )
+                  // ( $NATIVE_DECIMALS ? _native_decimal( $part, $limits, $work ) : undef );
+                return ( 0, 'invalid_type' ) unless defined $number;
+            }
+            push @tuple, [ $part, $number ];
         }
         for my $prior (@seen) {
-            return ( 0, 'duplicate_collection_value' )
-              if equal( \@tuple, $prior, $limits, $work );
+            spend( $limits, $work );
+            my $same = 1;
+            for ( 0 .. $#tuple ) {
+                my ( $left, $right ) = ( $tuple[$_], $prior->[$_] );
+                $same &&=
+                  defined( $left->[1] ) && defined( $right->[1] )
+                  ? $left->[1]->bcmp( $right->[1] ) == 0
+                  : equal( $left->[0], $right->[0], $limits, $work );
+            }
+            return ( 0, 'duplicate_collection_value' ) if $same;
         }
         push @seen, \@tuple;
     }
@@ -807,29 +827,36 @@ sub _related_number {
           && pack( 'F', $value ) eq $NATIVE_DECIMALS->{fields}{ $path->[0] }
           && pack( 'F', $root->{ $path->[0] } ) eq
           $NATIVE_DECIMALS->{fields}{ $path->[0] };
-        my $decimal;
-        for my $precision ( 1 .. 17 ) {
-            spend( $limits, $work );
-            my $text = sprintf( '%.*g', $precision, $value );
-            if ( pack( 'F', 0 + $text ) eq pack( 'F', $value ) ) {
-                $decimal = $text;
-                last;
-            }
-        }
-        return undef unless defined $decimal;
-        spend(
-            $limits, $work,
-            do { use bytes; length($decimal) }
-              + 1
-        );
-        _fail( 'evaluation_limit',
-            'native decimal exponent exceeds its digit limit' )
-          if $decimal =~ /[eE]([+-]?[0-9]+)\z/
-          && abs($1) > $limits->get('max_rule_numeric_digits');
-        $decimal = Math::BigFloat->new($decimal)->bstr if $decimal =~ /[eE]/;
-        return number( $decimal, $limits, $work, 0 );
+        return _native_decimal( $value, $limits, $work );
     }
     return number( $value, $limits, $work, 0 );
+}
+
+# The exact number of a native double: the shortest decimal that reads back
+# as the same double. undef for infinities and NaN.
+sub _native_decimal {
+    my ( $value, $limits, $work ) = @_;
+    my $decimal;
+    for my $precision ( 1 .. 17 ) {
+        spend( $limits, $work );
+        my $text = sprintf( '%.*g', $precision, $value );
+        if ( pack( 'F', 0 + $text ) eq pack( 'F', $value ) ) {
+            $decimal = $text;
+            last;
+        }
+    }
+    return undef unless defined $decimal;
+    spend(
+        $limits, $work,
+        do { use bytes; length($decimal) }
+          + 1
+    );
+    _fail( 'evaluation_limit',
+        'native decimal exponent exceeds its digit limit' )
+      if $decimal =~ /[eE]([+-]?[0-9]+)\z/
+      && abs($1) > $limits->get('max_rule_numeric_digits');
+    $decimal = Math::BigFloat->new($decimal)->bstr if $decimal =~ /[eE]/;
+    return number( $decimal, $limits, $work, 0 );
 }
 
 package Selecto::RuleTest::_NativeDecimalScope;

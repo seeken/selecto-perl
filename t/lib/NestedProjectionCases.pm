@@ -14,6 +14,7 @@ use 5.034;
 use strict;
 use warnings;
 use Test::More;
+use B              ();
 use JSON::PP       ();
 use Math::BigRat   ();
 use Scalar::Util   qw(blessed);
@@ -144,6 +145,43 @@ sub run {
                     unlike( $got, qr/\ADIED/, "$label: typed" ) or diag $got;
                     is( $got, 'data_rule_failed ' . ( $re =~ /sum/ ? 'invalid_collection_sum' : 'duplicate_collection_value' ),
                         "$label: refused as the rule fails on the stored values" ) if $pg;
+                }
+            }
+        }
+    }
+
+    # --- an ancestor's collection.unique_by finds equal stored decimals ---
+    # SQLite returns a stored fractional decimal as a float; it must compare
+    # as the decimal it is, not as "not a number".
+    for my $kr ( 'no rules', 'an insert rule' ) {
+        for my $pair ( [ '1.5', '1.5' ], [ '1.5', '1.50' ], [ 9.99, '9.99' ], [ '0.1', 0.1 ], [ '1', '1.0' ],
+            [ '1.5', '2.5' ], [ '0.1', '0.2' ], [ '1', '1.5' ] )
+        {
+            # Copies: stringifying a native number would make it a string.
+            my @text = map { my $c = $_; my $native = !( B::svref_2object( \$c )->FLAGS & B::SVf_POK() ); $native ? "$c" : "'$c'" } @$pair;
+            my $same = _number( ( my $x = $text[0] ) =~ tr/'//dr ) == _number( ( my $y = $text[1] ) =~ tr/'//dr );
+            for my $via ( 'handler', 'graph' ) {
+                my $child = _doc( 'Kids', 'np_b', ( $kid_rules{$kr} ? ( rules => $kid_rules{$kr} ) : () ) );
+                my $doc = _doc( 'Tasks', 'np_a', rules => $reach{'unique_by amount'}[0], rel => { kids => _edge($child) } );
+                my $i = 0;
+                my @rows = map { +{ title => 'ck' . $i++, amount => $_ } } @$pair;
+                $reset->();
+                my $got = _answer( sub {
+                    return $handler->write( $engine->($doc), { operation => 'insert',
+                        assignments => { title => 'top', kids => dclone( \@rows ) } } ) if $via eq 'handler';
+                    my $k = 0;
+                    $engine->($doc)->execute_graph( Selecto::Write::Graph->new( nodes => [
+                        $node->( 'r', $command->( insert => 'np_a', { title => 'top' } ) ),
+                        map { $node->( 'c' . $k++, $command->( insert => 'np_b', {%$_} ), 'r' ) } @rows ] ) );
+                } );
+                my $label = "$kind: unique_by amount over [@text], a child with $kr, $via";
+                if ($same) {
+                    is( $got, 'data_rule_failed duplicate_collection_value', "$label: refused as a duplicate" );
+                    is( scalar @{ $kids->('np_b') }, 0, "$label: nothing stored" );
+                }
+                else {
+                    is( $got, 'OK', "$label: accepted" );
+                    is( scalar @{ $kids->('np_b') }, 2, "$label: both stored" );
                 }
             }
         }

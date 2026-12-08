@@ -165,4 +165,27 @@ $authored = contract({op => 'value.eq', value => 'blocked'}, condition => {op =>
 $owned = Selecto::DataRules->parse($authored);
 $authored->{bindings}{rule}{condition}{value} = 'forged';
 is $owned->evaluate(stage => 'input', subject => {value => 'original'})->{disposition}, 'failed', 'caller mutation cannot switch off the compiled condition';
+
+# collection.unique_by over binary floats. A caller's float has no exact
+# decimal and is refused; inside native write preparation (SQLite returns a
+# stored fractional decimal as a float) it compares by the shortest decimal
+# that reads back as the same double.
+{
+    my $unique = {op => 'collection.unique_by', paths => [['a']]};
+    my $code = sub { my $r = $_[0]; $r->{disposition} eq 'passed' ? 'passed' : $r->{outcomes}[0]{code} };
+    is $code->(evaluate($unique, [{a => 1.5}, {a => 1.5}])), 'invalid_type', 'a caller float in unique_by is refused, not passed';
+    is $code->(evaluate($unique, [{a => 1}, {a => 2.5}])), 'invalid_type', 'one caller float is enough to refuse';
+    is $code->(evaluate($unique, [{a => '1.5'}, {a => '1.50'}])), 'passed', 'decimal text compares as text, as before';
+    is $code->(evaluate($unique, [{a => 2}, {a => 2}])), 'duplicate_collection_value', 'exact integers still compare';
+    my $domain = bless {}, 'PortableRulesTestDomain';
+    sub PortableRulesTestDomain::fields { {} }
+    my $native = sub { my ($rows) = @_; Selecto::RuleTest->_with_projected_decimals($domain, {}, sub { evaluate($unique, $rows) }) };
+    is $code->($native->([{a => 1.5}, {a => 1.5}])), 'duplicate_collection_value', 'stored floats that are equal are a duplicate';
+    is $code->($native->([{a => 0.1}, {a => 0.30000000000000004 - 0.2}])), 'passed', 'floats one ulp apart are distinct';
+    is $code->($native->([{a => 1.5}, {a => 2}])), 'passed', 'a float and a different integer are distinct';
+    is $code->($native->([{a => 2.0 * 1}, {a => 2}])), 'duplicate_collection_value', 'a whole float equals the integer';
+    is $code->($native->([{a => 1.5}, {a => '1.5'}])), 'passed', 'a number and text stay distinct kinds';
+    is $code->($native->([{a => 9**9**9}, {a => 1}])), 'invalid_type', 'an infinity is refused';
+    is $code->($native->([{a => -sin(9**9**9)}, {a => 1}])), 'invalid_type', 'NaN is refused';
+}
 done_testing;
