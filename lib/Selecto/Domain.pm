@@ -606,8 +606,15 @@ sub action_prerequisite_fields {
 }
 
 # The checker uses these same validation stages, collecting independent failures.
-# Ordinary parsing still throws the original exception at the original stage.
-sub _validation { Selecto::Validation::Collector->capture(@_) }
+# Ordinary parsing still throws the original exception at the original stage:
+# with no check collecting, a stage is just its callback. The finding path may
+# be a callback too, so a stage in a loop builds it only for a check.
+sub _validation {
+    my ( $run, $path ) = @_;
+    return $run->() unless $Selecto::Validation::Collector::CURRENT;
+    return Selecto::Validation::Collector->capture( $run,
+        ref($path) eq 'CODE' ? $path->() : $path );
+}
 sub _collector  { Selecto::Validation::Collector->current }
 
 sub check {
@@ -1182,7 +1189,7 @@ sub _validate_array_columns {
                       && !ref($items)
                       && $ARRAY_ITEMS{$items};
                 },
-                [
+                sub { [
                     @{
                         (
                               _collector()
@@ -1192,7 +1199,7 @@ sub _validate_array_columns {
                     },
                     'columns',
                     $name, 'items'
-                ]
+                ] }
             );
         }
     }
@@ -1238,7 +1245,7 @@ sub _validate_storage_columns {
                       && !ref($storage)
                       && $storage eq 'naive_utc';
                 },
-                [
+                sub { [
                     @{
                         (
                               _collector()
@@ -1249,7 +1256,7 @@ sub _validate_storage_columns {
                     'columns',
                     $name,
                     'storage'
-                ]
+                ] }
             );
         }
     }
@@ -2005,7 +2012,7 @@ sub _canonical_fields {
                   unless Selecto::Domain::Loaded::is_sealed($relation);
                 $result{$field} = $column->{type};
             },
-            [
+            sub { [
                 @{
                     (
                           _collector()
@@ -2015,7 +2022,7 @@ sub _canonical_fields {
                 },
                 defined($field) && !ref($field) ? ( "columns", "$field" )
                 : ( "fields", $field_index )
-            ]
+            ] }
         );
     }
     return \%result;
@@ -3508,7 +3515,7 @@ sub _normalize_fields {
                 $fields{ _identifier( $name, 'field' ) } =
                   _required_string( $value->{$name}, "$label type" );
             },
-            [ @{ $field_path // [ "source", "columns" ] }, $name ]
+            sub { [ @{ $field_path // [ "source", "columns" ] }, $name ] }
         );
     }
     return \%fields;

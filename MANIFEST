@@ -620,3 +620,4 @@ t/lib/TestReadClockOracle.pm
 t/member_expansion_identity.t
 lib/Selecto/SQL/Keywords.pm
 t/sql_names.t
+t/domain_first_error.t
