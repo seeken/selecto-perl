@@ -161,8 +161,14 @@ sub new ( $class, @args ) {
 sub write ( $self, $engine, $body, $params = {} ) {
     my $command = $self->write_command( $engine, $body, $params );
     $engine = $self->_engine_with_limits($engine);
+
+    # A nested insert answers as a scalar insert of its root row.
+    my $result =
+      blessed($command) && $command->isa('Selecto::Write::Graph')
+      ? $engine->execute_graph($command)->root
+      : $engine->execute_write($command);
     return Selecto::API::ResponsePolicy->bind_limits(
-        $engine->execute_write($command)->to_hash,
+        $result->to_hash,
         $self->limits->intersect( $engine->limits )
     );
 }
@@ -216,6 +222,31 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
 
     my $assignments = $body->{assignments} // {};
     _write_object( $assignments, 'assignments' );
+
+    # Owned child rows, keyed by an admitted relationship's name. Any other
+    # name that is not a root field stays an unknown field below.
+    require Selecto::API::NestedInsert;
+    my $admitted = Selecto::API::NestedInsert->admitted($domain);
+    my @nested = sort grep { exists $admitted->{$_} } keys %$assignments;
+    my $nested_rows;
+    if (@nested) {
+        Selecto::Error->throw(
+            'invalid_api_write',
+            'relationships can be written only by insert',
+            { issue => 'nested_insert_only', fields => \@nested },
+        ) unless $operation eq 'insert';
+        $nested_rows = Selecto::API::NestedInsert->admit(
+            engine   => $engine,
+            body     => $body,
+            params   => $params,
+            admitted => $admitted,
+            keys     => \@nested,
+        );
+        my %nested = map { ( $_ => 1 ) } @nested;
+        $assignments =
+          { map { ( $_ => $assignments->{$_} ) } grep { !$nested{$_} }
+              keys %$assignments };
+    }
     if ( $operation ne 'delete' ) {
         my $write_scope = $domain->_write_tenant_scope_view;
         my $trusted_tenant = defined($engine->scope->{tenant})
@@ -406,7 +437,31 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
 
     # Validate public construction through the same contract as direct/action
     # writes, run INPUT rules, and stamp pending stored-stage rules.
-    return $engine->_prepare_write_command($command);
+    return $engine->_prepare_write_command($command) unless $nested_rows;
+
+    # A nested insert: the root keeps every check above, then the core nested
+    # write compiles root and children into one graph that the engine governs
+    # and runs in one transaction (Selecto::Write::NestedGraph).
+    Selecto::API::NestedInsert->check_references(
+        engine   => $engine,
+        domain   => $domain,
+        admitted => $admitted,
+        root     => \%normalized_assignments,
+        rows     => $nested_rows,
+    );
+    require Selecto::Write::Operation;
+    my $nested_operation =
+      Selecto::Write::Operation->new( $domain->as_contract )
+      ->insert( { %normalized_assignments, %$nested_rows } );
+
+    # As on the scalar path, only a requested and granted list is returned
+    # (a portable operation would otherwise default to the domain's grant).
+    $nested_operation =
+      $nested_operation->returning( $metadata{returning} // 'none' );
+    return $nested_operation->compile(
+        context         => $engine->write_context,
+        storage_backend => $engine->adapter->name
+    )->{command};
 }
 
 # A copy of this handler that publishes aggregate versions through $versioner.
@@ -1813,6 +1868,26 @@ sub describe_openapi ( $self, $api ) {
             },
         },
     };
+    require Selecto::API::NestedInsert;
+    my $relationships =
+      Selecto::API::NestedInsert->admitted( $api->{_source_domain} );
+    if ( keys %$relationships ) {
+        my $assignments =
+          $openapi->{components}{schemas}{SelectoWrite}{properties}
+          {assignments};
+        $assignments->{description} =
+            'Root fields and values permitted by writes.fields. On insert, '
+          . 'each relationship below takes an array of new owned child rows, '
+          . 'written with the root row in one transaction.';
+        $assignments->{properties} = {
+            map {
+                ( $_ => Selecto::API::NestedInsert->schema(
+                        $relationships->{$_} ) )
+            } sort keys %$relationships
+        };
+        $assignments->{'x-selecto-max-relationships'} =
+          $Selecto::API::NestedInsert::MAX_RELATIONSHIPS;
+    }
     $openapi->{components}{schemas}{SelectoWriteFilter} = {
         type                 => 'object',
         additionalProperties => JSON::PP::false,
@@ -3473,7 +3548,10 @@ with a unique tie-breaker when paging.
   my $data = $handler->write($engine, \%body, $params);
 
 Validates the body with L</write_command> and executes it through the
-engine.
+engine. An insert with owned child rows (see L</OWNED NESTED INSERTS>) runs
+as one graph and answers exactly as an insert of its root row: the
+C<affected_rows> count is the root row's (1), and C<values> holds only the
+requested C<returning> fields of the root row. Child rows are not returned.
 
 =head2 write_command
 
@@ -3482,7 +3560,8 @@ engine.
 
 Normalizes a write body into a L<Selecto::Write::Command> without executing
 it, for hosts that compose their own transaction. The command must still be
-executed through a governed engine.
+executed through a governed engine. An insert with owned child rows returns a
+L<Selecto::Write::Graph> instead, for L<Selecto::Engine/execute_graph>.
 
 For conditional HTTP writes, forward the second C<Selecto::API> callback
 argument as C<$params>. Its optional C<if_match> key contains one raw strong
@@ -3507,7 +3586,10 @@ domain's C<writes.operations>.
 =item C<assignments>
 
 Public root fields to values. Required fields are enforced for inserts and
-upserts (C<missing_required_write_fields>); deletes take none.
+upserts (C<missing_required_write_fields>); deletes take none. Values are
+JSON scalars: an object or array on a field is C<invalid_api_write>. On an
+insert, an admitted relationship's name may also appear here with an array of
+new child rows (L</OWNED NESTED INSERTS>).
 
 =item C<filters> (write)
 
@@ -3621,7 +3703,12 @@ individual root rows; grouped results cannot publish them.
   $handler->describe_openapi($api);
 
 Adds this handler's request schemas and limits to a L<Selecto::API>
-object's OpenAPI document. With a versioner or C<writes.row_revision> it also
+object's OpenAPI document. Each admitted relationship
+(L</OWNED NESTED INSERTS>) appears under C<SelectoWrite>'s C<assignments>
+C<properties>: an array with C<minItems> and C<maxItems>, whose items are
+objects of the child's insertable public fields (C<required> lists the
+child's required ones), with C<x-selecto-operations> C<["insert"]>. A
+relationship that is not admitted is not published. With a versioner or C<writes.row_revision> it also
 lists the read-only C<aggregate_version> column in the published domain.
 Row-derived versions also appear in OpenAPI's field list, with the
 C<If-Match> header and the 412/428 write responses documented.
@@ -3648,6 +3735,124 @@ is given. A governed
 property name (C<operation>, C<assignments>, C<filters>, C<expected_count>,
 C<returning>, C<conflict_target>, C<upsert_update_fields>, C<relationships>), any other property the API already put on the schema, and a C<replaces> field the domain
 withholds (it would be published) are refused with C<invalid_api_host>.
+
+=head1 OWNED NESTED INSERTS
+
+  $handler->write($engine, {operation => 'insert', assignments => {
+      reference => 'WO-1',
+      steps => [{position => 1, note => 'inspect'}, {position => 2}],
+  }});
+
+An insert may create owned child rows with its root row, in one transaction:
+the relationship's name goes inside C<assignments> with an array of objects,
+one per new row. The core nested write (L<Selecto::Write::NestedGraph>)
+compiles root and children and the engine governs and runs every row; if any
+row fails, nothing is written. The server sets each child's parent key and
+its tenant (from the trusted context). One level only.
+
+A relationship is admitted when C<writes.relationships.NAME> declares all of:
+C<writable> (or C<enabled>); C<ownership> C<owned> or C<composition>;
+C<cardinality> C<many>; create permission (C<allowed_ops> with C<insert>, or
+C<< write => {create => true} >>); a child C<domain> whose own C<writes.fields>
+include an insertable public field and whose C<writes.operations.insert> is
+enabled; and a C<max_items> (C<min_items> is optional; C<required> means at
+least one). The root insert must be enabled, the name must not be a root
+field, and the relationship must not be C<host_persisted>, declare a
+C<client_identity>, or declare only C<write.modes> other than C<append_only>
+and C<full_set>. Any other name is refused exactly as an unknown field
+(C<unknown_field>), whether or not the domain declares it.
+
+Whatever the domain says, a request carries at most 8 relationships, 100
+rows per relationship and 20 fields per row (a lower C<max_items> wins).
+Child values are JSON scalars under the same byte limits as root values, and
+a child C<date> field takes C<YYYY-MM-DD> or null as at the root. The core
+also bounds the whole compiled graph: on SQLite 100 rows of 20 fields exceed
+it, and the insert is refused with C<invalid_graph> before anything is
+written.
+
+Refusals are C<invalid_api_write> (HTTP 422) with C<details.issue>, which
+L<Selecto::API> publishes:
+
+=over 4
+
+=item C<nested_insert_only>
+
+A relationship on C<update>, C<upsert> or C<delete>.
+
+=item C<nested_option_not_allowed>
+
+C<filters>, C<conflict_target>, C<upsert_update_fields>, C<row_revision>,
+C<If-Match>, or an C<expected_count> other than 1, with a relationship.
+C<details.field> names it.
+
+=item C<nested_too_many_relationships>
+
+More than 8 relationships.
+
+=item C<nested_items_not_array>
+
+The relationship's value is not an array (an object of operations included).
+
+=item C<nested_too_few_items>, C<nested_too_many_items>
+
+Fewer rows than C<min_items>, or more than C<max_items> or 100
+(C<details.minimum>, C<details.maximum>).
+
+=item C<nested_row_not_object>, C<nested_too_many_fields>
+
+A row that is not an object, or one of more than 20 fields
+(C<details.index> is the row).
+
+=item C<nested_parent_key_supplied>, C<nested_tenant_field_supplied>,
+C<nested_host_bound_field>, C<nested_identity_supplied>,
+C<nested_server_managed_field>
+
+A row names the child's parent key, a tenant column (its own or the root's),
+a host-bound field, its primary key or C<identity_fields>, or a
+C<server_managed> field. The server sets the first three; a nested insert
+only creates rows.
+
+=item C<nested_operation_marker>
+
+A key such as C<_op>, C<_delete>, C<operation>, C<update> or C<link> that is
+not a child field: rows carry values only.
+
+=item C<nested_depth_exceeded>
+
+An object or array under a key that is not a child field (a second level of
+nesting).
+
+=item C<nested_field_not_writable>
+
+Any other key that is not an insertable public child field. Unknown, internal
+and non-insertable fields get the same answer.
+
+=item C<nested_value_not_scalar>
+
+An object or array as a child field's value.
+
+=item C<nested_reference_unguarded>
+
+On a tenant-scoped write (an engine tenant, a required predicate, or a
+tenant column on the root or a child), an assigned root or child field that
+the domain identifies as a reference (a C<writes.constraints.foreign_keys>
+entry or the owner key of a direct to-one association) without a
+C<references.tenant_field>. The core then checks every reference against the
+trusted tenant in the same statement. A column the domain does not declare
+as a reference cannot be recognised and is not checked.
+
+=back
+
+A tenant-scoped child that the trusted context cannot bind (it needs
+C<writes.scope.tenant> with C<satisfied_by> C<trusted_context> on its only
+tenant column, and an engine tenant) is C<missing_tenant_scope> (HTTP 403)
+with issue C<nested_child_tenant_unbound>. A reference to another tenant's
+row is C<cardinality_mismatch>, as for a scalar insert. A database constraint
+broken by any row (C<database_check_violation>,
+C<database_unique_violation>, C<database_not_null_violation>,
+C<database_foreign_key_violation>) is HTTP 422 and rolls back the whole
+insert. Other core refusals keep their codes, for example
+C<missing_required_write_fields> for a child without a required field.
 
 =head1 ERRORS
 

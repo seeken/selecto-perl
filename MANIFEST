@@ -168,6 +168,8 @@ t/api_spa.t
 t/api_through_association_parity_live.t
 t/api_write_grants.t
 t/api_write_parity_live.t
+t/api_nested_insert.t
+t/api_nested_insert_live.t
 t/array_json.t
 t/canned_page.integration.t
 t/canonical_json.t
@@ -322,6 +324,7 @@ t/remote_query.t
 t/api_field_roles_adversarial.t
 t/direct_join_tenant_inference.t
 t/lib/TestPostgreSQL.pm
+t/lib/NestedInsertCases.pm
 lib/Selecto/BoundedQuery.pm
 lib/Selecto/InsertAdmission.pm
 lib/Selecto/OperationBudget.pm
@@ -455,6 +458,7 @@ t/fluent_transaction.t
 t/read_lane_api.t
 t/read_lane_typed_children.t
 lib/Selecto/API/NestedDetail.pm
+lib/Selecto/API/NestedInsert.pm
 t/api_nested_detail.t
 t/fixtures/canonical_nested_detail_v1.json
 t/pg_pipeline_available.t

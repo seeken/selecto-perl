@@ -5,6 +5,32 @@ Revision history for Selecto
       per parse. No behaviour change.
     - Faster domain load: validation stages skip the findings collector
       when no check is collecting findings. No behaviour change.
+    - API writes: an insert sent to Selecto::API::EngineHandler may now
+      create owned child rows with its root row. Put the relationship's name
+      in assignments with an array of objects, one per new row. The
+      relationship must be declared writable, owned (or composition), to
+      many, with create permission, a child domain with insertable fields,
+      and a max_items. Root and children are written in one transaction by
+      the core nested write; if any row fails, nothing is written. The
+      server sets each child's parent key and tenant. The answer is the
+      root row's, with affected_rows 1; child rows are not returned. At
+      most 8 relationships, 100 rows each and 20 fields a row. Refusals are
+      invalid_api_write with a details.issue code (nested_insert_only,
+      nested_too_many_items, nested_parent_key_supplied and others; see
+      "OWNED NESTED INSERTS" in Selecto::API::EngineHandler), or 403
+      missing_tenant_scope when a child's tenant cannot come from the
+      trusted context. On a tenant-scoped write, every root or child
+      reference the domain declares must name its tenant field. A
+      relationship that is not admitted is refused exactly as an unknown
+      field and is not published. describe_openapi lists the admitted ones
+      under SelectoWrite assignments. Public error details now keep issue,
+      index and minimum. Scalar writes are unchanged.
+    - Behaviour change on SQLite, writes: a broken CHECK, NOT NULL or
+      FOREIGN KEY constraint was query_error (HTTP 422, details cause
+      database_error). It is now database_check_violation,
+      database_not_null_violation (with field and table) or
+      database_foreign_key_violation, as on PostgreSQL, still 422. UNIQUE
+      was already database_unique_violation. PostgreSQL is unchanged.
     - SQLite: documented that a decimal field over a TEXT or VARCHAR column
       compares as text, that one over an untyped column compares by what
       each row holds, and that DECIMAL or NUMERIC columns compare by value

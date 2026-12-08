@@ -31,6 +31,32 @@ sub normalize_error {
         my @fields = map { s/.*\.//r } split /, /, $1;
         return $self->_unique_violation( \@fields );
     }
+
+    # DBD::SQLite reports every constraint kind as one code (19,
+    # SQLITE_CONSTRAINT) unless extended result codes are on, which a host's
+    # handle need not have. SQLite's own fixed prefix names the kind; the
+    # rest of its text (the expression or column) never reaches the caller.
+    if ( $text =~
+/\bNOT NULL constraint failed: ([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)/
+      )
+    {
+        return Selecto::Error->new(
+            code    => 'database_not_null_violation',
+            message => "Required field $2 was not provided.",
+            details =>
+              { constraint => 'not_null', field => $2, relation => $1 },
+        );
+    }
+    return Selecto::Error->new(
+        code    => 'database_foreign_key_violation',
+        message => 'A referenced record does not exist or is not available.',
+        details => { constraint => 'foreign_key' },
+    ) if $text =~ /\bFOREIGN KEY constraint failed\b/;
+    return Selecto::Error->new(
+        code    => 'database_check_violation',
+        message => 'A database validation constraint was not satisfied.',
+        details => { constraint => 'check' },
+    ) if $text =~ /\bCHECK constraint failed\b/;
     return $self->SUPER::normalize_error($error);
 }
 
@@ -1968,6 +1994,18 @@ tooling can explicitly use C<execute_query_unsafe>; governed reads do not use it
 C<introspect_schema> returns main-schema tables/views, column metadata, foreign
 keys and indexes (SQLite 3.26.0 or later). C<explain_query($statement)> executes
 the bound C<EXPLAIN QUERY PLAN> and returns its structured columns and rows.
+
+=head2 Constraint failures
+
+A write that breaks a constraint is refused with a code, as on PostgreSQL:
+C<database_unique_violation> (with the key fields),
+C<database_not_null_violation> (with the field and table),
+C<database_foreign_key_violation> and C<database_check_violation>. Each is
+HTTP 422 through L<Selecto::API>, and the response holds neither SQLite's
+message nor the values. DBD::SQLite gives every constraint the same error
+code (19) unless extended result codes are on, so the kind is read from the
+fixed start of SQLite's message (C<CHECK constraint failed>, and so on).
+Any other database error stays C<query_error>.
 
 =head2 Decimals on SQLite
 

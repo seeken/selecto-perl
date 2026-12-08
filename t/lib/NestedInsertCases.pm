@@ -1,0 +1,596 @@
+package NestedInsertCases;
+
+# Owned nested inserts through Selecto::API::EngineHandler, run against one
+# live database handle: work orders with their steps (synthetic data only).
+# Used by t/api_nested_insert.t (SQLite) and t/api_nested_insert_live.t
+# (PostgreSQL).
+
+use 5.034;
+use strict;
+use warnings;
+use Test::More;
+use JSON::PP     ();
+use Scalar::Util qw(blessed);
+use Storable     qw(dclone);
+use Selecto;
+use Selecto::API                ();
+use Selecto::API::EngineHandler ();
+use Selecto::Domain             ();
+use Selecto::Engine             ();
+use Selecto::Expression         ();
+
+my $T = JSON::PP::true;
+my @SIDE = ( qw(shared unbounded single frozen closed), map { "lane$_" } 1 .. 9 );
+my @TABLES = ( qw(ni_equipment ni_work_orders ni_steps ni_readings ni_boards ni_pins),
+    map { "ni_$_" } @SIDE );
+
+sub _ddl {
+    my ($kind) = @_;
+    my $id = $kind eq 'postgresql' ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY';
+    my $temp = $kind eq 'postgresql' ? 'TEMP ' : '';
+    my @readings = map { sprintf 'f%02d INTEGER', $_ } 1 .. 21;
+    return (
+        "CREATE ${temp}TABLE ni_equipment (id $id, tenant_id TEXT NOT NULL, name TEXT NOT NULL)",
+        "CREATE ${temp}TABLE ni_work_orders (id $id, tenant_id TEXT NOT NULL, reference TEXT NOT NULL,"
+          . ' equipment_id INTEGER REFERENCES ni_equipment(id), priority INTEGER)',
+        "CREATE ${temp}TABLE ni_steps (id $id, tenant_id TEXT NOT NULL,"
+          . ' work_order_id INTEGER NOT NULL REFERENCES ni_work_orders(id),'
+          . ' position INTEGER NOT NULL CHECK (position > 0), note TEXT UNIQUE, due_on DATE,'
+          . ' tool_id INTEGER REFERENCES ni_equipment(id), secret TEXT, managed TEXT,'
+          . ' reviewed TEXT, inspector TEXT)',
+        "CREATE ${temp}TABLE ni_readings (id $id, tenant_id TEXT NOT NULL,"
+          . ' work_order_id INTEGER NOT NULL REFERENCES ni_work_orders(id), '
+          . join( ', ', @readings ) . ')',
+        "CREATE ${temp}TABLE ni_boards (id $id, title TEXT NOT NULL)",
+        "CREATE ${temp}TABLE ni_pins (id $id, tenant_id TEXT, board_id INTEGER NOT NULL"
+          . ' REFERENCES ni_boards(id), label TEXT)',
+        map { "CREATE ${temp}TABLE ni_$_ (id $id, tenant_id TEXT NOT NULL,"
+              . ' work_order_id INTEGER NOT NULL REFERENCES ni_work_orders(id), position INTEGER)' } @SIDE,
+    );
+}
+
+sub _relation {
+    my ( $table, %columns ) = @_;
+    return {
+        source_table => $table,
+        primary_key  => 'id',
+        fields       => [ sort keys %columns ],
+        columns      => {
+            map {
+                my $c = $columns{$_};
+                ( $_ => ref($c) ? $c : { type => $c } )
+            } keys %columns
+        },
+        associations => {},
+    };
+}
+
+my $SCOPE = { tenant => { required => $T, field => 'tenant_id',
+        satisfied_by => ['trusted_context'] } };
+
+sub steps_domain {
+    return {
+        schema_version => 1, domain_version => '1.0.0', name => 'Steps',
+        source => _relation( 'ni_steps',
+            id => 'integer', tenant_id => 'string', work_order_id => 'integer',
+            position => 'integer', note => 'string', due_on => 'date',
+            tool_id => 'integer', secret => { type => 'string', internal => $T },
+            managed => 'string', reviewed => 'string', inspector => 'string' ),
+        schemas => {}, joins => {},
+        writes => {
+            operations => { insert => { enabled => $T } },
+            fields => {
+                position  => { insertable => $T, required => $T },
+                note      => { insertable => $T },
+                due_on    => { insertable => $T },
+                tool_id   => { insertable => $T },
+                secret    => { insertable => $T },
+                managed   => { insertable => $T, server_managed => $T },
+                reviewed  => { updatable  => $T },
+                tenant_id => { insertable => $T },
+                work_order_id => { insertable => $T },
+            },
+            scope => $SCOPE,
+            constraints => { foreign_keys => { tool_id => { source => 'input',
+                references => { relation => 'ni_equipment', field => 'id',
+                    tenant_field => 'tenant_id' } } } },
+        },
+    };
+}
+
+# A small child on its own table: one relationship per physical edge.
+sub side_domain {
+    my ($name) = @_;
+    return {
+        schema_version => 1, domain_version => '1.0.0', name => "Side $name",
+        source => _relation( "ni_$name", id => 'integer', tenant_id => 'string',
+            work_order_id => 'integer', position => 'integer' ),
+        schemas => {}, joins => {},
+        writes => {
+            operations => { insert => { enabled => $T } },
+            fields => { position => { insertable => $T }, tenant_id => { insertable => $T } },
+            scope => $SCOPE,
+        },
+    };
+}
+
+sub readings_domain {
+    my %columns = map { ( sprintf( 'f%02d', $_ ) => 'integer' ) } 1 .. 21;
+    return {
+        schema_version => 1, domain_version => '1.0.0', name => 'Readings',
+        source => _relation( 'ni_readings', id => 'integer', tenant_id => 'string',
+            work_order_id => 'integer', %columns ),
+        schemas => {}, joins => {},
+        writes => {
+            operations => { insert => { enabled => $T } },
+            fields => { tenant_id => { insertable => $T },
+                map { ( $_ => { insertable => $T } ) } keys %columns },
+            scope => $SCOPE,
+        },
+    };
+}
+
+# The root domain. Only steps and readings are admitted; every other
+# relationship lacks one condition and must look like an unknown field.
+sub orders_domain {
+    my $steps = steps_domain();
+    my %rel = (
+        writable => $T, cardinality => 'many', ownership => 'owned',
+        allowed_ops => ['insert'], child_key => 'work_order_id',
+    );
+    return {
+        schema_version => 1, domain_version => '1.0.0', name => 'Work Orders',
+        domain_fingerprint => 'sha256:nested-insert-cases',
+        source => _relation( 'ni_work_orders', id => 'integer', tenant_id => 'string',
+            reference => 'string', equipment_id => 'integer', priority => 'integer' ),
+        schemas => {}, joins => {},
+        writes => {
+            operations => {
+                insert => { enabled => $T, returning => [qw(id reference)] },
+                update => { enabled => $T },
+                delete => { enabled => $T },
+                upsert => { enabled => $T, conflict_targets => [ ["id"] ] },
+            },
+            fields => {
+                reference    => { insertable => $T, updatable => $T, required => $T },
+                equipment_id => { insertable => $T },
+                priority     => { insertable => $T },
+                tenant_id    => { insertable => $T },
+            },
+            scope => $SCOPE,
+            constraints => { foreign_keys => { equipment_id => { source => 'input',
+                references => { relation => 'ni_equipment', field => 'id',
+                    tenant_field => 'tenant_id' } } } },
+            relationships => {
+                steps    => { %rel, domain => $steps, min_items => 1, max_items => 3 },
+                readings => { %rel, domain => readings_domain(), max_items => 1000 },
+                shared    => { %rel, domain => side_domain('shared'), max_items => 3,
+                    ownership => 'shared_reference' },
+                unbounded => { %rel, domain => side_domain('unbounded') },
+                single    => { %rel, domain => side_domain('single'), max_items => 1,
+                    cardinality => 'one' },
+                frozen    => { %rel, domain => side_domain('frozen'), max_items => 3,
+                    allowed_ops => ['update'] },
+                closed    => { %rel, domain => side_domain('closed'), max_items => 3,
+                    writable => JSON::PP::false },
+            },
+        },
+    };
+}
+
+# A subtest that reports a die as a failure, so one case cannot end the file.
+sub _case {
+    my ( $name, $code ) = @_;
+    subtest $name => sub {
+        my $ok = eval { $code->(); 1 };
+        fail( 'the case died: ' . ( $@ // '' ) ) unless $ok;
+    };
+}
+
+sub _snapshot {
+    my ($dbh) = @_;
+    return { map {
+        my $t = $_;
+        ( $t => $dbh->selectall_arrayref("SELECT * FROM $t ORDER BY id") )
+    } @TABLES };
+}
+
+sub _error {
+    my ($run) = @_;
+    my $ok = eval { $run->(); 1 };
+    return undef if $ok;
+    my $error = $@;
+    return $error if blessed($error) && $error->isa('Selecto::Error');
+    return Selecto::Error->new( code => 'untyped', message => "$error" );
+}
+
+sub run {
+    my ( $class, %args ) = @_;
+    my ( $kind, $dbh, $adapter ) = @args{qw(kind dbh adapter)};
+    $dbh->do($_) for _ddl($kind);
+    $dbh->do(q{INSERT INTO ni_equipment (tenant_id, name) VALUES ('A', 'press'), ('B', 'lathe')});
+    my ($press) = $dbh->selectrow_array(q{SELECT id FROM ni_equipment WHERE tenant_id = 'A'});
+    my ($lathe) = $dbh->selectrow_array(q{SELECT id FROM ni_equipment WHERE tenant_id = 'B'});
+
+    my $raw     = orders_domain();
+    my $domain  = Selecto::Domain->parse($raw);
+    my $engine  = Selecto::Engine->new( domain => $domain, adapter => $adapter,
+        scope => { tenant => 'A' } );
+    my $handler = Selecto::API::EngineHandler->new;
+    my $api     = Selecto::API->new( domain => $domain, base_path => '/api' );
+    my $http = sub {
+        my ( $body, $on ) = @_;
+        my $response = $api->request(
+            { method => 'POST', path => '/api/write', body => $body },
+            { write => sub {
+                my ($intent) = @_;
+                my $data = eval { $handler->write( $on // $engine, $intent ) };
+                return [ 'ok', $data ] unless $@;
+                my $e = $@;
+                die $e unless blessed($e) && $e->isa('Selecto::Error');
+                return [ 'error', { code => $e->code, message => $e->message,
+                    details => $e->details } ];
+            } } );
+        return ( $response->{status}, JSON::PP->new->decode( $response->{body} ) );
+    };
+    # An accepted write; a refusal fails the test without ending the file.
+    my $accept = sub {
+        my $result = eval { $handler->write(@_) };
+        my $error  = $@;
+        ok( !$error, 'accepted' )
+          or diag( blessed($error) ? $error->code . ': ' . $error->message : "$error" );
+        return $result // {};
+    };
+    my $insert = sub { +{ operation => 'insert', assignments => { reference => 'wo', %{ $_[0] } } } };
+
+    # A refusal: the typed error, the HTTP status and public issue, and
+    # nothing written in any tenant.
+    my $refused = sub {
+        my ( $name, $body, $code, $issue, %opts ) = @_;
+        _case "$kind: $name" => sub {
+            my $before = _snapshot($dbh);
+            my $error  = _error( sub { $handler->write( $opts{engine} // $engine, $body ) } );
+            ok( $error, 'refused' ) or return;
+            is( $error->code, $code, "code $code" );
+            is( $error->details->{issue}, $issue, 'issue ' . ( $issue // 'none' ) );
+            is_deeply( $error->details->{$_}, $opts{details}{$_}, "detail $_" )
+              for sort keys %{ $opts{details} // {} };
+            my ( $status, $response ) = $http->( $body, $opts{engine} );
+            is( $status, $opts{status} // 422, 'HTTP status' );
+            is( $response->{error}{code}, $code, 'public code' );
+            is( $response->{error}{details}{issue}, $issue, 'public issue' );
+            is_deeply( _snapshot($dbh), $before, 'no row written or changed in any tenant' );
+        };
+    };
+
+    _case "$kind: accepted insert writes the parent and every child" => sub {
+        my $before = _snapshot($dbh);
+        my $result = $accept->( $engine, $insert->( {
+            reference => 'WO-1', equipment_id => $press,
+            steps => [ { position => 1, note => 'inspect', due_on => '2026-12-09', tool_id => $press },
+                { position => 2, note => undef } ] } ) );
+        is_deeply( $result, { operation => 'insert', affected_rows => 1 },
+            'the response is a scalar insert of the root row; the count is the root only' );
+        my $after = _snapshot($dbh);
+        is( scalar @{ $after->{ni_work_orders} }, @{ $before->{ni_work_orders} } + 1, 'one parent row' );
+        my ($parent) = $dbh->selectall_arrayref(
+            q{SELECT id, tenant_id, reference, equipment_id FROM ni_work_orders WHERE reference = 'WO-1'});
+        is( scalar @$parent, 1, 'the parent is stored once' );
+        my ( $id, $tenant, undef, $equipment ) = @{ $parent->[0] };
+        is( $tenant, 'A', 'the parent tenant comes from the trusted context' );
+        is( $equipment, $press, 'the parent reference is stored' );
+        my $children = $dbh->selectall_arrayref(
+            'SELECT tenant_id, work_order_id, position, note, tool_id FROM ni_steps ORDER BY position');
+        is_deeply( $children, [ [ 'A', $id, 1, 'inspect', $press ], [ 'A', $id, 2, undef, undef ] ],
+            'every child row is stored with the server-set parent key and tenant' );
+        my ($due) = $dbh->selectrow_array('SELECT due_on FROM ni_steps WHERE position = 1');
+        like( "$due", qr/\A2026-12-09/, 'a child date is stored' );
+        is_deeply( $after->{ni_readings}, [], 'an omitted optional relationship writes nothing' );
+    };
+
+    _case "$kind: root returning answers for the root row only" => sub {
+        my $result = $accept->( $engine,
+            { %{ $insert->( { reference => 'WO-2', steps => [ { position => 3 } ] } ) },
+                returning => ['reference'] } );
+        is_deeply( $result, { operation => 'insert', affected_rows => 1,
+            values => { reference => 'WO-2' } }, 'the root values and no child rows' );
+        my ($count) = $dbh->selectrow_array(
+            q{SELECT count(*) FROM ni_steps s JOIN ni_work_orders w ON w.id = s.work_order_id WHERE w.reference = 'WO-2'});
+        is( $count, 1, 'its child row was written' );
+        my ( $status, $response ) = $http->( $insert->( { reference => 'WO-3', steps => [ { position => 1 } ] } ) );
+        is( $status, 200, 'HTTP 200 through Selecto::API' );
+        is_deeply( $response->{data}, { operation => 'insert', affected_rows => 1 }, 'public data' );
+        $result = $accept->( $engine,
+            { %{ $insert->( { reference => 'WO-4', steps => [ { position => 1 } ] } ) }, expected_count => 1 } );
+        is( $result->{affected_rows}, 1, 'expected_count 1 is the root row' );
+    };
+
+    _case "$kind: rows up to the API ceilings" => sub {
+        my $rows = sub {
+            my ( $count, $fields ) = @_;
+            return [ map { my $r = $_; +{ map { ( sprintf( 'f%02d', $_ ) => $r ) } 1 .. $fields } } 1 .. $count ];
+        };
+        my $result = $accept->( $engine, $insert->( { reference => 'WO-wide-15',
+            steps => [ { position => 1 } ], readings => $rows->( 100, 15 ) } ) );
+        is( $result->{affected_rows}, 1, '100 rows of 15 fields are accepted' );
+        my ($count) = $dbh->selectrow_array('SELECT count(*) FROM ni_readings');
+        is( $count, 100, 'all 100 child rows are stored' );
+
+        # PostgreSQL takes 100 rows of 20 fields. On SQLite the core's
+        # lowered-graph budget (10,000 nodes) is reached first: a 422 refusal
+        # that writes nothing, never a partial write or a 500.
+        my $before = _snapshot($dbh);
+        my $body = $insert->( { reference => 'WO-wide-20', steps => [ { position => 1 } ],
+            readings => $rows->( 100, 20 ) } );
+        my $error = _error( sub { $result = $handler->write( $engine, $body ) } );
+        if ( $kind eq 'postgresql' ) {
+            ok( !$error, '100 rows of 20 fields are accepted' );
+            ($count) = $dbh->selectrow_array('SELECT count(*) FROM ni_readings');
+            is( $count, 200, 'and stored' );
+        }
+        else {
+            is( $error && $error->code, 'invalid_graph', 'the core graph budget refuses 100 rows of 20 fields' );
+            is( Selecto::API::error_status( $error->code ), 422, 'as a 422' );
+            is_deeply( _snapshot($dbh), $before, 'writing nothing' );
+        }
+    };
+
+    # Each refusal in the contract, with its stable issue code.
+    $refused->( 'update with a relationship', { operation => 'update',
+            assignments => { steps => [ { position => 1 } ] },
+            filters => [ { field => 'id', op => 'eq', value => 1 } ] },
+        'invalid_api_write', 'nested_insert_only' );
+    $refused->( q{upsert with a relationship}, { operation => q{upsert},
+            assignments => { reference => q{x}, steps => [ { position => 1 } ] },
+            conflict_target => [q{id}], upsert_update_fields => [q{reference}] },
+        q{invalid_api_write}, q{nested_insert_only} );
+    $refused->( 'delete with a relationship', { operation => 'delete',
+            assignments => { steps => [ { position => 1 } ] },
+            filters => [ { field => 'id', op => 'eq', value => 1 } ] },
+        'invalid_api_write', 'nested_insert_only' );
+    $refused->( 'children as an object of operations',
+        $insert->( { steps => { create => [ { position => 1 } ] } } ),
+        'invalid_api_write', 'nested_items_not_array', details => { field => 'steps' } );
+    $refused->( 'children as a scalar', $insert->( { steps => 'one' } ),
+        'invalid_api_write', 'nested_items_not_array' );
+    $refused->( 'fewer children than min_items', $insert->( { steps => [] } ),
+        'invalid_api_write', 'nested_too_few_items', details => { minimum => 1 } );
+    $refused->( 'more children than max_items',
+        $insert->( { steps => [ map { { position => $_ } } 1 .. 4 ] } ),
+        'invalid_api_write', 'nested_too_many_items', details => { maximum => 3 } );
+    $refused->( 'more children than the API ceiling (domain allows 1000)',
+        $insert->( { readings => [ map { { f01 => $_ } } 1 .. 101 ] } ),
+        'invalid_api_write', 'nested_too_many_items', details => { maximum => 100 } );
+    $refused->( 'a child row that is not an object', $insert->( { steps => [ { position => 1 }, 7 ] } ),
+        'invalid_api_write', 'nested_row_not_object', details => { index => 1 } );
+    $refused->( 'a child row of 21 fields',
+        $insert->( { readings => [ { map { ( sprintf( 'f%02d', $_ ) => 1 ) } 1 .. 21 } ] } ),
+        'invalid_api_write', 'nested_too_many_fields', details => { maximum => 20 } );
+    $refused->( 'an object child value', $insert->( { steps => [ { position => { value => 1 } } ] } ),
+        'invalid_api_write', 'nested_value_not_scalar', details => { fields => ['position'] } );
+    $refused->( 'an array child value', $insert->( { steps => [ { position => 1, note => ['a'] } ] } ),
+        'invalid_api_write', 'nested_value_not_scalar' );
+    $refused->( 'a second level of nesting',
+        $insert->( { steps => [ { position => 1, substeps => [ { position => 1 } ] } ] } ),
+        'invalid_api_write', 'nested_depth_exceeded' );
+    $refused->( 'an unknown child field', $insert->( { steps => [ { position => 1, colour => 'red' } ] } ),
+        'invalid_api_write', 'nested_field_not_writable', details => { fields => ['colour'] } );
+    $refused->( 'an internal child field', $insert->( { steps => [ { position => 1, secret => 'x' } ] } ),
+        'invalid_api_write', 'nested_field_not_writable', details => { fields => ['secret'] } );
+    $refused->( 'a child field that is not insertable',
+        $insert->( { steps => [ { position => 1, reviewed => 'x' } ] } ),
+        'invalid_api_write', 'nested_field_not_writable' );
+    $refused->( 'a server-managed child field', $insert->( { steps => [ { position => 1, managed => 'x' } ] } ),
+        'invalid_api_write', 'nested_server_managed_field' );
+    $refused->( 'the child parent key', $insert->( { steps => [ { position => 1, work_order_id => 1 } ] } ),
+        'invalid_api_write', 'nested_parent_key_supplied', details => { fields => ['work_order_id'] } );
+    $refused->( 'the child tenant field, even the trusted tenant',
+        $insert->( { steps => [ { position => 1, tenant_id => 'A' } ] } ),
+        'invalid_api_write', 'nested_tenant_field_supplied' );
+    $refused->( 'the child tenant field of another tenant',
+        $insert->( { steps => [ { position => 1, tenant_id => 'B' } ] } ),
+        'invalid_api_write', 'nested_tenant_field_supplied' );
+    $refused->( 'a child identity', $insert->( { steps => [ { id => 1, position => 1 } ] } ),
+        'invalid_api_write', 'nested_identity_supplied' );
+    for my $marker (qw(_op _delete _destroy op operation update delete link $id)) {
+        $refused->( "child operation marker $marker",
+            $insert->( { steps => [ { position => 1, $marker => 1 } ] } ),
+            'invalid_api_write', 'nested_operation_marker' );
+    }
+    $refused->( 'a child date that is not a date',
+        $insert->( { steps => [ { position => 1, due_on => '2026-02-30' } ] } ),
+        'invalid_api_write', undef );
+    $refused->( 'a missing required child field', $insert->( { steps => [ { note => 'x' } ] } ),
+        'missing_required_write_fields', undef );
+    for my $option (
+        [ filters => [] ], [ conflict_target => ['id'] ], [ upsert_update_fields => ['reference'] ],
+        [ row_revision => 'r1' ], [ expected_count => 2 ] )
+    {
+        $refused->( "$option->[0] with a relationship",
+            { %{ $insert->( { steps => [ { position => 1 } ] } ) }, @$option },
+            'invalid_api_write', 'nested_option_not_allowed', details => { field => $option->[0] } );
+    }
+    _case "$kind: If-Match with a relationship" => sub {
+        my $error = _error( sub { $handler->write( $engine,
+            $insert->( { steps => [ { position => 1 } ] } ), { if_match => '"r1"' } ) } );
+        is( $error && $error->details->{issue}, 'nested_option_not_allowed', 'refused' );
+    };
+
+    # Write authority and tenant scope.
+    $refused->( 'a reference to another tenant\'s row on the root',
+        $insert->( { equipment_id => $lathe, steps => [ { position => 1 } ] } ),
+        'cardinality_mismatch', undef );
+    $refused->( 'a reference to another tenant\'s row on a child',
+        $insert->( { steps => [ { position => 1 }, { position => 2, tool_id => $lathe } ] } ),
+        'cardinality_mismatch', undef );
+    {
+        my $unscoped = Selecto::Engine->new( domain => $domain, adapter => $adapter );
+        $refused->( 'an engine without a trusted tenant',
+            $insert->( { steps => [ { position => 1 } ] } ),
+            'missing_tenant_scope', 'nested_child_tenant_unbound', engine => $unscoped, status => 403 );
+    }
+    {
+        my $boards = {
+            schema_version => 1, domain_version => '1.0.0', name => 'Boards',
+            source => _relation( 'ni_boards', id => 'integer', title => 'string' ),
+            schemas => {}, joins => {},
+            writes => {
+                operations => { insert => { enabled => $T } },
+                fields => { title => { insertable => $T } },
+                relationships => { pins => {
+                    writable => $T, cardinality => 'many', ownership => 'composition',
+                    allowed_ops => ['insert'], child_key => 'board_id', max_items => 5,
+                    domain => {
+                        schema_version => 1, domain_version => '1.0.0', name => 'Pins',
+                        source => { %{ _relation( 'ni_pins', id => 'integer',
+                            tenant_id => 'string', board_id => 'integer', label => 'string' ) },
+                            tenant_field => 'tenant_id' },
+                        schemas => {}, joins => {},
+                        writes => { operations => { insert => { enabled => $T } },
+                            fields => { label => { insertable => $T } } },
+                    } } },
+            },
+        };
+        my $board_domain = Selecto::Domain->parse($boards);
+        for my $case ( [ 'no trusted tenant', {} ], [ 'a trusted tenant', { tenant => 'A' } ] ) {
+            my $on = eval { Selecto::Engine->new( domain => $board_domain, adapter => $adapter,
+                scope => $case->[1] ) };
+            next unless $on;
+            $refused->( "a tenant-scoped child the trusted context cannot bind ($case->[0])",
+                { operation => 'insert', assignments => { title => 'b', pins => [ { label => 'p' } ] } },
+                'missing_tenant_scope', 'nested_child_tenant_unbound', engine => $on, status => 403 );
+        }
+    }
+    for my $case (
+        [ 'a root reference without a tenant field', sub {
+            delete $_[0]{writes}{constraints}{foreign_keys}{equipment_id}{references}{tenant_field} },
+          { equipment_id => $press, steps => [ { position => 1 } ] }, 'equipment_id' ],
+        [ 'a root reference to a shared relation', sub {
+            $_[0]{writes}{constraints}{foreign_keys}{equipment_id}{references}{tenant_field} = JSON::PP::false },
+          { equipment_id => $press, steps => [ { position => 1 } ] }, 'equipment_id' ],
+        [ 'a root to-one association key without a declared reference', sub {
+            delete $_[0]{writes}{constraints};
+            $_[0]{source}{associations}{equipment} = { queryable => 'equipment',
+                owner_key => 'equipment_id', related_key => 'id', cardinality => 'one' };
+            $_[0]{schemas}{equipment} = _relation( 'ni_equipment', id => 'integer',
+                tenant_id => 'string', name => 'string' ) },
+          { equipment_id => $press, steps => [ { position => 1 } ] }, 'equipment_id' ],
+        [ 'a child reference without a tenant field', sub {
+            delete $_[0]{writes}{relationships}{steps}{domain}{writes}{constraints}
+              {foreign_keys}{tool_id}{references}{tenant_field} },
+          { steps => [ { position => 1, tool_id => $press } ] }, 'tool_id' ],
+      )
+    {
+        my ( $name, $edit, $values, $field ) = @$case;
+        my $variant = dclone($raw);
+        $edit->($variant);
+        my $on = Selecto::Engine->new( domain => Selecto::Domain->parse($variant),
+            adapter => $adapter, scope => { tenant => 'A' } );
+        $refused->( $name, $insert->($values), 'invalid_api_write', 'nested_reference_unguarded',
+            engine => $on, details => { fields => [$field] } );
+    }
+
+    _case "$kind: at most 8 relationships in one request" => sub {
+        my $wide = dclone($raw);
+        my $steps = $wide->{writes}{relationships}{steps};
+        $wide->{writes}{relationships}{"lane$_"} =
+          { %{ dclone($steps) }, min_items => 0, domain => side_domain("lane$_") } for 1 .. 9;
+        my $on = Selecto::Engine->new( domain => Selecto::Domain->parse($wide),
+            adapter => $adapter, scope => { tenant => 'A' } );
+        my $before = _snapshot($dbh);
+        my $error = _error( sub { $handler->write( $on, $insert->( {
+            steps => [ { position => 1 } ], map { ( "lane$_" => [] ) } 1 .. 8 } ) ) } );
+        is( $error && $error->details->{issue}, 'nested_too_many_relationships', 'nine are refused' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+        my $result = $accept->( $on, $insert->( {
+            reference => 'WO-lanes', steps => [ { position => 1 } ], map { ( "lane$_" => [] ) } 1 .. 7 } ) );
+        is( $result->{affected_rows}, 1, 'eight are accepted' );
+    };
+
+    _case "$kind: an unpublished relationship is indistinguishable from an unknown field" => sub {
+        my $before = _snapshot($dbh);
+        my ( $unknown_status, $unknown ) = $http->( $insert->( { nosuch => [ { position => 1 } ] } ) );
+        my $unknown_error = _error( sub { $handler->write( $engine, $insert->( { nosuch => [ { position => 1 } ] } ) ) } );
+        is( $unknown_status, 422, 'an unknown field is 422' );
+        for my $name (qw(shared unbounded single frozen closed)) {
+            my $body = $insert->( { $name => [ { position => 1 } ] } );
+            my ( $status, $response ) = $http->($body);
+            is( $status, $unknown_status, "$name: same status" );
+            is_deeply( $response, $unknown, "$name: same public body" );
+            my $error = _error( sub { $handler->write( $engine, $body ) } );
+            is( $error->code, $unknown_error->code, "$name: same code" );
+            is( $error->message =~ s/\Q$name\E/NAME/r, $unknown_error->message =~ s/nosuch/NAME/r,
+                "$name: same message shape" );
+            is_deeply( $error->details, $unknown_error->details, "$name: same details" );
+        }
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+        my $result = $accept->( $engine, $insert->( { reference => 'WO-pub', steps => [ { position => 1 } ] } ) );
+        is( $result->{affected_rows}, 1, 'while the published relationship is accepted' );
+    };
+
+    _case "$kind: scalar refusals are unchanged" => sub {
+        my $before = _snapshot($dbh);
+        for my $value ( { nested => 1 }, [ 1, 2 ], [ { position => 1 } ] ) {
+            my $error = _error( sub { $handler->write( $engine, $insert->( { priority => $value } ) ) } );
+            is( $error && $error->code, 'invalid_api_write', 'a plain field refuses ' . ref($value) );
+            is( $error && $error->message, 'assignment priority must be a JSON scalar', 'with the scalar message' );
+            ok( !exists $error->details->{issue}, 'and no nested issue' );
+        }
+        my $error = _error( sub { $handler->write( $engine,
+            { operation => 'insert', assignments => [ { reference => 'x' } ] } ) } );
+        is( $error && $error->message, 'assignments must be an object', 'assignments stays an object' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+    };
+
+    _case "$kind: a failing later child rolls back the whole graph" => sub {
+        for my $case (
+            [ 'CHECK', [ { position => 1, note => 'first' }, { position => -2, note => 'second' } ],
+              'database_check_violation' ],
+            [ 'UNIQUE', [ { position => 1, note => 'dup' }, { position => 2, note => 'dup' } ],
+              'database_unique_violation' ],
+          )
+        {
+            my ( $name, $steps, $code ) = @$case;
+            my $before = _snapshot($dbh);
+            my ( $status, $response ) = $http->( $insert->( { reference => "WO-$name", steps => $steps } ) );
+            is( $status, 422, "$name: 422" );
+            is( $response->{error}{code}, $code, "$name: $code" );
+            unlike( JSON::PP->new->canonical->encode($response), qr/position|ni_steps|second|dup|constraint failed|violates/i,
+                "$name: no driver text, SQL or values" );
+            is_deeply( _snapshot($dbh), $before, "$name: no parent and no child row in any tenant" );
+        }
+    };
+
+    _case "$kind: a scalar insert that breaks a CHECK constraint is the same refusal" => sub {
+        my $steps = Selecto::Engine->new( domain => Selecto::Domain->parse( steps_domain() ),
+            adapter => $adapter, scope => { tenant => 'A' } );
+        $dbh->do(q{INSERT INTO ni_work_orders (tenant_id, reference) VALUES ('A', 'WO-scalar')});
+        my ($parent) = $dbh->selectrow_array(q{SELECT id FROM ni_work_orders WHERE reference = 'WO-scalar'});
+        my $before = _snapshot($dbh);
+        my $error = _error( sub { $handler->write( $steps,
+            { operation => 'insert', assignments => { work_order_id => $parent, position => 0 } } ) } );
+        is( $error && $error->code, 'database_check_violation', 'database_check_violation' );
+        is( Selecto::API::error_status( $error->code ), 422, 'HTTP 422' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+    };
+
+    _case "$kind: OpenAPI publishes the admitted relationships only" => sub {
+        $handler->describe_openapi($api);
+        my $assignments = $api->openapi_document->{components}{schemas}{SelectoWrite}{properties}{assignments};
+        is_deeply( [ sort keys %{ $assignments->{properties} } ], [qw(readings steps)],
+            'steps and readings; never shared, unbounded, single, frozen or closed' );
+        my $steps = $assignments->{properties}{steps};
+        is( $steps->{type}, 'array', 'an array' );
+        is( $steps->{minItems}, 1, 'minItems' );
+        is( $steps->{maxItems}, 3, 'maxItems' );
+        is( $assignments->{properties}{readings}{maxItems}, 100, 'the API ceiling caps maxItems' );
+        is_deeply( [ sort keys %{ $steps->{items}{properties} } ], [qw(due_on note position tool_id)],
+            'the child insertable public fields only' );
+        is_deeply( $steps->{items}{required}, ['position'], 'required child fields' );
+        is( $steps->{items}{maxProperties}, 20, 'the field ceiling' );
+        ok( !$steps->{items}{additionalProperties}, 'no other properties' );
+        is_deeply( $steps->{'x-selecto-operations'}, ['insert'], 'insert only' );
+    };
+}
+
+1;

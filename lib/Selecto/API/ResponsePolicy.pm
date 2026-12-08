@@ -385,7 +385,8 @@ sub error_details {
     # Retain only structured, public validation metadata in ordinary responses.
     my %allowed = map { $_ => 1 }
       qw(field fields missing_fields operation maximum expected
-      type format expected_extension row_limit limit offset parameter);
+      type format expected_extension row_limit limit offset parameter
+      issue index minimum);
     my $public =
       { map { $_ => $details->{$_} } grep { $allowed{$_} } keys %$details };
     return $class->public_data( $public, 0, $limits );
