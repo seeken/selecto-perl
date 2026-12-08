@@ -41,6 +41,28 @@ is +(bless {}, 'TestQuotingSubclass')->_sql_name('id'), '"id"', 'a subclass that
 is +(bless {}, 'Selecto::MySQL')->_sql_name('id'), '`id`', 'MySQL keeps its quoting';
 is +(bless {}, 'Selecto::MariaDB')->_sql_name('id'), '`id`', 'and so does MariaDB';
 
+# Each spelling is remembered once decided; a subclass's own quoting is still
+# asked every time, and the remembered names stay bounded.
+package TestBracketPostgreSQL {
+    our @ISA = ('Selecto::PostgreSQL');
+    sub quote_identifier {return "[$_[1]]"}
+}
+package TestBracketMySQL {
+    our @ISA = ('Selecto::MySQL');
+    sub quote_identifier {return "[$_[1]]"}
+}
+for my $class (qw(TestBracketPostgreSQL TestBracketMySQL)) {
+    my $adapter = bless {}, $class;
+    is_deeply [map { $adapter->_sql_name($_) } qw(id id select)], ['[id]', '[id]', '[select]'],
+        "$class: a subclass that quotes in its own way keeps it for every name";
+}
+is_deeply [map { (bless {}, 'Selecto::PostgreSQL')->_sql_name($_) } qw(id select id select)],
+    ['id', '"select"', 'id', '"select"'], 'a repeated name is spelled the same';
+is_deeply [grep { (bless {}, 'Selecto::PostgreSQL')->_sql_name("n$_") ne "n$_" } 1 .. 5000], [],
+    'names past the remembered ones are still spelled';
+is_deeply [grep { (bless {}, 'Selecto::MySQL')->_sql_name("n$_") ne "`n$_`" } 1 .. 5000], [],
+    'on MySQL too';
+
 # The list holds every keyword the live servers report, so a version that adds
 # one fails here.
 subtest 'PostgreSQL keywords' => sub {

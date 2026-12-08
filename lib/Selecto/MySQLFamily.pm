@@ -116,6 +116,9 @@ sub quote_identifier {
     return "`$quoted`";
 }
 
+# Every name in generated SQL is quoted; see Selecto::SQL::_name_speller.
+*_sql_name = Selecto::SQL::_name_speller( \&quote_identifier, 0 );
+
 sub normalize_type {
     my ( $self, $name ) = @_;
     return {

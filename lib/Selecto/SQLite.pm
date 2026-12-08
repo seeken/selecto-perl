@@ -246,8 +246,8 @@ sub bounded_result_statement {
     );
 }
 
-# Plain names are written bare; see Selecto::SQL::_plain_or_quoted_name.
-sub _sql_name { return Selecto::SQL::_plain_or_quoted_name(@_); }
+# Plain names are written bare; see Selecto::SQL::_name_speller.
+*_sql_name = Selecto::SQL::_name_speller( \&Selecto::SQL::quote_identifier, 1 );
 
 sub placeholder {
     my ( $self, $index ) = @_;

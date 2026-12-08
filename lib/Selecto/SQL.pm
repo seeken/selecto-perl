@@ -7,6 +7,7 @@ use Cpanel::JSON::XS              ();
 use B                             ();
 use Digest::SHA                   qw(sha1_hex);
 use Scalar::Util                  qw(blessed refaddr);
+use Sub::Util                     ();
 use Time::HiRes                   qw(sleep);
 use Selecto::Error                ();
 use Selecto::ReadScope            ();
@@ -112,22 +113,45 @@ sub quote_identifier {
 }
 
 # A name in generated SQL. Quoted here, as by quote_identifier; the bundled
-# PostgreSQL, DuckDB and SQLite dialects write plain names bare.
+# dialects install a _sql_name from _name_speller instead.
 sub _sql_name { return $_[0]->quote_identifier( $_[1] ); }
 
-# For those dialects: lowercase ASCII letters, digits and underscores, not
-# starting with a digit and no keyword of any of the three, read the same bare
-# as quoted. Any other name is quoted, and so is every name when a subclass
-# quotes in its own way.
-sub _plain_or_quoted_name {
-    my ( $self, $name ) = @_;
-    return $name
-      if defined($name)
-      && !ref($name)
-      && $name =~ /\A[a-z_][a-z0-9_]*\z/
-      && !$Selecto::SQL::Keywords::WORDS{$name}
-      && $self->can('quote_identifier') == \&quote_identifier;
-    return $self->quote_identifier($name);
+# _name_speller($quote, $bare) returns a _sql_name for a bundled dialect whose
+# quote_identifier is $quote. With $bare (the PostgreSQL, DuckDB and SQLite
+# dialects) a plain name is written bare: lowercase ASCII letters, digits and
+# underscores, not starting with a digit and no keyword of any of the three,
+# which reads the same bare as quoted. Every other name is spelled by $quote.
+# Each name is spelled once and remembered, so a repeated name costs two hash
+# lookups and no further call. An adapter class that overrides
+# quote_identifier is asked for every name; that is decided once per class.
+sub _name_speller {
+    my ( $quote, $bare ) = @_;
+    my %spelling;    # name => its spelling
+    my %names_of;    # adapter class => \%spelling, or 0 if it quotes its own way
+    my $spell = sub {
+        my ( $self, $name ) = @_;
+        my $class = ref($self) || $self;
+        my $names = $names_of{$class} //=
+          $self->can('quote_identifier') == $quote ? \%spelling : 0;
+        return $self->quote_identifier($name) unless $names;
+        return $quote->( $self, $name ) if !defined($name) || ref($name);
+        my $spelled =
+             $bare
+          && $name =~ /\A[a-z_][a-z0-9_]*\z/
+          && !$Selecto::SQL::Keywords::WORDS{$name}
+          ? $name
+          : $quote->( $self, $name );
+        # Bounded: hosts may choose aliases without limit.
+        $spelling{$name} = $spelled if keys(%spelling) < 4096;
+        return $spelled;
+    };
+    return Sub::Util::set_subname(
+        caller() . '::_sql_name',
+        sub {
+            my $names = $names_of{ ref $_[0] } or return $spell->(@_);
+            return $names->{ $_[1] // '' } // $spell->(@_);
+        }
+    );
 }
 
 # A read owns this snapshot; callers with multiple compilations carry it in
