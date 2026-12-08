@@ -17,6 +17,20 @@ Revision history for Selecto
       root refuses with the scalar answer. Discovery and OpenAPI are
       unchanged. New Selecto::Domain->source_readonly and
       Selecto::Domain::readonly_flag hold the one definition.
+    - Correction, PostgreSQL: a data rule of one row of a graph write now
+      always sees that row's values as its own table stores them. The core
+      projected a ruled row through the column types of the last storage
+      check made on the same table, so when another row of the graph was
+      stored in that table (a tree: tasks and their subtasks), the parent's
+      rule could see a value as sent instead of as stored. A rule
+      amount < 10 then passed for "9.996", stored as 10.00, where the
+      scalar insert answers data_rule_failed. This happened in
+      Selecto::Engine->execute_graph and in nested inserts through
+      Selecto::API::EngineHandler, before this release too, for a child row
+      that does not assign the ruled field. Each row's rules are now
+      projected through the types that row's own storage check took
+      (Selecto::PostgreSQL::RuleCandidates->project takes them as an
+      argument). SQLite, MySQL and MariaDB had no such shared entry.
     - Faster domain load: a relation's canonical fields are worked out once
       per parse. No behaviour change.
     - Faster domain load: validation stages skip the findings collector

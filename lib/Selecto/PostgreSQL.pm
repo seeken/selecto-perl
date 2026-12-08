@@ -1354,7 +1354,6 @@ sub rule_candidate_storage {
     my ($self, $command, $types) = @_;
     require Selecto::PostgreSQL::RuleCandidates;
     Selecto::PostgreSQL::RuleCandidates->storage($self, $command, $types);
-    $self->{_selecto_rule_types}{$command->relation} = {%$types};
 }
 
 sub rule_project_subject {

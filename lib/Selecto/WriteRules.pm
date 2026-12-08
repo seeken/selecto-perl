@@ -241,9 +241,12 @@ sub rows {
 # $read, when given, is the set of this row's fields that its stored-rule
 # governance reads (_graph_read_set); an assigned field outside it is not
 # checked. The table-level checks (triggers, rules, isolation) always run.
+# Returns the declared types it checked: this row's rules are projected
+# through exactly these (_stored_values), never through another row's,
+# even when that row is stored in the same table.
 sub _check_storage {
     my ( $engine, $command, $bound_fields, $read ) = @_;
-    return unless $engine->adapter->name eq 'sqlite' || $engine->adapter->name eq 'postgresql';
+    return {} unless $engine->adapter->name eq 'sqlite' || $engine->adapter->name eq 'postgresql';
     if ($engine->adapter->name eq 'postgresql'
         && __PACKAGE__->has_stored_rules($engine->domain, $command->operation)) {
         my ($isolation) = $engine->adapter->dbh->selectrow_array('SHOW transaction_isolation');
@@ -283,6 +286,7 @@ sub _check_storage {
 'adapter cannot establish trigger-free ordinary storage for required rules',
         { reason => 'storage' }
     ) unless $ok;
+    return \%types;
 }
 
 sub candidate {
@@ -683,9 +687,14 @@ sub _stored_values {
     my $project = sub {
         my ($subject) = @_;
         $subject = _typed_subject( $engine, $subject, $options{read} );
-        $subject = $engine->adapter->rule_project_subject( $command, $subject )
-          if $options{native_projection}
-          && $engine->adapter->can('rule_project_subject');
+        if ( $options{native_projection}
+            && $engine->adapter->can('rule_project_subject') )
+        {
+            _pending('rule projection requires the row\'s checked storage types')
+              unless ref( $options{types} ) eq 'HASH';
+            $subject = $engine->adapter->rule_project_subject( $command,
+                $subject, $options{types} );
+        }
         return $subject;
     };
     $values = $project->($values);
@@ -725,7 +734,7 @@ sub _normalize {
         'evaluation_limit', 'rule subject' );
     ($values) = $class->_stored_values( $engine, $command, $values,
         native_projection => 1, authoritative_transaction => 1,
-        read => $read );
+        read => $read, types => $options{types} );
     my $normalized = $class->_normalized_command( $engine, $command,
         $before, $values );
     my $assignments = $normalized->assignments;
@@ -788,7 +797,7 @@ sub _govern {
     return $command
       unless $class->has_stored_rules( $engine->domain, $command->operation );
     local $HYDRATION = $HYDRATION // { loaded => 0 };
-    _check_storage( $engine, $command );
+    my $types = _check_storage( $engine, $command );
     return $class->_govern_upsert( $engine, $command, %options )
       if $command->operation eq 'upsert';
     my $relationships = $engine->domain->writes->{relationships} // {};
@@ -817,7 +826,8 @@ sub _govern {
     }
     my $values = $class->candidate( $engine, $command );
     my ($normalized) =
-      $class->_normalize( $engine, $command, $values, $options{input} );
+      $class->_normalize( $engine, $command, $values, $options{input},
+        types => $types );
     return $engine->governed_write($normalized);
 }
 
@@ -991,10 +1001,13 @@ sub _admit_graph {
             edge_name     => $edge_names{$id},
             ancestors     => \@ancestors,
         );
-        _at_graph_node( $id, sub {
+        # This node's own checked types; a reference-only node projects
+        # nothing through stored types.
+        my $types = {};
+        $types = _at_graph_node( $id, sub {
             _check_storage( $engine, $command,
                 [ map { $_->{field} } @{ $node->{bindings} } ], $read );
-        } ) unless $node->{reference_only};
+        } ) // {} unless $node->{reference_only};
         my $candidate_command = $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command;
         if ($command->operation eq 'upsert' && @{$node->{bindings}} && !defined($owner)) {
             my $field=$node->{bindings}[0]{field};
@@ -1186,7 +1199,7 @@ sub _admit_graph {
         }
         my ( $normalized, $result ) = _at_graph_node( $id, sub {
             $class->_normalize( $engine, $command, $candidate,
-                $contexts->{$id}{rule_input}, read => $read );
+                $contexts->{$id}{rule_input}, read => $read, types => $types );
         } );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}

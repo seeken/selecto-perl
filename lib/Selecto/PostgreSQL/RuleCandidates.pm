@@ -40,10 +40,15 @@ sub storage {
     return $adapter->insert_admission_storage($command, $types);
 }
 
+# $types are the declared types the caller's storage check took for this
+# row (Selecto::WriteRules::_check_storage). They are passed in, never kept
+# per relation: two rows of one graph can share a table (a tree) and check
+# different fields, and each row's rules must see its own fields as stored.
 sub project {
-    my ($class, $adapter, $command, $values) = @_;
-    # The trusted storage descriptors came from this transaction's catalog.
-    my $types = $adapter->{_selecto_rule_types}{$command->relation} // {};
+    my ($class, $adapter, $command, $values, $types) = @_;
+    Selecto::Error->throw('required_data_rule_pending',
+        'rule projection requires the row\'s checked storage types')
+        unless ref($types) eq 'HASH';
     my $storage = $class->storage($adapter, $command, $types);
     my %projected = %$values;
     for my $field (sort keys %$storage) {
