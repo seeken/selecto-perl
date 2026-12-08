@@ -400,7 +400,7 @@ subtest 'native deferred-constraint COMMIT failure is normalized and rolled back
         my @seen;
         local $SIG{__DIE__} = sub { push @seen, $_[0]; die ref($_[0]) ? $_[0] : DieScope::Wrapper->new($_[0]) };
         my $e = caught(sub { $engine->transaction(sub { $dbh->do('INSERT INTO children VALUES (7)') }) });
-        is eval { $e->code }, 'query_error', "RaiseError=$raise native COMMIT constraint uses existing SQLite code";
+        is eval { $e->code }, 'database_foreign_key_violation', "RaiseError=$raise native COMMIT constraint is a foreign-key violation";
         is scalar(@seen), 0, 'native COMMIT error never reached the host hook';
         ok $dbh->{AutoCommit} && $dbh->sqlite_get_autocommit, 'failed deferred COMMIT rolled back';
         is $dbh->selectrow_array('SELECT COUNT(*) FROM children'), 0, 'deferred write did not persist';

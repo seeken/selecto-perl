@@ -78,7 +78,7 @@ my @cases = (
     ['postgresql', 'Pg', '23502', 7, 'ERROR: null value in column "name" of relation "items" violates not-null constraint', 'database_not_null_violation'],
     ['postgresql', 'Pg', '57014', 7, 'ERROR: canceling statement due to user request', 'query_error'],
     ['sqlite', 'SQLite', 'S1000', 19, 'UNIQUE constraint failed: items.name', 'database_unique_violation'],
-    ['sqlite', 'SQLite', 'S1000', 19, 'CHECK constraint failed: synthetic_check', 'query_error'],
+    ['sqlite', 'SQLite', 'S1000', 19, 'CHECK constraint failed: synthetic_check', 'database_check_violation'],
     ['duckdb', 'DuckDB', 'HY000', 1, 'Constraint Error: Duplicate key "name: synthetic" violates unique constraint.', 'database_unique_violation'],
     ['duckdb', 'DuckDB', 'HY000', 1, 'Constraint Error: CHECK constraint failed on table items', 'query_error'],
 );
