@@ -25,6 +25,7 @@ use Selecto::Domain             ();
 use Selecto::Engine             ();
 use Selecto::Expression         ();
 use Selecto::Write              ();
+use Selecto::PostgreSQL::RuleCandidates ();
 
 my $T = JSON::PP::true;
 my %COLS = ( id => 'integer', parent_id => 'integer', title => 'string', amount => 'decimal',
@@ -207,6 +208,42 @@ sub run {
                 if ( $field eq 'amount' ) { is( $got, 'invalid_graph', "$label: refused" ) if $pg }
                 else { isnt( $got, 'OK', "$label: refused" ) }    # 20260102 is not a date the API admits
             }
+        }
+    }
+
+    # --- a value its column cannot hold is the database's typed answer ---
+    if ($pg) {
+        for my $case ( [ 'a NUMERIC(10,2) overflow', amount => '123456789012' ], [ 'a date that is not one', d => '2026-02-30' ] ) {
+            my ( $what, $field, $value ) = @$case;
+            my $child = _doc( 'Kids', 'np_b', rules => $kid_rules{'an update-only rule'} );
+            my $doc = _doc( 'Tasks', 'np_a', rules => $reach{'sum max 9.996'}[0], rel => { kids => _edge($child) } );
+            # (The handler refuses a malformed date itself, before the core.)
+            for my $via ( $field eq 'd' ? () : 'handler', 'graph' ) {
+                $reset->();
+                my $got = _answer( sub {
+                    return $handler->write( $engine->($doc), { operation => 'insert',
+                        assignments => { title => 'top', kids => [ { title => 'ck0', $field => $value } ] } } ) if $via eq 'handler';
+                    $engine->($doc)->execute_graph( Selecto::Write::Graph->new( nodes => [
+                        $node->( 'r', $command->( insert => 'np_a', { title => 'top' } ) ),
+                        $node->( 'c', $command->( insert => 'np_b', { title => 'ck0', $field => $value } ), 'r' ) ] ) );
+                } );
+                is( $got, 'query_error', "$kind: $what in a projected child row, $via: query_error" );
+                is( scalar @{ $kids->('np_b') }, 0, "$kind: $what in a projected child row, $via: nothing stored" );
+            }
+
+            # The cast runs in its own savepoint: the caller's transaction
+            # stays usable after the refusal.
+            $reset->();
+            $dbh->begin_work;
+            my $refused = _answer( sub {
+                Selecto::PostgreSQL::RuleCandidates->project( $adapter,
+                    $command->( insert => 'np_b', { title => 'ck0', $field => $value } ),
+                    { title => 'ck0', $field => $value }, { title => 'string', $field => $field eq 'd' ? 'date' : 'decimal' } );
+            } );
+            my $usable = eval { $dbh->selectrow_array('SELECT 1') };
+            $dbh->rollback;
+            is( $refused, 'query_error', "$kind: $what in RuleCandidates->project: query_error" );
+            is( $usable, 1, "$kind: $what in RuleCandidates->project: the transaction stays usable" );
         }
     }
 
