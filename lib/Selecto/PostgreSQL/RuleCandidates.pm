@@ -51,16 +51,33 @@ sub project {
         unless ref($types) eq 'HASH';
     my $storage = $class->storage($adapter, $command, $types);
     my %projected = %$values;
-    for my $field (sort keys %$storage) {
-        next unless exists $values->{$field} && defined $values->{$field};
-        next if ref($values->{$field}) && !JSON::PP::is_bool($values->{$field});
-        my $value = $values->{$field};
-        $value = $value ? 1 : 0 if JSON::PP::is_bool($value);
-        my $cast = $storage->{$field}{cast};
-        ($projected{$field}) = $adapter->dbh->selectrow_array("SELECT CAST(? AS $cast)", undef, $value);
-        $projected{$field} = $projected{$field} ? JSON::PP::true : JSON::PP::false
-            if $types->{$field} eq 'boolean';
-    }
+    my @casts = grep {
+        exists $values->{$_} && defined $values->{$_}
+          && !( ref($values->{$_}) && !JSON::PP::is_bool($values->{$_}) )
+    } sort keys %$storage;
+    return \%projected unless @casts;
+
+    # A value its column cannot hold (out of range, not a date) fails its
+    # cast. That is the database's own answer to the write, typed as the
+    # write's would be (query_error with its SQLSTATE); the savepoint keeps
+    # the caller's transaction usable.
+    my $savepoint = Selecto::SQL::_savepoint_name('selecto_rule_projection');
+    $adapter->_savepoint_command(create => $savepoint);
+    my $ok = eval {
+        for my $field (@casts) {
+            my $value = $values->{$field};
+            $value = $value ? 1 : 0 if JSON::PP::is_bool($value);
+            my $cast = $storage->{$field}{cast};
+            ($projected{$field}) = $adapter->dbh->selectrow_array("SELECT CAST(? AS $cast)", undef, $value);
+            $projected{$field} = $projected{$field} ? JSON::PP::true : JSON::PP::false
+                if $types->{$field} eq 'boolean';
+        }
+        1;
+    };
+    my $error = $ok ? undef : $adapter->normalize_error($@);
+    $adapter->_savepoint_command($ok ? 'release' : 'rollback', $savepoint);
+    $adapter->_savepoint_command(release => $savepoint) unless $ok;
+    die $error unless $ok;
     return \%projected;
 }
 

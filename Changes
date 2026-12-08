@@ -36,10 +36,33 @@ Revision history for Selecto
       projected through the types that row's own storage check took
       (Selecto::PostgreSQL::RuleCandidates->project takes them as an
       argument). SQLite, MySQL and MariaDB had no such shared entry.
-    - A nested insert of a string holding a lone surrogate (U+D800), into a
-      row whose domain has data rules but none for insert, now answers as
-      the scalar insert does (stored on SQLite, query_error on PostgreSQL)
-      instead of dying untyped in Selecto::WriteRules.
+      A row whose own domain has no data rules at all is projected too, so
+      a parent's collection rule (collection.sum, collection.unique_by)
+      reads such a child as stored: two children sent as 1.001 and 1.002
+      into NUMERIC(10,2) are both 1.00 and refuse unique_by on amount
+      (data_rule_failed), where they were stored before. The edge's own
+      unique_by already compared stored values (invalid_graph).
+    - Correction, PostgreSQL: a read anchor (a reference-only parent:
+      Editable's related_write, a collection action without root changes,
+      reference_only => 1 in execute_graph) whose domain has a stored rule
+      on a decimal field no longer fails with invalid_write_graph "read
+      anchors require one empty update". The anchor's rule now reads the
+      stored values without the anchor gaining assignments.
+    - PostgreSQL: a value the projection cannot cast to its column type (an
+      integer out of range, a NUMERIC(6,2) overflow) answers query_error
+      with the database's SQLSTATE, as the scalar insert does, instead of
+      dying with the driver's error. The cast runs in its own savepoint, so
+      the transaction stays usable.
+    - A string holding a lone surrogate (U+D800) in a domain with data rules
+      now answers as a domain without rules does (stored on SQLite,
+      query_error on PostgreSQL) instead of dying untyped in
+      Selecto::WriteRules, when no rule reads that field: scalar inserts,
+      scalar updates, batches, nested inserts and execute_graph alike. It
+      still dies untyped, with a Cpanel::JSON::XS encode error, when a rule
+      reads the field: an input rule on both databases, a candidate rule on
+      SQLite (on PostgreSQL the candidate path's cast answers query_error
+      first). On SQLite it also dies when the field is one of an edge's
+      identity_fields in execute_graph.
     - Faster domain load: a relation's canonical fields are worked out once
       per parse. No behaviour change.
     - Faster domain load: validation stages skip the findings collector

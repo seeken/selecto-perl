@@ -1,0 +1,231 @@
+package NestedProjectionCases;
+
+# What a graph's rules read is the value each row's own table stores
+# (NUMERIC(10,2) on PostgreSQL: "9.996" is stored as 10.00, "1.001" and
+# "1.002" both as 1.00), also for a child row whose domain has no rules of
+# its own, which an ancestor's collection rule or its edge's unique_by still
+# reads. And a read anchor (a reference-only parent) keeps its one empty
+# update whatever its stored decimal looks like. The oracle is the stored
+# rows: nothing stored may break a rule that applies to it. Synthetic data
+# only. Used by t/api_nested_projection.t (SQLite) and
+# t/api_nested_projection_live.t (PostgreSQL).
+
+use 5.034;
+use strict;
+use warnings;
+use Test::More;
+use JSON::PP       ();
+use Math::BigRat   ();
+use Scalar::Util   qw(blessed);
+use Storable       qw(dclone);
+use Selecto;
+use Selecto::API::EngineHandler ();
+use Selecto::Domain             ();
+use Selecto::Engine             ();
+use Selecto::Expression         ();
+use Selecto::Write              ();
+
+my $T = JSON::PP::true;
+my %COLS = ( id => 'integer', parent_id => 'integer', title => 'string', amount => 'decimal',
+    d => 'date', due => 'utc_datetime' );
+
+sub _relation {
+    my ( $table, %columns ) = @_;
+    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ],
+        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, associations => {} };
+}
+
+sub _rule {
+    my (%o) = @_;
+    my $binding = { subject => { scope => 'candidate', path => $o{path} }, rule => { id => 'r', version => 1 } };
+    $binding->{operations} = $o{ops} if $o{ops};
+    return { schema => 'selecto.data_rules.v1', normalizers => {},
+        definitions => { r => { version => 1, test => $o{test} } }, bindings => { r => $binding } };
+}
+
+# %o: rules, rel (relationships), root (parent_id writable)
+sub _doc {
+    my ( $name, $table, %o ) = @_;
+    my $doc = {
+        schema_version => 1, domain_version => '1.0.0', name => $name,
+        source => _relation( $table, %COLS ), schemas => {}, joins => {},
+        writes => {
+            operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) },
+            fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } qw(title amount d due) },
+            ( $o{rel} ? ( relationships => $o{rel} ) : () ),
+        },
+    };
+    $doc->{rules} = $o{rules} if $o{rules};
+    return $doc;
+}
+
+sub _edge {
+    my ( $doc, %more ) = @_;
+    return { writable => $T, cardinality => 'many', ownership => 'owned', allowed_ops => ['insert'],
+        max_items => 9, child_key => 'parent_id', %more, domain => $doc };
+}
+
+sub _answer {
+    my ($run) = @_;
+    return 'OK' if eval { $run->(); 1 };
+    my $error = $@;
+    return blessed($error) && $error->isa('Selecto::Error')
+      ? join( ' ', $error->code, ( $error->details // {} )->{rule_code} // () )
+      : 'DIED ' . ( "$error" =~ s/\s+/ /gr );
+}
+
+sub _number { Math::BigRat->new( "$_[0]" ) }
+
+sub run {
+    my ( $class, %args ) = @_;
+    my ( $kind, $dbh, $adapter ) = @args{qw(kind dbh adapter)};
+    my $pg = $kind eq 'postgresql';
+    my ( $id, $temp ) = $pg ? ( 'SERIAL PRIMARY KEY', 'TEMP ' ) : ( 'INTEGER PRIMARY KEY', '' );
+    my ( $num, $ts ) = $pg ? ( 'NUMERIC(10,2)', 'TIMESTAMPTZ' ) : ( 'NUMERIC', 'TEXT' );
+    $dbh->do("CREATE ${temp}TABLE $_ (id $id, parent_id INTEGER, title TEXT, amount $num, d DATE, due $ts)")
+      for qw(np_a np_b);
+    my $engine = sub { Selecto::Engine->new( domain => Selecto::Domain->parse( dclone( $_[0] ) ), adapter => $adapter ) };
+    my $handler = Selecto::API::EngineHandler->new;
+    my $reset = sub {
+        $dbh->do("DELETE FROM $_") for qw(np_a np_b);
+        $dbh->do(q{INSERT INTO np_a (id, title, amount) VALUES (900, 'seed', 1)});
+    };
+    my $kids = sub {
+        my ($table) = @_;
+        return $dbh->selectall_arrayref(
+            "SELECT title, CAST(amount AS TEXT) FROM $table WHERE title LIKE 'ck%' ORDER BY id");
+    };
+    my $command = sub {
+        my ( $operation, $table, $assignments, $row ) = @_;
+        return Selecto::Write::Command->new( operation => $operation, relation => $table, assignments => $assignments,
+            ( defined $row ? ( predicate => Selecto::Expression->eq( 'id', $row ), expected_count => 1 ) : () ),
+            metadata => { returning => ['id'] } );
+    };
+    my $node = sub {
+        my ( $id, $cmd, $from, %o ) = @_;
+        return { id => $id, command => $cmd, %o,
+            ( defined $from ? ( bindings => [ { field => 'parent_id', from => $from, key => 'id' } ] ) : () ) };
+    };
+
+    # --- an ancestor's rule over the collection reads the stored values ---
+    my %kid_rules = (
+        'no rules'           => undef,
+        'an update-only rule' => _rule( path => ['amount'], ops => ['update'], test => { op => 'number.lt', bound => '1000' } ),
+        'an insert rule'     => _rule( path => ['amount'], test => { op => 'number.lt', bound => '1000' } ),
+    );
+    my %reach = (
+        'sum max 9.996' => [ _rule( path => ['kids'], test => { op => 'collection.sum', path => ['amount'], max => '9.996' } ),
+            ['9.996'], sub { my $s = _number(0); $s += _number( $_->[1] ) for @_; $s <= _number('9.996') } ],
+        'unique_by amount' => [ _rule( path => ['kids'], test => { op => 'collection.unique_by', paths => [ ['amount'] ] } ),
+            [ '1.001', '1.002' ], sub { my %s; !grep { $s{ _number( $_->[1] )->bstr }++ } @_ } ],
+    );
+    for my $table (qw(np_a np_b)) {
+        for my $kr ( sort keys %kid_rules ) {
+            for my $re ( sort keys %reach ) {
+                my ( $rules, $amounts, $holds ) = @{ $reach{$re} };
+                my $child = _doc( 'Kids', $table, ( $kid_rules{$kr} ? ( rules => $kid_rules{$kr} ) : () ) );
+                my $doc = _doc( 'Tasks', 'np_a', rules => $rules, rel => { kids => _edge($child) } );
+                my $i = 0;
+                my @rows = map { +{ title => 'ck' . $i++, amount => $_ } } @$amounts;
+                for my $via ( 'handler', 'graph insert root', 'graph update root' ) {
+                    $reset->();
+                    my $got = _answer( sub {
+                        return $handler->write( $engine->($doc), { operation => 'insert',
+                            assignments => { title => 'top', kids => dclone( \@rows ) } } ) if $via eq 'handler';
+                        my $k = 0;
+                        $engine->($doc)->execute_graph( Selecto::Write::Graph->new( nodes => [
+                            $node->( 'r', $via =~ /insert/ ? $command->( insert => 'np_a', { title => 'top' } )
+                                : $command->( update => 'np_a', { title => 'top' }, 900 ) ),
+                            map { $node->( 'c' . $k++, $command->( insert => $table, {%$_} ), 'r' ) } @rows ] ) );
+                    } );
+                    my $label = "$kind: $re over a child with $kr in " . ( $table eq 'np_a' ? 'the same table' : 'another table' ) . ", $via";
+                    my $stored = $kids->($table);
+                    ok( $holds->(@$stored), "$label: no stored row breaks the rule" ) or diag "$got " . explain $stored;
+                    unlike( $got, qr/\ADIED/, "$label: typed" ) or diag $got;
+                    is( $got, 'data_rule_failed ' . ( $re =~ /sum/ ? 'invalid_collection_sum' : 'duplicate_collection_value' ),
+                        "$label: refused as the rule fails on the stored values" ) if $pg;
+                }
+            }
+        }
+    }
+
+    # --- the edge's unique_by reads the stored values ---
+    for my $kr ( 'no rules', 'an update-only rule' ) {
+        for my $set ( [ amount => '1.001', '1.002' ], [ d => '2026-01-02', '20260102' ] ) {
+            for my $due ( 0, 1 ) {
+                my ( $field, @values ) = @$set;
+                my $child = _doc( 'Kids', 'np_b', ( $kid_rules{$kr} ? ( rules => $kid_rules{$kr} ) : () ) );
+                my $doc = _doc( 'Tasks', 'np_a', rel => { kids => _edge( $child, unique_by => [ [$field] ] ) } );
+                $reset->();
+                my $i = 0;
+                my $got = _answer( sub { $handler->write( $engine->($doc), { operation => 'insert', assignments => {
+                    title => 'top', kids => [ map { +{ title => 'ck' . $i++, $field => $_,
+                        ( $due ? ( due => '2026-01-02T03:04:05Z' ) : () ) } } @values ] } } ) } );
+                my $stored = $dbh->selectcol_arrayref("SELECT CAST($field AS TEXT) FROM np_b ORDER BY id");
+                my $label = "$kind: the edge's unique_by [$field] over a child with $kr"
+                  . ( $due ? ', rows that also assign a timestamp' : '' );
+                ok( !( @$stored == 2 && $stored->[0] eq $stored->[1] ), "$label: no duplicate stored" )
+                  or diag "$got " . explain $stored;
+                if ( $field eq 'amount' ) { is( $got, 'invalid_graph', "$label: refused" ) if $pg }
+                else { isnt( $got, 'OK', "$label: refused" ) }    # 20260102 is not a date the API admits
+            }
+        }
+    }
+
+    # --- read anchors keep their empty update ---
+    my %tests = ( amount => { op => 'number.lt', bound => '100' }, title => { op => 'presence.required' } );
+    for my $rule (qw(amount title)) {
+        for my $table (qw(np_a np_b)) {
+            for my $amount ( '9.99', '1.50', '1' ) {
+                for my $flow ( 'graph anchor', 'graph anchor after an update', 'transaction: insert, then anchor',
+                    'transaction: related_write' )
+                {
+                    # SQLite has no transaction-scoped editable rows.
+                    next if !$pg && $flow =~ /related_write/;
+                    $reset->();
+                    $dbh->do( 'UPDATE np_a SET amount = ? WHERE id = 900', undef, $amount );
+                    my $child = _doc( 'Lines', $table );
+                    my $doc = _doc( 'Orders', 'np_a', rules => _rule( path => [$rule], test => $tests{$rule} ),
+                        rel => { kids => _edge($child) } );
+                    $doc->{writes}{operations}{insert}{returning} = [ 'id', 'title' ];
+                    my $e = $engine->($doc);
+                    my $anchor = sub {
+                        my ( $x, $row ) = @_;
+                        $x->execute_graph( Selecto::Write::Graph->new( nodes => [
+                            $node->( 'r', $command->( update => 'np_a', {}, $row ), undef, reference_only => 1 ),
+                            $node->( 'c', $command->( insert => $table, { title => 'ck' } ), 'r' ) ] ) );
+                    };
+                    my $got = _answer( sub {
+                        if ( $flow eq 'graph anchor' ) { $anchor->( $e, 900 ) }
+                        elsif ( $flow =~ /after an update/ ) {
+                            $e->execute_write( $command->( update => 'np_a',
+                                { $rule => $rule eq 'amount' ? $amount : 'seed2' }, 900 ) );
+                            $anchor->( $e, 900 );
+                        }
+                        elsif ( $flow =~ /insert, then/ ) {
+                            $e->transaction( sub {
+                                my ($tx) = @_;
+                                my $r = $tx->execute_write( $command->( insert => 'np_a', { title => 'new', amount => $amount } ) );
+                                $anchor->( $tx, $r->values->{id} );
+                            } );
+                        }
+                        else {
+                            $e->transaction( sub {
+                                my ($tx) = @_;
+                                my $row = $tx->write->insert->assignments( title => 'new', amount => $amount )
+                                  ->return_for_update( 'id', 'title' )->execute->row;
+                                $row->related_write('kids')->insert->assignments( title => 'ck' )->execute;
+                            } );
+                        }
+                    } );
+                    my $label = "$kind: a read anchor with a rule on $rule, stored amount $amount, child in "
+                      . ( $table eq 'np_a' ? 'the same table' : 'another table' ) . ", $flow";
+                    is( $got, 'OK', "$label: accepted" );
+                    is( scalar @{ $kids->($table) }, 1, "$label: the child is stored" );
+                }
+            }
+        }
+    }
+}
+
+1;

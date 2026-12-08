@@ -729,12 +729,24 @@ sub _normalize {
     my ( $class, $engine, $command, $values, $input, %options ) = @_;
     my $read  = $options{read};
     my $rules = $engine->domain->rules;
-    return ( $command, _typed_subject( $engine, $values, $read ) ) unless $rules;
+
+    # A row without rules of its own is still read by its ancestors'
+    # collection rules and by its edge's unique_by: they see its values as
+    # its own table stores them, as a ruled row's are.
+    unless ($rules) {
+        my ($stored) = $class->_stored_values( $engine, $command, $values,
+            native_projection => 1, read => $read, types => $options{types} );
+        return ( $command, $stored );
+    }
     my $before = Selecto::DataRules::_copy_plain( $values, $engine->limits,
         'evaluation_limit', 'rule subject' );
     ($values) = $class->_stored_values( $engine, $command, $values,
         native_projection => 1, authoritative_transaction => 1,
         read => $read, types => $options{types} );
+
+    # A read anchor writes nothing: its rules are checked on its stored row,
+    # and its command stays the one empty update it was.
+    return ( $command, $values ) if $options{reference_only};
     my $normalized = $class->_normalized_command( $engine, $command,
         $before, $values );
     my $assignments = $normalized->assignments;
@@ -1208,7 +1220,8 @@ sub _admit_graph {
         }
         my ( $normalized, $result ) = _at_graph_node( $id, sub {
             $class->_normalize( $engine, $command, $candidate,
-                $contexts->{$id}{rule_input}, read => $read, types => $types );
+                $contexts->{$id}{rule_input}, read => $read, types => $types,
+                reference_only => $node->{reference_only} );
         } );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}

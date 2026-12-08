@@ -18,7 +18,7 @@ stage distribution-configure script/with-local-deps perl Makefile.PL
 stage required-prerequisites script/with-local-deps python3 -B ci/required.py
 stage diagnostics-prerequisites script/with-local-deps python3 -B ci/diagnostics.py
 stage syntax script/with-local-deps perl -Ilib -c bin/selecto-certify
-stage required-postgres-controls script/with-local-deps prove -lv t/postgresql.integration.t t/postgresql_transaction.integration.t t/security_insert_admission.t t/sqlstate.t t/api_through_association_parity_live.t t/api_write_parity_live.t t/api_nested_insert_live.t t/api_nested_insert_lift_live.t t/api_nested_lift_guards_live.t t/api_nested_tree_live.t t/api_readonly_source_live.t t/api_query_library_parity_live.t t/security_boundaries_live.t t/bounded_result.t t/required_predicate_write_guard.t t/foreign_key_tenant_guard.t t/decode_rows_wide.t t/bounded_stream.t t/bounded_write.t t/query_budget.t
+stage required-postgres-controls script/with-local-deps prove -lv t/postgresql.integration.t t/postgresql_transaction.integration.t t/security_insert_admission.t t/sqlstate.t t/api_through_association_parity_live.t t/api_write_parity_live.t t/api_nested_insert_live.t t/api_nested_insert_lift_live.t t/api_nested_lift_guards_live.t t/api_nested_projection_live.t t/api_nested_fuzz_live.t t/api_nested_tree_live.t t/api_readonly_source_live.t t/api_query_library_parity_live.t t/security_boundaries_live.t t/bounded_result.t t/required_predicate_write_guard.t t/foreign_key_tenant_guard.t t/decode_rows_wide.t t/bounded_stream.t t/bounded_write.t t/query_budget.t
 stage unit script/with-local-deps prove -lrv t
 stage distribution-test script/with-local-deps make test TEST_VERBOSE=1
 stage diagnostics script/with-local-deps python3 -B ci/diagnostics.py
