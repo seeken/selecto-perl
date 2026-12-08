@@ -1950,6 +1950,37 @@ C<introspect_schema> returns main-schema tables/views, column metadata, foreign
 keys and indexes (SQLite 3.26.0 or later). C<explain_query($statement)> executes
 the bound C<EXPLAIN QUERY PLAN> and returns its structured columns and rows.
 
+=head2 Decimals on SQLite
+
+SQLite has no exact decimal type. How Selecto compares a C<decimal> field
+depends on how the column is declared and on what it holds.
+
+B<Declare the column C<DECIMAL> or C<NUMERIC>.> SQLite then stores each value
+as an integer or a REAL (a double) and compares, sorts and groups by value.
+This is right for ordinary prices and quantities. Reads return Perl numbers,
+not the text that was written, so the scale is not kept: C<9.00> reads back as
+C<9>, and C<0.1> as the double nearest to it. A REAL holds about 15 significant
+digits, and SQLite rounds a longer value when it stores it:
+C<12345678901234567.01> and C<12345678901234567.02> both read back as
+C<12345678901234568>.
+
+B<A C<decimal> field over a C<TEXT> or C<VARCHAR> column is compared, sorted and
+grouped as text>, whether the query gives a number or a string.
+C<price E<gt> 9.5> misses C<10.00>, and C<price E<lt>= 500> matches C<1000>.
+The same applies to MIN, MAX, IN, BETWEEN and ordering. Reads return the
+stored text unchanged. Don't use a range on such a field in a required filter,
+a policy or a write filter, because the limit is applied as text.
+
+B<A column declared with no type compares by what each row holds.> Numbers
+stored as numbers compare and sort as numbers. Text compares as text with a
+string from the query, but a number from the query compares by storage class,
+and every number sorts before every text: over text C<price E<gt> 9.5> matches
+every row and C<price E<lt>= 500> none. A column holding both sorts the
+numbers first. Declare the column C<DECIMAL> or C<NUMERIC> instead.
+
+B<Don't use a C<decimal> for a tenant key, an owner or another access limit.>
+Use an C<integer> or a C<string> field.
+
 =head1 SEE ALSO
 
 L<Selecto>, L<Selecto::SQL>, L<DBD::SQLite>

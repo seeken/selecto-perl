@@ -1,6 +1,11 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - SQLite: documented that a decimal field over a TEXT or VARCHAR column
+      compares as text, that one over an untyped column compares by what
+      each row holds, and that DECIMAL or NUMERIC columns compare by value
+      but read back as numbers without their scale. Declare the column
+      DECIMAL or NUMERIC. No behaviour changed.
     - Explorer JSON downloads now carry the same envelope as other Explorer
       results: data.format, data.format_version, data.domain.fingerprint and
       data.features.revision, plus meta.request_id when the request gave
