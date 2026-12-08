@@ -883,6 +883,7 @@ sub run {
             _error( sub { $handler->write( $public, { operation => 'insert', assignments => { label => 'b' } } ) } ),
             'database_unique_violation', { constraint => 'unique' }, 'A value conflicts with an existing record.' );
         $dbh->do('DELETE FROM ni_vault');
+
         # Columns the domain does not declare are never named (scalar).
         my $bare = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse( {
             schema_version => 1, domain_version => '1.0.0', name => 'Bare vault',
@@ -954,6 +955,41 @@ sub run {
         is_deeply( $error && $error->details, { constraint => 'check' }, 'nested CHECK: kind only' );
         unlike( JSON::PP->new->canonical->encode( { m => $error->message, d => $error->details } ),
             qr/ni_steps|position_check|constraint failed|violates/i, 'nested CHECK: no names' );
+    };
+
+    # The core's stored-rule storage check refuses some rows the scalar
+    # insert accepts; the refusal says which relationship, row and public
+    # field it is about.
+    _case "$kind: a row the core cannot govern names its relationship, row and field" => sub {
+        my $slips = sub {
+            my (%label) = @_;
+            my $variant = dclone($raw);
+            $variant->{writes}{relationships}{slips} = { writable => $T, cardinality => 'many',
+                ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id', max_items => 3,
+                domain => {
+                    schema_version => 1, domain_version => '1.0.0', name => 'Slips',
+                    source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
+                        work_order_id => 'integer', position => 'integer', label => { %label } ),
+                    schemas => {}, joins => {},
+                    writes => { operations => { insert => { enabled => $T } },
+                        fields => { position => { insertable => $T }, label => { insertable => $T } },
+                        scope => $SCOPE },
+                } };
+            return Selecto::Engine->new( domain => Selecto::Domain->parse($variant), adapter => $adapter,
+                scope => { tenant => 'A' } );
+        };
+        my $before = _snapshot($dbh);
+        my $error = _error( sub { $handler->write( $slips->( type => 'utc_datetime' ),
+            $insert->( { reference => 'WO-store', steps => [ { position => 1 } ],
+                slips => [ { position => 1, label => '2026-12-08T00:00:00Z' } ] } ) ) } );
+        is( $error && $error->code, 'required_data_rule_pending', "the core's code" );
+        is_deeply( $error && $error->details,
+            { issue => 'nested_rule_storage_unsupported', field => 'slips', index => 0, fields => ['label'] },
+            'relationship, row and public field' );
+        my %public = map { ( $_ => 1 ) } qw(issue field index fields);
+        ok( $error && !grep( { !$public{$_} } keys %{ $error->details } ),
+            'only keys the public error details keep' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
     };
 
     _case "$kind: values that read like driver messages cannot choose the kind" => sub {

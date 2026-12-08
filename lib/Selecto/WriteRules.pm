@@ -163,7 +163,28 @@ sub has_stored_rules {
 
 sub _pending {
     Selecto::Error->throw( 'required_data_rule_pending',
-        $_[0] // 'required rule lacks a complete governed candidate' );
+        $_[0] // 'required rule lacks a complete governed candidate',
+        ref( $_[1] ) eq 'HASH' ? $_[1] : () );
+}
+
+# Runs one graph node's storage step and marks a pending-rule refusal with
+# the node (graph_node) and, unless a deeper node already did, its reason.
+sub _at_graph_node {
+    my ( $id, $code ) = @_;
+    my @result;
+    my $ok = eval { @result = $code->(); 1 };
+    return wantarray ? @result : $result[0] if $ok;
+    my $error = $@;
+    die $error
+      unless blessed($error)
+      && $error->isa('Selecto::Error')
+      && $error->code eq 'required_data_rule_pending'
+      && !exists( ( $error->details // {} )->{graph_node} );
+    die Selecto::Error->new(
+        code    => $error->code,
+        message => $error->message,
+        details => { %{ $error->details // {} }, graph_node => $id },
+    );
 }
 
 sub _fields {
@@ -234,12 +255,14 @@ sub _check_storage {
               for @{ $rules->applicable_paths( $stage, $command->operation ) };
         }
     }
-    _pending('rule candidates require supported physical scalar types')
-      if grep {
+    my @unsupported = sort grep {
         exists( $engine->domain->fields->{$_} )
           && lc( $engine->domain->fields->{$_} ) !~
           /\A(?:integer|decimal|string|text|boolean|date)\z/
-      } keys %fields;
+    } keys %fields;
+    _pending( 'rule candidates require supported physical scalar types',
+        { reason => 'unsupported_type', rule_storage_fields => \@unsupported } )
+      if @unsupported;
     my %types = map { ( $_ => lc( $engine->domain->fields->{$_} ) ) }
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;
     my $ok = eval {
@@ -250,7 +273,8 @@ sub _check_storage {
         1;
     };
     _pending(
-'adapter cannot establish trigger-free ordinary storage for required rules'
+'adapter cannot establish trigger-free ordinary storage for required rules',
+        { reason => 'storage' }
     ) unless $ok;
 }
 
@@ -875,9 +899,10 @@ sub _admit_graph {
             }
         }
         my $engine = $engines{$id};
-        _check_storage( $engine, $command,
-            [ map { $_->{field} } @{ $node->{bindings} } ] )
-          unless $node->{reference_only};
+        _at_graph_node( $id, sub {
+            _check_storage( $engine, $command,
+                [ map { $_->{field} } @{ $node->{bindings} } ] );
+        } ) unless $node->{reference_only};
         my $candidate_command = $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command;
         if ($command->operation eq 'upsert' && @{$node->{bindings}} && !defined($owner)) {
             my $field=$node->{bindings}[0]{field};
@@ -1067,8 +1092,10 @@ sub _admit_graph {
             Selecto::Write::Policy->collection($edge, $flag_rows, $domain);
             $candidate->{$name} = $final unless $collides;
         }
-        my ( $normalized, $result ) = $class->_normalize( $engine, $command, $candidate,
-            $contexts->{$id}{rule_input} );
+        my ( $normalized, $result ) = _at_graph_node( $id, sub {
+            $class->_normalize( $engine, $command, $candidate,
+                $contexts->{$id}{rule_input} );
+        } );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}
               // $engine->domain->primary_key;

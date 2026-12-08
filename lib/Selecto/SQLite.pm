@@ -2002,7 +2002,8 @@ the bound C<EXPLAIN QUERY PLAN> and returns its structured columns and rows.
 
 A write that breaks a constraint is refused with a code, as on PostgreSQL:
 C<database_unique_violation> (with the key fields),
-C<database_not_null_violation> (with the field and table),
+C<database_not_null_violation> (the error's details carry the field and
+table; L<Selecto::API::EngineHandler> publishes only a public field),
 C<database_foreign_key_violation> and C<database_check_violation>. Each is
 HTTP 422 through L<Selecto::API>, and the response holds neither SQLite's
 message nor the values. DBD::SQLite gives every constraint the same error

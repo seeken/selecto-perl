@@ -31,28 +31,71 @@ Revision history for Selecto
       leaves out a relationship with min_items (or required) is
       nested_items_below_minimum. On a tenant-scoped
       write, every root or child reference the domain declares must name
-      its tenant field (foreign_key_tenant_scope_undeclared). A database
-      constraint refusal from the write handler (scalar or nested) now names
-      no table, relation or constraint, and a field only when it is public;
-      PostgreSQL decides the constraint kind by its integrity SQLSTATE and
-      reads names only from the server's primary message, so a written value
-      can no longer make a CHECK or UNIQUE failure look like a NOT NULL one.
+      its tenant field (foreign_key_tenant_scope_undeclared).
+      Limits of this release: the core governs every row of a nested insert
+      through its stored-rule path (a relationship with max_items is a
+      collection rule), which refuses rows a scalar insert accepts, with
+      required_data_rule_pending (422) and issue
+      nested_rule_storage_unsupported, naming the relationship (field), the
+      row (index) and, when they are public, the fields: any assigned root
+      or child field declared other than integer, decimal, string, text,
+      boolean or date (utc_datetime, naive_datetime, float, json, uuid),
+      including host-bound created_at/modified_at stamps, so a root or
+      child that stamps its rows this way cannot take nested inserts at
+      all; on PostgreSQL a column whose physical type is not the plain
+      counterpart of its declared type (an enum or CHAR(n) declared string,
+      DOUBLE PRECISION declared decimal, INTEGER declared string); a root
+      or child table with any trigger; and values the scalar insert coerces
+      (1.5 or "seven" for an integer, "yes" for a boolean, "NaN" for a
+      decimal). On SQLite the core's graph budget (10000 lowered nodes,
+      131072 bytes) refuses some nested inserts inside the published
+      ceilings with invalid_graph (422): 100 rows of 20 fields; 100 rows of
+      10 fields for a wide child with a declared reference; 100 rows of one
+      500-character text field. The published maxItems 100 and
+      maxProperties 20 are the API's ceilings, not a promise that every
+      request within them fits.
+      A database constraint refusal from the write handler (scalar or
+      nested) now names no table, relation or constraint, and names a
+      field only when it is a declared public field of the domain that owns
+      the failing row (the root domain, or the child domain of the
+      relationship the row was sent under); a column a domain does not
+      declare is never named. On PostgreSQL the SQLSTATE decides the
+      constraint kind whenever the driver reports one, and a state outside
+      class 23 is never a constraint kind, so a written value quoted in a
+      conversion error or raised by a function cannot choose it; the
+      not-null error's typed details lose relation.
       Core nested writes: a key that is both a root column and a declared
       relationship is the column (Selecto::Write::NestedGraph and the rule
-      candidate), and a child row compiled under a named relationship is
-      governed by that relationship when several declare the same physical
-      edge (Selecto::Engine, Selecto::WriteRules); unnamed rows on such an
-      edge are still refused as before. The write handler answers a
-      relationship that is not admitted exactly as an unknown field, and
+      candidate); a graph that sends rows through such a relationship is
+      refused (required_data_rule_pending), and one that sends none still
+      meets that relationship's collection bounds. A child row compiled
+      under a named relationship is governed by that relationship when
+      several declare the same physical edge (Selecto::Engine,
+      Selecto::WriteRules), so a domain with such relationships, refused
+      before as conflicting duplicate declarations, now loads, and each
+      relationship bounds only its own rows. Unnamed rows on such an edge
+      are still refused as before. The write handler answers a relationship
+      that is not admitted exactly as an unknown field, and
       describe_openapi lists only the admitted ones under SelectoWrite
-      assignments; nothing else is hidden. Public error details now keep issue,
-      index and minimum. Scalar writes are unchanged.
+      assignments; nothing else is hidden. Public error details now keep
+      issue, index and minimum.
+      Scalar answers that change: a key naming an admitted relationship is
+      no longer unknown_field (on insert a non-array value is
+      nested_items_not_array; on update, upsert and delete it is
+      nested_operation_not_insert); an insert that leaves out a required
+      admitted relationship is nested_items_below_minimum instead of
+      invalid_graph; constraint refusals drop hidden or undeclared names and
+      the relation; and the SQLite and PostgreSQL classification changes.
     - Behaviour change on SQLite, writes: a broken CHECK, NOT NULL or
       FOREIGN KEY constraint was query_error (HTTP 422, details cause
       database_error). It is now database_check_violation,
-      database_not_null_violation (with field and table) or
+      database_not_null_violation (the adapter's error carries the field
+      and table; the API write handler keeps only a public field) or
       database_foreign_key_violation, as on PostgreSQL, still 422. UNIQUE
-      was already database_unique_violation. PostgreSQL is unchanged.
+      was already database_unique_violation. This reaches every engine
+      caller (execute_write, transactions, sibling libraries), not only the
+      API write handler. For PostgreSQL see the classification change in
+      the entry above.
     - SQLite: documented that a decimal field over a TEXT or VARCHAR column
       compares as text, that one over an untyped column compares by what
       each row holds, and that DECIMAL or NUMERIC columns compare by value

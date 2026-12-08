@@ -172,7 +172,10 @@ sub write ( $self, $engine, $body, $params = {} ) {
           : $engine->execute_write($command);
         1;
     };
-    die _constraint_refusal( $@, $engine->domain, $graph ? $command : undef ) unless $ok;
+    die _nested_rule_refusal(
+        _constraint_refusal( $@, $engine->domain, $graph ? $command : undef ),
+        $engine->domain, $graph ? $command : undef )
+      unless $ok;
     return Selecto::API::ResponsePolicy->bind_limits(
         $result->to_hash,
         $self->limits->intersect( $engine->limits )
@@ -252,6 +255,59 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
         code    => $code,
         message => $message{$code},
         details => \%public_details,
+    );
+}
+
+# The core governs every row of a nested insert through its stored-rule
+# path, which refuses columns it cannot read back exactly (a declared type
+# other than integer, decimal, string, text, boolean or date; on PostgreSQL
+# a physical type that is not the plain counterpart; a table with triggers).
+# Such a refusal keeps its code (required_data_rule_pending) and gains the
+# issue nested_rule_storage_unsupported, the relationship (field) and row
+# (index) it is about (none for the root row), and the declared public
+# fields of that row's domain that caused it (fields), when known.
+sub _nested_rule_refusal ( $error, $domain, $graph ) {
+    return $error
+      unless $graph
+      && blessed($error)
+      && $error->isa('Selecto::Error')
+      && ( $error->code // '' ) eq 'required_data_rule_pending';
+    my $details = $error->details // {};
+    my %public  = ( issue => 'nested_rule_storage_unsupported' );
+    my $node    = $details->{graph_node};
+    my $visible = sub ($name) {
+        exists( $domain->fields->{$name} )
+          && eval { $domain->field_is_public($name) } ? 1 : 0;
+    };
+    if ( defined($node) && !ref($node) && $node =~ /\Anested:(.*)\z/s ) {
+        my $path = eval { JSON::PP->new->decode($1) };
+        if ( ref($path) eq 'ARRAY' && @$path == 3 && defined( $path->[1] ) && !ref( $path->[1] ) ) {
+            require Selecto::API::NestedInsert;
+            my $info = Selecto::API::NestedInsert->admitted($domain)->{ $path->[1] };
+            if ($info) {
+                $public{field} = "$path->[1]";
+                $public{index} = 0 + $path->[2]
+                  if defined( $path->[2] ) && "$path->[2]" =~ /\A[0-9]+\z/;
+                $visible = sub ($name) { $info->{fields}{$name} || $info->{public}{$name} ? 1 : 0 };
+            }
+            else { $visible = sub ($name) { 0 } }
+        }
+        else { $visible = sub ($name) { 0 } }
+    }
+    elsif ( !defined($node) ) { $visible = sub ($name) { 0 } }
+    my $fields = $details->{rule_storage_fields};
+    if ( ref($fields) eq 'ARRAY' ) {
+        my @shown = grep { defined($_) && !ref($_) && $visible->($_) } @$fields;
+        $public{fields} = [ map {"$_"} @shown ] if @shown;
+    }
+    return Selecto::Error->new(
+        code    => 'required_data_rule_pending',
+        message => defined( $public{field} )
+        ? "a $public{field} row cannot be governed on this storage"
+        : ( defined($node) && $node eq 'root' )
+        ? 'the root row cannot be governed on this storage'
+        : 'a row of this insert cannot be governed on this storage',
+        details => \%public,
     );
 }
 
@@ -3876,10 +3932,14 @@ relationship it was sent under.
 Whatever the domain says, a request carries at most 8 relationships, 100
 rows per relationship and 20 fields per row (a lower C<max_items> wins).
 Child values are JSON scalars under the same byte limits as root values, and
-a child C<date> field takes C<YYYY-MM-DD> or null as at the root. The core
-also bounds the whole compiled graph: on SQLite 100 rows of 20 fields exceed
-it, and the insert is refused with C<invalid_graph> before anything is
-written.
+a child C<date> field takes C<YYYY-MM-DD> or null as at the root. These are
+the API's ceilings, published as C<maxItems> and C<maxProperties>; they do
+not promise that every request within them fits. On SQLite the core also
+bounds the whole compiled graph (10000 lowered nodes and 131072 bytes) and
+refuses with C<invalid_graph> (HTTP 422, C<details.maximum>) before anything
+is written: 100 rows of 20 fields exceed it, and so can 100 rows of 10 fields
+for a wide child with a declared reference, or 100 rows of one 500-character
+text field. PostgreSQL has no such bound here.
 
 Each refusal carries C<details.issue>, which L<Selecto::API> publishes. The
 issue names are the same in every Selecto runtime; the code and status are
@@ -3981,9 +4041,49 @@ C<database_unique_violation> keeps its scalar status (also 422).
 For scalar and nested writes alike, such a refusal names no table, relation
 or constraint: C<details> holds the C<constraint> kind (C<check>, C<unique>,
 C<not_null> or C<foreign_key>) and a C<field> or C<fields> only when each is
-a public field of the root domain or of an admitted child domain. The
-adapters read the kind from the SQLSTATE (PostgreSQL) or from the start of
-SQLite's own message, never from text a written value could supply.
+a declared public field of the domain that owns the failing row: the root
+domain, or the child domain of the relationship the row was sent under. A
+column a domain does not declare, or declares internal or hidden, is never
+named. When the database does not say which table failed (a unique key on
+PostgreSQL), a name is given only if every domain the insert wrote declares
+it public. On PostgreSQL the SQLSTATE decides the kind whenever the driver
+reports one, and a state outside class 23 is never a constraint kind; only
+without a SQLSTATE is the start of the server's primary message read. On
+SQLite the kind is read from the fixed start of SQLite's own message, which
+carries no written value.
+
+=head2 Limits: rows the core cannot govern
+
+Every admitted relationship has a C<max_items>, so it is a collection rule,
+and the core runs every row of a nested insert (root and children) through
+its stored-rule path. That path refuses rows that a scalar insert into the
+same domain accepts:
+
+=over 4
+
+=item * any assigned field declared other than C<integer>, C<decimal>,
+C<string>, C<text>, C<boolean> or C<date> (C<utc_datetime>,
+C<naive_datetime>, C<float>, C<json>, C<uuid>), including host-bound
+C<created_at> and C<modified_at> stamps: a root or child that stamps its rows
+this way cannot take nested inserts at all, even with an empty list;
+
+=item * on PostgreSQL, a column whose physical type is not the plain
+counterpart of its declared type (an enum or C<CHAR(n)> declared C<string>,
+C<DOUBLE PRECISION> declared C<decimal>, C<INTEGER> declared C<string>);
+
+=item * a root or child table with any trigger;
+
+=item * values the scalar insert coerces: C<1.5> or C<"seven"> for an
+integer, C<"true"> or C<"yes"> for a boolean, C<"NaN"> for a decimal.
+
+=back
+
+The answer is C<required_data_rule_pending> (HTTP 422) with
+C<details.issue> C<nested_rule_storage_unsupported>, C<details.field> naming
+the relationship and C<details.index> the row (both absent for the root
+row), and C<details.fields> the row's fields that caused it when the core
+names them and each is a declared public field of that row's domain. Nothing
+is written.
 
 =head1 ERRORS
 
