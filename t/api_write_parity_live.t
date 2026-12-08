@@ -83,8 +83,8 @@ my $missing_database_field = eval {
 is $missing_database_field->code, 'database_not_null_violation',
     'live PostgreSQL not-null failure retains its public error code';
 is_deeply $missing_database_field->details,
-    {constraint => 'not_null', field => 'name', relation => 'records'},
-    'live not-null failure reports field and relation without row values';
+    {constraint => 'not_null', field => 'name'},
+    'live not-null failure reports the public field, no relation and no row values';
 $dbh->do('ALTER TABLE records ADD FOREIGN KEY (tenant_id) REFERENCES records(id) NOT VALID');
 $dbh->do(q{ALTER TABLE records ADD CHECK (name <> 'invalid')});
 my $missing_reference = eval {

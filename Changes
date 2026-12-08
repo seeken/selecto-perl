@@ -25,7 +25,12 @@ Revision history for Selecto
       operation_forbidden to 403. A child's tenant that cannot come from
       the trusted context is 403 missing_tenant_scope. On a tenant-scoped
       write, every root or child reference the domain declares must name
-      its tenant field (foreign_key_tenant_scope_undeclared). A
+      its tenant field (foreign_key_tenant_scope_undeclared). A database
+      constraint refusal from the write handler (scalar or nested) now names
+      no table, relation or constraint, and a field only when it is public;
+      PostgreSQL decides the constraint kind by its integrity SQLSTATE and
+      reads names only from the server's primary message, so a written value
+      can no longer make a CHECK or UNIQUE failure look like a NOT NULL one. A
       relationship that is not admitted is refused exactly as an unknown
       field and is not published. describe_openapi lists the admitted ones
       under SelectoWrite assignments. Public error details now keep issue,

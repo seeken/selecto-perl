@@ -163,13 +163,76 @@ sub write ( $self, $engine, $body, $params = {} ) {
     $engine = $self->_engine_with_limits($engine);
 
     # A nested insert answers as a scalar insert of its root row.
-    my $result =
-      blessed($command) && $command->isa('Selecto::Write::Graph')
-      ? $engine->execute_graph($command)->root
-      : $engine->execute_write($command);
+    my $graph = blessed($command) && $command->isa('Selecto::Write::Graph');
+    my $result;
+    my $ok = eval {
+        $result =
+          $graph
+          ? $engine->execute_graph($command)->root
+          : $engine->execute_write($command);
+        1;
+    };
+    die _constraint_refusal( $@, $engine->domain, $graph ) unless $ok;
     return Selecto::API::ResponsePolicy->bind_limits(
         $result->to_hash,
         $self->limits->intersect( $engine->limits )
+    );
+}
+
+# A broken database constraint names no table, relation or constraint, and
+# a field only when the caller could already see it: a public field of the
+# root domain or, for a nested insert, of an admitted child domain. The code
+# is the adapter's (database_check_violation and the others).
+my %CONSTRAINT_KIND = (
+    database_check_violation       => 'check',
+    database_unique_violation      => 'unique',
+    database_not_null_violation    => 'not_null',
+    database_foreign_key_violation => 'foreign_key',
+);
+
+sub _constraint_refusal ( $error, $domain, $graph ) {
+    return $error
+      unless blessed($error)
+      && $error->isa('Selecto::Error')
+      && $CONSTRAINT_KIND{ $error->code // '' };
+    my %public;
+    if ($graph) {
+        require Selecto::API::NestedInsert;
+        my $admitted = Selecto::API::NestedInsert->admitted($domain);
+        for my $info ( values %$admitted ) {
+            $public{$_} = 1 for keys %{ $info->{fields} }, keys %{ $info->{public} };
+        }
+    }
+    my $visible = sub ($name) {
+        return 0 unless defined($name) && !ref($name);
+        return 1 if $public{$name};
+        return eval { $domain->field_is_public($name) } ? 1 : 0;
+    };
+    my $code    = $error->code;
+    my $details = $error->details;
+    my %public_details = ( constraint => $CONSTRAINT_KIND{$code} );
+    my $field = $details->{field};
+    $field = undef unless $visible->($field);
+    $public_details{field} = "$field" if defined $field;
+    my $fields = $details->{fields};
+    $public_details{fields} = [ map {"$_"} @$fields ]
+      if ref($fields) eq 'ARRAY'
+      && @$fields
+      && !grep { !$visible->($_) } @$fields;
+    my %message = (
+        database_check_violation =>
+          'A database validation constraint was not satisfied.',
+        database_unique_violation => 'A value conflicts with an existing record.',
+        database_not_null_violation => defined($field)
+        ? "Required field $field was not provided."
+        : 'A required field was not provided.',
+        database_foreign_key_violation =>
+          'A referenced record does not exist or is not available.',
+    );
+    return Selecto::Error->new(
+        code    => $code,
+        message => $message{$code},
+        details => \%public_details,
     );
 }
 
@@ -3759,7 +3822,11 @@ least one). The root insert must be enabled, the name must not be a root
 field, and the relationship must not be C<host_persisted>, declare a
 C<client_identity>, or declare only C<write.modes> other than C<append_only>
 and C<full_set>. Any other name is refused exactly as an unknown field
-(C<unknown_field>), whether or not the domain declares it.
+(C<unknown_field>), whether or not the domain declares it. A relationship
+named like a root field is never admitted: the key stays that field, with
+the scalar answers it always had. (With children in the same request the
+core reads such a key as its relationship and refuses the insert, writing
+nothing; give the relationship another name.)
 
 Whatever the domain says, a request carries at most 8 relationships, 100
 rows per relationship and 20 fields per row (a lower C<max_items> wins).
@@ -3865,6 +3932,13 @@ the whole insert and answers as the same failure on a scalar insert:
 C<database_check_violation>, C<database_not_null_violation> and
 C<database_foreign_key_violation> are HTTP 422, and
 C<database_unique_violation> keeps its scalar status (also 422).
+
+For scalar and nested writes alike, such a refusal names no table, relation
+or constraint: C<details> holds the C<constraint> kind (C<check>, C<unique>,
+C<not_null> or C<foreign_key>) and a C<field> or C<fields> only when each is
+a public field of the root domain or of an admitted child domain. The
+adapters read the kind from the SQLSTATE (PostgreSQL) or from the start of
+SQLite's own message, never from text a written value could supply.
 
 =head1 ERRORS
 

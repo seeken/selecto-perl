@@ -24,8 +24,11 @@ sub normalize_error {
     # flow. DBI driver failures are strings and retain the normal refusal map.
     return $error if defined( blessed($error) );
     my $text = "$error";
+    # SQLite's message is matched only at its start (after DBI's own
+    # prefix), so no value in the statement can choose the kind.
+    my $prefix = qr/\A(?:DBD::SQLite::\w+ \w+ failed: )?/;
     if ( $text =~
-/UNIQUE constraint failed: ([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*(?:, [A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)*)/
+/${prefix}UNIQUE constraint failed: ([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*(?:, [A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)*)/
       )
     {
         my @fields = map { s/.*\.//r } split /, /, $1;
@@ -37,7 +40,7 @@ sub normalize_error {
     # handle need not have. SQLite's own fixed prefix names the kind; the
     # rest of its text (the expression or column) never reaches the caller.
     if ( $text =~
-/\bNOT NULL constraint failed: ([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)/
+/${prefix}NOT NULL constraint failed: ([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)/
       )
     {
         return Selecto::Error->new(
@@ -51,12 +54,12 @@ sub normalize_error {
         code    => 'database_foreign_key_violation',
         message => 'A referenced record does not exist or is not available.',
         details => { constraint => 'foreign_key' },
-    ) if $text =~ /\bFOREIGN KEY constraint failed\b/;
+    ) if $text =~ /${prefix}FOREIGN KEY constraint failed\b/;
     return Selecto::Error->new(
         code    => 'database_check_violation',
         message => 'A database validation constraint was not satisfied.',
         details => { constraint => 'check' },
-    ) if $text =~ /\bCHECK constraint failed\b/;
+    ) if $text =~ /${prefix}CHECK constraint failed\b/;
     return $self->SUPER::normalize_error($error);
 }
 

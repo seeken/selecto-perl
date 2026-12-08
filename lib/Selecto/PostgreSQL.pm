@@ -741,13 +741,24 @@ sub normalize_error {
       if $state eq ''
       && $text =~
 /\ADBD::Pg::\w+ \w+ failed: ERROR:\s+canceling statement due to (?:user request|statement timeout)\b/;
-    if (   $state eq '23502'
-        || $text =~
-        /null value in column "[^"]+"[^\n]*violates not-null constraint/i )
+    # An integrity SQLSTATE (class 23) decides the kind. Otherwise only the
+    # server's primary
+    # message (the first line, after DBI's prefix) is read: values appear
+    # only in DETAIL lines, so no value can choose the kind or a name.
+    my ($primary) = $text =~ /\A(?:DBD::Pg::\w+ \w+ failed: )?(?:ERROR:\s+)?([^\n]*)/;
+    $primary //= '';
+    my $kind = sub {
+        my ( $sqlstate, $pattern ) = @_;
+        return $state eq $sqlstate ? 1 : 0 if $state =~ /\A23[0-9A-Z]{3}\z/;
+        return $primary =~ $pattern ? 1 : 0;
+    };
+    if ( $kind->( '23502',
+        qr/\Anull value in column "[^"]+"[^\n]*violates not-null constraint/i ) )
     {
         my ($field) =
-          $text =~ /null value in column "([A-Za-z_][A-Za-z0-9_]*)"/i;
-        my ($relation) = $text =~ /relation "([A-Za-z_][A-Za-z0-9_]*)"/i;
+          $primary =~ /\Anull value in column "([A-Za-z_][A-Za-z0-9_]*)"/i;
+        my ($relation) =
+          $primary =~ /\Anull value in column "[^"]+" of relation "([A-Za-z_][A-Za-z0-9_]*)"/i;
         my %details = ( constraint => 'not_null' );
         $details{field}    = $field    if defined $field;
         $details{relation} = $relation if defined $relation;
@@ -759,18 +770,17 @@ sub normalize_error {
             details => \%details,
         );
     }
-    if (   $state eq '23505'
-        || $text =~ /duplicate key value violates unique constraint/i )
-    {
+    if ( $kind->( '23505', qr/\Aduplicate key value violates unique constraint/i ) ) {
+        # DETAIL starts "Key (columns)=(values)": the columns come first.
         my ($field_list) = $text =~
-/Key \(([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\)=/i;
+/^DETAIL:\s+Key \(([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\)=/im;
         my @fields =
           defined($field_list) ? split( /\s*,\s*/, $field_list ) : ();
         my ($key) =
-          $text =~ /violates unique constraint "([A-Za-z_][A-Za-z0-9_]*)"/;
+          $primary =~ /violates unique constraint "([A-Za-z_][A-Za-z0-9_]*)"/;
         return $self->_unique_violation( \@fields, $key );
     }
-    if ( $state eq '23503' || $text =~ /violates foreign key constraint/i ) {
+    if ( $kind->( '23503', qr/violates foreign key constraint/i ) ) {
         return Selecto::Error->new(
             code    => 'database_foreign_key_violation',
             message =>
@@ -778,7 +788,7 @@ sub normalize_error {
             details => { constraint => 'foreign_key' },
         );
     }
-    if ( $state eq '23514' || $text =~ /violates check constraint/i ) {
+    if ( $kind->( '23514', qr/violates check constraint/i ) ) {
         return Selecto::Error->new(
             code    => 'database_check_violation',
             message => 'A database validation constraint was not satisfied.',

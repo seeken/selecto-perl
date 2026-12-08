@@ -15,13 +15,15 @@ use Storable     qw(dclone);
 use Selecto;
 use Selecto::API                ();
 use Selecto::API::EngineHandler ();
+use Selecto::API::NestedInsert ();
 use Selecto::Domain             ();
 use Selecto::Engine             ();
 use Selecto::Expression         ();
 
 my $T = JSON::PP::true;
-my @SIDE = ( qw(shared unbounded single frozen closed), map { "lane$_" } 1 .. 9 );
-my @TABLES = ( qw(ni_equipment ni_work_orders ni_steps ni_readings ni_boards ni_pins),
+my @SIDE = ( qw(shared unbounded single frozen closed noinsert enabled collide),
+    map { "lane$_" } 1 .. 9 );
+my @TABLES = ( qw(ni_equipment ni_work_orders ni_steps ni_readings ni_boards ni_pins ni_vault),
     map { "ni_$_" } @SIDE );
 
 sub _ddl {
@@ -42,6 +44,8 @@ sub _ddl {
           . ' work_order_id INTEGER NOT NULL REFERENCES ni_work_orders(id), '
           . join( ', ', @readings ) . ')',
         "CREATE ${temp}TABLE ni_boards (id $id, title TEXT NOT NULL)",
+        "CREATE ${temp}TABLE ni_vault (id $id, label TEXT NOT NULL, memo TEXT,"
+          . " serial TEXT UNIQUE DEFAULT 'same')",
         "CREATE ${temp}TABLE ni_pins (id $id, tenant_id TEXT, board_id INTEGER NOT NULL"
           . ' REFERENCES ni_boards(id), label TEXT)',
         map { "CREATE ${temp}TABLE ni_$_ (id $id, tenant_id TEXT NOT NULL,"
@@ -173,6 +177,14 @@ sub orders_domain {
                     allowed_ops => ['update'] },
                 closed    => { %rel, domain => side_domain('closed'), max_items => 3,
                     writable => JSON::PP::false },
+                # The child domain itself does not allow insert.
+                noinsert  => { %rel, max_items => 3, domain => {
+                    %{ side_domain('noinsert') },
+                    writes => { %{ side_domain('noinsert')->{writes} },
+                        operations => { update => { enabled => $T } } } } },
+                # enabled stands for writable, as the core reads it.
+                enabled   => { ( map { ( $_ => $rel{$_} ) } grep { $_ ne 'writable' } keys %rel ),
+                    enabled => $T, domain => side_domain('enabled'), max_items => 2 },
             },
         },
     };
@@ -523,7 +535,7 @@ sub run {
         my ( $unknown_status, $unknown ) = $http->( $insert->( { nosuch => [ { position => 1 } ] } ) );
         my $unknown_error = _error( sub { $handler->write( $engine, $insert->( { nosuch => [ { position => 1 } ] } ) ) } );
         is( $unknown_status, 422, 'an unknown field is 422' );
-        for my $name (qw(shared unbounded single frozen closed)) {
+        for my $name (qw(shared unbounded single frozen closed noinsert)) {
             my $body = $insert->( { $name => [ { position => 1 } ] } );
             my ( $status, $response ) = $http->($body);
             is( $status, $unknown_status, "$name: same status" );
@@ -585,11 +597,153 @@ sub run {
         is_deeply( _snapshot($dbh), $before, 'nothing written' );
     };
 
+    _case "$kind: a relationship declared enabled (not writable) is accepted end to end" => sub {
+        my $result = $accept->( $engine, $insert->( { reference => 'WO-enabled',
+            steps => [ { position => 1 } ], enabled => [ { position => 7 }, { position => 8 } ] } ) );
+        is( $result->{affected_rows}, 1, 'accepted' );
+        my $rows = $dbh->selectall_arrayref(
+            q{SELECT e.tenant_id, e.position FROM ni_enabled e JOIN ni_work_orders w ON w.id = e.work_order_id
+              WHERE w.reference = 'WO-enabled' ORDER BY e.position});
+        is_deeply( $rows, [ [ 'A', 7 ], [ 'A', 8 ] ], 'its child rows are stored' );
+    };
+
+    _case "$kind: a root field of the same name as a relationship stays the field" => sub {
+        my $variant = dclone($raw);
+        $variant->{writes}{relationships}{priority} = { writable => $T, cardinality => 'many',
+            ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id',
+            max_items => 3, domain => side_domain('collide') };
+        $variant->{writes}{relationships}{steps}{min_items} = 0;    # a root alone may be inserted
+        my $collide = eval { Selecto::Domain->parse($variant) };
+        if ( !$collide ) {
+            pass( 'the domain refuses a relationship named like a root field: ' . ( blessed($@) ? $@->code : $@ ) );
+            return;
+        }
+        my $on = Selecto::Engine->new( domain => $collide, adapter => $adapter, scope => { tenant => 'A' } );
+        is_deeply( Selecto::API::NestedInsert->admitted($collide)->{priority}, undef, 'not admitted' );
+        my $before = _snapshot($dbh);
+        my $error = _error( sub { $handler->write( $on,
+            $insert->( { steps => [ { position => 1 } ], priority => [ { position => 1 } ] } ) ) } );
+        is( $error && $error->code, 'invalid_api_write', 'an array on the field is the scalar refusal' );
+        is( $error && $error->message, 'assignment priority must be a JSON scalar', 'with the scalar message' );
+        ok( !exists $error->details->{issue}, 'no nested issue' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+        my $result = $accept->( $on, $insert->( { reference => 'WO-collide', priority => 4 } ) );
+        my ($priority) = $dbh->selectrow_array(q{SELECT priority FROM ni_work_orders WHERE reference = 'WO-collide'});
+        is( $priority, 4, 'a scalar insert stores the value in the field' );
+
+        # With children the core reads the key as its relationship and
+        # refuses the whole insert (a core limitation, reported): a refusal
+        # that writes nothing, never a 500 or a partial write.
+        $before = _snapshot($dbh);
+        $error = _error( sub { $handler->write( $on, $insert->( { reference => 'WO-collide-2',
+            priority => 4, steps => [ { position => 1 } ] } ) ) } );
+        ok( $error, 'with children: refused by the core' );
+        is( Selecto::API::error_status( $error && $error->code ), 422, 'as a 422' );
+        is_deeply( _snapshot($dbh), $before, 'writing nothing' );
+        my $api2 = Selecto::API->new( domain => $collide, base_path => '/api' );
+        $handler->describe_openapi($api2);
+        my $props = $api2->openapi_document->{components}{schemas}{SelectoWrite}{properties}{assignments}{properties};
+        ok( !( $props->{priority} && ( $props->{priority}{type} // '' ) eq 'array' ),
+            'the relationship is not published' );
+    };
+
+    # Scalar answers for keys that are not admitted relationships are the
+    # same as for the domain without any relationship.
+    _case "$kind: keys that are not admitted relationships answer exactly as before" => sub {
+        my $plain_raw = dclone($raw);
+        delete $plain_raw->{writes}{relationships};
+        my $plain = Selecto::Engine->new( domain => Selecto::Domain->parse($plain_raw),
+            adapter => $adapter, scope => { tenant => 'A' } );
+        my $before = _snapshot($dbh);
+        for my $values ( { priority => { nested => 1 } }, { priority => [ 1, 2 ] },
+            { priority => [ { position => 1 } ] }, { nosuch => [ { position => 1 } ] },
+            ( map { +{ $_ => [ { position => 1 } ] } } qw(shared closed noinsert frozen) ) )
+        {
+            my $label = join ',', keys %$values;
+            my $now  = _error( sub { $handler->write( $engine, $insert->($values) ) } );
+            my $then = _error( sub { $handler->write( $plain, $insert->($values) ) } );
+            ok( $now && $then, "$label: refused" ) or next;
+            is( $now->code, $then->code, "$label: same code" );
+            is( $now->message, $then->message, "$label: same message" );
+            is_deeply( $now->details, $then->details, "$label: same details" );
+            is( Selecto::API::error_status( $now->code ), Selecto::API::error_status( $then->code ),
+                "$label: same status" );
+        }
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+    };
+
+    _case "$kind: constraint refusals name no table, constraint or hidden field" => sub {
+        my $vault = sub {
+            my (%column) = @_;
+            return Selecto::Domain->parse( {
+                schema_version => 1, domain_version => '1.0.0', name => 'Vault',
+                source => _relation( 'ni_vault', id => 'integer',
+                    label => $column{label} // 'string', memo => 'string',
+                    serial => { type => 'string', internal => $T } ),
+                schemas => {}, joins => {},
+                writes => { operations => { insert => { enabled => $T } },
+                    fields => { memo => { insertable => $T },
+                        ( $column{label} ? () : ( label => { insertable => $T } ) ) } },
+            } );
+        };
+        my $public = Selecto::Engine->new( domain => $vault->(), adapter => $adapter );
+        my $hidden = Selecto::Engine->new( domain => $vault->( label => { type => 'string', internal => $T } ),
+            adapter => $adapter );
+        my $leak = qr/ni_vault|serial|_key\b|_check\b|_pkey|constraint failed|violates/i;
+        my $check = sub {
+            my ( $name, $error, $code, $details, $message ) = @_;
+            is( $error && $error->code, $code, "$name: $code" ) or return;
+            is_deeply( $error->details, $details, "$name: details" );
+            is( $error->message, $message, "$name: message" );
+            unlike( JSON::PP->new->canonical->encode( { m => $error->message, d => $error->details } ),
+                $leak, "$name: no table, constraint or hidden name" );
+        };
+        $check->( 'a public NOT NULL field',
+            _error( sub { $handler->write( $public, { operation => 'insert', assignments => { memo => 'm' } } ) } ),
+            'database_not_null_violation', { constraint => 'not_null', field => 'label' },
+            'Required field label was not provided.' );
+        $check->( 'a hidden NOT NULL field',
+            _error( sub { $handler->write( $hidden, { operation => 'insert', assignments => { memo => 'm' } } ) } ),
+            'database_not_null_violation', { constraint => 'not_null' }, 'A required field was not provided.' );
+        ok( !_error( sub { $handler->write( $public,
+            { operation => 'insert', assignments => { label => 'a' } } ) } ), 'a first row' );
+        $check->( 'a hidden UNIQUE field',
+            _error( sub { $handler->write( $public, { operation => 'insert', assignments => { label => 'b' } } ) } ),
+            'database_unique_violation', { constraint => 'unique' }, 'A value conflicts with an existing record.' );
+        $dbh->do('DELETE FROM ni_vault');
+
+        # Nested: the CHECK of the second child.
+        my $error = _error( sub { $handler->write( $engine, $insert->( { reference => 'WO-leak',
+            steps => [ { position => 1 }, { position => -1 } ] } ) ) } );
+        is( $error && $error->code, 'database_check_violation', 'nested CHECK' );
+        is_deeply( $error && $error->details, { constraint => 'check' }, 'nested CHECK: kind only' );
+        unlike( JSON::PP->new->canonical->encode( { m => $error->message, d => $error->details } ),
+            qr/ni_steps|position_check|constraint failed|violates/i, 'nested CHECK: no names' );
+    };
+
+    _case "$kind: values that read like driver messages cannot choose the kind" => sub {
+        my $before = _snapshot($dbh);
+        for my $text ( 'NOT NULL constraint failed: ni_steps.secret',
+            'null value in column "secret" of relation "ni_steps" violates not-null constraint',
+            'FOREIGN KEY constraint failed', 'violates foreign key constraint "x"' )
+        {
+            my $error = _error( sub { $handler->write( $engine, $insert->( { reference => 'WO-steer',
+                steps => [ { position => 1, note => $text }, { position => -1, note => "$text 2" } ] } ) ) } );
+            is( $error && $error->code, 'database_check_violation', "a CHECK failure stays a CHECK: $text" );
+            is_deeply( $error && $error->details, { constraint => 'check' }, 'with no field' );
+        }
+        my $error = _error( sub { $handler->write( $engine, $insert->( { reference => 'WO-steer',
+            steps => [ { position => 1, note => 'CHECK constraint failed: x' },
+                { position => 2, note => 'CHECK constraint failed: x' } ] } ) ) } );
+        is( $error && $error->code, 'database_unique_violation', 'a UNIQUE failure stays UNIQUE' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+    };
+
     _case "$kind: OpenAPI publishes the admitted relationships only" => sub {
         $handler->describe_openapi($api);
         my $assignments = $api->openapi_document->{components}{schemas}{SelectoWrite}{properties}{assignments};
-        is_deeply( [ sort keys %{ $assignments->{properties} } ], [qw(readings steps)],
-            'steps and readings; never shared, unbounded, single, frozen or closed' );
+        is_deeply( [ sort keys %{ $assignments->{properties} } ], [qw(enabled readings steps)],
+            'steps, readings and enabled; never shared, unbounded, single, frozen, closed or noinsert' );
         my $steps = $assignments->{properties}{steps};
         is( $steps->{type}, 'array', 'an array' );
         is( $steps->{minItems}, 1, 'minItems' );
