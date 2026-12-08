@@ -260,8 +260,11 @@ sub _check_storage {
           && lc( $engine->domain->fields->{$_} ) !~
           /\A(?:integer|decimal|string|text|boolean|date)\z/
     } keys %fields;
+    # Only public fields are named: with debug_sql the typed details reach
+    # the response body.
     _pending( 'rule candidates require supported physical scalar types',
-        { reason => 'unsupported_type', rule_storage_fields => \@unsupported } )
+        { reason => 'unsupported_type', rule_storage_fields => [
+            grep { eval { $engine->domain->field_is_public($_) } } @unsupported ] } )
       if @unsupported;
     my %types = map { ( $_ => lc( $engine->domain->fields->{$_} ) ) }
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;

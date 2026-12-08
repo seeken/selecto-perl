@@ -91,6 +91,11 @@ Revision history for Selecto
       admitted relationship is nested_items_below_minimum instead of
       invalid_graph; constraint refusals drop hidden or undeclared names and
       the relation; and the SQLite and PostgreSQL classification changes.
+      A required_data_rule_pending refusal from the core's stored-rule
+      storage check (any engine caller, scalar or nested) now carries typed
+      details reason and rule_storage_fields (the public fields the check
+      refused). A public API body is unchanged unless the API has
+      debug_sql, which publishes typed details and so shows both keys.
     - Behaviour change on SQLite, writes: a broken CHECK, NOT NULL or
       FOREIGN KEY constraint was query_error (HTTP 422, details cause
       database_error). It is now database_check_violation,

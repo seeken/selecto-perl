@@ -992,6 +992,38 @@ sub run {
         is_deeply( _snapshot($dbh), $before, 'nothing written' );
     };
 
+    # A scalar storage refusal names only public fields in its typed details,
+    # which debug_sql publishes.
+    _case "$kind: a scalar storage refusal names no hidden field, even with debug_sql" => sub {
+        my $domain = Selecto::Domain->parse( {
+            schema_version => 1, domain_version => '1.0.0', name => 'Stamped vault',
+            domain_fingerprint => 'sha256:nested-insert-stamped-vault',
+            source => _relation( 'ni_vault', id => 'integer', label => 'integer',
+                memo => 'utc_datetime', serial => { type => 'utc_datetime', internal => $T } ),
+            schemas => {}, joins => {},
+            writes => { operations => { insert => { enabled => $T } },
+                fields => { label => { insertable => $T, rules => [ { gt => 0 } ] }, memo => { insertable => $T } },
+                host_bound_fields => { serial => { mode => 'created_at' } } },
+        } );
+        my $on   = Selecto::Engine->new( domain => $domain, adapter => $adapter );
+        my $body = { operation => 'insert', assignments => { label => 3, memo => '2026-12-08T00:00:00Z' } };
+        my $before = _snapshot($dbh);
+        my $error = _error( sub { $handler->write( $on, $body ) } );
+        is( $error && $error->code, 'required_data_rule_pending', 'refused by the storage check' );
+        is_deeply( $error && $error->details->{rule_storage_fields}, ['memo'], 'only the public field is named' );
+        my $debug = Selecto::API->new( domain => $domain, base_path => '/api', debug_sql => 1 );
+        my $response = $debug->request( { method => 'POST', path => '/api/write', body => $body },
+            { write => sub {
+                my $data = eval { $handler->write( $on, $_[0] ) };
+                return [ 'ok', $data ] unless $@;
+                my $e = $@;
+                return [ 'error', { code => $e->code, message => $e->message, details => $e->details } ];
+            } } );
+        unlike( $response->{body}, qr/serial/, 'debug_sql: the hidden host-bound field is not named' );
+        like( $response->{body}, qr/"memo"/, 'debug_sql: the public field is' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+    };
+
     _case "$kind: values that read like driver messages cannot choose the kind" => sub {
         my $before = _snapshot($dbh);
         for my $text ( 'NOT NULL constraint failed: ni_steps.secret',
@@ -1037,6 +1069,7 @@ sub run {
                 steps => [ { position => 'x violates check constraint "c"' } ] } ) ) } );
             ok( $nested && $nested->code !~ /\Adatabase_/, 'nested: a conversion error stays ordinary' )
               or diag( $nested && $nested->code );
+
         }
         is_deeply( _snapshot($dbh), $before, 'nothing written' );
     };
