@@ -906,11 +906,18 @@ sub _admit_graph {
         }
         %names = () if $command->operation eq 'delete';
 
-        # A relationship named like a field of this row never replaces the
-        # field's value in the candidate: the key belongs to the field.
-        delete @names{ grep { exists $engine->domain->fields->{$_} } keys %names };
         for my $name ( sort keys %names ) {
             my $edge = $relationships->{$name};
+
+            # A relationship named like a field of this row: the key in the
+            # candidate belongs to the field. A graph that sends rows through
+            # such a relationship cannot be governed under that key, so it is
+            # refused; one that sends none still has its collection (stored
+            # rows, or none) checked below, without replacing the field.
+            my $collides = exists $engine->domain->fields->{$name};
+            _pending('a relationship named like a field of its row cannot carry graph rows')
+              if $collides
+              && ( @{ $children{$id}{$name} // [] } || $sets{$id}{$name} );
             _pending('host-persisted relationship rules must be evaluated via evaluate_host_candidate')
               if _is_host_persisted($edge);
             _pending('collection rules require an authored child domain')
@@ -1058,7 +1065,7 @@ sub _admit_graph {
                 $flag_rows = [map { +{%$_, $child_key => 0} } @$final];
             }
             Selecto::Write::Policy->collection($edge, $flag_rows, $domain);
-            $candidate->{$name} = $final;
+            $candidate->{$name} = $final unless $collides;
         }
         my ( $normalized, $result ) = $class->_normalize( $engine, $command, $candidate,
             $contexts->{$id}{rule_input} );

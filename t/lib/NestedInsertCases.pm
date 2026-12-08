@@ -743,6 +743,51 @@ sub run {
             'the relationship is not published' );
     };
 
+    # The core: a hand-built graph that sends rows through a relationship
+    # named like a root field is refused (it cannot be governed under that
+    # key), and a graph that sends none still meets that relationship's
+    # collection bounds.
+    _case "$kind: native graph rows through a relationship named like a root field" => sub {
+        require Selecto::Write;
+        my $variant = dclone($raw);
+        $variant->{writes}{relationships}{priority} = { writable => $T, cardinality => 'many',
+            ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id',
+            max_items => 3, unique_by => [ ['position'] ], domain => side_domain('collide') };
+        $variant->{writes}{relationships}{steps}{min_items} = 0;
+        my $on = Selecto::Engine->new( domain => Selecto::Domain->parse($variant),
+            adapter => $adapter, scope => { tenant => 'A' } );
+        my $graph = sub {
+            my ( $root, @children ) = @_;
+            return Selecto::Write::Graph->new( nodes => [
+                { id => 'root', command => Selecto::Write::Command->new( operation => 'insert',
+                    relation => 'ni_work_orders', assignments => $root, expected_count => 1 ) },
+                map { +{ id => "c$_", command => Selecto::Write::Command->new( operation => 'insert',
+                        relation => 'ni_collide', assignments => $children[$_], expected_count => 1 ),
+                    bindings => [ { from => 'root', key => 'id', field => 'work_order_id' } ] } } 0 .. $#children,
+            ] );
+        };
+        for my $case (
+            [ 'four rows over max_items 3', map { +{ position => $_ } } 1 .. 4 ],
+            [ 'two rows breaking unique_by', { position => 1 }, { position => 1 } ],
+            [ 'two valid rows', { position => 1 }, { position => 2 } ],
+          )
+        {
+            my ( $name, @rows ) = @$case;
+            my $before = _snapshot($dbh);
+            ok( _error( sub { $on->execute_graph( $graph->( { reference => "N-$name", priority => 2 }, @rows ) ) } ),
+                "$name: refused" );
+            is_deeply( _snapshot($dbh), $before, "$name: nothing written" );
+        }
+        my $bounded = dclone($variant);
+        $bounded->{writes}{relationships}{priority}{min_items} = 2;
+        my $min = Selecto::Engine->new( domain => Selecto::Domain->parse($bounded),
+            adapter => $adapter, scope => { tenant => 'A' } );
+        my $before = _snapshot($dbh);
+        ok( _error( sub { $min->execute_graph( $graph->( { reference => 'N-min', priority => 2 } ) ) } ),
+            'a graph without rows still meets min_items' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
+    };
+
     _case "$kind: several relationships over one child table each govern their own rows" => sub {
         my $variant = dclone($raw);
         my $narrow = steps_domain();
