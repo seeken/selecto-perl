@@ -957,9 +957,10 @@ sub run {
             qr/ni_steps|position_check|constraint failed|violates/i, 'nested CHECK: no names' );
     };
 
-    # The core's stored-rule storage check refuses some rows the scalar
-    # insert accepts; the refusal says which relationship, row and public
-    # field it is about.
+    # The core's stored-rule storage check refuses a row whose field a rule
+    # reads and that it cannot type (here utc_datetime); the refusal says
+    # which relationship, row and public field it is about. Without the
+    # rule the row is stored (t/lib/NestedLiftCases.pm).
     _case "$kind: a row the core cannot govern names its relationship, row and field" => sub {
         my $slips = sub {
             my (%label) = @_;
@@ -974,6 +975,10 @@ sub run {
                     writes => { operations => { insert => { enabled => $T } },
                         fields => { position => { insertable => $T }, label => { insertable => $T } },
                         scope => $SCOPE },
+                    rules => { schema => 'selecto.data_rules.v1', normalizers => {},
+                        definitions => { present => { version => 1, test => { op => 'presence.required' } } },
+                        bindings => { present => { subject => { scope => 'candidate', path => ['label'] },
+                            rule => { id => 'present', version => 1 } } } },
                 } };
             return Selecto::Engine->new( domain => Selecto::Domain->parse($variant), adapter => $adapter,
                 scope => { tenant => 'A' } );

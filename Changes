@@ -51,25 +51,29 @@ Revision history for Selecto
       its tenant field (foreign_key_tenant_scope_undeclared).
       Limits of this release: the core governs every row of a nested insert
       through its stored-rule path (a relationship with max_items is a
-      collection rule), which refuses rows a scalar insert accepts, with
-      required_data_rule_pending (422) and issue
+      collection rule). That path type-checks only what governs a row; any
+      other field is stored as a scalar insert stores it (any declared type,
+      physical column type, host-bound created_at/modified_at stamp or
+      coerced value; a value PostgreSQL cannot convert is query_error, as
+      for the scalar insert). It still refuses rows a scalar insert accepts,
+      with required_data_rule_pending (422) and issue
       nested_rule_storage_unsupported (an issue name specific to the Perl
-      runtime), naming the relationship (field), the
-      row (index) and, when they are public, the fields: any assigned root
-      or child field declared other than integer, decimal, string, text,
-      boolean or date (utc_datetime, naive_datetime, float, json, uuid),
-      including host-bound created_at/modified_at stamps, so a root that
-      stamps its rows this way cannot take nested inserts at all, and a
-      child that does refuses every row sent to it (an empty list for it is
-      accepted); a column whose physical type is not the plain counterpart
-      of its declared type (on PostgreSQL an enum or CHAR(n) declared
-      string, DOUBLE PRECISION declared decimal, INTEGER declared string; on
-      SQLite REAL declared decimal and INTEGER declared string); a root
-      table with any trigger, or a child table with one when rows are sent
-      to it; and values the scalar insert coerces
-      (1.5 or "seven" for an integer, "yes" for a boolean, "NaN" for a
-      decimal). On SQLite the core's graph budget (10000 lowered nodes,
-      131072 bytes) refuses some nested inserts inside the published
+      runtime), naming the relationship (field), the row (index) and, when
+      they are public, the fields. Every assigned field is checked for a row
+      whose domain has insert rules only at the input stage, and for a row
+      below an ancestor whose rules read a relationship or a whole row. The
+      ownership key, identity_fields, unique_by fields and the parent_key of
+      the row's own relationships are refused when declared other than
+      integer, decimal, string, text, boolean or date, stored in a column
+      whose physical type is not the plain counterpart (on PostgreSQL an
+      enum or CHAR(n) declared string, DOUBLE PRECISION declared decimal,
+      INTEGER declared string; on SQLite REAL declared decimal and INTEGER
+      declared string), or sent as a value the scalar insert coerces (1.5,
+      " 7 " or "seven" for an integer, "yes" for a boolean, "NaN" for a
+      decimal). A root table with any trigger is refused, and so is a child
+      table with one when rows are sent to it. Core graph update, upsert and
+      delete nodes are checked in full, as before. On SQLite the core's
+      graph budget (10000 lowered nodes, 131072 bytes) refuses some nested inserts inside the published
       ceilings with invalid_graph (422): 100 rows of 20 fields; 100 rows of
       10 fields for a wide child with a declared reference; 100 rows of one
       500-character text field. The published maxItems 100 and

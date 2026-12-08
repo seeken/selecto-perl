@@ -238,8 +238,11 @@ sub rows {
     ];
 }
 
+# $read, when given, is the set of this row's fields that its stored-rule
+# governance reads (_graph_read_set); an assigned field outside it is not
+# checked. The table-level checks (triggers, rules, isolation) always run.
 sub _check_storage {
-    my ( $engine, $command, $bound_fields ) = @_;
+    my ( $engine, $command, $bound_fields, $read ) = @_;
     return unless $engine->adapter->name eq 'sqlite' || $engine->adapter->name eq 'postgresql';
     if ($engine->adapter->name eq 'postgresql'
         && __PACKAGE__->has_stored_rules($engine->domain, $command->operation)) {
@@ -247,7 +250,8 @@ sub _check_storage {
         _pending('PostgreSQL rule candidates require READ COMMITTED for fresh protected hydration')
             unless $isolation eq 'read committed';
     }
-    my %fields = map { ( $_ => 1 ) } keys %{ $command->assignments },
+    my %fields = map { ( $_ => 1 ) }
+      ( grep { !$read || $read->{$_} } keys %{ $command->assignments } ),
       @{ $bound_fields // [] };
     if ( my $rules = $engine->domain->rules ) {
         for my $stage (qw(input candidate transaction evidence)) {
@@ -558,8 +562,11 @@ sub _complete_rows {
     return 1;
 }
 
+# Fields outside $read (when given) are unwrapped but not converted or
+# refused: nothing in the stored-rule path reads them, and the write itself
+# admits their values as it does for a scalar insert.
 sub _typed_subject {
-    my ( $engine, $subject ) = @_;
+    my ( $engine, $subject, $read ) = @_;
     my %values = %$subject;
     for my $field ( keys %values ) {
         my $value = $values{$field};
@@ -570,6 +577,7 @@ sub _typed_subject {
         $values{$field} = $value;
         next
           unless defined($value) && exists( $engine->domain->fields->{$field} );
+        next if $read && !$read->{$field};
         my $type = lc( $engine->domain->fields->{$field} // '' );
         if ( $type eq 'integer' ) {
             _pending('integer candidate requires a bounded exact stored scalar')
@@ -674,7 +682,7 @@ sub _stored_values {
     my $rules = $engine->domain->rules;
     my $project = sub {
         my ($subject) = @_;
-        $subject = _typed_subject( $engine, $subject );
+        $subject = _typed_subject( $engine, $subject, $options{read} );
         $subject = $engine->adapter->rule_project_subject( $command, $subject )
           if $options{native_projection}
           && $engine->adapter->can('rule_project_subject');
@@ -709,17 +717,19 @@ sub _stored_values {
 }
 
 sub _normalize {
-    my ( $class, $engine, $command, $values ) = @_;
+    my ( $class, $engine, $command, $values, $input, %options ) = @_;
+    my $read  = $options{read};
     my $rules = $engine->domain->rules;
-    return ( $command, _typed_subject( $engine, $values ) ) unless $rules;
+    return ( $command, _typed_subject( $engine, $values, $read ) ) unless $rules;
     my $before = Selecto::DataRules::_copy_plain( $values, $engine->limits,
         'evaluation_limit', 'rule subject' );
     ($values) = $class->_stored_values( $engine, $command, $values,
-        native_projection => 1, authoritative_transaction => 1 );
+        native_projection => 1, authoritative_transaction => 1,
+        read => $read );
     my $normalized = $class->_normalized_command( $engine, $command,
         $before, $values );
     my $assignments = $normalized->assignments;
-    _check_storage( $engine, $normalized )
+    _check_storage( $engine, $normalized, undef, $read )
       unless $normalized->operation eq 'update' && !keys %$assignments;
     return ( $normalized, $values );
 }
@@ -833,6 +843,68 @@ sub _key {
     );
 }
 
+# The fields of one graph row that its stored-rule governance reads, or
+# undef for every field (the check a scalar write under stored rules gets).
+# Only a row inserted from the request is narrowed, and only when its own
+# domain has no stored rules for insert. Its candidate is then read by:
+# the ownership binding (bindings); a parent rule that reads into the
+# collection (any consumed path of any ancestor that is not one of that
+# ancestor's own fields widens the set to every field); the collection checks of its edge
+# (identity_fields or the primary key, unique_by); and its own collections,
+# through each one's owner key (parent_key or the primary key). Nothing else
+# in this path reads the row: its own rule stages are empty, so no
+# normalizer, candidate, transaction or evidence rule runs on it.
+sub _graph_read_set {
+    my ( $class, %a ) = @_;
+    my ( $engine, $command ) = @a{qw(engine command)};
+    return undef unless $command->operation eq 'insert';
+    return undef if $class->has_rules( $engine->domain, 'insert' );
+    my $domain = $engine->domain;
+    my %read   = map { ( $_->{field} => 1 ) } @{ $a{bindings} // [] };
+    if ( defined $a{edge_name} ) {
+        return undef unless ref( $a{ancestors} ) eq 'ARRAY' && @{ $a{ancestors} };
+        for my $ancestor ( @{ $a{ancestors} } ) {
+            my ( $parent_engine, $parent_command ) = @$ancestor;
+            return undef unless $parent_engine && $parent_command;
+            my $rules = $parent_engine->domain->rules or next;
+            my $fields = $parent_engine->domain->fields;
+            for my $stage (qw(input candidate transaction evidence)) {
+                for my $path ( @{ $rules->consumed_paths( $stage,
+                    $parent_command->operation ) } )
+                {
+                    my $first = ref($path) eq 'ARRAY' ? $path->[0] : undef;
+                    return undef
+                      if !defined($first) || ref($first)
+                      || !exists( $fields->{$first} );
+                }
+            }
+        }
+        my $edge = $a{edge};
+        return undef unless ref($edge) eq 'HASH';
+        my $identity = $edge->{identity_fields} // [ $domain->primary_key ];
+        for my $field ( ref($identity) eq 'ARRAY' ? @$identity : $identity ) {
+            return undef unless defined($field) && !ref($field);
+            $read{$field} = 1;
+        }
+        my $groups = ( $edge->{write} // {} )->{unique_by} // $edge->{unique_by} // [];
+        return undef unless ref($groups) eq 'ARRAY';
+        for my $group (@$groups) {
+            return undef unless ref($group) eq 'ARRAY';
+            for my $field (@$group) {
+                return undef unless defined($field) && !ref($field);
+                $read{$field} = 1;
+            }
+        }
+    }
+    for my $spec ( values %{ $a{relationships} // {} } ) {
+        next unless ref($spec) eq 'HASH';
+        my $key = $spec->{parent_key} // $domain->primary_key;
+        return undef unless defined($key) && !ref($key);
+        $read{$key} = 1;
+    }
+    return \%read;
+}
+
 sub admit_graph {
     my ( $class, @args ) = @_;
     return $class->_with_stored_failure_deferral(
@@ -847,7 +919,7 @@ sub _admit_graph {
     my %engines =
       map { ( $_ => $root->_graph_engine( $contexts->{$_}{domain} ) ) }
       keys %$contexts;
-    my ( %children, %edges, %sets, %values );
+    my ( %children, %edges, %edge_names, %sets, %values );
     for my $node ( @nodes[ 1 .. $#nodes ] ) {
         _pending('protected graph candidates require one ownership binding')
           unless @{ $node->{bindings} } == 1;
@@ -874,7 +946,8 @@ sub _admit_graph {
         }
         _pending('candidate edge must resolve one declared relationship')
           unless @names == 1;
-        $edges{ $node->{id} } = $relationships->{ $names[0] };
+        $edges{ $node->{id} }      = $relationships->{ $names[0] };
+        $edge_names{ $node->{id} } = $names[0];
         push @{ $children{ $binding->{from} }{ $names[0] } }, $node->{id};
     }
     $sets{ $_->{parent} }{ $_->{relationship} } = $_
@@ -902,9 +975,25 @@ sub _admit_graph {
             }
         }
         my $engine = $engines{$id};
+        my @ancestors;
+        for ( my $at = $node; @{ $at->{bindings} // [] }; ) {
+            my $from = $at->{bindings}[0]{from};
+            $at = $nodes{$from} or do { @ancestors = (); last };
+            push @ancestors, [ $engines{$from}, $at->{command} ];
+            if ( @ancestors > @nodes ) { @ancestors = (); last }
+        }
+        my $read = $class->_graph_read_set(
+            engine        => $engine,
+            command       => $command,
+            bindings      => $node->{bindings},
+            relationships => $contexts->{$id}{relationships},
+            edge          => $edges{$id},
+            edge_name     => $edge_names{$id},
+            ancestors     => \@ancestors,
+        );
         _at_graph_node( $id, sub {
             _check_storage( $engine, $command,
-                [ map { $_->{field} } @{ $node->{bindings} } ] );
+                [ map { $_->{field} } @{ $node->{bindings} } ], $read );
         } ) unless $node->{reference_only};
         my $candidate_command = $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command;
         if ($command->operation eq 'upsert' && @{$node->{bindings}} && !defined($owner)) {
@@ -1097,7 +1186,7 @@ sub _admit_graph {
         }
         my ( $normalized, $result ) = _at_graph_node( $id, sub {
             $class->_normalize( $engine, $command, $candidate,
-                $contexts->{$id}{rule_input} );
+                $contexts->{$id}{rule_input}, read => $read );
         } );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}

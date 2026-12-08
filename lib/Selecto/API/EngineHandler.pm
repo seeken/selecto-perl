@@ -259,9 +259,10 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
 }
 
 # The core governs every row of a nested insert through its stored-rule
-# path, which refuses columns it cannot read back exactly (a declared type
-# other than integer, decimal, string, text, boolean or date; on PostgreSQL
-# a physical type that is not the plain counterpart; a table with triggers).
+# path, which refuses a field its rules or collection checks read that it
+# cannot read back exactly (a declared type other than integer, decimal,
+# string, text, boolean or date; a physical type that is not the plain
+# counterpart; a value it would not convert), and a table with triggers.
 # Such a refusal keeps its code (required_data_rule_pending) and gains the
 # issue nested_rule_storage_unsupported, the relationship (field) and row
 # (index) it is about (none for the root row), and the declared public
@@ -4071,31 +4072,57 @@ carries no written value.
 
 Every admitted relationship has a C<max_items>, so it is a collection rule,
 and the core runs every row of a nested insert (root and children) through
-its stored-rule path. That path refuses rows that a scalar insert into the
-same domain accepts:
+its stored-rule path. That path type-checks only the fields that govern a
+row. Any other field is stored as a scalar insert into the same domain
+stores it, whatever its declared type (C<utc_datetime>, C<naive_datetime>,
+C<float>, C<json>, C<uuid> included), its physical column type, or a
+host-bound C<created_at> or C<modified_at> stamp. A value the database
+coerces is stored coerced, and a value PostgreSQL cannot convert gets the
+database's answer (C<query_error>), as for the scalar insert. A nested insert
+still refuses these rows, which a scalar insert into the same domain
+accepts:
 
 =over 4
 
-=item * any assigned field declared other than C<integer>, C<decimal>,
-C<string>, C<text>, C<boolean> or C<date> (C<utc_datetime>,
-C<naive_datetime>, C<float>, C<json>, C<uuid>), including host-bound
-C<created_at> and C<modified_at> stamps: a root that stamps its rows this way
-cannot take nested inserts at all, even with an empty list; a child that
-stamps its rows refuses every row sent to it, though an insert that sends it
-an empty list is accepted;
+=item * a row whose own domain has data rules for insert at the input stage
+only: every assigned field of that row is checked. With candidate,
+transaction or evidence rules a scalar insert is checked in the same way;
 
-=item * a column whose physical type is not the plain counterpart of its
-declared type: on PostgreSQL an enum or C<CHAR(n)> declared C<string>,
-C<DOUBLE PRECISION> declared C<decimal>, C<INTEGER> declared C<string>; on
-SQLite C<REAL> declared C<decimal> and C<INTEGER> declared C<string>;
+=item * a row below an ancestor (its parent or any row above that) whose
+rules read a relationship or a whole row rather than only that ancestor's
+own fields: every assigned field of that row is checked;
 
-=item * a root table with any trigger, and a child table with one for any row
-sent to it (an insert that sends that child no rows is accepted);
+=item * the fields the collection checks read: the ownership key bound from
+the parent, the relationship's C<identity_fields> (by default the primary
+key) and C<unique_by> fields, and the C<parent_key> (by default the primary
+key) of each relationship of the row's own domain. They are refused in three
+cases:
 
-=item * values the scalar insert coerces: C<1.5> or C<"seven"> for an
-integer, C<"true"> or C<"yes"> for a boolean, C<"NaN"> for a decimal.
+=over 4
+
+=item * declared other than C<integer>, C<decimal>, C<string>, C<text>,
+C<boolean> or C<date>;
+
+=item * stored in a column whose physical type is not the plain counterpart
+of the declared type: on PostgreSQL an enum or C<CHAR(n)> declared
+C<string>, C<DOUBLE PRECISION> declared C<decimal>, C<INTEGER> declared
+C<string>; on SQLite C<REAL> declared C<decimal> and C<INTEGER> declared
+C<string>;
+
+=item * sent as a value the scalar insert coerces: C<1.5>, C<" 7 "> or
+C<"seven"> for an integer, C<"yes"> for a boolean, C<"NaN"> for a decimal;
 
 =back
+
+=item * a root table with any trigger, and a child table with one for any row
+sent to it (an insert that sends that child no rows is accepted).
+
+=back
+
+Where a row is checked in full (the first two cases), it is checked after
+its normalizers, as before. Only rows inserted from the request are
+narrowed. Core graph nodes that update, upsert or delete are checked in full
+as before, because their candidates merge stored rows.
 
 The answer is C<required_data_rule_pending> (HTTP 422) with
 C<details.issue> C<nested_rule_storage_unsupported> (a name specific to the

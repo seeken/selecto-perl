@@ -170,6 +170,8 @@ t/api_write_grants.t
 t/api_write_parity_live.t
 t/api_nested_insert.t
 t/api_nested_insert_live.t
+t/api_nested_insert_lift.t
+t/api_nested_insert_lift_live.t
 t/api_readonly_source.t
 t/api_readonly_source_live.t
 t/array_json.t
@@ -327,6 +329,7 @@ t/api_field_roles_adversarial.t
 t/direct_join_tenant_inference.t
 t/lib/TestPostgreSQL.pm
 t/lib/NestedInsertCases.pm
+t/lib/NestedLiftCases.pm
 t/lib/ReadonlySourceCases.pm
 lib/Selecto/BoundedQuery.pm
 lib/Selecto/InsertAdmission.pm
