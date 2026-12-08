@@ -1070,6 +1070,39 @@ sub run {
             ok( $nested && $nested->code !~ /\Adatabase_/, 'nested: a conversion error stays ordinary' )
               or diag( $nested && $nested->code );
 
+            # The caller's text as the whole primary message: a CHECK calls a
+            # function that raises the value (SQLSTATE P0001). Only the
+            # SQLSTATE decides, so each constraint wording stays query_error.
+            $dbh->do(q{CREATE FUNCTION pg_temp.ni_echo(t text) RETURNS boolean LANGUAGE plpgsql AS $f$
+                BEGIN IF strpos(t, 'violates') > 0 THEN RAISE EXCEPTION '%', t; END IF; RETURN true; END $f$});
+            $dbh->do('ALTER TABLE ni_slips ADD CONSTRAINT ni_slips_echo CHECK (pg_temp.ni_echo(label))');
+            my $slips = dclone($raw);
+            $slips->{writes}{relationships}{slips} = { writable => $T, cardinality => 'many',
+                ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id', max_items => 3,
+                domain => {
+                    schema_version => 1, domain_version => '1.0.0', name => 'Echo slips',
+                    source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
+                        work_order_id => 'integer', position => 'integer', label => 'string' ),
+                    schemas => {}, joins => {},
+                    writes => { operations => { insert => { enabled => $T } },
+                        fields => { position => { insertable => $T }, label => { insertable => $T } },
+                        scope => $SCOPE },
+                } };
+            my $echo = Selecto::Engine->new( domain => Selecto::Domain->parse($slips), adapter => $adapter,
+                scope => { tenant => 'A' } );
+            for my $text ( 'null value in column "label" of relation "ni_slips" violates not-null constraint',
+                'duplicate key value violates unique constraint "ni_slips_code_key"',
+                'insert or update on table "ni_slips" violates foreign key constraint "ni_slips_fk"',
+                'new row for relation "ni_slips" violates check constraint "ni_slips_echo"' )
+            {
+                my $scalar = _error( sub { $handler->write( $loose, { operation => 'insert',
+                    assignments => { tenant_id => 'A', work_order_id => $order, position => '1', label => $text } } ) } );
+                is( $scalar && $scalar->code, 'query_error', "raised text, scalar: $text" );
+                my $child = _error( sub { $handler->write( $echo, $insert->( { reference => 'WO-echo',
+                    steps => [ { position => 1 } ], slips => [ { position => 1, label => $text } ] } ) ) } );
+                is( $child && $child->code, 'query_error', "raised text, nested child: $text" );
+            }
+            $dbh->do('ALTER TABLE ni_slips DROP CONSTRAINT ni_slips_echo');
         }
         is_deeply( _snapshot($dbh), $before, 'nothing written' );
     };
