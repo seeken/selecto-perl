@@ -358,6 +358,10 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
         "operation $operation is not published by the API write contract",
     ) unless ref($operation_spec) eq 'HASH' && $operation_spec->{enabled};
 
+    # A read-only source refuses every write, before any SQL.
+    Selecto::Error->throw( 'invalid_api_write', 'Domain source is read-only.' )
+      if $domain->source_readonly;
+
     my $assignments = $body->{assignments} // {};
     _write_object( $assignments, 'assignments' );
 
@@ -3731,7 +3735,14 @@ Body keys:
 =item C<operation>
 
 C<insert>, C<update>, C<upsert> or C<delete>; must be enabled in the
-domain's C<writes.operations>.
+domain's C<writes.operations>. A domain whose source is read-only
+(C<source.readonly> is the JSON boolean true) refuses all four before any
+SQL: code C<invalid_api_write> (HTTP 422), message
+C<Domain source is read-only.>, no details. A body this handler refuses
+earlier (malformed, a host-bound field assigned, an operation that is not
+enabled) keeps that answer. The core refuses the same writes too (see
+L<Selecto::Engine/execute_write>), so a host that bypasses this handler
+cannot write into a read-only source either.
 
 =item C<assignments>
 
@@ -3912,9 +3923,9 @@ bind it: C<writes.scope.tenant> on that one column, with C<trusted_context>
 in C<satisfied_by> (the default). A scalar insert into a child that declares
 a tenant field without such a scope is always refused, so that relationship
 is not admitted and no child row is ever written with a NULL tenant.
-A child whose C<source.readonly> is true is not admitted either (the core
-reads C<readonly> as metadata and does not refuse a scalar insert into it,
-so here the nested path is the stricter one). The root insert must be enabled, the name
+A child whose source is read-only (C<source.readonly> is true) is not
+admitted either, as a scalar insert into it is refused; a read-only root
+refuses the whole insert with the scalar answer. The root insert must be enabled, the name
 must not be a root field, and the relationship must not be
 C<host_persisted>, declare a C<client_identity>, or declare only
 C<write.modes> other than C<append_only> and C<full_set>. Any other name is

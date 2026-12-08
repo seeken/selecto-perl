@@ -135,10 +135,14 @@ sub _relationship {
     my $cwrites = ref( $child->{writes} ) eq 'HASH' ? $child->{writes} : {};
     my $cfields = ref( $cwrites->{fields} ) eq 'HASH' ? $cwrites->{fields} : {};
 
-    # A read-only child source is never written through a relationship.
-    # (Perl's core treats source.readonly as metadata and still accepts a
-    # scalar insert into it; the nested path refuses regardless.)
-    return undef if _true( $source->{readonly} );
+    # A read-only child source (Selecto::Domain::readonly_flag, the
+    # definition the scalar write uses) is never written through a
+    # relationship. Any other readonly value than a JSON boolean is a
+    # domain that does not load, so it is not admitted either.
+    return undef
+      if exists( $source->{readonly} )
+      && ( Selecto::Domain::readonly_flag( $source->{readonly} )
+        || ref( $source->{readonly} ) ne 'JSON::PP::Boolean' );
     return undef
       unless keys %$cfields
       && ref( $cwrites->{operations} ) eq 'HASH'

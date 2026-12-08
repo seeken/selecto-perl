@@ -1976,6 +1976,24 @@ sub governed_write {
     return $self->_governed_write($command, %details);
 }
 
+# A domain whose source is read-only (Selecto::Domain->source_readonly)
+# refuses every write: a root or flat write here, a graph child node in
+# _validate_graph_node. Nothing has been normalised or sent by then.
+sub _refuse_readonly_source {
+    my ( $self, $command, %details ) = @_;
+    return unless $self->{domain}->source_readonly;
+    Selecto::Error->throw(
+        'write_operation_not_enabled',
+        'the ' . $command->relation . ' source is read-only',
+        {
+            relation  => $command->relation,
+            operation => $command->operation,
+            readonly  => JSON::PP::true,
+            %details
+        },
+    );
+}
+
 sub _governed_write {
     my ( $self, $command, %details ) = @_;
     my $graph_node = delete $details{_graph_node};
@@ -2009,6 +2027,7 @@ sub _governed_write {
     # Command admission owns write-shape errors. Inspect the sealed trusted
     # policy only after that boundary, before normalization or any provider.
     $self->_admit_write_contract;
+    $self->_refuse_readonly_source($command);
     Selecto::Error->throw(
         'write_relation_mismatch',
         'write relation must be the domain table',
@@ -4834,6 +4853,8 @@ sub _validate_graph_node {
     my $scope         = $edge->{tenant_scope};
     my $nested_domain = _native_relationship_domain( $edge->{contract} );
     my $nested_engine = $self->_graph_engine($nested_domain);
+    $nested_engine->_refuse_readonly_source( $command,
+        graph_node => $node->{id} );
     $nested_engine->_validate_adapter_write_domain;
     require Selecto::Write::HostFields;
     my $host_fields = $nested_domain->_writes_view->{host_bound_fields} // {};
@@ -5710,6 +5731,14 @@ columns; otherwise it is refused with C<unsupported_scope_predicate>.
 Refused before any DML:
 
 =over 4
+
+=item * every write into a domain whose source is read-only
+(L<Selecto::Domain/source_readonly>): C<write_operation_not_enabled> with
+C<details.readonly> true, C<relation> and C<operation>. The same refusal
+covers C<preview_write>, C<execute_batch>, the root and each child node of
+C<execute_graph> (with C<details.graph_node>), owned-set cleanup deletes and
+actions. Only the adapter's C<*_unsafe> methods, which skip governance
+altogether, do not check it;
 
 =item * updates through views, or on PostgreSQL relations with rules,
 non-partition inheritance children, or statement-level update triggers on

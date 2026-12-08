@@ -5159,6 +5159,22 @@ sub published_fingerprint {
     return ref($contract) eq 'HASH' ? $contract->{domain_fingerprint} : undef;
 }
 
+# Whether the domain's source is read-only: its readonly is the JSON boolean
+# true. Called as a function on a raw readonly value, or as a method on a
+# domain. Domain admission refuses any other readonly value, so a string or
+# a number never reaches a loaded domain; here it does not count either.
+sub readonly_flag {
+    my ($value) = @_;
+    return ref($value) eq 'JSON::PP::Boolean' && $$value ? 1 : 0;
+}
+
+sub source_readonly {
+    my $contract = $_[0]->{contract};
+    return 0
+      unless ref($contract) eq 'HASH' && ref( $contract->{source} ) eq 'HASH';
+    return readonly_flag( $contract->{source}{readonly} );
+}
+
 sub retarget_config {
     my ($self) = @_;
     my $contract = $self->{contract};
@@ -6358,6 +6374,17 @@ optional section. Repeated calls return the same view. Use it to read metadata
 in hot paths, such as once per field or label; use C<contract> when you need a
 document you can edit.
 
+=head2 source_readonly
+
+    die "read-only\n" if $domain->source_readonly;
+    my $readonly = Selecto::Domain::readonly_flag( $source->{readonly} );
+
+C<source_readonly> is 1 when the domain's root source declares C<readonly>
+as the JSON boolean true, else 0. C<readonly_flag> is the same test on one
+raw C<readonly> value (a function, not a method): only C<JSON::PP::true>
+counts, never a string or a number. Every write path uses this one
+definition.
+
 =head1 CANONICAL FORMAT
 
 =head2 Top level
@@ -6464,11 +6491,19 @@ same way.
 
 =item C<source_kind>, C<readonly>
 
-Metadata for hosts and tools; neither changes SQL. C<source_kind> is one of
-C<table>, C<view> or C<materialized_view>; C<readonly> is a JSON boolean
+Neither changes the SQL of a read. C<source_kind> is one of C<table>,
+C<view> or C<materialized_view>; C<readonly> is a JSON boolean
 (C<JSON::PP::true> or C<JSON::PP::false>, not C<1> or C<0>). Any other value,
 C<undef> included, throws C<invalid_domain> with C<reason>
 C<invalid_source_kind> or C<invalid_readonly>, strict or not.
+
+The root source's C<readonly> true makes the domain read-only: every write
+into it is refused before any SQL, by the core (C<execute_write>,
+C<preview_write>, C<execute_batch>, C<execute_graph> for the root and for
+each child node, owned-set cleanup and actions) with
+C<write_operation_not_enabled> and C<details.readonly> true, and by
+L<Selecto::API::EngineHandler> with C<invalid_api_write>. See
+L</source_readonly>. A schemas relation's C<readonly> stays metadata.
 
 =back
 

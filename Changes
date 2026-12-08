@@ -1,6 +1,22 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Behaviour change: a read-only source now refuses every write. Until
+      now source.readonly was metadata and writes went through. A domain
+      whose source declares readonly as the JSON boolean true (a string or a
+      number is refused when the domain loads, as before) refuses insert,
+      update, delete and upsert before any SQL. Selecto::API::EngineHandler
+      answers invalid_api_write (422) with the message "Domain source is
+      read-only.", as the other Selecto runtimes do; a body it refuses
+      earlier, such as an operation that is not enabled, keeps that answer.
+      The core refuses the same writes with write_operation_not_enabled and
+      details.readonly: execute_write, preview_write, execute_batch, the
+      root and every child node of execute_graph, owned-set cleanup and
+      actions. The adapter *_unsafe methods do not check it. A nested
+      insert does not admit a read-only child (unchanged), and a read-only
+      root refuses with the scalar answer. Discovery and OpenAPI are
+      unchanged. New Selecto::Domain->source_readonly and
+      Selecto::Domain::readonly_flag hold the one definition.
     - Faster domain load: a relation's canonical fields are worked out once
       per parse. No behaviour change.
     - Faster domain load: validation stages skip the findings collector
