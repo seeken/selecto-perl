@@ -498,6 +498,19 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
         metadata       => \%metadata,
     );
 
+    # A required relationship that is left out answers as one sent with too
+    # few items, after every root check.
+    if ( $operation eq 'insert' ) {
+        for my $name ( sort keys %$admitted ) {
+            next if ( $nested_rows && $nested_rows->{$name} )
+              || !$admitted->{$name}{min_items};
+            Selecto::API::NestedInsert::_fail( 'nested_items_below_minimum',
+                "relationship $name needs at least "
+                  . "$admitted->{$name}{min_items} items",
+                field => $name, minimum => $admitted->{$name}{min_items} );
+        }
+    }
+
     # Validate public construction through the same contract as direct/action
     # writes, run INPUT rules, and stamp pending stored-stage rules.
     return $engine->_prepare_write_command($command) unless $nested_rows;
@@ -3770,7 +3783,8 @@ object's OpenAPI document. Each admitted relationship
 C<properties>: an array with C<minItems> and C<maxItems>, whose items are
 objects of the child's insertable public fields (C<required> lists the
 child's required ones), with C<x-selecto-operations> C<["insert"]>. A
-relationship that is not admitted is not published. With a versioner or C<writes.row_revision> it also
+relationship that is not admitted is left out of this write schema; this
+handler hides it nowhere else. With a versioner or C<writes.row_revision> it also
 lists the read-only C<aggregate_version> column in the published domain.
 Row-derived versions also appear in OpenAPI's field list, with the
 C<If-Match> header and the 412/428 write responses documented.
@@ -3818,11 +3832,21 @@ C<cardinality> C<many>; create permission (C<allowed_ops> with C<insert>, or
 C<< write => {create => true} >>); a child C<domain> whose own C<writes.fields>
 include an insertable public field and whose C<writes.operations.insert> is
 enabled; and a C<max_items> (C<min_items> is optional; C<required> means at
-least one). The root insert must be enabled, the name must not be a root
-field, and the relationship must not be C<host_persisted>, declare a
-C<client_identity>, or declare only C<write.modes> other than C<append_only>
-and C<full_set>. Any other name is refused exactly as an unknown field
-(C<unknown_field>), whether or not the domain declares it. A relationship
+least one). A child with a tenant column must also let the trusted context
+bind it: C<writes.scope.tenant> on that one column, with C<trusted_context>
+in C<satisfied_by> (the default). A scalar insert into a child that declares
+a tenant field without such a scope is always refused, so that relationship
+is not admitted and no child row is ever written with a NULL tenant.
+(C<source.readonly> is metadata here and refuses no scalar insert, so it
+does not stop admission either.) The root insert must be enabled, the name
+must not be a root field, and the relationship must not be
+C<host_persisted>, declare a C<client_identity>, or declare only
+C<write.modes> other than C<append_only> and C<full_set>. Any other name is
+answered by the write handler exactly as an unknown field
+(C<unknown_field>), whether or not the domain declares it, and the published
+write schema (L</describe_openapi>) does not list it. That is all the hiding
+there is: the relationship stays in the domain itself and in anything else
+that exposes the domain. A relationship
 named like a root field is never admitted: the key stays that field, with
 the scalar answers it always had, with or without children in the request.
 Several relationships may declare the same child table and key (for
@@ -3874,7 +3898,9 @@ array under a key that is not a child field (a second level of nesting).
 =item C<nested_items_below_minimum>, C<nested_items_above_maximum>
 
 Fewer rows than C<min_items>, or more than the declared C<max_items>
-(C<details.minimum>, C<details.maximum>).
+(C<details.minimum>, C<details.maximum>). An insert that leaves out a
+relationship with a C<min_items> (or C<required>) gets
+C<nested_items_below_minimum> too, after every root check.
 
 =item C<nested_api_ceiling_exceeded>
 
@@ -3923,11 +3949,9 @@ as a reference cannot be recognised and is not checked.
 
 =back
 
-A tenant-scoped child that the trusted context cannot bind (it needs
-C<writes.scope.tenant> whose C<satisfied_by> includes C<trusted_context>, the
-default, on its only tenant column, and an engine tenant) is
-C<missing_tenant_scope> (HTTP 403) with C<details.field> naming the
-relationship. A reference to another tenant's row is C<cardinality_mismatch>,
+An admitted tenant-scoped child on an engine without a trusted tenant gets
+the scalar answer, C<missing_tenant_scope> (HTTP 403), with C<details.field>
+naming the relationship. A reference to another tenant's row is C<cardinality_mismatch>,
 as for a scalar insert. A database constraint broken by any row rolls back
 the whole insert and answers as the same failure on a scalar insert:
 C<database_check_violation>, C<database_not_null_violation> and

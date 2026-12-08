@@ -22,8 +22,13 @@ Revision history for Selecto
       Selecto::API::EngineHandler), mostly with code invalid_api_write
       (422). A public child field that is not insertable is
       operation_forbidden (403), and Selecto::API::error_status now maps
-      operation_forbidden to 403. A child's tenant that cannot come from
-      the trusted context is 403 missing_tenant_scope. On a tenant-scoped
+      operation_forbidden to 403. A child domain with a tenant column must
+      let the trusted context bind it (writes.scope.tenant); otherwise a
+      scalar insert into it is always refused, so the relationship is not
+      admitted. An admitted tenant-scoped child without a trusted tenant is
+      403 missing_tenant_scope, as for a scalar insert. An insert that
+      leaves out a relationship with min_items (or required) is
+      nested_items_below_minimum. On a tenant-scoped
       write, every root or child reference the domain declares must name
       its tenant field (foreign_key_tenant_scope_undeclared). A database
       constraint refusal from the write handler (scalar or nested) now names
@@ -36,10 +41,10 @@ Revision history for Selecto
       candidate), and a child row compiled under a named relationship is
       governed by that relationship when several declare the same physical
       edge (Selecto::Engine, Selecto::WriteRules); unnamed rows on such an
-      edge are still refused as before. A
-      relationship that is not admitted is refused exactly as an unknown
-      field and is not published. describe_openapi lists the admitted ones
-      under SelectoWrite assignments. Public error details now keep issue,
+      edge are still refused as before. The write handler answers a
+      relationship that is not admitted exactly as an unknown field, and
+      describe_openapi lists only the admitted ones under SelectoWrite
+      assignments; nothing else is hidden. Public error details now keep issue,
       index and minimum. Scalar writes are unchanged.
     - Behaviour change on SQLite, writes: a broken CHECK, NOT NULL or
       FOREIGN KEY constraint was query_error (HTTP 422, details cause

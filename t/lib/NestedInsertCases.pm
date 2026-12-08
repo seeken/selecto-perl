@@ -43,7 +43,7 @@ sub _ddl {
         "CREATE ${temp}TABLE ni_readings (id $id, tenant_id TEXT NOT NULL,"
           . ' work_order_id INTEGER NOT NULL REFERENCES ni_work_orders(id), '
           . join( ', ', @readings ) . ')',
-        "CREATE ${temp}TABLE ni_boards (id $id, title TEXT NOT NULL)",
+        "CREATE ${temp}TABLE ni_boards (id $id, tenant_id TEXT, title TEXT NOT NULL)",
         "CREATE ${temp}TABLE ni_vault (id $id, label TEXT NOT NULL, memo TEXT,"
           . " serial TEXT UNIQUE DEFAULT 'same')",
         "CREATE ${temp}TABLE ni_pins (id $id, tenant_id TEXT, board_id INTEGER NOT NULL"
@@ -452,38 +452,129 @@ sub run {
             $insert->( { steps => [ { position => 1 } ] } ),
             'missing_tenant_scope', undef, engine => $unscoped, status => 403 );
     }
+    # Child-domain parity pairs: a child that declares a tenant field but no
+    # tenant write scope refuses every scalar insert, so its relationship is
+    # not admitted (it answers exactly as an unknown field) and no child row
+    # is written, with or without a trusted tenant, under a root that is
+    # tenant-scoped or not.
     {
-        my $boards = {
-            schema_version => 1, domain_version => '1.0.0', name => 'Boards',
-            source => _relation( 'ni_boards', id => 'integer', title => 'string' ),
-            schemas => {}, joins => {},
-            writes => {
-                operations => { insert => { enabled => $T } },
-                fields => { title => { insertable => $T } },
-                relationships => { pins => {
-                    writable => $T, cardinality => 'many', ownership => 'composition',
-                    allowed_ops => ['insert'], child_key => 'board_id', max_items => 5,
-                    domain => {
-                        schema_version => 1, domain_version => '1.0.0', name => 'Pins',
-                        source => { %{ _relation( 'ni_pins', id => 'integer',
-                            tenant_id => 'string', board_id => 'integer', label => 'string' ) },
-                            tenant_field => 'tenant_id' },
-                        schemas => {}, joins => {},
-                        writes => { operations => { insert => { enabled => $T } },
-                            fields => { label => { insertable => $T } } },
-                    } } },
-            },
+        my $pins = sub {
+            my (%o) = @_;
+            return {
+                schema_version => 1, domain_version => '1.0.0', name => 'Pins',
+                source => { %{ _relation( 'ni_pins', id => 'integer',
+                    tenant_id => 'string', board_id => 'integer', label => 'string' ) },
+                    tenant_field => 'tenant_id', ( $o{readonly} ? ( readonly => $T ) : () ) },
+                schemas => {}, joins => {},
+                writes => { operations => { insert => { enabled => $T } },
+                    fields => { label => { insertable => $T }, board_id => { insertable => $T } },
+                    ( $o{scope} ? ( scope => dclone($SCOPE) ) : () ) },
+            };
         };
-        my $board_domain = Selecto::Domain->parse($boards);
-        for my $case ( [ 'no trusted tenant', {} ], [ 'a trusted tenant', { tenant => 'A' } ] ) {
-            my $on = eval { Selecto::Engine->new( domain => $board_domain, adapter => $adapter,
-                scope => $case->[1] ) };
-            next unless $on;
-            $refused->( "a tenant-scoped child the trusted context cannot bind ($case->[0])",
-                { operation => 'insert', assignments => { title => 'b', pins => [ { label => 'p' } ] } },
-                'missing_tenant_scope', undef, engine => $on, status => 403 );
+        my $boards = sub {
+            my ( $scoped, $child ) = @_;
+            return {
+                schema_version => 1, domain_version => '1.0.0', name => 'Boards',
+                source => { %{ _relation( 'ni_boards', id => 'integer',
+                    tenant_id => 'string', title => 'string' ) },
+                    ( $scoped ? ( tenant_field => 'tenant_id' ) : () ) },
+                schemas => {}, joins => {},
+                writes => {
+                    operations => { insert => { enabled => $T } },
+                    fields => { title => { insertable => $T } },
+                    ( $scoped ? ( scope => dclone($SCOPE) ) : () ),
+                    ( $child ? ( relationships => { pins => {
+                        writable => $T, cardinality => 'many', ownership => 'composition',
+                        allowed_ops => ['insert'], child_key => 'board_id', max_items => 5,
+                        domain => $child } } ) : () ),
+                },
+            };
+        };
+        my $engine_for = sub {
+            my ( $raw_domain, $tenant ) = @_;
+            return Selecto::Engine->new( domain => Selecto::Domain->parse($raw_domain),
+                adapter => $adapter, ( defined $tenant ? ( scope => { tenant => $tenant } ) : () ) );
+        };
+        $dbh->do(q{INSERT INTO ni_boards (tenant_id, title) VALUES ('A', 'pinned')});
+        my ($board) = $dbh->selectrow_array(q{SELECT id FROM ni_boards WHERE title = 'pinned'});
+        for my $scoped ( 0, 1 ) {
+            for my $tenant ( undef, 'A' ) {
+                my $label = ( $scoped ? 'a tenant-scoped root' : 'a root without tenant scope' )
+                  . ', ' . ( defined $tenant ? 'a trusted tenant' : 'no trusted tenant' );
+                _case "$kind: a child with a tenant field but no tenant write scope ($label)" => sub {
+                    my $before = _snapshot($dbh);
+                    my $scalar = _error( sub { $handler->write( $engine_for->( $pins->(), $tenant ),
+                        { operation => 'insert', assignments => { label => 's', board_id => $board } } ) } );
+                    is( $scalar && $scalar->code, 'missing_tenant_scope', 'a scalar insert into the child is refused' );
+                    my $body = { operation => 'insert',
+                        assignments => { title => 'b', pins => [ { label => 'p' } ] } };
+                    my $now  = _error( sub { $handler->write(
+                        $engine_for->( $boards->( $scoped, $pins->() ), $tenant ), $body ) } );
+                    my $then = _error( sub { $handler->write(
+                        $engine_for->( $boards->( $scoped, undef ), $tenant ), $body ) } );
+                    ok( $now && $then, 'the nested request is refused' ) or return;
+                    is( $now->code, $then->code, 'answers as an unknown field: code' );
+                    is( $now->message, $then->message, 'answers as an unknown field: message' );
+                    is_deeply( $now->details, $then->details, 'answers as an unknown field: details' );
+                    is_deeply( _snapshot($dbh), $before, 'nothing written' );
+                    ok( !exists Selecto::API::NestedInsert->admitted(
+                        Selecto::Domain->parse( $boards->( $scoped, $pins->() ) ) )->{pins},
+                        'not admitted, so not published' );
+                };
+            }
         }
+
+        # The same child with a tenant write scope: the tenant is request
+        # dependent, so a missing one gets the scalar answer (403) and a
+        # present one writes the child row under that tenant, never NULL.
+        for my $scoped ( 0, 1 ) {
+            my $label = $scoped ? 'a tenant-scoped root' : 'a root without tenant scope';
+            _case "$kind: a scoped child without a trusted tenant gets the scalar answer ($label)" => sub {
+                my $before = _snapshot($dbh);
+                my $scalar = _error( sub { $handler->write( $engine_for->( $pins->( scope => 1 ) ),
+                    { operation => 'insert', assignments => { label => 's', board_id => $board } } ) } );
+                my $nested = _error( sub { $handler->write(
+                    $engine_for->( $boards->( $scoped, $pins->( scope => 1 ) ) ),
+                    { operation => 'insert', assignments => { title => 'b', pins => [ { label => 'p' } ] } } ) } );
+                is( $scalar && $scalar->code, 'missing_tenant_scope', 'scalar: missing_tenant_scope' );
+                is( $nested && $nested->code, 'missing_tenant_scope', 'nested: missing_tenant_scope' );
+                is( Selecto::API::error_status( $nested ? $nested->code : '' ), 403, 'nested: 403' );
+                is_deeply( _snapshot($dbh), $before, 'nothing written' );
+            };
+            _case "$kind: a scoped child with a trusted tenant stores that tenant ($label)" => sub {
+                ok( !_error( sub { $handler->write(
+                    $engine_for->( $boards->( $scoped, $pins->( scope => 1 ) ), 'A' ),
+                    { operation => 'insert', assignments => { title => "t$scoped", pins => [ { label => "q$scoped" } ] } } ) } ),
+                    'accepted' );
+                is_deeply( $dbh->selectall_arrayref( 'SELECT tenant_id FROM ni_pins WHERE label = ?',
+                    undef, "q$scoped" ), [ ['A'] ], 'the child row carries the trusted tenant' );
+                is_deeply( $dbh->selectall_arrayref('SELECT id FROM ni_pins WHERE tenant_id IS NULL'),
+                    [], 'no child row with a NULL tenant' );
+            };
+        }
+
+        # source.readonly is metadata in Perl (Selecto::Domain): a scalar
+        # insert into such a child is accepted, so the nested path admits it
+        # too (parity), with the trusted tenant on the child row.
+        _case "$kind: a read-only child source follows the scalar answer" => sub {
+            my $child = $pins->( scope => 1, readonly => 1 );
+            ok( !_error( sub { $handler->write( $engine_for->( $child, 'A' ),
+                { operation => 'insert', assignments => { label => 'ro-scalar', board_id => $board } } ) } ),
+                'scalar insert accepted' );
+            ok( !_error( sub { $handler->write( $engine_for->( $boards->( 1, $child ), 'A' ),
+                { operation => 'insert', assignments => { title => 'ro', pins => [ { label => 'ro-nested' } ] } } ) } ),
+                'nested insert accepted' );
+            is_deeply( $dbh->selectall_arrayref(
+                q{SELECT tenant_id FROM ni_pins WHERE label IN ('ro-scalar', 'ro-nested') ORDER BY label}),
+                [ ['A'], ['A'] ], 'both rows carry the trusted tenant' );
+        };
     }
+
+    # A required relationship that is left out answers as one with too few
+    # items, not with a core graph error.
+    $refused->( 'a required relationship left out', $insert->( {} ),
+        'invalid_api_write', 'nested_items_below_minimum',
+        details => { field => 'steps', minimum => 1 } );
     for my $case (
         [ 'a root reference without a tenant field', sub {
             delete $_[0]{writes}{constraints}{foreign_keys}{equipment_id}{references}{tenant_field} },

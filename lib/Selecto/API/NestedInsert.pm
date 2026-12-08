@@ -165,6 +165,13 @@ sub _relationship {
         || $source->{tenant_field} eq $scope_field )
       && ( keys(%tenant) == 1 )
       && grep { $_ eq 'trusted_context' } @{ $cscope->{satisfied_by} };
+
+    # A child with a tenant column the trusted context cannot bind (no
+    # tenant write scope, or one this path cannot satisfy) refuses every
+    # scalar insert whatever the request carries: that is a static failure,
+    # so the relationship is not admitted and no child row can be written
+    # with a NULL tenant.
+    return undef if keys(%tenant) && !$bound_by_context;
     my %host_bound =
       ref( $cwrites->{host_bound_fields} ) eq 'HASH'
       ? map { ( $_ => 1 ) } keys %{ $cwrites->{host_bound_fields} }
@@ -292,8 +299,7 @@ sub admit {
             "relationship $name needs a tenant from the trusted context",
             { field => $name }
           )
-          if $info->{tenant_scoped}
-          && !( $info->{bound_by_context} && defined $context->{tenant_id} );
+          if $info->{tenant_scoped} && !defined $context->{tenant_id};
         my @rows;
         for my $index ( 0 .. $#$items ) {
             push @rows, _row( $name, $info, $items->[$index], $index );
