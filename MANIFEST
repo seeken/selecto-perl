@@ -621,3 +621,4 @@ t/member_expansion_identity.t
 lib/Selecto/SQL/Keywords.pm
 t/sql_names.t
 t/domain_first_error.t
+t/domain_fields_once.t

@@ -16,6 +16,11 @@ use Selecto::Domain::Loaded ();
 # Detached editable copies, including when the source is a sealed private view.
 sub dclone { return Selecto::Domain::Loaded::snapshot( $_[0] ); }
 our $BUILDING;
+
+# A relation's canonical fields, once worked out in a parse: refaddr =>
+# [relation, fields]. Normalizing a relation's columns again gives the same
+# fields, so later steps of the same parse reuse them. Set per _parse.
+our $FIELDS;
 use Selecto::Validation::Collector ();
 
 sub _loaded {
@@ -644,6 +649,7 @@ sub parse {
 
 sub _parse {
     my ( $class, $document, %options ) = @_;
+    local $FIELDS = {};
     my $strict = exists( $options{strict} ) ? $options{strict} : 1;
     my $raw;
     if ( ref($document) ) {
@@ -1954,6 +1960,12 @@ sub _canonical_relation_values {
 
 sub _canonical_fields {
     my ($relation) = @_;
+
+    # A check collects every finding, so it works each relation out each time.
+    my $remember = $FIELDS && ref($relation) && !_collector();
+    if ( $remember && ( my $known = $FIELDS->{ refaddr($relation) } ) ) {
+        return { %{ $known->[1] } };
+    }
     _required_key( $relation, 'fields',  'relation' );
     _required_key( $relation, 'columns', 'relation' );
     Selecto::Error->throw( 'invalid_domain',
@@ -2025,6 +2037,10 @@ sub _canonical_fields {
             ] }
         );
     }
+
+    # The relation is held so that its address is not reused within the
+    # parse; callers get their own copy of the fields.
+    $FIELDS->{ refaddr($relation) } = [ $relation, {%result} ] if $remember;
     return \%result;
 }
 

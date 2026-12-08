@@ -1,6 +1,8 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Faster domain load: a relation's canonical fields are worked out once
+      per parse. No behaviour change.
     - Faster domain load: validation stages skip the findings collector
       when no check is collecting findings. No behaviour change.
     - SQLite: documented that a decimal field over a TEXT or VARCHAR column
