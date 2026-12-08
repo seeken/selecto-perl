@@ -195,9 +195,11 @@ for my $backend (qw(sqlite duckdb postgresql)) {
         $sth->finish;
     };
 }
-# SQLite reads a double-quoted name that is no column as a string. With plain
-# names bare, a field whose column is missing is an error, on reads and in
-# RETURNING, and nothing is written; before, it read back its own name.
+# SQLite reads an unqualified double-quoted name that is no column as a string.
+# With plain names bare, a write naming a field whose column is missing is an
+# error and writes nothing: in RETURNING (before, the row was written and the
+# name returned), in a WHERE, and in a required-predicate scope (before, the
+# scope had no effect). Reads qualify the name and were already errors.
 subtest 'SQLite refuses a field whose column is missing' => sub {
     my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
     $db->do('CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER)');
@@ -212,6 +214,19 @@ subtest 'SQLite refuses a field whose column is missing' => sub {
     is $db->selectrow_array('SELECT COUNT(*) FROM items'), 0, 'and the row is not written';
     $db->do('INSERT INTO items VALUES (1, 7)');
     is $code->(sub { $engine->all($engine->query->select('id', 'ghost')) }), 'query_error', 'a read of it is refused';
+    my $update = Selecto::Write::Command->new(operation => 'update', relation => 'items',
+        assignments => {amount => 99}, predicate => Selecto::Expression->ne('ghost', 'x'));
+    is $code->(sub { $engine->execute_write($update) }), 'query_error', 'a WHERE on it is refused';
+    my $scoped = Selecto::Engine->new(adapter => Selecto->adapter(sqlite => dbh => $db),
+        domain => TestSelecto::writable_domain(name => 'items', table => 'items',
+            fields => {id => 'integer', amount => 'integer', ghost => 'string'},
+            required_predicate => Selecto::Expression->ne('ghost', 'x')));
+    for my $operation (qw(update delete)) {
+        my $write = Selecto::Write::Command->new(operation => $operation, relation => 'items',
+            ($operation eq 'update' ? (assignments => {amount => 99}) : ()), predicate => Selecto::Expression->eq('id', 1));
+        is $code->(sub { $scoped->execute_write($write) }), 'query_error', "a required-predicate scope on it refuses the $operation";
+    }
+    is_deeply $db->selectall_arrayref('SELECT * FROM items'), [[1, 7]], 'and nothing is written';
 };
 
 done_testing;

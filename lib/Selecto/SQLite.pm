@@ -1865,12 +1865,18 @@ Registered as C<sqlite>; needs L<DBD::SQLite> 1.64 or newer. It writes a
 plain name (lowercase letters, digits and underscores, not a keyword) bare,
 double-quotes every other name, and uses C<?> parameters.
 
-Behaviour change in 0.6.0: SQLite reads a double-quoted name that names no
-column as a string literal, so a declared field whose column did not exist
-used to read back as its own name, in a select list, a filter or a write's
-C<RETURNING> list. With plain names bare, such a reference is now a
-C<query_error>, and a write that returns it writes nothing. Declare only
-columns the table has.
+Behaviour change in 0.6.0, on writes only: SQLite reads an unqualified
+double-quoted name that names no column as a string literal, so a declared
+field whose column did not exist used to be taken as its own name in a write.
+With plain names bare, such a field is now a C<query_error> and the write
+writes nothing when it appears in C<RETURNING> on an insert, update or delete
+(before: the row was written and the name returned as its value), in the
+C<WHERE> of an update or delete (before: C<cardinality_mismatch>), or in a
+required-predicate scope on an update or delete (before: the scope had no
+effect and the write went ahead; this is a fix). Reads were already a
+C<query_error>, because they qualify the name. A name that stays quoted (a
+keyword, capitals or other characters) is still read as a string by SQLite
+in those places. Declare only columns the table has.
 
 Features depend on the SQLite library version, which the adapter checks once
 per feature:
