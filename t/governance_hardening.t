@@ -172,7 +172,7 @@ subtest 'query members inherit the root tenant scope' => sub {
         'CTE body is tenant-scoped');
     is_deeply($cte->params, [7, 7], 'CTE and root both bind the tenant');
     my $lateral = $engine->compile($engine->query->with_member('latest_order')->select('name', 'latest_order.total'));
-    like($lateral->sql, qr/LEFT JOIN LATERAL \(SELECT .*\bl_latest_order\.tenant_id = \$\d+/,
+    like($lateral->sql, qr/LEFT JOIN LATERAL \(SELECT .*(?<![\w"\$.])l_latest_order\.tenant_id = \$\d+/,
         'lateral body is tenant-scoped');
 
     my $mixed = member_engine(member_contract(),
@@ -186,19 +186,19 @@ subtest 'query members inherit the root tenant scope' => sub {
 
     my $plain = member_engine(member_contract(untenanted_orders => 1), Selecto::Expression->eq('tenant_id', 7));
     unlike($plain->compile($plain->query->with_member('order_totals')->select('name'))->sql,
-        qr/\borders AS s0 WHERE/, 'members without a tenant_field are unchanged');
+        qr/(?<![\w"\$])orders AS s0 WHERE/, 'members without a tenant_field are unchanged');
 };
 
 subtest 'recursive members are depth-bounded' => sub {
     my $engine = member_engine(member_contract());
     my $sql = $engine->compile($engine->query->with_member('team_tree')->select('name'))->sql;
-    like($sql, qr/\bteam_tree \(id, parent_id, "name", selecto_depth\)/, 'depth column is declared');
-    like($sql, qr/1 AS selecto_depth\b/, 'anchor starts at level 1');
-    like($sql, qr/\(p_team_tree\.selecto_depth \+ 1\) AS selecto_depth\b/, 'step increments the level');
+    like($sql, qr/(?<![\w"\$])team_tree \(id, parent_id, "name", selecto_depth\)/, 'depth column is declared');
+    like($sql, qr/1 AS selecto_depth(?![\w"\$])/, 'anchor starts at level 1');
+    like($sql, qr/\(p_team_tree\.selecto_depth \+ 1\) AS selecto_depth(?![\w"\$])/, 'step increments the level');
     like($sql, qr/AND p_team_tree\.selecto_depth < 100\)/, 'default bound is applied');
     my $bounded = member_engine(member_contract(max_depth => 7));
     like($bounded->compile($bounded->query->with_member('team_tree')->select('name'))->sql,
-        qr/\bselecto_depth < 7\)/, 'declared max_depth is applied');
+        qr/(?<![\w"\$])selecto_depth < 7\)/, 'declared max_depth is applied');
     for my $bad (0, -1, 'x', 10_001) {
         is(code_of(sub { my $e = member_engine(member_contract(max_depth => $bad));
             $e->compile($e->query->with_member('team_tree')->select('name')) }),

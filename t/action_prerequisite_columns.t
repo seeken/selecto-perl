@@ -113,7 +113,7 @@ my $statement = $engine->compile(
     $engine->query->select('id', 'can_archive')->where(Selecto::Expression->eq('can_archive', 0)),
 );
 like $statement->sql,
-    qr{\(\(s0\.state IS NOT NULL\) AND \(s0\.state = \$1\)\) AS can_archive\b.*WHERE \(\(s0\.state IS NOT NULL\) AND \(s0\.state = \$2\)\) = \$3}s,
+    qr{\(\(s0\.state IS NOT NULL\) AND \(s0\.state = \$1\)\) AS can_archive(?![\w"\$]).*WHERE \(\(s0\.state IS NOT NULL\) AND \(s0\.state = \$2\)\) = \$3}s,
     'prerequisite columns compile for display and filtering';
 is_deeply $statement->params, ['done', 'done', 0], 'prerequisite values stay bound';
 
@@ -122,7 +122,7 @@ $handler->query($engine, {
     select => ['id', 'can_finish'],
     filters => [{field => 'can_finish', op => 'eq', value => JSON::PP::true}],
 });
-like $adapter->{last_statement}->sql, qr{AS can_finish FROM .* WHERE .*\bowner_id IN .*\) = \$13 LIMIT}s,
+like $adapter->{last_statement}->sql, qr{AS can_finish FROM .* WHERE .*(?<![\w"\$])owner_id IN .*\) = \$13 LIMIT}s,
     'the API selects and filters prerequisite columns';
 is $adapter->{last_statement}->params->[-1], 1, 'the API binds a Yes filter as true';
 

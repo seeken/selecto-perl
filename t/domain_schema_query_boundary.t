@@ -126,7 +126,7 @@ SKIP: {
         my$q=intent_query($engine,$fixtures->{DQ001}{queries}{$name});
         is_deeply($engine->all($q)->{rows},$expected->{DQ001}{"${name}_rows"},"DQ001 $name uses full original imported domain and caller intent");
         my$s=$engine->compile($q);
-        like($s->sql,qr/\bactive = \?/,'required domain filter stays parameterized');
+        like($s->sql,qr/(?<![\w"\$])active = \?/,'required domain filter stays parameterized');
     }
     my$q=intent_query($engine,$fixtures->{DQ001}{queries}{narrowed});my$s=$engine->compile($q);
     is_deeply($s->params,[JSON::PP::true,1,3],'native caller OR follows mandatory domain parameter');

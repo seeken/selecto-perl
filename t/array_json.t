@@ -52,7 +52,7 @@ my %sql = (
 );
 for my $kind (sort keys %sql) {
     my $statement = $engine->compile($engine->query->select('id')->where($x->$kind('tags', ['a', 'b'])));
-    like($statement->sql, qr/\btags \Q$sql{$kind}\E CAST\(ARRAY\[\$1, \$2\] AS TEXT\[\]\)/,
+    like($statement->sql, qr/(?<![\w"\$])tags \Q$sql{$kind}\E CAST\(ARRAY\[\$1, \$2\] AS TEXT\[\]\)/,
         "$kind binds each value and casts to the declared element type");
     is_deeply($statement->params, ['a', 'b'], "$kind values are parameters");
 }

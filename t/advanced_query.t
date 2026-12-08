@@ -94,10 +94,10 @@ my $window_statement = $engine->compile(
     ),
 );
 like($window_statement->sql,
-    qr/ROW_NUMBER\(\) OVER \(ORDER BY s0\.id ASC\) AS row_number\b/,
+    qr/ROW_NUMBER\(\) OVER \(ORDER BY s0\.id ASC\) AS row_number(?![\w"\$])/,
     'row-number windows compile from governed order fields');
 like($window_statement->sql,
-    qr/LAG\(s0\.total, \$1\) OVER \(ORDER BY s0\.id ASC\) AS previous_total\b/,
+    qr/LAG\(s0\.total, \$1\) OVER \(ORDER BY s0\.id ASC\) AS previous_total(?![\w"\$])/,
     'window function scalar arguments remain parameters');
 like($window_statement->sql,
     qr/SUM\(s0\.total\) OVER \(PARTITION BY s0\.person_id ORDER BY s0\.id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\)/,
@@ -212,7 +212,7 @@ like($cte_statement->sql,
     qr/\AWITH recent_events \(order_id, kind\) AS \(SELECT .* FROM order_events AS s0 WHERE s0\.kind = \$1\) SELECT/,
     'a governed CTE compiles before the domain-owned root query');
 like($cte_statement->sql,
-    qr/LEFT JOIN recent_events AS recent_events ON s0\.id = recent_events\.order_id\b/,
+    qr/LEFT JOIN recent_events AS recent_events ON s0\.id = recent_events\.order_id(?![\w"\$])/,
     'CTE output joins through an explicit governed key contract');
 is_deeply($cte_statement->params, ['status'], 'CTE parameters precede main-query parameters');
 ok($adapter->supports('cte'), 'PostgreSQL declares CTE support');
@@ -261,10 +261,10 @@ my $recursive_statement = $employee_engine->compile(
         )
         ->select('id', 'employee_tree.name'),
 );
-like($recursive_statement->sql, qr/\AWITH RECURSIVE employee_tree\b/,
+like($recursive_statement->sql, qr/\AWITH RECURSIVE employee_tree(?![\w"\$])/,
     'recursive CTEs use the explicit recursive form');
 like($recursive_statement->sql,
-    qr/UNION ALL SELECT .* FROM employees AS r_employee_tree INNER JOIN employee_tree AS p_employee_tree ON r_employee_tree\.manager_id = p_employee_tree\.id\b/,
+    qr/UNION ALL SELECT .* FROM employees AS r_employee_tree INNER JOIN employee_tree AS p_employee_tree ON r_employee_tree\.manager_id = p_employee_tree\.id(?![\w"\$])/,
     'recursive members join the prior CTE row through governed identifiers');
 ok($adapter->supports('recursive_cte'), 'PostgreSQL declares recursive CTE support');
 

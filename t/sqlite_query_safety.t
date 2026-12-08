@@ -68,7 +68,7 @@ refusal('attached identity cannot be replaced', 'tenant_context_mismatch', sub {
 refusal('legacy write scope cannot replace attached identity', 'tenant_context_mismatch', sub { $applied->with_scope(tenant => 'tenant-b') });
 my $prefix = engine()->with_tenant({prefix => 'tenant_a'});
 is_deeply($prefix->all(query($prefix))->{rows}, [[10], [11]], 'attached prefix selects separate native memory relation');
-like($prefix->compile(query($prefix))->sql, qr/(?<!")\btenant_a\.accounts\b(?!")/, 'prefix and table are separately quoted');
+like($prefix->compile(query($prefix))->sql, qr/(?<!")(?<![\w"\$.])tenant_a\.accounts(?![\w"\$])(?!")/, 'prefix and table are separately quoted');
 is_deeply($prefix->all(query($prefix), prefix => 'tenant_a')->{rows}, [[10], [11]], 'matching execution prefix is usable');
 refusal('execution prefix substitution is refused', 'tenant_prefix_mismatch', sub { $prefix->all(query($prefix), prefix => 'tenant_b') });
 refusal('stream prefix substitution is refused', 'tenant_prefix_mismatch', sub { $prefix->stream(query($prefix), prefix => 'tenant_b') });

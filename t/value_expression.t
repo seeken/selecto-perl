@@ -96,9 +96,9 @@ is_deeply(
 
 my $statement = $engine->compile($engine->query->select('id', 'effective_location')->order_by('id'));
 like($statement->sql,
-    qr/COALESCE\(j_site\."name", s0\.location_text, CAST\(\$1 AS TEXT\)\) AS effective_location\b|\(COALESCE\(j_site\."name", s0\.location_text, CAST\(\$1 AS TEXT\)\)\)/,
+    qr/COALESCE\(j_site\."name", s0\.location_text, CAST\(\$1 AS TEXT\)\) AS effective_location(?![\w"\$])|\(COALESCE\(j_site\."name", s0\.location_text, CAST\(\$1 AS TEXT\)\)\)/,
     'coalesce compiles over governed fields with a typed bound literal');
-like($statement->sql, qr/LEFT JOIN sites AS j_site ON s0\.site_id = j_site\.id\b/,
+like($statement->sql, qr/LEFT JOIN sites AS j_site ON s0\.site_id = j_site\.id(?![\w"\$])/,
     'a computed field introduces the association join its expression reads');
 is_deeply($statement->params, ['Location unknown'], 'the fallback literal is bound, never interpolated');
 like($statement->sql, qr/\)\) AS effective_location FROM/, 'selected computed fields carry their result name');
@@ -106,7 +106,7 @@ like($statement->sql, qr/\)\) AS effective_location FROM/, 'selected computed fi
 my $filtered = $engine->compile(
     $engine->query->select('id')->where(Selecto::Expression->eq('effective_location', 'North')),
 );
-like($filtered->sql, qr/LEFT JOIN sites\b/, 'filtering by a computed field also brings its joins');
+like($filtered->sql, qr/LEFT JOIN sites(?![\w"\$])/, 'filtering by a computed field also brings its joins');
 like($filtered->sql, qr/WHERE \(COALESCE\(.*\)\) = \$2\z/, 'computed fields compose with ordinary predicates');
 
 my $case = $engine->compile($engine->query->select('attention_state'));
@@ -143,9 +143,9 @@ my $adhoc = $engine->compile($engine->query->select(
     Selecto::Expression->value(['multiply', ['field', 'rate_cents'], ['literal', 2]])->as('double_rate'),
     Selecto::Expression->value(['lower', ['field', 'site.code']])->as('site_code'),
 ));
-like($adhoc->sql, qr/\(\(s0\.rate_cents \* CAST\(\$1 AS BIGINT\)\)\) AS double_rate\b/,
+like($adhoc->sql, qr/\(\(s0\.rate_cents \* CAST\(\$1 AS BIGINT\)\)\) AS double_rate(?![\w"\$])/,
     'query-time value expressions compile with the same rules');
-like($adhoc->sql, qr/LEFT JOIN sites\b/, 'query-time value expressions introduce their joins');
+like($adhoc->sql, qr/LEFT JOIN sites(?![\w"\$])/, 'query-time value expressions introduce their joins');
 
 eval { $engine->compile($engine->query->select(
     Selecto::Expression->value(['upper', ['field', 'rate_cents']])->as('bad'),

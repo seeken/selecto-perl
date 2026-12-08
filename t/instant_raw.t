@@ -42,7 +42,7 @@ for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
                     '2026-12-01T09:00:00+09:00', $field eq 'due_epoch' ? (1764547200, '1764547200', -0.25, 1e9) : ()) {
                     my $predicate = $x->$op($field, $value, $value);
                     my $statement = $engine->compile($query->where($predicate));
-                    like $statement->sql, qr/WHERE .*?\Q$column\E /, "$op $field leaves column raw";
+                    like $statement->sql, qr/WHERE .*?(?<![\w"\$.])\Q$column\E /, "$op $field leaves column raw";
                     unlike $statement->sql, qr/(?:TO_TIMESTAMP|FROM_UNIXTIME|DATETIME)\(\Q$column\E/, 'no storage conversion';
                     if ($field eq 'due_epoch' && Scalar::Util::looks_like_number($value)) {
                         for my $param (@{$statement->params}) {
@@ -55,11 +55,11 @@ for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
             }
             for my $shortcut (grep {$_->{id} !~ /all_years/} @{Selecto::DateShortcut->choices}) {
                 my $statement = $engine->compile($query->where($x->date_shortcut($field, $shortcut->{id})));
-                like $statement->sql, qr/\Q$column\E >=/, "$shortcut->{id} compares storage";
+                like $statement->sql, qr/(?<![\w"\$.])\Q$column\E >=/, "$shortcut->{id} compares storage";
                 unlike $statement->sql, qr/AT TIME ZONE|TO_TIMESTAMP|FROM_UNIXTIME/, 'period conversion is bound-side';
             }
             my $order = $engine->compile($query->order_by($field));
-            like $order->sql, qr/\Q$column\E ASC\z/, "$field sorts by storage";
+            like $order->sql, qr/(?<![\w"\$.])\Q$column\E ASC\z/, "$field sorts by storage";
             is_deeply $order->params, [], 'sort has no zone parameters';
             for my $op (qw(is_null not_null)) {
                 my $statement = $engine->compile($query->where($x->$op($field)));

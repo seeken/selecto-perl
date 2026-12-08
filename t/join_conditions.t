@@ -121,7 +121,7 @@ for my $backend (@backends) {
             is_deeply($rows->($lateral), [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef]],
                 'a lateral lookup applies the conditions in its WHERE');
             like($lateral->compile($lateral->query->select('id', 'price.amount'))->{sql},
-                qr/LATERAL \(SELECT \* FROM jc_prices AS "__selecto_lookup_\w+" WHERE [^)]*\bordered_on >= /,
+                qr/LATERAL \(SELECT \* FROM jc_prices AS __selecto_lookup_\w+ WHERE [^)]*(?<![\w"\$])ordered_on >= /,
                 'inside the lateral WHERE');
         }
         $dbh->do($_) for 'DROP TABLE jc_orders', 'DROP TABLE jc_prices';
@@ -135,8 +135,7 @@ subtest 'SQL follows the key equality' => sub {
     my $on = 'ON s0.product_id = j_price.product_id AND s0.ordered_on >= j_price.valid_from'
         . ' AND (j_price.valid_to IS NULL OR s0.ordered_on < j_price.valid_to)'
         . ' AND s0.tenant_id = j_price.tenant_id';
-    ok(index($sql, $on) >= 0, 'conditions follow the key equality, the open bound as an IS NULL alternative')
-        or diag $sql;
+    like($sql, qr/\Q$on\E(?![\w"\$])/, 'conditions follow the key equality, the open bound as an IS NULL alternative');
     my $text = Selecto::Engine->new(adapter => Selecto::MySQL->new(dbh => TestSelecto::DBH->new),
         domain => Selecto::Domain->parse(domain(conditions => [{left => 'grade', op => 'ne', right => 'grade'}])));
     like($text->compile($text->query->select('id', 'price.amount'))->{sql},

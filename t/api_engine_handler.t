@@ -174,7 +174,7 @@ my $conditional_result = $handler->query($conditional_engine, {
 is_deeply $conditional_result->{columns}, ['id'],
     'API accepts a governed conditional choice filter';
 like $conditional_adapter->{last_statement}->sql,
-    qr/\bcustomer_id IS NOT NULL.*\bcustomer_choice IN.*\bcustomer_id IS NULL.*\bquote_choice IN/s,
+    qr/(?<![\w"\$])customer_id IS NOT NULL.*(?<![\w"\$])customer_choice IN.*(?<![\w"\$])customer_id IS NULL.*(?<![\w"\$])quote_choice IN/s,
     'API filters the customer side only when a Customer ID exists';
 is_deeply $conditional_adapter->{last_statement}->params,
     ['14', '15', '14', '15'],
@@ -192,9 +192,9 @@ is_deeply $write_result, {
 }, 'API writes return the canonical write result';
 like $adapter->{last_write}{sql}, qr/UPDATE records SET status = \$1/,
     'API assignments compile through the governed write engine';
-like $adapter->{last_write}{sql}, qr/\bid = \$2/,
+like $adapter->{last_write}{sql}, qr/(?<![\w"\$])id = \$2/,
     'API write filters are compiled as bound root-field predicates';
-like $adapter->{last_write}{sql}, qr/\btenant_id = \$3/,
+like $adapter->{last_write}{sql}, qr/(?<![\w"\$])tenant_id = \$3/,
     'API writes retain the trusted domain scope';
 is_deeply $adapter->{last_write}{params}, ['closed', 7, 41],
     'API write values and scope remain bound parameters';
@@ -335,10 +335,10 @@ is_deeply $result->{columns}, [qw(id name)],
 is $result->{returned}, 1, 'handler reports the returned row count';
 is $result->{limit}, 20, 'handler reports the effective limit';
 is $result->{offset}, 5, 'handler reports the effective offset';
-like $adapter->{last_statement}->sql, qr/\bs0\.tenant_id = \$1/,
+like $adapter->{last_statement}->sql, qr/(?<![\w"\$.])s0\.tenant_id = \$1/,
     'the engine required predicate survives API query construction';
 like $adapter->{last_statement}->sql,
-    qr/\bs0\.occurred_at BETWEEN CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$4 AS TIMESTAMP\) AT TIME ZONE \$5\)\) AS BIGINT\) AND CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$6 AS TIMESTAMP\) AT TIME ZONE \$7\)\) AS BIGINT\)/,
+    qr/(?<![\w"\$.])s0\.occurred_at BETWEEN CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$4 AS TIMESTAMP\) AT TIME ZONE \$5\)\) AS BIGINT\) AND CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$6 AS TIMESTAMP\) AT TIME ZONE \$7\)\) AS BIGINT\)/,
     'epoch datetime filters convert bound timestamps to epochs';
 like $adapter->{last_statement}->sql, qr/ORDER BY s0\."name" DESC/,
     'explicit ordering is compiled through the engine';
@@ -365,7 +365,7 @@ is_deeply $result->{subtables}, {
 like $adapter->{last_statement}->sql,
     qr/JSON_BUILD_OBJECT\('lines\.sku', c_lines\.sku, 'line_day', TO_CHAR\(\(TO_TIMESTAMP\(c_lines\.occurred_at\) AT TIME ZONE \$1\), 'YYYY-MM-DD'\)\)/,
     'nested fields retain full path names, aliases, and governed formats';
-unlike $adapter->{last_statement}->sql, qr/JOIN record_lines\b/,
+unlike $adapter->{last_statement}->sql, qr/JOIN record_lines(?![\w"\$])/,
     'an explicit subtable does not multiply root rows';
 
 {
@@ -392,7 +392,7 @@ $result = $handler->query($engine, {
 });
 is_deeply $result->{columns}, ['id', 'lines.sku'],
     'an ordinary to-many field remains in the flat result';
-like $adapter->{last_statement}->sql, qr/LEFT JOIN record_lines AS j_lines\b/,
+like $adapter->{last_statement}->sql, qr/LEFT JOIN record_lines AS j_lines(?![\w"\$])/,
     'a flat to-many selection uses the governed relationship join';
 
 $result = $handler->query($engine, {
@@ -443,7 +443,7 @@ $result = $handler->query($engine, {
 is_deeply $result->{columns}, [qw(occurred_at occurred_day)],
     'formatted API fields use a path name by default and accept an explicit alias';
 like $adapter->{last_statement}->sql,
-    qr/TO_CHAR\(\(TO_TIMESTAMP\(s0\.occurred_at\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS occurred_at\b/,
+    qr/TO_CHAR\(\(TO_TIMESTAMP\(s0\.occurred_at\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS occurred_at(?![\w"\$])/,
     'epoch datetime API fields use the governed temporal formatter';
 
 $result = $handler->query($engine, {
@@ -482,7 +482,7 @@ like $adapter->{last_statement}->sql,
     qr/TO_CHAR\(\(TO_TIMESTAMP\(s0\.occurred_at\) AT TIME ZONE \$1\), 'YYYY-MM'\)/,
     'the requested timezone governs formatted epoch fields';
 like $adapter->{last_statement}->sql,
-    qr/\bs0\.occurred_at >= CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$3 AS TIMESTAMP\) AT TIME ZONE \$4\)\) AS BIGINT\)/,
+    qr/(?<![\w"\$.])s0\.occurred_at >= CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$3 AS TIMESTAMP\) AT TIME ZONE \$4\)\) AS BIGINT\)/,
     'the requested timezone also governs temporal filters';
 is_deeply $adapter->{last_statement}->params,
     ['America/New_York', 41, '2026-09-01T00:00:00', 'America/New_York'],
@@ -502,7 +502,7 @@ $handler->query($engine, {
     filters => [{field => 'occurred_at', op => 'date_shortcut', value => 'this_week'}],
 });
 like $adapter->{last_statement}->sql,
-    qr/\bs0\.occurred_at >= \$2.*\bs0\.occurred_at < \$3/,
+    qr/(?<![\w"\$.])s0\.occurred_at >= \$2.*(?<![\w"\$.])s0\.occurred_at < \$3/,
     'shortcuts compare in the sampled zone with bound calendar dates';
 is_deeply $adapter->{last_statement}->params, [41, 1773619200, 1774224000],
     'the connection date and zone own the whole shortcut';
@@ -541,7 +541,7 @@ is_deeply $result->{query_library}, {
     ordering => 'by_name',
     views => ['active_directory'],
 }, 'the response reports every applied query-library component';
-like $adapter->{last_statement}->sql, qr/\bs0\.status = \$2/,
+like $adapter->{last_statement}->sql, qr/(?<![\w"\$.])s0\.status = \$2/,
     'a view applies its segment after the required predicate';
 
 $result = $handler->query($engine, {

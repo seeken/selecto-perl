@@ -201,7 +201,7 @@ subtest 'insert child still receives the parent key by assignment' => sub {
         assignments => {position => 1, instruction => 'new'},
     );
     is(code_of(sub { $engine->execute_graph(graph_with_child($child)) }), 'ok', 'graph executes');
-    like($dbh->prepared->[1]->sql, qr/INSERT INTO work_order_steps \(.*\bwork_order_id\b.*\)/, 'parent key is inserted');
+    like($dbh->prepared->[1]->sql, qr/INSERT INTO work_order_steps \(.*(?<![\w"\$])work_order_id(?![\w"\$]).*\)/, 'parent key is inserted');
 };
 
 subtest 'strict engine refuses relationships without a nested domain' => sub {

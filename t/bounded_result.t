@@ -126,7 +126,7 @@ subtest 'PostgreSQL per-parent bounded aggregation and transfer' => sub {
     my $ordered=$engine->query->select(Selecto::Expression->related_collection('children',['label'],
         order_by=>[['label','desc']])->as('children'));
     my $ordered_sql=Selecto::BoundedQuery->prepare($engine,$ordered,limits=>$limits)->{statement}->sql;
-    like $ordered_sql,qr/ORDER BY [^;]*"label" DESC, [^;]*"id" ASC/,'authored child ordering gains stable primary key tie-breaker';
+    like $ordered_sql,qr/ORDER BY [^;]*"label" DESC, [^;]*(?<![\w"\$])id ASC/,'authored child ordering gains stable primary key tie-breaker';
 
     my $rows=Selecto::BoundedQuery->execute($engine,$prepared)->{rows};
     is_deeply $rows,[[1,[{label=>'Café'},{label=>'second'}]]],'bounded children preserve order and required tenant predicate';

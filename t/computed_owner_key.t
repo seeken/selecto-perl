@@ -40,17 +40,25 @@ subtest 'legacy association SQL and fingerprint captured at eded9da' => sub {
 };
 
 subtest 'all adapter SQL shapes' => sub {
+    # A qualified column, quoted (MySQL and MariaDB, their backticks made double
+    # quotes below) or bare, with no other name character on either side.
+    my $column = sub {
+        my ($alias, $field) = map {quotemeta} @_;
+        return qr/(?:"$alias"\."$field"|(?<![\w"\$.])$alias\.$field)(?![\w"\$])/;
+    };
+    my ($destination, $origin, $location, $synthetic) = map {$column->(@$_)}
+        [qw(s0 destination_party_id)], [qw(s0 origin_party_id)], [qw(j_inventory_location id)], [qw(s0 inventory_location_id)];
     for my $name (@{Selecto->available_adapters}) {
         my $engine = Selecto::Engine->new(domain => $domain,
             adapter => Selecto->adapter($name, dbh => ComputedKeyDBH->new));
         my $s = $engine->compile($engine->query->select('inventory_location.party_name')
             ->where(Selecto::Expression->eq('inventory_location_id', 2)));
         (my $sql = $s->sql) =~ tr/`/"/;
-        like $sql, qr/ON (?:CAST\()?\(CASE WHEN .*THEN "?s0"?\."?destination_party_id"? WHEN .*THEN "?s0"?\."?origin_party_id"? END\)(?: AS INTEGER\))? = "?j_inventory_location"?\."?id\b/,
+        like $sql, qr/ON (?:CAST\()?\(CASE WHEN .*THEN $destination WHEN .*THEN $origin END\)(?: AS INTEGER\))? = $location/,
             "$name joins on the computed key";
         like $sql, qr/WHERE (?:CAST\()?\(CASE WHEN .* END\)(?: AS INTEGER\))? = (?:CAST\()?(?:\?|\$\d+)/, "$name filters the same expression";
         is_deeply $s->params, [qw(H DL H PL DL CX H DL H PL DL CX), 2], "$name branch constants and filter stay bound in SQL order";
-        unlike $sql, qr/"?\bs0"?\."?inventory_location_id\b/, "$name never reads a synthetic physical column";
+        unlike $sql, $synthetic, "$name never reads a synthetic physical column";
     }
     my $changed = contract();
     $changed->{source}{columns}{inventory_location_id}{computed}{expression}[1][0][2][2] = 'TR';

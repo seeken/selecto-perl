@@ -115,11 +115,11 @@ subtest 'compiled shape' => sub {
         ->select('id', 'total', 'product.name')->where($E->gt('total', 10))
         ->order_by('total', 'desc')->limit(2));
     my $sql = $statement->sql;
-    like($sql, qr/\ASELECT .* FROM orders AS s0 LEFT JOIN products AS j_product\b/,
+    like($sql, qr/\ASELECT .* FROM orders AS s0 LEFT JOIN products AS j_product(?![\w"\$])/,
         'the target is the root and its own associations join from it');
     # orders declares tenant_field, so the target row is rebound on its key
     # and its tenant column (NULL-safe), through EXISTS.
-    like($sql, qr/EXISTS \(SELECT j_attendees__orders\.id AS "attendees\.orders\.id" FROM events AS r0 LEFT JOIN attendees AS j_attendees ON r0\.id = j_attendees\.event_id AND r0\.tenant_id = j_attendees\.tenant_id INNER JOIN orders AS j_attendees__orders ON j_attendees\.id = j_attendees__orders\.attendee_id AND j_attendees\.tenant_id = j_attendees__orders\.tenant_id\b/,
+    like($sql, qr/EXISTS \(SELECT j_attendees__orders\.id AS "attendees\.orders\.id" FROM events AS r0 LEFT JOIN attendees AS j_attendees ON r0\.id = j_attendees\.event_id AND r0\.tenant_id = j_attendees\.tenant_id INNER JOIN orders AS j_attendees__orders ON j_attendees\.id = j_attendees__orders\.attendee_id AND j_attendees\.tenant_id = j_attendees__orders\.tenant_id(?![\w"\$])/,
         'the context selects the target key through both declared tenant-scoped edges');
     like($sql, qr/WHERE \(s0\.total > \$1\) AND \(EXISTS \(.* WHERE \(r0\.region = \$2\) AND \(j_attendees__orders\.id = s0\.id\) AND \(j_attendees__orders\.tenant_id IS NOT DISTINCT FROM s0\.tenant_id\)\)\)/,
         'target filters and the context are both applied');
@@ -194,7 +194,7 @@ subtest 'derived target domain' => sub {
     my $engine = Selecto::Engine->new(domain => $legacy,
         adapter => Selecto->adapter(postgresql => (dbh => $offline)));
     like($engine->compile($engine->query->where($E->gt('total', 5))->retarget('person')->select('name'))->sql,
-        qr/\ASELECT s0\."name" FROM people AS s0 WHERE s0\.id IN \(SELECT j_person\.id AS "person\.id" FROM orders AS r0 LEFT JOIN people AS j_person\b/,
+        qr/\ASELECT s0\."name" FROM people AS s0 WHERE s0\.id IN \(SELECT j_person\.id AS "person\.id" FROM orders AS r0 LEFT JOIN people AS j_person(?![\w"\$])/,
         'a directly constructed domain retargets through its associations');
 };
 

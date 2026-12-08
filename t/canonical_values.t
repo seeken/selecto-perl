@@ -97,7 +97,7 @@ subtest 'each declared type has its formatter' => sub {
     like($sql, qr/\Q WHEN 1184 THEN CASE WHEN pg_catalog.isfinite($at) THEN $local || COALESCE(NULLIF(CASE WHEN $at >= '1972-01-08 00:00:00+00' THEN pg_catalog.to_char($at, 'OF') ELSE pg_catalog.to_char($at, 'OF') || CASE WHEN $seconds = 0 THEN '' ELSE pg_catalog.to_char(pg_catalog.abs($seconds), '":"FM00') END || CASE WHEN $at < '0001-01-02 00:00:00+00' AND pg_catalog.to_char($at, 'BC') = 'BC' THEN 'TBC' ELSE '' END END, '+00'), '') ELSE CAST($at AS TEXT) END ELSE CAST((s0."at") AS TEXT) END AS "at", \E/,
         'and timestamptz: the session offset unless +00, with its seconds before 1972 and TBC');
     like($sql, qr/ AS aware, CASE .* AT TIME ZONE /, 'every datetime has both');
-    like($sql, qr/\bs0\.active, .* AS flag_date, COALESCE\(/, 'the others are untouched');
+    like($sql, qr/(?<![\w"\$.])s0\.active, .* AS flag_date, COALESCE\(/, 'the others are untouched');
     unlike($sql, qr/~|regexp|'!'/, 'no regular expressions or sentinels');
 
     my $zoned = $engine->compile($engine->query->select('id', 'aware', 'day')->use_timezone('Asia/Tokyo'));
@@ -130,7 +130,7 @@ subtest 'a CTE prefix and grouping keep their text' => sub {
     my $prefix = substr($cte->sql, 0, index($cte->sql, 'SELECT s0.id'));
     my $cte_formatted = $adapter->_canonical_statement($cte)->sql;
     is(substr($cte_formatted, 0, length $prefix), $prefix, 'the CTE text is unchanged');
-    like($cte_formatted, qr/\Qs0.id, @{[$NUMERIC->('s0.amount')]} AS amount, top_people.score\E/,
+    like($cte_formatted, qr/(?<![\w"\$.])\Qs0.id, @{[$NUMERIC->('s0.amount')]} AS amount, top_people.score\E(?![\w"\$])/,
         'the outer selection is formatted');
 };
 

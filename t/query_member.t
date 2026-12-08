@@ -82,18 +82,18 @@ my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter
 my $cte = $engine->compile($engine->query->with_member('order_totals')
     ->select('name', 'order_totals.orders', 'order_totals.spent')->order_by('name', 'asc'));
 like($cte->sql, qr/\AWITH order_totals \(person_id, orders, spent\) AS \(SELECT/, 'a CTE member compiles from data');
-like($cte->sql, qr/LEFT JOIN order_totals AS order_totals ON s0\.id = order_totals\.person_id\b/,
+like($cte->sql, qr/LEFT JOIN order_totals AS order_totals ON s0\.id = order_totals\.person_id(?![\w"\$])/,
     'the member join comes from the contract');
 is_deeply($cte->params, ['void'], 'member filter values are bound');
 
 my $tree = $engine->compile($engine->query->with_member('team_tree')->select('name', 'team_tree.depth'));
-like($tree->sql, qr/WITH RECURSIVE team_tree\b/, 'a recursive member compiles');
+like($tree->sql, qr/WITH RECURSIVE team_tree(?![\w"\$])/, 'a recursive member compiles');
 like($tree->sql, qr/\(p_team_tree\."depth" \+ CAST\(\$\d+ AS BIGINT\)\)/, 'previous reads the previous level');
 
 like($engine->compile($engine->query->with_member('latest_order')->select('name', 'latest_order.total'))->sql,
-    qr/LEFT JOIN LATERAL \(SELECT .* LIMIT 1\) AS latest_order\b/, 'a lateral member compiles');
+    qr/LEFT JOIN LATERAL \(SELECT .* LIMIT 1\) AS latest_order(?![\w"\$])/, 'a lateral member compiles');
 like($engine->compile($engine->query->with_member('tag_rows')->select('name', 'tag_rows.value'))->sql,
-    qr/UNNEST\(s0\.tags\) WITH ORDINALITY AS tag_rows\b/, 'an unnest member compiles');
+    qr/UNNEST\(s0\.tags\) WITH ORDINALITY AS tag_rows(?![\w"\$])/, 'an unnest member compiles');
 
 is(code_of(sub { $engine->compile($engine->query->with_member('missing')->select('name')) }),
     'unknown_query_member', 'undeclared members are rejected');

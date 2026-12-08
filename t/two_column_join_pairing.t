@@ -94,9 +94,9 @@ for my $backend (@backends) {
         is_deeply($rows->($root, 'id', 'account.name'), [[1, 'site 5'], [2, 'site 6']],
             'a target declaring site_id returns the caller\'s own site rows');
         my $sql = $root->compile($root->query->select('id', 'account.name'))->sql;
-        like($sql, qr/\bs0\.site_id = j_account\.site_id\b/, 'a site_id target pairs with the root site_id');
-        unlike($sql, qr/\bj_account\.site_id = (?:\?|\$)/, 'a site_id target is never bound to the engine value');
-        unlike($sql, qr/\btenant_id = j_account\.site_id\b/, 'site_id is never paired with tenant_id');
+        like($sql, qr/(?<![\w"\$.])s0\.site_id = j_account\.site_id(?![\w"\$])/, 'a site_id target pairs with the root site_id');
+        unlike($sql, qr/(?<![\w"\$.])j_account\.site_id = (?:\?|\$)/, 'a site_id target is never bound to the engine value');
+        unlike($sql, qr/(?<![\w"\$])tenant_id = j_account\.site_id(?![\w"\$])/, 'site_id is never paired with tenant_id');
         is_deeply($rows->($engine->('site_id', keys => [qw(tenant_id org_id)]), 'id', 'account.name'),
             [[1, 'site 5'], [2, 'site 6']], 'authored keys on another column still pair site_id by name');
 
@@ -121,7 +121,7 @@ for my $backend (@backends) {
 
         my $by_tenant = $engine->('tenant_id', member => 1);
         like($by_tenant->compile($by_tenant->query->select('id', 'account.name'))->sql,
-            qr/\bs0\.tenant_id = j_account\.tenant_id\b/, 'a target declaring tenant_id pairs with tenant_id');
+            qr/(?<![\w"\$.])s0\.tenant_id = j_account\.tenant_id(?![\w"\$])/, 'a target declaring tenant_id pairs with tenant_id');
         is_deeply($rows->($by_tenant, 'id', 'account.name'), [[1, 'site 5'], [1, 'site 6'], [2, 'site 5'], [2, 'site 6']],
             'and admits only the engine tenant\'s rows');
         is_deeply($by_tenant->all($by_tenant->query->with_member('named')->select('id', 'named.name')->order_by('id')->order_by('named.name'))->{rows},

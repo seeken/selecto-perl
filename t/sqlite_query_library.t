@@ -90,7 +90,7 @@ is(code(sub { Selecto::Domain->parse($callback) }), 'invalid_query_library', 'ex
 is($calls, 0, 'validation does not execute a declared callback');
 my $grouped = dclone($authored); $grouped->{required_group_by} = ['id'];
 my $group_engine = Selecto::Engine->new(domain => Selecto::Domain->parse($grouped), adapter => $adapter);
-like($group_engine->compile($group_engine->query->select('id')->group_by('status'))->sql, qr/GROUP BY s0\.id, s0\.status\b/, 'required grouping precedes later optional grouping');
+like($group_engine->compile($group_engine->query->select('id')->group_by('status'))->sql, qr/GROUP BY s0\.id, s0\.status(?![\w"\$])/, 'required grouping precedes later optional grouping');
 my $defaults = dclone($authored); $defaults->{default_selected} = ['name'];
 my $default_engine = Selecto::Engine->new(domain => Selecto::Domain->parse($defaults), adapter => $adapter);
 is_deeply($default_engine->compile($default_engine->query)->columns, [qw(id name)], 'default selection with required selection installed when optional selection absent');

@@ -170,7 +170,7 @@ is(code_of(sub { $unscoped->preview_write(update()) }), 'missing_tenant_scope',
 is(title_of(1), 'Pump seal', 'the rejected update did not run');
 
 my $preview = $site10->preview_write(update());
-like($preview->{sql}, qr/\bsite_id = \?/, 'the trusted tenant is compiled into the WHERE clause');
+like($preview->{sql}, qr/(?<![\w"\$])site_id = \?/, 'the trusted tenant is compiled into the WHERE clause');
 is_deeply($preview->{params}, ['changed', 1, 10], 'the trusted tenant is a bound parameter');
 
 is(code_of(sub { $site10->execute_write(update(id => 2)) }), 'cardinality_mismatch',
@@ -297,7 +297,7 @@ is(code_of(sub { $site10->preview_action($plan) }), 'missing_capability_resolver
     'a declared capability requires a host resolver');
 my $action_preview = $site10->preview_action($plan, resolver => $resolver);
 is($action_preview->{decision}{status}, 'enabled', 'preview carries the capability decision');
-like($action_preview->{statement}{sql}, qr/\bstate = \?.*\bsite_id = \?/s,
+like($action_preview->{statement}{sql}, qr/(?<![\w"\$])state = \?.*(?<![\w"\$])site_id = \?/s,
     'the preview statement carries the transition guard and tenant scope');
 is($dbh->selectrow_array('SELECT state FROM work_orders WHERE id = 1'), 'done', 'preview writes nothing');
 

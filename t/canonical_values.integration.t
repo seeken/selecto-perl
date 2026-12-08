@@ -250,7 +250,7 @@ subtest 'the formatted SQL sorts and groups the underlying values' => sub {
         ->order_by('n')->order_by('id');
     my $got = [map { $_->[0] } @{$sql_engine->all($query)->{rows}}];
     like(last_query($dbh), $FORMATTED, 'formatted');
-    unlike(last_query($dbh), qr/ORDER BY (?:\d|\bn\b)/, 'ordered by the expression, never by position or name');
+    unlike(last_query($dbh), qr/ORDER BY (?:\d|(?<![\w"\$])n(?![\w"\$]))/, 'ordered by the expression, never by position or name');
     my $perl = [map { $_->[0] } @{$perl_engine->all($query)->{rows}}];
     is_deeply($got, $perl, 'same order as the unformatted statement');
     my @defined = grep { defined && $_ =~ /\A-?\d/ } @$got;
@@ -258,7 +258,7 @@ subtest 'the formatted SQL sorts and groups the underlying values' => sub {
     $dbh->do(q{SET DateStyle = 'SQL, DMY'});
     my $days = $sql_engine->query->select('d', $x->count('id')->as('count'))->group_by('d')->order_by('d');
     my $grouped = $sql_engine->all($days)->{rows};
-    like(last_query($dbh), qr/GROUP BY s0\.d ORDER BY s0\.d\b/, 'grouped and ordered by the column');
+    like(last_query($dbh), qr/GROUP BY s0\.d ORDER BY s0\.d(?![\w"\$])/, 'grouped and ordered by the column');
     $dbh->do('RESET DateStyle');
     my @dates = map { $_->[0] } @$grouped;
     is_deeply(\@dates, [map { $_->[0] } @{$perl_engine->all($days)->{rows}}], 'dates in date order');

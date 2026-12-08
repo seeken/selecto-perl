@@ -410,7 +410,7 @@ subtest 'PE #11/DOS-03: programmatic expressions are bounded before compilation'
     }
     my $sql = $engine->compile($engine->query->select('title', $E->count_field('id')->as('n'))->group_by('title')
         ->where($E->all([$chain->(3, 1), $E->eq('title', 'x')])))->sql;
-    like($sql, qr/NOT \(NOT \(NOT \(.*\bid = \$1\)\)\).*\btitle = \$2.*GROUP BY/s,
+    like($sql, qr/NOT \(NOT \(NOT \(.*(?<![\w"\$])id = \$1\)\)\).*(?<![\w"\$])title = \$2.*GROUP BY/s,
         'a grouped compile still renders every node');
 };
 

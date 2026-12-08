@@ -105,7 +105,7 @@ my $handler = Selecto::API::EngineHandler->new(default_timezone => 'UTC');
 is $response->{status}, 200, 'a resource GET succeeds';
 is_deeply $body->{data}, {id => 7}, 'it returns the primary key';
 ok !exists($response->{headers}{etag}), 'no ETag without an aggregate version';
-like $adapter->{last_statement}->sql, qr/WHERE .*\bs0\.id = \$1/s, 'it filters on the primary key';
+like $adapter->{last_statement}->sql, qr/WHERE .*(?<![\w"\$.])s0\.id = \$1/s, 'it filters on the primary key';
 is_deeply $adapter->{last_statement}->params, [7], 'the id is bound';
 
 ($response, $body) = call($api, $handler, GET => '/api/resources/7', fields => 'name, occurred_at');
@@ -218,15 +218,15 @@ is $select_sql{default}, $select_sql{iso8601}, 'the default is iso8601';
 like $select_sql{iso8601}, qr/TO_CHAR\(\(s0\."at" AT TIME ZONE 'UTC'\), 'YYYY-MM-DD"T"HH24:MI:SS'\) \|\| 'Z'/,
     'iso8601 keeps today\'s UTC instant SQL';
 like $select_sql{iso8601}, qr/TO_CHAR\(s0\.local_at, 'YYYY-MM-DD"T"HH24:MI:SS'\)/, 'and naive wall time';
-like $select_sql{iso8601}, qr/\bs0\.born, /, 'a date keeps its plain value under iso8601';
-unlike $select_sql{rfc3339_millis}, qr/\bs0\.born, /, 'but is formatted under the others';
+like $select_sql{iso8601}, qr/(?<![\w"\$.])s0\.born, /, 'a date keeps its plain value under iso8601';
+unlike $select_sql{rfc3339_millis}, qr/(?<![\w"\$.])s0\.born, /, 'but is formatted under the others';
 like $select_sql{rfc3339_millis}, qr/HH24:MI:SS\.MS'\) \|\| 'Z'/, 'rfc3339_millis has milliseconds';
 like $select_sql{rfc3339_millis}, qr/CAST\(s0\.born AS TIMESTAMP\) AT TIME ZONE 'UTC'/, 'a date is midnight UTC';
-like $select_sql{epoch_seconds}, qr/CAST\(FLOOR\(EXTRACT\(EPOCH FROM .*\bs0\."at".*\)\) AS BIGINT\)/,
+like $select_sql{epoch_seconds}, qr/CAST\(FLOOR\(EXTRACT\(EPOCH FROM .*(?<![\w"\$.])s0\."at".*\)\) AS BIGINT\)/,
     'epoch_seconds floors the epoch';
 like $select_sql{epoch_milliseconds}, qr/\* 1000\) AS BIGINT\)/, 'epoch_milliseconds scales it';
 like $select_sql{epoch_seconds}, qr/TO_TIMESTAMP\(s0\.epoch\)/, 'an epoch field is read as an instant';
-like $select_sql{epoch_seconds}, qr/\bs0\."label"/, 'other fields are unformatted';
+like $select_sql{epoch_seconds}, qr/(?<![\w"\$.])s0\."label"/, 'other fields are unformatted';
 for my $bad ('', 'raw', 'ISO8601', 'day', ['iso8601', 'epoch_seconds']) {
     my ($response, $body) = $dates_call->(fields => $fields, date_format => $bad);
     is $response->{status}, 422, 'date_format ' . (ref($bad) ? 'repeated' : "'$bad'") . ' is refused';

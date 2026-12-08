@@ -82,7 +82,7 @@ for my $backend (@backends) {
             my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(type => $type, alias => 'cust')),
                 adapter => $adapter)->with_tenant(7);
             is_deeply($rows->($engine), $tenant{$type}, "$type join under a tenant");
-            like($engine->compile($engine->query->select('id', 'customer.name'))->{sql}, qr/AS cust\b/,
+            like($engine->compile($engine->query->select('id', 'customer.name'))->{sql}, qr/AS cust(?![\w"\$])/,
                 "$type join uses the authored alias");
             my $untenanted = domain(type => $type);
             delete $_->{tenant_field} for $untenanted->{source}, $untenanted->{schemas}{customers};

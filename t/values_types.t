@@ -98,7 +98,7 @@ SKIP: {
     ]);
     my ($sqlite) = values_cte($adapter, $domain);
     like $sqlite,
-        qr/\ASELECT \? AS status, \? AS "label", CAST\(\? AS INTEGER\) AS sort_order, \? AS weight\b/,
+        qr/\ASELECT \? AS status, \? AS "label", CAST\(\? AS INTEGER\) AS sort_order, \? AS weight(?![\w"\$])/,
         'SQLite gives integer values columns integer affinity';
     my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
     is_deeply $engine->all($engine->query->select('id', 'status_labels.sort_order')

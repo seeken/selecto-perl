@@ -153,7 +153,7 @@ SKIP: {
         'the portable graph executor carries actual generated keys through three SQLite nodes');
     is_deeply($native_dbh->selectrow_arrayref('SELECT child_id,label FROM grandchildren WHERE id=503'),
         [502, 'grandchild'], 'the grandchild stores the immediate child result');
-    ok(scalar(grep { /INSERT INTO children\b.* RETURNING id\b/ } @sql),
+    ok(scalar(grep { /INSERT INTO children(?![\w"\$]).* RETURNING id(?![\w"\$])/ } @sql),
         'an intermediate node actually returns the key required at the next depth');
     $native_dbh->disconnect;
 }
