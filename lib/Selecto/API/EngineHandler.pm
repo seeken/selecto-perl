@@ -4114,8 +4114,32 @@ C<"seven"> for an integer, C<"yes"> for a boolean, C<"NaN"> for a decimal;
 
 =back
 
-=item * a root table with any trigger, and a child table with one for any row
-sent to it (an insert that sends that child no rows is accepted).
+=item * on PostgreSQL, a table the core cannot protect while it reads the
+rows. The root table counts for every nested insert, even one that sends an
+empty list; a child table counts only when rows are sent to it. The insert
+is refused when that table:
+
+=over 4
+
+=item * has any trigger;
+
+=item * is referenced by a foreign key with an action other than C<NO ACTION>
+or C<RESTRICT>. This includes the child's own foreign key to the root with
+C<ON DELETE CASCADE> or C<ON UPDATE CASCADE>, the usual way to declare an
+owned child table. A root with such a child is refused for every nested
+insert today, though a scalar insert into it, and one without the
+relationship's key, are accepted. A third table that references the root or
+the child with C<ON DELETE SET NULL> or C<CASCADE> counts too;
+
+=item * has a generated column;
+
+=item * is partitioned, inherits from another table or is inherited from;
+
+=item * has a rewrite rule.
+
+=back
+
+On SQLite a trigger or a generated column refuses the scalar insert as well.
 
 =back
 

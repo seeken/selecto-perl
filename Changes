@@ -77,9 +77,12 @@ Revision history for Selecto
       with required_data_rule_pending (422) and issue
       nested_rule_storage_unsupported (an issue name specific to the Perl
       runtime), naming the relationship (field), the row (index) and, when
-      they are public, the fields. Every assigned field is checked for a row
-      whose domain has insert rules only at the input stage, and for a row
-      below an ancestor whose rules read a relationship or a whole row. The
+      they are public, the fields. Every assigned field of a row is
+      checked in two cases. One is a row whose domain has insert rules at
+      the input stage and at no other: the scalar insert does not check
+      these fields. (With candidate, transaction or evidence rules the
+      scalar insert checks them the same way.) The other is a row below an
+      ancestor whose rules read a relationship or a whole row. The
       ownership key, identity_fields, unique_by fields and the parent_key of
       the row's own relationships are refused when declared other than
       integer, decimal, string, text, boolean or date, stored in a column
@@ -88,12 +91,23 @@ Revision history for Selecto
       INTEGER declared string; on SQLite REAL declared decimal and INTEGER
       declared string), or sent as a value the scalar insert coerces (1.5,
       " 7 " or "seven" for an integer, "yes" for a boolean, "NaN" for a
-      decimal). A root table with any trigger is refused, and so is a child
-      table with one when rows are sent to it. Core graph update, upsert and
-      delete nodes are checked in full, as before. On SQLite the core's
-      graph budget (10000 lowered nodes, 131072 bytes) refuses some nested inserts inside the published
-      ceilings with invalid_graph (422): 100 rows of 20 fields; 100 rows of
-      10 fields for a wide child with a declared reference; 100 rows of one
+      decimal). On PostgreSQL the core also refuses a table it cannot
+      protect while it reads the rows: the root table for every nested
+      insert (even an empty list), a child table when rows are sent to it.
+      That means a table with a trigger, a generated column or a rewrite
+      rule; a partitioned table, or one that inherits or is inherited from;
+      and a table referenced by a foreign key whose action is not NO ACTION
+      or RESTRICT. The last includes the child's own foreign key to the
+      root with ON DELETE CASCADE or ON UPDATE CASCADE, the usual way to
+      declare an owned child table: such a root cannot take a nested insert
+      at all today, though its scalar insert is accepted. It also includes
+      a third table referencing the root or the child with ON DELETE SET
+      NULL or CASCADE. (On SQLite a trigger or a generated column refuses
+      the scalar insert as well.) Core graph update, upsert and delete
+      nodes are checked in full, as before. On SQLite the core's graph
+      budget (10000 lowered nodes, 131072 bytes) refuses some nested
+      inserts inside the published ceilings with invalid_graph (422): 100
+      rows of 20 fields; 100 rows of 10 fields for a wide child with a declared reference; 100 rows of one
       500-character text field. The published maxItems 100 and
       maxProperties 20 are the API's ceilings, not a promise that every
       request within them fits.
