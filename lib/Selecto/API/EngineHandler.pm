@@ -3741,7 +3741,13 @@ domain's C<writes.operations>. A domain whose source is read-only
 SQL: code C<invalid_api_write> (HTTP 422), message
 C<Domain source is read-only.>, no details. A body this handler refuses
 earlier (malformed, a host-bound field assigned, an operation that is not
-enabled) keeps that answer. The core refuses the same writes too (see
+enabled) keeps that answer. The read-only answer comes before the tenant
+answers (C<missing_tenant_scope> without a tenant scope, C<tenant_mismatch>
+for a body naming another tenant) and every check the core makes, as in the
+Elixir and Go runtimes. Through L<Selecto::API/request> without
+C<debug_sql>, the public body carries the code C<invalid_api_write> and the
+API's generic message; the message above is on the typed error, and is
+published only with C<debug_sql>. The core refuses the same writes too (see
 L<Selecto::Engine/execute_write>), so a host that bypasses this handler
 cannot write into a read-only source either.
 

@@ -1984,7 +1984,7 @@ sub _refuse_readonly_source {
     return unless $self->{domain}->source_readonly;
     Selecto::Error->throw(
         'write_operation_not_enabled',
-        'the ' . $command->relation . ' source is read-only',
+        'Domain source is read-only.',
         {
             relation  => $command->relation,
             operation => $command->operation,
@@ -5733,8 +5733,9 @@ Refused before any DML:
 =over 4
 
 =item * every write into a domain whose source is read-only
-(L<Selecto::Domain/source_readonly>): C<write_operation_not_enabled> with
-C<details.readonly> true, C<relation> and C<operation>. The same refusal
+(L<Selecto::Domain/source_readonly>): C<write_operation_not_enabled>, message
+C<Domain source is read-only.> (no table name), with C<details.readonly>
+true, C<relation> and C<operation>. The same refusal
 covers C<preview_write>, C<execute_batch>, the root and each child node of
 C<execute_graph> (with C<details.graph_node>), owned-set cleanup deletes and
 actions. Only the adapter's C<*_unsafe> methods, which skip governance

@@ -185,6 +185,7 @@ sub run {
                 my ( $error, $sent ) = $statements->( $entry->[1] );
                 is( $error && $error->code, 'write_operation_not_enabled', "$entry->[0]: refused" );
                 is( $error && $error->details->{readonly} && 1, 1, "$entry->[0]: details.readonly" );
+                is( $error && $error->message, 'Domain source is read-only.', "$entry->[0]: the message names no table" );
                 is( $sent, 0, "$entry->[0]: no statement was sent" );
             }
             is_deeply( $rows->(), $before, 'nothing written' );
@@ -260,6 +261,7 @@ sub run {
         is( $error && $error->code, 'write_operation_not_enabled', 'refused' );
         is( $error && $error->details->{readonly} && 1, 1, 'details.readonly' );
         is( $error && $error->details->{graph_node}, 'book', 'the child node' );
+        is( $error && $error->message, 'Domain source is read-only.', 'the message names no table' );
         is_deeply( $rows->(), $before, 'nothing written' );
     };
 
