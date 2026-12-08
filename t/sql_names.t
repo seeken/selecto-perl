@@ -168,7 +168,8 @@ my $x = 'Selecto::Expression';
 my @aliases = ('x y', 'a"b', "\x{e9}", '1x', "x\n", 'Select', 'user', 'plain_alias');
 for my $backend (qw(sqlite duckdb postgresql)) {
     subtest "$backend runs quoted and bare names" => sub {
-        my $dbh = $connect{$backend}->() or plan skip_all => "$backend is not available";
+        my $dbh = $connect{$backend}->() or plan skip_all => $backend eq 'duckdb' ? 'DBD::DuckDB unavailable'
+            : 'SELECTO_PERL_TEST_POSTGRES_URL is not configured';
         my $temp = $backend eq 'postgresql' ? 'TEMP ' : '';
         $dbh->do(qq{CREATE ${temp}TABLE sql_names_probe (id INTEGER PRIMARY KEY, "Name" TEXT, "select" TEXT, "order" INTEGER, plain TEXT)});
         $dbh->do(q{INSERT INTO sql_names_probe VALUES (1, 'a', 's1', 2, 'p1'), (2, 'b', 's2', 1, 'p2'), (3, 'c', 's2', 3, 'p3')});
