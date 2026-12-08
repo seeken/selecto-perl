@@ -7,14 +7,20 @@ when resetting caller clauses. Domain required predicates and trusted tenant
 scope always survive. This breaks the former replacement behavior; see
 [Query POD](lib/Selecto/Query.pm) for the native contract and empty query default.
 
-Selecto is a governed data-access layer for Perl applications. You describe a
-table and its relationships once, as a *domain*; Selecto then builds immutable
-queries against that domain, compiles them to parameterized SQL for your
-database, and executes portable writes only when the domain explicitly allows
-them. Tenant scope, field visibility and write permissions travel with the
-domain instead of being re-checked in every controller. The core is
-HTTP-neutral: it takes a DBI handle and returns plain Perl data, so it fits
-behind any web framework, job runner or command-line tool.
+Selecto is a governed data-access layer for Perl applications. You describe
+your data as *domains*. A domain is one window onto the database: a root table,
+the relationships that can be followed from it, the fields it publishes and
+what may be written through it. An application usually has several domains
+over the same tables, often one for each thing that reads them: a screen, an
+HTTP API, an AI agent.
+
+Selecto builds immutable queries against a domain, compiles them to
+parameterized SQL for your database, and executes portable writes only when
+the domain explicitly allows them. Tenant scope, field visibility and write
+permissions travel with the domain instead of being re-checked in every
+controller. The core is HTTP-neutral: it takes a DBI handle and returns plain
+Perl data, so it fits behind any web framework, job runner or command-line
+tool.
 
 Selecto is beta software (version 0.6.0). Its contracts follow the
 cross-language Selecto protocol, and the PostgreSQL adapter is certified
