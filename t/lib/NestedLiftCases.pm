@@ -364,6 +364,31 @@ sub run {
         $clear->();
     };
 
+    # A string the JSON encoder refuses (a lone surrogate) in a row whose
+    # domain has rules, none for insert, gets the scalar insert's answer:
+    # stored on SQLite, the database's conversion refusal on PostgreSQL.
+    _case "$kind: a lone surrogate beside an update-only rule gets the scalar answer" => sub {
+        my $update_only = sub {
+            my ($doc) = @_;
+            my $items = $doc->{writes}{relationships} ? $doc->{writes}{relationships}{items}{domain} : $doc;
+            $items->{rules}{bindings}{reads}{operations} = ['update'];
+            $items->{writes}{operations}{update} = { enabled => $T };
+            return $doc;
+        };
+        my $surrogate = "\x{D800}";
+        my $scalar = _error( sub { $handler->write( $engine->( $update_only->( items_domain( root => 1, rule => 'position' ) ) ),
+            { operation => 'insert', assignments => { order_id => 1, position => 1, code => $surrogate } } ) } );
+        my $scalar_rows = $count->();
+        $clear->();
+        my $error = $nested->( $update_only->( orders_domain( items => { rule => 'position' } ) ),
+            { reference => 'r', items => [ { position => 1, code => $surrogate } ] } );
+        is( $error && $error->code, $scalar && $scalar->code, 'the same code' ) or diag _show($error), ' / ', _show($scalar);
+        is( $error && $error->details->{sqlstate}, $scalar && $scalar->details->{sqlstate}, 'the same SQLSTATE' );
+        is( $count->(), $scalar_rows ? $scalar_rows + 1 : 0, 'stored as the scalar insert stores it' );
+        is( $error && $error->code, $pg ? 'query_error' : undef, 'typed: stored, or the database refusal' );
+        $clear->();
+    };
+
     # A rule of any ancestor that reads into its collection reads the rows
     # below it: the child, and through the core graph (the API nests one
     # level) the grandchild, keep the full check.

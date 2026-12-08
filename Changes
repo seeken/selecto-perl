@@ -31,6 +31,10 @@ Revision history for Selecto
       projected through the types that row's own storage check took
       (Selecto::PostgreSQL::RuleCandidates->project takes them as an
       argument). SQLite, MySQL and MariaDB had no such shared entry.
+    - A nested insert of a string holding a lone surrogate (U+D800), into a
+      row whose domain has data rules but none for insert, now answers as
+      the scalar insert does (stored on SQLite, query_error on PostgreSQL)
+      instead of dying untyped in Selecto::WriteRules.
     - Faster domain load: a relation's canonical fields are worked out once
       per parse. No behaviour change.
     - Faster domain load: validation stages skip the findings collector

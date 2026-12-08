@@ -758,9 +758,18 @@ sub _normalized_command {
     return $command->with_assignments($assignments);
 }
 
+# A value Cpanel::JSON::XS will not encode (a lone surrogate in a string) is
+# compared through JSON::PP instead: the comparison never decides the
+# answer, which stays the write's own (stored, or the database's refusal).
 sub _changed {
-    Cpanel::JSON::XS->new->allow_nonref(1)->canonical->encode( [ $_[0] ] ) ne
-      Cpanel::JSON::XS->new->allow_nonref(1)->canonical->encode( [ $_[1] ] );
+    my @encoded = eval {
+        map { Cpanel::JSON::XS->new->allow_nonref(1)->canonical->encode( [$_] ) }
+          @_[ 0, 1 ];
+    };
+    @encoded =
+      map { JSON::PP->new->allow_nonref(1)->canonical->encode( [$_] ) } @_[ 0, 1 ]
+      unless @encoded == 2;
+    return $encoded[0] ne $encoded[1];
 }
 
 # Native UPSERT owns its branch and physical row. Submitted INSERT attributes
