@@ -4141,7 +4141,15 @@ the child with C<ON DELETE SET NULL> or C<CASCADE> counts too;
 
 =item * is partitioned, inherits from another table or is inherited from;
 
-=item * has a rewrite rule.
+=item * has a rewrite rule;
+
+=item * is not a plain table: a view, updatable or not, as the root's or a
+child's source;
+
+=item * cannot be locked by the connection's role. The core takes
+C<SHARE ROW EXCLUSIVE> on each table, which needs C<UPDATE>, C<DELETE>,
+C<TRUNCATE> or C<MAINTAIN> on it; a role with only C<SELECT> and C<INSERT>
+is refused.
 
 =back
 
@@ -4161,6 +4169,13 @@ the relationship and C<details.index> the row (both absent for the root
 row), and C<details.fields> the row's fields that caused it when the core
 names them and each is a declared public field of that row's domain. Nothing
 is written.
+
+On SQLite a nested insert, even one that sends an empty list, is also
+refused when the child's key column has another type affinity than the
+parent key it holds (C<TEXT> for an C<INTEGER> key), or no declared type.
+The answer is C<ownership_storage_not_evaluable> (HTTP 422): the core cannot
+prove which stored rows the parent owns. Scalar inserts into either table
+are accepted.
 
 =head1 ERRORS
 
