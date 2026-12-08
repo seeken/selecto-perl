@@ -288,15 +288,14 @@ sub run {
         is_deeply( $after->{ni_readings}, [], 'an omitted optional relationship writes nothing' );
     };
 
-    _case "$kind: root returning answers for the root row only" => sub {
+    _case "$kind: the answer is the root row's count, through Selecto::API too" => sub {
         my $result = $accept->( $engine,
-            { %{ $insert->( { reference => 'WO-2', steps => [ { position => 3 } ] } ) },
-                returning => ['reference'] } );
-        is_deeply( $result, { operation => 'insert', affected_rows => 1,
-            values => { reference => 'WO-2' } }, 'the root values and no child rows' );
+            $insert->( { reference => 'WO-2', steps => [ { position => 3 }, { position => 4 } ] } ) );
+        is_deeply( $result, { operation => 'insert', affected_rows => 1 },
+            'one root row, whatever the number of children' );
         my ($count) = $dbh->selectrow_array(
             q{SELECT count(*) FROM ni_steps s JOIN ni_work_orders w ON w.id = s.work_order_id WHERE w.reference = 'WO-2'});
-        is( $count, 1, 'its child row was written' );
+        is( $count, 2, 'its child rows were written' );
         my ( $status, $response ) = $http->( $insert->( { reference => 'WO-3', steps => [ { position => 1 } ] } ) );
         is( $status, 200, 'HTTP 200 through Selecto::API' );
         is_deeply( $response->{data}, { operation => 'insert', affected_rows => 1 }, 'public data' );
@@ -339,33 +338,33 @@ sub run {
     $refused->( 'update with a relationship', { operation => 'update',
             assignments => { steps => [ { position => 1 } ] },
             filters => [ { field => 'id', op => 'eq', value => 1 } ] },
-        'invalid_api_write', 'nested_insert_only' );
+        'invalid_api_write', 'nested_operation_not_insert' );
     $refused->( q{upsert with a relationship}, { operation => q{upsert},
             assignments => { reference => q{x}, steps => [ { position => 1 } ] },
             conflict_target => [q{id}], upsert_update_fields => [q{reference}] },
-        q{invalid_api_write}, q{nested_insert_only} );
+        q{invalid_api_write}, q{nested_operation_not_insert} );
     $refused->( 'delete with a relationship', { operation => 'delete',
             assignments => { steps => [ { position => 1 } ] },
             filters => [ { field => 'id', op => 'eq', value => 1 } ] },
-        'invalid_api_write', 'nested_insert_only' );
+        'invalid_api_write', 'nested_operation_not_insert' );
     $refused->( 'children as an object of operations',
         $insert->( { steps => { create => [ { position => 1 } ] } } ),
         'invalid_api_write', 'nested_items_not_array', details => { field => 'steps' } );
     $refused->( 'children as a scalar', $insert->( { steps => 'one' } ),
         'invalid_api_write', 'nested_items_not_array' );
     $refused->( 'fewer children than min_items', $insert->( { steps => [] } ),
-        'invalid_api_write', 'nested_too_few_items', details => { minimum => 1 } );
+        'invalid_api_write', 'nested_items_below_minimum', details => { minimum => 1 } );
     $refused->( 'more children than max_items',
         $insert->( { steps => [ map { { position => $_ } } 1 .. 4 ] } ),
-        'invalid_api_write', 'nested_too_many_items', details => { maximum => 3 } );
+        'invalid_api_write', 'nested_items_above_maximum', details => { maximum => 3 } );
     $refused->( 'more children than the API ceiling (domain allows 1000)',
         $insert->( { readings => [ map { { f01 => $_ } } 1 .. 101 ] } ),
-        'invalid_api_write', 'nested_too_many_items', details => { maximum => 100 } );
+        'invalid_api_write', 'nested_api_ceiling_exceeded', details => { maximum => 100 } );
     $refused->( 'a child row that is not an object', $insert->( { steps => [ { position => 1 }, 7 ] } ),
-        'invalid_api_write', 'nested_row_not_object', details => { index => 1 } );
+        'invalid_api_write', 'nested_item_not_object', details => { index => 1 } );
     $refused->( 'a child row of 21 fields',
         $insert->( { readings => [ { map { ( sprintf( 'f%02d', $_ ) => 1 ) } 1 .. 21 } ] } ),
-        'invalid_api_write', 'nested_too_many_fields', details => { maximum => 20 } );
+        'invalid_api_write', 'nested_api_ceiling_exceeded', details => { maximum => 20 } );
     $refused->( 'an object child value', $insert->( { steps => [ { position => { value => 1 } } ] } ),
         'invalid_api_write', 'nested_value_not_scalar', details => { fields => ['position'] } );
     $refused->( 'an array child value', $insert->( { steps => [ { position => 1, note => ['a'] } ] } ),
@@ -374,12 +373,16 @@ sub run {
         $insert->( { steps => [ { position => 1, substeps => [ { position => 1 } ] } ] } ),
         'invalid_api_write', 'nested_depth_exceeded' );
     $refused->( 'an unknown child field', $insert->( { steps => [ { position => 1, colour => 'red' } ] } ),
-        'invalid_api_write', 'nested_field_not_writable', details => { fields => ['colour'] } );
+        'invalid_api_write', 'nested_child_field_unknown', details => { fields => ['colour'] } );
     $refused->( 'an internal child field', $insert->( { steps => [ { position => 1, secret => 'x' } ] } ),
-        'invalid_api_write', 'nested_field_not_writable', details => { fields => ['secret'] } );
+        'invalid_api_write', 'nested_child_field_unknown', details => { fields => ['secret'] } );
     $refused->( 'a child field that is not insertable',
         $insert->( { steps => [ { position => 1, reviewed => 'x' } ] } ),
-        'invalid_api_write', 'nested_field_not_writable' );
+        'operation_forbidden', 'nested_child_field_not_writable', status => 403,
+        details => { fields => ['reviewed'] } );
+    $refused->( 'a public child column without a write declaration',
+        $insert->( { steps => [ { position => 1, inspector => 'x' } ] } ),
+        'operation_forbidden', 'nested_child_field_not_writable', status => 403 );
     $refused->( 'a server-managed child field', $insert->( { steps => [ { position => 1, managed => 'x' } ] } ),
         'invalid_api_write', 'nested_server_managed_field' );
     $refused->( 'the child parent key', $insert->( { steps => [ { position => 1, work_order_id => 1 } ] } ),
@@ -392,28 +395,36 @@ sub run {
         'invalid_api_write', 'nested_tenant_field_supplied' );
     $refused->( 'a child identity', $insert->( { steps => [ { id => 1, position => 1 } ] } ),
         'invalid_api_write', 'nested_identity_supplied' );
-    for my $marker (qw(_op _delete _destroy op operation update delete link $id)) {
+    for my $marker ( '$id', '$operation', '$delete' ) {
         $refused->( "child operation marker $marker",
             $insert->( { steps => [ { position => 1, $marker => 1 } ] } ),
             'invalid_api_write', 'nested_operation_marker' );
+    }
+
+    # Only a $ key is a marker: any other unknown key is an unknown field.
+    for my $key (qw(_op _delete op operation update delete link)) {
+        $refused->( "child key $key that is not a field",
+            $insert->( { steps => [ { position => 1, $key => 1 } ] } ),
+            'invalid_api_write', 'nested_child_field_unknown', details => { fields => [$key] } );
     }
     $refused->( 'a child date that is not a date',
         $insert->( { steps => [ { position => 1, due_on => '2026-02-30' } ] } ),
         'invalid_api_write', undef );
     $refused->( 'a missing required child field', $insert->( { steps => [ { note => 'x' } ] } ),
-        'missing_required_write_fields', undef );
+        'missing_required_write_fields', 'nested_missing_required_write_fields',
+        details => { fields => ['position'], index => 0 } );
     for my $option (
         [ filters => [] ], [ conflict_target => ['id'] ], [ upsert_update_fields => ['reference'] ],
-        [ row_revision => 'r1' ], [ expected_count => 2 ] )
+        [ row_revision => 'r1' ], [ expected_count => 2 ], [ returning => ['reference'] ] )
     {
         $refused->( "$option->[0] with a relationship",
             { %{ $insert->( { steps => [ { position => 1 } ] } ) }, @$option },
-            'invalid_api_write', 'nested_option_not_allowed', details => { field => $option->[0] } );
+            'invalid_api_write', 'nested_member_unsupported', details => { field => $option->[0] } );
     }
     _case "$kind: If-Match with a relationship" => sub {
         my $error = _error( sub { $handler->write( $engine,
             $insert->( { steps => [ { position => 1 } ] } ), { if_match => '"r1"' } ) } );
-        is( $error && $error->details->{issue}, 'nested_option_not_allowed', 'refused' );
+        is( $error && $error->details->{issue}, 'nested_member_unsupported', 'refused' );
     };
 
     # Write authority and tenant scope.
@@ -427,7 +438,7 @@ sub run {
         my $unscoped = Selecto::Engine->new( domain => $domain, adapter => $adapter );
         $refused->( 'an engine without a trusted tenant',
             $insert->( { steps => [ { position => 1 } ] } ),
-            'missing_tenant_scope', 'nested_child_tenant_unbound', engine => $unscoped, status => 403 );
+            'missing_tenant_scope', undef, engine => $unscoped, status => 403 );
     }
     {
         my $boards = {
@@ -458,7 +469,7 @@ sub run {
             next unless $on;
             $refused->( "a tenant-scoped child the trusted context cannot bind ($case->[0])",
                 { operation => 'insert', assignments => { title => 'b', pins => [ { label => 'p' } ] } },
-                'missing_tenant_scope', 'nested_child_tenant_unbound', engine => $on, status => 403 );
+                'missing_tenant_scope', undef, engine => $on, status => 403 );
         }
     }
     for my $case (
@@ -486,7 +497,7 @@ sub run {
         $edit->($variant);
         my $on = Selecto::Engine->new( domain => Selecto::Domain->parse($variant),
             adapter => $adapter, scope => { tenant => 'A' } );
-        $refused->( $name, $insert->($values), 'invalid_api_write', 'nested_reference_unguarded',
+        $refused->( $name, $insert->($values), 'invalid_api_write', 'foreign_key_tenant_scope_undeclared',
             engine => $on, details => { fields => [$field] } );
     }
 
@@ -500,7 +511,7 @@ sub run {
         my $before = _snapshot($dbh);
         my $error = _error( sub { $handler->write( $on, $insert->( {
             steps => [ { position => 1 } ], map { ( "lane$_" => [] ) } 1 .. 8 } ) ) } );
-        is( $error && $error->details->{issue}, 'nested_too_many_relationships', 'nine are refused' );
+        is( $error && $error->details->{issue}, 'nested_api_ceiling_exceeded', 'nine are refused' );
         is_deeply( _snapshot($dbh), $before, 'nothing written' );
         my $result = $accept->( $on, $insert->( {
             reference => 'WO-lanes', steps => [ { position => 1 } ], map { ( "lane$_" => [] ) } 1 .. 7 } ) );

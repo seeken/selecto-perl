@@ -233,7 +233,7 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
         Selecto::Error->throw(
             'invalid_api_write',
             'relationships can be written only by insert',
-            { issue => 'nested_insert_only', fields => \@nested },
+            { issue => 'nested_operation_not_insert', fields => \@nested },
         ) unless $operation eq 'insert';
         $nested_rows = Selecto::API::NestedInsert->admit(
             engine   => $engine,
@@ -454,10 +454,9 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
       Selecto::Write::Operation->new( $domain->as_contract )
       ->insert( { %normalized_assignments, %$nested_rows } );
 
-    # As on the scalar path, only a requested and granted list is returned
-    # (a portable operation would otherwise default to the domain's grant).
-    $nested_operation =
-      $nested_operation->returning( $metadata{returning} // 'none' );
+    # A nested insert takes no returning (refused above); a portable
+    # operation would otherwise default to the domain's grant.
+    $nested_operation = $nested_operation->returning('none');
     return $nested_operation->compile(
         context         => $engine->write_context,
         storage_backend => $engine->adapter->name
@@ -3770,68 +3769,81 @@ also bounds the whole compiled graph: on SQLite 100 rows of 20 fields exceed
 it, and the insert is refused with C<invalid_graph> before anything is
 written.
 
-Refusals are C<invalid_api_write> (HTTP 422) with C<details.issue>, which
-L<Selecto::API> publishes:
+Each refusal carries C<details.issue>, which L<Selecto::API> publishes. The
+issue names are the same in every Selecto runtime; the code and status are
+this library's own. Unless noted the code is C<invalid_api_write> (HTTP 422).
 
 =over 4
 
-=item C<nested_insert_only>
+=item C<nested_operation_not_insert>
 
 A relationship on C<update>, C<upsert> or C<delete>.
 
-=item C<nested_option_not_allowed>
+=item C<nested_member_unsupported>
 
-C<filters>, C<conflict_target>, C<upsert_update_fields>, C<row_revision>,
-C<If-Match>, or an C<expected_count> other than 1, with a relationship.
-C<details.field> names it.
-
-=item C<nested_too_many_relationships>
-
-More than 8 relationships.
+C<filters>, C<returning>, C<conflict_target>, C<upsert_update_fields>,
+C<row_revision>, C<If-Match>, or an C<expected_count> other than 1, with a
+relationship. C<details.field> names it. The answer is the root's
+C<{operation, affected_rows}> only.
 
 =item C<nested_items_not_array>
 
 The relationship's value is not an array (an object of operations included).
 
-=item C<nested_too_few_items>, C<nested_too_many_items>
+=item C<nested_item_not_object>
 
-Fewer rows than C<min_items>, or more than C<max_items> or 100
-(C<details.minimum>, C<details.maximum>).
-
-=item C<nested_row_not_object>, C<nested_too_many_fields>
-
-A row that is not an object, or one of more than 20 fields
-(C<details.index> is the row).
-
-=item C<nested_parent_key_supplied>, C<nested_tenant_field_supplied>,
-C<nested_host_bound_field>, C<nested_identity_supplied>,
-C<nested_server_managed_field>
-
-A row names the child's parent key, a tenant column (its own or the root's),
-a host-bound field, its primary key or C<identity_fields>, or a
-C<server_managed> field. The server sets the first three; a nested insert
-only creates rows.
-
-=item C<nested_operation_marker>
-
-A key such as C<_op>, C<_delete>, C<operation>, C<update> or C<link> that is
-not a child field: rows carry values only.
-
-=item C<nested_depth_exceeded>
-
-An object or array under a key that is not a child field (a second level of
-nesting).
-
-=item C<nested_field_not_writable>
-
-Any other key that is not an insertable public child field. Unknown, internal
-and non-insertable fields get the same answer.
+A row that is not an object (C<details.index> is the row).
 
 =item C<nested_value_not_scalar>
 
 An object or array as a child field's value.
 
-=item C<nested_reference_unguarded>
+=item C<nested_depth_exceeded>
+
+A row names a relationship of the child domain, or carries an object or
+array under a key that is not a child field (a second level of nesting).
+
+=item C<nested_items_below_minimum>, C<nested_items_above_maximum>
+
+Fewer rows than C<min_items>, or more than the declared C<max_items>
+(C<details.minimum>, C<details.maximum>).
+
+=item C<nested_api_ceiling_exceeded>
+
+More than 100 rows in one relationship, more than 20 fields in one row, or
+more than 8 relationships (C<details.maximum>). These ceilings hold whatever
+the domain declares and are checked before the declared bounds.
+
+=item C<nested_parent_key_supplied>, C<nested_tenant_field_supplied>,
+C<nested_identity_supplied>, C<nested_server_managed_field>,
+C<nested_host_bound_field>
+
+A row names the child's parent key, a tenant column (its own or the root's),
+its primary key or C<identity_fields>, a C<server_managed> field, or a
+host-bound field. The server sets the parent key, tenant and host-bound
+fields; a nested insert only creates rows.
+
+=item C<nested_operation_marker>
+
+A key starting with C<$>. Rows carry values only.
+
+=item C<nested_child_field_unknown>
+
+Any other key that is not a public child column (unknown, internal, hidden
+or redacted get the same answer).
+
+=item C<nested_child_field_not_writable>
+
+A public child column that is not insertable. The code is
+C<operation_forbidden> (HTTP 403).
+
+=item C<nested_missing_required_write_fields>
+
+A row without a field its domain requires on insert. The code is
+C<missing_required_write_fields>, as for the root row; C<details.fields>
+lists them.
+
+=item C<foreign_key_tenant_scope_undeclared>
 
 On a tenant-scoped write (an engine tenant, a required predicate, or a
 tenant column on the root or a child), an assigned root or child field that
@@ -3844,15 +3856,15 @@ as a reference cannot be recognised and is not checked.
 =back
 
 A tenant-scoped child that the trusted context cannot bind (it needs
-C<writes.scope.tenant> with C<satisfied_by> C<trusted_context> on its only
-tenant column, and an engine tenant) is C<missing_tenant_scope> (HTTP 403)
-with issue C<nested_child_tenant_unbound>. A reference to another tenant's
-row is C<cardinality_mismatch>, as for a scalar insert. A database constraint
-broken by any row (C<database_check_violation>,
-C<database_unique_violation>, C<database_not_null_violation>,
-C<database_foreign_key_violation>) is HTTP 422 and rolls back the whole
-insert. Other core refusals keep their codes, for example
-C<missing_required_write_fields> for a child without a required field.
+C<writes.scope.tenant> whose C<satisfied_by> includes C<trusted_context>, the
+default, on its only tenant column, and an engine tenant) is
+C<missing_tenant_scope> (HTTP 403) with C<details.field> naming the
+relationship. A reference to another tenant's row is C<cardinality_mismatch>,
+as for a scalar insert. A database constraint broken by any row rolls back
+the whole insert and answers as the same failure on a scalar insert:
+C<database_check_violation>, C<database_not_null_violation> and
+C<database_foreign_key_violation> are HTTP 422, and
+C<database_unique_violation> keeps its scalar status (also 422).
 
 =head1 ERRORS
 

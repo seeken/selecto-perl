@@ -14,13 +14,18 @@ Revision history for Selecto
       the core nested write; if any row fails, nothing is written. The
       server sets each child's parent key and tenant. The answer is the
       root row's, with affected_rows 1; child rows are not returned. At
-      most 8 relationships, 100 rows each and 20 fields a row. Refusals are
-      invalid_api_write with a details.issue code (nested_insert_only,
-      nested_too_many_items, nested_parent_key_supplied and others; see
-      "OWNED NESTED INSERTS" in Selecto::API::EngineHandler), or 403
-      missing_tenant_scope when a child's tenant cannot come from the
-      trusted context. On a tenant-scoped write, every root or child
-      reference the domain declares must name its tenant field. A
+      most 8 relationships, 100 rows each and 20 fields a row; filters,
+      returning and the upsert members are refused with children. Each
+      refusal carries a details.issue shared by every Selecto runtime
+      (nested_operation_not_insert, nested_api_ceiling_exceeded,
+      nested_parent_key_supplied and others; see "OWNED NESTED INSERTS" in
+      Selecto::API::EngineHandler), mostly with code invalid_api_write
+      (422). A public child field that is not insertable is
+      operation_forbidden (403), and Selecto::API::error_status now maps
+      operation_forbidden to 403. A child's tenant that cannot come from
+      the trusted context is 403 missing_tenant_scope. On a tenant-scoped
+      write, every root or child reference the domain declares must name
+      its tenant field (foreign_key_tenant_scope_undeclared). A
       relationship that is not admitted is refused exactly as an unknown
       field and is not published. describe_openapi lists the admitted ones
       under SelectoWrite assignments. Public error details now keep issue,

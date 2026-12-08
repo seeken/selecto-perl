@@ -470,11 +470,13 @@ sub _download_filename ( $name, $extension ) {
 }
 
 # The HTTP status for a handler error that names none: a query naming a hidden
-# (internal or redacted) field and a request without a trusted tenant scope
-# are forbidden, as in the other runtimes; a tenant-scoped MySQL/MariaDB upsert
+# (internal or redacted) field, a request without a trusted tenant scope and
+# an operation the domain forbids (operation_forbidden, as from the nested
+# insert of a child field that is not insertable) are forbidden, as in the
+# other runtimes; a tenant-scoped MySQL/MariaDB upsert
 # (unsupported_scope_predicate) is 501; a misconfigured connection
 # (invalid_connection) is 500; every other refusal is 422.
-my %FORBIDDEN_CODES = map { $_ => 1 } qw(hidden_field missing_tenant_scope);
+my %FORBIDDEN_CODES = map { $_ => 1 } qw(hidden_field missing_tenant_scope operation_forbidden);
 
 # A tenant-scoped upsert on MySQL or MariaDB is refused (ON DUPLICATE KEY UPDATE matches any
 # unique key): the backend cannot do it, so it is 501 in every runtime, not a 422 request error.
@@ -998,7 +1000,7 @@ The body is UTF-8 encoded bytes; C<content-length> is exact.
 
 A handler returns C<['ok', $data]> or C<['error', \%error]>, where
 C<%error> may contain C<status> (default L</error_status> of the code: 403
-for C<hidden_field> and C<missing_tenant_scope>, 404 for C<resource_not_found>,
+for C<hidden_field>, C<missing_tenant_scope> and C<operation_forbidden>, 404 for C<resource_not_found>,
 412 for C<stale_revision>, 428 for C<row_revision_required>, 501 for
 C<unsupported_scope_predicate> (a tenant-scoped MySQL/MariaDB upsert), otherwise 422), C<code>,
 C<message> and C<details>.
@@ -1075,7 +1077,8 @@ the domain's own synonyms.
 A function (not a method) that returns the HTTP status for a refusal code:
 403 for C<hidden_field> (a query names a field the domain withholds) and
 C<missing_tenant_scope> (the engine has no trusted tenant boundary for a
-C<tenant_field> domain), 404 for C<resource_not_found>, 412 for C<stale_revision>,
+C<tenant_field> domain) and C<operation_forbidden> (the domain forbids what
+the request asks, such as a nested child field that is not insertable), 404 for C<resource_not_found>, 412 for C<stale_revision>,
 428 for C<row_revision_required>, 500 for C<invalid_connection>, 501 for
 C<unsupported_scope_predicate>, 503 for C<database_deadlock_detected> or
 C<database_lock_timeout>, and 422 for other codes. L</request> uses it when
