@@ -25,7 +25,8 @@ Revision history for Selecto
       operation_forbidden to 403. A child domain with a tenant column must
       let the trusted context bind it (writes.scope.tenant); otherwise a
       scalar insert into it is always refused, so the relationship is not
-      admitted. An admitted tenant-scoped child without a trusted tenant is
+      admitted; nor is a child whose source is readonly. An admitted
+      tenant-scoped child without a trusted tenant is
       403 missing_tenant_scope, as for a scalar insert. An insert that
       leaves out a relationship with min_items (or required) is
       nested_items_below_minimum. On a tenant-scoped

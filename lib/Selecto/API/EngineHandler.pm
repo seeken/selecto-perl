@@ -3837,8 +3837,9 @@ bind it: C<writes.scope.tenant> on that one column, with C<trusted_context>
 in C<satisfied_by> (the default). A scalar insert into a child that declares
 a tenant field without such a scope is always refused, so that relationship
 is not admitted and no child row is ever written with a NULL tenant.
-(C<source.readonly> is metadata here and refuses no scalar insert, so it
-does not stop admission either.) The root insert must be enabled, the name
+A child whose C<source.readonly> is true is not admitted either (the core
+reads C<readonly> as metadata and does not refuse a scalar insert into it,
+so here the nested path is the stricter one). The root insert must be enabled, the name
 must not be a root field, and the relationship must not be
 C<host_persisted>, declare a C<client_identity>, or declare only
 C<write.modes> other than C<append_only> and C<full_set>. Any other name is

@@ -553,21 +553,28 @@ sub run {
             };
         }
 
-        # source.readonly is metadata in Perl (Selecto::Domain): a scalar
-        # insert into such a child is accepted, so the nested path admits it
-        # too (parity), with the trusted tenant on the child row.
-        _case "$kind: a read-only child source follows the scalar answer" => sub {
-            my $child = $pins->( scope => 1, readonly => 1 );
-            ok( !_error( sub { $handler->write( $engine_for->( $child, 'A' ),
-                { operation => 'insert', assignments => { label => 'ro-scalar', board_id => $board } } ) } ),
-                'scalar insert accepted' );
-            ok( !_error( sub { $handler->write( $engine_for->( $boards->( 1, $child ), 'A' ),
-                { operation => 'insert', assignments => { title => 'ro', pins => [ { label => 'ro-nested' } ] } } ) } ),
-                'nested insert accepted' );
-            is_deeply( $dbh->selectall_arrayref(
-                q{SELECT tenant_id FROM ni_pins WHERE label IN ('ro-scalar', 'ro-nested') ORDER BY label}),
-                [ ['A'], ['A'] ], 'both rows carry the trusted tenant' );
-        };
+        # A read-only child source is not admitted: the relationship answers
+        # exactly as an unknown field and writes nothing. (source.readonly is
+        # metadata to Perl's core, which still accepts a scalar insert into
+        # it; the nested path is stricter.)
+        for my $scoped ( 0, 1 ) {
+            my $label = $scoped ? 'a tenant-scoped root' : 'a root without tenant scope';
+            _case "$kind: a read-only child source is not admitted ($label)" => sub {
+                my $before = _snapshot($dbh);
+                my $body = { operation => 'insert',
+                    assignments => { title => 'ro', pins => [ { label => 'ro-nested' } ] } };
+                my $child = $pins->( scope => 1, readonly => 1 );
+                my $now  = _error( sub { $handler->write(
+                    $engine_for->( $boards->( $scoped, $child ), 'A' ), $body ) } );
+                my $then = _error( sub { $handler->write(
+                    $engine_for->( $boards->( $scoped, undef ), 'A' ), $body ) } );
+                ok( $now && $then, 'refused' ) or return;
+                is( $now->code, $then->code, 'answers as an unknown field: code' );
+                is( $now->message, $then->message, 'answers as an unknown field: message' );
+                is_deeply( $now->details, $then->details, 'answers as an unknown field: details' );
+                is_deeply( _snapshot($dbh), $before, 'nothing written' );
+            };
+        }
     }
 
     # A required relationship that is left out answers as one with too few

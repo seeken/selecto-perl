@@ -134,6 +134,11 @@ sub _relationship {
     my $columns = ref( $source->{columns} ) eq 'HASH' ? $source->{columns} : {};
     my $cwrites = ref( $child->{writes} ) eq 'HASH' ? $child->{writes} : {};
     my $cfields = ref( $cwrites->{fields} ) eq 'HASH' ? $cwrites->{fields} : {};
+
+    # A read-only child source is never written through a relationship.
+    # (Perl's core treats source.readonly as metadata and still accepts a
+    # scalar insert into it; the nested path refuses regardless.)
+    return undef if _true( $source->{readonly} );
     return undef
       unless keys %$cfields
       && ref( $cwrites->{operations} ) eq 'HASH'
