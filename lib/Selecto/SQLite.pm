@@ -1863,8 +1863,17 @@ Selecto::SQLite - SQLite adapter
 
 Registered as C<sqlite>; needs L<DBD::SQLite> 1.64 or newer. It writes a
 plain name (lowercase letters, digits and underscores, not a keyword) bare,
-double-quotes every other name, and uses C<?> parameters. Features depend on
-the SQLite library version, which the adapter checks once per feature:
+double-quotes every other name, and uses C<?> parameters.
+
+Behaviour change in 0.6.0: SQLite reads a double-quoted name that names no
+column as a string literal, so a declared field whose column did not exist
+used to read back as its own name, in a select list, a filter or a write's
+C<RETURNING> list. With plain names bare, such a reference is now a
+C<query_error>, and a write that returns it writes nothing. Declare only
+columns the table has.
+
+Features depend on the SQLite library version, which the adapter checks once
+per feature:
 
 =over 4
 

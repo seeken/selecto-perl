@@ -15,6 +15,12 @@ Revision history for Selecto
       compare SQL text, or Statement->relations, see the bare spelling.
       quote_identifier itself still always quotes. MySQL and MariaDB are
       unchanged.
+    - Behaviour change on SQLite: a declared field whose column does not
+      exist is now an error. SQLite reads a double-quoted name that names
+      no column as a string, so a RETURNING list, a read or any other
+      reference to such a field used to succeed and return the field's own
+      name. With the name bare it is a query_error, and a write that
+      returns it writes nothing. Declare only columns the table has.
     - Explorer JSON downloads now carry the same envelope as other Explorer
       results: data.format, data.format_version, data.domain.fingerprint and
       data.features.revision, plus meta.request_id when the request gave

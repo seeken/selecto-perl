@@ -13,6 +13,7 @@ use Selecto::MariaDB ();
 use Selecto::SQL::Keywords ();
 use lib 't/lib';
 use TestPostgreSQL;
+use TestSelecto ();
 
 # PostgreSQL, DuckDB and SQLite write a plain lowercase name that is no
 # keyword bare, and quote every other name. quote_identifier always quotes.
@@ -93,4 +94,23 @@ for my $backend (qw(sqlite duckdb postgresql)) {
         $sth->finish;
     };
 }
+# SQLite reads a double-quoted name that is no column as a string. With plain
+# names bare, a field whose column is missing is an error, on reads and in
+# RETURNING, and nothing is written; before, it read back its own name.
+subtest 'SQLite refuses a field whose column is missing' => sub {
+    my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
+    $db->do('CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER)');
+    my $engine = Selecto::Engine->new(adapter => Selecto->adapter(sqlite => dbh => $db),
+        domain => TestSelecto::writable_domain(name => 'items', table => 'items',
+            fields => {id => 'integer', amount => 'integer', ghost => 'string'}));
+    my $code = sub { my $ok = eval { $_[0]->(); 1 }; $ok ? 'ok' : ref($@) ? $@->code : "$@" };
+    my $insert = Selecto::Write::Command->new(operation => 'insert', relation => 'items',
+        assignments => {id => 1, amount => 7}, metadata => {returning => ['ghost']});
+    like $engine->preview_write($insert)->{sql}, qr/ RETURNING ghost\z/, 'the name is written bare';
+    is $code->(sub { $engine->execute_write($insert) }), 'query_error', 'RETURNING a missing column is refused';
+    is $db->selectrow_array('SELECT COUNT(*) FROM items'), 0, 'and the row is not written';
+    $db->do('INSERT INTO items VALUES (1, 7)');
+    is $code->(sub { $engine->all($engine->query->select('id', 'ghost')) }), 'query_error', 'a read of it is refused';
+};
+
 done_testing;
