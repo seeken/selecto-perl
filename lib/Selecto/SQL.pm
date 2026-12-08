@@ -121,20 +121,20 @@ sub _sql_name { return $_[0]->quote_identifier( $_[1] ); }
 # dialects) a plain name is written bare: lowercase ASCII letters, digits and
 # underscores, not starting with a digit and no keyword of any of the three,
 # which reads the same bare as quoted. Every other name is spelled by $quote.
-# Each name is spelled once and remembered, so a repeated name costs two hash
-# lookups and no further call. An adapter class that overrides
-# quote_identifier is asked for every name; that is decided once per class.
+#
+# Each dialect keeps one bounded memo of the spellings it has decided, so a
+# repeated name costs a method lookup and a hash lookup. The memo serves only
+# an adapter whose quote_identifier is still $quote, checked on every call:
+# an adapter that quotes its own way, whenever and however that came about,
+# is asked for every name. References are spelled by $quote each time, and
+# only ASCII names are remembered, since a hash key does not keep the utf8
+# flag that tells a byte name from a character name.
 sub _name_speller {
     my ( $quote, $bare ) = @_;
     my %spelling;    # name => its spelling
-    my %names_of;    # adapter class => \%spelling, or 0 if it quotes its own way
     my $spell = sub {
         my ( $self, $name ) = @_;
-        my $class = ref($self) || $self;
-        my $names = $names_of{$class} //=
-          $self->can('quote_identifier') == $quote ? \%spelling : 0;
-        return $self->quote_identifier($name) unless $names;
-        return $quote->( $self, $name ) if !defined($name) || ref($name);
+        return $quote->( $self, $name ) unless defined $name;
         my $spelled =
              $bare
           && $name =~ /\A[a-z_][a-z0-9_]*\z/
@@ -142,14 +142,18 @@ sub _name_speller {
           ? $name
           : $quote->( $self, $name );
         # Bounded: hosts may choose aliases without limit.
-        $spelling{$name} = $spelled if keys(%spelling) < 4096;
+        $spelling{$name} = $spelled
+          if $name !~ /[^\x00-\x7F]/ && keys(%spelling) < 4096;
         return $spelled;
     };
     return Sub::Util::set_subname(
         caller() . '::_sql_name',
         sub {
-            my $names = $names_of{ ref $_[0] } or return $spell->(@_);
-            return $names->{ $_[1] // '' } // $spell->(@_);
+            return $_[0]->quote_identifier( $_[1] )
+              unless ( UNIVERSAL::can( $_[0], 'quote_identifier' ) // 0 ) ==
+              $quote;
+            return $quote->(@_) if ref $_[1];
+            return $spelling{ $_[1] // '' } // $spell->(@_);
         }
     );
 }

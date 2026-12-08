@@ -56,6 +56,85 @@ for my $class (qw(TestBracketPostgreSQL TestBracketMySQL)) {
     is_deeply [map { $adapter->_sql_name($_) } qw(id id select)], ['[id]', '[id]', '[select]'],
         "$class: a subclass that quotes in its own way keeps it for every name";
 }
+# Whether an adapter quotes its own way is asked on every name, so an override
+# that arrives after the first use counts, however it arrives.
+subtest 'an override after first use is used' => sub {
+    my $bracket = sub { "[$_[1]]" };
+    my $n = 0;
+    my $class = sub { my $c = 'TestLateQuoting' . ++$n; no strict 'refs'; @{"${c}::ISA"} = @_ ? @_ : ('Selecto::PostgreSQL'); $c };
+    no strict 'refs';
+    no warnings 'redefine';
+    for my $base (qw(Selecto::PostgreSQL Selecto::DuckDB Selecto::SQLite Selecto::MySQL)) {
+        my $c = $class->($base);
+        my $adapter = bless {}, $c;
+        $adapter->_sql_name($_) for qw(id select);
+        *{"${c}::quote_identifier"} = $bracket;
+        is_deeply [map { $adapter->_sql_name($_) } qw(id select)], ['[id]', '[select]'], "$base subclass: a glob assigned after use";
+        is +(bless {}, $c)->_sql_name('id'), '[id]', "$base subclass: and a new instance";
+    }
+    {
+        package TestLateMixin;
+        sub quote_identifier { "<$_[1]>" }
+    }
+    my $c = $class->();
+    my $adapter = bless {}, $c;
+    $adapter->_sql_name('id');
+    unshift @{"${c}::ISA"}, 'TestLateMixin';
+    is $adapter->_sql_name('id'), '<id>', '@ISA changed after use';
+    SKIP: {
+        skip 'Role::Tiny unavailable', 1 unless eval { require Role::Tiny; 1 };
+        eval q{ package TestLateRole; use Role::Tiny; sub quote_identifier { "{$_[1]}" } 1 } or die $@;
+        my $c = $class->();
+        my $adapter = bless {}, $c;
+        $adapter->_sql_name('id');
+        Role::Tiny->apply_roles_to_package($c, 'TestLateRole');
+        is $adapter->_sql_name('id'), '{id}', 'a role applied after use';
+    }
+    for my $bundled (qw(Selecto::PostgreSQL Selecto::MySQL)) {
+        my $adapter = bless {}, $bundled;
+        $adapter->_sql_name('id');
+        local *{"${bundled}::quote_identifier"} = $bracket;
+        is +(bless {}, $bundled)->_sql_name('id'), '[id]', "$bundled patched after use, on a new instance";
+        is $adapter->_sql_name('id'), '[id]', 'and on the old one';
+    }
+    is +(bless {}, 'Selecto::PostgreSQL')->_sql_name('id'), 'id', 'the patch undone, the bundled spelling is back';
+    {
+        my $original = \&Selecto::SQL::quote_identifier;
+        my $adapter = bless {}, 'Selecto::DuckDB';
+        $adapter->_sql_name('id');
+        eval q{ no warnings 'redefine'; package Selecto::SQL; sub quote_identifier { "|$_[1]|" } 1 } or die $@;
+        is_deeply [map { $adapter->_sql_name($_) } qw(id select)], ['|id|', '|select|'], 'the base quote_identifier redefined after use';
+        *Selecto::SQL::quote_identifier = $original;
+        is $adapter->_sql_name('id'), 'id', 'and restored';
+    }
+};
+
+# A hash key does not keep the utf8 flag, so a name outside ASCII is spelled
+# each time: the byte and character forms of the same text stay apart.
+{
+    my $bytes = "caf\xe9";
+    utf8::downgrade($bytes);
+    my $chars = "caf\xe9";
+    utf8::upgrade($chars);
+    my $adapter = bless {}, 'Selecto::DuckDB';
+    for my $order ([$bytes, $chars], [$chars, $bytes]) {
+        my @spelled = map { $adapter->_sql_name($_) } @$order;
+        is_deeply [map { utf8::is_utf8($_) ? 1 : 0 } @spelled], [map { utf8::is_utf8($_) ? 1 : 0 } @$order],
+            'a name outside ASCII keeps its own form';
+    }
+}
+
+# A reference is spelled by quote_identifier, which stringifies it once.
+{
+    package TestCountingName;
+    use overload '""' => sub { $_[0]{count}++; 'id' }, fallback => 1;
+}
+{
+    my $name = bless {count => 0}, 'TestCountingName';
+    is +(bless {}, 'Selecto::PostgreSQL')->_sql_name($name), '"id"', 'a reference is quoted';
+    is $name->{count}, 1, 'and stringified once';
+}
+
 is_deeply [map { (bless {}, 'Selecto::PostgreSQL')->_sql_name($_) } qw(id select id select)],
     ['id', '"select"', 'id', '"select"'], 'a repeated name is spelled the same';
 is_deeply [grep { (bless {}, 'Selecto::PostgreSQL')->_sql_name("n$_") ne "n$_" } 1 .. 5000], [],
