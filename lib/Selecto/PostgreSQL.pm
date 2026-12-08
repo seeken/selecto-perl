@@ -741,15 +741,18 @@ sub normalize_error {
       if $state eq ''
       && $text =~
 /\ADBD::Pg::\w+ \w+ failed: ERROR:\s+canceling statement due to (?:user request|statement timeout)\b/;
-    # An integrity SQLSTATE (class 23) decides the kind. Otherwise only the
-    # server's primary
-    # message (the first line, after DBI's prefix) is read: values appear
-    # only in DETAIL lines, so no value can choose the kind or a name.
+    # The SQLSTATE decides the kind whenever the driver reports one: an
+    # integrity state (class 23) names it, and any other state is never a
+    # constraint kind, whatever the text says (PostgreSQL quotes caller
+    # values in the primary message of conversion errors, and a function may
+    # raise any text). Only without a SQLSTATE is the server's primary message
+    # (the first line, after DBI's prefix) read, against patterns anchored at
+    # its start. Names (field, relation) are read from that message too.
     my ($primary) = $text =~ /\A(?:DBD::Pg::\w+ \w+ failed: )?(?:ERROR:\s+)?([^\n]*)/;
     $primary //= '';
     my $kind = sub {
         my ( $sqlstate, $pattern ) = @_;
-        return $state eq $sqlstate ? 1 : 0 if $state =~ /\A23[0-9A-Z]{3}\z/;
+        return $state eq $sqlstate ? 1 : 0 if length $state;
         return $primary =~ $pattern ? 1 : 0;
     };
     if ( $kind->( '23502',
@@ -780,7 +783,9 @@ sub normalize_error {
           $primary =~ /violates unique constraint "([A-Za-z_][A-Za-z0-9_]*)"/;
         return $self->_unique_violation( \@fields, $key );
     }
-    if ( $kind->( '23503', qr/violates foreign key constraint/i ) ) {
+    if ( $kind->( '23503',
+        qr/\A(?:insert or update|update or delete) on table "[^"]+" violates foreign key constraint "/i ) )
+    {
         return Selecto::Error->new(
             code    => 'database_foreign_key_violation',
             message =>
@@ -788,7 +793,9 @@ sub normalize_error {
             details => { constraint => 'foreign_key' },
         );
     }
-    if ( $kind->( '23514', qr/violates check constraint/i ) ) {
+    if ( $kind->( '23514',
+        qr/\A(?:new row for relation "[^"]+"|value for domain [A-Za-z_][A-Za-z0-9_.]*) violates check constraint "/i ) )
+    {
         return Selecto::Error->new(
             code    => 'database_check_violation',
             message => 'A database validation constraint was not satisfied.',

@@ -23,7 +23,7 @@ use Selecto::Expression         ();
 my $T = JSON::PP::true;
 my @SIDE = ( qw(shared unbounded single frozen closed noinsert enabled collide),
     map { "lane$_" } 1 .. 9 );
-my @TABLES = ( qw(ni_equipment ni_work_orders ni_steps ni_readings ni_boards ni_pins ni_vault),
+my @TABLES = ( qw(ni_equipment ni_work_orders ni_steps ni_readings ni_boards ni_pins ni_vault ni_slips),
     map { "ni_$_" } @SIDE );
 
 sub _ddl {
@@ -46,6 +46,9 @@ sub _ddl {
         "CREATE ${temp}TABLE ni_boards (id $id, tenant_id TEXT, title TEXT NOT NULL)",
         "CREATE ${temp}TABLE ni_vault (id $id, label TEXT NOT NULL, memo TEXT,"
           . " serial TEXT UNIQUE DEFAULT 'same')",
+        "CREATE ${temp}TABLE ni_slips (id $id, tenant_id TEXT NOT NULL,"
+          . ' work_order_id INTEGER NOT NULL REFERENCES ni_work_orders(id), position INTEGER,'
+          . " label TEXT NOT NULL, code TEXT UNIQUE DEFAULT 'same')",
         "CREATE ${temp}TABLE ni_pins (id $id, tenant_id TEXT, board_id INTEGER NOT NULL"
           . ' REFERENCES ni_boards(id), label TEXT)',
         map { "CREATE ${temp}TABLE ni_$_ (id $id, tenant_id TEXT NOT NULL,"
@@ -880,6 +883,69 @@ sub run {
             _error( sub { $handler->write( $public, { operation => 'insert', assignments => { label => 'b' } } ) } ),
             'database_unique_violation', { constraint => 'unique' }, 'A value conflicts with an existing record.' );
         $dbh->do('DELETE FROM ni_vault');
+        # Columns the domain does not declare are never named (scalar).
+        my $bare = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse( {
+            schema_version => 1, domain_version => '1.0.0', name => 'Bare vault',
+            source => _relation( 'ni_vault', id => 'integer', memo => 'string' ),
+            schemas => {}, joins => {},
+            writes => { operations => { insert => { enabled => $T } }, fields => { memo => { insertable => $T } } },
+        } ) );
+        $check->( 'an undeclared NOT NULL column (scalar)',
+            _error( sub { $handler->write( $bare, { operation => 'insert', assignments => { memo => 'm' } } ) } ),
+            'database_not_null_violation', { constraint => 'not_null' }, 'A required field was not provided.' );
+        my $labelled = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse( {
+            schema_version => 1, domain_version => '1.0.0', name => 'Labelled vault',
+            source => _relation( 'ni_vault', id => 'integer', label => 'string' ),
+            schemas => {}, joins => {},
+            writes => { operations => { insert => { enabled => $T } }, fields => { label => { insertable => $T } } },
+        } ) );
+        ok( !_error( sub { $handler->write( $labelled,
+            { operation => 'insert', assignments => { label => 'a' } } ) } ), 'a first row' );
+        $check->( 'an undeclared UNIQUE column (scalar)',
+            _error( sub { $handler->write( $labelled, { operation => 'insert', assignments => { label => 'b' } } ) } ),
+            'database_unique_violation', { constraint => 'unique' }, 'A value conflicts with an existing record.' );
+        $dbh->do('DELETE FROM ni_vault');
+
+        # Nested: a child column that is internal to the child domain, or
+        # that the child domain does not declare, is never named, even when
+        # the root domain does not know the name at all.
+        my $slips = sub {
+            my (%columns) = @_;
+            my $variant = dclone($raw);
+            $variant->{writes}{relationships}{slips} = { writable => $T, cardinality => 'many',
+                ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id', max_items => 3,
+                domain => {
+                    schema_version => 1, domain_version => '1.0.0', name => 'Slips',
+                    source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
+                        work_order_id => 'integer', position => 'integer', %columns ),
+                    schemas => {}, joins => {},
+                    writes => { operations => { insert => { enabled => $T } },
+                        fields => { position => { insertable => $T },
+                            map { ( $_ => { insertable => $T } ) } grep { !ref $columns{$_} } keys %columns },
+                        scope => $SCOPE },
+                } };
+            return Selecto::Engine->new( domain => Selecto::Domain->parse($variant), adapter => $adapter,
+                scope => { tenant => 'A' } );
+        };
+        my $before = _snapshot($dbh);
+        my $nested = sub { $insert->( { reference => 'WO-slip', steps => [ { position => 1 } ], slips => $_[0] } ) };
+        $check->( 'a child NOT NULL column internal to the child domain',
+            _error( sub { $handler->write( $slips->( label => { type => 'string', internal => $T } ),
+                $nested->( [ { position => 1 } ] ) ) } ),
+            'database_not_null_violation', { constraint => 'not_null' }, 'A required field was not provided.' );
+        $check->( 'a child NOT NULL column the child domain does not declare',
+            _error( sub { $handler->write( $slips->(), $nested->( [ { position => 1 } ] ) ) } ),
+            'database_not_null_violation', { constraint => 'not_null' }, 'A required field was not provided.' );
+        $check->( 'a child UNIQUE column the child domain does not declare',
+            _error( sub { $handler->write( $slips->( label => 'string' ),
+                $nested->( [ { position => 1, label => 'a' }, { position => 2, label => 'b' } ] ) ) } ),
+            'database_unique_violation', { constraint => 'unique' }, 'A value conflicts with an existing record.' );
+        $check->( 'a public child NOT NULL column is named',
+            _error( sub { $handler->write( $slips->( label => 'string' ),
+                $nested->( [ { position => 1 } ] ) ) } ),
+            'database_not_null_violation', { constraint => 'not_null', field => 'label' },
+            'Required field label was not provided.' );
+        is_deeply( _snapshot($dbh), $before, 'nothing written' );
 
         # Nested: the CHECK of the second child.
         my $error = _error( sub { $handler->write( $engine, $insert->( { reference => 'WO-leak',
@@ -905,6 +971,37 @@ sub run {
             steps => [ { position => 1, note => 'CHECK constraint failed: x' },
                 { position => 2, note => 'CHECK constraint failed: x' } ] } ) ) } );
         is( $error && $error->code, 'database_unique_violation', 'a UNIQUE failure stays UNIQUE' );
+
+        # PostgreSQL quotes the value in a conversion error (SQLSTATE 22P02):
+        # a state outside class 23 is never a constraint kind, scalar or
+        # nested. (SQLite stores the text in an INTEGER column.)
+        if ( $kind eq 'postgresql' ) {
+            my $loose = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse( {
+                schema_version => 1, domain_version => '1.0.0', name => 'Loose slips',
+                source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
+                    work_order_id => 'integer', position => 'string', label => 'string' ),
+                schemas => {}, joins => {},
+                writes => { operations => { insert => { enabled => $T } },
+                    fields => { map { ( $_ => { insertable => $T } ) } qw(tenant_id work_order_id position label) } },
+            } ) );
+            my ($order) = $dbh->selectrow_array('SELECT min(id) FROM ni_work_orders');
+            for my $text ( 'x violates foreign key constraint "y"', 'x violates check constraint "c"',
+                'duplicate key value violates unique constraint "k"' )
+            {
+                my $error = _error( sub { $handler->write( $loose, { operation => 'insert',
+                    assignments => { tenant_id => 'A', work_order_id => $order, label => 'l', position => $text } } ) } );
+                ok( $error && $error->code !~ /\Adatabase_/, "a conversion error stays ordinary: $text" )
+                  or diag( $error && $error->code );
+            }
+            my $variant = dclone($raw);
+            $variant->{writes}{relationships}{steps}{domain}{source}{columns}{position}{type} = 'string';
+            my $on = Selecto::Engine->new( domain => Selecto::Domain->parse($variant), adapter => $adapter,
+                scope => { tenant => 'A' } );
+            my $nested = _error( sub { $handler->write( $on, $insert->( { reference => 'WO-steer',
+                steps => [ { position => 'x violates check constraint "c"' } ] } ) ) } );
+            ok( $nested && $nested->code !~ /\Adatabase_/, 'nested: a conversion error stays ordinary' )
+              or diag( $nested && $nested->code );
+        }
         is_deeply( _snapshot($dbh), $before, 'nothing written' );
     };
 

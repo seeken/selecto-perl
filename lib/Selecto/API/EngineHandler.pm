@@ -172,7 +172,7 @@ sub write ( $self, $engine, $body, $params = {} ) {
           : $engine->execute_write($command);
         1;
     };
-    die _constraint_refusal( $@, $engine->domain, $graph ) unless $ok;
+    die _constraint_refusal( $@, $engine->domain, $graph ? $command : undef ) unless $ok;
     return Selecto::API::ResponsePolicy->bind_limits(
         $result->to_hash,
         $self->limits->intersect( $engine->limits )
@@ -180,9 +180,13 @@ sub write ( $self, $engine, $body, $params = {} ) {
 }
 
 # A broken database constraint names no table, relation or constraint, and
-# a field only when the caller could already see it: a public field of the
-# root domain or, for a nested insert, of an admitted child domain. The code
-# is the adapter's (database_check_violation and the others).
+# a field only when it is a declared public field of the domain that owns
+# the failing row: the root domain, or for a nested insert the child domain
+# of the relationship the row was sent under. When the database does not say
+# which table failed (a unique key on PostgreSQL), a name is published only
+# if every domain the request wrote declares it public. A name a domain does
+# not declare is never published. The code is the adapter's
+# (database_check_violation and the others).
 my %CONSTRAINT_KIND = (
     database_check_violation       => 'check',
     database_unique_violation      => 'unique',
@@ -195,18 +199,33 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
       unless blessed($error)
       && $error->isa('Selecto::Error')
       && $CONSTRAINT_KIND{ $error->code // '' };
-    my %public;
-    if ($graph) {
+    my $table = sub ($name) { defined($name) && !ref($name) ? "$name" =~ s/\A.*\.//r : '' };
+
+    # [table, declared-public check] for each domain the request writes.
+    my @owners = ( [ $table->( $domain->table ), sub ($name) {
+        exists( $domain->fields->{$name} )
+          && eval { $domain->field_is_public($name) } ? 1 : 0;
+    } ] );
+    if ( blessed($graph) && $graph->isa('Selecto::Write::Graph') ) {
         require Selecto::API::NestedInsert;
         my $admitted = Selecto::API::NestedInsert->admitted($domain);
-        for my $info ( values %$admitted ) {
-            $public{$_} = 1 for keys %{ $info->{fields} }, keys %{ $info->{public} };
+        my %sent = map {
+            my $name = eval { $_->{command}->metadata->{nested_graph}{relationship} };
+            defined($name) && !ref($name) ? ( $name => 1 ) : ()
+        } @{ $graph->nodes };
+        for my $name ( sort keys %sent ) {
+            my $info = $admitted->{$name} or next;
+            my $source = $info->{child}{source} // {};
+            push @owners, [ $table->( $source->{source_table} // $info->{child}{table} ),
+                sub ($field) { $info->{fields}{$field} || $info->{public}{$field} ? 1 : 0 } ];
         }
     }
+    my $relation = $table->( $error->details->{relation} );
+    my @judges = map { $_->[1] }
+      ( length $relation ? grep { $_->[0] eq $relation } @owners : @owners );
     my $visible = sub ($name) {
-        return 0 unless defined($name) && !ref($name);
-        return 1 if $public{$name};
-        return eval { $domain->field_is_public($name) } ? 1 : 0;
+        return 0 unless defined($name) && !ref($name) && @judges;
+        return ( grep { !$_->("$name") } @judges ) ? 0 : 1;
     };
     my $code    = $error->code;
     my $details = $error->details;
