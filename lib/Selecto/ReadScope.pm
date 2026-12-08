@@ -16,11 +16,14 @@ our $READ;
 
 # The source budget is not here: it stops builders that compile themselves. Nor
 # are the expanded sources, which depend on no clock: a query that a builder
-# compiles and then returns is expanded, and charged, once.
+# compiles and then returns is expanded, and charged, once. Nor are the
+# compiling engine and its limits: host code that compiles on the adapter
+# directly keeps the outer engine's tenant scope, and a read through an engine
+# sets its own.
 my @STATE = map { "_selecto_$_" }
   qw(read_clock clock_probe clock_preflight relation_sink recursion_sink
-  as_of cache_top admitted_query admitted_size driver_values compile_engine
-  compile_limits compile_cache compile_cache_size);
+  as_of cache_top admitted_query admitted_size driver_values compile_cache
+  compile_cache_size);
 
 # Whatever sets the state of a read makes this frame current first:
 #   local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($adapter);

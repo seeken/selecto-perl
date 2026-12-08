@@ -2,6 +2,7 @@ use 5.034;
 use strict;
 use warnings;
 use Test::More;
+use DBI ();
 use JSON::PP ();
 use Selecto;
 use Selecto::API::EngineHandler;
@@ -187,4 +188,37 @@ for my $backend (qw(postgresql duckdb)) {
         }
     };
 }
+# Host code that compiles on the adapter directly keeps the tenant scope of the
+# engine whose read called it, as it does outside the clock changes: here the
+# root has no tenant field and the joined peer does.
+subtest 'an adapter compile in a member builder keeps the engine tenant' => sub {
+    my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
+    $db->do('CREATE TABLE host_peers (id INTEGER PRIMARY KEY, tenant_id INTEGER, peer_id INTEGER)');
+    $db->do('INSERT INTO host_peers VALUES (1, 7, 2), (2, 8, 1), (3, 7, 1)');
+    my $source = sub {
+        {source_table => 'host_peers', primary_key => 'id', fields => [qw(id tenant_id peer_id)],
+         columns => {map {($_ => {type => 'integer'})} qw(id tenant_id peer_id)}, @_};
+    };
+    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'HostPeers',
+        joins => {peer => {type => 'left'}},
+        schemas => {peer => $source->(associations => {}, tenant_field => 'tenant_id')},
+        source => $source->(associations => {peer => {queryable => 'peer', owner_key => 'peer_id', related_key => 'id'}}),
+        query_members => {ctes => {o => {query => {kind => 'declared_callback'},
+            join => {owner_key => 'id', related_key => 'id', type => 'inner'}}}}});
+    my $adapter = Selecto->adapter(sqlite => dbh => $db);
+    my %seen;
+    my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 7},
+        member_builders => {'ctes:o' => sub {
+            my ($scoped) = @_;
+            my $query = $scoped->query->select('id', 'peer.id', 'peer.tenant_id')->order_by('id');
+            my $statement = $adapter->compile($scoped->read_domain, $query);
+            $seen{params} = $statement->params;
+            $seen{rows} = [$db->selectall_array($statement->sql, undef, @{$statement->params})];
+            return $scoped->query->select('id');
+        }});
+    is_deeply $engine->all($engine->query->select('id')->with_member('o'))->{rows}, [[1], [2], [3]], 'the outer read';
+    is_deeply $seen{params}, [7], 'the peer join binds the tenant';
+    is_deeply $seen{rows}, [[1, undef, undef], [2, 1, 7], [3, 1, 7]], 'and no other tenant\'s peer is joined';
+};
+
 done_testing;
