@@ -3942,8 +3942,12 @@ for a wide child with a declared reference, or 100 rows of one 500-character
 text field. PostgreSQL has no such bound here.
 
 Each refusal carries C<details.issue>, which L<Selecto::API> publishes. The
-issue names are the same in every Selecto runtime; the code and status are
-this library's own. Unless noted the code is C<invalid_api_write> (HTTP 422).
+issue names below are the same in every Selecto runtime; the code and status
+are this library's own. Unless noted the code is C<invalid_api_write> (HTTP
+422). One more issue name, C<nested_rule_storage_unsupported> (see
+L</"Limits: rows the core cannot govern">), is specific to the Perl runtime:
+only this library's core makes that refusal, and no shared certification
+case compares it.
 
 =over 4
 
@@ -4064,14 +4068,18 @@ same domain accepts:
 =item * any assigned field declared other than C<integer>, C<decimal>,
 C<string>, C<text>, C<boolean> or C<date> (C<utc_datetime>,
 C<naive_datetime>, C<float>, C<json>, C<uuid>), including host-bound
-C<created_at> and C<modified_at> stamps: a root or child that stamps its rows
-this way cannot take nested inserts at all, even with an empty list;
+C<created_at> and C<modified_at> stamps: a root that stamps its rows this way
+cannot take nested inserts at all, even with an empty list; a child that
+stamps its rows refuses every row sent to it, though an insert that sends it
+an empty list is accepted;
 
-=item * on PostgreSQL, a column whose physical type is not the plain
-counterpart of its declared type (an enum or C<CHAR(n)> declared C<string>,
-C<DOUBLE PRECISION> declared C<decimal>, C<INTEGER> declared C<string>);
+=item * a column whose physical type is not the plain counterpart of its
+declared type: on PostgreSQL an enum or C<CHAR(n)> declared C<string>,
+C<DOUBLE PRECISION> declared C<decimal>, C<INTEGER> declared C<string>; on
+SQLite C<REAL> declared C<decimal> and C<INTEGER> declared C<string>;
 
-=item * a root or child table with any trigger;
+=item * a root table with any trigger, and a child table with one for any row
+sent to it (an insert that sends that child no rows is accepted);
 
 =item * values the scalar insert coerces: C<1.5> or C<"seven"> for an
 integer, C<"true"> or C<"yes"> for a boolean, C<"NaN"> for a decimal.
@@ -4079,7 +4087,8 @@ integer, C<"true"> or C<"yes"> for a boolean, C<"NaN"> for a decimal.
 =back
 
 The answer is C<required_data_rule_pending> (HTTP 422) with
-C<details.issue> C<nested_rule_storage_unsupported>, C<details.field> naming
+C<details.issue> C<nested_rule_storage_unsupported> (a name specific to the
+Perl runtime), C<details.field> naming
 the relationship and C<details.index> the row (both absent for the root
 row), and C<details.fields> the row's fields that caused it when the core
 names them and each is a declared public field of that row's domain. Nothing

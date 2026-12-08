@@ -20,7 +20,8 @@ Revision history for Selecto
       (nested_operation_not_insert, nested_api_ceiling_exceeded,
       nested_parent_key_supplied and others; see "OWNED NESTED INSERTS" in
       Selecto::API::EngineHandler), mostly with code invalid_api_write
-      (422). A public child field that is not insertable is
+      (422); the one exception, nested_rule_storage_unsupported (below), is
+      specific to the Perl runtime. A public child field that is not insertable is
       operation_forbidden (403), and Selecto::API::error_status now maps
       operation_forbidden to 403. A child domain with a tenant column must
       let the trusted context bind it (writes.scope.tenant); otherwise a
@@ -36,16 +37,20 @@ Revision history for Selecto
       through its stored-rule path (a relationship with max_items is a
       collection rule), which refuses rows a scalar insert accepts, with
       required_data_rule_pending (422) and issue
-      nested_rule_storage_unsupported, naming the relationship (field), the
+      nested_rule_storage_unsupported (an issue name specific to the Perl
+      runtime), naming the relationship (field), the
       row (index) and, when they are public, the fields: any assigned root
       or child field declared other than integer, decimal, string, text,
       boolean or date (utc_datetime, naive_datetime, float, json, uuid),
-      including host-bound created_at/modified_at stamps, so a root or
-      child that stamps its rows this way cannot take nested inserts at
-      all; on PostgreSQL a column whose physical type is not the plain
-      counterpart of its declared type (an enum or CHAR(n) declared string,
-      DOUBLE PRECISION declared decimal, INTEGER declared string); a root
-      or child table with any trigger; and values the scalar insert coerces
+      including host-bound created_at/modified_at stamps, so a root that
+      stamps its rows this way cannot take nested inserts at all, and a
+      child that does refuses every row sent to it (an empty list for it is
+      accepted); a column whose physical type is not the plain counterpart
+      of its declared type (on PostgreSQL an enum or CHAR(n) declared
+      string, DOUBLE PRECISION declared decimal, INTEGER declared string; on
+      SQLite REAL declared decimal and INTEGER declared string); a root
+      table with any trigger, or a child table with one when rows are sent
+      to it; and values the scalar insert coerces
       (1.5 or "seven" for an integer, "yes" for a boolean, "NaN" for a
       decimal). On SQLite the core's graph budget (10000 lowered nodes,
       131072 bytes) refuses some nested inserts inside the published
