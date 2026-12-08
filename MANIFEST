@@ -172,6 +172,8 @@ t/api_nested_insert.t
 t/api_nested_insert_live.t
 t/api_nested_insert_lift.t
 t/api_nested_insert_lift_live.t
+t/api_nested_lift_guards.t
+t/api_nested_lift_guards_live.t
 t/api_nested_tree.t
 t/api_nested_tree_live.t
 t/api_readonly_source.t
@@ -332,6 +334,7 @@ t/direct_join_tenant_inference.t
 t/lib/TestPostgreSQL.pm
 t/lib/NestedInsertCases.pm
 t/lib/NestedLiftCases.pm
+t/lib/NestedLiftGuardCases.pm
 t/lib/NestedTreeCases.pm
 t/lib/ReadonlySourceCases.pm
 lib/Selecto/BoundedQuery.pm
