@@ -70,7 +70,7 @@ my $result = $handler->query($engine, {select => [qw(id name)]});
 is_deeply $result->{rows}, [[1, 'public']], 'disabled filtering and sorting still allow public selection';
 $result = $handler->query($engine, {select => ['id'], group_by => ['id'], order_by => [{field => 'id'}]});
 is_deeply $result->{rows}, [[1]], 'public groupable field remains available';
-like $adapter->{last_sql}, qr/GROUP BY .*"id"/, 'public grouping compiles a real group operation';
+like $adapter->{last_sql}, qr/GROUP BY .*\bid\b/, 'public grouping compiles a real group operation';
 my $ok = eval {$handler->query($engine, {select => [qw(id name)], group_by => ['id']}); 1};
 ok !$ok, 'a nongrouped selection is rejected before a database error';
 is ref($@) ? $@->code : undef, 'invalid_api_query', 'invalid grouped projection has a stable refusal';

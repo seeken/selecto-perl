@@ -112,7 +112,7 @@ subtest 'public collections are bounded before execution' => sub {
     my $policy=Selecto::Limits->new(max_collection_rows=>2,max_total_collection_rows=>4,max_response_bytes=>500);
     my $handler=Selecto::API::EngineHandler->new(limits=>$policy,default_limit=>2);
     my $result=$handler->query($engine,{select=>['id',['children.name']]});
-    like($adapter->{statement}->sql,qr/ORDER BY "c_children"\."id" ASC LIMIT 3/,'child subquery carries cap plus one and stable order');
+    like($adapter->{statement}->sql,qr/ORDER BY c_children\.id ASC LIMIT 3/,'child subquery carries cap plus one and stable order');
     is_deeply($result->{subtables}{children},{columns=>['children.name'],limit=>2,complete=>JSON::PP::true},'success explicitly complete under cap');
     local $adapter->{payload}='[{"children.name":"a"},{"children.name":"b"},{"children.name":"c"}]';
     is(error_code(sub {$handler->query($engine,{select=>['id',['children.name']]})}),'related_collection_limit_exceeded','excess children refused rather than silently truncated');

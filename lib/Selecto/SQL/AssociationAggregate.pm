@@ -25,7 +25,7 @@ sub compile {
       ? $sql->_association_parent_types( $domain, $name )
       : undef;
     my $from = $sql->_association_source_sql($edge) . ' AS '
-      . $sql->quote_identifier($alias);
+      . $sql->_sql_name($alias);
     my ( @where, @joins );
     my $bridge = $edge->through;
 
@@ -54,7 +54,7 @@ sub compile {
           $sql->_tenant_bound_sql( $edge, $alias, $params );
         $from =
             $sql->_physical_source_sql( $bridge->{table} ) . ' AS '
-          . $sql->quote_identifier($ba)
+          . $sql->_sql_name($ba)
           . ' INNER JOIN '
           . $from . ' ON '
           . join( ' AND ', @on );
@@ -120,7 +120,7 @@ sub compile {
         push @joins,
             ( $nested->join_type eq 'inner' ? ' INNER JOIN ' : ' LEFT JOIN ' )
           . $sql->_association_source_sql($nested) . ' AS '
-          . $sql->quote_identifier($na) . ' ON '
+          . $sql->_sql_name($na) . ' ON '
           . join( ' AND ', @on );
     }
     if ($bridge) {

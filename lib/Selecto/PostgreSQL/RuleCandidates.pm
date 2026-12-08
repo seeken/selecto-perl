@@ -17,7 +17,7 @@ sub _pending {
 sub lock_relation {
     my ($class, $adapter, $relation) = @_;
     return unless $adapter->_transaction_open;
-    my $table = $adapter->quote_identifier(Selecto::Identifier::checked($relation));
+    my $table = $adapter->_sql_name(Selecto::Identifier::checked($relation));
     $adapter->dbh->do("LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE");
     return $table;
 }

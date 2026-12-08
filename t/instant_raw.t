@@ -34,8 +34,9 @@ for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
         my $query = $engine->query->select('id')->as_of('2026-12-05');
         for my $field (qw(shipped_at due_epoch)) {
             next if $backend eq 'sqlite' && $field eq 'shipped_at'; # UTC text normalization
-            my $column = $engine->adapter->quote_identifier('s0') . '.'
-                . $engine->adapter->quote_identifier($field);
+            my $column = $backend =~ /mysql|mariadb/    # the others write plain names bare
+                ? $engine->adapter->quote_identifier('s0') . '.' . $engine->adapter->quote_identifier($field)
+                : "s0.$field";
             for my $op (qw(eq ne gt gte lt lte between in)) {
                 for my $value ('2026-12-01T00:00:00', '2026-12-01T00:00', '2026-12-01T00:00:00Z',
                     '2026-12-01T09:00:00+09:00', $field eq 'due_epoch' ? (1764547200, '1764547200', -0.25, 1e9) : ()) {
@@ -80,18 +81,18 @@ for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
                 is_deeply $statement->params, ['2026-12-04 15:00:00+00:00', '2026-12-05 15:00:00+00:00'],
                     "$zone_source zone converts period bounds";
                 my $local = $zoned->compile($q->where($x->gte('shipped_at', '2026-12-01T00:00:00')));
-                like $local->sql, qr/WHERE "s0"\."shipped_at" >= \(CAST\(\$1 AS TIMESTAMP\) AT TIME ZONE \$2\)/,
+                like $local->sql, qr/WHERE s0\.shipped_at >= \(CAST\(\$1 AS TIMESTAMP\) AT TIME ZONE \$2\)/,
                     "$zone_source zone converts local comparison bound";
                 is_deeply $local->params, ['2026-12-01T00:00:00', 'Asia/Tokyo'], 'local bound and zone are parameters';
             }
             my $display = $engine->compile($query->use_timezone('Asia/Tokyo')->select('shipped_at', 'due_epoch')->order_by('shipped_at'));
-            like $display->sql, qr/SELECT .*AT TIME ZONE.*ORDER BY "s0"\."shipped_at" ASC/, 'projections local, sort raw';
+            like $display->sql, qr/SELECT .*AT TIME ZONE.*ORDER BY s0\.shipped_at ASC/, 'projections local, sort raw';
             my $month = $x->datetime_format('shipped_at', 'month');
             my $grouped = $engine->compile($query->use_timezone('Asia/Tokyo')->select($month, $x->count)
                 ->group_by($month)->order_by($month));
             like $grouped->sql, qr/GROUP BY .*AT TIME ZONE/, 'formatted groups remain local';
             my $wrapped = $engine->compile($query->where($x->gte($x->epoch_datetime('due_epoch'), 1764547200)));
-            like $wrapped->sql, qr/WHERE "s0"\."due_epoch" >= \$1/, 'explicit epoch operand compares raw storage';
+            like $wrapped->sql, qr/WHERE s0\.due_epoch >= \$1/, 'explicit epoch operand compares raw storage';
         }
     };
 }
@@ -157,7 +158,7 @@ subtest 'instant review compile regressions' => sub {
                 for my $direction (qw(asc desc)) {
                     my $q = $query->replace_selections($field, $x->count)->group_by($field)->order_by($field, $direction);
                     my $aggregate = $direction eq 'asc' ? 'MIN' : 'MAX';
-                    like $engine->compile($q)->sql, qr/ORDER BY $aggregate\("s0"\."$field"\) \U$direction\E/, 'group sort uses the appropriate endpoint instant';
+                    like $engine->compile($q)->sql, qr/ORDER BY $aggregate\(s0\.$field\) \U$direction\E/, 'group sort uses the appropriate endpoint instant';
                 }
                 my $q = $query->replace_selections('id', $x->count)->group_by('id')->order_by($field);
                 unlike $engine->compile($q)->sql, qr/ORDER BY (?:MIN|MAX)\(/, 'ordering an ungrouped field does not invent an aggregate';

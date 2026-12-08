@@ -55,7 +55,7 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                         my $sql_where = ($st->sql =~ / WHERE (.*?) ORDER BY /)[0];
                         if ($left eq $right && $left =~ /\A(?:aware|epoch|naive)\z/
                             && ($backend ne 'sqlite' || $left eq 'epoch')) {
-                            my $quote = $backend =~ /mysql|mariadb/ ? '`' : '"';
+                            my $quote = $backend =~ /mysql|mariadb/ ? '`' : '';
                             my $col = "$quote" . "s0$quote.$quote$left$quote";
                             my $operator = {eq => '=', ne => '<>', gt => '>', gte => '>=', lt => '<', lte => '<='}->{$op};
                             is $sql_where, $op eq 'between' ? "$col BETWEEN $col AND $col" : "$col $operator $col",
@@ -89,7 +89,7 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                         $zoned ? ($zone // 'America/Chicago') : 'UTC');
                     my $where = $oracle;
                     if ($backend ne 'sqlite' || $field eq 'epoch') {
-                        my $quote = $backend =~ /mysql|mariadb/ ? '`' : '"';
+                        my $quote = $backend =~ /mysql|mariadb/ ? '`' : '';
                         my $col = "$quote" . "s0$quote.$quote$field$quote";
                         my $rhs = "$quote" . "s0$quote.$quote$peer$quote";
                         my $operator = {eq => '=', ne => '<>', gt => '>', gte => '>=', lt => '<', lte => '<='}->{$op};

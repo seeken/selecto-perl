@@ -1,0 +1,96 @@
+use 5.034;
+use strict;
+use warnings;
+use Test::More;
+use DBI ();
+use Encode ();
+use Selecto;
+use Selecto::PostgreSQL ();
+use Selecto::DuckDB ();
+use Selecto::SQLite ();
+use Selecto::MySQL ();
+use Selecto::MariaDB ();
+use Selecto::SQL::Keywords ();
+use lib 't/lib';
+use TestPostgreSQL;
+
+# PostgreSQL, DuckDB and SQLite write a plain lowercase name that is no
+# keyword bare, and quote every other name. quote_identifier always quotes.
+
+my %bare = map {($_ => $_)} qw(id customer_name _x a1 s0 j_person nextval);
+my %quoted = (
+    'Name' => '"Name"', 'select' => '"select"', 'user' => '"user"', 'desc' => '"desc"', 'x y' => '"x y"',
+    'a"b' => '"a""b"', "x\n" => qq{"x\n"}, '1x' => '"1x"', "\x{e9}" => qq{"\x{e9}"}, '' => '""', 'current_user' => '"current_user"');
+
+package TestQuotingSubclass {
+    our @ISA = ('Selecto::PostgreSQL');
+    sub quote_identifier {return '"' . $_[1] . '"'}
+}
+package TestPlainSubclass {
+    our @ISA = ('Selecto::PostgreSQL');
+}
+
+for my $class (qw(Selecto::PostgreSQL Selecto::DuckDB Selecto::SQLite TestPlainSubclass)) {
+    my $adapter = bless {}, $class;
+    is $adapter->_sql_name($_), $bare{$_}, "$class: $_ stays bare" for sort keys %bare;
+    is $adapter->_sql_name($_), $quoted{$_}, "$class: " . ($_ =~ s/\n/\\n/r) . ' is quoted' for sort keys %quoted;
+    is $adapter->quote_identifier('id'), '"id"', "$class: quote_identifier always quotes";
+}
+is +(bless {}, 'TestQuotingSubclass')->_sql_name('id'), '"id"', 'a subclass that quotes in its own way keeps it';
+is +(bless {}, 'Selecto::MySQL')->_sql_name('id'), '`id`', 'MySQL keeps its quoting';
+is +(bless {}, 'Selecto::MariaDB')->_sql_name('id'), '`id`', 'and so does MariaDB';
+
+# The list holds every keyword the live servers report, so a version that adds
+# one fails here.
+subtest 'PostgreSQL keywords' => sub {
+    plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not configured' unless TestPostgreSQL->configured;
+    my $words = TestPostgreSQL->connect->selectcol_arrayref('SELECT word FROM pg_catalog.pg_get_keywords()');
+    cmp_ok scalar(@$words), '>', 400, 'the server lists its keywords';
+    is_deeply [grep {!$Selecto::SQL::Keywords::WORDS{lc $_}} @$words], [], 'all of them are in the list';
+};
+subtest 'DuckDB keywords' => sub {
+    plan skip_all => 'DBD::DuckDB unavailable' unless eval {require DBD::DuckDB; 1};
+    my $db    = DBI->connect('dbi:DuckDB:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
+    my $words = $db->selectcol_arrayref('SELECT keyword_name FROM duckdb_keywords()');
+    cmp_ok scalar(@$words), '>', 400, 'the database lists its keywords';
+    is_deeply [grep {!$Selecto::SQL::Keywords::WORDS{lc $_}} @$words], [], 'all of them are in the list';
+};
+# Keywords, mixed case and free-form aliases run on each database; the names
+# the database reports are the ones asked for.
+my %connect = (
+    sqlite => sub { DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, sqlite_unicode => 1}) },
+    duckdb => sub { eval {require DBD::DuckDB; 1} && DBI->connect('dbi:DuckDB:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0}) },
+    postgresql => sub { TestPostgreSQL->configured && TestPostgreSQL->connect },
+);
+my $x = 'Selecto::Expression';
+my @aliases = ('x y', 'a"b', "\x{e9}", '1x', "x\n", 'Select', 'user', 'plain_alias');
+for my $backend (qw(sqlite duckdb postgresql)) {
+    subtest "$backend runs quoted and bare names" => sub {
+        my $dbh = $connect{$backend}->() or plan skip_all => "$backend is not available";
+        my $temp = $backend eq 'postgresql' ? 'TEMP ' : '';
+        $dbh->do(qq{CREATE ${temp}TABLE sql_names_probe (id INTEGER PRIMARY KEY, "Name" TEXT, "select" TEXT, "order" INTEGER, plain TEXT)});
+        $dbh->do(q{INSERT INTO sql_names_probe VALUES (1, 'a', 's1', 2, 'p1'), (2, 'b', 's2', 1, 'p2'), (3, 'c', 's2', 3, 'p3')});
+        my $domain = Selecto::Domain->new(name => 'sql_names_probe', table => 'sql_names_probe', primary_key => 'id',
+            fields => {id => 'integer', Name => 'string', select => 'string', order => 'integer', plain => 'string'});
+        my $engine = Selecto::Engine->new(domain => $domain,
+            adapter => Selecto->adapter($backend => dbh => $dbh, $backend eq 'postgresql' ? (temporary_relations => 1) : ()));
+        my $query = $engine->query->select(qw(id Name select order plain))
+            ->where($x->eq('select', 's2'))->order_by('order', 'desc');
+        is_deeply $engine->all($query)->{rows}, [[3, 'c', 's2', 3, 'p3'], [2, 'b', 's2', 1, 'p2']],
+            'keyword and mixed-case columns filter, sort and read';
+        my $alias_query = sub { $engine->query->select(map { $x->field('plain')->as($_) } @_)->where($x->eq('Name', 'a')) };
+        # The DuckDB adapter does not yet run SQL holding non-ASCII text (the
+        # same before plain names went bare), so it runs the others here.
+        my @run = $backend eq 'duckdb' ? grep { !/[^\x00-\x7f]/ } @aliases : @aliases;
+        is_deeply $engine->all($alias_query->(@run))->{rows}, [[('p1') x @run]], 'aliases run through the engine';
+        my $statement = $engine->compile($alias_query->(@aliases));
+        # DBD::DuckDB takes and gives UTF-8 bytes.
+        my $bytes = $backend eq 'duckdb';
+        my $sth = $dbh->prepare($bytes ? Encode::encode('UTF-8', $statement->sql) : $statement->sql);
+        $sth->execute(@{$statement->params});
+        is_deeply [map { $bytes ? Encode::decode('UTF-8', $_) : $_ } @{$sth->{NAME}}], \@aliases,
+            'the database names each column as aliased';
+        $sth->finish;
+    };
+}
+done_testing;

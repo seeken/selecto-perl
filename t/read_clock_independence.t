@@ -24,10 +24,12 @@ my $json = JSON::PP->new->canonical->allow_nonref->allow_blessed;
 subtest 'compilers read the clock only through the recording accessors' => sub {
     # These set a read's clock, are handed one, or belong to an adapter that
     # always takes it. Every other file may compile a read that keeps none.
+    # SQL/Keywords is only a list of reserved words, LOCALTIME among them.
     my %excluded = map {("lib/Selecto/$_.pm" => 1)} qw(
       Engine BoundedQuery CannedPage API/EngineHandler API/Explorer API/RemoteQuery API/Spa Write/LockedQuery
       Query Expression AsOf DateShortcut
-      MySQLFamily MySQLFamily/DateFormat SQLite);
+      MySQLFamily MySQLFamily/DateFormat SQLite
+      SQL/Keywords);
 
     # The keys, however they are reached, a query's own zone, an adapter's
     # configured today, either one read as a hash key, and the current time

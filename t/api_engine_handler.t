@@ -174,7 +174,7 @@ my $conditional_result = $handler->query($conditional_engine, {
 is_deeply $conditional_result->{columns}, ['id'],
     'API accepts a governed conditional choice filter';
 like $conditional_adapter->{last_statement}->sql,
-    qr/"customer_id" IS NOT NULL.*"customer_choice" IN.*"customer_id" IS NULL.*"quote_choice" IN/s,
+    qr/\bcustomer_id IS NOT NULL.*\bcustomer_choice IN.*\bcustomer_id IS NULL.*\bquote_choice IN/s,
     'API filters the customer side only when a Customer ID exists';
 is_deeply $conditional_adapter->{last_statement}->params,
     ['14', '15', '14', '15'],
@@ -190,11 +190,11 @@ my $write_result = $handler->write($engine, {
 is_deeply $write_result, {
     operation => 'update', affected_rows => 1, values => {id => 7},
 }, 'API writes return the canonical write result';
-like $adapter->{last_write}{sql}, qr/UPDATE "records" SET "status" = \$1/,
+like $adapter->{last_write}{sql}, qr/UPDATE records SET status = \$1/,
     'API assignments compile through the governed write engine';
-like $adapter->{last_write}{sql}, qr/"id" = \$2/,
+like $adapter->{last_write}{sql}, qr/\bid = \$2/,
     'API write filters are compiled as bound root-field predicates';
-like $adapter->{last_write}{sql}, qr/"tenant_id" = \$3/,
+like $adapter->{last_write}{sql}, qr/\btenant_id = \$3/,
     'API writes retain the trusted domain scope';
 is_deeply $adapter->{last_write}{params}, ['closed', 7, 41],
     'API write values and scope remain bound parameters';
@@ -335,12 +335,12 @@ is_deeply $result->{columns}, [qw(id name)],
 is $result->{returned}, 1, 'handler reports the returned row count';
 is $result->{limit}, 20, 'handler reports the effective limit';
 is $result->{offset}, 5, 'handler reports the effective offset';
-like $adapter->{last_statement}->sql, qr/"s0"\."tenant_id" = \$1/,
+like $adapter->{last_statement}->sql, qr/\bs0\.tenant_id = \$1/,
     'the engine required predicate survives API query construction';
 like $adapter->{last_statement}->sql,
-    qr/"s0"\."occurred_at" BETWEEN CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$4 AS TIMESTAMP\) AT TIME ZONE \$5\)\) AS BIGINT\) AND CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$6 AS TIMESTAMP\) AT TIME ZONE \$7\)\) AS BIGINT\)/,
+    qr/\bs0\.occurred_at BETWEEN CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$4 AS TIMESTAMP\) AT TIME ZONE \$5\)\) AS BIGINT\) AND CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$6 AS TIMESTAMP\) AT TIME ZONE \$7\)\) AS BIGINT\)/,
     'epoch datetime filters convert bound timestamps to epochs';
-like $adapter->{last_statement}->sql, qr/ORDER BY "s0"\."name" DESC/,
+like $adapter->{last_statement}->sql, qr/ORDER BY s0\."name" DESC/,
     'explicit ordering is compiled through the engine';
 is_deeply $adapter->{last_statement}->params,
     [41, qw(A P), '2026-01-01', 'UTC', '2026-02-01', 'UTC'],
@@ -363,9 +363,9 @@ is_deeply $result->{subtables}, {
     lines => {columns => ['lines.sku', 'line_day'], limit => 100, complete => JSON::PP::true},
 }, 'array-form subtables publish their ordered child columns';
 like $adapter->{last_statement}->sql,
-    qr/JSON_BUILD_OBJECT\('lines\.sku', "c_lines"\."sku", 'line_day', TO_CHAR\(\(TO_TIMESTAMP\("c_lines"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM-DD'\)\)/,
+    qr/JSON_BUILD_OBJECT\('lines\.sku', c_lines\.sku, 'line_day', TO_CHAR\(\(TO_TIMESTAMP\(c_lines\.occurred_at\) AT TIME ZONE \$1\), 'YYYY-MM-DD'\)\)/,
     'nested fields retain full path names, aliases, and governed formats';
-unlike $adapter->{last_statement}->sql, qr/JOIN "record_lines"/,
+unlike $adapter->{last_statement}->sql, qr/JOIN record_lines\b/,
     'an explicit subtable does not multiply root rows';
 
 {
@@ -381,7 +381,7 @@ unlike $adapter->{last_statement}->sql, qr/JOIN "record_lines"/,
     });
     is_deeply $internal_key_result->{subtables}{lines}{columns}, ['lines.sku'],
         'a subtable whose child key is internal still runs';
-    like $adapter->{last_statement}->sql, qr/ORDER BY "c_lines"\."id" ASC/,
+    like $adapter->{last_statement}->sql, qr/ORDER BY c_lines\.id ASC/,
         'the internal child key orders the bounded collection';
     unlike $adapter->{last_statement}->sql, qr/'lines\.id'/,
         'the internal child key is not returned';
@@ -392,7 +392,7 @@ $result = $handler->query($engine, {
 });
 is_deeply $result->{columns}, ['id', 'lines.sku'],
     'an ordinary to-many field remains in the flat result';
-like $adapter->{last_statement}->sql, qr/LEFT JOIN "record_lines" AS "j_lines"/,
+like $adapter->{last_statement}->sql, qr/LEFT JOIN record_lines AS j_lines\b/,
     'a flat to-many selection uses the governed relationship join';
 
 $result = $handler->query($engine, {
@@ -421,7 +421,7 @@ is $result->{row_format}, 'objects', 'the response reports its effective row for
         'lines.weight' => '0.00000000000000000001',
     }], 'nested decimals retain their exact text, including high precision';
     like $adapter->{last_statement}->sql,
-        qr/JSON_BUILD_OBJECT\('lines\.price', CAST\("c_lines"\."price" AS TEXT\), 'lines\.weight', CAST\("c_lines"\."weight" AS TEXT\)\)/,
+        qr/JSON_BUILD_OBJECT\('lines\.price', CAST\(c_lines\.price AS TEXT\), 'lines\.weight', CAST\(c_lines\.weight AS TEXT\)\)/,
         'nested decimal values are cast to text before database JSON aggregation';
     my $json = eval { Selecto::API::canonical_json($result) };
     ok !$@ && defined($json), 'nested decimal query result meets canonical JSON rules';
@@ -443,14 +443,14 @@ $result = $handler->query($engine, {
 is_deeply $result->{columns}, [qw(occurred_at occurred_day)],
     'formatted API fields use a path name by default and accept an explicit alias';
 like $adapter->{last_statement}->sql,
-    qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS "occurred_at"/,
+    qr/TO_CHAR\(\(TO_TIMESTAMP\(s0\.occurred_at\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS occurred_at\b/,
     'epoch datetime API fields use the governed temporal formatter';
 
 $result = $handler->query($engine, {
     select => [{field => 'occurred_at', format => 'iso8601'}],
 });
 like $adapter->{last_statement}->sql,
-    qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE 'UTC'\), 'YYYY-MM-DD"T"HH24:MI:SS'\) \|\| 'Z'/,
+    qr/TO_CHAR\(\(TO_TIMESTAMP\(s0\.occurred_at\) AT TIME ZONE 'UTC'\), 'YYYY-MM-DD"T"HH24:MI:SS'\) \|\| 'Z'/,
     'the API gives epoch fields an RFC 3339 UTC representation';
 
 my $format_error = eval {
@@ -479,10 +479,10 @@ $result = $handler->query($engine, {
 is_deeply $result->{columns}, ['occurred_at'],
     'a timezone-aware formatted selection keeps its stable result name';
 like $adapter->{last_statement}->sql,
-    qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM'\)/,
+    qr/TO_CHAR\(\(TO_TIMESTAMP\(s0\.occurred_at\) AT TIME ZONE \$1\), 'YYYY-MM'\)/,
     'the requested timezone governs formatted epoch fields';
 like $adapter->{last_statement}->sql,
-    qr/"s0"\."occurred_at" >= CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$3 AS TIMESTAMP\) AT TIME ZONE \$4\)\) AS BIGINT\)/,
+    qr/\bs0\.occurred_at >= CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$3 AS TIMESTAMP\) AT TIME ZONE \$4\)\) AS BIGINT\)/,
     'the requested timezone also governs temporal filters';
 is_deeply $adapter->{last_statement}->params,
     ['America/New_York', 41, '2026-09-01T00:00:00', 'America/New_York'],
@@ -502,7 +502,7 @@ $handler->query($engine, {
     filters => [{field => 'occurred_at', op => 'date_shortcut', value => 'this_week'}],
 });
 like $adapter->{last_statement}->sql,
-    qr/"s0"\."occurred_at" >= \$2.*"s0"\."occurred_at" < \$3/,
+    qr/\bs0\.occurred_at >= \$2.*\bs0\.occurred_at < \$3/,
     'shortcuts compare in the sampled zone with bound calendar dates';
 is_deeply $adapter->{last_statement}->params, [41, 1773619200, 1774224000],
     'the connection date and zone own the whole shortcut';
@@ -541,7 +541,7 @@ is_deeply $result->{query_library}, {
     ordering => 'by_name',
     views => ['active_directory'],
 }, 'the response reports every applied query-library component';
-like $adapter->{last_statement}->sql, qr/"s0"\."status" = \$2/,
+like $adapter->{last_statement}->sql, qr/\bs0\.status = \$2/,
     'a view applies its segment after the required predicate';
 
 $result = $handler->query($engine, {

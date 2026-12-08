@@ -13,7 +13,7 @@ my $command = Selecto::Write::Command->new(
     predicate => Selecto::Expression->eq('id', 7),
 );
 is_deeply($adapter->preview_write($command), {
-    sql => 'UPDATE "items" SET "name" = $1 WHERE "id" = $2',
+    sql => 'UPDATE items SET "name" = $1 WHERE id = $2',
     params => ['after', 7],
 }, 'portable update preview separates SQL and params');
 my $result = $adapter->execute_write_unsafe($command);

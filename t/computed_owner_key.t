@@ -46,11 +46,11 @@ subtest 'all adapter SQL shapes' => sub {
         my $s = $engine->compile($engine->query->select('inventory_location.party_name')
             ->where(Selecto::Expression->eq('inventory_location_id', 2)));
         (my $sql = $s->sql) =~ tr/`/"/;
-        like $sql, qr/ON (?:CAST\()?\(CASE WHEN .*THEN "s0"\."destination_party_id" WHEN .*THEN "s0"\."origin_party_id" END\)(?: AS INTEGER\))? = "j_inventory_location"\."id"/,
+        like $sql, qr/ON (?:CAST\()?\(CASE WHEN .*THEN "?s0"?\."?destination_party_id"? WHEN .*THEN "?s0"?\."?origin_party_id"? END\)(?: AS INTEGER\))? = "?j_inventory_location"?\."?id\b/,
             "$name joins on the computed key";
         like $sql, qr/WHERE (?:CAST\()?\(CASE WHEN .* END\)(?: AS INTEGER\))? = (?:CAST\()?(?:\?|\$\d+)/, "$name filters the same expression";
         is_deeply $s->params, [qw(H DL H PL DL CX H DL H PL DL CX), 2], "$name branch constants and filter stay bound in SQL order";
-        unlike $sql, qr/"s0"\."inventory_location_id"/, "$name never reads a synthetic physical column";
+        unlike $sql, qr/"?\bs0"?\."?inventory_location_id\b/, "$name never reads a synthetic physical column";
     }
     my $changed = contract();
     $changed->{source}{columns}{inventory_location_id}{computed}{expression}[1][0][2][2] = 'TR';

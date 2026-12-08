@@ -318,12 +318,12 @@ subtest 'TW-05 guard SQL shapes' => sub {
         metadata => {conflict_target => [qw(site_id code)], upsert_update_fields => ['customer_id']});
 
     my $pg = $shape->(postgresql => $insert);
-    like($pg->{sql}, qr/\AINSERT INTO "orders" \(.*\) SELECT \$1, \$2, \$3, \$4 WHERE EXISTS \(SELECT 1 FROM "customers" AS "selecto_fk_parent" WHERE "selecto_fk_parent"\."id" = \$5 AND "selecto_fk_parent"\."site_id" = \$6\)\z/,
+    like($pg->{sql}, qr/\AINSERT INTO orders \(.*\) SELECT \$1, \$2, \$3, \$4 WHERE EXISTS \(SELECT 1 FROM customers AS selecto_fk_parent WHERE selecto_fk_parent\.id = \$5 AND selecto_fk_parent\.site_id = \$6\)\z/,
         'PostgreSQL inserts through a guarded SELECT');
     is_deeply([@{$pg->{params}}[4, 5]], [2, 10], 'the reference and the tenant are bound');
-    like($shape->(postgresql => $update)->{sql}, qr/WHERE .* AND EXISTS \(SELECT 1 FROM "customers" AS "selecto_fk_parent"/,
+    like($shape->(postgresql => $update)->{sql}, qr/WHERE .* AND EXISTS \(SELECT 1 FROM customers AS selecto_fk_parent\b/,
         'PostgreSQL guards an update in its WHERE');
-    like($shape->(postgresql => $upsert)->{sql}, qr/SELECT .* WHERE EXISTS \(.*\) ON CONFLICT \("site_id", "code"\) DO UPDATE/,
+    like($shape->(postgresql => $upsert)->{sql}, qr/SELECT .* WHERE EXISTS \(.*\) ON CONFLICT \(site_id, code\) DO UPDATE/,
         'PostgreSQL guards the upsert source row');
     like($shape->(sqlite => $upsert)->{sql}, qr/SELECT .* WHERE EXISTS \(.*\) ON CONFLICT/, 'SQLite guards the upsert source row');
     for my $name (qw(mysql mariadb)) {
@@ -332,7 +332,7 @@ subtest 'TW-05 guard SQL shapes' => sub {
         like($shape->($name => $update)->{sql}, qr/AND EXISTS \(SELECT 1 FROM \(SELECT 1 FROM `customers`/,
             "$name guards an update through a derived table");
     }
-    like($shape->(duckdb => $insert)->{sql}, qr/SELECT .* WHERE EXISTS \(SELECT 1 FROM "customers" AS "selecto_fk_parent"/,
+    like($shape->(duckdb => $insert)->{sql}, qr/SELECT .* WHERE EXISTS \(SELECT 1 FROM customers AS selecto_fk_parent\b/,
         'DuckDB inserts through a guarded SELECT');
     my $stripped = Selecto::Write::Command->new(operation => 'update', relation => 'orders',
         assignments => {customer_id => 2}, predicate => $E->eq('id', 1), foreign_key_guards => []);
@@ -344,7 +344,7 @@ subtest 'TW-05 guard SQL shapes' => sub {
     unlike($shape->(postgresql => $injected)->{sql}, qr/secrets/, 'nor inject its own');
     my $listed = Selecto::Engine->new(adapter => Selecto->adapter(postgresql => (dbh => TestSelecto::DBH->new)),
         domain => Selecto::Domain->parse(contract(\%tables))->with_required_predicate($E->in('site_id', [10, 11])));
-    like($listed->preview_write($update)->{sql}, qr/"selecto_fk_parent"\."site_id" IN \(\$\d+, \$\d+\)\)/,
+    like($listed->preview_write($update)->{sql}, qr/\bselecto_fk_parent\.site_id IN \(\$\d+, \$\d+\)\)/,
         'a tenant set from the host predicate becomes IN');
 };
 

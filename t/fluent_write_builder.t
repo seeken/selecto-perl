@@ -184,7 +184,7 @@ subtest 'compound root identities retain exact write scope and action targets' =
     my $action = $new->()->action('archive')->target({org_id => 8, id => '東京'})->inputs(reason => 'complete');
     my $policy = sub { 'enabled' };
     my $preview = $action->preview(resolver => $policy);
-    like($preview->{statement}{sql}, qr/"org_id".*"id"/s, 'action preview includes every target component');
+    like($preview->{statement}{sql}, qr/\borg_id\b.*\bid\b/s, 'action preview includes every target component');
     $action->execute(resolver => $policy);
     is($db->selectrow_array(q{SELECT state FROM compound_tasks WHERE org_id=8 AND id='東京'}), 'archived', 'named row action targets native compound identity');
     for my $target ({id => '東京'}, {org_id => undef, id => '東京'}, {org_id => 8,id => '東京',name => 'extra'}, '東京') {
@@ -207,7 +207,7 @@ subtest 'computed query fields are never physical write returning columns' => su
     my $host = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $engine->adapter,
         write_context => {tenant_id => 8});
     my $w = Selecto::Write->new($host)->insert->assignments(id => 200, name => 'Computed domain', state => 'done');
-    unlike($w->preview->{sql}, qr/"is_done"/, 'portable all-returning preview contains only stored fields');
+    unlike($w->preview->{sql}, qr/\bis_done\b/, 'portable all-returning preview contains only stored fields');
     my $res = $w->execute;
     is($res->values->{id},200,'default returning persists the real insert');
     ok(!exists($res->values->{is_done}), 'computed field is not fabricated in write result');

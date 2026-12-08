@@ -96,37 +96,37 @@ is_deeply(
 
 my $statement = $engine->compile($engine->query->select('id', 'effective_location')->order_by('id'));
 like($statement->sql,
-    qr/COALESCE\("j_site"\."name", "s0"\."location_text", CAST\(\$1 AS TEXT\)\) AS "effective_location"|\(COALESCE\("j_site"\."name", "s0"\."location_text", CAST\(\$1 AS TEXT\)\)\)/,
+    qr/COALESCE\(j_site\."name", s0\.location_text, CAST\(\$1 AS TEXT\)\) AS effective_location\b|\(COALESCE\(j_site\."name", s0\.location_text, CAST\(\$1 AS TEXT\)\)\)/,
     'coalesce compiles over governed fields with a typed bound literal');
-like($statement->sql, qr/LEFT JOIN "sites" AS "j_site" ON "s0"\."site_id" = "j_site"\."id"/,
+like($statement->sql, qr/LEFT JOIN sites AS j_site ON s0\.site_id = j_site\.id\b/,
     'a computed field introduces the association join its expression reads');
 is_deeply($statement->params, ['Location unknown'], 'the fallback literal is bound, never interpolated');
-like($statement->sql, qr/\)\) AS "effective_location" FROM/, 'selected computed fields carry their result name');
+like($statement->sql, qr/\)\) AS effective_location FROM/, 'selected computed fields carry their result name');
 
 my $filtered = $engine->compile(
     $engine->query->select('id')->where(Selecto::Expression->eq('effective_location', 'North')),
 );
-like($filtered->sql, qr/LEFT JOIN "sites"/, 'filtering by a computed field also brings its joins');
+like($filtered->sql, qr/LEFT JOIN sites\b/, 'filtering by a computed field also brings its joins');
 like($filtered->sql, qr/WHERE \(COALESCE\(.*\)\) = \$2\z/, 'computed fields compose with ordinary predicates');
 
 my $case = $engine->compile($engine->query->select('attention_state'));
 like($case->sql,
-    qr/CASE WHEN "s0"\."retired_at" IS NOT NULL THEN CAST\(\$1 AS TEXT\) WHEN "s0"\."status" IN \(\$2, \$3\) THEN CAST\(\$4 AS TEXT\) ELSE CAST\(\$5 AS TEXT\) END/,
+    qr/CASE WHEN s0\.retired_at IS NOT NULL THEN CAST\(\$1 AS TEXT\) WHEN s0\.status IN \(\$2, \$3\) THEN CAST\(\$4 AS TEXT\) ELSE CAST\(\$5 AS TEXT\) END/,
     'case conditions reuse the portable filter AST');
 is_deeply($case->params, ['Retired', 'maintenance', 'missing', 'Needs attention', 'Ready to reserve'],
     'case literals and condition values stay bound in order');
 
 my $divide = $engine->compile($engine->query->select('rate_dollars'));
-like($divide->sql, qr/\(CAST\("s0"\."rate_cents" AS NUMERIC\) \/ CAST\(CAST\(\$1 AS BIGINT\) AS NUMERIC\)\)/,
+like($divide->sql, qr/\(CAST\(s0\.rate_cents AS NUMERIC\) \/ CAST\(CAST\(\$1 AS BIGINT\) AS NUMERIC\)\)/,
     'division is always decimal so integer operands never truncate');
 
 my $json = $engine->compile($engine->query->select('manufacturer'));
-like($json->sql, qr/JSONB_EXTRACT_PATH_TEXT\(CAST\("s0"\."metadata" AS JSONB\), \$1\)/,
+like($json->sql, qr/JSONB_EXTRACT_PATH_TEXT\(CAST\(s0\.metadata AS JSONB\), \$1\)/,
     'JSON text extraction binds its path segments');
 is_deeply($json->params, ['manufacturer'], 'JSON path segments are parameters');
 
 my $nested = $engine->compile($engine->query->select('label'));
-like($nested->sql, qr/CONCAT\(CAST\(\(UPPER\("s0"\."name"\)\) AS TEXT\), CAST\(CAST\(\$1 AS TEXT\) AS TEXT\), CAST\("s0"\."id" AS TEXT\)\)/,
+like($nested->sql, qr/CONCAT\(CAST\(\(UPPER\(s0\."name"\)\) AS TEXT\), CAST\(CAST\(\$1 AS TEXT\) AS TEXT\), CAST\(s0\.id AS TEXT\)\)/,
     'computed fields may build on other computed fields');
 
 my $grouped = $engine->compile(
@@ -143,9 +143,9 @@ my $adhoc = $engine->compile($engine->query->select(
     Selecto::Expression->value(['multiply', ['field', 'rate_cents'], ['literal', 2]])->as('double_rate'),
     Selecto::Expression->value(['lower', ['field', 'site.code']])->as('site_code'),
 ));
-like($adhoc->sql, qr/\(\("s0"\."rate_cents" \* CAST\(\$1 AS BIGINT\)\)\) AS "double_rate"/,
+like($adhoc->sql, qr/\(\(s0\.rate_cents \* CAST\(\$1 AS BIGINT\)\)\) AS double_rate\b/,
     'query-time value expressions compile with the same rules');
-like($adhoc->sql, qr/LEFT JOIN "sites"/, 'query-time value expressions introduce their joins');
+like($adhoc->sql, qr/LEFT JOIN sites\b/, 'query-time value expressions introduce their joins');
 
 eval { $engine->compile($engine->query->select(
     Selecto::Expression->value(['upper', ['field', 'rate_cents']])->as('bad'),
@@ -227,7 +227,7 @@ my $duckdb = Selecto::Engine->new(
     domain => $domain, adapter => Selecto::DuckDB->new(dbh => TestSelecto::DBH->new),
 );
 my $duck_json = $duckdb->compile($duckdb->query->select('manufacturer', 'rate_dollars'));
-like($duck_json->sql, qr/JSON_EXTRACT_STRING\("s0"\."metadata", \$1\)/, 'DuckDB extracts JSON text with a bound path');
+like($duck_json->sql, qr/JSON_EXTRACT_STRING\(s0\.metadata, \$1\)/, 'DuckDB extracts JSON text with a bound path');
 like($duck_json->sql, qr/AS DECIMAL\(38, 10\)/, 'DuckDB divides at a wide fixed decimal scale');
 is($duck_json->params->[0], '$.manufacturer', 'DuckDB binds its JSON path');
 

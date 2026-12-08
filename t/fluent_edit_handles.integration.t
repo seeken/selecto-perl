@@ -94,7 +94,7 @@ subtest 'read lock contends on a second connection and updates exact identity' =
         my $input = $tx->query->filter(Selecto::Expression->eq('id', $id));
         my $q = $input->select_for_update(qw(id name));
         $input->{predicate} = Selecto::Expression->eq('id', 999); # The locked query owns its snapshot.
-        like($q->preview->{sql}, qr/FOR UPDATE OF "s0"/, 'preview locks only declared root');
+        like($q->preview->{sql}, qr/FOR UPDATE OF s0\b/, 'preview locks only declared root');
         ok($observer->do("UPDATE $parents SET name = 'preview unlocked' WHERE id = ?", undef, $id), 'preview does not acquire a business row lock');
         my $editable = $q->execute;
         is($editable->values->{id}, $id, 'later mutation of original query cannot change snapshot identity');
@@ -229,7 +229,7 @@ subtest 'compound identities bind every component for writes and locked reads' =
             isa_ok(error(sub { $created->row->write->update->assignments($field => 10) }), 'Selecto::Error', 'each identity component is immutable');
         }
         my $change = $created->row->write->update->assignments(name => 'changed');
-        like($change->preview->{sql}, qr/"tenant_id".*"id"/s, 'follow-up preview contains compound identity');
+        like($change->preview->{sql}, qr/\btenant_id\b.*\bid\b/s, 'follow-up preview contains compound identity');
         $change->execute;
         is($observer->selectrow_array("SELECT count(*) FROM $compound WHERE tenant_id = 8"), 0, 'compound insert and follow-up share transaction');
         return $created;

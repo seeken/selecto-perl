@@ -125,13 +125,13 @@ sub compile {
         push @branches,
             'SELECT * FROM ('
           . $statement->sql . ') AS '
-          . $self->quote_identifier( '__selecto_rollup_branch' . $number );
+          . $self->_sql_name( '__selecto_rollup_branch' . $number );
         push @params, @{ $statement->params };
     }
     my $sql =
         'SELECT * FROM ('
       . join( ' UNION ALL ', @branches ) . ') AS '
-      . $self->quote_identifier('__selecto_rollup');
+      . $self->_sql_name('__selecto_rollup');
     my @orders;
     for my $order ( @{ $query->orders } ) {
         my $key = Selecto::SQL::_expression_key( $order->[0] );

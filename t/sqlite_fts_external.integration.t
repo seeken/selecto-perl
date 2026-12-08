@@ -62,7 +62,7 @@ sub native_trace {
     no warnings 'redefine';
     local *DBI::db::prepare = sub { push @sql, $_[1]; return $prepare->(@_) };
     my $result = error_code($run);
-    return ($result, [grep { /\bFROM\s+"items"\s/i } @sql], \@sql);
+    return ($result, [grep { /\bFROM\s+items\s/i } @sql], \@sql);
 }
 
 subtest 'ordinary content executes governed search, bound prefixes and native ranking' => sub { memory(sub {

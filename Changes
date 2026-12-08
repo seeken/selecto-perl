@@ -6,6 +6,15 @@ Revision history for Selecto
       each row holds, and that DECIMAL or NUMERIC columns compare by value
       but read back as numbers without their scale. Declare the column
       DECIMAL or NUMERIC. No behaviour changed.
+    - Generated SQL on PostgreSQL, DuckDB and SQLite writes a plain name
+      bare: lowercase ASCII letters, digits and underscores, not starting
+      with a digit and not a keyword of any of the three (the list is
+      Selecto::SQL::Keywords). Every other name is double-quoted as before,
+      and so is every name when an adapter subclass overrides
+      quote_identifier. The statements mean the same; hosts and tests that
+      compare SQL text, or Statement->relations, see the bare spelling.
+      quote_identifier itself still always quotes. MySQL and MariaDB are
+      unchanged.
     - Explorer JSON downloads now carry the same envelope as other Explorer
       results: data.format, data.format_version, data.domain.fingerprint and
       data.features.revision, plus meta.request_id when the request gave

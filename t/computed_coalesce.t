@@ -48,12 +48,12 @@ my $engine = Selecto::Engine->new(
 my $statement = $engine->compile($engine->query
     ->select('id', 'billto_display_name')
     ->where(Selecto::Expression->starts_with_ci('billto_display_name', 'aC%')));
-like $statement->sql, qr/SELECT.*COALESCE\("j_billto"\."party_name", "s0"\."billto_name"\)/s,
+like $statement->sql, qr/SELECT.*COALESCE\(j_billto\.party_name, s0\.billto_name\)/s,
     'display reads the joined billto name before the order fallback';
-like $statement->sql, qr/LEFT JOIN "parties" AS "j_billto"/s,
+like $statement->sql, qr/LEFT JOIN parties AS j_billto\b/s,
     'computed field requests the governed billto join';
 like $statement->sql,
-    qr/LOWER\(COALESCE\("j_billto"\."party_name", "s0"\."billto_name"\)\) LIKE LOWER\(\$1\)/,
+    qr/LOWER\(COALESCE\(j_billto\.party_name, s0\.billto_name\)\) LIKE LOWER\(\$1\)/,
     'filter applies to the same effective billto name';
 is_deeply $statement->params, ['aC!%%'], 'case-insensitive prefix remains bound and escaped';
 

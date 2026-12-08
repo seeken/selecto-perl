@@ -31,14 +31,14 @@ for my $name (qw(postgresql duckdb)) {
         my $engine = Selecto::Engine->new(domain => temporal_domain(),
             adapter => Selecto->adapter($name => (temporary_relations => 1,dbh => TestSelecto::DBH->new)));
         my $raw = $engine->compile($engine->query->select('epoch')->use_timezone('America/New_York'));
-        like $raw->sql, qr/TO_TIMESTAMP\("s0"\."epoch"\) AT TIME ZONE /,
+        like $raw->sql, qr/TO_TIMESTAMP\(s0\.epoch\) AT TIME ZONE /,
             'raw numeric storage becomes an instant before timezone conversion';
         unlike $raw->sql, qr/America\/New_York/, 'zone remains a bound value';
         is $raw->params->[0], 'America/New_York', 'zone parameter retained';
         my $explicit = Selecto::Expression->epoch_datetime('epoch');
         my $converted = $engine->compile($engine->query->select($explicit->as('local_time'))->use_timezone('America/New_York'));
         unlike $converted->sql, qr/TO_TIMESTAMP\(TO_TIMESTAMP\(/, 'explicit temporal expression is not converted twice';
-        like $converted->sql, qr/TO_TIMESTAMP\("s0"\."epoch"\) AT TIME ZONE /,
+        like $converted->sql, qr/TO_TIMESTAMP\(s0\.epoch\) AT TIME ZONE /,
             'explicit temporal expression retains timezone rendering';
         my $numeric = $engine->compile($engine->query->select('epoch'));
         like $numeric->sql, qr/TO_TIMESTAMP.*AT TIME ZONE/, 'omitted zone uses sampled UTC conversion';

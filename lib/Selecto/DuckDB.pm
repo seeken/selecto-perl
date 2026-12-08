@@ -23,6 +23,9 @@ sub placeholder {
     return '$' . int($index);
 }
 
+# Plain names are written bare; see Selecto::SQL::_plain_or_quoted_name.
+sub _sql_name { return Selecto::SQL::_plain_or_quoted_name(@_); }
+
 sub _renumber_placeholders {
     my ( $self, $sql, $offset ) = @_;
     return $self->_renumber_dollar_placeholders( $sql, $offset );
@@ -115,8 +118,8 @@ sub _query_transport_sql {
     my ( $self, $statement ) = @_;
     my @columns = @{ $statement->columns };
     my @aliases =
-      map { $self->quote_identifier( '__selecto_c' . $_ ) } 0 .. $#columns;
-    my $source = $self->quote_identifier('__selecto_result');
+      map { $self->_sql_name( '__selecto_c' . $_ ) } 0 .. $#columns;
+    my $source = $self->_sql_name('__selecto_result');
 
     # Serialize only the final result. Native types must remain intact inside
     # grouping, comparisons, aggregates, CTEs, windows and compound queries.
@@ -125,7 +128,7 @@ sub _query_transport_sql {
         ', ',
         map {
             $self->_transport_value_sql( $source . '.' . $aliases[$_] ) . ' AS '
-              . $self->quote_identifier( $columns[$_] )
+              . $self->_sql_name( $columns[$_] )
         } 0 .. $#columns
       )
       . ' FROM ('
@@ -197,7 +200,7 @@ sub _execute_statement {
 
 sub _returning_field_sql {
     my ( $self, $field ) = @_;
-    my $identifier = $self->quote_identifier($field);
+    my $identifier = $self->_sql_name($field);
     return $self->_transport_value_sql($identifier) . ' AS ' . $identifier;
 }
 
@@ -1052,7 +1055,7 @@ sub _compile_write_predicate {
             && ( $scoped || $columns->{$field}{tenant} ) )
         {
             my $column =
-              $self->quote_identifier( Selecto::Identifier::checked($field) );
+              $self->_sql_name( Selecto::Identifier::checked($field) );
             if ( $kind eq 'in' ) {
                 Selecto::Error->throw(
                     'query_rule_unsupported_predicate',
@@ -1889,8 +1892,9 @@ Selecto::DuckDB - DuckDB adapter
 
 =head1 DESCRIPTION
 
-Registered as C<duckdb>; needs L<DBD::DuckDB> 0.16 or newer. It uses
-double-quoted identifiers and numbered C<$1> parameters.
+Registered as C<duckdb>; needs L<DBD::DuckDB> 0.16 or newer. It writes a
+plain name (lowercase letters, digits and underscores, not a keyword) bare,
+double-quotes every other name, and uses numbered C<$1> parameters.
 
 Supported: transactions, CTEs and recursive CTEs, window functions, set
 operations, C<ROLLUP>, streaming, computed value expressions and

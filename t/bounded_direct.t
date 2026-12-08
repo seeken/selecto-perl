@@ -27,7 +27,7 @@ subtest 'scalar column statement' => sub {
     my $total = statement(q{SELECT COUNT(DISTINCT "id") AS "total" FROM t WHERE a = $1 AND b = $2 AND c = '$2'},
         [10, 20], ['total']);
     my $combined = $adapter->scalar_column_statement($rows, $total, 'selecto_total');
-    is $combined->sql, q{SELECT selecto_rows.*, (SELECT COUNT(DISTINCT "id") AS "total" FROM t WHERE a = $3 AND b = $4 AND c = '$2') AS "selecto_total" FROM (SELECT "id", "label" FROM t WHERE a = $1 AND b = $2 AND c = '$1' ORDER BY "id" LIMIT 26) AS selecto_rows},
+    is $combined->sql, q{SELECT selecto_rows.*, (SELECT COUNT(DISTINCT "id") AS "total" FROM t WHERE a = $3 AND b = $4 AND c = '$2') AS selecto_total FROM (SELECT "id", "label" FROM t WHERE a = $1 AND b = $2 AND c = '$1' ORDER BY "id" LIMIT 26) AS selecto_rows},
         'scalar placeholders follow the outer statement, quoted text untouched';
     is_deeply $combined->params, [10, 20, 10, 20], 'outer parameters, then the scalar parameters';
     is_deeply $combined->columns, ['id', 'label', 'selecto_total'], 'the scalar is the last column';

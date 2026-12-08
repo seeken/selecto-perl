@@ -168,17 +168,17 @@ sub member_engine {
 subtest 'query members inherit the root tenant scope' => sub {
     my $engine = member_engine(member_contract(), Selecto::Expression->eq('tenant_id', 7));
     my $cte = $engine->compile($engine->query->with_member('order_totals')->select('name', 'order_totals.spent'));
-    like($cte->sql, qr/WITH "order_totals" .* FROM "orders" AS "s0" WHERE "s0"\."tenant_id" = \$1 GROUP BY/,
+    like($cte->sql, qr/WITH order_totals .* FROM orders AS s0 WHERE s0\.tenant_id = \$1 GROUP BY/,
         'CTE body is tenant-scoped');
     is_deeply($cte->params, [7, 7], 'CTE and root both bind the tenant');
     my $lateral = $engine->compile($engine->query->with_member('latest_order')->select('name', 'latest_order.total'));
-    like($lateral->sql, qr/LEFT JOIN LATERAL \(SELECT .*"l_latest_order"\."tenant_id" = \$\d+/,
+    like($lateral->sql, qr/LEFT JOIN LATERAL \(SELECT .*\bl_latest_order\.tenant_id = \$\d+/,
         'lateral body is tenant-scoped');
 
     my $mixed = member_engine(member_contract(),
         Selecto::Expression->all(Selecto::Expression->eq('tenant_id', 7), Selecto::Expression->eq('name', 'x')));
     like($mixed->compile($mixed->query->with_member('order_totals')->select('name'))->sql,
-        qr/FROM "orders" AS "s0" WHERE "s0"\."tenant_id" = \$1 GROUP BY/, 'only the tenant conjunct is carried over');
+        qr/FROM orders AS s0 WHERE s0\.tenant_id = \$1 GROUP BY/, 'only the tenant conjunct is carried over');
 
     my $untenanted = member_engine(member_contract(), Selecto::Expression->eq('name', 'x'));
     is(code_of(sub { $untenanted->compile($untenanted->query->with_member('order_totals')->select('name')) }),
@@ -186,19 +186,19 @@ subtest 'query members inherit the root tenant scope' => sub {
 
     my $plain = member_engine(member_contract(untenanted_orders => 1), Selecto::Expression->eq('tenant_id', 7));
     unlike($plain->compile($plain->query->with_member('order_totals')->select('name'))->sql,
-        qr/"orders" AS "s0" WHERE/, 'members without a tenant_field are unchanged');
+        qr/\borders AS s0 WHERE/, 'members without a tenant_field are unchanged');
 };
 
 subtest 'recursive members are depth-bounded' => sub {
     my $engine = member_engine(member_contract());
     my $sql = $engine->compile($engine->query->with_member('team_tree')->select('name'))->sql;
-    like($sql, qr/"team_tree" \("id", "parent_id", "name", "selecto_depth"\)/, 'depth column is declared');
-    like($sql, qr/1 AS "selecto_depth"/, 'anchor starts at level 1');
-    like($sql, qr/\("p_team_tree"\."selecto_depth" \+ 1\) AS "selecto_depth"/, 'step increments the level');
-    like($sql, qr/AND "p_team_tree"\."selecto_depth" < 100\)/, 'default bound is applied');
+    like($sql, qr/\bteam_tree \(id, parent_id, "name", selecto_depth\)/, 'depth column is declared');
+    like($sql, qr/1 AS selecto_depth\b/, 'anchor starts at level 1');
+    like($sql, qr/\(p_team_tree\.selecto_depth \+ 1\) AS selecto_depth\b/, 'step increments the level');
+    like($sql, qr/AND p_team_tree\.selecto_depth < 100\)/, 'default bound is applied');
     my $bounded = member_engine(member_contract(max_depth => 7));
     like($bounded->compile($bounded->query->with_member('team_tree')->select('name'))->sql,
-        qr/"selecto_depth" < 7\)/, 'declared max_depth is applied');
+        qr/\bselecto_depth < 7\)/, 'declared max_depth is applied');
     for my $bad (0, -1, 'x', 10_001) {
         is(code_of(sub { my $e = member_engine(member_contract(max_depth => $bad));
             $e->compile($e->query->with_member('team_tree')->select('name')) }),

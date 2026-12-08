@@ -17,6 +17,7 @@ use Selecto::InsertAdmission      ();
 use Selecto::OperationBudget      ();
 use Selecto::QueryEnforcement     ();
 use Selecto::ConfiguredDomain     ();
+use Selecto::SQL::Keywords       ();
 use Selecto::Statement            ();
 use Selecto::Stream               ();
 use Selecto::Write                ();
@@ -108,6 +109,25 @@ sub quote_identifier {
     my $quoted = defined($identifier) ? "$identifier" : '';
     $quoted =~ s/"/""/g;
     return qq{"$quoted"};
+}
+
+# A name in generated SQL. Quoted here, as by quote_identifier; the bundled
+# PostgreSQL, DuckDB and SQLite dialects write plain names bare.
+sub _sql_name { return $_[0]->quote_identifier( $_[1] ); }
+
+# For those dialects: lowercase ASCII letters, digits and underscores, not
+# starting with a digit and no keyword of any of the three, read the same bare
+# as quoted. Any other name is quoted, and so is every name when a subclass
+# quotes in its own way.
+sub _plain_or_quoted_name {
+    my ( $self, $name ) = @_;
+    return $name
+      if defined($name)
+      && !ref($name)
+      && $name =~ /\A[a-z_][a-z0-9_]*\z/
+      && !$Selecto::SQL::Keywords::WORDS{$name}
+      && $self->can('quote_identifier') == \&quote_identifier;
+    return $self->quote_identifier($name);
 }
 
 # A read owns this snapshot; callers with multiple compilations carry it in
@@ -447,7 +467,7 @@ sub _compile_query {
             $sql =
                 'SELECT * FROM ('
               . $sql . ') AS '
-              . $self->quote_identifier(
+              . $self->_sql_name(
                 '__selecto_set_left_' . ( $index + 1 ) );
         }
         my $right = $self->compile( $domain, $operation->{query} );
@@ -463,7 +483,7 @@ sub _compile_query {
             $right_sql =
                 'SELECT * FROM ('
               . $right_sql . ') AS '
-              . $self->quote_identifier(
+              . $self->_sql_name(
                 '__selecto_set_right_' . ( $index + 1 ) );
         }
         my $keyword =
@@ -494,13 +514,13 @@ sub _compile_query {
 
             # Positions cannot carry the NULL-placement key; order the
             # compound as a derived table by its output column names.
-            my $set = $self->quote_identifier('__selecto_set');
+            my $set = $self->_sql_name('__selecto_set');
             $sql = 'SELECT * FROM (' . $sql . ") AS $set ORDER BY " . join(
                 ', ',
                 map {
                     $self->_null_ordered_term(
                         "$set."
-                          . $self->quote_identifier(
+                          . $self->_sql_name(
                             $columns->[ $_->[0] - 1 ] ),
                         $_->[1]
                     )
@@ -680,7 +700,7 @@ sub _compile_single {
         my $item =
             $needs_result_alias
           ? $expression_sql . ' AS '
-          . $self->quote_identifier( $columns[ $selection_position - 1 ] )
+          . $self->_sql_name( $columns[ $selection_position - 1 ] )
           : $expression_sql;
         push @projection,
           [
@@ -711,7 +731,7 @@ sub _compile_single {
       . join( ', ', @selection_sql )
       . ' FROM '
       . $root_sql . ' AS '
-      . $self->quote_identifier( $self->_root_alias );
+      . $self->_sql_name( $self->_root_alias );
     $sql .= ' ' . join( ' ', @joins ) if @joins;
     my @predicates;
     push @predicates,
@@ -839,13 +859,13 @@ sub _compile_single {
         # is not functionally dependent under ONLY_FULL_GROUP_BY, and an output
         # alias inside it may resolve to a shadowed source column. Order the
         # grouped rows as a derived table by their qualified output columns.
-        my $ordered = $self->quote_identifier('__selecto_ordered');
+        my $ordered = $self->_sql_name('__selecto_ordered');
         $sql = 'SELECT * FROM (' . $sql . ") AS $ordered ORDER BY " . join(
             ', ',
             map {
                 $self->_null_ordered_term(
                     "$ordered."
-                      . $self->quote_identifier(
+                      . $self->_sql_name(
                         $columns[
                           $selection_positions{ _expression_key( $_->[0] ) } - 1
                         ]
@@ -1019,10 +1039,10 @@ sub _association_joins {
             push @joins,
                 $keyword . ' ('
               . $self->_physical_source_sql( $through->{table} ) . ' AS '
-              . $self->quote_identifier($bridge_alias)
+              . $self->_sql_name($bridge_alias)
               . ' INNER JOIN '
               . $self->_association_source_sql($association) . ' AS '
-              . $self->quote_identifier($target_alias) . ' ON '
+              . $self->_sql_name($target_alias) . ' ON '
               . join( ' AND ', @target_on ) . ')' . ' ON '
               . join( ' AND ', @bridge_on );
         }
@@ -1135,10 +1155,10 @@ sub _association_joins {
                     $keyword
                   . ' (SELECT * FROM '
                   . $self->_association_source_sql($association) . ' AS '
-                  . $self->quote_identifier($target_alias)
+                  . $self->_sql_name($target_alias)
                   . ' WHERE '
                   . join( ' AND ', @target_only ) . ') AS '
-                  . $self->quote_identifier($target_alias) . ' ON '
+                  . $self->_sql_name($target_alias) . ' ON '
                   . join( ' AND ', @target_on );
             }
             elsif ($lateral_lookup) {
@@ -1150,18 +1170,18 @@ sub _association_joins {
                     $keyword
                   . ' LATERAL (SELECT * FROM '
                   . $self->_association_source_sql($association) . ' AS '
-                  . $self->quote_identifier($lookup_alias)
+                  . $self->_sql_name($lookup_alias)
                   . ' WHERE '
                   . join( ' AND ', @target_on )
                   . ' OFFSET 0) AS '
-                  . $self->quote_identifier($target_alias)
+                  . $self->_sql_name($target_alias)
                   . ' ON TRUE';
             }
             else {
                 push @joins,
                     $keyword . ' '
                   . $self->_association_source_sql($association) . ' AS '
-                  . $self->quote_identifier($target_alias) . ' ON '
+                  . $self->_sql_name($target_alias) . ' ON '
                   . join( ' AND ', @target_on );
             }
         }
@@ -1256,7 +1276,7 @@ sub _compile_exists {
     }
     return
         'EXISTS (SELECT 1 FROM (SELECT 1 AS anchor) AS '
-      . $self->quote_identifier("rrf${depth}_anchor") . ' '
+      . $self->_sql_name("rrf${depth}_anchor") . ' '
       . $joins
       . ( defined($condition) ? " WHERE $condition" : '' ) . ')';
 }
@@ -1669,7 +1689,7 @@ sub _association_source_sql {
     my ( $self, $association ) = @_;
     return
       defined( $association->values )
-      ? $self->quote_identifier( $association->table )
+      ? $self->_sql_name( $association->table )
       : $self->_physical_source_sql( $association->table );
 }
 
@@ -1714,8 +1734,8 @@ sub _nullif_sql {
 # (PostgreSQL names the schema it resolves to).
 sub _relation_sql {
     my ( $self, $prefix, $table ) = @_;
-    return ( defined($prefix) ? $self->quote_identifier($prefix) . '.' : '' )
-      . $self->quote_identifier($table);
+    return ( defined($prefix) ? $self->_sql_name($prefix) . '.' : '' )
+      . $self->_sql_name($table);
 }
 
 sub _note_relation {
@@ -1788,14 +1808,14 @@ sub _append_values_ctes {
                 my $value = $self->placeholder( scalar @$params );
                 $value = 'CAST(' . $value . ' AS ' . $casts{$field} . ')'
                   if exists $casts{$field};
-                $value .= ' AS ' . $self->quote_identifier($field)
+                $value .= ' AS ' . $self->_sql_name($field)
                   if $row_index == 0;
                 push @values, $value;
             }
             push @selects, 'SELECT ' . join( ', ', @values );
         }
         push @entries,
-          $self->quote_identifier($table) . ' AS ('
+          $self->_sql_name($table) . ' AS ('
           . join( ' UNION ALL ', @selects ) . ')';
     }
     return $with_sql unless @entries;
@@ -2142,8 +2162,8 @@ sub _compile_cte_prefix {
             $spec->{domain}->resolve( $join->{owner_key} );
             my $recursive_join =
                 'INNER JOIN '
-              . $self->quote_identifier( $spec->{name} ) . ' AS '
-              . $self->quote_identifier( 'p_' . $spec->{name} ) . ' ON '
+              . $self->_sql_name( $spec->{name} ) . ' AS '
+              . $self->_sql_name( 'p_' . $spec->{name} ) . ' ON '
               . $self->_identity_equal_sql(
                 $self->_qualified( $root_alias,          $join->{owner_key} ),
                 $self->_qualified( 'p_' . $spec->{name}, $join->{related_key} ),
@@ -2225,8 +2245,8 @@ sub _compile_cte_prefix {
         }
         my $body = join( ' UNION ALL ', @parts );
         push @entries,
-            $self->quote_identifier( $spec->{name} ) . ' ('
-          . join( ', ', map { $self->quote_identifier($_) } @$columns )
+            $self->_sql_name( $spec->{name} ) . ' ('
+          . join( ', ', map { $self->_sql_name($_) } @$columns )
           . ") AS ($body)";
     }
     for my $spec ( @{ $query->values_sources } ) {
@@ -2251,9 +2271,9 @@ sub _compile_cte_prefix {
           . ' WHERE 1 = 0'
           unless @rows;
         push @entries,
-          $self->quote_identifier( $spec->{name} ) . ' ('
+          $self->_sql_name( $spec->{name} ) . ' ('
           . join( ', ',
-            map { $self->quote_identifier($_) } @{ $spec->{columns} } )
+            map { $self->_sql_name($_) } @{ $spec->{columns} } )
           . ') AS ('
           . join( ' UNION ALL ', @rows ) . ')';
     }
@@ -2315,8 +2335,8 @@ sub _compile_cte_joins {
         my $keyword = $join->{type} eq 'inner' ? 'INNER JOIN' : 'LEFT JOIN';
         push @joins,
             $keyword . ' '
-          . $self->quote_identifier( $spec->{name} ) . ' AS '
-          . $self->quote_identifier( $spec->{name} ) . ' ON '
+          . $self->_sql_name( $spec->{name} ) . ' AS '
+          . $self->_sql_name( $spec->{name} ) . ' ON '
           . $self->_derived_identity_equal_sql(
             $self->_qualified( $self->_root_alias, $join->{owner_key} ),
             $self->_qualified( $spec->{name},      $join->{related_key} ),
@@ -2353,8 +2373,8 @@ sub _compile_values_joins {
         my $join = $spec->{join};
         my $sql =
             ( defined($join) ? uc( $join->{type} ) . ' JOIN ' : 'CROSS JOIN ' )
-          . $self->quote_identifier( $spec->{name} ) . ' AS '
-          . $self->quote_identifier( $spec->{name} );
+          . $self->_sql_name( $spec->{name} ) . ' AS '
+          . $self->_sql_name( $spec->{name} );
         if ($join) {
             my $owner = $domain->resolve( $join->{owner_key} );
             Selecto::Error->throw( 'invalid_query',
@@ -2448,7 +2468,7 @@ sub _compile_subquery_joins {
             uc( $spec->{type} )
           . ' JOIN ('
           . $body . ') AS '
-          . $self->quote_identifier( $spec->{name} ) . ' ON '
+          . $self->_sql_name( $spec->{name} ) . ' ON '
           . join( ' AND ', @on );
     }
     return \@joins;
@@ -2469,11 +2489,11 @@ sub _compile_function_laterals {
         push @joins,
             uc( $spec->{type} )
           . ' JOIN LATERAL '
-          . $self->quote_identifier( $spec->{function} ) . '('
+          . $self->_sql_name( $spec->{function} ) . '('
           . join( ', ', @arguments ) . ') AS '
-          . $self->quote_identifier( $spec->{name} ) . ' ('
+          . $self->_sql_name( $spec->{name} ) . ' ('
           . join( ', ',
-            map { $self->quote_identifier($_) } @{ $spec->{columns} } )
+            map { $self->_sql_name($_) } @{ $spec->{columns} } )
           . ')'
           . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
     }
@@ -2538,9 +2558,9 @@ sub _compile_lateral_joins {
         push @joins,
             $keyword . ' ('
           . $sql . ') AS '
-          . $self->quote_identifier( $spec->{name} ) . ' ('
+          . $self->_sql_name( $spec->{name} ) . ' ('
           . join( ', ',
-            map { $self->quote_identifier($_) } @{ $spec->{columns} } )
+            map { $self->_sql_name($_) } @{ $spec->{columns} } )
           . ')'
           . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
     }
@@ -3408,7 +3428,7 @@ sub _compile_selection {
     my $sql = $self->_compile_expression( $domain, $expression, $params );
     return
       defined( $expression->alias_name )
-      ? $sql . ' AS ' . $self->quote_identifier( $expression->alias_name )
+      ? $sql . ' AS ' . $self->_sql_name( $expression->alias_name )
       : $sql;
 }
 
@@ -4175,10 +4195,10 @@ sub _compile_related_collection_at {
           };
     }
 
-    my $quoted_alias = $self->quote_identifier($alias);
+    my $quoted_alias = $self->_sql_name($alias);
     my $table        = $self->_association_source_sql($association);
     my $related_key  = $quoted_alias . '.'
-      . $self->quote_identifier( $association->related_key );
+      . $self->_sql_name( $association->related_key );
     my $owner_key =
       $association->through
       ? undef
@@ -4193,7 +4213,7 @@ sub _compile_related_collection_at {
         push @predicates,
           $self->_identity_equal_sql(
             $quoted_alias . '.'
-              . $self->quote_identifier( $association->target_scope_key ),
+              . $self->_sql_name( $association->target_scope_key ),
             $self->_qualified( $parent_alias, $association->source_scope_key ),
             $self->_association_identity_exact(
                 $association,
@@ -4204,11 +4224,11 @@ sub _compile_related_collection_at {
     }
     if ( my $through = $association->through ) {
         my $bridge_alias        = 'ct_' . $association_name;
-        my $quoted_bridge_alias = $self->quote_identifier($bridge_alias);
+        my $quoted_bridge_alias = $self->_sql_name($bridge_alias);
         my $bridge_table = $self->_physical_source_sql( $through->{table} );
         my @target_on    = (
                 $quoted_bridge_alias . '.'
-              . $self->quote_identifier( $through->{related_key} ) . ' = '
+              . $self->_sql_name( $through->{related_key} ) . ' = '
               . $self->_join_target_key(
                 $related_key, $through->{target_key_cast}
               ),
@@ -4220,7 +4240,7 @@ sub _compile_related_collection_at {
             push @predicates,
               $self->_identity_equal_sql(
                 $quoted_bridge_alias . '.'
-                  . $self->quote_identifier( $through->{through_scope_key} ),
+                  . $self->_sql_name( $through->{through_scope_key} ),
                 $self->_qualified(
                     $parent_alias, $through->{source_scope_key}
                 ),
@@ -4229,9 +4249,9 @@ sub _compile_related_collection_at {
             push @target_on,
               $self->_identity_equal_sql(
                 $quoted_bridge_alias . '.'
-                  . $self->quote_identifier( $through->{through_scope_key} ),
+                  . $self->_sql_name( $through->{through_scope_key} ),
                 $quoted_alias . '.'
-                  . $self->quote_identifier( $through->{target_scope_key} ),
+                  . $self->_sql_name( $through->{target_scope_key} ),
                 $exact
               );
         }
@@ -4245,7 +4265,7 @@ sub _compile_related_collection_at {
           $self->_tenant_bound_sql( $association, $alias, $params );
         unshift @predicates,
             $quoted_bridge_alias . '.'
-          . $self->quote_identifier( $through->{owner_key} ) . ' = '
+          . $self->_sql_name( $through->{owner_key} ) . ' = '
           . $self->_association_owner_sql( $domain, $association_name, $params,
             $parent_alias );
         push @predicates,
@@ -4367,7 +4387,7 @@ sub _compile_related_collection_at {
     my $order =
       @order_sql                                    ? join( ', ', @order_sql )
       : defined( $association->target_primary_key ) ? $quoted_alias . '.'
-      . $self->quote_identifier( $association->target_primary_key )
+      . $self->_sql_name( $association->target_primary_key )
       : undef;
     my $limit = $options->{limit};
     Selecto::Error->throw( 'invalid_query',
@@ -4484,7 +4504,7 @@ sub _bounded_related_collection_source {
     my $projection =
       ref($fields) eq 'ARRAY' && @$fields
       ? join( ', ',
-        map { $quoted_alias . '.' . $self->quote_identifier($_) } @$fields )
+        map { $quoted_alias . '.' . $self->_sql_name($_) } @$fields )
       : $quoted_alias . '.*';
     return (
         '(SELECT '
@@ -4797,8 +4817,8 @@ sub _field_sql {
         $resolved->{association}
       ? $self->_join_alias( $resolved->{association_path} )
       : $self->_root_alias;
-    my $sql = $self->quote_identifier($table_alias) . '.'
-      . $self->quote_identifier( $resolved->{field} );
+    my $sql = $self->_sql_name($table_alias) . '.'
+      . $self->_sql_name( $resolved->{field} );
     my $association = $resolved->{association};
     if (   $association
         && $association->join_mode eq 'star_dimension'
@@ -4812,8 +4832,8 @@ sub _field_sql {
             @association_path
           ? $self->_join_alias( join( '.', @association_path ) )
           : $self->_root_alias;
-        my $key_sql = $self->quote_identifier($owner_alias) . '.'
-          . $self->quote_identifier( $association->dimension_key );
+        my $key_sql = $self->_sql_name($owner_alias) . '.'
+          . $self->_sql_name( $association->dimension_key );
         my $key_path =
           @association_path
           ? join( '.', @association_path, $association->dimension_key )
@@ -4962,7 +4982,7 @@ sub _compile_computed_field {
     return
         'EXISTS (SELECT 1 FROM '
       . $self->_association_source_sql($association) . ' AS '
-      . $self->quote_identifier($alias)
+      . $self->_sql_name($alias)
       . ' WHERE '
       . join( ' AND ', @predicates ) . ')';
 }
@@ -5900,8 +5920,8 @@ sub _constant_join_predicates {
 
 sub _qualified {
     my ( $self, $alias, $field ) = @_;
-    return $self->quote_identifier($alias) . '.'
-      . $self->quote_identifier($field);
+    return $self->_sql_name($alias) . '.'
+      . $self->_sql_name($field);
 }
 
 # ON CONFLICT ... DO UPDATE updates the conflicting row whatever its scope.
@@ -6030,7 +6050,7 @@ sub _compile_write_sql {
             'INSERT INTO '
           . $target_sql . ' ('
           . join( ', ',
-            map { $self->quote_identifier( Selecto::Identifier::checked($_) ) }
+            map { $self->_sql_name( Selecto::Identifier::checked($_) ) }
               @fields )
           . ')'
           . (
@@ -6063,7 +6083,7 @@ sub _compile_write_sql {
           unless @fields;
         my @params;
         my @set = map {
-            $self->quote_identifier( Selecto::Identifier::checked($_) ) . ' = '
+            $self->_sql_name( Selecto::Identifier::checked($_) ) . ' = '
               . $self->_compile_assignment_value( $assignments->{$_}, \@params,
                 $operation, 1 )
         } @fields;
@@ -6115,7 +6135,7 @@ sub _compile_foreign_key_guards {
     my ( $self, $command, $params ) = @_;
     my @guards = @{ $command->foreign_key_guards };
     return undef unless @guards;
-    my $alias         = $self->quote_identifier('selecto_fk_parent');
+    my $alias         = $self->_sql_name('selecto_fk_parent');
     my $valid_tenants = sub {
         my ($condition) = @_;
         return
@@ -6152,7 +6172,7 @@ sub _compile_foreign_key_guards {
             ' AND '
               . $self->_identity_values_sql(
                 "$alias."
-                  . $self->quote_identifier(
+                  . $self->_sql_name(
                     Selecto::Identifier::checked( $condition->{tenant_field} )
                   ),
                 $condition->{tenants},
@@ -6170,7 +6190,7 @@ sub _compile_foreign_key_guards {
               )
               . " AS $alias"
               . " WHERE $alias."
-              . $self->quote_identifier(
+              . $self->_sql_name(
                 Selecto::Identifier::checked( $guard->{target_field} )
               )
               . " = $value"
@@ -6246,7 +6266,7 @@ sub _compile_mutation_expression {
             'invalid_write',
 'mutation field references are supported only by update assignments',
         ) unless $operation eq 'update';
-        return $self->quote_identifier(
+        return $self->_sql_name(
             Selecto::Identifier::checked( $arguments->[0] ) );
     }
     if ( $kind =~ /\A(?:add|subtract|multiply|divide)\z/ ) {
@@ -6312,7 +6332,7 @@ sub _append_returning {
     return { sql => $sql, params => $params, returning => [@$returning] };
 }
 
-sub _returning_field_sql { return $_[0]->quote_identifier( $_[1] ); }
+sub _returning_field_sql { return $_[0]->_sql_name( $_[1] ); }
 
 sub _decode_returning_values {
     my ( $self, $sth, @values ) = @_;
@@ -6337,13 +6357,13 @@ sub _compile_write_predicate {
             lte => '<='
         }->{$kind};
         return
-            $self->quote_identifier($field)
+            $self->_sql_name($field)
           . " $operator "
           . $self->placeholder( scalar @$params );
     }
     if ( $kind eq 'is_null' || $kind eq 'not_null' ) {
         my $operator = $kind eq 'is_null' ? 'IS NULL' : 'IS NOT NULL';
-        return $self->quote_identifier( _write_field( $arguments->[0] ) )
+        return $self->_sql_name( _write_field( $arguments->[0] ) )
           . " $operator";
     }
     if ( $kind eq 'in' ) {
@@ -6356,7 +6376,7 @@ sub _compile_write_predicate {
           map { push @$params, $_; $self->placeholder( scalar @$params ) }
           @$values;
         return $self->_in_list_sql(
-            $self->quote_identifier( _write_field( $arguments->[0] ) ),
+            $self->_sql_name( _write_field( $arguments->[0] ) ),
             \@markers );
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
@@ -6486,7 +6506,7 @@ sub _typed_insert_admission_probe {
           . $spec->{cast} . ')';
         $value .= ' COLLATE ' . $spec->{collation}
           if defined $spec->{collation};
-        push @columns, $value . ' AS ' . $self->quote_identifier($field);
+        push @columns, $value . ' AS ' . $self->_sql_name($field);
     }
 
     # Return an integer truth marker, independent of driver boolean settings
@@ -6495,10 +6515,10 @@ sub _typed_insert_admission_probe {
         'SELECT CASE WHEN ('
       . $where
       . ') THEN 1 ELSE 0 END, '
-      . join( ', ', map { $self->quote_identifier($_) } @fields )
+      . join( ', ', map { $self->_sql_name($_) } @fields )
       . ' FROM (SELECT '
       . join( ', ', @columns ) . ') AS '
-      . $self->quote_identifier('__selecto_candidate');
+      . $self->_sql_name('__selecto_candidate');
     Selecto::OperationBudget->new(
         limits => $command->metadata->{__selecto_limits},
         code   => 'invalid_write'
@@ -6654,7 +6674,7 @@ sub _row_revision_snapshot {
     my $table = $self->_relation_sql( undef,
         Selecto::Identifier::checked( $command->relation ) );
     my $columns = join ', ', map {
-        $self->_row_revision_value_sql( $self->quote_identifier( $fields[$_] ),
+        $self->_row_revision_value_sql( $self->_sql_name( $fields[$_] ),
             $types[$_] )
     } 0 .. $#fields;
     my $sql = "SELECT $columns FROM $table WHERE $where LIMIT 2";
@@ -7048,7 +7068,7 @@ sub _verify_post_image {
       );
     my @params;
     my $relation = Selecto::Identifier::checked( $command->relation );
-    my $table    = $self->quote_identifier($relation);
+    my $table    = $self->_sql_name($relation);
     my $sql =
         "SELECT COUNT(*), COALESCE(SUM(CASE WHEN ("
       . $self->_compile_write_predicate( $predicate, \@params )
@@ -7140,7 +7160,7 @@ sub _bounded_write_command {
     # schema-qualified, so the probe resolves and types exactly as the DML).
     my $table = $self->_relation_sql( undef,
         Selecto::Identifier::checked( $command->relation ) );
-    my $columns     = join( ', ', map { $self->quote_identifier($_) } @keys );
+    my $columns     = join( ', ', map { $self->_sql_name($_) } @keys );
     my $probe_limit = $limit + 1;
 
     # PostgreSQL locks and then names the rows by (tableoid, ctid): exact
@@ -7836,22 +7856,22 @@ sub _compile_upsert_clause {
     my ( $self, $conflict, $updates ) = @_;
     my $target = ' ON CONFLICT ('
       . join( ', ',
-        map { $self->quote_identifier( Selecto::Identifier::checked($_) ) }
+        map { $self->_sql_name( Selecto::Identifier::checked($_) ) }
           @$conflict ) . ')';
     return $target . ' DO NOTHING' unless @$updates;
     my $sql = $target . ' DO UPDATE SET ' . join(
         ', ',
         map {
             my $field = Selecto::Identifier::checked($_);
-            $self->quote_identifier($field)
+            $self->_sql_name($field)
               . ' = EXCLUDED.'
-              . $self->quote_identifier($field)
+              . $self->_sql_name($field)
         } @$updates
     );
     if (my $owners = $self->{_selecto_graph_upsert_owners}) {
-        my $table = $self->quote_identifier(Selecto::Identifier::checked($owners->{relation}));
+        my $table = $self->_sql_name(Selecto::Identifier::checked($owners->{relation}));
         $sql .= ' WHERE ' . join(' AND ', map {
-            my $field = $self->quote_identifier(Selecto::Identifier::checked($_));
+            my $field = $self->_sql_name(Selecto::Identifier::checked($_));
             "$table.$field = EXCLUDED.$field"
         } @{$owners->{fields}}) if @{$owners->{fields}};
     }
@@ -8060,8 +8080,10 @@ nested work directly.
 
 C<compile>, C<execute_query>, C<stream_query>, C<preview_write>,
 C<execute_write>, C<execute_batch> and C<execute_graph> implement the
-L<Selecto::Adapter> contract. C<quote_identifier> uses double quotes by
-default. C<feature_inventory> and C<write_capabilities> describe the SQL
+L<Selecto::Adapter> contract. C<quote_identifier> always quotes, in double
+quotes by default; generated SQL quotes every name the same way unless the
+dialect writes plain names bare, as the bundled PostgreSQL, DuckDB and SQLite
+adapters do. C<feature_inventory> and C<write_capabilities> describe the SQL
 family; subclasses narrow them through C<supports> and
 C<write_capabilities>.
 
@@ -8077,7 +8099,8 @@ A subclass must provide C<name>, C<dialect> and C<placeholder($index)>
 (returning the SQL text for the 1-based parameter C<$index>, such as C<?> or
 C<$1>), and should override C<supports> to declare its features and
 C<write_capabilities> when it adds C<returning> or C<write_graph>. Dialects
-that differ in quoting override C<quote_identifier>.
+that differ in quoting override C<quote_identifier>, which generated SQL then
+uses for every name.
 
 Result decoding, upsert syntax, pagination and dialect-only expressions are
 customized through methods whose names begin with an underscore (for example

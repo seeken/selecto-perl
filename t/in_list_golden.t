@@ -57,8 +57,9 @@ sub api_query {
 
 sub expected_sql {
     my ($adapter, $field, $count) = @_;
-    return qq{SELECT "s0"."id" FROM "records" AS "s0" WHERE "s0"."$field" IN (}
-        . join(', ', map { $marker{$adapter}->($_) } 1 .. $count) . qq{) ORDER BY "s0"."id" ASC};
+    my $column = $field eq 'name' ? '"name"' : $field;    # a keyword stays quoted
+    return qq{SELECT s0.id FROM records AS s0 WHERE s0.$column IN (}
+        . join(', ', map { $marker{$adapter}->($_) } 1 .. $count) . qq{) ORDER BY s0.id ASC};
 }
 
 # Numeric and string flags of a bound scalar: DBI drivers that bind by type
@@ -125,7 +126,7 @@ subtest 'JSON booleans in a filter AST bind as 1 and 0' => sub {
     my $statement = engine('postgresql')->compile(Selecto::Query->new->select('id')->where(
         Selecto::Expression->from_filter_ast(['and', ['in', 'id', [JSON::PP::true, 5]], ['not', ['in', 'name', [undef, 'x']]]]))
         ->order_by('id', 'asc'));
-    is $statement->sql, 'SELECT "s0"."id" FROM "records" AS "s0" WHERE ("s0"."id" IN ($1, $2)) AND (NOT ("s0"."name" IN ($3, $4))) ORDER BY "s0"."id" ASC',
+    is $statement->sql, 'SELECT s0.id FROM records AS s0 WHERE (s0.id IN ($1, $2)) AND (NOT (s0."name" IN ($3, $4))) ORDER BY s0.id ASC',
         'nested IN lists number their parameters in order';
     is_deeply $statement->params, [1, 5, undef, 'x'], 'nested IN parameters in order';
 };

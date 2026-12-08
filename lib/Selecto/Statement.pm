@@ -18,7 +18,7 @@ sub params       ($self) { return [ @{ $self->{params} } ]; }
 sub columns      ($self) { return [ @{ $self->{columns} } ]; }
 sub adapter_name ($self) { return $self->{adapter_name}; }
 
-# The relations the statement names, as its SQL spells them (dialect-quoted,
+# The relations the statement names, as its SQL spells them (quoted and
 # schema-prefixed when the SQL is), recorded by the adapter's compile; undef
 # for a statement a host built by hand.
 sub relations ($self) {
@@ -71,7 +71,7 @@ Selecto::Statement - compiled SQL with its bound parameters
 
   my $statement = $engine->compile($query);
 
-  $statement->sql;           # 'SELECT "s0"."id" FROM "items" AS "s0" WHERE "s0"."price" > ?'
+  $statement->sql;           # 'SELECT s0.id FROM items AS s0 WHERE s0.price > ?'
   $statement->params;        # [10]
   $statement->columns;       # ['id']
   $statement->adapter_name;  # 'sqlite'
@@ -104,8 +104,8 @@ For adapter authors.
 
 =head2 relations
 
-The relations the statement names, as an array reference of the names its
-SQL spells (dialect-quoted, schema-prefixed where the SQL is), recorded by
+The relations the statement names, as an array reference of the names as its
+SQL spells them (quoted and schema-prefixed where the SQL is), recorded by
 C<compile>: the root, joined and bridge relations, member, retarget and
 co-domain sources, collection and C<association_exists> subqueries. Undef
 for a statement built by hand. Statements an adapter derives from a

@@ -36,7 +36,7 @@ is($result->nodes->{line_item}->values->{id}, 99, 'graph exposes child returned 
 is_deeply($dbh->events, ['BEGIN', 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED', 'COMMIT'], 'graph executes in one transaction');
 
 my $prepared = $dbh->prepared;
-is($prepared->[0]->sql, 'INSERT INTO "orders" ("order_no") VALUES ($1) RETURNING "id"', 'root graph node requests its generated key');
+is($prepared->[0]->sql, 'INSERT INTO orders (order_no) VALUES ($1) RETURNING id', 'root graph node requests its generated key');
 is_deeply($prepared->[1]->params, [41, 'SKU-1'], 'child graph node receives declared parent binding');
 is_deeply($graph->nodes->[0]{command}->metadata->{returning}, ['id'],
     'graph normalization derives source RETURNING keys from downstream bindings');
@@ -153,7 +153,7 @@ SKIP: {
         'the portable graph executor carries actual generated keys through three SQLite nodes');
     is_deeply($native_dbh->selectrow_arrayref('SELECT child_id,label FROM grandchildren WHERE id=503'),
         [502, 'grandchild'], 'the grandchild stores the immediate child result');
-    ok(scalar(grep { /INSERT INTO "children".* RETURNING "id"/ } @sql),
+    ok(scalar(grep { /INSERT INTO children\b.* RETURNING id\b/ } @sql),
         'an intermediate node actually returns the key required at the next depth');
     $native_dbh->disconnect;
 }

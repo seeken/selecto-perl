@@ -36,7 +36,7 @@ my $engine=Selecto::Engine->new(domain=>$domain,adapter=>$adapter);
 sub code {my ($run)=@_;my $ok=eval {$run->();1};return $ok?'ok':ref($@)&&$@->can('code')?$@->code:"$@";}
 my $handler=Selecto::API::EngineHandler->new(default_limit=>2,limits=>Selecto::Limits->new(max_collection_rows=>2,max_total_collection_rows=>4));
 is(code(sub {$handler->query($engine,{select=>['id',['children.name']]})}),'related_collection_limit_exceeded','live excess child set is refused');
-like($adapter->{last_sql},qr/ORDER BY "c_children"\."id" ASC LIMIT 3/,'live statement limits within child subquery');
+like($adapter->{last_sql},qr/ORDER BY c_children\.id ASC LIMIT 3/,'live statement limits within child subquery');
 $handler=Selecto::API::EngineHandler->new(default_limit=>2,limits=>Selecto::Limits->new(max_collection_rows=>3,max_total_collection_rows=>6));
 my $result=$handler->query($engine,{select=>['id',['children.name']],order_by=>[{field=>'id'}]});
 is_deeply($result->{rows},[[1,[['one'],['two'],['three']]],[2,[['first'],['second']]]],'each parent collection has independent stable order');

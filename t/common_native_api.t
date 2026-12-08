@@ -62,7 +62,7 @@ subtest 'one domain-owned binding supplies native writes and reads' => sub {
     refused('invalid_write_builder', sub { $bound->write('insert') }, 'builder operation is explicit');
     my $draft = $bound->write->insert->assignments(id => 1, name => 'Tokyo 東京', state => 'done')->returning(qw(id org_id name));
     my $preview = $draft->preview;
-    like($preview->{sql}, qr/"org_id"/, 'domain tenant column appears in SQL');
+    like($preview->{sql}, qr/\borg_id\b/, 'domain tenant column appears in SQL');
     ok(scalar(grep { defined($_) && "$_" eq '8' } @{$preview->{params}}), 'tenant remains a bound value');
     my $result = $draft->execute;
     is_deeply($result->values, {id => 1, org_id => 8, name => 'Tokyo 東京'}, 'omitted custom tenant stored and returned');

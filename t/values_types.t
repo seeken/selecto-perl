@@ -66,9 +66,9 @@ my $dbh = TestSelecto::DBH->new;
 
 my ($pg, $pg_statement) = values_cte(Selecto::PostgreSQL->new(dbh => $dbh));
 is $pg,
-    'SELECT CAST($1 AS TEXT) AS "status", CAST($2 AS TEXT) AS "label", ' .
-    'CAST($3 AS BIGINT) AS "sort_order", CAST($4 AS NUMERIC) AS "weight", ' .
-    'CAST($5 AS BOOLEAN) AS "terminal", CAST($6 AS DATE) AS "opened_on", $7 AS "payload" ' .
+    'SELECT CAST($1 AS TEXT) AS status, CAST($2 AS TEXT) AS "label", ' .
+    'CAST($3 AS BIGINT) AS sort_order, CAST($4 AS NUMERIC) AS weight, ' .
+    'CAST($5 AS BOOLEAN) AS terminal, CAST($6 AS DATE) AS opened_on, $7 AS payload ' .
     'UNION ALL SELECT CAST($8 AS TEXT), CAST($9 AS TEXT), CAST($10 AS BIGINT), ' .
     'CAST($11 AS NUMERIC), CAST($12 AS BOOLEAN), CAST($13 AS DATE), $14',
     'PostgreSQL casts every values cell to its declared type and leaves unmapped types untyped';
@@ -79,7 +79,7 @@ unlike $pg_statement->sql, qr/'Open'|'1\.25'/, 'typed values are never interpola
 
 my ($duckdb) = values_cte(Selecto::DuckDB->new(dbh => $dbh));
 like $duckdb,
-    qr/\ASELECT CAST\(\$1 AS VARCHAR\) AS "status", CAST\(\$2 AS VARCHAR\) AS "label", CAST\(\$3 AS BIGINT\) AS "sort_order", CAST\(\$4 AS DECIMAL\(38,2\)\) AS "weight", CAST\(\$5 AS BOOLEAN\) AS "terminal", CAST\(\$6 AS DATE\) AS "opened_on", \$7 AS "payload" UNION ALL /,
+    qr/\ASELECT CAST\(\$1 AS VARCHAR\) AS status, CAST\(\$2 AS VARCHAR\) AS "label", CAST\(\$3 AS BIGINT\) AS sort_order, CAST\(\$4 AS DECIMAL\(38,2\)\) AS weight, CAST\(\$5 AS BOOLEAN\) AS terminal, CAST\(\$6 AS DATE\) AS opened_on, \$7 AS payload UNION ALL /,
     'DuckDB casts values cells, sizing decimals to the widest declared scale';
 
 
@@ -98,7 +98,7 @@ SKIP: {
     ]);
     my ($sqlite) = values_cte($adapter, $domain);
     like $sqlite,
-        qr/\ASELECT \? AS "status", \? AS "label", CAST\(\? AS INTEGER\) AS "sort_order", \? AS "weight"/,
+        qr/\ASELECT \? AS status, \? AS "label", CAST\(\? AS INTEGER\) AS sort_order, \? AS weight\b/,
         'SQLite gives integer values columns integer affinity';
     my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
     is_deeply $engine->all($engine->query->select('id', 'status_labels.sort_order')

@@ -115,34 +115,34 @@ subtest 'compiled shape' => sub {
         ->select('id', 'total', 'product.name')->where($E->gt('total', 10))
         ->order_by('total', 'desc')->limit(2));
     my $sql = $statement->sql;
-    like($sql, qr/\ASELECT .* FROM "orders" AS "s0" LEFT JOIN "products" AS "j_product"/,
+    like($sql, qr/\ASELECT .* FROM orders AS s0 LEFT JOIN products AS j_product\b/,
         'the target is the root and its own associations join from it');
     # orders declares tenant_field, so the target row is rebound on its key
     # and its tenant column (NULL-safe), through EXISTS.
-    like($sql, qr/EXISTS \(SELECT "j_attendees__orders"\."id" AS "attendees\.orders\.id" FROM "events" AS "r0" LEFT JOIN "attendees" AS "j_attendees" ON "r0"\."id" = "j_attendees"\."event_id" AND "r0"\."tenant_id" = "j_attendees"\."tenant_id" INNER JOIN "orders" AS "j_attendees__orders" ON "j_attendees"\."id" = "j_attendees__orders"\."attendee_id" AND "j_attendees"\."tenant_id" = "j_attendees__orders"\."tenant_id"/,
+    like($sql, qr/EXISTS \(SELECT j_attendees__orders\.id AS "attendees\.orders\.id" FROM events AS r0 LEFT JOIN attendees AS j_attendees ON r0\.id = j_attendees\.event_id AND r0\.tenant_id = j_attendees\.tenant_id INNER JOIN orders AS j_attendees__orders ON j_attendees\.id = j_attendees__orders\.attendee_id AND j_attendees\.tenant_id = j_attendees__orders\.tenant_id\b/,
         'the context selects the target key through both declared tenant-scoped edges');
-    like($sql, qr/WHERE \("s0"\."total" > \$1\) AND \(EXISTS \(.* WHERE \("r0"\."region" = \$2\) AND \("j_attendees__orders"\."id" = "s0"\."id"\) AND \("j_attendees__orders"\."tenant_id" IS NOT DISTINCT FROM "s0"\."tenant_id"\)\)\)/,
+    like($sql, qr/WHERE \(s0\.total > \$1\) AND \(EXISTS \(.* WHERE \(r0\.region = \$2\) AND \(j_attendees__orders\.id = s0\.id\) AND \(j_attendees__orders\.tenant_id IS NOT DISTINCT FROM s0\.tenant_id\)\)\)/,
         'target filters and the context are both applied');
-    like($sql, qr/ORDER BY "s0"\."total" DESC LIMIT 2\z/, 'ordering and pagination are kept');
+    like($sql, qr/ORDER BY s0\.total DESC LIMIT 2\z/, 'ordering and pagination are kept');
     is_deeply($statement->params, [10, 'west'], 'parameters follow their placeholders');
 
     my $exists = $pg->compile($pg->query->where($E->eq('region', 'west'))
         ->retarget('attendees.orders', strategy => 'exists')->select('id'));
     like($exists->sql,
-        qr/WHERE EXISTS \(SELECT .* WHERE \("r0"\."region" = \$1\) AND \("j_attendees__orders"\."id" = "s0"\."id"\) AND \("j_attendees__orders"\."tenant_id" IS NOT DISTINCT FROM "s0"\."tenant_id"\)\)\z/,
+        qr/WHERE EXISTS \(SELECT .* WHERE \(r0\.region = \$1\) AND \(j_attendees__orders\.id = s0\.id\) AND \(j_attendees__orders\.tenant_id IS NOT DISTINCT FROM s0\.tenant_id\)\)\z/,
         'exists correlates the context with the target key and tenant');
 
     my $hop_where = $pg->compile($pg->query->retarget('active_attendees')->select('id'));
-    like($hop_where->sql, qr/LEFT JOIN "attendees" AS "j_active_attendees" ON .* AND "j_active_attendees"\."active" = \$2/,
+    like($hop_where->sql, qr/LEFT JOIN attendees AS j_active_attendees ON .* AND j_active_attendees\.active = \$2/,
         'a hop keeps its join conditions');
     # The last hop's where policy confines the target rows themselves too:
     # the key alone does not identify the row the join reaches.
-    like($hop_where->sql, qr/\ASELECT "s0"\."id" FROM "attendees" AS "s0" WHERE \("s0"\."active" = \$1\) AND \(EXISTS /,
+    like($hop_where->sql, qr/\ASELECT s0\.id FROM attendees AS s0 WHERE \(s0\.active = \$1\) AND \(EXISTS /,
         'the where policy is applied to the target rows');
 
     my $grouped = $pg->compile($pg->query->retarget('attendees.orders')
         ->select('product.name', $E->count->as('orders'))->group_by('product.name'));
-    like($grouped->sql, qr/GROUP BY "j_product"\."name"\z/, 'grouping applies to the target');
+    like($grouped->sql, qr/GROUP BY j_product\."name"\z/, 'grouping applies to the target');
 };
 
 subtest 'governance and target requirements' => sub {
@@ -194,7 +194,7 @@ subtest 'derived target domain' => sub {
     my $engine = Selecto::Engine->new(domain => $legacy,
         adapter => Selecto->adapter(postgresql => (dbh => $offline)));
     like($engine->compile($engine->query->where($E->gt('total', 5))->retarget('person')->select('name'))->sql,
-        qr/\ASELECT "s0"\."name" FROM "people" AS "s0" WHERE "s0"\."id" IN \(SELECT "j_person"\."id" AS "person\.id" FROM "orders" AS "r0" LEFT JOIN "people" AS "j_person"/,
+        qr/\ASELECT s0\."name" FROM people AS s0 WHERE s0\.id IN \(SELECT j_person\.id AS "person\.id" FROM orders AS r0 LEFT JOIN people AS j_person\b/,
         'a directly constructed domain retargets through its associations');
 };
 
@@ -202,12 +202,12 @@ subtest 'tenant scope' => sub {
     my $scoped = Selecto::Engine->new(domain => $domain, scope => {tenant => 7},
         adapter => Selecto->adapter(postgresql => (dbh => $offline)));
     my $statement = $scoped->compile($scoped->query->retarget('attendees.orders')->select('id'));
-    like($statement->sql, qr/WHERE \("s0"\."tenant_id" = \$1\) AND \(EXISTS \(.* WHERE \("r0"\."tenant_id" = \$2\) AND \("j_attendees__orders"\."id" = "s0"\."id"\) AND \("j_attendees__orders"\."tenant_id" IS NOT DISTINCT FROM "s0"\."tenant_id"\)\)\)/,
+    like($statement->sql, qr/WHERE \(s0\.tenant_id = \$1\) AND \(EXISTS \(.* WHERE \(r0\.tenant_id = \$2\) AND \(j_attendees__orders\.id = s0\.id\) AND \(j_attendees__orders\.tenant_id IS NOT DISTINCT FROM s0\.tenant_id\)\)\)/,
         'the root tenant applies to the context and to a tenant-scoped target');
     is_deeply($statement->params, [7, 7], 'both tenant conditions bind the trusted tenant');
 
     my $product = $scoped->compile($scoped->query->retarget('attendees.orders.product')->select('name'));
-    like($product->sql, qr/FROM "products" AS "s0" WHERE "s0"\."id" IN \(.* WHERE "r0"\."tenant_id" = \$1\)\z/,
+    like($product->sql, qr/FROM products AS s0 WHERE s0\.id IN \(.* WHERE r0\.tenant_id = \$1\)\z/,
         'a target without a tenant field is bounded by the scoped context');
 
     my $host = Selecto::Engine->new(

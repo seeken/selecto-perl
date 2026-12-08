@@ -148,7 +148,7 @@ for my $backend (@backends) {
         my $composed = $scoped->query->with_cte('t', $orders_domain, $owned,
             join => {owner_key => 'id', related_key => 'customer_id', type => 'left'})->select('id', 't.spent');
         is_deeply($rows->($scoped, $composed), [[1, 15]], 'a same-tenant configured child still composes');
-        is(scalar(() = $scoped->compile($composed)->sql =~ /"tenant_id" = /g), 2,
+        is(scalar(() = $scoped->compile($composed)->sql =~ /\btenant_id = /g), 2,
             'the child and the root each bind the tenant once');
 
         # A root relation without a tenant field of its own: the trusted

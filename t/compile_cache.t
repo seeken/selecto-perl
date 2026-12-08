@@ -115,7 +115,7 @@ my $jq=Selecto::Query->new->select('id','other.label');
 $je->compile($jq); $before=$renders;
 my $js=$je->compile($jq);
 is($renders,$before,'joined plan hits');
-is_deeply($js->relations,['"items"','"labels"'],'hit retains root and joined physical relations');
+is_deeply($js->relations,['items','labels'],'hit retains root and joined physical relations');
 parity($je,$jq,'joined evidence');
 
 my $small=Selecto->adapter(sqlite=>default_timezone => 'UTC', dbh =>$dbh,compile_cache_size=>2);

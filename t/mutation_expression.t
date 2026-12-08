@@ -43,7 +43,7 @@ my $postgres = Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new);
 is_deeply(
     $postgres->preview_write($command),
     {
-        sql => 'UPDATE "items" SET "total" = COALESCE(("total" + $1), $2), "updated_at" = CURRENT_TIMESTAMP WHERE "id" = $3',
+        sql => 'UPDATE items SET total = COALESCE((total + $1), $2), updated_at = CURRENT_TIMESTAMP WHERE id = $3',
         params => [2.5, 0, 7],
     },
     'PostgreSQL compiles the closed mutation AST and binds only literal operands',
@@ -53,7 +53,7 @@ my $sqlite = Selecto::SQLite->new(dbh => TestSelecto::DBH->new);
 is_deeply(
     $sqlite->preview_write($command),
     {
-        sql => 'UPDATE "items" SET "total" = COALESCE(("total" + ?), ?), "updated_at" = CURRENT_TIMESTAMP WHERE "id" = ?',
+        sql => 'UPDATE items SET total = COALESCE((total + ?), ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?',
         params => [2.5, 0, 7],
     },
     'the same mutation AST compiles through a positional-placeholder adapter',
@@ -77,7 +77,7 @@ my $default = Selecto::Write::Command->new(
 my $error;
 is(
     $postgres->preview_write($default)->{sql},
-    'UPDATE "items" SET "status" = DEFAULT WHERE "id" = $1',
+    'UPDATE items SET status = DEFAULT WHERE id = $1',
     'DEFAULT is a typed assignment node rather than raw SQL',
 );
 
@@ -207,7 +207,7 @@ my $graph = Selecto::Write::Graph->new(nodes => [
 $graph_adapter->execute_graph_unsafe($graph);
 is(
     $graph_dbh->prepared->[1]->sql,
-    'INSERT INTO "children" ("created_at", "parent_id") VALUES (CURRENT_TIMESTAMP, $1) RETURNING "id"',
+    'INSERT INTO children (created_at, parent_id) VALUES (CURRENT_TIMESTAMP, $1) RETURNING id',
     'mutation expressions survive parent binding injection in nested graphs',
 );
 is_deeply($graph_dbh->prepared->[1]->params, [41], 'graph binding remains a bound value');

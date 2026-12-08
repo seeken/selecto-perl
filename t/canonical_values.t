@@ -63,17 +63,17 @@ subtest 'formatted selections keep their names and every other clause' => sub {
         ->where($x->gt('amount', 5))->order_by('amount', 'desc')->limit(10);
     my $statement = $engine->compile($query);
     my $sql = $statement->sql;
-    is($sql, 'SELECT "s0"."id", "s0"."amount", "j_place"."amount" AS "place.amount", "s0"."label" AS "l" '
-        . 'FROM "events" AS "s0" LEFT JOIN "places" AS "j_place" ON "s0"."id" = "j_place"."id" '
-        . 'WHERE "s0"."amount" > $1 ORDER BY "s0"."amount" DESC LIMIT 10', 'the compiled statement');
+    is($sql, 'SELECT s0.id, s0.amount, j_place.amount AS "place.amount", s0."label" AS l '
+        . 'FROM events AS s0 LEFT JOIN places AS j_place ON s0.id = j_place.id '
+        . 'WHERE s0.amount > $1 ORDER BY s0.amount DESC LIMIT 10', 'the compiled statement');
     is_deeply(columns_of($statement), [1, 2], 'the decimal columns are formatted');
     my $formatted = $adapter->_canonical_statement($statement);
     isnt($formatted, $statement, 'a new statement');
     is_deeply([$formatted->params, $formatted->columns], [$statement->params, $statement->columns],
         'with the same parameters and columns');
     my $tail = substr($sql, index($sql, ' FROM '));
-    is($formatted->sql, 'SELECT "s0"."id", ' . $NUMERIC->('"s0"."amount"') . ' AS "amount", '
-        . $NUMERIC->('"j_place"."amount"') . ' AS "place.amount", "s0"."label" AS "l"' . $tail,
+    is($formatted->sql, 'SELECT s0.id, ' . $NUMERIC->('s0.amount') . ' AS amount, '
+        . $NUMERIC->('j_place.amount') . ' AS "place.amount", s0."label" AS l' . $tail,
         'an unaliased selection keeps its name; ORDER BY sorts the underlying value');
     is($adapter->_canonical_statement($statement)->sql, $formatted->sql, 'the same text again');
 };
@@ -84,25 +84,25 @@ subtest 'each declared type has its formatter' => sub {
     is_deeply(columns_of($statement), [2, 4, 5, 6, 7, 11],
         'decimal, date, naive_datetime and utc_datetime; not integers, strings, floats, booleans, epochs or computed');
     my $sql = $adapter->_canonical_statement($statement)->sql;
-    my $day = 'CAST(("s0"."day") AS DATE)';
-    like($sql, qr/\Q, CASE WHEN @{[$TYPE->('"s0"."day"')]} = 1082 THEN CASE WHEN pg_catalog.isfinite($day) THEN pg_catalog.to_char(CAST($day AS TIMESTAMP), 'YYYY-MM-DD') || CASE WHEN $day < '0001-01-01' THEN ' BC' ELSE '' END ELSE CAST($day AS TEXT) END ELSE CAST(("s0"."day") AS TEXT) END AS "day", \E/,
+    my $day = 'CAST((s0."day") AS DATE)';
+    like($sql, qr/\Q, CASE WHEN @{[$TYPE->('s0."day"')]} = 1082 THEN CASE WHEN pg_catalog.isfinite($day) THEN pg_catalog.to_char(CAST($day AS TIMESTAMP), 'YYYY-MM-DD') || CASE WHEN $day < '0001-01-01' THEN ' BC' ELSE '' END ELSE CAST($day AS TEXT) END ELSE CAST((s0."day") AS TEXT) END AS "day", \E/,
         'date, by its PostgreSQL type; any other type is its text');
-    my $at = 'CAST(("s0"."at") AS TIMESTAMP)';
+    my $at = 'CAST((s0."at") AS TIMESTAMP)';
     my $local = qq{pg_catalog.rtrim(pg_catalog.rtrim(pg_catalog.to_char($at, 'YYYY-MM-DD"T"HH24:MI:SS.US'), '0'), '.')};
-    like($sql, qr/\Q, CASE @{[$TYPE->('"s0"."at"')]} WHEN 1114 THEN CASE WHEN pg_catalog.isfinite($at) THEN $local || CASE WHEN $at < '0001-01-01' THEN 'TBC' ELSE '' END ELSE CAST($at AS TEXT) END WHEN 1184 THEN \E/,
+    like($sql, qr/\Q, CASE @{[$TYPE->('s0."at"')]} WHEN 1114 THEN CASE WHEN pg_catalog.isfinite($at) THEN $local || CASE WHEN $at < '0001-01-01' THEN 'TBC' ELSE '' END ELSE CAST($at AS TEXT) END WHEN 1184 THEN \E/,
         'a datetime: timestamp');
-    $at = 'CAST(("s0"."at") AS TIMESTAMPTZ)';
+    $at = 'CAST((s0."at") AS TIMESTAMPTZ)';
     ($local = $local) =~ s/AS TIMESTAMP\)/AS TIMESTAMPTZ)/;
     my $seconds = "CAST(pg_catalog.date_part('timezone', $at) AS INTEGER) % 60";
-    like($sql, qr/\Q WHEN 1184 THEN CASE WHEN pg_catalog.isfinite($at) THEN $local || COALESCE(NULLIF(CASE WHEN $at >= '1972-01-08 00:00:00+00' THEN pg_catalog.to_char($at, 'OF') ELSE pg_catalog.to_char($at, 'OF') || CASE WHEN $seconds = 0 THEN '' ELSE pg_catalog.to_char(pg_catalog.abs($seconds), '":"FM00') END || CASE WHEN $at < '0001-01-02 00:00:00+00' AND pg_catalog.to_char($at, 'BC') = 'BC' THEN 'TBC' ELSE '' END END, '+00'), '') ELSE CAST($at AS TEXT) END ELSE CAST(("s0"."at") AS TEXT) END AS "at", \E/,
+    like($sql, qr/\Q WHEN 1184 THEN CASE WHEN pg_catalog.isfinite($at) THEN $local || COALESCE(NULLIF(CASE WHEN $at >= '1972-01-08 00:00:00+00' THEN pg_catalog.to_char($at, 'OF') ELSE pg_catalog.to_char($at, 'OF') || CASE WHEN $seconds = 0 THEN '' ELSE pg_catalog.to_char(pg_catalog.abs($seconds), '":"FM00') END || CASE WHEN $at < '0001-01-02 00:00:00+00' AND pg_catalog.to_char($at, 'BC') = 'BC' THEN 'TBC' ELSE '' END END, '+00'), '') ELSE CAST($at AS TEXT) END ELSE CAST((s0."at") AS TEXT) END AS "at", \E/,
         'and timestamptz: the session offset unless +00, with its seconds before 1972 and TBC');
-    like($sql, qr/ AS "aware", CASE .* AT TIME ZONE /, 'every datetime has both');
-    like($sql, qr/"s0"\."active", .* AS "flag_date", COALESCE\(/, 'the others are untouched');
+    like($sql, qr/ AS aware, CASE .* AT TIME ZONE /, 'every datetime has both');
+    like($sql, qr/\bs0\.active, .* AS flag_date, COALESCE\(/, 'the others are untouched');
     unlike($sql, qr/~|regexp|'!'/, 'no regular expressions or sentinels');
 
     my $zoned = $engine->compile($engine->query->select('id', 'aware', 'day')->use_timezone('Asia/Tokyo'));
     my $zoned_sql = $adapter->_canonical_statement($zoned)->sql;
-    like($zoned_sql, qr/\QWHEN 1114 THEN CASE WHEN pg_catalog.isfinite(CAST((("s0"."aware" AT TIME ZONE \E\$1\Q)) AS TIMESTAMP))\E/,
+    like($zoned_sql, qr/\QWHEN 1114 THEN CASE WHEN pg_catalog.isfinite(CAST(((s0.aware AT TIME ZONE \E\$1\Q)) AS TIMESTAMP))\E/,
         'a utc_datetime localized by a query timezone is formatted as its (naive) type');
     is_deeply($zoned->params, ['Asia/Tokyo'], 'the zone stays one parameter');
 };
@@ -116,7 +116,7 @@ subtest 'a CTE prefix and grouping keep their text' => sub {
     my $formatted = $adapter->_canonical_statement($statement)->sql;
     my $tail = substr($sql, index($sql, ', SUM('));
     is(substr($formatted, -length $tail), $tail, 'GROUP BY and ORDER BY keep the expressions');
-    like($tail, qr/GROUP BY "s0"\."day" ORDER BY SUM\("s0"\."amount"\) DESC, "s0"\."day" ASC/,
+    like($tail, qr/GROUP BY s0\."day" ORDER BY SUM\(s0\.amount\) DESC, s0\."day" ASC/,
         'never output names or positions');
 
     my $people = TestSelecto::people_domain();
@@ -127,10 +127,10 @@ subtest 'a CTE prefix and grouping keep their text' => sub {
     my $cte = $engine->compile($with);
     like($cte->sql, qr/\AWITH /, 'the statement has a CTE prefix');
     is_deeply(columns_of($cte), [1], 'a query-source field has no declared type here');
-    my $prefix = substr($cte->sql, 0, index($cte->sql, 'SELECT "s0"."id"'));
+    my $prefix = substr($cte->sql, 0, index($cte->sql, 'SELECT s0.id'));
     my $cte_formatted = $adapter->_canonical_statement($cte)->sql;
     is(substr($cte_formatted, 0, length $prefix), $prefix, 'the CTE text is unchanged');
-    like($cte_formatted, qr/\Q"s0"."id", @{[$NUMERIC->('"s0"."amount"')]} AS "amount", "top_people"."score"\E/,
+    like($cte_formatted, qr/\Qs0.id, @{[$NUMERIC->('s0.amount')]} AS amount, top_people.score\E/,
         'the outer selection is formatted');
 };
 
@@ -190,7 +190,7 @@ subtest 'the bounded-result guard selects the formatted columns' => sub {
     my $inner = $adapter->_canonical_statement($statement)->sql;
     like($formatted, qr/\A\QWITH selecto_bounded AS MATERIALIZED (SELECT * FROM ($inner) AS selecto_source LIMIT 10)\E/,
         'the wrapped statement is the formatted one');
-    like($formatted, qr/\Q) SELECT CASE WHEN octet_length(CAST(selecto_bounded."id" AS TEXT)) > 100\E/,
+    like($formatted, qr/\Q) SELECT CASE WHEN octet_length(CAST(selecto_bounded.id AS TEXT)) > 100\E/,
         'and the guard is unchanged, so it measures the canonical text');
     is($adapter->bounded_result_statement($statement, max_cell_bytes => 100, max_rows => 10)->sql, $guarded->sql,
         'the guard without canonical values is as before');

@@ -1,6 +1,7 @@
 package Selecto::Telemetry::SQLProof;
 use strict;
 use warnings;
+use Selecto::SQL::Keywords ();
 
 # Deliberately small compiler grammar: public physical root and selected fields,
 # optional single bound equality. Exact reconstruction, never regex redaction.
@@ -34,12 +35,7 @@ sub compile {
         push @fields, $f;
     }
     return unless @fields;
-    my $sql =
-        'SELECT '
-      . join( ', ', map { '"s0"."' . $_ . '"' } @fields )
-      . ' FROM "'
-      . $domain->{name}
-      . '" AS "s0"';
+    my ( $name, $placeholder );
     if ( my $p = $q->{predicate} ) {
         return unless ref($p) eq 'Selecto::Expression' && $p->{kind} eq 'eq';
         my ( $f, $v ) = @{ $p->{arguments} };
@@ -48,15 +44,38 @@ sub compile {
           && $f->{kind} eq 'field'
           && ref($v) eq 'Selecto::Expression'
           && $v->{kind} eq 'literal';
-        my $name = $f->{arguments}[0];
+        $name = $f->{arguments}[0];
         return
           unless $name =~ /\A[a-z][a-z0-9_]*\z/
           && $domain->field_is_public($name);
-        my $placeholder = $statement->adapter_name eq 'postgresql' ? '$1' : '?';
-        $sql .= ' WHERE "s0"."' . $name . '" = ' . $placeholder;
+        $placeholder = $statement->adapter_name eq 'postgresql' ? '$1' : '?';
     }
-    return unless $sql eq $statement->sql;
-    return bless { text => $sql }, $class;
+
+    # The bundled PostgreSQL, DuckDB and SQLite dialects write a name bare
+    # unless it is a keyword; an adapter may also quote every name.
+    for my $quote ( \&_plain_or_quoted, \&_quoted ) {
+        my $sql =
+            'SELECT '
+          . join( ', ', map { $quote->('s0') . '.' . $quote->($_) } @fields )
+          . ' FROM '
+          . $quote->( $domain->{name} ) . ' AS '
+          . $quote->('s0');
+        $sql .=
+            ' WHERE '
+          . $quote->('s0') . '.'
+          . $quote->($name) . ' = '
+          . $placeholder
+          if defined($name);
+        return bless { text => $sql }, $class if $sql eq $statement->sql;
+    }
+    return;
+}
+
+# Only for names already checked against /\A[a-z][a-z0-9_]*\z/.
+sub _quoted { return qq{"$_[0]"} }
+
+sub _plain_or_quoted {
+    return $Selecto::SQL::Keywords::WORDS{ $_[0] } ? _quoted( $_[0] ) : $_[0];
 }
 sub text { $_[0]{text} }
 1;

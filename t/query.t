@@ -25,16 +25,16 @@ my $other_domain = Selecto::Domain->new(
 );
 my $other_engine = Selecto::Engine->new(domain => $other_domain, adapter => $adapter);
 my $rootless_query = Selecto::Query->new->select('id');
-like($engine->compile($rootless_query)->sql, qr/FROM "people" AS "s0"/,
+like($engine->compile($rootless_query)->sql, qr/FROM people AS s0\b/,
     'compiler reads the first root from its domain');
-like($other_engine->compile($rootless_query)->sql, qr/FROM "archived_people" AS "s0"/,
+like($other_engine->compile($rootless_query)->sql, qr/FROM archived_people AS s0\b/,
     'the same query intent takes a different root from a different domain');
 
 my $base = $engine->query->select('id', 'name');
 my $filtered = $base->where(Selecto::Expression->eq('name', q{O'Brien}));
 ok(!defined($base->predicate), 'query builder leaves the original query unchanged');
 my $statement = $engine->compile($filtered);
-like($statement->sql, qr/"s0"\."name" = \$1/, 'predicate is compiled with a PostgreSQL placeholder');
+like($statement->sql, qr/\bs0\."name" = \$1/, 'predicate is compiled with a PostgreSQL placeholder');
 unlike($statement->sql, qr/O'Brien/, 'value is not interpolated into SQL');
 is_deeply($statement->params, [q{O'Brien}], 'value is carried separately');
 
@@ -47,9 +47,9 @@ my $active_domain = Selecto::Domain->new(
 my $active_engine = Selecto::Engine->new(domain => $active_domain, adapter => $adapter);
 my $active_statement = $active_engine->compile(
     $active_engine->query->select('id')->where(Selecto::Expression->eq('id', 7)));
-like($active_statement->sql, qr/"s0"\."status" = \$1/,
+like($active_statement->sql, qr/\bs0\.status = \$1/,
     'domain-required predicate constrains the compiled read');
-like($active_statement->sql, qr/"s0"\."id" = \$2/,
+like($active_statement->sql, qr/\bs0\.id = \$2/,
     'caller predicate remains part of the compiled read');
 is_deeply($active_statement->params, ['active', 7],
     'required and caller predicates preserve deterministic parameter order');
@@ -63,11 +63,11 @@ my $comparisons = $engine->query
         Selecto::Expression->between('id', 10, 20),
     ]));
 my $comparison_statement = $engine->compile($comparisons);
-like($comparison_statement->sql, qr/"s0"\."name" <> \$1/, 'not-equal comparison is governed');
-like($comparison_statement->sql, qr/"s0"\."id" < \$2/, 'less-than comparison is governed');
-like($comparison_statement->sql, qr/"s0"\."id" <= \$3/,
+like($comparison_statement->sql, qr/\bs0\."name" <> \$1/, 'not-equal comparison is governed');
+like($comparison_statement->sql, qr/\bs0\.id < \$2/, 'less-than comparison is governed');
+like($comparison_statement->sql, qr/\bs0\.id <= \$3/,
     'less-than-or-equal comparison is governed');
-like($comparison_statement->sql, qr/"s0"\."id" BETWEEN \$4 AND \$5/,
+like($comparison_statement->sql, qr/\bs0\.id BETWEEN \$4 AND \$5/,
     'between comparison is governed');
 is_deeply($comparison_statement->params, ['Retired', 100, 99, 10, 20],
     'all comparison values remain bound separately');
@@ -78,9 +78,9 @@ my $grouped = $join_engine->query->select(
     Selecto::Expression->count->as('order_count'),
 )->group_by('person.name')->order_by('person.name');
 my $grouped_statement = $join_engine->compile($grouped);
-like($grouped_statement->sql, qr/LEFT JOIN "people" AS "j_person"/, 'referenced association creates one join');
+like($grouped_statement->sql, qr/LEFT JOIN people AS j_person\b/, 'referenced association creates one join');
 like($grouped_statement->sql, qr/COUNT\(\*\)/, 'aggregate is compiled');
-like($grouped_statement->sql, qr/GROUP BY "j_person"\."name"/, 'joined group is validated and compiled');
+like($grouped_statement->sql, qr/GROUP BY j_person\."name"/, 'joined group is validated and compiled');
 is_deeply($grouped_statement->columns, ['person_name', 'order_count'], 'stable result columns use aliases');
 
 my $joined_field_statement = $join_engine->compile(
@@ -93,7 +93,7 @@ is_deeply(
 );
 like(
     $joined_field_statement->sql,
-    qr/"j_person"\."name" AS "person\.name"/,
+    qr/\bj_person\."name" AS "person\.name"/,
     'exact path-based result names are emitted as quoted SQL aliases',
 );
 
@@ -163,13 +163,13 @@ my $values_statement = $values_engine->compile(
     $values_engine->query->select('id', 'status_name.name'),
 );
 like $values_statement->sql,
-    qr{WITH "__selecto_values_status_values" AS \(SELECT CAST\(\$1 AS TEXT\) AS "id", CAST\(\$2 AS TEXT\) AS "name" UNION ALL SELECT CAST\(\$3 AS TEXT\), CAST\(\$4 AS TEXT\)\).*LEFT JOIN "__selecto_values_status_values" AS "j_status_name"}s,
+    qr{WITH __selecto_values_status_values AS \(SELECT CAST\(\$1 AS TEXT\) AS id, CAST\(\$2 AS TEXT\) AS "name" UNION ALL SELECT CAST\(\$3 AS TEXT\), CAST\(\$4 AS TEXT\)\).*LEFT JOIN __selecto_values_status_values AS j_status_name\b}s,
     'inline values relations compile as governed joined rows';
 like $values_statement->sql,
-    qr{LOWER\("s0"\."status"\) = "j_status_name"\."id"},
+    qr{LOWER\(s0\.status\) = j_status_name\.id\b},
     'values joins normalize existing stored keys to their canonical text case';
 like $values_statement->sql,
-    qr{COALESCE\("j_status_name"\."name", LOWER\("s0"\."status"\)\)},
+    qr{COALESCE\(j_status_name\."name", LOWER\(s0\.status\)\)},
     'star dimensions can display a nonconforming stored key instead of null';
 unlike $values_statement->sql, qr/O'Brien|O''Brien/,
     'inline relation values are not interpolated into SQL';
@@ -248,13 +248,13 @@ my $deep_statement = $deep_engine->compile(
         ->order_by('person.region.name')
 );
 like($deep_statement->sql,
-    qr/LEFT JOIN "people" AS "j_person" ON "s0"\."person_id" = "j_person"\."id"/,
+    qr/LEFT JOIN people AS j_person ON s0\.person_id = j_person\.id\b/,
     'deep paths join their first relationship exactly once');
 like($deep_statement->sql,
-    qr/INNER JOIN "regions" AS "j_person__region" ON "j_person"\."region_id" = "j_person__region"\."id"/,
+    qr/INNER JOIN regions AS j_person__region ON j_person\.region_id = j_person__region\.id\b/,
     'deep paths join each later relationship from its exact parent alias');
 like($deep_statement->sql,
-    qr/WHERE "j_person__region"\."name" = \$1 ORDER BY "j_person__region"\."name" ASC/,
+    qr/WHERE j_person__region\."name" = \$1 ORDER BY j_person__region\."name" ASC/,
     'deep relationship fields work consistently in predicates and ordering');
 is_deeply($deep_statement->params, ['Mountain'],
     'deep relationship predicates remain parameterized');
@@ -284,9 +284,9 @@ my $collision_engine = Selecto::Engine->new(domain => $collision_domain, adapter
 my $collision_sql = $collision_engine->compile(
     $collision_engine->query->select('a.b.name', 'a__b.name')
 )->sql;
-like($collision_sql, qr/AS "j_path_1_a_1_b"/, 'deep alias collisions use an injective path encoding');
-like($collision_sql, qr/AS "j_path_4_a__b"/, 'single-hop aliases cannot collide with encoded deep paths');
-unlike($collision_sql, qr/AS "j_a__b"/, 'the ambiguous alias is never emitted');
+like($collision_sql, qr/AS j_path_1_a_1_b\b/, 'deep alias collisions use an injective path encoding');
+like($collision_sql, qr/AS j_path_4_a__b\b/, 'single-hop aliases cannot collide with encoded deep paths');
+unlike($collision_sql, qr/AS j_a__b\b/, 'the ambiguous alias is never emitted');
 
 my $rollup = $join_engine->query->select(
     Selecto::Expression->field('person.name')->as('person_name'),
@@ -299,7 +299,7 @@ my $rollup = $join_engine->query->select(
 my $joined_rollup_statement = $join_engine->compile($rollup);
 like(
     $joined_rollup_statement->sql,
-    qr/GROUPING\("j_person"\."name", "s0"\."total"\).*GROUP BY ROLLUP \("j_person"\."name", "s0"\."total"\)/,
+    qr/GROUPING\(j_person\."name", s0\.total\).*GROUP BY ROLLUP \(j_person\."name", s0\.total\)/,
     'governed rollup compiles grouping metadata and hierarchical grouping sets',
 );
 like(
@@ -346,12 +346,12 @@ my $line_total_statement = $line_engine->compile(
     )
 );
 like $line_total_statement->sql,
-    qr{\(SELECT COALESCE\(SUM\("c_lines"\."quantity"\), 0\) FROM "invoice_lines" AS "c_lines" WHERE "c_lines"\."invoice_id" = "s0"\."id"\)},
+    qr{\(SELECT COALESCE\(SUM\(c_lines\.quantity\), 0\) FROM invoice_lines AS c_lines WHERE c_lines\.invoice_id = s0\.id\)},
     'related numeric sum is correlated independently from its collection';
-unlike $line_total_statement->sql, qr{JOIN "invoice_lines"},
+unlike $line_total_statement->sql, qr{JOIN invoice_lines\b},
     'related sum and collection do not join or multiply outer rows';
 like $line_total_statement->sql,
-    qr{\(SELECT COUNT\("c_lines"\."id"\) FROM "invoice_lines" AS "c_lines" WHERE "c_lines"\."invoice_id" = "s0"\."id"\)},
+    qr{\(SELECT COUNT\(c_lines\.id\) FROM invoice_lines AS c_lines WHERE c_lines\.invoice_id = s0\.id\)},
     'related count is independently correlated beside sum and collection';
 my $invalid_related_sum = eval {
     $line_engine->compile($line_engine->query->select(
@@ -362,9 +362,9 @@ my $invalid_related_sum = eval {
 ok !$invalid_related_sum, 'related sum rejects a nonnumeric field';
 is $@->code, 'invalid_query', 'nonnumeric related sum has a governed error';
 like $line_statement->sql,
-    qr{COALESCE\(\(SELECT JSON_AGG\(JSON_BUILD_OBJECT\('sku', "c_lines"\."sku"\) ORDER BY "c_lines"\."id"\) FROM "invoice_lines" AS "c_lines" WHERE "c_lines"\."invoice_id" = "s0"\."id"\), '\[\]'::json\)},
+    qr{COALESCE\(\(SELECT JSON_AGG\(JSON_BUILD_OBJECT\('sku', c_lines\.sku\) ORDER BY c_lines\.id\) FROM invoice_lines AS c_lines WHERE c_lines\.invoice_id = s0\.id\), '\[\]'::json\)},
     'a to-many selection compiles as a correlated ordered JSON collection';
-unlike $line_statement->sql, qr{JOIN "invoice_lines"},
+unlike $line_statement->sql, qr{JOIN invoice_lines\b},
     'a related collection does not multiply outer result rows';
 
 my $line_ordered_statement = $line_engine->compile(
@@ -376,7 +376,7 @@ my $line_ordered_statement = $line_engine->compile(
     )
 );
 like $line_ordered_statement->sql,
-    qr{JSON_AGG\(JSON_BUILD_OBJECT\('sku', "c_lines"\."sku"\) ORDER BY "c_lines"\."sku" DESC, "c_lines"\."id" ASC\)},
+    qr{JSON_AGG\(JSON_BUILD_OBJECT\('sku', c_lines\.sku\) ORDER BY c_lines\.sku DESC, c_lines\.id ASC\)},
     'governed related collection ordering reaches the PostgreSQL aggregate';
 my $line_limited_statement = $line_engine->compile(
     $line_engine->query->select(
@@ -387,7 +387,7 @@ my $line_limited_statement = $line_engine->compile(
     )
 );
 like $line_limited_statement->sql,
-    qr{FROM \(SELECT "c_lines"\."id", "c_lines"\."sku" FROM "invoice_lines" AS "c_lines" WHERE "c_lines"\."invoice_id" = "s0"\."id" ORDER BY "c_lines"\."id" ASC LIMIT 2\) AS "c_lines"},
+    qr{FROM \(SELECT c_lines\.id, c_lines\.sku FROM invoice_lines AS c_lines WHERE c_lines\.invoice_id = s0\.id ORDER BY c_lines\.id ASC LIMIT 2\) AS c_lines\b},
     'per-parent limit selects ordered child rows before JSON aggregation';
 my $line_tie_statement = $line_engine->compile(
     $line_engine->query->select(
@@ -397,7 +397,7 @@ my $line_tie_statement = $line_engine->compile(
     )
 );
 like $line_tie_statement->sql,
-    qr{ORDER BY "c_lines"\."sku" DESC, "c_lines"\."id" ASC LIMIT 2},
+    qr{ORDER BY c_lines\.sku DESC, c_lines\.id ASC LIMIT 2},
     'per-parent limit breaks sort ties with the related primary key';
 my $line_cursor_statement = $line_engine->compile(
     $line_engine->query->select(
@@ -408,13 +408,13 @@ my $line_cursor_statement = $line_engine->compile(
     )
 );
 like $line_cursor_statement->sql,
-    qr{"s0"\."id" IS DISTINCT FROM \$1},
+    qr{\bs0\.id IS DISTINCT FROM \$1},
     'collection cursor only changes the selected parent';
 like $line_cursor_statement->sql,
-    qr{"c_lines"\."sku" > \$2 OR "c_lines"\."sku" IS NULL},
+    qr{\bc_lines\.sku > \$2 OR c_lines\.sku IS NULL},
     'ascending cursor handles PostgreSQL null-last ordering';
 like $line_cursor_statement->sql,
-    qr{"c_lines"\."sku" IS NOT DISTINCT FROM \$3 AND \("c_lines"\."id" > \$4},
+    qr{\bc_lines\.sku IS NOT DISTINCT FROM \$3 AND \(c_lines\.id > \$4},
     'cursor uses the primary-key tie breaker';
 is_deeply $line_cursor_statement->params, [7, 'Apple', 'Apple', 12],
     'cursor parent and ordering values are bound parameters';
@@ -426,7 +426,7 @@ my $line_null_cursor_statement = $line_engine->compile(
         )->as('lines'),
     )
 );
-like $line_null_cursor_statement->sql, qr{"c_lines"\."sku" IS NOT NULL},
+like $line_null_cursor_statement->sql, qr{\bc_lines\.sku IS NOT NULL},
     'descending cursor continues after null';
 my $short_collection_cursor = eval {
     $line_engine->compile($line_engine->query->select(
@@ -489,9 +489,9 @@ my $named_line_statement = $line_engine->compile(
     )
 );
 like $named_line_statement->sql,
-    qr{JSON_BUILD_OBJECT\('lines\.sku', "c_lines"\."sku"\)},
+    qr{JSON_BUILD_OBJECT\('lines\.sku', c_lines\.sku\)},
     'related collections accept governed expressions with explicit JSON keys';
-unlike $named_line_statement->sql, qr{JOIN "invoice_lines"},
+unlike $named_line_statement->sql, qr{JOIN invoice_lines\b},
     'a structured related collection expression remains correlated, not joined';
 
 my $nested_collection_domain = Selecto::Domain->new(
@@ -535,12 +535,12 @@ my $nested_collection_statement = $nested_collection_engine->compile(
     )
 );
 like $nested_collection_statement->sql,
-    qr{'allocations', COALESCE\(\(SELECT JSON_AGG\(JSON_BUILD_OBJECT\('id', "c_lines_allocations"\."id", 'bin', "c_lines_allocations"\."bin"\) ORDER BY "c_lines_allocations"\."id"\) FROM "line_allocations" AS "c_lines_allocations" WHERE "c_lines_allocations"\."line_id" = "c_lines"\."id" AND "c_lines_allocations"\."tenant_id" = "c_lines"\."tenant_id" AND "c_lines_allocations"\."bin" = \$1\), '\[\]'::json\)},
+    qr{'allocations', COALESCE\(\(SELECT JSON_AGG\(JSON_BUILD_OBJECT\('id', c_lines_allocations\.id, 'bin', c_lines_allocations\.bin\) ORDER BY c_lines_allocations\.id\) FROM line_allocations AS c_lines_allocations WHERE c_lines_allocations\.line_id = c_lines\.id AND c_lines_allocations\.tenant_id = c_lines\.tenant_id AND c_lines_allocations\.bin = \$1\), '\[\]'::json\)},
     'nested related collections compile recursively inside their parent JSON object';
 like $nested_collection_statement->sql,
-    qr{"c_lines"\."invoice_id" = "s0"\."id" AND "c_lines"\."tenant_id" = "s0"\."tenant_id"},
+    qr{\bc_lines\.invoice_id = s0\.id AND c_lines\.tenant_id = s0\.tenant_id\b},
     'nested related collections retain root and child tenant correlations';
-unlike $nested_collection_statement->sql, qr{JOIN "invoice_lines"},
+unlike $nested_collection_statement->sql, qr{JOIN invoice_lines\b},
     'nested related collections do not multiply outer result rows';
 is_deeply $nested_collection_statement->params, ['A1'],
     'nested related collection filters remain adapter-bound parameters';
@@ -586,9 +586,9 @@ my $flag_statement = $flag_engine->compile(
     ),
 );
 like $flag_statement->sql,
-    qr{SELECT "s0"\."id", EXISTS \(SELECT 1 FROM "service_flags" AS "e_service_flags" WHERE "e_service_flags"\."order_id" = "s0"\."id" AND "e_service_flags"\."flag" = \$1\).*WHERE EXISTS \(SELECT 1 FROM "service_flags" AS "e_service_flags" WHERE "e_service_flags"\."order_id" = "s0"\."id" AND "e_service_flags"\."flag" = \$2\) = \$3}s,
+    qr{SELECT s0\.id, EXISTS \(SELECT 1 FROM service_flags AS e_service_flags WHERE e_service_flags\.order_id = s0\.id AND e_service_flags\.flag = \$1\).*WHERE EXISTS \(SELECT 1 FROM service_flags AS e_service_flags WHERE e_service_flags\.order_id = s0\.id AND e_service_flags\.flag = \$2\) = \$3}s,
     'association-exists computed fields compile for both display and filtering';
-unlike $flag_statement->sql, qr{LEFT JOIN "service_flags"},
+unlike $flag_statement->sql, qr{LEFT JOIN service_flags\b},
     'association-exists fields do not denormalize root rows';
 is_deeply $flag_statement->params, ['expedite', 'expedite', 1],
     'association-exists constants and filter values remain bound parameters';
@@ -613,7 +613,7 @@ my $eligibility_statement = $eligibility_engine->compile(
     $eligibility_engine->query->select('id', 'eligible'),
 );
 like $eligibility_statement->sql,
-    qr{SELECT "s0"\."id", \(\("s0"\."id" > \$1\) AND \(EXISTS \(SELECT 1 FROM "service_flags" AS "e_service_flags".*\) = \$3\)\) AS "eligible" FROM}s,
+    qr{SELECT s0\.id, \(\(s0\.id > \$1\) AND \(EXISTS \(SELECT 1 FROM service_flags AS e_service_flags\b.*\) = \$3\)\) AS eligible FROM}s,
     'predicate computed fields compile governed boolean logic into the data query';
 is_deeply $eligibility_statement->params, [0, 'expedite', 1],
     'predicate computed fields keep nested literals adapter-bound';
@@ -663,7 +663,7 @@ my $through_join = $through_engine->compile(
 );
 like(
     $through_join->sql,
-    qr{LEFT JOIN \("invoice_tags" AS "t_tags" INNER JOIN "tags" AS "j_tags" ON "t_tags"\."tag_id" = CAST\("j_tags"\."id" AS VARCHAR\) AND "t_tags"\."tenant_id" = "j_tags"\."tenant_id"\) ON "s0"\."id" = "t_tags"\."invoice_id" AND "t_tags"\."type" = \$1 AND "s0"\."tenant_id" = "t_tags"\."tenant_id"},
+    qr{LEFT JOIN \(invoice_tags AS t_tags INNER JOIN tags AS j_tags ON t_tags\.tag_id = CAST\(j_tags\.id AS VARCHAR\) AND t_tags\.tenant_id = j_tags\.tenant_id\) ON s0\.id = t_tags\.invoice_id AND t_tags\."type" = \$1 AND s0\.tenant_id = t_tags\.tenant_id\b},
     'a through association preserves roots while enforcing bridge-to-target scope',
 );
 is_deeply($through_join->params, ['E'],
@@ -676,7 +676,7 @@ my $through_collection = $through_engine->compile(
 );
 like(
     $through_collection->sql,
-    qr{FROM "invoice_tags" AS "ct_tags" INNER JOIN "tags" AS "c_tags" ON "ct_tags"\."tag_id" = CAST\("c_tags"\."id" AS VARCHAR\) AND "ct_tags"\."tenant_id" = "c_tags"\."tenant_id" WHERE "ct_tags"\."invoice_id" = "s0"\."id" AND "ct_tags"\."tenant_id" = "s0"\."tenant_id" AND "ct_tags"\."type" = \$1},
+    qr{FROM invoice_tags AS ct_tags INNER JOIN tags AS c_tags ON ct_tags\.tag_id = CAST\(c_tags\.id AS VARCHAR\) AND ct_tags\.tenant_id = c_tags\.tenant_id WHERE ct_tags\.invoice_id = s0\.id AND ct_tags\.tenant_id = s0\.tenant_id AND ct_tags\."type" = \$1},
     'a related collection traverses its keyless bridge without multiplying roots',
 );
 is_deeply($through_collection->params, ['E'],
@@ -700,7 +700,7 @@ for my $dialect (Selecto::PostgreSQL->new(dbh => $dbh), Selecto::SQLite->new(dbh
     )->where(Selecto::Expression->eq('id',7)));
     is_deeply $compiled->params, ['marker',2,1,7],
         $dialect->name . ' binds each through collection predicate exactly once in SQL order';
-    like $compiled->sql, qr/"c_tags"\."active" = .* WHERE .*"ct_tags"\."active" = /,
+    like $compiled->sql, qr/\bc_tags\.active = .* WHERE .*\bct_tags\.active = /,
         $dialect->name . ' emits target predicates before bridge predicates';
 }
 my $direct_scoped_join = $through_engine->compile(
@@ -708,7 +708,7 @@ my $direct_scoped_join = $through_engine->compile(
 );
 like(
     $direct_scoped_join->sql,
-    qr{LEFT JOIN "invoice_notes" AS "j_notes" ON "s0"\."id" = "j_notes"\."invoice_id" AND "j_notes"\."event_id" = \$1 AND "s0"\."tenant_id" = "j_notes"\."tenant_id"},
+    qr{LEFT JOIN invoice_notes AS j_notes ON s0\.id = j_notes\.invoice_id AND j_notes\.event_id = \$1 AND s0\.tenant_id = j_notes\.tenant_id\b},
     'a direct association enforces source-to-target scope in its join',
 );
 is_deeply($direct_scoped_join->params, [6],
@@ -737,7 +737,7 @@ my $lookup_statement = $lookup_engine->compile(
     $lookup_engine->query->select('id', 'option.name')
 );
 like $lookup_statement->sql,
-    qr{LEFT JOIN LATERAL \(SELECT \* FROM "client_options" AS "__selecto_lookup_j_option" WHERE "s0"\."client_id" = "__selecto_lookup_j_option"\."client_id" AND "__selecto_lookup_j_option"\."group_id" = \$1 AND "s0"\."tenant_id" = "__selecto_lookup_j_option"\."tenant_id" OFFSET 0\) AS "j_option" ON TRUE},
+    qr{LEFT JOIN LATERAL \(SELECT \* FROM client_options AS __selecto_lookup_j_option WHERE s0\.client_id = __selecto_lookup_j_option\.client_id AND __selecto_lookup_j_option\.group_id = \$1 AND s0\.tenant_id = __selecto_lookup_j_option\.tenant_id OFFSET 0\) AS j_option ON TRUE},
     'indexed lookup keeps owner, constant and tenant predicates inside the lateral query';
 is_deeply $lookup_statement->params, [2],
     'indexed lookup still binds constant predicates';
@@ -762,7 +762,7 @@ my $direct_scoped_collection = $through_engine->compile(
 );
 like(
     $direct_scoped_collection->sql,
-    qr{FROM "invoice_notes" AS "c_notes" WHERE "c_notes"\."invoice_id" = "s0"\."id" AND "c_notes"\."tenant_id" = "s0"\."tenant_id" AND "c_notes"\."event_id" = \$1},
+    qr{FROM invoice_notes AS c_notes WHERE c_notes\.invoice_id = s0\.id AND c_notes\.tenant_id = s0\.tenant_id AND c_notes\.event_id = \$1},
     'a direct related collection enforces source-to-target scope',
 );
 is_deeply($direct_scoped_collection->params, [6],
@@ -777,9 +777,9 @@ my $dimension_rollup = $join_engine->query->select(
 )->group_by_rollup('person_id')->order_by($dimension_display);
 my $dimension_statement = $join_engine->compile($dimension_rollup);
 like $dimension_statement->sql,
-    qr/CASE WHEN GROUPING\("s0"\."person_id"\) = 1 THEN NULL ELSE MIN\("j_person"\."name"\) END AS "person"/,
+    qr/CASE WHEN GROUPING\(s0\.person_id\) = 1 THEN NULL ELSE MIN\(j_person\."name"\) END AS person\b/,
     'a star-dimension label is null only when its key is rolled up';
-like $dimension_statement->sql, qr/GROUP BY ROLLUP \("s0"\."person_id"\)/,
+like $dimension_statement->sql, qr/GROUP BY ROLLUP \(s0\.person_id\)/,
     'a star-dimension query groups by the stable fact key';
 like $dimension_statement->sql,
     qr/ORDER BY 4 DESC, 1 ASC NULLS LAST\z/,
@@ -835,12 +835,12 @@ my $dated_statement = $dated_engine->compile(
         ->order_by($month, 'asc')
         ->order_by('name', 'desc')
 );
-like($dated_statement->sql, qr/TO_CHAR\("s0"\."occurred_on", 'YYYY-MM'\) AS "month"/,
+like($dated_statement->sql, qr/TO_CHAR\(s0\.occurred_on, 'YYYY-MM'\) AS "month"/,
     'governed date format compiles in a selection');
-like($dated_statement->sql, qr/GROUP BY TO_CHAR\("s0"\."occurred_on", 'YYYY-MM'\)/,
+like($dated_statement->sql, qr/GROUP BY TO_CHAR\(s0\.occurred_on, 'YYYY-MM'\)/,
     'the same governed expression compiles for aggregate grouping');
 like($dated_statement->sql,
-    qr/ORDER BY TO_CHAR\("s0"\."occurred_on", 'YYYY-MM'\) ASC, "s0"\."name" DESC/,
+    qr/ORDER BY TO_CHAR\(s0\.occurred_on, 'YYYY-MM'\) ASC, s0\."name" DESC/,
     'ordered query intent retains multiple expressions and directions');
 
 my $time = Selecto::Expression->datetime_format('occurred_on', 'time');
@@ -848,7 +848,7 @@ my $time_statement = $dated_engine->compile(
     $dated_engine->query->select($time->as('occurred_time'))
 );
 like $time_statement->sql,
-    qr/TO_CHAR\("s0"\."occurred_on", 'HH24:MI:SS'\) AS "occurred_time"/,
+    qr/TO_CHAR\(s0\.occurred_on, 'HH24:MI:SS'\) AS occurred_time\b/,
     'governed time format can display the time independently from its date';
 
 my $iso_date_statement = $dated_engine->compile(
@@ -857,7 +857,7 @@ my $iso_date_statement = $dated_engine->compile(
     )
 );
 like $iso_date_statement->sql,
-    qr/TO_CHAR\("s0"\."occurred_on", 'YYYY-MM-DD'\) AS "occurred_on"/,
+    qr/TO_CHAR\(s0\.occurred_on, 'YYYY-MM-DD'\) AS occurred_on\b/,
     'proper DATE fields use the ISO calendar-date representation';
 
 my $weekday_statement = $dated_engine->compile(
@@ -866,9 +866,9 @@ my $weekday_statement = $dated_engine->compile(
         Selecto::Expression->datetime_format('occurred_on', 'day_of_week_num')->as('weekday_num'),
     )
 );
-like $weekday_statement->sql, qr/TO_CHAR\("s0"\."occurred_on", 'FMDay'\) AS "weekday"/,
+like $weekday_statement->sql, qr/TO_CHAR\(s0\.occurred_on, 'FMDay'\) AS weekday\b/,
     'day_of_week returns an unpadded day name';
-like $weekday_statement->sql, qr/TO_CHAR\("s0"\."occurred_on", 'ID'\) AS "weekday_num"/,
+like $weekday_statement->sql, qr/TO_CHAR\(s0\.occurred_on, 'ID'\) AS weekday_num\b/,
     'day_of_week_num uses ISO Monday-through-Sunday numbering';
 
 my $calendar_formats_statement = $dated_engine->compile(
@@ -880,16 +880,16 @@ my $calendar_formats_statement = $dated_engine->compile(
     )
 );
 like $calendar_formats_statement->sql,
-    qr/TO_CHAR\("s0"\."occurred_on", 'IYYY-"W"IW'\) AS "week"/,
+    qr/TO_CHAR\(s0\.occurred_on, 'IYYY-"W"IW'\) AS "week"/,
     'the existing week format now uses the proper ISO W designator';
 like $calendar_formats_statement->sql,
-    qr/TO_CHAR\("s0"\."occurred_on", 'IYYY-"W"IW'\) AS "iso_week"/,
+    qr/TO_CHAR\(s0\.occurred_on, 'IYYY-"W"IW'\) AS iso_week\b/,
     'iso_week explicitly exposes the ISO week representation';
 like $calendar_formats_statement->sql,
-    qr/TO_CHAR\("s0"\."occurred_on", 'IYYY-"W"IW-ID'\) AS "iso_week_date"/,
+    qr/TO_CHAR\(s0\.occurred_on, 'IYYY-"W"IW-ID'\) AS iso_week_date\b/,
     'iso_week_date includes the ISO weekday number';
 like $calendar_formats_statement->sql,
-    qr/TO_CHAR\("s0"\."occurred_on", 'DDD'\) AS "day_of_year"/,
+    qr/TO_CHAR\(s0\.occurred_on, 'DDD'\) AS day_of_year\b/,
     'day_of_year exposes the ordinal calendar day';
 
 my $formatted_filter_statement = $dated_engine->compile(
@@ -898,7 +898,7 @@ my $formatted_filter_statement = $dated_engine->compile(
         ->where(Selecto::Expression->eq($month, '2026-08'))
 );
 like($formatted_filter_statement->sql,
-    qr/TO_CHAR\("s0"\."occurred_on", 'YYYY-MM'\) = \$1/,
+    qr/TO_CHAR\(s0\.occurred_on, 'YYYY-MM'\) = \$1/,
     'comparison predicates accept governed expressions as their operand');
 
 my $epoch_domain = Selecto::Domain->new(
@@ -915,10 +915,10 @@ my $epoch_statement = $epoch_engine->compile(
         ->where(Selecto::Expression->gte($epoch_time, '2026-08-01T00:00')),
 );
 like $epoch_statement->sql,
-    qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS "month"/,
+    qr/TO_CHAR\(\(TO_TIMESTAMP\(s0\.occurred_at\) AT TIME ZONE \$1\), 'YYYY-MM'\) AS "month"/,
     'epoch datetime fields format through PostgreSQL timestamps';
 like $epoch_statement->sql,
-    qr/"s0"\."occurred_at" >= CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$2 AS TIMESTAMP\) AT TIME ZONE \$3\)\) AS BIGINT\)/,
+    qr/\bs0\.occurred_at >= CAST\(EXTRACT\(EPOCH FROM \(CAST\(\$2 AS TIMESTAMP\) AT TIME ZONE \$3\)\) AS BIGINT\)/,
     'epoch datetime filters compare raw storage to converted bounds';
 is_deeply $epoch_statement->params, ['UTC', '2026-08-01T00:00', 'UTC'],
     'epoch datetime filter values remain bound parameters';
@@ -929,7 +929,7 @@ my $epoch_iso_statement = $epoch_engine->compile(
     )
 );
 like $epoch_iso_statement->sql,
-    qr/TO_CHAR\(\(TO_TIMESTAMP\("s0"\."occurred_at"\) AT TIME ZONE 'UTC'\), 'YYYY-MM-DD"T"HH24:MI:SS'\) \|\| 'Z'/,
+    qr/TO_CHAR\(\(TO_TIMESTAMP\(s0\.occurred_at\) AT TIME ZONE 'UTC'\), 'YYYY-MM-DD"T"HH24:MI:SS'\) \|\| 'Z'/,
     'epoch instants use an RFC 3339 UTC representation by default';
 
 my $epoch_iso_local_statement = $epoch_engine->compile(
@@ -956,13 +956,13 @@ like $epoch_interchange_statement->sql,
     qr/'YYYY-MM-DD"T"HH24:MI:SS\.MS'\) \|\| CASE WHEN/,
     'RFC 3339 millisecond timestamps include localized milliseconds and an offset';
 like $epoch_interchange_statement->sql,
-    qr/CAST\(FLOOR\(EXTRACT\(EPOCH FROM TO_TIMESTAMP\("s0"\."occurred_at"\)\)\) AS BIGINT\) AS "epoch_seconds"/,
+    qr/CAST\(FLOOR\(EXTRACT\(EPOCH FROM TO_TIMESTAMP\(s0\.occurred_at\)\)\) AS BIGINT\) AS epoch_seconds\b/,
     'epoch_seconds compiles to an integer Unix timestamp';
 like $epoch_interchange_statement->sql,
-    qr/CAST\(FLOOR\(EXTRACT\(EPOCH FROM TO_TIMESTAMP\("s0"\."occurred_at"\)\) \* 1000\) AS BIGINT\) AS "epoch_milliseconds"/,
+    qr/CAST\(FLOOR\(EXTRACT\(EPOCH FROM TO_TIMESTAMP\(s0\.occurred_at\)\) \* 1000\) AS BIGINT\) AS epoch_milliseconds\b/,
     'epoch_milliseconds compiles to integer milliseconds';
 like $epoch_interchange_statement->sql,
-    qr/AS "timezone_offset"/,
+    qr/AS timezone_offset\b/,
     'timezone_offset compiles as an independent result field';
 is_deeply $epoch_interchange_statement->params,
     ['America/New_York', 'America/New_York'],
@@ -991,17 +991,17 @@ my $bucket_statement = $numeric_engine->compile(
         Selecto::Expression->true_percentage('active')->as('active_percentage'),
     )->group_by($quantity_bucket)
 );
-like($bucket_statement->sql, qr/CASE WHEN "s0"\."quantity" >= \$1 AND "s0"\."quantity" <= \$2 THEN \$3/,
+like($bucket_statement->sql, qr/CASE WHEN s0\.quantity >= \$1 AND s0\.quantity <= \$2 THEN \$3/,
     'governed numeric range bucket compiles as a CASE expression');
-like($bucket_statement->sql, qr/AVG\("s0"\."quantity"\)/, 'average aggregate compiles');
-like($bucket_statement->sql, qr/COUNT\(DISTINCT "s0"\."quantity"\)/,
+like($bucket_statement->sql, qr/AVG\(s0\.quantity\)/, 'average aggregate compiles');
+like($bucket_statement->sql, qr/COUNT\(DISTINCT s0\.quantity\)/,
     'count-distinct aggregate compiles');
-like($bucket_statement->sql, qr/COUNT\(CASE WHEN "s0"\."quantity" >= \$7 AND "s0"\."quantity" <= \$8 THEN 1 END\)/,
+like($bucket_statement->sql, qr/COUNT\(CASE WHEN s0\.quantity >= \$7 AND s0\.quantity <= \$8 THEN 1 END\)/,
     'numeric measure bucket compiles as a governed conditional count');
-like($bucket_statement->sql, qr/COUNT\(CASE WHEN "s0"\."active" = TRUE THEN 1 END\)/,
+like($bucket_statement->sql, qr/COUNT\(CASE WHEN s0\.active = TRUE THEN 1 END\)/,
     'boolean true-count aggregate compiles');
 like($bucket_statement->sql,
-    qr/100\.0 \* COUNT\(CASE WHEN "s0"\."active" = TRUE THEN 1 END\) \/ NULLIF\(COUNT\("s0"\."active"\), 0\)/,
+    qr/100\.0 \* COUNT\(CASE WHEN s0\.active = TRUE THEN 1 END\) \/ NULLIF\(COUNT\(s0\.active\), 0\)/,
     'boolean true-percentage aggregate compiles with a zero-safe denominator');
 my $parameterized_percentage = $numeric_engine->compile(
     $numeric_engine->query->select(
@@ -1011,7 +1011,7 @@ my $parameterized_percentage = $numeric_engine->compile(
     ),
 );
 like($parameterized_percentage->sql,
-    qr/CASE WHEN \("s0"\."active" = \$1\) = TRUE THEN 1 END\) \/ NULLIF\(COUNT\("s0"\."active" = \$2\), 0\)/,
+    qr/CASE WHEN \(s0\.active = \$1\) = TRUE THEN 1 END\) \/ NULLIF\(COUNT\(s0\.active = \$2\), 0\)/,
     'parameterized percentage expressions bind both occurrences independently');
 is_deeply($parameterized_percentage->params, ['true', 'true'],
     'parameterized percentage expressions retain both bound values');
@@ -1043,7 +1043,7 @@ my $age_statement = $dated_engine->compile(
         Selecto::Expression->count_bucket('occurred_on', 0, 30, 'elapsed_days')->as('recent_count'),
     )->group_by($age_bucket)
 );
-like($age_statement->sql, qr/CAST\(\$1 AS DATE\) - DATE\("s0"\."occurred_on"\)/,
+like($age_statement->sql, qr/CAST\(\$1 AS DATE\) - DATE\(s0\.occurred_on\)/,
     'elapsed-day buckets remain a governed temporal expression');
 
 my $prefix_bucket = Selecto::Expression->bucket('category', {
@@ -1053,7 +1053,7 @@ my $prefix_statement = $numeric_engine->compile(
     $numeric_engine->query->select($prefix_bucket->as('initial'))->group_by($prefix_bucket)
 );
 like($prefix_statement->sql,
-    qr/REGEXP_REPLACE\(BTRIM\(COALESCE\(CAST\("s0"\."category" AS TEXT\), ''\)\), '\^\(a\|an\|the\)\(\[\[:space:\]\]\+\|\$\)', '', 'i'\)/,
+    qr/REGEXP_REPLACE\(BTRIM\(COALESCE\(CAST\(s0\.category AS TEXT\), ''\)\), '\^\(a\|an\|the\)\(\[\[:space:\]\]\+\|\$\)', '', 'i'\)/,
     'leading-article removal anchors the article to whitespace or the end of the value');
 unlike($prefix_statement->sql, qr/\|\$\)[^']/,
     'the article pattern is not interpolated by Perl');
@@ -1122,7 +1122,7 @@ is($projection_engine->projection_sum($projection_query, 'score'), 5,
     'projection sum returns one database-computed scalar');
 my $projection_call = $projection_dbh->prepared->[0];
 like($projection_call->sql,
-    qr/SELECT COALESCE\(SUM\("selecto_projection_source"\."score"\), 0\).*FROM \(SELECT /,
+    qr/SELECT COALESCE\(SUM\(selecto_projection_source\.score\), 0\).*FROM \(SELECT /,
     'projection sum folds the governed page query in a derived table');
 like($projection_call->sql, qr/LIMIT 2/, 'projection sum retains the requested page limit');
 is_deeply($projection_call->params, [1], 'projection sum retains bound predicate values');
@@ -1148,7 +1148,7 @@ like(
         domain => $line_domain,
         adapter => Selecto::SQLite->new(dbh => TestSelecto::DBH->new),
     )->compile($collection_query)->sql,
-    qr/JSON_GROUP_ARRAY\(JSON\(__selecto_children\.record\)\).*JSON_OBJECT\('sku', "c_lines"\."sku"\)/,
+    qr/JSON_GROUP_ARRAY\(JSON\(__selecto_children\.record\)\).*JSON_OBJECT\('sku', c_lines\.sku\)/,
     'SQLite related collections aggregate JSON records through a stable ordered input',
 );
 my $sqlite_ordered = eval {
@@ -1198,10 +1198,10 @@ my $string_collection_query = $line_engine->query->select(
     }])->as('lines'),
 );
 for my $case (
-    [Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new), qr/CAST\("c_lines"\."sku" AS TEXT\)/, 'PostgreSQL'],
-    [Selecto::SQLite->new(dbh => TestSelecto::DBH->new), qr/CAST\("c_lines"\."sku" AS TEXT\)/, 'SQLite'],
+    [Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new), qr/CAST\(c_lines\.sku AS TEXT\)/, 'PostgreSQL'],
+    [Selecto::SQLite->new(dbh => TestSelecto::DBH->new), qr/CAST\(c_lines\.sku AS TEXT\)/, 'SQLite'],
     [Selecto::MySQL->new(dbh => TestSelecto::DBH->new), qr/CAST\(`c_lines`\.`sku` AS CHAR\)/, 'MySQL'],
-    [Selecto::DuckDB->new(dbh => TestSelecto::DBH->new), qr/CAST\("c_lines"\."sku" AS VARCHAR\)/, 'DuckDB'],
+    [Selecto::DuckDB->new(dbh => TestSelecto::DBH->new), qr/CAST\(c_lines\.sku AS VARCHAR\)/, 'DuckDB'],
 ) {
     my ($compiler, $cast, $dialect) = @$case;
     my $sql = Selecto::Engine->new(

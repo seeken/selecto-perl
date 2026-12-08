@@ -87,8 +87,8 @@ subtest 'storage validation' => sub {
         'unreferenced schemas are validated too';
 };
 
-my $naive = '"s0"."naive"';
-my $aware = '"s0"."aware"';
+my $naive = 's0.naive';
+my $aware = 's0.aware';
 my $naive_instant = qq{($naive AT TIME ZONE 'UTC')};
 
 sub compile_pair {
@@ -129,14 +129,14 @@ for my $name (qw(postgresql duckdb)) {
             my ($label, $build) = @$case;
             my ($naive_compiled, $aware_compiled) = compile_pair($engine, $build);
             if ($label eq 'filter under a zone' || $label eq 'date shortcut') {
-                like $naive_compiled->sql, qr/WHERE.*"s0"\."naive" >=/,
+                like $naive_compiled->sql, qr/WHERE.*\bs0\.naive >=/,
                     "$label compares raw naive UTC storage";
-                unlike $naive_compiled->sql, qr/\("s0"\."naive" AT TIME ZONE/,
+                unlike $naive_compiled->sql, qr/\(s0\.naive AT TIME ZONE/,
                     "$label converts only bounds";
                 next;
             }
             (my $expected = $aware_compiled->sql) =~ s/\Q$aware\E/$naive_instant/g;
-            $expected =~ s/AS "aware"/AS "naive"/g;
+            $expected =~ s/AS aware\b/AS naive/g;
             is $naive_compiled->sql, $expected, "$label reads the naive column as an instant";
             is_deeply $naive_compiled->params, $aware_compiled->params, "$label binds the same values";
         }
@@ -144,7 +144,7 @@ for my $name (qw(postgresql duckdb)) {
         like $cast->sql, qr/AT TIME ZONE/,
             'casting to utc_datetime reads the naive column as an instant';
         my $joined = $engine->compile($engine->query->select('event.naive')->use_timezone('Asia/Kolkata'));
-        like $joined->sql, qr/\(\("j_event"\."naive" AT TIME ZONE 'UTC'\) AT TIME ZONE /,
+        like $joined->sql, qr/\(\(j_event\.naive AT TIME ZONE 'UTC'\) AT TIME ZONE /,
             'association columns honour their storage';
 
         my $legacy = Selecto::Engine->new(domain => storage_domain(without_hint => 1),
@@ -154,7 +154,7 @@ for my $name (qw(postgresql duckdb)) {
             my $naive_compiled = $legacy->compile($build->('naive'));
             my $aware_compiled = $legacy->compile($build->('aware'));
             (my $expected = $aware_compiled->sql) =~ s/\Q$aware\E/$naive/g;
-            $expected =~ s/AS "aware"/AS "naive"/g;
+            $expected =~ s/AS aware\b/AS naive/g;
             is $naive_compiled->sql, $expected, "$label is unchanged without the hint";
         }
     };

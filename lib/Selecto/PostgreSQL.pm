@@ -96,6 +96,9 @@ sub edit_transaction_identity {
       unless $dbh->pg_ping == 3;
     return refaddr($dbh) . ':' . $identity;
 }
+
+# Plain names are written bare; see Selecto::SQL::_plain_or_quoted_name.
+sub _sql_name { return Selecto::SQL::_plain_or_quoted_name(@_); }
 sub _reuses_parameter_identity { return 1; }
 
 sub bounded_stream_supported {
@@ -146,7 +149,7 @@ sub scalar_column_statement {
         Selecto::Statement->new(
             sql => 'SELECT selecto_rows.*, ('
               . $scalar_sql . ') AS '
-              . $self->quote_identifier($alias)
+              . $self->_sql_name($alias)
               . ' FROM ('
               . $statement->sql
               . ') AS selecto_rows',
@@ -278,10 +281,10 @@ sub bounded_result_statement {
           && !ref($name)
           && length($name)
           && !$seen{$name}++;
-        my $column = 'selecto_bounded.' . $self->quote_identifier($name);
+        my $column = 'selecto_bounded.' . $self->_sql_name($name);
         my $large  = "octet_length(CAST($column AS TEXT)) > " . int($cap);
         push @values, "CASE WHEN $large THEN NULL ELSE $column END AS "
-          . $self->quote_identifier($name);
+          . $self->_sql_name($name);
         push @overflow, "($large)";
     }
     Selecto::Error->throw( 'invalid_query', 'bounded results need columns' )
@@ -583,7 +586,7 @@ sub insert_admission_storage {
     };
     $fail->()
       unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' };
-    my $table = $self->quote_identifier(
+    my $table = $self->_sql_name(
         Selecto::Identifier::checked( $command->relation ) );
 
     # Storage typing needs only the target oid. TA005's transforming
@@ -635,8 +638,8 @@ sub insert_admission_storage {
         my $domain = $column->{typtype} eq 'd';
 
         # A domain is cast to itself (qualified), its base checked below.
-        my $qualified = $self->quote_identifier( $column->{type_schema} ) . '.'
-          . $self->quote_identifier( $column->{typname} );
+        my $qualified = $self->_sql_name( $column->{type_schema} ) . '.'
+          . $self->_sql_name( $column->{typname} );
         my ( $name, $declaration ) = @{$column}{qw(base_name base_declaration)};
         my $builtin = $column->{base_schema} eq 'pg_catalog'
           && $column->{base_typtype} eq 'b';
@@ -701,8 +704,8 @@ sub insert_admission_storage {
               unless defined( $column->{collname} )
               && defined( $column->{collation_schema} );
             $collation =
-                $self->quote_identifier( $column->{collation_schema} ) . '.'
-              . $self->quote_identifier( $column->{collname} );
+                $self->_sql_name( $column->{collation_schema} ) . '.'
+              . $self->_sql_name( $column->{collname} );
         }
         $storage{$field} = {
             cast => $cast,
@@ -1077,7 +1080,7 @@ sub _canonical_sql {
               . (
                 $item_length == $expression_length
                 ? ' AS '
-                  . $self->quote_identifier( $plan->{columns}[$index] )
+                  . $self->_sql_name( $plan->{columns}[$index] )
                 : substr(
                     $sql,
                     $position + $expression_length,
@@ -1199,10 +1202,10 @@ sub _compile_json_contains {
 
 sub _compile_array_rowset_join {
     my ( $self, $spec, $source_sql ) = @_;
-    my $columns = $self->quote_identifier('value')
+    my $columns = $self->_sql_name('value')
       . (
         defined( $spec->{ordinality} )
-        ? ', ' . $self->quote_identifier( $spec->{ordinality} )
+        ? ', ' . $self->_sql_name( $spec->{ordinality} )
         : ''
       );
     my $keyword =
@@ -1213,7 +1216,7 @@ sub _compile_array_rowset_join {
         "$keyword UNNEST($source_sql)"
       . ( defined( $spec->{ordinality} ) ? ' WITH ORDINALITY' : '' )
       . ' AS '
-      . $self->quote_identifier( $spec->{name} )
+      . $self->_sql_name( $spec->{name} )
       . " ($columns)"
       . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
 }
@@ -1252,7 +1255,7 @@ sub _compile_row_lock {
     Selecto::Error->throw( 'invalid_query', 'unsupported row lock mode' )
       unless $mode eq 'share' || $mode eq 'update';
     return ( $mode eq 'update' ? ' FOR UPDATE OF ' : ' FOR SHARE OF ' )
-      . $self->quote_identifier( $self->_root_alias );
+      . $self->_sql_name( $self->_root_alias );
 }
 
 sub projection_sum_statement {
@@ -1266,8 +1269,8 @@ sub projection_sum_statement {
     Selecto::Error->throw( 'invalid_query',
         'projection sum requires a selected result column' )
       unless grep { $_ eq $column } @{ $statement->columns };
-    my $source        = $self->quote_identifier('selecto_projection_source');
-    my $quoted_column = $self->quote_identifier($column);
+    my $source        = $self->_sql_name('selecto_projection_source');
+    my $quoted_column = $self->_sql_name($column);
     my $sql =
         'SELECT COALESCE(SUM('
       . $source . '.'
@@ -1773,7 +1776,7 @@ sub _compile_json_rowset_join {
         Selecto::Error->throw( 'invalid_query',
             "JSON rowset type $type is not portable" )
           unless exists $types{$type};
-        $self->quote_identifier($_) . ' ' . $types{$type};
+        $self->_sql_name($_) . ' ' . $types{$type};
     } sort keys %{ $spec->{columns} };
     my $keyword =
         $spec->{type} eq 'cross' ? 'CROSS JOIN LATERAL'
@@ -1783,7 +1786,7 @@ sub _compile_json_rowset_join {
         $keyword
       . ' JSONB_TO_RECORDSET('
       . $source . ') AS '
-      . $self->quote_identifier( $spec->{name} ) . ' ('
+      . $self->_sql_name( $spec->{name} ) . ' ('
       . join( ', ', @columns ) . ')'
       . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
 }
@@ -2750,14 +2753,15 @@ The reference adapter, registered as C<postgresql>. It needs L<DBD::Pg>
 3.016 or newer and is the adapter certified against the shared Selecto
 specification suite.
 
-It compiles to double-quoted identifiers and numbered C<$1> parameters, and
-reuses a parameter's identity when the same governed expression appears in
-selections, grouping and ordering. It supports every query feature in this
-distribution: CTEs and recursive CTEs, window functions, set operations,
-C<ROLLUP>, lateral joins, JSON rowsets, array rowsets and array predicates,
-JSON containment, full-text search, computed value expressions, C<FOR SHARE>
-row locks, streaming and projection sums. Writes support C<RETURNING> and
-write graphs.
+It writes a plain name (lowercase letters, digits and underscores, not a
+keyword) bare, double-quotes every other name, compiles to numbered C<$1>
+parameters, and reuses a parameter's identity when the same governed
+expression appears in selections, grouping and ordering. It supports every
+query feature in this distribution: CTEs and recursive CTEs, window
+functions, set operations, C<ROLLUP>, lateral joins, JSON rowsets, array
+rowsets and array predicates, JSON containment, full-text search, computed
+value expressions, C<FOR SHARE> row locks, streaming and projection sums.
+Writes support C<RETURNING> and write graphs.
 
 For bounded result buffering, pass C<< bounded => 1 >> to C<stream>. A real
 DBD::Pg handle then uses a server cursor, not a C<RowCacheSize> hint, and

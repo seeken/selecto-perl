@@ -118,7 +118,7 @@ subtest 'update child is confined to its bound parent and does not move' => sub 
     is(code_of(sub { $engine->execute_graph(graph_with_child($child)) }), 'ok', 'graph executes');
     my $step = $dbh->prepared->[1];
     is($step->sql,
-        'UPDATE "work_order_steps" SET "instruction" = $1 WHERE ("id" = $2) AND ("work_order_id" = $3)',
+        'UPDATE work_order_steps SET instruction = $1 WHERE (id = $2) AND (work_order_id = $3)',
         'parent key is a WHERE condition, not a SET');
     is_deeply($step->params, ['changed', 200, 1], 'parent value is bound');
 };
@@ -141,7 +141,7 @@ subtest 'delete child is confined to its bound parent' => sub {
     );
     is(code_of(sub { $engine->execute_graph(graph_with_child($child)) }), 'ok', 'graph executes');
     is($dbh->prepared->[1]->sql,
-        'DELETE FROM "work_order_steps" WHERE ("id" = $1) AND ("work_order_id" = $2)',
+        'DELETE FROM work_order_steps WHERE (id = $1) AND (work_order_id = $2)',
         'delete carries the parent key');
     is_deeply($dbh->prepared->[1]->params, [201, 1], 'parent value is bound');
 };
@@ -153,7 +153,7 @@ subtest 'explicit scope_field still produces a single parent condition' => sub {
     );
     $engine->execute_graph(graph_with_child($child, scope_field => 'work_order_id'));
     is($dbh->prepared->[1]->sql,
-        'DELETE FROM "work_order_steps" WHERE ("id" = $1) AND ("work_order_id" = $2)',
+        'DELETE FROM work_order_steps WHERE (id = $1) AND (work_order_id = $2)',
         'opt-in scope_field is not duplicated');
 };
 
@@ -185,7 +185,7 @@ subtest 'upsert child conflict target must include the parent key' => sub {
     );
     is(code_of(sub { $engine->execute_graph(graph_with_child($inside)) }), 'ok',
         'conflict target including the parent key is accepted');
-    like($dbh->prepared->[1]->sql, qr/ON CONFLICT \("work_order_id", "position"\)/, 'conflict is parent-scoped');
+    like($dbh->prepared->[1]->sql, qr/ON CONFLICT \(work_order_id, "position"\)/, 'conflict is parent-scoped');
     ($dbh, $engine) = engine();
     my $undeclared = $inside->with_metadata({conflict_target => [qw(work_order_id instruction)],
         upsert_update_fields => ['instruction']});
@@ -201,7 +201,7 @@ subtest 'insert child still receives the parent key by assignment' => sub {
         assignments => {position => 1, instruction => 'new'},
     );
     is(code_of(sub { $engine->execute_graph(graph_with_child($child)) }), 'ok', 'graph executes');
-    like($dbh->prepared->[1]->sql, qr/INSERT INTO "work_order_steps" \(.*"work_order_id".*\)/, 'parent key is inserted');
+    like($dbh->prepared->[1]->sql, qr/INSERT INTO work_order_steps \(.*\bwork_order_id\b.*\)/, 'parent key is inserted');
 };
 
 subtest 'strict engine refuses relationships without a nested domain' => sub {

@@ -145,10 +145,10 @@ like $CoDomainTest::Adapter::LAST_STATEMENT->sql,
     qr/TO_TSQUERY\('simple', \$\d+\)/,
     'prefix lookup uses the governed PostgreSQL text-search expression';
 like $CoDomainTest::Adapter::LAST_STATEMENT->sql,
-    qr/TS_RANK.*DESC.*"s0"\."party_name" ASC/s,
+    qr/TS_RANK.*DESC.*\bs0\.party_name ASC/s,
     'search rank precedes the co-domain named ordering';
 like $CoDomainTest::Adapter::LAST_STATEMENT->sql,
-    qr/"s0"\."account_id" IN .*"s0"\."id" IN/s,
+    qr/\bs0\.account_id IN .*\bs0\.id IN/s,
     'target tenant scope and selection-derived scope are both enforced';
 is_deeply $CoDomainTest::Adapter::LAST_STATEMENT->params,
     [1001, 1002, 'active', 501, 777, 'north:* & arc:*', 'north:* & arc:*'],

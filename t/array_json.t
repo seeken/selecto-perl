@@ -52,7 +52,7 @@ my %sql = (
 );
 for my $kind (sort keys %sql) {
     my $statement = $engine->compile($engine->query->select('id')->where($x->$kind('tags', ['a', 'b'])));
-    like($statement->sql, qr/"tags" \Q$sql{$kind}\E CAST\(ARRAY\[\$1, \$2\] AS TEXT\[\]\)/,
+    like($statement->sql, qr/\btags \Q$sql{$kind}\E CAST\(ARRAY\[\$1, \$2\] AS TEXT\[\]\)/,
         "$kind binds each value and casts to the declared element type");
     is_deeply($statement->params, ['a', 'b'], "$kind values are parameters");
 }
@@ -61,7 +61,7 @@ like($engine->compile($engine->query->select('id')->where($x->array_overlap('sco
 
 my $contains = $engine->compile($engine->query->select('id')
     ->where($x->json_contains('metadata', {power => 'three_phase'})));
-like($contains->sql, qr/CAST\("s0"\."metadata" AS JSONB\) @> CAST\(\$1 AS JSONB\)/,
+like($contains->sql, qr/CAST\(s0\.metadata AS JSONB\) @> CAST\(\$1 AS JSONB\)/,
     'json_contains binds the document');
 is_deeply($contains->params, ['{"power":"three_phase"}'], 'the document is canonical JSON text');
 
@@ -89,10 +89,10 @@ my $rows = $engine->compile($engine->query
     ->array_rowset('tags', 'tag_rows', ordinality => 'position')
     ->select('id', 'tag_rows.value', 'tag_rows.position')
     ->order_by('id', 'asc')->order_by('tag_rows.position', 'asc'));
-like($rows->sql, qr/CROSS JOIN LATERAL UNNEST\("s0"\."tags"\) WITH ORDINALITY AS "tag_rows" \("value", "position"\)/,
+like($rows->sql, qr/CROSS JOIN LATERAL UNNEST\(s0\.tags\) WITH ORDINALITY AS tag_rows \("value", "position"\)/,
     'array_rowset expands with ordinality');
 like($engine->compile($engine->query->array_rowset('tags', 'tag_rows', type => 'left')->select('tag_rows.value'))->sql,
-    qr/LEFT JOIN LATERAL UNNEST\("s0"\."tags"\) AS "tag_rows" \("value"\) ON TRUE/,
+    qr/LEFT JOIN LATERAL UNNEST\(s0\.tags\) AS tag_rows \("value"\) ON TRUE/,
     'a left rowset keeps rows with empty or NULL arrays');
 is(code_of(sub { $engine->compile($engine->query->array_rowset('tags', 'tag_rows')->select('tag_rows.position')) }),
     'unknown_field', 'the ordinality column exists only when requested');

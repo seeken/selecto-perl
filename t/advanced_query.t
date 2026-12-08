@@ -27,7 +27,7 @@ my $set_statement = $engine->compile(
 );
 like(
     $set_statement->sql,
-    qr/SELECT \* FROM \(SELECT .* WHERE .* = \$1 UNION ALL SELECT .* WHERE .* = \$2\) AS "__selecto_set_left_2" INTERSECT SELECT .* WHERE .* = \$3 ORDER BY 1 ASC LIMIT 10/,
+    qr/SELECT \* FROM \(SELECT .* WHERE .* = \$1 UNION ALL SELECT .* WHERE .* = \$2\) AS __selecto_set_left_2 INTERSECT SELECT .* WHERE .* = \$3 ORDER BY 1 ASC LIMIT 10/,
     'mixed set operations preserve builder order with outer ordering and pagination',
 );
 is_deeply($set_statement->params, [10, 20, 30],
@@ -94,13 +94,13 @@ my $window_statement = $engine->compile(
     ),
 );
 like($window_statement->sql,
-    qr/ROW_NUMBER\(\) OVER \(ORDER BY "s0"\."id" ASC\) AS "row_number"/,
+    qr/ROW_NUMBER\(\) OVER \(ORDER BY s0\.id ASC\) AS row_number\b/,
     'row-number windows compile from governed order fields');
 like($window_statement->sql,
-    qr/LAG\("s0"\."total", \$1\) OVER \(ORDER BY "s0"\."id" ASC\) AS "previous_total"/,
+    qr/LAG\(s0\.total, \$1\) OVER \(ORDER BY s0\.id ASC\) AS previous_total\b/,
     'window function scalar arguments remain parameters');
 like($window_statement->sql,
-    qr/SUM\("s0"\."total"\) OVER \(PARTITION BY "s0"\."person_id" ORDER BY "s0"\."id" ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\)/,
+    qr/SUM\(s0\.total\) OVER \(PARTITION BY s0\.person_id ORDER BY s0\.id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\)/,
     'partitioned framed aggregate windows compile portably');
 is_deeply($window_statement->params, [1], 'window offsets are not interpolated');
 ok($adapter->supports('window_functions'), 'PostgreSQL declares window support');
@@ -110,7 +110,7 @@ my $count_window = $engine->compile(
         Selecto::Expression->window('count', [], partition_by => ['person_id'])->as('partition_count'),
     ),
 );
-like($count_window->sql, qr/COUNT\(\*\) OVER \(PARTITION BY "s0"\."person_id"\)/,
+like($count_window->sql, qr/COUNT\(\*\) OVER \(PARTITION BY s0\.person_id\)/,
     'zero-argument window count emits portable COUNT star syntax');
 
 eval {
@@ -146,7 +146,7 @@ my $search_statement = $engine->compile(
             configuration => 'english', mode => 'websearch'), 'desc'),
 );
 like($search_statement->sql,
-    qr/TS_RANK\(TO_TSVECTOR\('english', COALESCE\(CAST\("j_person"\."name" AS TEXT\), ''\)\), WEBSEARCH_TO_TSQUERY\('english', \$1\)\)/,
+    qr/TS_RANK\(TO_TSVECTOR\('english', COALESCE\(CAST\(j_person\."name" AS TEXT\), ''\)\), WEBSEARCH_TO_TSQUERY\('english', \$1\)\)/,
     'PostgreSQL full-text ranking uses only governed fields and allowlisted functions');
 like($search_statement->sql,
     qr/TO_TSVECTOR\('english'.*\) @@ WEBSEARCH_TO_TSQUERY\('english', \$2\)/,
@@ -209,10 +209,10 @@ my $cte_query = $advanced_engine->query
     ->select('id', 'recent_events.kind');
 my $cte_statement = $advanced_engine->compile($cte_query);
 like($cte_statement->sql,
-    qr/\AWITH "recent_events" \("order_id", "kind"\) AS \(SELECT .* FROM "order_events" AS "s0" WHERE "s0"\."kind" = \$1\) SELECT/,
+    qr/\AWITH recent_events \(order_id, kind\) AS \(SELECT .* FROM order_events AS s0 WHERE s0\.kind = \$1\) SELECT/,
     'a governed CTE compiles before the domain-owned root query');
 like($cte_statement->sql,
-    qr/LEFT JOIN "recent_events" AS "recent_events" ON "s0"\."id" = "recent_events"\."order_id"/,
+    qr/LEFT JOIN recent_events AS recent_events ON s0\.id = recent_events\.order_id\b/,
     'CTE output joins through an explicit governed key contract');
 is_deeply($cte_statement->params, ['status'], 'CTE parameters precede main-query parameters');
 ok($adapter->supports('cte'), 'PostgreSQL declares CTE support');
@@ -261,10 +261,10 @@ my $recursive_statement = $employee_engine->compile(
         )
         ->select('id', 'employee_tree.name'),
 );
-like($recursive_statement->sql, qr/\AWITH RECURSIVE "employee_tree"/,
+like($recursive_statement->sql, qr/\AWITH RECURSIVE employee_tree\b/,
     'recursive CTEs use the explicit recursive form');
 like($recursive_statement->sql,
-    qr/UNION ALL SELECT .* FROM "employees" AS "r_employee_tree" INNER JOIN "employee_tree" AS "p_employee_tree" ON "r_employee_tree"\."manager_id" = "p_employee_tree"\."id"/,
+    qr/UNION ALL SELECT .* FROM employees AS r_employee_tree INNER JOIN employee_tree AS p_employee_tree ON r_employee_tree\.manager_id = p_employee_tree\.id\b/,
     'recursive members join the prior CTE row through governed identifiers');
 ok($adapter->supports('recursive_cte'), 'PostgreSQL declares recursive CTE support');
 
@@ -290,9 +290,9 @@ my $lateral_statement = $advanced_engine->compile(
         ->where(Selecto::Expression->eq('id', 7)),
 );
 like($lateral_statement->sql,
-    qr/LEFT JOIN LATERAL \(SELECT .* FROM "order_events" AS "l_events" WHERE \("l_events"\."kind" = \$1\) AND \("l_events"\."order_id" = "s0"\."id"\)\) AS "events" \("order_id", "kind"\) ON TRUE/,
+    qr/LEFT JOIN LATERAL \(SELECT .* FROM order_events AS l_events WHERE \(l_events\.kind = \$1\) AND \(l_events\.order_id = s0\.id\)\) AS events \(order_id, kind\) ON TRUE/,
     'lateral subqueries correlate through explicit child-to-parent fields');
-like($lateral_statement->sql, qr/WHERE "s0"\."id" = \$2\z/,
+like($lateral_statement->sql, qr/WHERE s0\.id = \$2\z/,
     'lateral parameters retain textual order before the outer predicate');
 is_deeply($lateral_statement->params, ['status', 7],
     'lateral and outer values remain independently bound');
@@ -308,7 +308,7 @@ my $renamed_lateral = $advanced_engine->compile(
         ->select('id', 'events.event_kind'),
 );
 like($renamed_lateral->sql,
-    qr/INNER JOIN LATERAL \(SELECT .*\) AS "events" \("order_id", "event_kind"\) ON TRUE/,
+    qr/INNER JOIN LATERAL \(SELECT .*\) AS events \(order_id, event_kind\) ON TRUE/,
     'declared lateral output names rename the actual derived-table columns');
 my $lateral_copy_query = $advanced_engine->query
     ->lateral_join(
@@ -335,7 +335,7 @@ my $json_statement = $advanced_engine->compile(
         ->where(Selecto::Expression->eq('id', 9)),
 );
 like($json_statement->sql,
-    qr/LEFT JOIN LATERAL JSONB_TO_RECORDSET\(JSONB_PATH_QUERY_ARRAY\("s0"\."payload"::jsonb, \$1::jsonpath\)\) AS "items" \("quantity" BIGINT, "sku" TEXT\) ON TRUE/,
+    qr/LEFT JOIN LATERAL JSONB_TO_RECORDSET\(JSONB_PATH_QUERY_ARRAY\(s0\.payload::jsonb, \$1::jsonpath\)\) AS items \(quantity BIGINT, sku TEXT\) ON TRUE/,
     'JSON rowsets expose declared typed columns through a lateral source');
 is_deeply($json_statement->params, [$json_path, 9],
     'JSON paths and outer predicates are bound in SQL order');

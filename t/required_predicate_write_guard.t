@@ -191,11 +191,11 @@ sub run_suite {
         is($engine->execute_write(delete_id(3))->affected_rows, 1, 'a delete inside the predicate applies');
 
         my $preview = $engine->preview_write(update_id(2));
-        like($preview->{sql}, qr/WHERE .*"id" = $MARK.*"region" = $MARK/s, 'the previewed statement carries the predicate');
+        like($preview->{sql}, qr/WHERE .*\bid = $MARK.*\bregion = $MARK/s, 'the previewed statement carries the predicate');
         is_deeply($preview->{params}, ['changed', 2, 'west'], 'the predicate value is bound');
 
         my $governed = $engine->governed_write(update_id(2));
-        is(scalar(() = $engine->preview_write($governed)->{sql} =~ /"region"/g), 1,
+        is(scalar(() = $engine->preview_write($governed)->{sql} =~ /\bregion\b/g), 1,
             'governing an already governed command does not repeat the predicate');
         my $restated = $engine->governed_write(command(operation => 'update', assignments => {title => 'x'},
             predicate => $E->eq('id', 1), scope_predicate => $engine->domain->required_predicate));
@@ -315,7 +315,7 @@ sub run_suite {
         is(code_of(sub { $engine->execute_write(update_id(3)) }), 'cardinality_mismatch',
             'a row in the predicate but another tenant is not matched');
         is_deeply([map { title_of($dbh, $_) } 2 .. 4], ['e1', 'w2', 'e2'], 'rows outside either boundary are untouched');
-        like($engine->preview_write(update_id(1))->{sql}, qr/"site_id" = $MARK.*"region" = $MARK/s,
+        like($engine->preview_write(update_id(1))->{sql}, qr/\bsite_id = $MARK.*\bregion = $MARK/s,
             'the statement carries both conditions');
 
         is($engine->execute_write(insert_row(id => 20, region => 'west', title => 'scoped'))->affected_rows, 1,
@@ -350,7 +350,7 @@ sub run_suite {
         my $resolver = sub { 'enabled' };
         my $outside = $engine->plan_action({action => 'close', target => 2});
         my $preview = $engine->preview_action($outside, resolver => $resolver);
-        like($preview->{statement}{sql}, qr/"region" = $MARK/, 'the action preview shows the guarded statement');
+        like($preview->{statement}{sql}, qr/\bregion = $MARK/, 'the action preview shows the guarded statement');
         is_deeply([grep { defined && $_ eq 'west' } @{$preview->{statement}{params}}], ['west'],
             'the preview binds the predicate value');
         is(code_of(sub { $engine->execute_action($outside, resolver => $resolver) }), 'cardinality_mismatch',
@@ -378,7 +378,7 @@ sub run_suite {
 
         my $command = $handler->write_command($engine, $update->(1));
         ok(!defined($command->scope_predicate), 'the handler leaves the predicate to the engine');
-        is(scalar(() = $engine->preview_write($command)->{sql} =~ /"region"/g), 1,
+        is(scalar(() = $engine->preview_write($command)->{sql} =~ /\bregion\b/g), 1,
             'the governed API command carries the predicate exactly once');
 
         # Capture what the adapter receives from an API write.

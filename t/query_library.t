@@ -119,11 +119,11 @@ like "$@", qr/Active project allows only one choice/,
 my $query = $engine->apply_view($engine->query, 'active_projects', {minimum => '3'});
 my $statement = $engine->compile($query);
 
-like $statement->sql, qr/SELECT "s0"\."id", "s0"\."name", "s0"\."status", "s0"\."priority"/,
+like $statement->sql, qr/SELECT s0\.id, s0\."name", s0\.status, s0\.priority\b/,
     'named projections compose into governed selections';
-like $statement->sql, qr/\("s0"\."status" = \$1\) AND \("s0"\."priority" >= \$2\)/,
+like $statement->sql, qr/\(s0\.status = \$1\) AND \(s0\.priority >= \$2\)/,
     'named segments compose into a bound predicate';
-like $statement->sql, qr/ORDER BY "s0"\."priority" DESC, "s0"\."id" ASC/,
+like $statement->sql, qr/ORDER BY s0\.priority DESC, s0\.id ASC/,
     'named ordering replaces optional query ordering';
 is_deeply $statement->params, ['active', 3], 'segment values remain bound parameters';
 is_deeply $query->applied_query_library, {
@@ -178,7 +178,7 @@ my $matching_fields = $engine->apply_segment(
     $engine->query->select('id'), 'matching_fields',
 );
 my $matching_fields_statement = $engine->compile($matching_fields);
-like $matching_fields_statement->sql, qr/"s0"\."id" = "s0"\."priority"/,
+like $matching_fields_statement->sql, qr/\bs0\.id = s0\.priority\b/,
     'segment filters may compare two declared fields without treating the right side as a literal';
 is_deeply $matching_fields_statement->params, [],
     'field-to-field segment comparisons do not create bound values';
@@ -187,7 +187,7 @@ my $status_list = $engine->apply_segment(
     $engine->query->select('id'), 'status_list', {codes => 'active, review'},
 );
 my $status_list_statement = $engine->compile($status_list);
-like $status_list_statement->sql, qr/"s0"\."status" IN \(\$1, \$2\)/,
+like $status_list_statement->sql, qr/\bs0\.status IN \(\$1, \$2\)/,
     'csv_in expands a scalar query-library parameter into a governed membership filter';
 is_deeply $status_list_statement->params, [qw(active review)],
     'csv_in trims and binds each member independently';
@@ -195,7 +195,7 @@ is_deeply $status_list_statement->params, [qw(active review)],
 my $empty_prefix = $engine->apply_segment(
     $engine->query->select('id'), 'name_prefix', {value => ''},
 );
-like $engine->compile($empty_prefix)->sql, qr/"s0"\."name" LIKE \$1 ESCAPE '!'/,
+like $engine->compile($empty_prefix)->sql, qr/\bs0\."name" LIKE \$1 ESCAPE '!'/,
     'empty prefix keeps the governed string predicate';
 is_deeply $engine->compile($empty_prefix)->params, ['%'],
     'empty prefix matches all non-null names';

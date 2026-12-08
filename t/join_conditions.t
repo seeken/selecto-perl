@@ -121,7 +121,7 @@ for my $backend (@backends) {
             is_deeply($rows->($lateral), [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef]],
                 'a lateral lookup applies the conditions in its WHERE');
             like($lateral->compile($lateral->query->select('id', 'price.amount'))->{sql},
-                qr/LATERAL \(SELECT \* FROM "jc_prices" AS "__selecto_lookup_\w+" WHERE [^)]*"ordered_on" >= /,
+                qr/LATERAL \(SELECT \* FROM jc_prices AS "__selecto_lookup_\w+" WHERE [^)]*\bordered_on >= /,
                 'inside the lateral WHERE');
         }
         $dbh->do($_) for 'DROP TABLE jc_orders', 'DROP TABLE jc_prices';
@@ -132,9 +132,9 @@ subtest 'SQL follows the key equality' => sub {
     my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain()),
         adapter => Selecto->adapter(sqlite => (dbh => DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1}))));
     my $sql = $engine->compile($engine->query->select('id', 'price.amount'))->{sql};
-    my $on = 'ON "s0"."product_id" = "j_price"."product_id" AND "s0"."ordered_on" >= "j_price"."valid_from"'
-        . ' AND ("j_price"."valid_to" IS NULL OR "s0"."ordered_on" < "j_price"."valid_to")'
-        . ' AND "s0"."tenant_id" = "j_price"."tenant_id"';
+    my $on = 'ON s0.product_id = j_price.product_id AND s0.ordered_on >= j_price.valid_from'
+        . ' AND (j_price.valid_to IS NULL OR s0.ordered_on < j_price.valid_to)'
+        . ' AND s0.tenant_id = j_price.tenant_id';
     ok(index($sql, $on) >= 0, 'conditions follow the key equality, the open bound as an IS NULL alternative')
         or diag $sql;
     my $text = Selecto::Engine->new(adapter => Selecto::MySQL->new(dbh => TestSelecto::DBH->new),

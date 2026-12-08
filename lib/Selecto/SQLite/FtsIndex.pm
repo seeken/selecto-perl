@@ -74,7 +74,7 @@ sub compile {
       : $placeholder;
     my $restriction = '{' . join( ' ', @names ) . '}:(';
     my $match       = "('$restriction' || $query || ')')";
-    my $table       = $adapter->quote_identifier( $index->{table} );
+    my $table       = $adapter->_sql_name( $index->{table} );
     my $hidden      = "$table.$table";
     my $owner_key =
       $adapter->_qualified( $adapter->_root_alias, $index->{key} );

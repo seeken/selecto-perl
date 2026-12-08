@@ -79,9 +79,9 @@ sub _reserve_row_revision {
 
     # A host may have opened a deferred transaction. Acquire its write
     # reservation before the revision read, without touching any row.
-    my $table   = $self->quote_identifier( $command->relation );
+    my $table   = $self->_sql_name( $command->relation );
     my $primary = $command->metadata->{__selecto_primary_key};
-    my $column  = $self->quote_identifier(
+    my $column  = $self->_sql_name(
         ref($primary) eq 'ARRAY' ? $primary->[0] : $primary );
     my $ok = eval {
         defined( $self->dbh->do("UPDATE $table SET $column = $column WHERE 0") )
@@ -215,10 +215,10 @@ sub bounded_result_statement {
           && !ref($name)
           && length($name)
           && !$seen{$name}++;
-        my $column = 'selecto_bounded.' . $self->quote_identifier($name);
+        my $column = 'selecto_bounded.' . $self->_sql_name($name);
         my $large  = "length(CAST($column AS BLOB)) > " . int($cap);
         push @values, "CASE WHEN $large THEN NULL ELSE $column END AS "
-          . $self->quote_identifier($name);
+          . $self->_sql_name($name);
         push @overflow, "($large)";
     }
     Selecto::Error->throw( 'invalid_query', 'bounded results need columns' )
@@ -245,6 +245,9 @@ sub bounded_result_statement {
         adapter_name => $self->name
     );
 }
+
+# Plain names are written bare; see Selecto::SQL::_plain_or_quoted_name.
+sub _sql_name { return Selecto::SQL::_plain_or_quoted_name(@_); }
 
 sub placeholder {
     my ( $self, $index ) = @_;
@@ -361,7 +364,7 @@ sub insert_admission_storage {
         $storage{$field} = {
             cast => $cast,
             $type eq 'string'
-            ? ( collation => $self->quote_identifier($collation) )
+            ? ( collation => $self->_sql_name($collation) )
             : ()
         };
     }
@@ -1150,7 +1153,7 @@ sub _compile_json_rowset_join {
         $keyword
       . ' JSON_EACH('
       . $array . ') AS '
-      . $self->quote_identifier( $spec->{name} ) . ' ON '
+      . $self->_sql_name( $spec->{name} ) . ' ON '
       . $self->_qualified( $spec->{name}, 'type' )
       . q{ = 'object'};
 }
@@ -1168,7 +1171,7 @@ sub _compile_array_rowset_join {
         ( $spec->{type} eq 'left' ? 'LEFT JOIN' : 'CROSS JOIN' )
       . ' JSON_EACH('
       . $array . ') AS '
-      . $self->quote_identifier( $spec->{name} )
+      . $self->_sql_name( $spec->{name} )
       . ( $spec->{type} eq 'left' ? ' ON TRUE' : '' );
 }
 
@@ -1392,7 +1395,7 @@ sub _compile_text_search {
         Selecto::Error->throw( 'invalid_query',
             'SQLite text search mode is unavailable' );
     }
-    my $table = $self->quote_identifier( $domain->table );
+    my $table = $self->_sql_name( $domain->table );
     return "BM25($table)" if $expression->kind eq 'text_rank';
     if ($prefix) {
         push @$params, $query;
@@ -1858,9 +1861,10 @@ Selecto::SQLite - SQLite adapter
 
 =head1 DESCRIPTION
 
-Registered as C<sqlite>; needs L<DBD::SQLite> 1.64 or newer. It uses
-double-quoted identifiers and C<?> parameters. Features depend on the SQLite
-library version, which the adapter checks once per feature:
+Registered as C<sqlite>; needs L<DBD::SQLite> 1.64 or newer. It writes a
+plain name (lowercase letters, digits and underscores, not a keyword) bare,
+double-quotes every other name, and uses C<?> parameters. Features depend on
+the SQLite library version, which the adapter checks once per feature:
 
 =over 4
 

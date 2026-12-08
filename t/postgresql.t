@@ -64,7 +64,7 @@ my $domain = Selecto::Domain->new(
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 my $locked = $engine->query->select('id')
     ->where(Selecto::Expression->eq('id', 1))->limit(1)->for_share;
-like($engine->compile($locked)->sql, qr/ LIMIT 1 FOR SHARE OF "s0"\z/,
+like($engine->compile($locked)->sql, qr/ LIMIT 1 FOR SHARE OF s0\z/,
     'a governed PostgreSQL membership query locks only its root rows');
 unlike($engine->compile($locked->count_query)->sql, qr/FOR SHARE/,
     'a derived count drops the row lock');

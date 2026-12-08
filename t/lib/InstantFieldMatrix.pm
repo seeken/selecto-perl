@@ -64,7 +64,7 @@ sub between_cases {
 # comparison compiler; it also preserves main's authored computed semantics.
 sub rendered_operand {
     my ($backend, $field, $zone, $params) = @_;
-    my $quote = $backend =~ /mysql|mariadb/ ? '`' : '"';
+    my $quote = $backend =~ /mysql|mariadb/ ? '`' : '';    # the others write plain names bare
     my $column = sub { "$quote" . 's0' . "$quote.$quote$_[0]$quote" };
     my $param = sub { push @$params, $zone; return $backend =~ /postgresql|duckdb/ ? '$' . scalar(@$params) : '?' };
     if (ref($field)) {
