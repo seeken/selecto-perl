@@ -150,14 +150,16 @@ Revision history for Selecto
       protect while it reads the rows: the root table for every nested
       insert (even an empty list), a child table when rows are sent to it.
       That means a table with a trigger, a generated column or a rewrite
-      rule; a partitioned table, or one that inherits or is inherited from;
-      and a table referenced by a foreign key whose action is not NO ACTION
-      or RESTRICT. The last includes the child's own foreign key to the
-      root with ON DELETE CASCADE or ON UPDATE CASCADE, the usual way to
-      declare an owned child table: such a root cannot take a nested insert
-      at all today, though its scalar insert is accepted. It also includes
-      a third table referencing the root or the child with ON DELETE SET
-      NULL or CASCADE. (On SQLite a trigger or a generated column refuses
+      rule, a partitioned table, or one that inherits or is inherited from.
+      A foreign key that references the root or a child table with
+      CASCADE, SET NULL or SET DEFAULT (ON DELETE or ON UPDATE) does not
+      refuse a nested insert, or an execute_graph whose every node is an
+      insert and that has no owned sets: PostgreSQL runs those actions only
+      for a delete or a key update. (Until now such a graph was refused
+      under stored or collection rules.) It still refuses, as before, a
+      graph with any other node or an owned set, and a scalar or batch
+      insert under candidate, transaction or evidence rules.
+      (On SQLite a trigger or a generated column refuses
       the scalar insert as well.) Core graph update, upsert and delete
       nodes are checked in full, as before. On SQLite the core's graph
       budget (10000 lowered nodes, 131072 bytes) refuses some nested

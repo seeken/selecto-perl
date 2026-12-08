@@ -30,23 +30,32 @@ sub lock_relation {
     return $table;
 }
 
+# insert_only => 1 says that the whole transaction unit being admitted only
+# inserts new rows (Selecto::WriteRules::_insert_only_graph). PostgreSQL runs
+# a referential action (CASCADE, SET NULL, SET DEFAULT) only for a DELETE or
+# a key UPDATE of the referenced table, so such a unit cannot fire one and an
+# incoming foreign key's action is not a reason to refuse. Every other
+# condition stays: triggers, rewrite rules, generated columns and inheritance
+# act on an INSERT too.
 sub storage {
-    my ($class, $adapter, $command, $types) = @_;
+    my ($class, $adapter, $command, $types, %options) = @_;
     _pending() unless $adapter->_transaction_open;
     my $table = $class->lock_relation($adapter, $command->relation);
     my $dbh = $adapter->dbh;
-    my ($safe) = $dbh->selectrow_array(q{
+    my $actions = $options{insert_only} ? '' : q{
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint f WHERE f.confrelid=c.oid AND f.contype='f' AND (f.confupdtype NOT IN ('a','r') OR f.confdeltype NOT IN ('a','r')))};
+    my ($safe) = $dbh->selectrow_array(qq{
         SELECT c.relkind = 'r'
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid)
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r WHERE r.ev_class=c.oid)
-          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated<>'')
-          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint f WHERE f.confrelid=c.oid AND f.contype='f' AND (f.confupdtype NOT IN ('a','r') OR f.confdeltype NOT IN ('a','r')))
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated<>'')$actions
         FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass(CAST(? AS pg_catalog.text))
     }, undef, $table);
     _pending() unless $safe;
     my $storage = $adapter->insert_admission_storage($command, $types);
-    $CHECKED{$types} = { adapter => $adapter, relation => $command->relation, storage => $storage }
+    $CHECKED{$types} = { adapter => $adapter, relation => $command->relation, storage => $storage,
+        insert_only => $options{insert_only} ? 1 : 0 }
       if ref($types) eq 'HASH';
     return $storage;
 }
@@ -56,16 +65,17 @@ sub storage {
 # per relation: two rows of one graph can share a table (a tree) and check
 # different fields, and each row's rules must see its own fields as stored.
 sub project {
-    my ($class, $adapter, $command, $values, $types) = @_;
+    my ($class, $adapter, $command, $values, $types, %options) = @_;
     Selecto::Error->throw('required_data_rule_pending',
         'rule projection requires the row\'s checked storage types')
         unless ref($types) eq 'HASH';
     my $checked = $CHECKED{$types};
     my $storage = $checked && $checked->{adapter} == $adapter
       && $checked->{relation} eq $command->relation
+      && ( !$checked->{insert_only} || $options{insert_only} )
       && $adapter->_transaction_open
       ? $checked->{storage}
-      : $class->storage($adapter, $command, $types);
+      : $class->storage($adapter, $command, $types, %options);
     my %projected = %$values;
     my @casts = grep {
         exists $values->{$_} && defined $values->{$_}

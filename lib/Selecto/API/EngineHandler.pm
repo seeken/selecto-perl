@@ -4129,14 +4129,6 @@ is refused when that table:
 
 =item * has any trigger;
 
-=item * is referenced by a foreign key with an action other than C<NO ACTION>
-or C<RESTRICT>. This includes the child's own foreign key to the root with
-C<ON DELETE CASCADE> or C<ON UPDATE CASCADE>, the usual way to declare an
-owned child table. A root with such a child is refused for every nested
-insert today, though a scalar insert into it, and one without the
-relationship's key, are accepted. A third table that references the root or
-the child with C<ON DELETE SET NULL> or C<CASCADE> counts too;
-
 =item * has a generated column;
 
 =item * is partitioned, inherits from another table or is inherited from;
@@ -4152,6 +4144,17 @@ C<TRUNCATE> or C<MAINTAIN> on it; a role with only C<SELECT> and C<INSERT>
 is refused.
 
 =back
+
+A foreign key that references the root or a child table with C<CASCADE>,
+C<SET NULL> or C<SET DEFAULT> (C<ON DELETE> or C<ON UPDATE>), such as the
+child's own key to the root, does not refuse a nested insert: PostgreSQL runs
+those actions only when a referenced row is deleted or its key is updated,
+and a nested insert only inserts. The same holds for a core graph
+(L<Selecto::Engine/execute_graph>) whose every node is an insert and that has
+no owned sets. A table so referenced is still refused, on PostgreSQL, when
+its row is checked for stored rules in a graph with any other node (update,
+upsert, delete, read anchor) or an owned set, and in a scalar or batch insert
+under candidate, transaction or evidence rules.
 
 On SQLite a trigger or a generated column refuses the scalar insert as well.
 

@@ -182,6 +182,7 @@ t/api_nested_projection_live.t
 t/api_nested_fuzz_live.t
 t/api_nested_tree.t
 t/api_nested_tree_live.t
+t/api_nested_cascade_live.t
 t/api_readonly_source.t
 t/api_readonly_source_live.t
 t/array_json.t

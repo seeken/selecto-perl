@@ -1351,9 +1351,9 @@ sub rule_lock_relation {
 sub rule_candidate_storage {
     return Selecto::DieScope::selecto(\&rule_candidate_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
       if $SIG{__DIE__};
-    my ($self, $command, $types) = @_;
+    my ($self, $command, $types, %options) = @_;
     require Selecto::PostgreSQL::RuleCandidates;
-    Selecto::PostgreSQL::RuleCandidates->storage($self, $command, $types);
+    Selecto::PostgreSQL::RuleCandidates->storage($self, $command, $types, %options);
 }
 
 sub rule_project_subject {

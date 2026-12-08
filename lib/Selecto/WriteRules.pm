@@ -244,8 +244,10 @@ sub rows {
 # Returns the declared types it checked: this row's rules are projected
 # through exactly these (_stored_values), never through another row's,
 # even when that row is stored in the same table.
+# $insert_only is the whole graph's answer (_insert_only_graph), never this
+# row's own.
 sub _check_storage {
-    my ( $engine, $command, $bound_fields, $read ) = @_;
+    my ( $engine, $command, $bound_fields, $read, $insert_only ) = @_;
     return {} unless $engine->adapter->name eq 'sqlite' || $engine->adapter->name eq 'postgresql';
     if ($engine->adapter->name eq 'postgresql'
         && __PACKAGE__->has_stored_rules($engine->domain, $command->operation)) {
@@ -276,7 +278,8 @@ sub _check_storage {
     my %types = map { ( $_ => lc( $engine->domain->fields->{$_} ) ) }
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;
     my $ok = eval {
-        $engine->adapter->rule_candidate_storage($command, \%types)
+        $engine->adapter->rule_candidate_storage($command, \%types,
+            insert_only => $insert_only ? 1 : 0)
           if $engine->adapter->can('rule_candidate_storage');
         $engine->adapter->insert_admission_storage( $command, \%types,
             for_rules => 1 );
@@ -693,7 +696,8 @@ sub _stored_values {
             _pending('rule projection requires the row\'s checked storage types')
               unless ref( $options{types} ) eq 'HASH';
             $subject = $engine->adapter->rule_project_subject( $command,
-                $subject, $options{types} );
+                $subject, $options{types},
+                insert_only => $options{insert_only} ? 1 : 0 );
         }
         return $subject;
     };
@@ -744,14 +748,16 @@ sub _normalize {
           if $options{reference_only}
           || !grep { exists( $types->{$_} ) } keys %$subject;
         my ($stored) = $class->_stored_values( $engine, $command, $values,
-            native_projection => 1, read => $read, types => $options{types} );
+            native_projection => 1, read => $read, types => $options{types},
+            insert_only => $options{insert_only} );
         return ( $command, $stored );
     }
     my $before = Selecto::DataRules::_copy_plain( $values, $engine->limits,
         'evaluation_limit', 'rule subject' );
     ($values) = $class->_stored_values( $engine, $command, $values,
         native_projection => 1, authoritative_transaction => 1,
-        read => $read, types => $options{types} );
+        read => $read, types => $options{types},
+        insert_only => $options{insert_only} );
 
     # A read anchor writes nothing: its rules are checked on its stored row,
     # and its command stays the one empty update it was.
@@ -759,7 +765,8 @@ sub _normalize {
     my $normalized = $class->_normalized_command( $engine, $command,
         $before, $values );
     my $assignments = $normalized->assignments;
-    _check_storage( $engine, $normalized, undef, $read )
+    _check_storage( $engine, $normalized, undef, $read,
+        $options{insert_only} )
       unless $normalized->operation eq 'update' && !keys %$assignments;
     return ( $normalized, $values );
 }
@@ -945,6 +952,22 @@ sub _graph_read_set {
     return \%read;
 }
 
+# Whether every statement this graph will run inserts a new row: each node,
+# at any depth, is a plain insert (not an upsert, whichever branch it would
+# take; a read anchor is an update by construction, Selecto::Write::Graph),
+# and no owned set will delete omitted rows.
+# Answered once for the whole graph before any node is checked, because one
+# update or delete anywhere can fire a referential action into the table of
+# a node that only inserts. (A scalar write or batch member whose rules read a
+# collection is admitted as a one-node graph too, but only after _govern has
+# made the full storage check, referential actions included.)
+sub _insert_only_graph {
+    my ($graph) = @_;
+    return 0 if @{ $graph->owned_sets };
+    return 0 if grep { $_->{command}->operation ne 'insert' } @{ $graph->nodes };
+    return 1;
+}
+
 sub admit_graph {
     my ( $class, @args ) = @_;
     return $class->_with_stored_failure_deferral(
@@ -953,6 +976,7 @@ sub admit_graph {
 
 sub _admit_graph {
     my ( $class, $root, $graph, $contexts ) = @_;
+    my $insert_only = _insert_only_graph($graph);
     local $HYDRATION = $HYDRATION // { loaded => 0 };
     my @nodes = @{ $graph->nodes };
     my %nodes = map { ( $_->{id} => $_ ) } @nodes;
@@ -1036,7 +1060,8 @@ sub _admit_graph {
         my $types = {};
         $types = _at_graph_node( $id, sub {
             _check_storage( $engine, $command,
-                [ map { $_->{field} } @{ $node->{bindings} } ], $read );
+                [ map { $_->{field} } @{ $node->{bindings} } ], $read,
+                $insert_only );
         } ) // {} unless $node->{reference_only};
         my $candidate_command = $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command;
         if ($command->operation eq 'upsert' && @{$node->{bindings}} && !defined($owner)) {
@@ -1230,7 +1255,8 @@ sub _admit_graph {
         my ( $normalized, $result ) = _at_graph_node( $id, sub {
             $class->_normalize( $engine, $command, $candidate,
                 $contexts->{$id}{rule_input}, read => $read, types => $types,
-                reference_only => $node->{reference_only} );
+                reference_only => $node->{reference_only},
+                insert_only => $insert_only );
         } );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}
