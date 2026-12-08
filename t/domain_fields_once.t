@@ -76,10 +76,35 @@ subtest 'only within a parse, and never while a check collects' => sub {
     Selecto::Domain::_canonical_fields($relation);
     $relation->{columns}{name}{type} = 'integer';
     is Selecto::Domain::_canonical_fields($relation)->{name}, 'integer', 'outside a parse nothing is remembered';
+
+    # Watch the memo from inside: how many relations it holds after each
+    # call, split by whether a check was collecting at the time.
+    my %held = ( parse => 0, check => 0 );
+    my $real = \&Selecto::Domain::_canonical_fields;
+    no warnings 'redefine';
+    local *Selecto::Domain::_canonical_fields = sub {
+        my $fields = $real->(@_);
+        my $kind   = Selecto::Validation::Collector->current ? 'check' : 'parse';
+        my $count  = keys %{ $Selecto::Domain::FIELDS // {} };
+        $held{$kind} = $count if $count > $held{$kind};
+        return $fields;
+    };
+
+    Selecto::Domain->parse( contract() );
+    ok $held{parse}, 'a parse remembers relations while it runs';
+    ok !defined($Selecto::Domain::FIELDS), 'and forgets them when it returns';
+
+    my $broken = contract();
+    $broken->{schemas}{order}{fields} = [ 'id', 'attendee_id', 'total', 'gone' ];
+    ok !eval { Selecto::Domain->parse($broken); 1 }, 'a parse of a broken document dies';
+    ok !defined($Selecto::Domain::FIELDS), 'and forgets what it remembered';
+
     my $document = contract();
     $document->{schemas}{attendee}{fields} = [ 'id', 'event_id', 'name', 'active', 'missing' ];
     $document->{schemas}{order}{fields}    = [ 'id', 'attendee_id', 'total', 'gone' ];
     my $report = Selecto::Domain->check($document);
+    is $held{check}, 0, 'a check remembers nothing while it collects';
+    ok !defined($Selecto::Domain::FIELDS), 'and leaves no memo behind';
     my @missing = map { join '.', @{ $_->{path} } } grep { $_->{path}[-1] =~ /\A(?:missing|gone)\z/ } @{ $report->{errors} };
     is_deeply [ sort @missing ], [ 'schemas.attendee.columns.missing', 'schemas.order.columns.gone' ],
       'a check still reports each relation';
