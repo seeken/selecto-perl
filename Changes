@@ -1,6 +1,11 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Selecto::API::Spa accepts the display format "plain" on a column or a
+      field setting. An Explorer shows such a number as stored, with no
+      grouping separators and no rounding, which suits an order number or
+      another identifier. Before, the request was refused with invalid_query
+      (422). The format is presentation only and does not reach SQL.
     - Fixed: on MySQL and MariaDB a write checked against a revision column
       (writes.row_revision with a column) that lost to another writer who
       committed after the write's transaction had begun reading was not

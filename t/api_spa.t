@@ -89,6 +89,12 @@ subtest 'Detail' => sub {
         {'source.name' => 'Pear', 'source.height' => 4, 'source.name~2' => 'Pear'}], 'second page by height';
     is_deeply $response->{json}{page}, {number => 2, size => 2, totalRows => 6}, 'total count';
 
+    my $plain = post(request('detail', {selected => ['source.height'], columns => [{field => 'source.height', format => 'plain'}]}));
+    is $plain->{status}, 200, 'the plain format is accepted';
+    is $plain->{json}{columns}[0]{format}, 'plain', 'and reaches the result column';
+    is post(request('detail', {selected => ['source.height'], columns => [{field => 'source.height', format => 'ungrouped'}]}))->{status},
+        422, 'a format the host does not know is refused';
+
     my $filtered = post(request('detail', {selected => ['source.id']}, filters => {conjunction => 'and', items => [
         {field => 'grove.name', operator => 'in', value => ['North', 'South']},
         {conjunction => 'or', items => [

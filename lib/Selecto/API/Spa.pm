@@ -42,7 +42,7 @@ my %DEFAULT_LIMITS = (
     page_size    => 500,
     groups       => 1000,
 );
-my %FORMATS = map { $_ => 1 } qw(number percent date_short date_medium date_long
+my %FORMATS = map { $_ => 1 } qw(number plain percent date_short date_medium date_long
   datetime_short datetime_medium time_short time_medium yes_no);
 my %FUNCTION_LABEL = (
     count          => 'Count',
