@@ -53,7 +53,7 @@ for my $backend (TestSavedViews->backends) {
                 local *{"${adapter_class}::_execute_statement"} = sub {
                     my ($adapter, $sth) = @_;
                     $attempt_b->() if $kind eq 'column' && refaddr($adapter) == refaddr($ea->adapter)
-                        && !defined($b_result) && $sth->{Statement} =~ /\AUPDATE /;
+                        && !defined($b_result) && $sth->{Statement} =~ /(?:\A| FOR )UPDATE /;   # MariaDB prefixes SET STATEMENT ... FOR
                     return $execute->(@_);
                 };
                 $a_result = outcome { $ea->execute_write($command->('writer A', $ta)) };
@@ -64,12 +64,44 @@ for my $backend (TestSavedViews->backends) {
                 is($read->($eb), $read->($ea), 'both connections observe the committed winner');
                 is($b->selectrow_array('SELECT name FROM sv_race WHERE id=1'), 'writer B', 'B\'s committed update survives');
             } else {
-                like($b_result, qr/\A(?:query_error|required_data_rule_pending)\z/, 'B is refused while A holds the write or row lock');
+                like($b_result, qr/\A(?:query_error|required_data_rule_pending|database_lock_timeout)\z/, 'B is refused while A holds the write or row lock');
                 is($a_result, 'ok', 'A commits under its lock');
                 is(outcome { $eb->execute_write($command->('writer B', $tb)) }, 'stale_revision', 'B retries after commit and its old token is stale');
                 is($b->selectrow_array('SELECT name FROM sv_race WHERE id=1'), 'writer A', 'A\'s committed update survives');
             }
             $a->do('DROP TABLE sv_race');
+            $b->disconnect;
+            $a->disconnect;
+        };
+    }
+}
+# A host transaction that reads before it writes. Under REPEATABLE READ its
+# snapshot then predates the other writer's commit, and the write must still
+# be named as stale, whatever row count the command expects. SQLite is left
+# out: its open read would block the other writer.
+for my $backend (grep { $_->[0] ne 'sqlite' } TestSavedViews->backends) {
+    my ($name) = @$backend;
+    for my $count ('one row', 'any number of rows') {
+        subtest "$name host transaction that has read, expecting $count" => sub {
+            my ($a, $b) = TestSavedViews->pair($backend);
+            $a->do('CREATE TABLE sv_host (id INTEGER PRIMARY KEY, name VARCHAR(100), version INTEGER NOT NULL)');
+            $a->do("INSERT INTO sv_host VALUES (1, 'original', 1)");
+            my $domain = Selecto::Domain->parse({name => 'HostPanels', source => {source_table => 'sv_host', primary_key => 'id',
+                fields => [qw(id name version)], columns => {id => {type => 'integer'}, name => {type => 'string'}, version => {type => 'integer'}}, associations => {}},
+                schemas => {}, writes => {row_revision => {column => 'version'}, operations => {update => {enabled => JSON::PP::true}},
+                    fields => {name => {updatable => JSON::PP::true}, version => {updatable => JSON::PP::true}}}});
+            my ($ea, $eb) = map { Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($name => (dbh => $_))) } ($a, $b);
+            my $token = $ea->all($ea->query->select('name'))->{row_revisions}[0];
+            my $command = sub { my ($label, @count) = @_; Selecto::Write::Command->new(operation => 'update', relation => 'sv_host',
+                assignments => {name => $label, version => 2}, predicate => Selecto::Expression->eq('id', 1), @count)->row_revision($token) };
+            $a->begin_work;
+            is($a->selectrow_array('SELECT name FROM sv_host WHERE id = 1'), 'original', 'the host transaction reads first');
+            is(outcome { $eb->execute_write($command->('writer B')) }, 'ok', 'B then commits');
+            is(outcome { $ea->execute_write($command->('writer A', $count eq 'one row' ? () : (expected_count => undef))) },
+                'stale_revision', 'A\'s write is refused as stale');
+            $a->rollback;
+            is($b->selectrow_array('SELECT name FROM sv_host WHERE id = 1'), 'writer B', 'B\'s committed update survives');
+            $a->do('DROP TABLE sv_host');
             $b->disconnect;
             $a->disconnect;
         };

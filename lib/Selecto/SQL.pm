@@ -6728,18 +6728,31 @@ sub _row_revision_snapshot {
     return ( 1, Selecto::RowRevision->token( $spec, $rows[0], \@types ) );
 }
 
+# Whether a reread that finds the revision unchanged, after a revision write
+# matched no row, is repeated under a row lock. A dialect whose plain reads
+# keep showing the transaction's earlier snapshot needs that to see the row
+# as it is now.
+sub _row_revision_recheck_locks { return 0 }
+
 sub _check_row_revision_affected {
-    my ( $self,   $command ) = @_;
-    my ( $exists, $token )   = $self->_row_revision_snapshot( $command, 0 );
+    my ( $self, $command ) = @_;
     my $expected = $command->metadata->{row_revision};
+    my $current  = sub {
+        my ( $exists, $token ) = @_;
+        return $exists
+          && ( ( !defined($token) && !defined($expected) )
+            || defined($token)
+            && defined($expected)
+            && "$token" eq "$expected" );
+    };
+    my ( $exists, $token ) = $self->_row_revision_snapshot( $command, 0 );
+    ( $exists, $token ) = $self->_row_revision_snapshot( $command, 1 )
+      if $current->( $exists, $token ) && $self->_row_revision_recheck_locks;
     Selecto::Error->throw(
         'stale_revision',
         'the row revision is no longer current',
         { reason => $exists ? 'changed' : 'missing' }
-      )
-      unless $exists
-      && ( ( !defined($token) && !defined($expected) )
-        || defined($token) && defined($expected) && "$token" eq "$expected" );
+    ) unless $current->( $exists, $token );
     return;
 }
 

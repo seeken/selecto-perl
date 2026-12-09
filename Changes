@@ -1,6 +1,15 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Fixed: on MySQL and MariaDB a write checked against a revision column
+      (writes.row_revision with a column) that lost to another writer who
+      committed after the write's transaction had begun reading was not
+      reported as stale_revision. It was refused with cardinality_mismatch,
+      or, when the command set expected_count to undef, returned success
+      with no row changed. Under REPEATABLE READ the reread that recognises
+      a stale write still showed the transaction's earlier snapshot; it is
+      now repeated under a row lock. The other writer's row was never
+      overwritten.
     - Fixed: on MySQL and MariaDB a filter a domain declares on a query
       member (a CTE, recursive CTE, lateral or subquery member) is compared
       exactly again, as PostgreSQL compares it. Since domains were sealed

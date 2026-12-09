@@ -249,6 +249,12 @@ sub _days_between_sql {
     return "DATEDIFF(CAST($end AS DATE), CAST($start AS DATE))";
 }
 
+# Under REPEATABLE READ a plain read still shows the snapshot the transaction
+# took before another writer committed, so a write that lost to that writer
+# would find its revision unchanged and not be reported as stale. A locking
+# read returns the committed row.
+sub _row_revision_recheck_locks { return 1 }
+
 sub _emulates_rollup { return 1; }
 
 # Both servers sort NULL first ascending; results order NULLs as PostgreSQL.
