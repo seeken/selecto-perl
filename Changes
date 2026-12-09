@@ -1,6 +1,22 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Fixed: on MySQL and MariaDB a filter a domain declares on a query
+      member (a CTE, recursive CTE, lateral or subquery member) is compared
+      exactly again, as PostgreSQL compares it. Since domains were sealed
+      (2026-11-26) the adapters no longer recognised such a filter as the
+      domain's own and compared it by the column's collation: site = 's1'
+      also matched 'S1' (and 's1 ' on MariaDB), a range or prefix followed
+      the collation, and a text match on a TIMESTAMP column was accepted
+      instead of refused. Tenant and required-predicate comparisons were
+      not affected. DuckDB recognises these filters the same way and gets
+      the same repair. With it, the exact-comparison rules of 0.5.0 apply
+      to these filters again: a case-insensitive text match
+      (starts_with_ci, text_contains_ci, ends_with_ci) is refused on
+      MySQL, MariaDB and DuckDB, and on DuckDB an equality or IN on a
+      DATE, DECIMAL or TIMESTAMP column is refused, both with
+      query_rule_not_evaluable. The live MySQL and MariaDB tests, which
+      caught this, now run in CI (ci/live-mysql).
     - Behaviour change: a read-only source now refuses every write. Until
       now source.readonly was metadata and writes went through. A domain
       whose source declares readonly as the JSON boolean true (a string or a

@@ -8,6 +8,7 @@ use Scalar::Util        ();
 use Storable            qw(dclone);
 use Selecto::Error      ();
 use Selecto::Expression ();
+use Selecto::Domain::Loaded ();
 
 # Named query members declared as data in a domain's query_members section.
 #
@@ -272,7 +273,7 @@ sub _source {
             $label );
         my $child =
           build_query( $member_domain, $spec->{query}, "$label query" );
-        _authored( $member_domain, $child );
+        ( $member_domain, $child ) = _authored( $member_domain, $child );
         my $base   = $query // Selecto::Query->new;
         my $result = $base->subquery_join(
             $spec->{join_id} // $name,
@@ -293,7 +294,7 @@ sub _source {
             $label );
         my $member =
           build_query( $member_domain, $spec->{query}, "$label query" );
-        _authored( $member_domain, $member );
+        ( $member_domain, $member ) = _authored( $member_domain, $member );
         my $correlations = $spec->{correlations};
         _fail("$label correlations must be a non-empty object")
           unless ref($correlations) eq 'HASH' && keys %$correlations;
@@ -335,7 +336,8 @@ sub _source {
             $member_domain, $spec->{step},
             "$label step",  allow_previous => 1
         );
-        _authored( $member_domain, $base, $step );
+        ( $member_domain, $base, $step ) =
+          _authored( $member_domain, $base, $step );
         my $step_join = $spec->{step_join};
         _fail("$label step_join requires owner_key and related_key")
           unless ref($step_join) eq 'HASH'
@@ -364,7 +366,7 @@ sub _source {
     _fail("$label kind must be plain or recursive") unless $kind eq 'plain';
     _keys( $spec, [qw(kind source query columns join)], $label );
     my $member = build_query( $member_domain, $spec->{query}, "$label query" );
-    _authored( $member_domain, $member );
+    ( $member_domain, $member ) = _authored( $member_domain, $member );
     return 1 unless $query;
     return $query->with_cte(
         $name,
@@ -383,15 +385,28 @@ sub _source {
 # host scope of the member's own relation (on dialects whose collations fold
 # text their eq/ne/IN comparisons compare exactly). The member domain is
 # built for this expansion alone.
+#
+# The compiler knows an authored predicate by identity, and sealing a domain
+# copies whatever is not sealed yet. So each predicate is sealed first and
+# its query rebuilt around that same object: the domain and the query then
+# hold one predicate, however often the domain is derived again. Returns the
+# member domain and the queries to use from here on.
 sub _authored {
     my ( $member_domain, @queries ) = @_;
-    $_[0] = $member_domain->_derive_metadata(
+    my @authored;
+    for my $query (@queries) {
+        my $predicate = $query->predicate // next;
+        my $owned     = Selecto::Domain::Loaded->seal($predicate);
+        $query = $query->_copy( predicate => $owned );
+        push @authored, $owned;
+    }
+    $member_domain = $member_domain->_derive_metadata(
         _selecto_authored_predicates => [
             @{ $member_domain->{_selecto_authored_predicates} // [] },
-            grep { defined } map { $_->predicate } @queries,
+            @authored,
         ]
     );
-    return;
+    return ( $member_domain, @queries );
 }
 
 # A member's root relation: a relation in the domain's own schemas section.

@@ -433,6 +433,7 @@ t/sqlite_query_members_composition.t
 t/fixtures/query_members.json
 t/fixtures/query_members_expected.json
 t/query_member_metadata.t
+t/query_member_authored_identity.t
 lib/Selecto/Write/Context.pm
 lib/Selecto/Write/Multi.pm
 lib/Selecto/Write/NestedGraph.pm
