@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Runs every test file that reads a live MySQL or MariaDB URL against MySQL
+# 8.4 and MariaDB 11.4, with PostgreSQL 17 beside them for the tests that
+# compare answers. Each invocation owns its network and containers; server data lives
+# on tmpfs and nothing is published on a host port.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+name=live-mysql-${GITHUB_RUN_ID:-local}-$$
+port=55990
+cleanup() {
+ code=$?
+ if [[ $code != 0 ]]; then
+  for db in mysql mariadb postgres; do docker logs --tail 40 "$name-$db" 2>&1 | sed "s/^/[$db] /" || true; done
+ fi
+ docker rm -f "$name-tests" "$name-mysql" "$name-mariadb" "$name-postgres" >/dev/null 2>&1 || true
+ docker network rm "$name" >/dev/null 2>&1 || true
+ exit "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+extra=(); if [[ -n ${SELECTO_CI_CPUSET:-} ]]; then extra+=(--cpuset-cpus "$SELECTO_CI_CPUSET"); fi
+docker network create "$name" >/dev/null
+server() {
+ local db=$1 image=$2
+ docker run -d --name "$name-$db" --network "$name" --network-alias "$db" --memory 1024m --memory-swap 1024m "${extra[@]}" --tmpfs /var/lib/mysql:rw,size=640m --tmpfs /var/run/mysqld:rw,size=32m --tmpfs /tmp:rw,size=64m -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_ROOT_HOST=% -e MYSQL_DATABASE=selecto_test "$image" --port="$port" --skip-log-bin >/dev/null
+}
+ready() {
+ local db=$1 admin=$2 daemon=$3
+ for _ in {1..120}; do
+  if docker exec "$name-$db" sh -c 'tr "\0" " " </proc/1/cmdline' | grep -q "$daemon" && docker exec "$name-$db" "$admin" --protocol=tcp -h127.0.0.1 -P "$port" -uroot ping >/dev/null 2>&1; then break; fi
+  sleep 1
+ done
+ docker exec "$name-$db" "$admin" --protocol=tcp -h127.0.0.1 -P "$port" -uroot ping
+ docker exec "$name-$db" sh -c 'test "$(stat -f -c %T /var/lib/mysql)" = tmpfs'
+}
+server mysql mysql:8.4
+server mariadb mariadb:11.4
+docker run -d --name "$name-postgres" --network "$name" --network-alias postgres --memory 1024m --memory-swap 1024m "${extra[@]}" --tmpfs /var/lib/postgresql/data:rw,size=640m --tmpfs /tmp:rw,size=64m -e PGDATA=/var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=selecto_test postgres:17-bookworm -p "$port" >/dev/null
+ready mysql mysqladmin mysqld
+ready mariadb mariadb-admin mariadbd
+for _ in {1..90}; do docker exec "$name-postgres" pg_isready -p "$port" -U postgres -d selecto_test >/dev/null 2>&1 && break; sleep 1; done
+docker exec "$name-postgres" pg_isready -p "$port" -U postgres -d selecto_test
+docker exec "$name-postgres" sh -c 'test "$(stat -f -c %T "$PGDATA")" = tmpfs'
+# A second, plain application role on each server, for the tests that need a
+# login without administrative privileges.
+docker exec "$name-mysql" mysql --protocol=tcp -h127.0.0.1 -P "$port" -uroot -e "CREATE USER 'plain'@'%'; GRANT ALL ON selecto_test.* TO 'plain'@'%'"
+docker exec "$name-mariadb" mariadb --protocol=tcp -h127.0.0.1 -P "$port" -uroot -e "CREATE USER 'plain'@'%'; GRANT ALL ON selecto_test.* TO 'plain'@'%'"
+image=perl:5.40-slim-bookworm
+docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
+docker run --name "$name-tests" --network "$name" --memory 8g --memory-swap 8g "${extra[@]}" \
+ -e SELECTO_PERL_TEST_MYSQL_URL="mysql://root@mysql:$port/selecto_test" \
+ -e SELECTO_PERL_TEST_MARIADB_URL="mariadb://root@mariadb:$port/selecto_test" \
+ -e SELECTO_PERL_TEST_MYSQL_PLAIN_URL="mysql://plain@mysql:$port/selecto_test" \
+ -e SELECTO_PERL_TEST_MARIADB_PLAIN_URL="mariadb://plain@mariadb:$port/selecto_test" \
+ -e SELECTO_PERL_TEST_POSTGRES_URL="postgres://postgres@postgres:$port/selecto_test" \
+ -e DEBIAN_FRONTEND=noninteractive \
+ -v "$repo:/source:ro" "$image" nice -n 10 bash /source/ci/live-mysql/tests.sh

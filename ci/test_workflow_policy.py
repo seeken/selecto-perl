@@ -33,6 +33,13 @@ ALLOWED = {
         'perl /tmp/cpanm --mirror https://cpan.metacpan.org --notest --local-lib-contained /tmp/consumer .',
         'if [[ -n $driver ]]; then perl /tmp/cpanm --mirror https://cpan.metacpan.org --notest --local-lib-contained /tmp/consumer "$driver"; fi',
     },
+    # The live MySQL and MariaDB job installs in a disposable Docker container
+    # too, also without the private sibling checkout.
+    'ci/live-mysql/tests.sh': {
+        'cp "$(command -v cpanm)" /tmp/cpanm',
+        'perl /tmp/cpanm --quiet --mirror https://cpan.metacpan.org --notest --local-lib-contained /tmp/local --installdeps .',
+        "perl /tmp/cpanm --quiet --mirror https://cpan.metacpan.org --notest --local-lib-contained /tmp/local 'DBD::MariaDB@1.24' 'DBD::Pg~>=3.21.2' 'DBD::SQLite@1.76'",
+    },
     'Makefile.PL': set(),
     'script/verify-rules-package': {
         'perl Makefile.PL', 'perl Makefile.PL INSTALL_BASE="$stage/installed"',
