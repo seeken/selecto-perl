@@ -1,6 +1,2 @@
-# Test files that fail on live MySQL 8.4 and MariaDB 11.4 today (2026-12-09).
-# One path per line. Remove a line when its file passes.
-t/as_of.t
-t/saved_views_interleaving.t
-t/shared_case_parity.t
-t/temporal_delta.t
+# Test files that fail on live MySQL 8.4 and MariaDB 11.4 and are left out of
+# the run until they are fixed. One path per line. None today.

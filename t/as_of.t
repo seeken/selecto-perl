@@ -324,6 +324,11 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
                 is error(sub { $engine->all($base->select($relative)->as_of($resolved)) }),
                     'invalid_query', 'DuckDB dated read has the same relative bucket refusal';
             }
+            elsif ($backend eq 'mysql' || $backend eq 'mariadb') {
+                # These adapters have no bucket expressions; the plain columns are still compared.
+                is error(sub { $engine->all($base->select($_)->as_of($token)) }),
+                    'invalid_query', "$backend refuses a bucket under a token" for $bucket, $relative, $month;
+            }
             else { $base = $base->select($bucket, $relative, $month) }
             is_deeply $engine->all($base->as_of($token))->{rows},
                 $engine->all($base->as_of($resolved))->{rows}, 'native ages and supported buckets equal dated read';

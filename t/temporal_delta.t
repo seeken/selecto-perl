@@ -101,8 +101,13 @@ for my $backend (qw(sqlite postgresql duckdb mysql mariadb)) {
         }
         my $dbh = DBI->connect($dsn, $user, $password, {RaiseError => 1, PrintError => 0, AutoCommit => 1});
         my $fixed = '2026-07-02 12:00:00';
+        # MySQL and MariaDB take a read's "today" from the application clock
+        # and its "now" from the session clock, so both are pinned.
+        require Selecto::AsOf;
+        my $clock = \&Selecto::AsOf::_now;
         no warnings 'redefine';
-        local *Selecto::SQL::_server_timestamp = sub { $fixed };
+        local *Selecto::AsOf::_now = $backend eq 'mysql' || $backend eq 'mariadb'
+            ? sub { ($fixed =~ s/ /T/r) . 'Z' } : $clock;
         $dbh->do("SET TIME ZONE 'UTC'") if $backend eq 'postgresql' || $backend eq 'duckdb';
         if ($backend eq 'mysql' || $backend eq 'mariadb') {
             $dbh->do("SET time_zone = '+00:00'");
