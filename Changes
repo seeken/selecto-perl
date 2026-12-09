@@ -48,6 +48,10 @@ Revision history for Selecto
       partitioned or inherited table, a generated column, a table
       referenced with ON DELETE CASCADE). A projected row reuses the
       storage its own check took and casts all its values in one SELECT.
+      That reuse happens once, inside the one admission that ran the check
+      and in its transaction; the adapter's rule_candidate_storage and
+      rule_project_subject called directly lock the table and check its
+      storage every time, as before.
     - Correction, PostgreSQL: a read anchor (a reference-only parent:
       Editable's related_write, a collection action without root changes,
       reference_only => 1 in execute_graph) whose domain has a stored rule

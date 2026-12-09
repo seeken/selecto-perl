@@ -7,11 +7,16 @@ use JSON::PP ();
 use Selecto::Identifier ();
 use Hash::Util::FieldHash qw(fieldhash);
 
-# The storage each checked types hash was granted, by that hash (an entry
-# goes when the hash does). A row's types come from its own storage check
-# (Selecto::WriteRules::_check_storage) and are projected in the same
-# admission, so the table lock and the safety answer that check took still
-# hold: the projection reuses them instead of asking again.
+# The storage a types hash was granted by a check that asked to keep it
+# (_reuse_checked), by that hash (an entry goes when the hash does). Only
+# Selecto::WriteRules asks: a row's types come from its own storage check
+# (_check_storage) and are projected once, later in the same admission and
+# transaction, so the table lock and the safety answer that check took still
+# hold and the projection uses them instead of asking again. An entry is
+# used at most once: the projection that asks for it removes it, and a new
+# check of the same hash removes it first, so a failed re-check leaves none.
+# Neither the check nor the projection keeps or reuses an entry unless asked,
+# so the adapter's methods called directly lock and check every time.
 fieldhash my %CHECKED;
 
 sub _pending {
@@ -39,6 +44,7 @@ sub lock_relation {
 # act on an INSERT too.
 sub storage {
     my ($class, $adapter, $command, $types, %options) = @_;
+    delete $CHECKED{$types} if ref($types) eq 'HASH';
     _pending() unless $adapter->_transaction_open;
     my $table = $class->lock_relation($adapter, $command->relation);
     my $dbh = $adapter->dbh;
@@ -56,7 +62,7 @@ sub storage {
     my $storage = $adapter->insert_admission_storage($command, $types);
     $CHECKED{$types} = { adapter => $adapter, relation => $command->relation, storage => $storage,
         insert_only => $options{insert_only} ? 1 : 0 }
-      if ref($types) eq 'HASH';
+      if $options{_reuse_checked} && ref($types) eq 'HASH';
     return $storage;
 }
 
@@ -69,13 +75,13 @@ sub project {
     Selecto::Error->throw('required_data_rule_pending',
         'rule projection requires the row\'s checked storage types')
         unless ref($types) eq 'HASH';
-    my $checked = $CHECKED{$types};
+    my $checked = $options{_reuse_checked} ? delete $CHECKED{$types} : undef;
     my $storage = $checked && $checked->{adapter} == $adapter
       && $checked->{relation} eq $command->relation
       && ( !$checked->{insert_only} || $options{insert_only} )
       && $adapter->_transaction_open
       ? $checked->{storage}
-      : $class->storage($adapter, $command, $types, %options);
+      : $class->storage($adapter, $command, $types, %options, _reuse_checked => 0);
     my %projected = %$values;
     my @casts = grep {
         exists $values->{$_} && defined $values->{$_}

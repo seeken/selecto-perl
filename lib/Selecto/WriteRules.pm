@@ -279,7 +279,7 @@ sub _check_storage {
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;
     my $ok = eval {
         $engine->adapter->rule_candidate_storage($command, \%types,
-            insert_only => $insert_only ? 1 : 0)
+            insert_only => $insert_only ? 1 : 0, _reuse_checked => 1)
           if $engine->adapter->can('rule_candidate_storage');
         $engine->adapter->insert_admission_storage( $command, \%types,
             for_rules => 1 );
@@ -697,7 +697,7 @@ sub _stored_values {
               unless ref( $options{types} ) eq 'HASH';
             $subject = $engine->adapter->rule_project_subject( $command,
                 $subject, $options{types},
-                insert_only => $options{insert_only} ? 1 : 0 );
+                insert_only => $options{insert_only} ? 1 : 0, _reuse_checked => 1 );
         }
         return $subject;
     };
