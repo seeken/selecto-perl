@@ -212,6 +212,33 @@ sub run {
     }
 
     # --- a value its column cannot hold is the database's typed answer ---
+    # --- statements per rule-less child: none extra without rules; with a
+    # parent rule, one SELECT for the row's casts and a savepoint pair, the
+    # storage check reused (no second lock or catalog query) ---
+    if ($pg) {
+        my $count = _rule( path => ['kids'], test => { op => 'collection.count', max => 1000 } );
+        my %per_child;
+        for my $ruled ( 0, 1 ) {
+            my $doc = _doc( 'Tasks', 'np_a', ( $ruled ? ( rules => $count ) : () ),
+                rel => { kids => _edge( _doc( 'Kids', 'np_b' ), max_items => 1000 ) } );
+            my $e = $engine->($doc);
+            my %statements;
+            for my $n ( 10, 30 ) {
+                $reset->();
+                my $sent = 0;
+                local $dbh->{Callbacks} = { map { ( $_ => sub { $sent++; return } ) } qw(do prepare prepare_cached) };
+                $e->execute_graph( Selecto::Write::Graph->new( nodes => [
+                    $node->( 'r', $command->( insert => 'np_a', { title => 'top' } ) ),
+                    map { $node->( "c$_", $command->( insert => 'np_b', { title => "ck$_", amount => '1.25', d => '2026-01-02' } ), 'r' ) } 1 .. $n ] ) );
+                $statements{$n} = $sent;
+            }
+            $per_child{$ruled} = ( $statements{30} - $statements{10} ) / 20;
+        }
+        note "statements per rule-less child: parent without rules $per_child{0}, with a count rule $per_child{1}";
+        cmp_ok( $per_child{0}, '<=', 7.5, "$kind: a graph with no rule runs no projection statement per child" );
+        cmp_ok( $per_child{1} - $per_child{0}, '<=', 3, "$kind: a projected rule-less child adds one SELECT and a savepoint pair" );
+    }
+
     if ($pg) {
         for my $case ( [ 'a NUMERIC(10,2) overflow', amount => '123456789012' ], [ 'a date that is not one', d => '2026-02-30' ] ) {
             my ( $what, $field, $value ) = @$case;

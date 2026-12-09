@@ -41,13 +41,22 @@ Revision history for Selecto
       reads such a child as stored: two children sent as 1.001 and 1.002
       into NUMERIC(10,2) are both 1.00 and refuse unique_by on amount
       (data_rule_failed), where they were stored before. The edge's own
-      unique_by already compared stored values (invalid_graph).
+      unique_by already compared stored values (invalid_graph). Such a row
+      is projected only when a value its ancestors' rules read has a
+      checked type; a read anchor without rules is never projected, so it
+      is accepted on any storage as before (a trigger, a view, a
+      partitioned or inherited table, a generated column, a table
+      referenced with ON DELETE CASCADE). A projected row reuses the
+      storage its own check took and casts all its values in one SELECT.
     - Correction, PostgreSQL: a read anchor (a reference-only parent:
       Editable's related_write, a collection action without root changes,
       reference_only => 1 in execute_graph) whose domain has a stored rule
       on a decimal field no longer fails with invalid_write_graph "read
-      anchors require one empty update". The anchor's rule now reads the
-      stored values without the anchor gaining assignments.
+      anchors require one empty update". The anchor's rules run on its
+      stored row, projected and then normalized as a candidate would be,
+      and nothing is written to the anchor: with a lowercase normalizer
+      and a rule [a-z]+, a stored title 'ABC' is checked as 'abc' and the
+      row keeps 'ABC' (a scalar update of that row writes 'abc').
     - PostgreSQL: a value the projection cannot cast to its column type (an
       integer out of range, a NUMERIC(6,2) overflow) answers query_error
       with the database's SQLSTATE, as the scalar insert does, instead of
@@ -71,11 +80,16 @@ Revision history for Selecto
       were both stored. In a write, after the row's values are read back as
       stored, such a float is now compared by the shortest decimal that
       reads back as the same double, which is equal exactly when the stored
-      values are; the rule answers duplicate_collection_value. Anywhere
-      else (a rule evaluated on a caller's subject) a binary float in a
-      unique_by field answers invalid_type, as collection.sum already did,
-      instead of passing. PostgreSQL, MySQL and MariaDB return decimals as
-      text and were not affected; DuckDB does not evaluate stored rules.
+      values are; the rule answers duplicate_collection_value.
+      Behaviour change: anywhere else a binary float in a unique_by field
+      answers invalid_type, as collection.sum already did, instead of
+      passing. This includes Selecto::DataRules->parse(...)->evaluate on a
+      caller's subject, and whole numbers written as floats: a subject
+      decoded from JSON such as {"kids":[{"a":2.0},{"a":3.0}]} or 1e2 now
+      fails invalid_type, even when the values differ. Integers and
+      decimal text compare as before. PostgreSQL, MySQL and MariaDB return
+      decimals as text and were not affected; DuckDB does not evaluate
+      stored rules.
     - Faster domain load: a relation's canonical fields are worked out once
       per parse. No behaviour change.
     - Faster domain load: validation stages skip the findings collector

@@ -5,6 +5,14 @@ use warnings;
 use Selecto::Error ();
 use JSON::PP ();
 use Selecto::Identifier ();
+use Hash::Util::FieldHash qw(fieldhash);
+
+# The storage each checked types hash was granted, by that hash (an entry
+# goes when the hash does). A row's types come from its own storage check
+# (Selecto::WriteRules::_check_storage) and are projected in the same
+# admission, so the table lock and the safety answer that check took still
+# hold: the projection reuses them instead of asking again.
+fieldhash my %CHECKED;
 
 sub _pending {
     Selecto::Error->throw('required_data_rule_pending',
@@ -37,7 +45,10 @@ sub storage {
         FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass(CAST(? AS pg_catalog.text))
     }, undef, $table);
     _pending() unless $safe;
-    return $adapter->insert_admission_storage($command, $types);
+    my $storage = $adapter->insert_admission_storage($command, $types);
+    $CHECKED{$types} = { adapter => $adapter, relation => $command->relation, storage => $storage }
+      if ref($types) eq 'HASH';
+    return $storage;
 }
 
 # $types are the declared types the caller's storage check took for this
@@ -49,7 +60,12 @@ sub project {
     Selecto::Error->throw('required_data_rule_pending',
         'rule projection requires the row\'s checked storage types')
         unless ref($types) eq 'HASH';
-    my $storage = $class->storage($adapter, $command, $types);
+    my $checked = $CHECKED{$types};
+    my $storage = $checked && $checked->{adapter} == $adapter
+      && $checked->{relation} eq $command->relation
+      && $adapter->_transaction_open
+      ? $checked->{storage}
+      : $class->storage($adapter, $command, $types);
     my %projected = %$values;
     my @casts = grep {
         exists $values->{$_} && defined $values->{$_}
@@ -64,13 +80,16 @@ sub project {
     my $savepoint = Selecto::SQL::_savepoint_name('selecto_rule_projection');
     $adapter->_savepoint_command(create => $savepoint);
     my $ok = eval {
-        for my $field (@casts) {
-            my $value = $values->{$field};
-            $value = $value ? 1 : 0 if JSON::PP::is_bool($value);
-            my $cast = $storage->{$field}{cast};
-            ($projected{$field}) = $adapter->dbh->selectrow_array("SELECT CAST(? AS $cast)", undef, $value);
-            $projected{$field} = $projected{$field} ? JSON::PP::true : JSON::PP::false
-                if $types->{$field} eq 'boolean';
+        # One statement for the whole row.
+        my @row = $adapter->dbh->selectrow_array(
+            'SELECT ' . join(', ', map { "CAST(? AS $storage->{$_}{cast})" } @casts),
+            undef,
+            map { JSON::PP::is_bool($values->{$_}) ? ($values->{$_} ? 1 : 0) : $values->{$_} } @casts);
+        for my $i (0 .. $#casts) {
+            my $field = $casts[$i];
+            $projected{$field} = $types->{$field} eq 'boolean'
+                ? ($row[$i] ? JSON::PP::true : JSON::PP::false)
+                : $row[$i];
         }
         1;
     };

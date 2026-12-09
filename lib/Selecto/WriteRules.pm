@@ -733,7 +733,16 @@ sub _normalize {
     # A row without rules of its own is still read by its ancestors'
     # collection rules and by its edge's unique_by: they see its values as
     # its own table stores them, as a ruled row's are.
+    # Nothing is projected for a read anchor (its values are its stored
+    # row, read back) or for a row none of whose read values has a checked
+    # type (nothing to cast): such a row runs what it ran before rule-less
+    # rows were projected, on any storage.
     unless ($rules) {
+        my $subject = _typed_subject( $engine, $values, $read );
+        my $types   = $options{types} // {};
+        return ( $command, $subject )
+          if $options{reference_only}
+          || !grep { exists( $types->{$_} ) } keys %$subject;
         my ($stored) = $class->_stored_values( $engine, $command, $values,
             native_projection => 1, read => $read, types => $options{types} );
         return ( $command, $stored );
