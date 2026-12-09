@@ -4151,10 +4151,21 @@ child's own key to the root, does not refuse a nested insert: PostgreSQL runs
 those actions only when a referenced row is deleted or its key is updated,
 and a nested insert only inserts. The same holds for a core graph
 (L<Selecto::Engine/execute_graph>) whose every node is an insert and that has
-no owned sets. A table so referenced is still refused, on PostgreSQL, when
-its row is checked for stored rules in a graph with any other node (update,
-upsert, delete, read anchor) or an owned set, and in a scalar or batch insert
-under candidate, transaction or evidence rules.
+no owned sets. Otherwise a table so referenced is still refused, on
+PostgreSQL, whenever the graph is checked at all, which is when any node has
+stored rules or any relationship has a collection bound (C<max_items>,
+C<unique_by> and the like), and the graph has any other node (update, upsert,
+delete, or a read anchor with stored rules) or an owned set. Every node of
+such a graph is checked against its storage, whether or not its own domain
+has rules, and the first node on such a table answers
+C<required_data_rule_pending> (reason C<storage>; from
+L<Selecto::Engine/execute_graph> the details name the C<graph_node>);
+nothing is written. A read anchor without stored rules is not projected and
+not refused for this. A scalar or batch insert under candidate, transaction
+or evidence rules is refused on such a table too. That refusal is kept for
+scope in 0.6.0, not because the insert is unsafe: a statement that only
+inserts fires no referential action, and a nested insert of the same row
+with an empty child list is accepted.
 
 On SQLite a trigger or a generated column refuses the scalar insert as well.
 

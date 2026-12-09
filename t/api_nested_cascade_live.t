@@ -18,10 +18,14 @@ use TestPostgreSQL ();
 # PostgreSQL: a graph that only inserts new rows is not refused because a
 # foreign key with a referential action (CASCADE, SET NULL, SET DEFAULT)
 # references one of its tables: such an action runs only for a DELETE or a
-# key UPDATE of the referenced row. Any other node anywhere in the graph, an
-# owned set, an action, a batch or a scalar write under stored rules keeps
-# the refusal, and so does every other storage limit. Synthetic data,
-# session-temporary tables. A required PostgreSQL control in ci/verify.
+# key UPDATE of the referenced row. Any other node anywhere in the graph
+# (a one-node graph that updates, deletes or upserts included), an owned set,
+# an action over a read anchor, a batch or a scalar write under stored rules
+# keeps the refusal, and so does every other storage limit. (An action with an
+# insert root is refused today by an older bug; once that is fixed it builds
+# an insert-only graph and is lifted like one.) Synthetic data,
+# session-temporary tables, except one case on ordinary tables inside a
+# transaction that is rolled back. A required PostgreSQL control in ci/verify.
 
 plan skip_all => 'API PostgreSQL database is not configured'
   unless TestPostgreSQL->configured;
@@ -118,7 +122,7 @@ sub items {
 sub orders {
     my (%o) = @_;
     return domain( 'Orders', 'cl_orders', { reference => 'string', total => 'integer' },
-        writable => [qw(reference total)],
+        writable => [qw(reference total)], ( $o{conflict} ? ( conflict => $o{conflict} ) : () ),
         ( $o{rules} ? ( rules => $o{rules} ) : () ), ( $o{actions} ? ( actions => $o{actions} ) : () ),
         ( $o{scalar} ? () : ( relationships => {
             items => edge( order_id => items( rules => $o{item_rules} ), %{ $o{edge} // {} } ) } ) ) );
@@ -269,6 +273,30 @@ subtest 'rules, constraints and rollback still hold' => sub {
     ok( $dbh->{AutoCommit}, 'no transaction is left open' );
 };
 
+subtest 'an accepted insert-only graph updates and deletes no tuple (ordinary tables)' => sub {
+    my @tables = qw(cl_orders cl_items cl_third);
+    $dbh->do("DROP TABLE IF EXISTS pg_temp.$_ CASCADE") for qw(cl_third cl_marks cl_items cl_orders cl_base);
+    $dbh->begin_work;
+    $dbh->do('CREATE TABLE cl_orders (id SERIAL PRIMARY KEY, reference TEXT, total INTEGER,'
+        . " parent_id INTEGER REFERENCES cl_orders(id) $both)");
+    $dbh->do("CREATE TABLE cl_items (id SERIAL PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES cl_orders(id) $both,"
+        . ' position INTEGER, qty INTEGER CHECK (qty < 1000), UNIQUE (order_id, position))');
+    $dbh->do('CREATE TABLE cl_marks (id SERIAL PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES cl_items(id),'
+        . ' n INTEGER, UNIQUE (item_id, n))');
+    $dbh->do( 'CREATE TABLE cl_third (id SERIAL PRIMARY KEY, o INTEGER REFERENCES cl_orders(id) ON DELETE SET NULL,'
+        . ' i INTEGER REFERENCES cl_items(id) ON DELETE CASCADE ON UPDATE CASCADE)' );
+    is_deeply( $dbh->selectcol_arrayref( q{SELECT count(*) FROM pg_class WHERE relname = ANY(?)
+        AND relpersistence = 'p' AND relnamespace <> pg_my_temp_schema()}, {}, \@tables ), [3], 'the tables are ordinary' );
+    my $error = nested( orders( rules => below( total => 10 ), item_rules => below( qty => 10 ) ), \%body );
+    ok( !$error, 'accepted' ) or diag show($error);
+    my $tuples = $dbh->selectall_arrayref( 'SELECT relname, n_tup_ins, n_tup_upd, n_tup_del'
+        . ' FROM pg_stat_xact_user_tables WHERE relname = ANY(?) ORDER BY relname', {}, \@tables );
+    is_deeply( $tuples, [ [ 'cl_items', 2, 0, 0 ], [ 'cl_orders', 1, 0, 0 ], [ 'cl_third', 0, 0, 0 ] ],
+        'this transaction inserted the three rows and updated and deleted no tuple' );
+    $dbh->rollback;
+    ok( $dbh->{AutoCommit}, 'the transaction is rolled back' );
+};
+
 # --- refused as before: a graph that does not only insert --------------
 
 my $sync = { strategy => 'sync', delete_missing => $T, identity_fields => ['id'] };
@@ -337,6 +365,63 @@ for my $event (qw(DELETE UPDATE)) {
     }
 }
 
+# Only the anchor's table is referenced with an action: the inserted item's
+# own table is not, so the anchor's storage check (with its stored rule) is
+# what must answer, not the child's.
+subtest 'a read anchor with a stored rule, only its table referenced with an action' => sub {
+    my $ruled = orders( rules => below( total => 10 ) );
+    my @nodes = ( [ o => command( update => 'cl_orders', {}, id => 900 ), undef, undef, 1 ], $item->( i => 2 ) );
+    storage();
+    seed();
+    my $error = graph( $ruled, \@nodes );
+    ok( !$error, 'control: accepted without referential actions' ) or diag show($error);
+    storage( items => 'ON DELETE CASCADE' );
+    seed();
+    my $before = rows();
+    $error = graph( $ruled, \@nodes );
+
+    # The anchor's projection refuses, so the details carry no reason.
+    is( $error && $error->code, 'required_data_rule_pending', 'refused' ) or diag show($error);
+    like( $error && $error->message, qr/protected ordinary scalar storage/, 'by the storage check' )
+      or diag show($error);
+    is( $error && $error->details->{graph_node}, 'o', 'the anchor answers' ) or diag show($error);
+    is_deeply( rows(), $before, 'nothing written' );
+};
+
+# A graph of one node that is not an insert is not insert-only.
+subtest 'a one-node graph that updates, deletes or upserts' => sub {
+    my $ruled = orders( rules => below( total => 10 ), conflict => ['reference'] );
+    my $unique = 'ALTER TABLE cl_orders ADD UNIQUE (reference)';
+    for my $case (    # label, node, accepted on plain tables
+        [ 'an update', [ o => command( update => 'cl_orders', { total => 2 }, id => 900 ) ], 1 ],
+        [ 'a delete', [ o => command( delete => 'cl_orders', {}, id => 900 ) ], 1 ],
+
+        # A ruled upsert is refused on any storage (no provider-selected
+        # branch); on cascade tables the storage check must answer first.
+        [ 'an upsert that updates', [ o => command( upsert => 'cl_orders', { reference => 'seed', total => 2 },
+            on => ['reference'], set => ['total'] ) ], 0 ],
+        [ 'an upsert that inserts', [ o => command( upsert => 'cl_orders', { reference => 'new', total => 2 },
+            on => ['reference'], set => ['total'] ) ], 0 ],
+      )
+    {
+        my ( $label, $node, $plain ) = @$case;
+        storage( also => [$unique] );
+        seed();
+        $dbh->do('DELETE FROM cl_marks');
+        $dbh->do('DELETE FROM cl_items');
+        my $error = graph( $ruled, [$node] );
+        if ($plain) { ok( !$error, "$label: control: accepted without referential actions" ) or diag show($error) }
+        else { isnt( ( $error ? $error->details->{reason} : undef ) // '', 'storage',
+            "$label: control: without referential actions storage is not the reason" ) or diag show($error) }
+        storage( items => 'ON DELETE CASCADE', also => [$unique] );
+        seed();
+        my $before = rows();
+        $error = graph( $ruled, [$node] );
+        refused_storage( $error, $before, "$label, items ON DELETE CASCADE" );
+        is( $error && $error->details->{graph_node}, 'o', "$label: the node answers" ) or diag show($error);
+    }
+};
+
 # --- refused as before: every other storage limit ----------------------
 
 my $plain_orders = 'id SERIAL PRIMARY KEY, reference TEXT, total INTEGER, parent_id INTEGER';
@@ -372,7 +457,7 @@ for my $case (
 
 # --- refused as before: writes that are not a graph --------------------
 
-subtest 'scalar inserts, batches and actions keep their answers' => sub {
+subtest 'scalar inserts, batches and an action over a read anchor keep their answers' => sub {
     my $scalar = sub { command( insert => 'cl_orders', {%order} ) };
     my $over_items = { schema => 'selecto.data_rules.v1', normalizers => {},
         definitions => { few => { version => 1, test => { op => 'collection.count', max => 5 } } },

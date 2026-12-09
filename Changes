@@ -158,7 +158,10 @@ Revision history for Selecto
       for a delete or a key update. (Until now such a graph was refused
       under stored or collection rules.) It still refuses, as before, a
       graph with any other node or an owned set, and a scalar or batch
-      insert under candidate, transaction or evidence rules.
+      insert under candidate, transaction or evidence rules. The scalar and
+      batch refusal is kept for scope in 0.6.0, not for safety: an insert
+      fires no referential action, and a nested insert of the same row with
+      an empty child list is accepted.
       (On SQLite a trigger or a generated column refuses
       the scalar insert as well.) Core graph update, upsert and delete
       nodes are checked in full, as before. On SQLite the core's graph
