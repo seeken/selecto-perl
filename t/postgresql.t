@@ -68,6 +68,29 @@ like($engine->compile($locked)->sql, qr/ LIMIT 1 FOR SHARE OF s0\z/,
     'a governed PostgreSQL membership query locks only its root rows');
 unlike($engine->compile($locked->count_query)->sql, qr/FOR SHARE/,
     'a derived count drops the row lock');
+{
+    # A handle that is not DBD::Pg's gets no transaction of its own for a row
+    # lock, so the engine must not wait for one. (Once it asked again without
+    # end; the handler turns that into a failure, not a runaway.)
+    local $SIG{__WARN__} = sub { die $_[0] if $_[0] =~ /\ADeep recursion/; warn $_[0] };
+    my $double = sub {
+        return Selecto::Engine->new(domain => $domain,
+            adapter => Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new(@_)));
+    };
+    my $rows = {rows => [[1]], types => ['int4']};
+    my $plain = $double->($rows);
+    my $read = eval { $plain->all($locked) };
+    is_deeply($read && $read->{rows}, [[1]], 'a row-locked read runs on a handle that is not native')
+        or diag $@;
+    my $handle = $plain->adapter->dbh;
+    is_deeply($handle->events, [], 'with no transaction of its own');
+    is_deeply([map { $_->{sql} =~ /( FOR SHARE OF s0)\z/ } @{$handle->prepared}], [' FOR SHARE OF s0'],
+        'as one statement that keeps its lock clause');
+    my $sum = eval { $double->({rows => [[3]], types => ['int8']})->projection_sum($locked, 'id') };
+    is($sum, 3, 'and so does its projection sum') or diag $@;
+    my $stream = eval { $double->($rows)->stream($locked) };
+    is_deeply($stream && $stream->next, [1], 'and its stream') or diag $@;
+}
 my $sqlite = Selecto::Engine->new(
     domain => $domain, adapter => Selecto::SQLite->new(dbh => $dbh),
 );

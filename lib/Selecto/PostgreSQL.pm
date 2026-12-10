@@ -2542,7 +2542,11 @@ sub _read_clock_scope_needed {
     return 0 if $self->{_selecto_pg_read_guard}
       || (ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
       || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
-    return $self->_execution_db_context || ($query && defined($query->row_lock));
+    # A row lock gets a transaction of its own only on a native handle. On any
+    # other handle _guarded_read opens nothing, so there is no scope to wait
+    # for, and a caller told to wait would ask again without end.
+    return $self->_execution_db_context
+      || ($query && defined($query->row_lock) && $self->_pg_session_checked);
 }
 
 sub _bounded_clock_scope_needed {
@@ -2564,9 +2568,12 @@ sub _guarded_read {
         }
         return $self->_pg_context_read($source, $work);
     }
-    return $work->()
-      if !$self->_pg_session_checked || $self->{_selecto_pg_read_guard};
+    return $work->() if $self->{_selecto_pg_read_guard};
+
+    # The work always runs under the guard, on any handle: a caller that
+    # re-enters from inside it must find its scope question answered.
     local $self->{_selecto_pg_read_guard} = 1;
+    return $work->() unless $self->_pg_session_checked;
     return $self->_generated_read_unasked( $source, $work )
       if $self->_reads_unasked($source);
     my $scope = $self->_read_guard_scope;
