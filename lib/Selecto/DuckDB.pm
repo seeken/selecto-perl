@@ -3,6 +3,7 @@ package Selecto::DuckDB;
 use Selecto::DieScope ();
 use Mojo::Base 'Selecto::SQL';
 use DBI                       qw(SQL_VARCHAR);
+use JSON::PP                  ();
 use Scalar::Util              qw(blessed refaddr);
 use Selecto::Error            ();
 use Selecto::Expression       ();
@@ -1076,11 +1077,36 @@ sub _compile_write_predicate {
     return $self->SUPER::_compile_write_predicate( $expression, $params );
 }
 
+# The type and message of a DuckDB error. DuckDB repeats written values in
+# its messages, so both are read from the start of the text (after DBI's
+# own prefix) and nothing is searched for further in: the text is
+# "Constraint Error: message", or after SET errors_as_json the object
+# {"exception_type":"Constraint","exception_message":"message"}. Any other
+# text has no type and is its own message.
+sub _error_parts {
+    my ($text) = @_;
+    my ($body) = "$text" =~ /\A(?:DBD::DuckDB::\w+ \w+ failed: )?(.*)\z/s;
+    if ( $body =~ /\A\{"exception_type":"/ ) {
+        my ($report) = eval { JSON::PP->new->decode_prefix($body) };
+        my @parts =
+          ref($report) eq 'HASH'
+          ? @$report{qw(exception_type exception_message)}
+          : ();
+        return @parts if 2 == grep { defined($_) && !ref($_) } @parts;
+    }
+    return ( $1, $2 )
+      if $body =~ /\A([A-Za-z]+(?: [A-Za-z]+)*) Error: (.*)\z/s;
+    return ( '', $body );
+}
+
 # A refusal raised in a statement (error('selecto-refusal:<reason>: ...'))
-# is the typed query_rule_not_evaluable it stands for.
+# is the typed query_rule_not_evaluable it stands for, and a write inside a
+# READ ONLY transaction is the read-only refusal. Each is DuckDB's own
+# message of its own type: a value another error repeats is neither.
 sub _refusal_error {
     my ( $self, @texts ) = @_;
-    for my $text (@texts) {
+    for my $text ( grep { defined } @texts ) {
+        my ( $type, $message ) = _error_parts($text);
         return Selecto::Error->new(
             code    => 'query_error',
             message => 'Execution failed',
@@ -1088,8 +1114,13 @@ sub _refusal_error {
                 cause    => 'database_error',
                 category => 'read_only_transaction'
             }
-        ) if defined($text) && "$text" =~ /launched in read-only mode/;
-        next unless defined($text) && "$text" =~ /selecto-refusal:([a-z_]+):/;
+          )
+          if $type eq 'TransactionContext'
+          && $message =~
+/\ACannot write to database "[^"]*" - transaction is launched in read-only mode\b/;
+        next
+          unless $type eq 'Invalid Input'
+          && $message =~ /\Aselecto-refusal:([a-z_]+):/;
         return Selecto::Error->new(
             code    => 'query_rule_not_evaluable',
             message => 'this comparison cannot be decided exactly on DuckDB',
@@ -1109,17 +1140,20 @@ sub normalize_error {
     return $error if defined( blessed($error) );
     my $text = "$error";
 
-    # DuckDB's message is matched only at its start (after DBI's own
-    # prefix), so no value it quotes can choose the kind: a foreign-key
-    # failure and a conversion error both repeat the caller's value.
-    my $prefix =
-qr/\A(?:DBD::DuckDB::\w+ \w+ failed: )?(?:(?:Constraint|TransactionContext) Error: (?:Failed to commit: )?)?/;
-    return $self->_unique_violation( $self->_duplicate_key_fields($1) )
-      if $text =~
-/${prefix}Duplicate key "(.*)" violates (?:unique|primary key) constraint/is;
-    return $self->_unique_violation( [] )
-      if $text =~
-      /${prefix}PRIMARY KEY or UNIQUE constraint violat(?:ion|ed)\b/i;
+    # DuckDB's message is matched only at its start, so no value it quotes
+    # can choose the kind: a foreign-key failure and a conversion error both
+    # repeat the caller's value. A conflict found on commit is reported
+    # under "Failed to commit: ".
+    my ( $type, $message ) = _error_parts($text);
+    $message =~ s/\AFailed to commit: // if $type eq 'TransactionContext';
+    if ( $type =~ /\A(?:Constraint|TransactionContext|)\z/ ) {
+        return $self->_unique_violation( $self->_duplicate_key_fields($1) )
+          if $message =~
+/\ADuplicate key "(.*)" violates (?:unique|primary key) constraint/is;
+        return $self->_unique_violation( [] )
+          if $message =~
+          /\APRIMARY KEY or UNIQUE constraint violat(?:ion|ed)\b/i;
+    }
     my $refusal =
       $self->_refusal_error( eval { "$error" }, eval { $self->{dbh}->errstr } );
     return $refusal // $self->SUPER::normalize_error($error);
@@ -1131,15 +1165,21 @@ qr/\A(?:DBD::DuckDB::\w+ \w+ failed: )?(?:(?:Constraint|TransactionContext) Erro
 # its last closing quote, which can add names but never lose one, and names
 # are kept only when no value can have supplied them: a single name is the
 # key's first field, and several names are kept when they are exactly the
-# fields of a unique key the domain declares.
+# fields of the domain's primary key or of a unique key it declares.
 sub _duplicate_key_fields {
     my ( $self, $key ) = @_;
     return [] unless $key =~ /\A[A-Za-z_][A-Za-z0-9_]*: /;
     my @fields = $key =~ /(?:\A|, )([A-Za-z_][A-Za-z0-9_]*): /g;
     return \@fields if @fields == 1;
+    my $primary  = $self->{_selecto_primary_key};
+    my @declared = (
+        ref($primary) eq 'ARRAY' ? $primary : (),
+        values %{ $self->{_selecto_unique_keys} // {} }
+    );
     my $named = join ',', sort @fields;
-    return ( grep { join( ',', sort @$_ ) eq $named }
-          values %{ $self->{_selecto_unique_keys} // {} } ) ? \@fields : [];
+    return ( grep { join( ',', sort @$_ ) eq $named } @declared )
+      ? \@fields
+      : [];
 }
 
 sub _validate_write_domain {
@@ -1968,6 +2008,16 @@ that carries dates, timestamps and decimals as server-rendered text. Scalar
 booleans are returned as 0 or 1. Values inside nested list or struct values
 are not repaired. The
 details are in F<docs/duckdb-result-transport.md> in the distribution.
+
+Of the constraint kinds only a unique violation is classified
+(C<database_unique_violation>); a check, not-null or foreign-key failure is
+C<query_error>. DuckDB repeats written values in its messages, so an error
+is read only from the start of its text, as C<Type Error: message> or as
+the JSON object that C<SET errors_as_json = true> produces. The fields of
+a unique violation are given for a key of one field, for the domain's
+primary key and for a key declared in C<writes.unique_keys>; another key
+of several fields gives none, because DuckDB prints the key's values
+beside its field names and a value can look like a further field.
 
 =head1 SEE ALSO
 

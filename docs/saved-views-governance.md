@@ -261,9 +261,11 @@ perform a race-prone uniqueness precheck. Every backend reports
 fields or constraint names resolve the declaration; an ambiguous/unknown key
 is not guessed. No conflicting values, SQL or driver messages are exposed.
 DuckDB quotes the conflicting values beside the field names, so there a key
-of more than one field is named only when it is declared. This is the core's
-error; `Selecto::API::EngineHandler` sends the kind and public fields, never
-`details.key`.
+of more than one field is named only when it is declared or is the primary
+key. On PostgreSQL the error also carries the `relation` and `schema` the
+server reports, and a violation raised inside a trigger or without a table
+names nothing. This is the core's error; `Selecto::API::EngineHandler` sends
+the kind and public fields, never `details.key`.
 
 The integration fixtures are invented domains. Interleaving tests use two
 independent connections, insert writer B precisely after A's computed locked

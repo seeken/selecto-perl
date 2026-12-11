@@ -6657,8 +6657,10 @@ sub _validate_write_cardinality {
 sub _row_revision_value_sql { return 'CAST(' . $_[1] . ' AS TEXT)'; }
 sub _reserve_row_revision   { return; }
 
+# $where is what the database reports about the table that holds the key
+# (relation, schema), for the details.
 sub _unique_violation {
-    my ( $self, $fields, $key ) = @_;
+    my ( $self, $fields, $key, $where ) = @_;
     my $keys = $self->{_selecto_unique_keys} // {};
     $fields = $keys->{$key}
       if ( !$fields || !@$fields ) && defined($key) && exists( $keys->{$key} );
@@ -6674,7 +6676,8 @@ sub _unique_violation {
         details => {
             constraint => 'unique',
             $fields       && @$fields ? ( fields => [@$fields] )       : (),
-            defined($key) && exists( $keys->{$key} ) ? ( key => $key ) : ()
+            defined($key) && exists( $keys->{$key} ) ? ( key => $key ) : (),
+            %{ $where // {} }
         }
     );
 }
@@ -6817,6 +6820,8 @@ sub _execute_compiled_write_in_transaction {
     $command = $revision_command;
     local $self->{_selecto_unique_keys} =
       $command->metadata->{__selecto_unique_keys} // {};
+    local $self->{_selecto_primary_key} =
+      $command->metadata->{__selecto_primary_key};
     local $self->{_selecto_write_relation} = $command->relation;
     $self->_check_typed_insert_admission($command);
     my $post_image = _post_image_predicate($command);

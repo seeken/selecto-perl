@@ -185,8 +185,12 @@ sub write ( $self, $engine, $body, $params = {} ) {
 # A broken database constraint names no table, relation or constraint, and
 # a field only when it is a declared public field of the domain that owns
 # the failing row: the root domain, or for a nested insert the child domain
-# of the relationship the row was sent under. When the database does not say
-# which table failed (a unique key on PostgreSQL), a name is published only
+# of the relationship the row was sent under. The owner is the domain whose
+# table is the one the database reports, compared whole: a domain's table
+# is a plain name, never schema-qualified, so the schema it resolves to on
+# the connection's search_path is not known here and the reported schema
+# cannot be checked. When the database does not say which table failed (a
+# unique key on SQLite, MySQL, MariaDB or DuckDB), a name is published only
 # if every domain the request wrote declares it public. A name a domain does
 # not declare is never published. The code is the adapter's
 # (database_check_violation and the others).
@@ -202,7 +206,7 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
       unless blessed($error)
       && $error->isa('Selecto::Error')
       && $CONSTRAINT_KIND{ $error->code // '' };
-    my $table = sub ($name) { defined($name) && !ref($name) ? "$name" =~ s/\A.*\.//r : '' };
+    my $table = sub ($name) { defined($name) && !ref($name) ? "$name" : '' };
 
     # [table, declared-public check] for each domain the request writes.
     my @owners = ( [ $table->( $domain->table ), sub ($name) {
@@ -4066,17 +4070,37 @@ C<not_null> or C<foreign_key>) and a C<field> or C<fields> only when each is
 a declared public field of the domain that owns the failing row: the root
 domain, or the child domain of the relationship the row was sent under. A
 column a domain does not declare, or declares internal or hidden, is never
-named. When the database does not say which table failed (a unique key on
-PostgreSQL), a name is given only if every domain the insert wrote declares
-it public. On PostgreSQL the SQLSTATE decides the kind whenever the driver
-reports one, and a state outside class 23 is never a constraint kind; only
-without a SQLSTATE is the start of the server's primary message read. On
-SQLite the kind is read from the fixed start of SQLite's own message, which
-carries no written value. On DuckDB, where only a unique violation is
-classified, it is read from the fixed start of DuckDB's message too. DuckDB
-quotes the key's values after its field names, so the fields are named only
-for a key of one field or a unique key the domain declares
-(C<writes.unique_keys>). A declared key's name is never sent.
+named. The owning domain is the one whose table is the table the database
+reports, compared as a whole name. When the database does not say which
+table failed (a unique key on SQLite, MySQL, MariaDB or DuckDB), a name is
+given only if every domain the insert wrote declares it public.
+
+On PostgreSQL the SQLSTATE decides the kind whenever the driver reports one,
+and a state outside class 23 is never a constraint kind; only without a
+SQLSTATE is the start of the server's primary message read. A unique key's
+fields are read from the server's first C<DETAIL> line only: a plain or
+quoted column name is named, and a key on an expression names nothing.
+PostgreSQL names fields only for a violation that the server places in a
+table and that the written statement raised itself. One raised inside a
+trigger or a function (the server gives it a C<CONTEXT>), or with no table
+(a trigger's own C<RAISE>), keeps its kind and names nothing. So does one
+the server reports under another table's name: a partition of the written
+table, or the base table of a written view. A domain's
+table is a plain name that the connection's C<search_path> resolves, so the
+schema the server reports cannot be compared here: a rewrite rule or an
+updatable view that forwards the write to a table of the same name in
+another schema raises no C<CONTEXT> and is taken for the written table.
+
+On SQLite the kind is read from the fixed start of SQLite's own message,
+which carries no written value. On MySQL and MariaDB the error number
+decides the kind, and the unique key is the name that ends the server's
+message (the duplicate value is printed before it). On DuckDB, where only a
+unique violation is classified, the kind is read from the fixed start of
+DuckDB's message, as plain text or as the JSON object C<SET errors_as_json>
+produces. DuckDB quotes the key's values after its field names, so the
+fields are named only for a key of one field, the domain's primary key or
+a unique key the domain declares (C<writes.unique_keys>). A declared key's
+name is never sent.
 
 The message is fixed text: C<A value conflicts with an existing record.>,
 C<A database validation constraint was not satisfied.>, C<A referenced

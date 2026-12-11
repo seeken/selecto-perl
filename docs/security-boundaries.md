@@ -33,8 +33,13 @@ A transport still needs a receiving-layer body limit before buffering. Hosts sho
 Normal successes remove diagnostic SQL/parameter/statement metadata; ordinary
 handler errors expose a generic message and safe structured validation details.
 For a broken database constraint those details are its kind (`constraint`:
-`unique`, `check`, `not_null` or `foreign_key`) and the declared public
-`field` or `fields`; any other value under `constraint` is dropped.
+`unique`, `check`, `not_null` or `foreign_key`) and the `field` or `fields`
+of the error the handler returned; any other value under `constraint`, and
+`key`, `relation` and `schema`, are dropped. `Selecto::API` does not filter
+the field names. `Selecto::API::EngineHandler->write` does: its error names
+only declared public fields of the domain that was written. A host handler
+that forwards the core's own error (from `execute_write`) sends the core's
+names as they are.
 Business rows and returning values retain their field names and data, so custom
 handlers must keep host diagnostics out of application rows. Explicit trusted
 `debug_sql => 1` permits diagnostics; an authorization callback returning exactly

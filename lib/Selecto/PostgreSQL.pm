@@ -747,9 +747,31 @@ sub normalize_error {
     # values in the primary message of conversion errors, and a function may
     # raise any text). Only without a SQLSTATE is the server's primary message
     # (the first line, after DBI's prefix) read, against patterns anchored at
-    # its start. Names (field, relation) are read from that message too.
-    my ($primary) = $text =~ /\A(?:DBD::Pg::\w+ \w+ failed: )?(?:ERROR:\s+)?([^\n]*)/;
+    # its start. Names (field, relation) are read from that message too; at
+    # the driver's verbose error level it starts with the SQLSTATE.
+    my ($primary) = $text =~
+/\A(?:DBD::Pg::\w+ \w+ failed: )?(?:ERROR:\s+(?:[0-9A-Z]{5}: )?)?([^\n]*)/;
     $primary //= '';
+
+    # Names are given only for a violation the server places in a table and
+    # that the sent statement raised itself. One raised inside a trigger or a
+    # function (the server gives it a CONTEXT), or with no table at all (a
+    # trigger's own RAISE), belongs to some other statement: it keeps its
+    # kind and names nothing. Without the server's fields (a handle that is
+    # not DBD::Pg's, or an error that is not the handle's last) the text is
+    # all there is, as before.
+    my $origin = length($state) ? $self->_error_origin($text) : undef;
+    my $own    = !$origin
+      || ( defined( $origin->{table_name} ) && !defined( $origin->{context} ) );
+    my %where =
+      $origin && $own
+      ? (
+        relation => $origin->{table_name},
+        defined( $origin->{schema_name} )
+        ? ( schema => $origin->{schema_name} )
+        : ()
+      )
+      : ();
     my $kind = sub {
         my ( $sqlstate, $pattern ) = @_;
         return $state eq $sqlstate ? 1 : 0 if length $state;
@@ -762,9 +784,11 @@ sub normalize_error {
           $primary =~ /\Anull value in column "([A-Za-z_][A-Za-z0-9_]*)"/i;
         my ($relation) =
           $primary =~ /\Anull value in column "[^"]+" of relation "([A-Za-z_][A-Za-z0-9_]*)"/i;
+        ( $field, $relation ) = () unless $own;
         my %details = ( constraint => 'not_null' );
         $details{field}    = $field    if defined $field;
         $details{relation} = $relation if defined $relation;
+        %details = ( %details, %where );
         return Selecto::Error->new(
             code    => 'database_not_null_violation',
             message => defined($field)
@@ -775,13 +799,21 @@ sub normalize_error {
     }
     if ( $kind->( '23505', qr/\Aduplicate key value violates unique constraint/i ) ) {
         # DETAIL starts "Key (columns)=(values)": the columns come first.
-        my ($field_list) = $text =~
-/^DETAIL:\s+Key \(([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\)=/im;
+        # Only the first DETAIL line is the server's, and it is read from
+        # its start: a key value can hold a line break and text shaped like
+        # another DETAIL line. A column is a plain name, or a quoted one
+        # ("Mixed", "order") holding a plain name; a key on an expression
+        # (btrim(name)) or on any other name gives no fields.
+        my ($detail) = $text =~ /^(DETAIL:[^\n]*)/m;
+        my $column = qr/(?:[A-Za-z_][A-Za-z0-9_]*|"[A-Za-z_][A-Za-z0-9_]*")/;
+        my ($field_list) =
+          ( $detail // '' ) =~ /\ADETAIL:\s+Key \(($column(?:, $column)*)\)=/;
         my @fields =
-          defined($field_list) ? split( /\s*,\s*/, $field_list ) : ();
+          defined($field_list) ? map { tr/"//dr } split( /, /, $field_list ) : ();
         my ($key) =
           $primary =~ /violates unique constraint "([A-Za-z_][A-Za-z0-9_]*)"/;
-        return $self->_unique_violation( \@fields, $key );
+        return $self->_unique_violation( [] ) unless $own;
+        return $self->_unique_violation( \@fields, $key, \%where );
     }
     if ( $kind->( '23503',
         qr/\A(?:insert or update|update or delete) on table "[^"]+" violates foreign key constraint "/i ) )
@@ -803,6 +835,25 @@ sub normalize_error {
         );
     }
     return $self->SUPER::normalize_error($error);
+}
+
+# What the server reports about the handle's last error (its PG_DIAG
+# fields), when that error is the one in $text: the schema and table the
+# broken constraint belongs to, and the CONTEXT it gives an error raised
+# inside a trigger, a function or a remote command. Only whether there is a
+# CONTEXT is used, never its text.
+sub _error_origin {
+    my ( $self, $text ) = @_;
+    my $dbh = $self->{dbh};
+    return undef unless blessed($dbh) && $dbh->can('pg_error_field');
+    my %field = map {
+        my $value = eval { $dbh->pg_error_field($_) };
+        ( $_ => defined($value) && length($value) ? "$value" : undef )
+    } qw(message_primary schema_name table_name context);
+    return undef
+      unless defined( $field{message_primary} )
+      && index( $text, $field{message_primary} ) >= 0;
+    return \%field;
 }
 
 sub supports {
@@ -2957,6 +3008,19 @@ driver's message: C<database_not_null_violation> (with the field when
 known), C<database_unique_violation> (with the key fields),
 C<database_foreign_key_violation> and C<database_check_violation>. Other
 failures become C<query_error>.
+
+The SQLSTATE decides the kind. A unique key's fields are the columns of
+the server's first C<DETAIL> line (C<Key (name, kind)=(...)>): plain names
+and quoted plain names; a key on an expression has none. The not-null and
+unique errors also carry C<details.relation> and C<details.schema>, the
+table and schema the server reports (its C<PG_DIAG> fields, read with
+C<pg_error_field>). A violation the server reports with a C<CONTEXT> (it was
+raised inside a trigger, a function or a remote command, not by the
+statement that was sent) or without a table (a trigger's own C<RAISE> with a
+constraint SQLSTATE) keeps its code and carries no field, key, relation or
+schema. The adapter writes plain table names and does not know which
+schema the C<search_path> resolved them in; a host that does can compare
+C<details.schema>.
 
 =head1 READS
 

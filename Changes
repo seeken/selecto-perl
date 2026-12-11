@@ -1,6 +1,47 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Which fields a broken constraint names, tightened on every backend so
+      that a written value or a second table cannot choose them.
+      MySQL and MariaDB: the unique key is the name that ends the server's
+      message. The first "for key '...'" was read, and the server prints
+      the duplicate value before it, so a value ending in "' for key
+      'other_key" answered with that key's fields (and details.key in the
+      core's error when it was a declared key).
+      PostgreSQL: a unique key's fields are read from the server's first
+      DETAIL line only. A key on an expression (or a quoted column) let a
+      later line of the value, shaped like a DETAIL line, name any field. A
+      quoted plain column name ("Mixed", "order") is now named; a key on an
+      expression names nothing. The not-null and unique errors now carry
+      details.relation and details.schema as the server reports them, and
+      a violation the server reports with a CONTEXT (raised inside a
+      trigger or a function) or with no table (a trigger's own RAISE) keeps
+      its code and names no field or key: before, a trigger that wrote a
+      table of the same name in another schema, or raised the SQLSTATE by
+      hand, had its fields answered as the written table's. At the
+      driver's verbose error level a not-null violation now names its field.
+      Selecto::API::EngineHandler compares the reported table with the
+      written one as a whole name; it used to drop everything up to the
+      last dot. Since a unique violation now carries its table, the handler
+      no longer names the fields of one that PostgreSQL reports under
+      another table's name: a partition of the written table, or the base
+      table of a written view (a not-null violation there was already
+      unnamed). The core's error still has them, with details.relation.
+      Not closed: Selecto writes plain table names, so the
+      reported schema cannot be checked, and a rewrite rule or updatable
+      view that forwards to a same-named table in another schema (no
+      CONTEXT) is still taken for the written table.
+      DuckDB: the refusal a statement raises (selecto-refusal:REASON:) and
+      the read-only refusal are read from DuckDB's own message start, like
+      the unique violation. Before, a foreign-key failure whose value held
+      that text was answered query_rule_not_evaluable with the planted
+      reason, or as read_only_transaction. Errors reported as JSON (SET
+      errors_as_json = true) are read the same way; since the previous
+      entry a unique violation in that form was query_error. A duplicate of
+      a primary key of several fields names them again when the domain
+      declares that primary key.
+      Docs: the API privacy section said Selecto::API sends "the declared
+      public" fields; only Selecto::API::EngineHandler filters them.
     - Constraint-violation answers, aligned with the other Lead runtimes.
       Three things change. (1) Selecto::API::EngineHandler: a not-null
       violation whose field is not named now says "A required database
@@ -15,9 +56,10 @@ Revision history for Selecto
       foreign-key failure whose value held 'Duplicate key "..." violates
       unique constraint' was answered as database_unique_violation with
       the planted field name instead of query_error, and a key value such
-      as "a, stock: 9" added a field name to a real unique violation. Any
-      other DuckDB error that quotes a value was open to the same. Such
-      errors now keep their own answer. Because key values are quoted
+      as "a, stock: 9" added a field name to a real unique violation. A
+      unique violation can no longer be chosen that way. (Two other DuckDB
+      answers were still read from anywhere in the text; see the entry
+      above.) Because key values are quoted
       beside the field names, DuckDB now names the fields of a unique
       violation only for a key of one field or a key the domain declares in
       writes.unique_keys; a key of several fields that is not declared

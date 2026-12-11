@@ -2541,8 +2541,11 @@ sub normalize_error {
     return $self->SUPER::normalize_error($error)
       unless defined($errno) && "$errno" =~ /\A\d+\z/;
     if ( $errno == 1062 ) {
-        my ($key) = $text =~
-/for key ['`](?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)['`]/i;
+        # The server prints the duplicate value, unquoted, before the key's
+        # name ("Duplicate entry 'VALUE' for key 'NAME'"): only the name
+        # that ends its own message is the key's.
+        my ($key) = $errstr =~
+/ for key ['`](?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)['`]\z/i;
         my $fields;
         if ( defined($key) && defined( $self->{_selecto_write_relation} ) ) {
             $fields = eval {
