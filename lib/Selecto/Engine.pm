@@ -95,7 +95,8 @@ sub _admit_write_contract {
       if $memo
       && refaddr( $memo->[0] ) == refaddr( $self->{domain} )
       && refaddr( $memo->[1] ) == refaddr( $self->{limits} );
-    my $writes = $self->{domain}->_writes_view;
+    my $writes =
+      Selecto::Domain::Loaded::_raw_read_view( $self->{domain}->_writes_view );
     Selecto::Write::FieldValidators->admit_domain( { writes => $writes },
         limits => $self->{limits} );
     $self->_validate_adapter_write_domain($writes);
@@ -2002,7 +2003,9 @@ sub _governed_write {
     $self->_ensure_write_context;
     Selecto::Error->throw( 'invalid_write', 'write command required' )
       unless blessed($command) && $command->isa('Selecto::Write::Command');
-    Selecto::Write::Policy->flat_relationships($self->{domain}->_writes_view, $command->operation)
+    my $writes =
+      Selecto::Domain::Loaded::_raw_read_view( $self->{domain}->_writes_view );
+    Selecto::Write::Policy->flat_relationships( $writes, $command->operation )
         unless $graph_node;
     my $accepted_work = $self->_accepted_command_work($command);
 
@@ -2038,7 +2041,7 @@ sub _governed_write {
     require Selecto::Write::HostFields;
     $command = Selecto::Write::HostFields->apply(
         $command,
-        $self->{domain}->_writes_view,
+        $writes,
         $self->{write_context}
     );
     $command = $self->_materialize_write_context($command);
@@ -2049,7 +2052,7 @@ sub _governed_write {
       $self->_apply_write_tenant( $command, $required, %details );
     $trusted = [
         Selecto::Write::Policy::_trusted_fields($trusted),
-        keys %{ $self->{domain}->_writes_view->{host_bound_fields} // {} }
+        keys %{ $writes->{host_bound_fields} // {} }
     ];
 
     # The engine tenant, writes.scope and the host's scope predicate bound
@@ -2076,7 +2079,7 @@ sub _governed_write {
     }
     $command = Selecto::Write::Policy->_apply(
         $command,
-        $self->{domain}->_writes_view,
+        $writes,
         _returning_fields( $self->{domain} ),
         trusted_field => $trusted,
         reference_only => $graph_node && $graph_node->{reference_only}
@@ -2116,7 +2119,7 @@ sub _governed_write {
     require Selecto::RowRevision;
     $command = Selecto::RowRevision->govern(
         $command,
-        $self->{domain}->_writes_view,
+        $writes,
         $self->{domain}->primary_key
     );
     $command = $command->with_metadata(

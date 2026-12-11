@@ -422,19 +422,27 @@ sub parse {
                       && "$normalizers{$normalizer->{id}}{version}" eq
                       "$normalizer->{version}";
                 }
+                my $subject_record = {
+                    scope => $scope,
+                    path  => $path,
+                    (
+                        defined( $subject->{action} )
+                        ? ( action => $subject->{action} )
+                        : ()
+                    )
+                };
+                my $needs_post_norm =
+                  _needs_post_norm_preflight(
+                    $definitions{ $rule->{id} }{prepared} )
+                  || ( defined($condition)
+                    && _needs_post_norm_preflight($condition) ) ? 1 : 0;
                 $bindings{$id} = {
-                    enforcement => $entry->{enforcement} // 'required',
-                    subject     => {
-                        scope => $scope,
-                        path  => $path,
-                        (
-                            defined( $subject->{action} )
-                            ? ( action => $subject->{action} )
-                            : ()
-                        )
-                    },
-                    operations => [@$ops],
-                    rule       => $rule,
+                    enforcement               => $entry->{enforcement} // 'required',
+                    subject                   => $subject_record,
+                    subject_key               => _stable($subject_record),
+                    needs_post_norm_preflight => $needs_post_norm,
+                    operations                => [@$ops],
+                    rule                      => $rule,
                     (
                         defined($normalizer) ? ( normalizer => $normalizer )
                         : ()
@@ -455,7 +463,7 @@ sub parse {
     my %locations;
     for my $binding ( values %bindings ) {
         next unless $binding->{normalizer};
-        my $key = _stable( $binding->{subject} );
+        my $key = $binding->{subject_key};
         my $steps =
           _stable( $normalizers{ $binding->{normalizer}{id} }{steps} );
         _fail( 'conflicting_normalizers',
@@ -464,11 +472,12 @@ sub parse {
         $locations{$key} = $steps;
     }
     return bless {
-        raw         => $raw,
-        definitions => \%definitions,
-        normalizers => \%normalizers,
-        bindings    => \%bindings,
-        limits      => $limits
+        raw                => $raw,
+        definitions        => \%definitions,
+        normalizers        => \%normalizers,
+        bindings           => \%bindings,
+        sorted_binding_ids => [ sort keys %bindings ],
+        limits             => $limits
     }, $class;
 }
 
@@ -600,21 +609,24 @@ sub _evaluate_request {
         return $self->_envelope( 'error', {}, [], [], 'evaluation_limit', $id );
     }
     my ( @outcomes, @obligations, %normalizations, %normalization_errors );
+    my $binding_ids = $self->{sorted_binding_ids}
+      // [ sort keys %{ $self->{bindings} } ];
     my @ids = grep {
         _applies( $self->{bindings}{$_}, \%request )
           && (!$related_only
             || $self->_reads_related( $self->{bindings}{$_} ) )
-    } sort keys %{ $self->{bindings} };
+    } @$binding_ids;
 
     # One pipeline per location, before any condition or predicate. Identical
     # pipelines shared by several bindings do not repeat transformations/work.
     my $unavailable = ( $stage eq 'transaction' || $stage eq 'evidence' )
       && ( $request{authoritative_stage} // '' ) ne $stage;
+    my $normalized_mutated = 0;
     unless ( $test_only || $unavailable ) {
         for my $id (@ids) {
             my $binding = $self->{bindings}{$id};
             next unless my $normalizer = $binding->{normalizer};
-            my $key = _stable( $binding->{subject} );
+            my $key = $binding->{subject_key} //= _stable( $binding->{subject} );
             next if $normalizations{$key}++;
             my ( $value, $present ) =
               _at( $normalized, $binding->{subject}{path} );
@@ -625,7 +637,11 @@ sub _evaluate_request {
                     $self->{normalizers}{ $normalizer->{id} },
                     $limits, $work );
                 if ($error) { $normalization_errors{$key} = $error }
-                else { _set( $normalized, $binding->{subject}{path}, $next ) }
+                else {
+                    _set( $normalized, $binding->{subject}{path}, $next );
+                    $normalized_mutated = 1
+                      if !defined($next) || $next ne $value;
+                }
                 1;
             };
             unless ($ok) {
@@ -639,6 +655,7 @@ sub _evaluate_request {
             }
         }
     }
+    my $has_norm_errors = %normalization_errors ? 1 : 0;
     my $resource;
     for my $id (@ids) {
         my $binding    = $self->{bindings}{$id};
@@ -649,13 +666,18 @@ sub _evaluate_request {
         my ( $disposition, $code ) = ( 'passed', undef );
         my $ok = eval {
 
-            # Always admit every consumed branch, even when normalization or
-            # a condition fails; resource errors cannot become advisory passes.
-            Selecto::RuleTest->preflight( $definition->{prepared},
-                $value, $present, $limits, $normalized, $work );
-            Selecto::RuleTest->preflight( $binding->{prepared_condition},
-                $value, $present, $limits, $normalized, $work )
-              if $binding->{prepared_condition};
+            # Initial subject preflight already admitted every applicable
+            # binding's rule and condition; only re-preflight if text
+            # normalization mutated the tree and this binding uses a related
+            # comparison whose numeric orderability can change after trimming.
+            if ( $normalized_mutated && $binding->{needs_post_norm_preflight} )
+            {
+                Selecto::RuleTest->preflight( $definition->{prepared},
+                    $value, $present, $limits, $normalized, $work );
+                Selecto::RuleTest->preflight( $binding->{prepared_condition},
+                    $value, $present, $limits, $normalized, $work )
+                  if $binding->{prepared_condition};
+            }
             my $applies = 1;
             if ( $binding->{prepared_condition} ) {
                 ($applies) =
@@ -665,8 +687,14 @@ sub _evaluate_request {
             my ( $passed, $failure ) =
               Selecto::RuleTest->evaluate( $definition->{prepared},
                 $value, $present, $limits, $work, $normalized, $path );
-            if ( my $error =
-                $normalization_errors{ _stable( $binding->{subject} ) } )
+            if (
+                $has_norm_errors
+                && ( my $error = $normalization_errors{
+                        $binding->{subject_key} //=
+                          _stable( $binding->{subject} )
+                    }
+                )
+              )
             {
                 ( $disposition, $code ) = ( 'failed', $error );
             }
@@ -916,8 +944,24 @@ sub _decimal {
     Math::BigRat->new("$v");
 }
 
+my $STABLE_JSON =
+  Cpanel::JSON::XS->new->allow_nonref(1)->canonical(1);
+my $CANONICAL_JSON =
+  Cpanel::JSON::XS->new->canonical(1)->utf8(1)->allow_nonref(1);
+
+sub _needs_post_norm_preflight {
+    my ($prepared) = @_;
+    return 0 unless ref($prepared) eq 'HASH';
+    my $op = $prepared->{op} // '';
+    return 1 if $op eq 'value.compare_path' || $op eq 'path.test';
+    for my $child ( @{ $prepared->{children} // [] } ) {
+        return 1 if _needs_post_norm_preflight($child);
+    }
+    return 0;
+}
+
 sub _stable {
-    Cpanel::JSON::XS->new->allow_nonref(1)->canonical(1)->encode( $_[0] );
+    return $STABLE_JSON->encode( $_[0] );
 }
 
 my %MESSAGES = (
@@ -1136,10 +1180,7 @@ sub compiled {
 }
 
 sub canonical_json {
-    return Cpanel::JSON::XS->new->canonical(1)
-      ->utf8(1)
-      ->allow_nonref(1)
-      ->encode( $_[1] );
+    return $CANONICAL_JSON->encode( $_[1] );
 }
 sub fingerprint       { $_[0]->compiled->{fingerprint} }
 sub required_features { $_[0]->compiled->{required_features} }

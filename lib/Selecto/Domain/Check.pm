@@ -2,6 +2,7 @@ package Selecto::Domain::Check;
 use 5.034;
 use strict;
 use warnings;
+use B                              ();
 use Encode                         qw(encode_utf8 encode);
 use JSON::PP                       ();
 use Cpanel::JSON::XS               ();
@@ -13,6 +14,8 @@ use Selecto::Validation::Collector ();
 use constant MAX_BYTES  => 16_777_216;
 use constant MAX_DEPTH  => 64;
 use constant MAX_STRING => 65_536;
+
+my $TREE_ENCODER = Cpanel::JSON::XS->new->utf8->allow_nonref->canonical;
 
 sub _fail {
     my ( $code, $path ) = @_;
@@ -27,29 +30,63 @@ sub _fail {
 # index: auxiliary memory is bounded by depth, never by their width.
 sub _tree {
     my ( $value, $native, $measure_bytes ) = @_;
-    my $encoder = Cpanel::JSON::XS->new->utf8->allow_nonref->canonical;
     my ( $bytes, %active, @path );
     $bytes = 0;
     my $walk;
     $walk = sub {
         my ($node) = @_;
         _fail( 'domain_input_too_deep', [] ) if @path > MAX_DEPTH;
-        if (  !ref($node)
-            || ref($node) eq 'JSON::PP::Boolean'
-            || ref($node) eq 'Types::Serialiser::Boolean'
-            || ref($node) eq 'JSON::XS::Boolean' )
+        my $ref = ref($node);
+        if (  !$ref
+            || $ref eq 'JSON::PP::Boolean'
+            || $ref eq 'Types::Serialiser::Boolean'
+            || $ref eq 'JSON::XS::Boolean' )
         {
             # All scalar operations act on this detached local, never an alias
             # into a caller's document (Perl scalar caches affect JCS identity).
-            my $wire = $encoder->encode($node);
-            _fail( 'domain_string_too_long', [] )
-              if substr( $wire, 0, 1 ) eq '"'
-              && length( encode_utf8($node) ) > MAX_STRING;
-            $bytes += length($wire) if $measure_bytes;
+            if ( !defined($node) ) {
+                $bytes += 4 if $measure_bytes;
+            }
+            elsif ($ref) {
+                $bytes += ( $$node ? 4 : 5 ) if $measure_bytes;
+            }
+            else {
+                my $flags = B::svref_2object( \$node )->FLAGS;
+                if ( ( $flags & B::SVf_POK() )
+                    && !( $flags & ( B::SVf_IOK() | B::SVf_NOK() ) ) )
+                {
+                    my $len = length($node);
+                    _fail( 'domain_string_too_long', [] )
+                      if $len > 16_384
+                      && length( encode_utf8($node) ) > MAX_STRING;
+                    if ($measure_bytes) {
+                        if ( ( $node =~ tr/\x20\x21\x23-\x5b\x5d-\x7f//c ) == 0 )
+                        {
+                            $bytes += $len + 2;
+                        }
+                        else {
+                            $bytes += length( $TREE_ENCODER->encode($node) );
+                        }
+                    }
+                }
+                elsif ( ( $flags & B::SVf_IOK() )
+                    && !( $flags & ( B::SVf_POK() | B::SVf_NOK() ) ) )
+                {
+                    $bytes += length("$node") if $measure_bytes;
+                }
+                else {
+                    my $wire = $TREE_ENCODER->encode($node);
+                    _fail( 'domain_string_too_long', [] )
+                      if substr( $wire, 0, 1 ) eq '"'
+                      && length($node) > 16_384
+                      && length( encode_utf8($node) ) > MAX_STRING;
+                    $bytes += length($wire) if $measure_bytes;
+                }
+            }
         }
         else {
             if ( blessed($node)
-                || ( ref($node) ne 'HASH' && ref($node) ne 'ARRAY' ) )
+                || ( $ref ne 'HASH' && $ref ne 'ARRAY' ) )
             {
                 return if $native;
                 _fail( 'invalid_domain', [@path] );
@@ -61,14 +98,23 @@ sub _tree {
             }
             $active{$id} = 1;
             my $count =
-              ref($node) eq 'HASH' ? scalar( keys %$node ) : scalar(@$node);
+              $ref eq 'HASH' ? scalar( keys %$node ) : scalar(@$node);
             $bytes += 2 + ( $count ? $count - 1 : 0 ) if $measure_bytes;
-            if ( ref($node) eq 'HASH' ) {
+            if ( $ref eq 'HASH' ) {
                 for my $key ( sort keys %$node ) {
+                    my $klen = length($key);
                     _fail( 'domain_string_too_long', [] )
-                      if length( encode_utf8($key) ) > MAX_STRING;
-                    $bytes += length( $encoder->encode($key) ) + 1
-                      if $measure_bytes;
+                      if $klen > 16_384
+                      && length( encode_utf8($key) ) > MAX_STRING;
+                    if ($measure_bytes) {
+                        if ( ( $key =~ tr/\x20\x21\x23-\x5b\x5d-\x7f//c ) == 0 )
+                        {
+                            $bytes += $klen + 3;
+                        }
+                        else {
+                            $bytes += length( $TREE_ENCODER->encode($key) ) + 1;
+                        }
+                    }
                     push @path, $key;
                     $walk->( $node->{$key} );
                     pop @path;

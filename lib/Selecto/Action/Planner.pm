@@ -24,6 +24,8 @@ use Hash::Util::FieldHash          qw(fieldhash);
 # Object identity owns accepted planning evidence. Serialized plans and caller
 # hash fields cannot assert that ACTION_INPUT has already been normalized.
 fieldhash my %ACCEPTED_PLANS;
+fieldhash my %DOMAIN_CACHE;
+my $CANONICAL_JSON = Cpanel::JSON::XS->new->allow_nonref(1)->canonical(1);
 
 # Genuine plans contain display values rather than executable template
 # instructions. Preserve those submitted scalars before any serialization.
@@ -68,6 +70,16 @@ sub _copy_values {
     return $clone->($value);
 }
 
+sub _contract_json {
+    my ($input) = @_;
+    if ( blessed($input) && $input->isa('Selecto::Domain') ) {
+        my $entry = $DOMAIN_CACHE{$input} //= {};
+        return $entry->{json} if exists $entry->{json};
+        return $entry->{json} = $CANONICAL_JSON->encode( _contract($input) );
+    }
+    return $CANONICAL_JSON->encode( _contract($input) );
+}
+
 sub plan {
     my ( $class, $input, $intent, %options ) = @_;
     my ( $plan, $work ) = Selecto::DataRules->_measure_proof_work(
@@ -77,10 +89,9 @@ sub plan {
         limits => _limits( $options{limits} )
     );
     $ACCEPTED_PLANS{$plan} = {
-        contract => Cpanel::JSON::XS->new->allow_nonref(1)
-          ->canonical->encode( _contract($input) ),
-        digest => Selecto::Action::Grant->plan_digest($plan),
-        work   => $work,
+        contract => _contract_json($input),
+        digest   => Selecto::Action::Grant->plan_digest($plan),
+        work     => $work,
     };
     return $plan;
 }
@@ -91,8 +102,7 @@ sub _accepted_plan {
     return 0 unless $record;
     Selecto::Error->throw( 'action_plan_mismatch',
         'plan differs from accepted planning evidence' )
-      unless $record->{contract} eq Cpanel::JSON::XS->new->allow_nonref(1)
-      ->canonical->encode( _contract($domain) )
+      unless $record->{contract} eq _contract_json($domain)
       && $record->{digest} eq Selecto::Action::Grant->plan_digest($plan);
     return 1;
 }
@@ -248,12 +258,30 @@ sub _plan {
     # The public write projection represents an absent rule registry as {}.
     # It carries no definitions or bindings. Nonempty declarations retain the
     # strict versioned native data-rules parser and its actual evaluation.
-    my $raw_rules = $contract->{rules};
-    my $rules =
-      defined($raw_rules)
-      && !( ref($raw_rules) eq 'HASH' && !keys(%$raw_rules) )
-      ? Selecto::DataRules->parse($raw_rules)
-      : undef;
+    my $rules;
+    if ( blessed($input) && $input->isa('Selecto::Domain') ) {
+        my $entry = $DOMAIN_CACHE{$input} //= {};
+        if ( exists $entry->{rules} ) {
+            $rules = $entry->{rules};
+        }
+        else {
+            my $raw_rules = $contract->{rules};
+            $rules =
+              defined($raw_rules)
+              && !( ref($raw_rules) eq 'HASH' && !keys(%$raw_rules) )
+              ? Selecto::DataRules->parse($raw_rules)
+              : undef;
+            $entry->{rules} = $rules;
+        }
+    }
+    else {
+        my $raw_rules = $contract->{rules};
+        $rules =
+          defined($raw_rules)
+          && !( ref($raw_rules) eq 'HASH' && !keys(%$raw_rules) )
+          ? Selecto::DataRules->parse($raw_rules)
+          : undef;
+    }
     if ($rules) {
         my $display = _display_values($inputs);
         my $normalized =
@@ -934,6 +962,8 @@ sub _collection_patches {
 sub _contract {
     my ($input) = @_;
     if ( blessed($input) && $input->isa('Selecto::Domain') ) {
+        my $entry = $DOMAIN_CACHE{$input};
+        return $entry->{contract} if $entry && exists $entry->{contract};
 
         # Planning only reads the admitted contract. Selected templates and
         # values are copied at their existing mutation/return boundaries.
@@ -941,7 +971,9 @@ sub _contract {
         Selecto::Error->throw( 'missing_domain_contract',
             'canonical domain contract is required for actions' )
           unless ref($contract) eq 'HASH';
-        return $contract;
+        my $raw = Selecto::Domain::Loaded::_raw_read_view($contract);
+        ( $DOMAIN_CACHE{$input} //= {} )->{contract} = $raw;
+        return $raw;
     }
     _object( $input, 'domain contract' );
     require Selecto::FieldRules;

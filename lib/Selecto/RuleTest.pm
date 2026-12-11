@@ -46,6 +46,8 @@ sub spend {
       if $$work > $limits->get('max_rule_work');
 }
 
+my $KIND_JSON = Cpanel::JSON::XS->new->allow_nonref;
+
 sub kind {
     my ($value) = @_;
     return 'null' unless defined $value;
@@ -53,7 +55,7 @@ sub kind {
     return 'collection'  if ref($value) eq 'ARRAY';
     return 'object'      if ref($value) eq 'HASH';
     return 'unsupported' if ref $value;
-    my $wire = Cpanel::JSON::XS->new->allow_nonref->encode($value);
+    my $wire = $KIND_JSON->encode($value);
     return substr( $wire, 0, 1 ) eq '"' ? 'text' : 'number';
 }
 
