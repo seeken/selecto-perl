@@ -815,8 +815,15 @@ sub normalize_error {
         return $self->_unique_violation( [] ) unless $own;
         return $self->_unique_violation( \@fields, $key, \%where );
     }
-    if ( $kind->( '23503',
-        qr/\A(?:insert or update|update or delete) on table "[^"]+" violates foreign key constraint "/i ) )
+    # PostgreSQL 18 reports a foreign key declared RESTRICT (ON DELETE or ON
+    # UPDATE) with a state and a wording of its own, 23001; older servers
+    # report it, like every other foreign key, as 23503.
+    if (
+        $kind->( '23503',
+            qr/\A(?:insert or update|update or delete) on table "[^"]+" violates foreign key constraint "/i )
+        || $kind->( '23001',
+            qr/\Aupdate or delete on table "[^"]+" violates RESTRICT setting of foreign key constraint "/i )
+      )
     {
         return Selecto::Error->new(
             code    => 'database_foreign_key_violation',
@@ -3009,8 +3016,12 @@ known), C<database_unique_violation> (with the key fields),
 C<database_foreign_key_violation> and C<database_check_violation>. Other
 failures become C<query_error>.
 
-The SQLSTATE decides the kind. A unique key's fields are the columns of
-the server's first C<DETAIL> line (C<Key (name, kind)=(...)>): plain names
+The SQLSTATE decides the kind. Deleting a row, or changing its key, while a
+foreign key declared C<RESTRICT> still references it is
+C<database_foreign_key_violation> on every server version: PostgreSQL 18
+reports it as C<23001>, older servers as C<23503>. A unique key's fields
+are the columns of the server's first C<DETAIL> line
+(C<Key (name, kind)=(...)>): plain names
 and quoted plain names; a key on an expression has none. The not-null and
 unique errors also carry C<details.relation> and C<details.schema>, the
 table and schema the server reports (its C<PG_DIAG> fields, read with

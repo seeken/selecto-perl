@@ -4077,7 +4077,12 @@ given only if every domain the insert wrote declares it public.
 
 On PostgreSQL the SQLSTATE decides the kind whenever the driver reports one,
 and a state outside class 23 is never a constraint kind; only without a
-SQLSTATE is the start of the server's primary message read. A unique key's
+SQLSTATE is the start of the server's primary message read. A foreign key
+declared C<RESTRICT> that still references a deleted row, or a row whose key
+was changed, answers as any other foreign key does
+(C<database_foreign_key_violation>, HTTP 422, C<details> holding only
+C<< constraint => 'foreign_key' >>), whether the server reports it as
+C<23001> (PostgreSQL 18) or as C<23503> (older servers). A unique key's
 fields are read from the server's first C<DETAIL> line only: a plain or
 quoted column name is named, and a key on an expression names nothing.
 PostgreSQL names fields only for a violation that the server places in a

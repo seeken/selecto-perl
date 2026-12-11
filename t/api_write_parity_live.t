@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use JSON::PP ();
+use Selecto::API ();
 use Selecto::API::EngineHandler ();
 use Selecto::Domain ();
 use Selecto::Engine ();
@@ -112,5 +113,71 @@ is_deeply $failed_check->details, {constraint => 'check'},
     'check details contain only the safe category';
 is_deeply $dbh->selectall_arrayref('SELECT id,name FROM records ORDER BY id'),
     [[2,'b'],[4,'upserted']], 'all failed inserts leave persisted rows unchanged';
+
+# A parent that a foreign key declared RESTRICT still references. PostgreSQL
+# 18 reports its delete, or a change of its key, as SQLSTATE 23001 and older
+# servers as 23503; the caller gets the foreign-key answer either way. A
+# RESTRICT key is checked at the statement even when it is declared
+# DEFERRABLE INITIALLY DEFERRED.
+$dbh->do($_) for
+    'CREATE TEMP TABLE shelves(id INTEGER PRIMARY KEY,label TEXT NOT NULL)',
+    'CREATE TEMP TABLE loaves(id INTEGER PRIMARY KEY,shelf_id INTEGER
+        REFERENCES shelves(id) ON DELETE RESTRICT ON UPDATE RESTRICT)',
+    'CREATE TEMP TABLE crates(id INTEGER PRIMARY KEY,shelf_id INTEGER
+        REFERENCES shelves(id) ON DELETE RESTRICT ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED)',
+    q{INSERT INTO shelves VALUES(1,'top'),(2,'middle'),(3,'spare')},
+    'INSERT INTO loaves VALUES(1,1)', 'INSERT INTO crates VALUES(1,2)';
+my $shelves = Selecto::Domain->parse({
+    schema_version => 1, domain_version => '1.0.0',
+    domain_fingerprint => 'sha256:api-write-parity-shelves', name => 'Shelves',
+    source => {source_table => 'shelves', primary_key => 'id', fields => [qw(id label)],
+        columns => {id => {type => 'integer'}, label => {type => 'string'}},
+        associations => {}}, schemas => {}, joins => {},
+    writes => {operations => {update => {enabled => 1}, delete => {enabled => 1}},
+        fields => {id => {updatable => 1}, label => {updatable => 1}}},
+});
+my $shelf_engine = Selecto::Engine->new(domain => $shelves, adapter => $adapter);
+my $restrict_state = $dbh->{pg_server_version} >= 180000 ? '23001' : '23503';
+ok !eval { $dbh->do('DELETE FROM shelves WHERE id = 1'); 1 }, 'the server refuses to delete a referenced shelf';
+is $dbh->state, $restrict_state, "this server reports a RESTRICT foreign key as $restrict_state";
+my $json = JSON::PP->new->canonical;
+for my $case (
+    ['delete of a referenced parent', {operation => 'delete', filters => [{field => 'id', op => 'eq', value => 1}]}],
+    ['key update of a referenced parent', {operation => 'update', assignments => {id => 11},
+        filters => [{field => 'id', op => 'eq', value => 1}]}],
+    ['delete of a parent referenced by a deferred key', {operation => 'delete', filters => [{field => 'id', op => 'eq', value => 2}]}],
+    ['key update of a parent referenced by a deferred key', {operation => 'update', assignments => {id => 12},
+        filters => [{field => 'id', op => 'eq', value => 2}]}],
+) {
+    my ($name, $body) = @$case;
+    my $refused = eval { $handler->write($shelf_engine, $body); undef } // $@;
+    is eval { $refused->code }, 'database_foreign_key_violation', "RESTRICT $name is a foreign-key violation"
+        or diag explain $refused;
+    next unless eval { $refused->isa('Selecto::Error') };
+    is $refused->message, 'A referenced record does not exist or is not available.', "RESTRICT $name has the fixed message";
+    is_deeply $refused->details, {constraint => 'foreign_key'}, "RESTRICT $name details contain only the kind";
+    is Selecto::API::error_status($refused->code), 422, "RESTRICT $name is 422";
+
+    # The same refusal as a host forwards it through Selecto::API.
+    my $response = Selecto::API->new(domain => $shelves, base_path => '/api')->request(
+        {method => 'POST', path => '/api/write', body => $body},
+        {write => sub { my ($sent, $params) = @_;
+            my $data = eval { $handler->write($shelf_engine, $sent, $params) };
+            return ['ok', $data] unless $@;
+            my $error = $@;
+            die $error unless eval { $error->isa('Selecto::Error') };
+            return ['error', {code => $error->code, message => $error->message, details => $error->details}];
+        }});
+    is $response->{status}, 422, "RESTRICT $name, over HTTP: 422";
+    is_deeply $json->decode($response->{body}), {ok => JSON::PP::false, error => {
+        code => 'database_foreign_key_violation', details => {constraint => 'foreign_key'},
+        message => 'Canonical API operation rejected'}}, "RESTRICT $name, over HTTP: the code and the kind";
+    unlike $response->{body}, qr/shelves|loaves|crates|fkey|shelf_id|violates|restrict|23001|23503|referenced from/i,
+        "RESTRICT $name, over HTTP: no table, constraint name, key or driver text";
+}
+is_deeply $dbh->selectall_arrayref('SELECT id FROM shelves ORDER BY id'), [[1],[2],[3]],
+    'every refused write left the shelves as they were';
+is_deeply $handler->write($shelf_engine, {operation => 'delete', filters => [{field => 'id', op => 'eq', value => 3}]}),
+    {operation => 'delete', affected_rows => 1}, 'a shelf nothing references is deleted';
 $dbh->disconnect;
 done_testing;

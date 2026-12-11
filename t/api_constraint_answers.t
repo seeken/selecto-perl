@@ -365,6 +365,50 @@ subtest 'PostgreSQL: the fields come from the first DETAIL line of a violation i
     is classify(postgres('23502', %null, context => $context), $pg->($null))->[0], 'database_not_null_violation', 'and keeps its kind';
 };
 
+subtest 'PostgreSQL: a RESTRICT foreign key is a foreign-key violation, as 23001 or as 23503' => sub {
+    my $pg       = sub ($message) { "DBD::Pg::st execute failed: ERROR:  $message at bakery.pl line 7.\n" };
+    my $foreign  = ['database_foreign_key_violation', {constraint => 'foreign_key'}];
+    my $generic  = sub ($state) { ['query_error', {cause => 'database_error',
+        (length($state) ? (sqlstate => $state, category => 'database_error') : ())}] };
+    my $key      = 'foreign key constraint "ca_loaves_shelf_id_fkey"';
+    # PostgreSQL 18 for a key declared RESTRICT, 17 and older for the same
+    # delete (and 18 for a NO ACTION key), and a missing parent on insert.
+    my $restrict = qq{update or delete on table "ca_shelves" violates RESTRICT setting of $key on table "ca_loaves"};
+    my $older    = qq{update or delete on table "ca_shelves" violates $key on table "ca_loaves"};
+    my $missing  = qq{insert or update on table "ca_loaves" violates $key};
+    my $detail   = qq{\nDETAIL:  Key (id)=(1) is referenced from table "ca_loaves".};
+
+    for my $case (['23001', $restrict, 'the RESTRICT state'], ['23503', $older, 'the older state'], ['23503', $missing, 'a missing parent']) {
+        my ($state, $message, $name) = @$case;
+        is_deeply classify(postgres($state), $pg->($message . $detail)), $foreign, "$name, with a SQLSTATE";
+        is_deeply classify(postgres(''), $pg->($message . $detail)), $foreign, "$name, without a SQLSTATE";
+    }
+    is postgres('23001')->normalize_error($pg->($restrict . $detail))->message, 'A referenced record does not exist or is not available.',
+        'the RESTRICT state has the foreign-key message';
+    is_deeply classify(postgres('23001', message_primary => $restrict, schema_name => 'public', table_name => 'ca_loaves'),
+        $pg->($restrict . $detail)), $foreign, 'the table and schema the server reports are not carried';
+    is_deeply classify(postgres(''), "DBD::Pg::db do failed: ERROR:  23001: $restrict$detail\nSCHEMA NAME:  public\nTABLE NAME:  ca_loaves"
+            . " at bakery.pl line 7.\n"), $foreign, "the driver's verbose error level, without a SQLSTATE";
+
+    # With a SQLSTATE the message is not read.
+    is_deeply classify(postgres('23001'), $pg->('some text the server never wrote')), $foreign, 'the RESTRICT state decides, whatever the text';
+    is_deeply classify(postgres($_), $pg->($restrict . $detail)), $generic->($_), "the RESTRICT wording under the state $_ is the generic failure"
+        for '22P02', '23P01', '23000';
+    is classify(postgres('23514'), $pg->($restrict))->[0], 'database_check_violation', 'and under the check state it is a check';
+
+    # Without one it is read only at the start of the server's own message,
+    # so a value the server repeats cannot choose the kind.
+    is_deeply classify(postgres(''), $pg->($_->[1])), $generic->(''), "without a SQLSTATE, $_->[0] is the generic failure" for
+        ['a conversion error that quotes the RESTRICT wording', qq{invalid input syntax for type integer: "$restrict"}],
+        ['a value that quotes it on a later line', qq{invalid input syntax for type integer: "x\n$restrict"}],
+        ['a raised text that ends with it', "refused: $restrict"],
+        ['the wording without its table', qq{violates RESTRICT setting of $key on table "ca_loaves"}];
+    is_deeply classify(postgres($_), $pg->('conflicting key value violates exclusion constraint "ca_loaves_excl"')), $generic->($_),
+        "an exclusion violation is still the generic failure (state '$_')" for '23P01', '';
+    is_deeply classify(postgres('23000'), $pg->('integrity constraint violation')), $generic->('23000'),
+        'the bare integrity state is still the generic failure';
+};
+
 subtest 'MySQL and MariaDB: the key is the name that ends the server\'s message' => sub {
     # The driver's error number decides the kind. The fake handle has no
     # catalog, so only a declared key resolves to fields here; the live

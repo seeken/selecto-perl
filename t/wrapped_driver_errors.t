@@ -75,6 +75,7 @@ my @cases = (
     ['postgresql', 'Pg', '23514', 7, 'ERROR: new row violates check constraint "synthetic_check"', 'database_check_violation'],
     ['postgresql', 'Pg', '23505', 7, 'ERROR: duplicate key value violates unique constraint "synthetic_unique"', 'database_unique_violation'],
     ['postgresql', 'Pg', '23503', 7, 'ERROR: insert violates foreign key constraint "synthetic_fk"', 'database_foreign_key_violation'],
+    ['postgresql', 'Pg', '23001', 7, 'ERROR: update or delete on table "items" violates RESTRICT setting of foreign key constraint "synthetic_fk" on table "parts"', 'database_foreign_key_violation'],
     ['postgresql', 'Pg', '23502', 7, 'ERROR: null value in column "name" of relation "items" violates not-null constraint', 'database_not_null_violation'],
     ['postgresql', 'Pg', '57014', 7, 'ERROR: canceling statement due to user request', 'query_error'],
     ['sqlite', 'SQLite', 'S1000', 19, 'UNIQUE constraint failed: items.name', 'database_unique_violation'],

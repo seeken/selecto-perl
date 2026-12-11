@@ -1,6 +1,26 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - PostgreSQL 18: deleting a row, or changing its key, while a foreign
+      key declared RESTRICT (ON DELETE or ON UPDATE) still references it
+      now answers as a foreign-key violation. PostgreSQL 18 reports that
+      case with a SQLSTATE of its own, 23001, and a new wording ("violates
+      RESTRICT setting of foreign key constraint"); 17 and older report it
+      as 23503. Selecto::PostgreSQL gave 23001 its generic failure
+      (query_error, details.sqlstate 23001, category database_error), and
+      Selecto::API::EngineHandler passed that on, so over Selecto::API the
+      caller got 422 with the code query_error and empty details. The
+      caller now gets what 23503 gets: 422, database_foreign_key_violation,
+      "A referenced record does not exist or is not available." and
+      details {constraint => 'foreign_key'}, with no table, constraint
+      name or key value (Selecto::API sends its generic message in an
+      ordinary response, as for 23503, and keeps the code and the
+      details). Without a SQLSTATE the new wording is recognised
+      at the start of the server's message, like the old one, so a written
+      value that repeats it cannot choose the kind. An exclusion violation
+      (23P01) and every other state keep their answers. Not changed: the
+      category a base Selecto::Adapter gives a driver failure it does not
+      classify (details.category) is still database_error for 23001.
     - Which fields a broken constraint names, tightened on every backend so
       that a written value or a second table cannot choose them.
       MySQL and MariaDB: the unique key is the name that ends the server's
