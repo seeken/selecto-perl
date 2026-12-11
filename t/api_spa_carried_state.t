@@ -7,6 +7,7 @@ no warnings qw(experimental::signatures);
 use Test::More;
 use DBI ();
 use JSON::PP ();
+use Scalar::Util qw(blessed);
 use Selecto ();
 use Selecto::API::Spa ();
 use Selecto::Domain ();
@@ -18,6 +19,10 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 # sends all of it, whichever view is open. These tests send the grid flag the
 # aggregate view leaves behind to the other views, on every route that checks
 # a state, over an independently authored in-memory bakery.
+
+# A warning anywhere under these requests is a failure, and it stops the
+# request that raised it.
+$SIG{__WARN__} = sub ($warning) { fail "no warning: $warning"; die $warning };
 
 my $domain = Selecto::Domain->parse({
     schema_version => 1, domain_version => '1.0.0', name => 'Bakery',
@@ -79,6 +84,7 @@ sub check ($body, $api = $spa) {
     my %request = %$body{qw(schema domainId view state filters)};
     return {status => 200} if eval { $api->query({%request, page => {number => 1, size => 1}}); 1 };
     my $error = $@;
+    die $error unless blessed($error) && $error->isa('Selecto::Error');
     return {status => $error->details->{status}, json => {error => {code => $error->details->{code}, message => $error->message}}};
 }
 my %route = (query => \&post, export => \&export, 'saved-view check' => \&check);
@@ -88,6 +94,15 @@ sub accepted ($body, $name, $api = $spa) {
         my $response = $route{$via}->($body, $api);
         is $response->{status}, 200, "$name, $via" or diag explain $response->{json};
     }
+}
+# Two answers are the same when their JSON text is. Decoded structures alone
+# would call 3 and "3" equal. The text is taken first, before a comparison
+# can leave a string beside a number.
+my $JSON = JSON::PP->new->canonical;
+sub same ($got, $want, $name) {
+    my ($got_text, $want_text) = map { $JSON->encode($_) } $got, $want;
+    is_deeply $got, $want, $name;
+    is $got_text, $want_text, "$name, as JSON text";
 }
 sub refused ($body, $message, $name, $api = $spa, @via) {
     for my $via (@via ? @via : sort keys %route) {
@@ -104,10 +119,12 @@ subtest 'the list and the graph leave the grid flag alone' => sub {
     # the same rows and the same page, with or without it.
     for my $view (qw(detail graph)) {
         for my $page ({number => 1, size => 30}, {number => 2, size => 2}, {number => 9, size => 2}) {
-            is_deeply post(ask($view, \%gridded, page => $page)), post(ask($view, \%ungridded, page => $page)),
+            same post(ask($view, \%gridded, page => $page)), post(ask($view, \%ungridded, page => $page)),
                 "$view page $page->{number} of $page->{size} is the same with the flag";
         }
-        is_deeply export(ask($view, \%gridded)), export(ask($view, \%ungridded)), "$view export is the same with the flag";
+        my ($with, $without) = (export(ask($view, \%gridded)), export(ask($view, \%ungridded)));
+        same $with, $without, "$view export is the same with the flag";
+        is $with->{body}, $without->{body}, "$view export is the same with the flag, byte for byte";
     }
 
     my $list = post(ask('detail', \%gridded, page => {number => 2, size => 2}))->{json};
@@ -132,7 +149,7 @@ subtest 'the list and the graph leave the grid flag alone' => sub {
     delete @loose_plain{@grid_keys};
     for my $view (qw(detail graph)) {
         accepted(ask($view, \%loose), "$view view with the flag and a state no grid fits");
-        is_deeply post(ask($view, \%loose, page => {number => 1, size => 2})), post(ask($view, \%loose_plain, page => {number => 1, size => 2})),
+        same post(ask($view, \%loose, page => {number => 1, size => 2})), post(ask($view, \%loose_plain, page => {number => 1, size => 2})),
             "$view page is the same with the flag and a state no grid fits";
     }
     is_deeply post(ask('graph', \%loose, page => {number => 1, size => 2}))->{json}{rows},
@@ -142,9 +159,19 @@ subtest 'the list and the graph leave the grid flag alone' => sub {
     # The capability is the aggregate view's concern too.
     for my $view (qw(detail graph)) {
         accepted(ask($view, \%gridded), "$view view with the flag on a host without bounded grids", $plain);
-        is_deeply post(ask($view, \%gridded, page => {number => 1, size => 2}), $plain)->{json},
+        same post(ask($view, \%gridded, page => {number => 1, size => 2}), $plain)->{json},
             post(ask($view, \%ungridded, page => {number => 1, size => 2}))->{json}, "$view page is the same on that host";
     }
+
+    # A grid bounds the product of its two axes: three kinds on two shelves
+    # make six cells. The graph has five groups and no grid to bound.
+    my $tight = host([qw(detail aggregate graph export aggregate_grid)], limits => {groups => 5});
+    my $over  = post(ask('aggregate', \%gridded), $tight);
+    is_deeply [$over->{status}, $over->{json}{error}{code}], [422, 'invalid_query'], 'a grid over the axis limit is refused in the aggregate view';
+    my $graphed = post(ask('graph', \%gridded), $tight);
+    is $graphed->{status}, 200, 'a graph with the flag is not held to the grid axis limit' or diag explain $graphed->{json};
+    is scalar @{$graphed->{json}{rows} // []}, 5, 'and returns its five groups';
+    same $graphed, post(ask('graph', \%ungridded), $tight), 'graph at the group limit is the same with the flag';
 
     # Row refresh re-runs a list, so it takes the list's state as sent.
     my $refresh = $spa->request({method => 'POST', path => '/api/selecto/rows/refresh', body => {
@@ -171,6 +198,11 @@ subtest 'the aggregate view still shows the grid' => sub {
     is_deeply $pivot->{json}{rows}, [{Kind => 'bread', low => 3, top => 10}, {Kind => 'bun', low => 12, top => 8},
         {Kind => 'cake', low => 14, top => undef}], 'one row per first group';
     is export(ask('aggregate', \%gridded, exportShape => 'rows'))->{json}{rowCount}, 5, 'or as rows';
+
+    # This host reads an absent rollup as off; docs/spa-wire.md says so.
+    my %unsaid = %gridded;
+    delete $unsaid{rollup};
+    is scalar @{post(ask('aggregate', \%unsaid))->{json}{rows} // []}, 5, 'a grid with no rollup member is accepted';
 };
 
 subtest 'exports page a list or a graph that carries the flag' => sub {
@@ -204,7 +236,9 @@ subtest 'what was refused is still refused' => sub {
             for ['yes', 'a string'], [1, 'a number'];
         refused(ask($view, {%gridded, aggregateGridColorize => 'yes'}), 'Expected a boolean.', "$view view, the colors as a string");
         refused(ask($view, {%gridded, aggregateGridColorScale => 'sqrt'}), 'Unsupported grid color scale.', "$view view, an unknown color scale");
-        refused(ask($view, \%gridded, exportShape => 'cube'), 'Unsupported export shape.', "$view view, an unknown export shape", $spa, @shaped);
+        refused(ask($view, {%gridded, aggregateGridColorScale => undef}), 'Unsupported grid color scale.', "$view view, a null color scale");
+        refused(ask($view, \%gridded, exportShape => $_->[0]), 'Unsupported export shape.', "$view view, $_->[1] export shape", $spa, @shaped)
+            for ['cube', 'an unknown'], [undef, 'a null'];
     }
 
     # In its own view the grid still has to fit.

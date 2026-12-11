@@ -28,6 +28,8 @@ one row per root. Indirect plural paths are refused. Grid queries require two
 groups, one measure and no rollup; both fetched groups and dense axis products
 are bounded. Invalid request collections and native policy errors produce the
 SPA error envelope. Rollup metadata remains aligned with paginated rows.
+A grid whose state has no `rollup` member is accepted here, since an absent
+`rollup` is off; the Go and TypeScript hosts require `rollup: false` for a grid.
 
 An Explorer keeps one `state` for its list (`detail`), `aggregate` and `graph`
 views and sends all of it, whichever view is open. `aggregateGrid` applies to

@@ -156,9 +156,9 @@ sub validate_state ($class, $spa, $entry, $body) {
         $class->refuse(422, 'invalid_query', 'Expected a boolean.') if exists($s->{$key}) && !JSON::PP::is_bool($s->{$key});
     }
     $class->refuse(422, 'invalid_query', 'Unsupported grid color scale.')
-        if exists($s->{aggregateGridColorScale}) && (ref($s->{aggregateGridColorScale}) || $s->{aggregateGridColorScale} !~ /\A(?:linear|log)\z/);
+        if exists($s->{aggregateGridColorScale}) && (ref($s->{aggregateGridColorScale}) || ($s->{aggregateGridColorScale} // '') !~ /\A(?:linear|log)\z/);
     $class->refuse(422, 'invalid_query', 'Unsupported export shape.') if exists($body->{exportShape})
-        && (ref($body->{exportShape}) || $body->{exportShape} !~ /\A(?:rows|grid)\z/);
+        && (ref($body->{exportShape}) || ($body->{exportShape} // '') !~ /\A(?:rows|grid)\z/);
     # Only the aggregate view shows the grid, so only there does it have to fit.
     my $grid = $class->grid($body->{view}, $s);
     if ($grid) {

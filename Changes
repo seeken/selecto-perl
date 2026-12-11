@@ -1,6 +1,10 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Selecto::API::Spa no longer warns "Use of uninitialized value" when a
+      request sends null for state.aggregateGridColorScale or exportShape.
+      Both are refused with invalid_query (422) and the same messages, as
+      before.
     - Selecto::API::Spa: the aggregateGrid flag now applies to the aggregate
       view only, as in the Go and TypeScript hosts. An Explorer keeps one
       state for its list, aggregate and graph views and sends all of it,
