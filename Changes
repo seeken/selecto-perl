@@ -1,6 +1,24 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Selecto::API::Spa: the aggregateGrid flag now applies to the aggregate
+      view only, as in the Go and TypeScript hosts. An Explorer keeps one
+      state for its list, aggregate and graph views and sends all of it,
+      whichever view is open. Before, a detail or graph request whose state
+      had aggregateGrid true was refused with invalid_query (422). It now
+      runs as it does without the flag: its own page, no gridColor, and
+      neither the grid's shape nor the host's aggregate_grid capability is
+      checked. The query, the export and row refresh share this validation
+      and change together, and so does the query Selecto::Components::Spa
+      runs to check a saved view, so a saved list or graph view may carry
+      the flag. Still refused with invalid_query (422): exportShape "grid"
+      outside the aggregate view; aggregateGridColorize without
+      aggregateGrid, in every view; a flag that is not a boolean, in every
+      view; and, in the aggregate view, a grid that does not have two
+      groups, one aggregate and rollup off, or a host that does not
+      advertise aggregate_grid. One message changes: a grid export of a
+      detail or graph view that carries the flag now says "A bounded
+      aggregate grid is required." instead of naming the grid's shape.
     - Selecto::API::Spa accepts the display format "plain" on a column or a
       field setting. An Explorer shows such a number as stored, with no
       grouping separators and no rounding, which suits an order number or

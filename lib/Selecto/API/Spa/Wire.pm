@@ -141,6 +141,14 @@ sub library ($class, $entry, $state) {
     return {segments => [grep { !$seen{$_}++ } @segments], parameters => $selection->{parameters} // {}};
 }
 
+# An Explorer keeps one state for its list, aggregate and graph views and
+# sends all of it, whichever view is open. The grid belongs to the aggregate
+# view; the list and the graph leave the flag alone. validate_state refuses
+# a flag that is not a boolean before anything asks.
+sub grid ($class, $view, $state) {
+    return $view eq 'aggregate' && $state->{aggregateGrid} ? 1 : 0;
+}
+
 sub validate_state ($class, $spa, $entry, $body) {
     my $s = $body->{state};
     return unless ref($s) eq 'HASH';
@@ -151,14 +159,18 @@ sub validate_state ($class, $spa, $entry, $body) {
         if exists($s->{aggregateGridColorScale}) && (ref($s->{aggregateGridColorScale}) || $s->{aggregateGridColorScale} !~ /\A(?:linear|log)\z/);
     $class->refuse(422, 'invalid_query', 'Unsupported export shape.') if exists($body->{exportShape})
         && (ref($body->{exportShape}) || $body->{exportShape} !~ /\A(?:rows|grid)\z/);
-    if ($s->{aggregateGrid}) {
+    # Only the aggregate view shows the grid, so only there does it have to fit.
+    my $grid = $class->grid($body->{view}, $s);
+    if ($grid) {
         $class->refuse(422, 'invalid_query', 'Aggregate grids require two groups and one measure without rollup.')
-            unless $body->{view} eq 'aggregate' && ref($s->{groupBy}) eq 'ARRAY' && @{$s->{groupBy}} == 2
+            unless ref($s->{groupBy}) eq 'ARRAY' && @{$s->{groupBy}} == 2
                 && ref($s->{aggregates}) eq 'ARRAY' && @{$s->{aggregates}} == 1 && !$s->{rollup}
                 && grep { $_ eq 'aggregate_grid' } @{$entry->{descriptor}{capabilities}};
-    } elsif ($s->{aggregateGridColorize} || ($body->{exportShape} // '') eq 'grid') {
-        $class->refuse(422, 'invalid_query', 'A bounded aggregate grid is required.');
     }
+    # The colors need the flag beside them in the state, whichever view is
+    # open. A grid-shaped export needs the grid itself.
+    $class->refuse(422, 'invalid_query', 'A bounded aggregate grid is required.')
+        if ($s->{aggregateGridColorize} && !$s->{aggregateGrid}) || (($body->{exportShape} // '') eq 'grid' && !$grid);
     for my $a (@{ref($s->{aggregates}) eq 'ARRAY' ? $s->{aggregates} : []}) {
         next unless ref($a) eq 'HASH' && exists($a->{ignoreNulls});
         $class->refuse(422, 'invalid_query', 'Invalid null handling.') unless ($a->{function} // '') eq 'sum'
@@ -176,7 +188,7 @@ sub validate_state ($class, $spa, $entry, $body) {
 }
 
 sub color ($class, $body, $response) {
-    return unless $body->{state}{aggregateGrid} && $body->{state}{aggregateGridColorize};
+    return unless $class->grid($body->{view}, $body->{state}) && $body->{state}{aggregateGridColorize};
     my $column = $response->{columns}[-1]{id};
     my @values = map { 0 + $_->{$column} } grep { defined($_->{$column}) } @{$response->{rows}};
     my @positive = grep { $_ > 0 } @values;

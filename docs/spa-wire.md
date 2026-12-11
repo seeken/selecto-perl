@@ -29,6 +29,17 @@ groups, one measure and no rollup; both fetched groups and dense axis products
 are bounded. Invalid request collections and native policy errors produce the
 SPA error envelope. Rollup metadata remains aligned with paginated rows.
 
+An Explorer keeps one `state` for its list (`detail`), `aggregate` and `graph`
+views and sends all of it, whichever view is open. `aggregateGrid` applies to
+the `aggregate` view alone. A list or a graph that carries the flag runs as it
+does without it, with its own page and no `gridColor`; neither the grid's shape
+nor the `aggregate_grid` capability is checked there. Queries, exports, row
+refresh and the query that checks a saved view share this rule. Still refused
+with 422 `invalid_query`: `exportShape: "grid"` outside the aggregate view,
+`aggregateGridColorize` without `aggregateGrid` in any view, a flag that is not
+a boolean, and, in the aggregate view, a grid that does not fit or a host that
+does not advertise `aggregate_grid`.
+
 `POST /exports/:format` supports CSV, TSV, JSON and optional XLSX, ignores request
 pagination, and caps materialization at 10,000 rows and 16 MiB. Oversized output
 is refused. Hidden columns are removed, nested values survive and decimal / large
@@ -43,6 +54,7 @@ filtered-out rows from unavailable identities without exposing foreign data.
 The shared reference corpus is copied verbatim into
 `t/fixtures/spa/domain-explorer.valid.json`. `t/api_spa_wire.t` executes its query,
 graph and grid requests, checks native boolean and SUM behavior and compares
-graph semantics. Opaque series ids and the corpus fake's null-gap moving average
+graph semantics. `t/api_spa_carried_state.t` sends the grid flag to every view.
+Opaque series ids and the corpus fake's null-gap moving average
 are explicitly documented normalization differences. The Components integration
 scripts run a live native Elixir differential on SQLite and RAM PostgreSQL.

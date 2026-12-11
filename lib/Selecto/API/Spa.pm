@@ -493,10 +493,14 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         ( map { $_ => $state->{groupConfigs}{$_}{format} ? 'text' : $fields->{$_}{type} } @$group_by ),
         ( map { $_->{id} => $_->{type} } @aggregates )
     );
+
+    # Only the aggregate view shows the grid. A graph that carries the flag
+    # in the shared state pages its groups as usual.
+    my $grid   = Selecto::API::Spa::Wire->grid( $view, $state );
     my $rollup =
          $view eq 'aggregate'
       && _is_true( $state->{rollup} )
-      && !_is_true( $state->{aggregateGrid} )
+      && !$grid
       && @$group_by;
 
     # Rollup runs one bounded grouped query per prefix of the groups, the
@@ -598,7 +602,7 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         }
         $c;
     } @merged;
-    if (_is_true($state->{aggregateGrid})) {
+    if ($grid) {
         my (%left, %right);
         for my $item (@merged) {
             $left{JSON::PP->new->canonical->encode($item->{row}{$group_by->[0]})} = 1;
@@ -607,7 +611,7 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         _invalid('Grid axis product exceeds the limit') if keys(%left) * keys(%right) > $limits->{groups};
     }
     my ( $number, $size ) = @$page{qw(number size)};
-    my @page_items = _is_true($state->{aggregateGrid}) ? @merged
+    my @page_items = $grid ? @merged
       : grep { defined } @merged[ ($number - 1) * $size .. min($number * $size, scalar @merged) - 1 ];
     my @columns = (
         (
