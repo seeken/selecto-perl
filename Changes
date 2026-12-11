@@ -1,6 +1,30 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Constraint-violation answers, aligned with the other Lead runtimes.
+      Three things change. (1) Selecto::API::EngineHandler: a not-null
+      violation whose field is not named now says "A required database
+      field was not provided." (was "A required field was not provided."),
+      as the adapters, Go and TypeScript say. (2) Selecto::API: an ordinary
+      (non-debug) error body now keeps details.constraint when it is one of
+      unique, check, not_null or foreign_key; it was dropped. Any other
+      value under that name is still dropped, and the body's message is
+      still the API's generic one. (3) DuckDB: a unique violation is
+      recognised only at the start of DuckDB's message. Before, the text
+      was searched anywhere, and DuckDB quotes written values: a
+      foreign-key failure whose value held 'Duplicate key "..." violates
+      unique constraint' was answered as database_unique_violation with
+      the planted field name instead of query_error, and a key value such
+      as "a, stock: 9" added a field name to a real unique violation. Any
+      other DuckDB error that quotes a value was open to the same. Such
+      errors now keep their own answer. Because key values are quoted
+      beside the field names, DuckDB now names the fields of a unique
+      violation only for a key of one field or a key the domain declares in
+      writes.unique_keys; a key of several fields that is not declared
+      gives details.constraint alone, where it gave the fields before.
+      Unchanged: the four classes answer 422 with their adapter codes, the
+      names are sent only when every one is a declared public field, and a
+      declared key's name is never sent by the handler.
     - Selecto::API::Spa no longer warns "Use of uninitialized value" when a
       request sends null for state.aggregateGridColorScale or exportShape.
       Both are refused with invalid_query (422) and the same messages, as

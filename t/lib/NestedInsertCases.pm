@@ -876,7 +876,7 @@ sub run {
             'Required field label was not provided.' );
         $check->( 'a hidden NOT NULL field',
             _error( sub { $handler->write( $hidden, { operation => 'insert', assignments => { memo => 'm' } } ) } ),
-            'database_not_null_violation', { constraint => 'not_null' }, 'A required field was not provided.' );
+            'database_not_null_violation', { constraint => 'not_null' }, 'A required database field was not provided.' );
         ok( !_error( sub { $handler->write( $public,
             { operation => 'insert', assignments => { label => 'a' } } ) } ), 'a first row' );
         $check->( 'a hidden UNIQUE field',
@@ -893,7 +893,7 @@ sub run {
         } ) );
         $check->( 'an undeclared NOT NULL column (scalar)',
             _error( sub { $handler->write( $bare, { operation => 'insert', assignments => { memo => 'm' } } ) } ),
-            'database_not_null_violation', { constraint => 'not_null' }, 'A required field was not provided.' );
+            'database_not_null_violation', { constraint => 'not_null' }, 'A required database field was not provided.' );
         my $labelled = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse( {
             schema_version => 1, domain_version => '1.0.0', name => 'Labelled vault',
             source => _relation( 'ni_vault', id => 'integer', label => 'string' ),
@@ -933,10 +933,10 @@ sub run {
         $check->( 'a child NOT NULL column internal to the child domain',
             _error( sub { $handler->write( $slips->( label => { type => 'string', internal => $T } ),
                 $nested->( [ { position => 1 } ] ) ) } ),
-            'database_not_null_violation', { constraint => 'not_null' }, 'A required field was not provided.' );
+            'database_not_null_violation', { constraint => 'not_null' }, 'A required database field was not provided.' );
         $check->( 'a child NOT NULL column the child domain does not declare',
             _error( sub { $handler->write( $slips->(), $nested->( [ { position => 1 } ] ) ) } ),
-            'database_not_null_violation', { constraint => 'not_null' }, 'A required field was not provided.' );
+            'database_not_null_violation', { constraint => 'not_null' }, 'A required database field was not provided.' );
         $check->( 'a child UNIQUE column the child domain does not declare',
             _error( sub { $handler->write( $slips->( label => 'string' ),
                 $nested->( [ { position => 1, label => 'a' }, { position => 2, label => 'b' } ] ) ) } ),

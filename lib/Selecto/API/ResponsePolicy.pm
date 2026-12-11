@@ -389,6 +389,14 @@ sub error_details {
       issue index minimum);
     my $public =
       { map { $_ => $details->{$_} } grep { $allowed{$_} } keys %$details };
+
+    # The kind of a broken database constraint repeats what the error code
+    # says. Anything else under this name could be a constraint's own name.
+    my $kind = $details->{constraint};
+    $public->{constraint} = $kind
+      if defined($kind)
+      && !ref($kind)
+      && $kind =~ /\A(?:unique|check|not_null|foreign_key)\z/;
     return $class->public_data( $public, 0, $limits );
 }
 

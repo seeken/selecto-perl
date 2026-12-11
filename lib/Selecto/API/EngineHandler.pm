@@ -247,7 +247,7 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
         database_unique_violation => 'A value conflicts with an existing record.',
         database_not_null_violation => defined($field)
         ? "Required field $field was not provided."
-        : 'A required field was not provided.',
+        : 'A required database field was not provided.',
         database_foreign_key_violation =>
           'A referenced record does not exist or is not available.',
     );
@@ -4072,7 +4072,19 @@ it public. On PostgreSQL the SQLSTATE decides the kind whenever the driver
 reports one, and a state outside class 23 is never a constraint kind; only
 without a SQLSTATE is the start of the server's primary message read. On
 SQLite the kind is read from the fixed start of SQLite's own message, which
-carries no written value.
+carries no written value. On DuckDB, where only a unique violation is
+classified, it is read from the fixed start of DuckDB's message too. DuckDB
+quotes the key's values after its field names, so the fields are named only
+for a key of one field or a unique key the domain declares
+(C<writes.unique_keys>). A declared key's name is never sent.
+
+The message is fixed text: C<A value conflicts with an existing record.>,
+C<A database validation constraint was not satisfied.>, C<A referenced
+record does not exist or is not available.>, and for a missing value
+C<Required field NAME was not provided.> or, when the field is not named,
+C<A required database field was not provided.> L<Selecto::API> replaces the
+message with its generic one in an ordinary response and keeps the kind and
+the names in C<details>.
 
 =head2 Limits: rows the core cannot govern
 

@@ -1108,22 +1108,38 @@ sub normalize_error {
     # flow. DBI driver failures are strings and retain the normal refusal map.
     return $error if defined( blessed($error) );
     my $text = "$error";
-    if ( $text =~
-        /(?:Duplicate key|PRIMARY KEY or UNIQUE constraint violation)/i )
-    {
-        my @fields;
-        if ( $text =~
-            /Duplicate key "(.*)" violates (?:unique|primary key) constraint/is
-          )
-        {
-            my $key = $1;
-            @fields = $key =~ /(?:\A|, )([A-Za-z_][A-Za-z0-9_]*): /g;
-        }
-        return $self->_unique_violation( \@fields );
-    }
+
+    # DuckDB's message is matched only at its start (after DBI's own
+    # prefix), so no value it quotes can choose the kind: a foreign-key
+    # failure and a conversion error both repeat the caller's value.
+    my $prefix =
+qr/\A(?:DBD::DuckDB::\w+ \w+ failed: )?(?:(?:Constraint|TransactionContext) Error: (?:Failed to commit: )?)?/;
+    return $self->_unique_violation( $self->_duplicate_key_fields($1) )
+      if $text =~
+/${prefix}Duplicate key "(.*)" violates (?:unique|primary key) constraint/is;
+    return $self->_unique_violation( [] )
+      if $text =~
+      /${prefix}PRIMARY KEY or UNIQUE constraint violat(?:ion|ed)\b/i;
     my $refusal =
       $self->_refusal_error( eval { "$error" }, eval { $self->{dbh}->errstr } );
     return $refusal // $self->SUPER::normalize_error($error);
+}
+
+# The fields of a duplicate key that DuckDB reports as "name: value, name:
+# value". It quotes the values as sent, so a value can look like more fields
+# ("a, stock: 9") or like the end of the key. The key is therefore read to
+# its last closing quote, which can add names but never lose one, and names
+# are kept only when no value can have supplied them: a single name is the
+# key's first field, and several names are kept when they are exactly the
+# fields of a unique key the domain declares.
+sub _duplicate_key_fields {
+    my ( $self, $key ) = @_;
+    return [] unless $key =~ /\A[A-Za-z_][A-Za-z0-9_]*: /;
+    my @fields = $key =~ /(?:\A|, )([A-Za-z_][A-Za-z0-9_]*): /g;
+    return \@fields if @fields == 1;
+    my $named = join ',', sort @fields;
+    return ( grep { join( ',', sort @$_ ) eq $named }
+          values %{ $self->{_selecto_unique_keys} // {} } ) ? \@fields : [];
 }
 
 sub _validate_write_domain {

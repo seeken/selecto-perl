@@ -652,3 +652,4 @@ t/sql_names.t
 t/domain_first_error.t
 t/domain_fields_once.t
 t/api_spa_carried_state.t
+t/api_constraint_answers.t

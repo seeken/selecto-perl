@@ -32,6 +32,9 @@ A transport still needs a receiving-layer body limit before buffering. Hosts sho
 `Selecto::API->new(debug_sql => 0, publish_domain => 0)` is the default.
 Normal successes remove diagnostic SQL/parameter/statement metadata; ordinary
 handler errors expose a generic message and safe structured validation details.
+For a broken database constraint those details are its kind (`constraint`:
+`unique`, `check`, `not_null` or `foreign_key`) and the declared public
+`field` or `fields`; any other value under `constraint` is dropped.
 Business rows and returning values retain their field names and data, so custom
 handlers must keep host diagnostics out of application rows. Explicit trusted
 `debug_sql => 1` permits diagnostics; an authorization callback returning exactly
