@@ -4,6 +4,7 @@ use 5.034;
 use strict;
 use warnings;
 use Scalar::Util              qw(blessed refaddr reftype);
+use Time::HiRes               qw(clock_gettime CLOCK_MONOTONIC);
 use Mojo::JSON                qw(decode_json);
 use Selecto::Error            ();
 use Selecto::ReadScope        ();
@@ -111,9 +112,13 @@ sub _prepare_operation {
     require Selecto::AsOf;
 
     # Compiler admission precedes clock sampling and cloning public arguments.
-    $engine->compile($query);
-    $query = $engine->adapter->resolve_read_query($query)
-      if $engine->adapter->can('resolve_read_query');
+    my $compiled = $engine->compile($query);
+    my $resolved =
+      $engine->adapter->can('resolve_read_query')
+      ? $engine->adapter->resolve_read_query($query)
+      : $query;
+    my $same_query = refaddr($resolved) == refaddr($query);
+    $query = $resolved;
     my ( @select, @collections );
     for my $expression ( @{ $query->selections } ) {
         if ( $expression->kind eq 'related_collection' ) {
@@ -157,9 +162,11 @@ sub _prepare_operation {
         }
         push @select, $expression;
     }
-    my $bounded  = $query->_copy( selections => \@select );
+    my $bounded = @collections ? $query->_copy( selections => \@select ) : $query;
+    my $statement =
+      !@collections && $same_query ? $compiled : $engine->compile($bounded);
     my $prepared = {
-        statement   => $engine->compile($bounded),
+        statement   => $statement,
         query       => $bounded,
         collections => \@collections,
         limits      => $limits
@@ -243,16 +250,31 @@ sub _all_operation {
     local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
     local $engine->adapter->{_selecto_read_clock} =
       $engine->adapter->{_selecto_read_clock} // {};
-    if ($engine->adapter->can('_bounded_clock_scope_needed')
-        && $engine->adapter->_bounded_clock_scope_needed) {
+    my $adapter = $engine->adapter;
+    my $direct_own_pg =
+         ref($adapter) eq 'Selecto::PostgreSQL'
+      && !$adapter->_execution_db_context
+      && $adapter->can('_sample_read_clock') == \&Selecto::SQL::_sample_read_clock;
+    if (   !$direct_own_pg
+        && $adapter->can('_bounded_clock_scope_needed')
+        && $adapter->_bounded_clock_scope_needed )
+    {
         {
-            local $engine->adapter->{_selecto_read_clock} =
-              {timezone => $query->timezone // $engine->adapter->default_timezone // 'UTC', today => '2000-01-01'};
-            $class->prepare($engine, $query, %args);
+            local $adapter->{_selecto_read_clock} = {
+                timezone => $query->timezone // $adapter->default_timezone // 'UTC',
+                today    => '2000-01-01'
+            };
+            $class->prepare( $engine, $query, %args );
         }
-        return $engine->adapter->_guarded_read(
-            Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name),
-            sub { $class->_all_operation($engine, $query, %args) });
+        return $adapter->_guarded_read(
+            Selecto::Statement->new(
+                sql          => 'SELECT 1',
+                params       => [],
+                columns      => [],
+                adapter_name => $adapter->name
+            ),
+            sub { $class->_all_operation( $engine, $query, %args ) }
+        );
     }
     require Selecto::RowRevision;
     my ( $read, $plan ) = Selecto::RowRevision->prepare_read( $engine, $query );
@@ -338,8 +360,15 @@ sub _execute_operation {
       ? ( canonical_values => $args{canonical_values} ? 1 : 0 )
       : ();
     my $admit = sub {
-        my ($row) = @_;
-        $deadline->check( defer_rearm => 1 );
+        my ( $row, $own_deadline ) = @_;
+        if ( defined $own_deadline ) {
+            Selecto::Error->throw( 'query_budget_exceeded',
+                'query time budget exceeded' )
+              if clock_gettime(CLOCK_MONOTONIC) >= $own_deadline;
+        }
+        else {
+            $deadline->check( defer_rearm => 1 );
+        }
         Selecto::Error->throw( 'result_limit_exceeded',
             'Result exceeds its transfer limit' )
           unless @$row == @columns + 1 && !pop(@$row);
@@ -351,43 +380,85 @@ sub _execute_operation {
     };
 
     # A result whose guard keeps it within one fetch batch buffers no more as a
-    # plain statement than a cursor would: run it directly inside the host's
-    # transaction, under a savepoint opened with its timeout and rolled back
-    # afterwards, so neither the timeout nor an error outlives it. Four round
-    # trips (the connection state check, savepoint with timeout, query,
-    # rollback) instead of a cursor's savepoint, declare, fetches, close and
-    # timeout restore.
-    my $direct =
-         $max_rows + 1 <= DIRECT_ROWS()
-      && $adapter->can('bounded_direct_supported')
-      && $adapter->bounded_direct_supported;
+    # plain statement than a cursor would. In autocommit on PostgreSQL, run it
+    # in one own READ ONLY transaction (1 RT pipelined on DBD::Pg 3.22.0+, 3 RTs
+    # sequentially on stock DBD::Pg), without a savepoint or cursor. Inside a
+    # host transaction, run it under a savepoint opened with its timeout.
+    my $small = $max_rows + 1 <= DIRECT_ROWS();
+    my $direct_own =
+         $small
+      && $adapter->can('bounded_direct_own_supported')
+      && $adapter->bounded_direct_own_supported;
     my $ok = eval {
-        if ($direct) {
-            $deadline = $adapter->begin_query_budget(
+        my $done = 0;
+        if ($direct_own) {
+            my $zone_out = $args{_want_zone_out};
+            my $want_zone =
+              ref($zone_out) eq 'SCALAR' && !defined($$zone_out) ? 1 : 0;
+            my $run = sub {
+                $engine->_telemetry_dispatch( 'SELECT',
+                    sub { $adapter->execute_query( $guarded, @canonical ) } );
+            };
+            my $outcome = $adapter->_bounded_direct_own_query(
+                $guarded,
                 timeout_ms => $timeout,
-                savepoint  => 1
+                want_zone  => $want_zone,
+                zone_out   => $zone_out,
+                dispatch   => $run,
             );
-            $engine->assert_domain_identity;
-            _assert_prepared_policy( $engine, $prepared );
-            $deadline->check( defer_rearm => 1 );
-
-            # Nothing has been sent since the savepoint: the query's read guard
-            # need not ask the server again where it runs.
-            my $run = sub { $engine->_telemetry_dispatch('SELECT',sub {$adapter->execute_query($guarded,@canonical)}) };
-            my $result =
-                $adapter->can('_under_new_savepoint')
-              ? $adapter->_under_new_savepoint($run)
-              : $run->();
-            $admit->($_) for @{ $result->{rows} };
+            if ( defined $outcome ) {
+                $$zone_out = $outcome->{zone}
+                  if $want_zone && defined $outcome->{zone};
+                my $own_deadline = $outcome->{deadline};
+                $admit->( $_, $own_deadline ) for @{ $outcome->{result}{rows} };
+                $done = 1;
+            }
         }
-        else {
-            $deadline = $adapter->begin_query_budget( timeout_ms => $timeout );
-            $engine->assert_domain_identity;
-            _assert_prepared_policy( $engine, $prepared );
-            $engine->_telemetry_dispatch('SELECT',sub {
-                $stream = $adapter->stream_query($guarded, bounded=>1, fetch_size=>fetch_rows($max_rows), @canonical);
-                while (my $row=$stream->next) { $admit->($row); }
-            });
+        if ( !$done ) {
+            my $direct =
+                 $small
+              && $adapter->can('bounded_direct_supported')
+              && $adapter->bounded_direct_supported;
+            if ($direct) {
+                $deadline = $adapter->begin_query_budget(
+                    timeout_ms => $timeout,
+                    savepoint  => 1
+                );
+                $engine->assert_domain_identity;
+                _assert_prepared_policy( $engine, $prepared );
+                $deadline->check( defer_rearm => 1 );
+
+                # Nothing has been sent since the savepoint: the query's read guard
+                # need not ask the server again where it runs.
+                my $run = sub {
+                    $engine->_telemetry_dispatch( 'SELECT',
+                        sub { $adapter->execute_query( $guarded, @canonical ) }
+                    );
+                };
+                my $result =
+                    $adapter->can('_under_new_savepoint')
+                  ? $adapter->_under_new_savepoint($run)
+                  : $run->();
+                $admit->($_) for @{ $result->{rows} };
+            }
+            else {
+                $deadline =
+                  $adapter->begin_query_budget( timeout_ms => $timeout );
+                $engine->assert_domain_identity;
+                _assert_prepared_policy( $engine, $prepared );
+                $engine->_telemetry_dispatch(
+                    'SELECT',
+                    sub {
+                        $stream = $adapter->stream_query(
+                            $guarded,
+                            bounded    => 1,
+                            fetch_size => fetch_rows($max_rows),
+                            @canonical
+                        );
+                        while ( my $row = $stream->next ) { $admit->($row); }
+                    }
+                );
+            }
         }
         1;
     };

@@ -389,6 +389,12 @@ sub owns_transaction {
       && eval { $dbh->{AutoCommit} } ? 1 : 0;
 }
 
+sub is_active {
+    my ( $class, $dbh ) = @_;
+    my $self = $ACTIVE{ refaddr($dbh) // 0 };
+    return ref($self) && !$self->{closed} ? 1 : 0;
+}
+
 # Where a PostgreSQL budget's timeout lives: 'host' inside an open transaction
 # (the host's, or the adapter's own write), 'own' when none is open and the
 # budget opens one of its own. The adapter asks the connection (a raw BEGIN

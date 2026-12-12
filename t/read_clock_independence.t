@@ -316,9 +316,10 @@ subtest 'statements sent to PostgreSQL' => sub {
     is_deeply $sent->(sub {$e->compile($plain)}), [], 'compiling a plain read sends nothing';
     is_deeply $sent->(sub {$e->all($plain)}), ['read'], 'a primary key read is one statement';
     is_deeply $sent->(sub {my $s = $e->stream($plain); 1 while $s->next}), ['read'], 'so is its stream';
-    is_deeply $sent->(sub {$e->all($dated)}), [qw(ping begin clock rollback read)], 'a dated read samples once';
-    is_deeply $sent->(sub {$e->all($plain->for_share)}), [qw(ping begin read rollback)], 'a row lock keeps its transaction without a sample';
-    is_deeply $sent->(sub {$e->all($dated->for_share)}), [qw(ping begin clock read rollback)], 'and samples inside it when dated';
+    my @ping = $db->can('pg_transaction_status') ? () : ('ping');
+    is_deeply $sent->(sub {$e->all($dated)}), [@ping, qw(begin clock rollback read)], 'a dated read samples once';
+    is_deeply $sent->(sub {$e->all($plain->for_share)}), [@ping, qw(begin read rollback)], 'a row lock keeps its transaction without a sample';
+    is_deeply $sent->(sub {$e->all($dated->for_share)}), [@ping, qw(begin clock read rollback)], 'and samples inside it when dated';
     $db->begin_work;
     is_deeply $sent->(sub {$e->all($plain)}), ['begin', 'read'], "a host's transaction gets only the read";
     $db->rollback;

@@ -914,17 +914,82 @@ sub _selection_name ($selection) {
     return ();
 }
 
+sub _can_defer_read_clock ( $self, $engine, $body ) {
+    return 0
+      unless $self->bounded_results
+      && !$self->explorer_extensions
+      && !$self->explorer_cell
+      && !$self->filter_groups
+      && blessed($engine)
+      && $engine->isa('Selecto::Engine')
+      && ref($body) eq 'HASH'
+      && !exists( $body->{as_of} )
+      && !defined(
+        $body->{timezone} // $self->explorer_timezone // $self->default_timezone
+      )
+      && !defined( $self->today );
+    my $adapter = $engine->adapter;
+    return 0
+      unless ref($adapter) eq 'Selecto::PostgreSQL'
+      && !$adapter->_execution_db_context
+      && !$adapter->{_selecto_pg_read_guard}
+      && !( ref( $adapter->{_selecto_read_clock} ) eq 'HASH'
+        && defined( $adapter->{_selecto_read_clock}{today} ) )
+      && !defined( $adapter->default_timezone )
+      && !defined( $adapter->today )
+      && $adapter->can('_sample_read_clock') == \&Selecto::SQL::_sample_read_clock;
+    if ( ref( $body->{filters} ) eq 'ARRAY' ) {
+        for my $f ( @{ $body->{filters} } ) {
+            return 0
+              if ref($f) eq 'HASH'
+              && defined( $f->{op} )
+              && !ref( $f->{op} )
+              && lc( $f->{op} ) =~ /\A(?:date_shortcut|on)\z/;
+        }
+    }
+    if ( ref( $body->{select} ) eq 'ARRAY' ) {
+        for my $s ( @{ $body->{select} } ) {
+            return 0 if ref($s) eq 'HASH' && exists( $s->{format} );
+        }
+    }
+    return 1;
+}
+
 sub _query ( $self, $engine, $body, %options ) {
-    if (!$options{clock_preflight} && blessed($engine)
+    my $deferred_clock =
+      !$options{clock_preflight} && $self->_can_defer_read_clock( $engine, $body )
+      ? 1
+      : 0;
+    my $known_zone =
+      ref($body) eq 'HASH'
+      ? ( $body->{timezone} // $self->explorer_timezone // $self->default_timezone )
+      : ( $self->explorer_timezone // $self->default_timezone );
+    if (  !$deferred_clock
+        && !$options{clock_preflight}
+        && blessed($engine)
         && $engine->isa('Selecto::Engine')
         && $engine->adapter->can('_read_clock_scope_needed')
-        && ($engine->adapter->_read_clock_scope_needed
-          || $self->bounded_results && $engine->adapter->_bounded_clock_scope_needed)) {
-        my $statement = $self->_query($engine, $body, %options, clock_preflight => 1);
-        $statement = Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name)
+        && ( $engine->adapter->_read_clock_scope_needed
+            || ( $self->bounded_results
+                && !defined($known_zone)
+                && $engine->adapter->_bounded_clock_scope_needed ) ) )
+    {
+        my $statement =
+          $self->_query( $engine, $body, %options, clock_preflight => 1 );
+        $statement = Selecto::Statement->new(
+            sql          => 'SELECT 1',
+            params       => [],
+            columns      => [],
+            adapter_name => $engine->adapter->name
+          )
           if $self->bounded_results;
-        return $engine->adapter->_guarded_read($statement,
-            sub { $self->_query($engine, $body, %options) });
+        return $engine->adapter->_guarded_read(
+            $statement,
+            sub {
+                $self->_query( $engine, $body, %options,
+                    _clock_preflighted => 1 );
+            }
+        );
     }
 
     Selecto::Error->throw( 'invalid_api_host',
@@ -962,38 +1027,47 @@ sub _query ( $self, $engine, $body, %options ) {
             'timezone must be a valid IANA timezone name' )
           unless DateTime::TimeZone->is_valid_name($zone);
     }
-    if (
-        !$options{clock_preflight}
+    if (  !$deferred_clock
+        && !$options{clock_preflight}
+        && !$options{_clock_preflighted}
         && !defined(
             $body->{timezone} // $self->explorer_timezone
               // $self->default_timezone
-        )
-      )
+        ) )
     {
         $self->_query( $engine, $body, %options, clock_preflight => 1 );
     }
-    my $clock =
-      $options{clock_preflight}
-      ? {
-        timezone => $body->{timezone} // $self->explorer_timezone
-          // $self->default_timezone // 'UTC',
-        today => '2000-01-01'
-      }
-      : $engine->adapter->read_clock(
-        timezone         => $body->{timezone} // $self->explorer_timezone,
-        default_timezone => $self->default_timezone,
-        today            => $self->today
-      );
+    my $clock;
+    if ( !$deferred_clock ) {
+        $clock =
+          $options{clock_preflight}
+          ? {
+            timezone => $body->{timezone} // $self->explorer_timezone
+              // $self->default_timezone // 'UTC',
+            today => '2000-01-01'
+          }
+          : $engine->adapter->read_clock(
+            timezone         => $body->{timezone} // $self->explorer_timezone,
+            default_timezone => $self->default_timezone,
+            today            => $self->today
+          );
+    }
     local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
-    local $engine->adapter->{_selecto_read_clock} = $clock;
-    $self = bless {
-        %$self,
-        today             => $clock->{today},
-        explorer_timezone => $clock->{timezone}
-      },
-      ref($self);
+    local $engine->adapter->{_selecto_read_clock} =
+      $deferred_clock ? ( $engine->adapter->{_selecto_read_clock} // {} ) : $clock;
+    if ( !$deferred_clock ) {
+        $self = bless {
+            %$self,
+            today             => $clock->{today},
+            explorer_timezone => $clock->{timezone}
+          },
+          ref($self);
+    }
     my $domain = $engine->domain;
-    my $query  = $engine->query->use_timezone( $clock->{timezone} );
+    my $query =
+      $deferred_clock
+      ? $engine->query
+      : $engine->query->use_timezone( $clock->{timezone} );
     my $as_of_input;
     if ( exists $body->{as_of} ) {
         $query = $query->as_of( $body->{as_of} );
@@ -1027,7 +1101,7 @@ sub _query ( $self, $engine, $body, %options ) {
     my $timezone =
       exists( $body->{timezone} )
       ? _required_string( $body->{timezone}, 'timezone' )
-      : $clock->{timezone};
+      : ( $clock ? $clock->{timezone} : undef );
     my $row_format = lc(
         exists( $body->{row_format} )
         ? _required_string( $body->{row_format}, 'row_format' )
@@ -1409,6 +1483,7 @@ sub _query ( $self, $engine, $body, %options ) {
         );
         $parent_has_more = @{ $parents->{rows} } > $limit ? 1 : 0;
     }
+    my $resolved_zone;
     my $result =
       $limit == 0
       ? { columns => $engine->compile( $paged->(1) )->columns, rows => [] }
@@ -1417,7 +1492,8 @@ sub _query ( $self, $engine, $body, %options ) {
         limits => $self->limits,
         %collection_budget,
         max_rows         => defined($parent_has_more) ? $limit : $limit + 1,
-        canonical_values => 1
+        canonical_values => 1,
+        ( $deferred_clock ? ( _want_zone_out => \$resolved_zone ) : () ),
       )
       : $engine->all(
         $paged->( $limit + 1 ),
@@ -1429,6 +1505,16 @@ sub _query ( $self, $engine, $body, %options ) {
         # is decoded (_shape_result_rows).
         collection_json => 1
       );
+    my $meta_timezone =
+      defined($resolved_zone) ? $resolved_zone
+      : defined($clock)       ? $clock->{timezone}
+      : defined( $engine->adapter->{_selecto_read_clock}{timezone} )
+      ? $engine->adapter->{_selecto_read_clock}{timezone}
+      : $engine->adapter->read_clock(
+        timezone         => $body->{timezone} // $self->explorer_timezone,
+        default_timezone => $self->default_timezone,
+        today            => $self->today
+      )->{timezone};
     Selecto::Error->throw( 'invalid_api_host',
         'Selecto adapter returned an invalid result',
       )
@@ -1476,7 +1562,7 @@ sub _query ( $self, $engine, $body, %options ) {
         query_library => $query->applied_query_library,
         (
             meta => {
-                timezone => $clock->{timezone},
+                timezone => $meta_timezone,
                 (
                     defined( $query->as_of )
                     ? (

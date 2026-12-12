@@ -2,16 +2,21 @@ package Selecto::API::RemoteQuery;
 
 use Mojo::Base -base, -signatures;
 use JSON::PP                     ();
+use Cpanel::JSON::XS             ();
 use Scalar::Util                 qw(blessed);
 use Math::BigInt                 ();
-use DateTime                     ();
 use Selecto::API                 ();
 use Selecto::API::EngineHandler  ();
 use Selecto::API::ResponsePolicy ();
+use Selecto::CanonicalJSON       ();
 use Selecto::Error               ();
 use Selecto::Identifier          ();
 use Selecto::Limits              ();
 use Selecto::QueryLibrary        ();
+
+my $SCALAR_JSON    = Cpanel::JSON::XS->new->allow_nonref(1);
+my $CANONICAL_JSON = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1);
+my @MONTH_DAYS     = ( 0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 );
 
 # HTTP-neutral adapter: the host authenticates the request and supplies a fresh
 # trusted engine. HTML/HTMX and this adapter share Selecto::BoundedQuery; neither
@@ -50,23 +55,26 @@ sub request ( $self, $engine, $request ) {
         _reject('internal_failure')
           unless blessed($engine) && $engine->isa('Selecto::Engine');
         _reject('malformed_request') unless ref($request) eq 'HASH';
-        my $api = Selecto::API->new(
-            domain         => $engine->domain,
-            base_path      => $self->base_path,
-            limits         => $self->limits->intersect( $engine->limits ),
-            publish_domain => $self->publish_domain
-        );
-        # API owns a detached contract copy. Host-only write relationships are
-        # not remote read capabilities, even when full publication is enabled.
-        my $writes = $api->domain->{writes};
-        if ( ref($writes) eq 'HASH'
-            && ref( $writes->{relationships} ) eq 'HASH' )
-        {
-            my $relationships = $writes->{relationships};
-            delete $relationships->{$_}
-              for grep { $relationships->{$_}{host_persisted} }
-              keys %$relationships;
-        }
+        my $make_api = sub {
+            my $api = Selecto::API->new(
+                domain         => $engine->domain,
+                base_path      => $self->base_path,
+                limits         => $self->limits->intersect( $engine->limits ),
+                publish_domain => $self->publish_domain
+            );
+            # API owns a detached contract copy. Host-only write relationships are
+            # not remote read capabilities, even when full publication is enabled.
+            my $writes = $api->domain->{writes};
+            if ( ref($writes) eq 'HASH'
+                && ref( $writes->{relationships} ) eq 'HASH' )
+            {
+                my $relationships = $writes->{relationships};
+                delete $relationships->{$_}
+                  for grep { $relationships->{$_}{host_persisted} }
+                  keys %$relationships;
+            }
+            return $api;
+        };
         my ( $method, $path ) = @{$request}{qw(method path)};
         if (   defined($method)
             && defined($path)
@@ -74,6 +82,7 @@ sub request ( $self, $engine, $request ) {
             && ( $path eq $self->base_path || $path eq $self->base_path . '/' )
           )
         {
+            my $api = $make_api->();
             $response = _response(
                 200,
                 {
@@ -103,6 +112,10 @@ sub request ( $self, $engine, $request ) {
             && $method eq 'POST'
             && $path eq $self->base_path . '/query' )
         {
+            Selecto::Error->throw(
+                'canonical_api_requires_domain_contract',
+                'canonical API hosting requires a canonical domain contract',
+            ) unless defined $engine->domain->_contract_view;
             my $type = $request->{content_type} // '';
             _reject('unsupported_media_type')
               unless !ref($type)
@@ -115,6 +128,7 @@ sub request ( $self, $engine, $request ) {
             && $method eq 'GET'
             && $path eq $self->base_path . '/openapi.json' )
         {
+            my $api      = $make_api->();
             my $document = $api->openapi_document;
             $document->{paths}{ $self->base_path . '/query' }{post}{requestBody}
               = {
@@ -127,7 +141,7 @@ sub request ( $self, $engine, $request ) {
                 $Selecto::API::OPENAPI_CONTENT_TYPE );
         }
         else {
-            $response = $api->request($request);
+            $response = $make_api->()->request($request);
         }
         1;
     };
@@ -366,14 +380,14 @@ sub query ( $self, $engine, $body ) {
           unless defined($pin)
           && !ref($pin)
           && length($pin)
-          && JSON::PP->new->allow_nonref->encode($pin) =~ /\A"/;
+          && $SCALAR_JSON->encode($pin) =~ /\A"/;
     }
     _reject('malformed_request')
       if exists( $body->{request_id} ) && !_request_id( $body->{request_id} );
     _reject('stale_domain_fingerprint')
       if exists( $body->{domain} )
       && $body->{domain}{fingerprint} ne $engine->domain->fingerprint;
-    my $contract = $engine->domain->contract // {};
+    my $contract = $engine->domain->_contract_view // {};
 
     # The scalar wire subset cannot faithfully describe mandatory extra output,
     # grouping or order. Refuse before SQL rather than discard domain policy or
@@ -403,7 +417,7 @@ sub query ( $self, $engine, $body ) {
           unless defined($value)
           && !ref($value)
           && length($value)
-          && JSON::PP->new->allow_nonref->encode($value) =~ /\A"/;
+          && $SCALAR_JSON->encode($value) =~ /\A"/;
         return $value;
     };
     my $projection = $query->{projection};
@@ -454,10 +468,8 @@ sub query ( $self, $engine, $body ) {
                     _reject('invalid_query') unless exists $specs->{$key};
                     _reject('invalid_query')
                       if exists( $parameters->{$key} )
-                      && JSON::PP->new->canonical->allow_nonref->encode(
-                        $parameters->{$key} ) ne
-                      JSON::PP->new->canonical->allow_nonref->encode(
-                        $segment->{parameters}{$key} );
+                      && $CANONICAL_JSON->encode( $parameters->{$key} ) ne
+                      $CANONICAL_JSON->encode( $segment->{parameters}{$key} );
                     $parameters->{$key} = $segment->{parameters}{$key};
                 }
             }
@@ -623,9 +635,7 @@ sub query ( $self, $engine, $body ) {
         my $column = $columns[$i];
         if (
             $column->{type} eq 'integer' && grep {
-                defined( $_->[$i] )
-                  && Math::BigInt->new( '' . $_->[$i] )
-                  ->babs->bcmp('9007199254740991') > 0
+                defined( $_->[$i] ) && _exceeds_js_safe_integer( $_->[$i] )
             } @rows
           )
         {
@@ -761,18 +771,36 @@ sub _scalar ( $value, $column ) {
     }
     if ( $type eq 'date' ) {
         _reject('internal_failure')
-          unless "$value" =~ /\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/;
-        my $valid =
-          eval { DateTime->new( year => $1, month => $2, day => $3 ); 1 };
-        _reject('internal_failure') unless $valid;
+          unless "$value" =~ /\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/
+          && _valid_gregorian_date( 0 + $1, 0 + $2, 0 + $3 );
     }
     return "$value";
 }
 
+sub _exceeds_js_safe_integer ($value) {
+    my $text   = "$value";
+    my $digits = index( $text, '-' ) == 0 ? substr( $text, 1 ) : $text;
+    if ( $digits =~ /\A(?:0|[1-9][0-9]*)\z/ ) {
+        my $len = length($digits);
+        return 0 if $len < 16;
+        return 1 if $len > 16;
+        return $digits gt '9007199254740991' ? 1 : 0;
+    }
+    return Math::BigInt->new($text)->babs->bcmp('9007199254740991') > 0
+      ? 1
+      : 0;
+}
+
+sub _valid_gregorian_date ( $y, $m, $d ) {
+    return 0 if $m < 1 || $m > 12 || $d < 1;
+    my $max = $MONTH_DAYS[$m];
+    $max = 29 if $m == 2 && ( $y % 4 == 0 && ( $y % 100 != 0 || $y % 400 == 0 ) );
+    return $d <= $max ? 1 : 0;
+}
+
 sub _integer ($value) {
     return 0 if !defined($value) || ref($value);
-    return JSON::PP->new->allow_nonref->encode($value) =~
-      /\A(?:0|[1-9][0-9]*)\z/;
+    return $SCALAR_JSON->encode($value) =~ /\A(?:0|[1-9][0-9]*)\z/;
 }
 
 sub _request_id ($value) {
@@ -797,7 +825,7 @@ sub _response ( $status, $body ) {
     return {
         status       => $status,
         content_type => 'application/json; charset=utf-8',
-        body         => JSON::PP->new->utf8->canonical->encode($body)
+        body         => Selecto::CanonicalJSON->encode_utf8($body)
     };
 }
 

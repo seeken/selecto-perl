@@ -3,7 +3,9 @@ use strict;
 use warnings;
 use Test::More;
 use Selecto;
+use Selecto::API::RemoteQuery;
 use Selecto::BoundedQuery;
+use JSON::PP ();
 use File::Temp ();
 use lib 't/lib';
 use TestPostgreSQL ();
@@ -133,6 +135,215 @@ subtest 'PostgreSQL direct bounded execution' => sub {
     $dbh->do('SET statement_timeout = 0');
     $dbh->commit;
     $dbh->disconnect;
+
+    # Autocommit RemoteQuery (AP001 shape): 1 RT pipelined on DBD::Pg 3.22+,
+    # 3 RTs sequentially on stock DBD::Pg, zero pings, session TimeZone echoed.
+    my $ac = DBI->connect(TestPostgreSQL->connection,
+        {RaiseError => 1, PrintError => 0, AutoCommit => 1, pg_enable_utf8 => 1});
+    $ac->do('CREATE TEMP TABLE api_direct_rows (id integer primary key, status text, total numeric(12,2), shipped_on date)');
+    $ac->do(q{INSERT INTO api_direct_rows VALUES (1234, 'paid', 12.50, '2025-03-01')});
+    $ac->do(q{SET TIME ZONE 'America/Los_Angeles'});
+    my $api_domain = Selecto::Domain->parse({
+        schema_version => 1, name => 'API Direct', domain_version => '1',
+        domain_fingerprint => 'sha256:api-direct-test',
+        source => {
+            source_table => 'api_direct_rows', primary_key => 'id',
+            fields => [qw(id status total shipped_on)],
+            columns => {
+                id => {type => 'integer'}, status => {type => 'string'},
+                total => {type => 'decimal'}, shipped_on => {type => 'date'},
+            },
+            associations => {},
+        },
+        schemas => {}, joins => {},
+    }, strict => 1);
+    my $api_adapter = Selecto->adapter(postgresql => (dbh => $ac, canonical_values => 1));
+    my $api_engine  = Selecto::Engine->new(domain => $api_domain, adapter => $api_adapter);
+    my $api_host    = Selecto::API::RemoteQuery->new(base_path => '/api/test');
+    my $api_req     = {
+        method => 'POST', path => '/api/test/query', content_type => 'application/json',
+        body => {
+            format => 'selecto.remote-query', format_version => 1, request_id => 'ap1',
+            domain => {fingerprint => $api_domain->fingerprint},
+            query => {
+                select => [qw(id status total shipped_on)],
+                filters => [{field => 'id', op => 'eq', value => 1234}],
+                limit => 1,
+            },
+        },
+    };
+    my $ac_traced = sub {
+        my ($work) = @_;
+        my ($fh, $path) = File::Temp::tempfile(UNLINK => 1);
+        $ac->pg_server_trace($fh);
+        my $ok = eval { $work->(); 1 };
+        my $error = $@;
+        $ac->pg_server_untrace;
+        close $fh;
+        die $error unless $ok;
+        open my $read, '<', $path or die $!;
+        my $wire = do { local $/; <$read> };
+        my ($trips, $dir) = (0, '');
+        for my $line (split /\n/, $wire) {
+            my $next = $line =~ /\t([FB])\t/ ? $1
+                     : $line =~ /^(To|From) backend>/ ? ($1 eq 'To' ? 'F' : 'B')
+                     : next;
+            $trips++ if $next eq 'B' && $dir eq 'F';
+            $dir = $next;
+        }
+        return {
+            trips => $trips,
+            pings => scalar(() = $wire =~ /(?:\tF\t\d+\tQuery\t |^To backend> )"\/\* DBD::Pg ping test/gm),
+        };
+    };
+    my $api_res;
+    my $api_wire = $ac_traced->(sub { $api_res = $api_host->request($api_engine, $api_req) });
+    is $api_res->{status}, 200, 'autocommit RemoteQuery succeeds';
+    my $api_body = JSON::PP->new->utf8->decode($api_res->{body});
+    is_deeply $api_body->{data}{rows}, [[1234, 'paid', '12.5', '2025-03-01']], 'autocommit RemoteQuery returns exact row';
+    is $api_body->{meta}{timezone}, 'America/Los_Angeles', 'autocommit RemoteQuery echoes session TimeZone';
+    is $api_wire->{pings}, 0, 'autocommit RemoteQuery sends zero pg_ping probes';
+    is $api_wire->{trips}, $api_adapter->_pg_pipeline_available ? 1 : 3,
+        'autocommit RemoteQuery uses 1 RT (pipelined) or 3 RTs (stock DBD::Pg)';
+    $ac->disconnect;
+};
+
+subtest 'direct own-transaction and pipelined bounded API reads (synthetic handle)' => sub {
+    my $domain = Selecto::Domain->parse({
+        schema_version => 1, name => 'Synthetic API Direct', domain_version => '1',
+        domain_fingerprint => 'sha256:synth-api-direct',
+        source => {
+            source_table => 'orders', primary_key => 'id',
+            fields => [qw(id status total shipped_on)],
+            columns => {
+                id => {type => 'integer'}, status => {type => 'string'},
+                total => {type => 'decimal'}, shipped_on => {type => 'date'},
+            },
+            associations => {},
+        },
+        schemas => {}, joins => {},
+    }, strict => 1);
+    my $make_req = sub {
+        return {
+            method => 'POST', path => '/api/perf/query', content_type => 'application/json',
+            body => {
+                format => 'selecto.remote-query', format_version => 1, request_id => 'ap001',
+                domain => {fingerprint => $domain->fingerprint},
+                query => {
+                    select => [qw(id status total shipped_on)],
+                    filters => [{field => 'id', op => 'eq', value => 1234}],
+                    limit => 1,
+                },
+            },
+        };
+    };
+
+    # 1. Pipeline path (DBD::Pg 3.22.0+): single pg_pipeline call = 1 RT.
+    {
+        no warnings qw(redefine once);
+        local *DBI::db::DESTROY = sub {};
+        local $SIG{__WARN__};
+        my (@pipelines, @other_calls);
+        my $zone_to_return = 'America/Los_Angeles';
+        my %methods = (pg_pipeline => 1, pg_transaction_status => 1, pg_can_pipeline => 1);
+        local *DBI::db::can = sub {
+            my ($self, $m) = @_;
+            return $methods{$m} ? sub {} : $self->UNIVERSAL::can($m);
+        };
+        local *DBI::db::pg_can_pipeline       = sub { 1 };
+        local *DBI::db::pg_transaction_status = sub { 0 };
+        local *DBI::db::pg_ping               = sub { push @other_calls, 'pg_ping'; 1 };
+        local *DBI::db::do                    = sub { push @other_calls, "do:$_[1]"; '0E0' };
+        local *DBI::db::selectrow_array       = sub { push @other_calls, "selectrow:$_[1]"; () };
+        local *DBI::db::prepare               = sub { push @other_calls, "prepare:$_[1]"; undef };
+        local *DBI::db::pg_pipeline           = sub {
+            my ($self, $cmds) = @_;
+            push @pipelines, $cmds;
+            return [
+                { status => 'PGRES_COMMAND_OK' },
+                { status => 'PGRES_TUPLES_OK', rows => [['0', '5000ms', $zone_to_return]], types => ['text', 'text', 'text'] },
+                { status => 'PGRES_TUPLES_OK', rows => [[1234, 'paid', '12.50', '2025-03-01', 0]], types => [qw(int4 text numeric date int4)] },
+                { status => 'PGRES_COMMAND_OK' },
+            ];
+        };
+        my $dbh = bless {
+            Active => 1, AutoCommit => 1, Driver => { Name => 'Pg' },
+            pg_enable_utf8 => 1, pg_utf8_flag => 1, pg_server_version => 170000,
+        }, 'DBI::db';
+        my $adapter = Selecto::PostgreSQL->new(dbh => $dbh, canonical_values => 1);
+        my $engine  = Selecto::Engine->new(domain => $domain, adapter => $adapter);
+        my $host    = Selecto::API::RemoteQuery->new(base_path => '/api/perf');
+        my $res     = $host->request($engine, $make_req->());
+        is $res->{status}, 200, 'pipelined AP001 succeeds';
+        my $body = JSON::PP->new->utf8->decode($res->{body});
+        is_deeply $body->{data}{rows}, [[1234, 'paid', '12.5', '2025-03-01']], 'pipelined AP001 decodes canonical row';
+        is $body->{meta}{timezone}, 'America/Los_Angeles', 'pipelined AP001 returns session TimeZone';
+        is scalar(@pipelines), 1, 'pipelined AP001 sends exactly 1 pg_pipeline burst';
+        is scalar(@{$pipelines[0]}), 4, 'pipeline contains BEGIN, timeout+zone, bounded SELECT, ROLLBACK';
+        is $pipelines[0][0]{sql}, 'BEGIN READ ONLY NOT DEFERRABLE', 'cmd 0 is BEGIN READ ONLY NOT DEFERRABLE';
+        like $pipelines[0][1]{sql}, qr/set_config\('statement_timeout'.*current_setting\('TimeZone'\)/s, 'cmd 1 sets timeout and reads TimeZone';
+        like $pipelines[0][2]{sql}, qr/selecto_bounded/, 'cmd 2 is bounded SELECT';
+        ok $pipelines[0][2]{sync}, 'cmd 2 sets sync error boundary before ROLLBACK';
+        is $pipelines[0][3]{sql}, 'ROLLBACK', 'cmd 3 is ROLLBACK';
+        is_deeply \@other_calls, [], 'zero pings, zero savepoints, zero extra queries';
+
+        # Non-IANA session zone falls back to UTC.
+        $zone_to_return = '<+03>-03';
+        my $res2 = $host->request($engine, $make_req->());
+        is(JSON::PP->new->utf8->decode($res2->{body})->{meta}{timezone}, 'UTC', 'non-IANA session zone falls back to UTC');
+    }
+
+    # 2. Sequential path (stock DBD::Pg 3.21.2): 3 RTs, zero pings, zero savepoints.
+    {
+        package DirectOwn::STH;
+        sub execute          { 1 }
+        sub fetchall_arrayref { [[1234, 'paid', '12.50', '2025-03-01', 0]] }
+        sub err              { undef }
+        sub finish           { 1 }
+    }
+    {
+        no warnings qw(redefine once);
+        local *DBI::db::DESTROY = sub {};
+        local $SIG{__WARN__};
+        my @trace;
+        local *DBI::db::can = sub {
+            my ($self, $m) = @_;
+            return undef if $m eq 'pg_pipeline' || $m eq 'pg_transaction_status' || $m eq 'pg_can_pipeline';
+            return $self->UNIVERSAL::can($m);
+        };
+        local *DBI::db::pg_ping = sub { push @trace, 'pg_ping'; 1 };
+        local *DBI::db::selectrow_array = sub {
+            my ($self, $sql) = @_;
+            push @trace, "selectrow:$sql";
+            return (1, '5000ms', 'America/New_York');
+        };
+        local *DBI::db::prepare = sub {
+            my ($self, $sql) = @_;
+            push @trace, "prepare:$sql";
+            return bless { pg_type => [qw(int4 text numeric date int4)] }, 'DirectOwn::STH';
+        };
+        local *DBI::db::do = sub {
+            my ($self, $sql) = @_;
+            push @trace, "do:$sql";
+            return '0E0';
+        };
+        my $dbh = bless {
+            Active => 1, AutoCommit => 1, Driver => { Name => 'Pg' },
+            pg_enable_utf8 => 1, pg_utf8_flag => 1, pg_server_version => 170000,
+        }, 'DBI::db';
+        my $adapter = Selecto::PostgreSQL->new(dbh => $dbh, canonical_values => 1);
+        my $engine  = Selecto::Engine->new(domain => $domain, adapter => $adapter);
+        my $host    = Selecto::API::RemoteQuery->new(base_path => '/api/perf');
+        my $res     = $host->request($engine, $make_req->());
+        is $res->{status}, 200, 'stock-driver AP001 succeeds';
+        my $body = JSON::PP->new->utf8->decode($res->{body});
+        is_deeply $body->{data}{rows}, [[1234, 'paid', '12.5', '2025-03-01']], 'stock-driver AP001 decodes canonical row';
+        is $body->{meta}{timezone}, 'America/New_York', 'stock-driver AP001 returns session TimeZone';
+        is scalar(@trace), 3, 'stock-driver AP001 makes exactly 3 DB round trips';
+        like $trace[0], qr/\Aselectrow:BEGIN READ ONLY NOT DEFERRABLE;.*set_config\('statement_timeout'.*current_setting\('TimeZone'\)/s, 'RT 1: BEGIN + timeout + TimeZone';
+        like $trace[1], qr/\Aprepare:WITH selecto_bounded/, 'RT 2: bounded SELECT';
+        is $trace[2], 'do:ROLLBACK', 'RT 3: ROLLBACK';
+    }
 };
 
 done_testing;

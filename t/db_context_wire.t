@@ -39,7 +39,8 @@ like($setup,qr/BEGIN READ ONLY NOT DEFERRABLE; WITH boundary/,'BEGIN and context
 my ($plain_read)=wire(sub {$e->all($e->query->select('id'))});
 my ($context_read)=wire(sub {$e->execute($e->query->select('id'),db_context=>$ctx)});
 is($plain_read,1,'current generated read baseline has no transaction frame');
-is($context_read,4,'context generated read needs ping, BEGIN plus SELECT, query, rollback');
+my $pings = $dbh->can('pg_transaction_status') ? 0 : 1;
+is($context_read, 3 + $pings, 'context generated read needs BEGIN plus SELECT, query, rollback (plus ping on stock DBD::Pg)');
 my $write=sub {$e->write->update->assignments(name=>'a')->filter(['id',1])->execute(@_)};
 my ($plain_write)=wire(sub {$write->()});
 my ($context_write,$write_setup)=wire(sub {$write->(db_context=>$ctx)});
@@ -53,7 +54,7 @@ $dbh->begin_work;
 $dbh->do(q{SELECT set_config('role','selecto_wire_ctx',true),set_config('app.tenant_id','7',true)});
 my ($host_plain)=wire(sub {$e->all($e->query->select('id'))});
 my ($host_ctx)=wire(sub {$e->all($e->query->select('id'),db_context=>$ctx)});
-is($host_ctx,$host_plain+2,'caller generated read adds transaction-state query and context verification SELECT');
+is($host_ctx, $host_plain + 1 + $pings, 'caller generated read adds context verification SELECT (plus ping on stock DBD::Pg)');
 $dbh->rollback;
 note("libpq Query/Parse messages: hand-built $plain_hand/$context_hand; generated $plain_read/$context_read; write $plain_write/$context_write; stream $plain_stream/$context_stream; caller generated $host_plain/$host_ctx (baseline/context)");
 $dbh->do('DROP TABLE selecto_dbctx_wire');

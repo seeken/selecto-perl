@@ -271,8 +271,20 @@ subtest 'PostgreSQL guarded read, unjoined transaction, budget and cursor cleanu
     }
     # Native selectrow_array failure before the managed transaction is joined.
     # Inject through the DBI method, preserving its native error and diagnostics.
+    # Hide pg_transaction_status locally so the unjoined BEGIN_OR_JOIN path is
+    # exercised on both stock DBD::Pg 3.21.2 and DBD::Pg 3.22.0+.
+    {
+        package DieScope::LegacyPg;
+        our @ISA = ('DBI::db');
+        sub can {
+            return undef if $_[1] eq 'pg_transaction_status';
+            return shift->SUPER::can(@_);
+        }
+    }
     {
         no warnings 'redefine';
+        my $orig_class = ref $dbh;
+        bless $dbh, 'DieScope::LegacyPg';
         my $join_adapter = Selecto->adapter(postgresql => (dbh => $dbh));
         my $native = DBI::db->can('selectrow_array');
         local *DBI::db::selectrow_array = sub {
@@ -281,6 +293,7 @@ subtest 'PostgreSQL guarded read, unjoined transaction, budget and cursor cleanu
             return $native->($db, $sql, @args);
         };
         my $e = caught(sub { $join_adapter->execute_write_unsafe(insert(2)) });
+        bless $dbh, $orig_class;
         is eval { $e->code }, 'query_error', 'unjoined transaction failure is normalized';
         ok $dbh->{Active}, 'idle unjoined failure keeps healthy connection';
         is $adapter->_pg_transaction_status, 0, 'unjoined transaction remains idle';

@@ -6,6 +6,7 @@ use Hash::Util::FieldHash ();
 use JSON::PP              ();
 use Mojo::JSON            ();
 use Scalar::Util          qw(blessed refaddr);
+use Time::HiRes           qw(clock_gettime CLOCK_MONOTONIC);
 use Selecto::Error        ();
 use Selecto::Expression   ();
 use Selecto::Identifier   ();
@@ -122,6 +123,192 @@ sub bounded_direct_supported {
     return $self->bounded_stream_supported && $self->_transaction_open ? 1 : 0;
 }
 
+# A small bounded result in autocommit can run in one read-only transaction of
+# its own (combining BEGIN, timeout, optional session zone and query, pipelined
+# in one round trip when pg_pipeline is available), without a cursor or savepoint.
+sub bounded_direct_own_supported {
+    return Selecto::DieScope::selecto(\&bounded_direct_own_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+      if $SIG{__DIE__};
+    my ($self) = @_;
+    $self->_assert_connection_usable;
+    my $dbh = $self->{dbh};
+    return 0
+      unless $self->bounded_stream_supported
+      && !$self->_execution_db_context
+      && !$self->{_selecto_pg_read_guard}
+      && !$self->{_selecto_pg_own_transaction}
+      && eval { $dbh->{AutoCommit} };
+    return 1;
+}
+
+my %VALID_IANA_ZONE;
+
+sub _normalize_iana_zone {
+    my ($raw) = @_;
+    return 'UTC' unless defined($raw) && !ref($raw) && length($raw);
+    my $cached = $VALID_IANA_ZONE{$raw};
+    return $cached ? "$raw" : 'UTC' if defined $cached;
+    require DateTime::TimeZone;
+    my $valid = DateTime::TimeZone->is_valid_name($raw) ? 1 : 0;
+    $VALID_IANA_ZONE{$raw} = $valid if keys(%VALID_IANA_ZONE) < 1024;
+    return $valid ? "$raw" : 'UTC';
+}
+
+# Runs a small bounded statement in its own READ ONLY NOT DEFERRABLE
+# transaction with a transaction-local statement_timeout (never loosening a
+# stricter host ceiling) and optional session TimeZone read. Returns undef if
+# the host already holds a raw-BEGIN transaction (without touching it), so the
+# caller can fall back to the host-transaction savepoint path.
+sub _bounded_direct_own_query {
+    my ( $self, $statement, %options ) = @_;
+    $self->_assert_connection_usable;
+    my $dbh = $self->{dbh};
+    Selecto::Error->throw(
+        'handle_owned_by_stream',
+'the handle belongs to an open bounded stream until it closes: call begin_work before the stream to use the '
+          . 'handle between fetches',
+        { method => 'selecto' }
+      )
+      if $Selecto::PostgreSQL::Stream::OWNED{ refaddr($dbh) // 0 };
+    $self->_refuse_pending_result;
+    require Selecto::QueryBudget;
+    Selecto::Error->throw( 'query_budget_busy',
+        'database handle already has an active query budget' )
+      if Selecto::QueryBudget->is_active($dbh);
+    Selecto::Error->throw( 'query_budget_unavailable',
+        'database handle requires recovery after a budget restore failure' )
+      if $dbh->{private_selecto_query_budget_poisoned};
+    $self->_pg_require_utf8;
+    $self->_admit_hand_built($statement);
+
+    my $ms        = 0 + $options{timeout_ms};
+    my $want_zone = $options{want_zone} ? 1 : 0;
+    my $dispatch  = $options{dispatch};
+
+    # Pipeline path (DBD::Pg 3.22.0+): BEGIN + timeout(+zone) + query + ROLLBACK
+    # in one round trip, with zero savepoint and zero ping.
+    if (   $self->_pg_pipeline_available
+        && $self->can('execute_query') == \&execute_query )
+    {
+        my $status = $dbh->pg_transaction_status;
+        return undef if $status == 2;    # host raw BEGIN -> savepoint path
+        _refuse_connection_state( { 1 => 'active', 3 => 'inerror' }->{$status}
+              // 'unknown' )
+          if $status != 0;
+        my $deadline = clock_gettime(CLOCK_MONOTONIC) + $ms / 1000;
+        my $state    = { timeout_ms => $ms, want_zone => $want_zone };
+        local $self->{_selecto_pg_pipeline_bounded} = $state;
+        local $self->{_selecto_pg_read_guard}       = 1;
+        my $result = $dispatch->();
+        return {
+            result   => $result,
+            zone     => $want_zone ? _normalize_iana_zone( $state->{zone} ) : undef,
+            deadline => $deadline,
+        };
+    }
+
+    # Sequential path (stock DBD::Pg 3.21.2 or pipeline disabled / hooked):
+    # combine BEGIN + raw-BEGIN detection + non-loosening timeout (+ zone) into
+    # one simple query, run the parameterized statement, then ROLLBACK (3 RTs).
+    if ( $dbh->can('pg_transaction_status') ) {
+        my $status = $dbh->pg_transaction_status;
+        return undef if $status == 2;    # host raw BEGIN -> savepoint path
+        _refuse_connection_state( { 1 => 'active', 3 => 'inerror' }->{$status}
+              // 'unknown' )
+          if $status != 0;
+    }
+    my $zone_col = $want_zone ? q{, pg_catalog.current_setting('TimeZone')} : '';
+    my $begin_sql =
+        q{BEGIN READ ONLY NOT DEFERRABLE; }
+      . q{WITH state AS MATERIALIZED (}
+      . q{SELECT pg_catalog.statement_timestamp() OPERATOR(pg_catalog.=) pg_catalog.transaction_timestamp() AS own, }
+      . q{current_ceiling.prior, current_ceiling.ms FROM (}
+      . Selecto::QueryBudget::_timeout_setting_sql()
+      . q{) AS current_ceiling) }
+      . q{SELECT own, CASE WHEN own THEN pg_catalog.set_config('statement_timeout', }
+      . q{CAST(CASE WHEN ms OPERATOR(pg_catalog.>) 0 AND ms OPERATOR(pg_catalog.<) }
+      . qq{CAST($ms AS pg_catalog.int8) THEN ms ELSE CAST($ms AS pg_catalog.int8) END AS pg_catalog.text) }
+      . q{OPERATOR(pg_catalog.||) 'ms', true) ELSE prior END}
+      . $zone_col
+      . q{ FROM state};
+
+    my @row;
+    my $begin_ok = eval {
+        local $dbh->{PrintWarn}  = 0;
+        local $dbh->{PrintError} = 0;
+        local $dbh->{RaiseError} = 1;
+        @row = $dbh->selectrow_array($begin_sql);
+        1;
+    };
+    unless ( $begin_ok && @row ) {
+        my $err   = $begin_ok ? '' : $@;
+        my $state = eval { $dbh->state } // '';
+        _refuse_connection_state('inerror') if $state eq '25P02';
+        _refuse_connection_state('unknown')
+          if $state =~ /\A08/ || !eval { $dbh->{Active} };
+        my $status = $self->_pg_transaction_status;
+        if ( $status == 2 || $status == 3 ) {
+            my $rb_ok = eval {
+                local $dbh->{PrintError} = 0;
+                local $dbh->{PrintWarn}  = 0;
+                local $dbh->{RaiseError} = 1;
+                defined( $dbh->do('ROLLBACK') );
+            };
+            unless ($rb_ok) {
+                Selecto::Adapter::_quarantine_handle($dbh);
+                eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+            }
+        }
+        elsif ( $status == 1 ) {
+            _refuse_connection_state('active');
+        }
+        elsif ( $status == 4 ) {
+            Selecto::Adapter::_quarantine_handle($dbh);
+            eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+            _refuse_connection_state('unknown');
+        }
+        die $err if defined blessed($err);
+        Selecto::Error->throw( 'query_budget_unavailable',
+            'database query deadline could not be configured' );
+    }
+    my ( $own, undef, $raw_zone ) = @row;
+    if ( !$own ) {
+        # Host already had a raw BEGIN open; set_config was skipped.
+        ${ $options{zone_out} } = _normalize_iana_zone($raw_zone)
+          if $want_zone && ref( $options{zone_out} ) eq 'SCALAR';
+        return undef;
+    }
+
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $ms / 1000;
+    my ( $result, $error );
+    my $ok = eval {
+        local $self->{_selecto_pg_read_guard} = 1;
+        $result = $dispatch->();
+        1;
+    };
+    $error = $ok ? undef : $self->normalize_error($@);
+    my $ended;
+    my $ending_ok = eval {
+        local $dbh->{PrintError} = 0;
+        local $dbh->{RaiseError} = 1;
+        $ended = defined( $dbh->do('ROLLBACK') );
+        1;
+    };
+    unless ( $ending_ok && $ended ) {
+        my $ending = $self->_transaction_control_error(
+            $ending_ok ? 'the read could not be ended' : $@ );
+        Selecto::Adapter::_quarantine_handle($dbh);
+        eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+        die( $ok ? $ending : $error );
+    }
+    die $error unless $ok;
+    return {
+        result   => $result,
+        zone     => $want_zone ? _normalize_iana_zone($raw_zone) : undef,
+        deadline => $deadline,
+    };
+}
+
 # $statement with one more column, $alias, holding the single value of $scalar
 # (a one-row, one-column statement such as a total), so both run in one round
 # trip. The scalar is an uncorrelated subquery, evaluated once. Its placeholders
@@ -190,8 +377,9 @@ sub prepare_read_values {
     Selecto::Error->throw( 'invalid_transaction',
         'read value formats require an open transaction' )
       unless $self->_transaction_open;
-    $self->dbh->do(q{SET LOCAL DateStyle TO 'ISO, YMD'});
-    $self->dbh->do(q{SET LOCAL IntervalStyle TO 'postgres'});
+    $self->dbh->do(
+        q{SET LOCAL DateStyle TO 'ISO, YMD'; SET LOCAL IntervalStyle TO 'postgres'}
+    );
     return $self;
 }
 
@@ -938,6 +1126,9 @@ sub _execute_raw {
 # driver's materialized result. Streams and host-owned transactions use DBI.
 sub _execute_read_rows {
     my ( $self, $statement ) = @_;
+    if ( my $bounded = delete $self->{_selecto_pg_pipeline_bounded} ) {
+        return $self->_execute_pipeline_bounded_rows( $statement, $bounded );
+    }
     return $self->SUPER::execute_query($statement)
       unless $self->{_selecto_pg_pipeline_frame};
     my $dbh = $self->{dbh};
@@ -981,6 +1172,79 @@ sub _execute_read_rows {
     die $error if defined $error;
     my $rows    = $frame->[1]{rows};
     my $decoded = eval { $self->_decode_rows( $rows, $frame->[1]{types} ); 1 };
+    die $self->normalize_error($@) unless $decoded;
+    return { columns => $statement->columns, rows => $rows };
+}
+
+sub _execute_pipeline_bounded_rows {
+    my ( $self, $statement, $bounded ) = @_;
+    my $dbh      = $self->{dbh};
+    my $ms       = $bounded->{timeout_ms};
+    my $zone_col = $bounded->{want_zone} ? q{, pg_catalog.current_setting('TimeZone')} : '';
+    my $timeout_sql =
+        q{SELECT current_ceiling.prior, pg_catalog.set_config('statement_timeout', }
+      . q{CAST(CASE WHEN current_ceiling.ms OPERATOR(pg_catalog.>) 0 AND current_ceiling.ms OPERATOR(pg_catalog.<) }
+      . qq{CAST($ms AS pg_catalog.int8) THEN current_ceiling.ms ELSE CAST($ms AS pg_catalog.int8) END AS pg_catalog.text) }
+      . q{OPERATOR(pg_catalog.||) 'ms', true)}
+      . $zone_col
+      . q{ FROM (}
+      . Selecto::QueryBudget::_timeout_setting_sql()
+      . q{) AS current_ceiling};
+    my ( $frame, $error, $budget_error );
+    {
+        local $dbh->{RaiseError} = 0;
+        local $dbh->{PrintError} = 0;
+        my $ok = eval {
+            $frame = $dbh->pg_pipeline(
+                [
+                    { sql => 'BEGIN READ ONLY NOT DEFERRABLE' },
+                    { sql => $timeout_sql },
+                    {
+                        sql    => $self->_query_transport_sql($statement),
+                        params => $statement->params,
+                        sync   => 1
+                    },
+                    { sql => 'ROLLBACK' },
+                ]
+            );
+            1;
+        };
+        if ( !$ok || !$frame ) {
+            $error = $self->normalize_error(
+                $ok ? ( $dbh->errstr || 'query execution failed' ) : $@ );
+        }
+        elsif ( $frame->[0]{error} || $frame->[1]{error} ) {
+            $budget_error = Selecto::Error->new(
+                code    => 'query_budget_unavailable',
+                message => 'database query deadline could not be configured'
+            );
+        }
+        elsif ( $frame->[2]{error} ) {
+            $error =
+              $self->normalize_error( $dbh->errstr || 'query execution failed' );
+        }
+    }
+
+    unless ( $frame
+        && @$frame == 4
+        && !$frame->[3]{error}
+        && $frame->[3]{status} eq 'PGRES_COMMAND_OK'
+        && eval { $dbh->pg_transaction_status == 0 } )
+    {
+        my $ending = $self->_transaction_control_error(
+            'the pipelined read could not be ended');
+        Selecto::Adapter::_quarantine_handle($dbh);
+        eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+        die( defined($error) ? $error : defined($budget_error) ? $budget_error : $ending );
+    }
+    die $budget_error if defined $budget_error;
+    die $error        if defined $error;
+    if ( $bounded->{want_zone} ) {
+        my $meta_row = $frame->[1]{rows}[0];
+        $bounded->{zone} = ref($meta_row) eq 'ARRAY' ? $meta_row->[2] : undef;
+    }
+    my $rows    = $frame->[2]{rows};
+    my $decoded = eval { $self->_decode_rows( $rows, $frame->[2]{types} ); 1 };
     die $self->normalize_error($@) unless $decoded;
     return { columns => $statement->columns, rows => $rows };
 }
@@ -2639,7 +2903,7 @@ sub _guarded_read {
     if ( $scope eq 'host' ) {
         $self->_refuse_hand_built_write($source);
         $self->_pg_require_utf8;
-        return $work->();
+        return $self->_run_bare_read($work);
     }
     my $dbh   = $self->{dbh};
     my $locks = blessed($source) && $source->{_selecto_row_lock};
@@ -2650,7 +2914,7 @@ sub _guarded_read {
 
     # Only a statement compile vouches for runs bare; anything else is
     # hand-built and keeps the frame.
-    return $work->() if !$locks && _generated($source);
+    return $self->_run_bare_read($work) if !$locks && _generated($source);
     if (  !$locks
         && $self->{_selecto_pg_pipeline_eligible}
         && $self->_pg_pipeline_available )
@@ -2696,6 +2960,34 @@ sub _guarded_read {
 # asking, and a failure is read for what the check would have refused: 25P02
 # (the host's transaction had already failed; the server ran nothing) or a
 # lost connection. A driver with a local pg_transaction_status keeps the check.
+sub _run_bare_read {
+    my ( $self, $work ) = @_;
+    my $dbh = $self->{dbh};
+    return $work->() unless $dbh->can('pg_transaction_status');
+    my $wantarray = wantarray;
+    my @result;
+    return $wantarray ? @result : $result[0]
+      if eval {
+        if   ($wantarray) { @result    = $work->() }
+        else              { $result[0] = $work->() }
+        1;
+      };
+    my $error = $@;
+    my $state = (
+        blessed($error)
+          && $error->can('details')
+        ? ( $error->details // {} )->{sqlstate}
+        : undef
+    ) // eval { $dbh->state } // '';
+    _refuse_connection_state('inerror') if $state eq '25P02';
+    _refuse_connection_state('unknown')
+      if $state =~ /\A08/
+      || $state =~ /\A57P0[123]\z/
+      || !eval { $dbh->{Active} }
+      || ( eval { $dbh->pg_transaction_status } // 4 ) == 4;
+    die $error;
+}
+
 sub _reads_unasked {
     my ( $self, $source ) = @_;
     return 0 if $self->{dbh}->can('pg_transaction_status');
