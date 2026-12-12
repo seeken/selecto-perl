@@ -615,10 +615,11 @@ Revision history for Selecto
     - Trust model: the host process and database owners are trusted. The
       PostgreSQL and MySQL-family adapters no longer defend against planted
       operators, triggers, views or temporary-table shadowing, which removes
-      most per-statement catalog checks and round trips. The README's
-      database notes list what host sessions must provide (search_path,
-      DateStyle ISO, client_encoding UTF8, RaiseError and server-side statement
-      timeouts; MySQL-family sessions need utf8mb4, strict mode and UTC).
+      most per-statement catalog checks and round trips. Host sessions
+      must provide search_path, DateStyle ISO, client_encoding UTF8,
+      RaiseError and server-side statement timeouts; MySQL-family sessions
+      need utf8mb4, strict mode and UTC. The database notes are in
+      docs/databases.md.
     - PostgreSQL: a generated read with no transaction open is one autocommit
       statement; query budgets stay transaction-local so transaction-mode
       poolers keep the timeout on one backend.
