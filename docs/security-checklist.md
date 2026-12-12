@@ -1,0 +1,66 @@
+# Security checklist
+
+Selecto is designed to fail closed. These are the points that matter when you
+put it behind a web application, a job runner or an agent.
+
+- Build the engine per request from trusted context. Take the tenant from
+  your session and pass it as `scope => {tenant => ...}`, or narrow the domain
+  with `with_required_predicate`; never read either from the request body.
+- A required predicate guards every engine write, batch, graph root, action
+  and API write, not only reads. Keep it to root fields on domains you write:
+  one that reads an association field refuses all writes
+  (`query_rule_unsupported_field`), and any required predicate refuses
+  upserts.
+- A tenant-scoped write may only reference a parent row of its own tenant.
+  Foreign keys declared under `writes.constraints.foreign_keys` and the owner
+  keys of to-one associations are checked inside the write statement; a
+  reference to a relation whose tenancy the domain does not record fails
+  closed (`foreign_key_tenant_scope_undeclared`) until you declare
+  `references.tenant_field` (`false` for a shared lookup table), the target
+  schema's `tenant_field`, or association scope keys. See
+  `perldoc Selecto::Engine`, "References to other tenants' rows".
+- The public surfaces (`Selecto::API::EngineHandler`, `Selecto::CannedPage`,
+  `Selecto::CoDomain`) fail closed with `missing_tenant_scope` when a domain
+  declares a tenant field but the engine carries no tenant boundary.
+  `$engine->all` is deliberately usable for trusted, cross-tenant host code.
+- Never build SQL from client input. Field names are resolved against the
+  domain, values are always bound, and there is no raw-SQL escape hatch;
+  anything an adapter cannot express fails with an error.
+- Mark columns `internal` or list them in `redact_fields` to keep them out of
+  API selections, filters and catalogs.
+- Declare a `writes` contract for every domain you write. Engines refuse writes
+  to a domain without `writes.operations`, or without `writes.fields` for
+  anything but a delete, with `write_policy_missing`; there is no permissive
+  mode. The adapters' `execute_*_unsafe` methods skip governance and exist for
+  trusted tooling and adapter tests only.
+- Keep credentials in the DBI handle. Selecto's errors and JSON output do not
+  include connection details, and yours should not either.
+
+## Required predicates and writes
+
+A domain's required predicate (see `with_required_predicate`) guards writes
+as well as reads. Updates and deletes match only rows inside it, inserted
+rows must satisfy it (`query_rule_violation`), and upserts are refused
+(`query_enforcement_unsupported_operation`). A required predicate that reads
+an association field, such as `team.region`, has no portable write form, so
+every write on that domain is refused with `query_rule_unsupported_field`.
+This goes beyond the shared protocol's earlier rule that required predicates
+are read scopes.
+
+Domains that express the tenant boundary as a required predicate are covered
+under `with_required_predicate` in `perldoc Selecto::Domain`.
+
+## What governed writes check
+
+Governed PostgreSQL and SQLite updates check trusted scope in the mutation's
+`RETURNING`, then check cardinality before commit. Host-installed triggers,
+rules and concurrent owner DDL are outside the governed-write threat model;
+there are no PostgreSQL post-write catalog checks or stored-row rereads.
+Typed insert admission and SQLite physical-ownership certification retain
+their narrow storage checks. MySQL/MariaDB updates retain same-transaction
+readback because those backends lack UPDATE RETURNING.
+
+See [typed insert admission](typed-insert-admission.md) for the storage checks
+on inserts, and
+[public resource and authority boundaries](security-boundaries.md) for
+request limits, API privacy, bounded mutation and execution budgets.

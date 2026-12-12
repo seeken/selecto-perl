@@ -655,3 +655,9 @@ t/api_spa_carried_state.t
 t/api_constraint_answers.t
 t/mysql_unique_key_name_live.t
 t/postgresql_constraint_origin_live.t
+docs/actions.md
+docs/databases.md
+docs/http-api.md
+docs/migration.md
+docs/security-checklist.md
+docs/tenant-scope.md

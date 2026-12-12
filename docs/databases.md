@@ -1,0 +1,193 @@
+# Database notes
+
+Selecto ships adapters for PostgreSQL (`postgresql`), SQLite (`sqlite`), MySQL
+(`mysql`), MariaDB (`mariadb`) and DuckDB (`duckdb`). The
+[installation table](../README.md#installation) lists the driver each one
+needs. This page holds what each database supports, what its sessions must be
+set to, how writes share a transaction with your code, and which values the
+PostgreSQL adapter returns.
+
+## Adapters
+
+Pick an adapter by name and pass it a DBI handle you configured. To support
+another database, subclass `Selecto::SQL` (or `Selecto::Adapter` for non-SQL
+stores) and register it under a lowercase name; see `perldoc Selecto::Adapter`.
+
+## PostgreSQL
+
+On PostgreSQL, with no transaction open, a generated read is one autocommit
+statement: no `READ ONLY`
+and no transaction of its own, so a view or function of yours that writes is
+committed when a generated read reaches it, as it is for your own `SELECT`. A
+generated read that locks rows has a transaction of its own, not read-only,
+and inside your transaction a read runs as your own statement would. A
+hand-built read keeps a `READ ONLY` transaction of its own (`BEGIN READ ONLY`,
+the query, `ROLLBACK`), which is what refuses a hand-built write (SQLSTATE
+25006). With stock `DBD::Pg` a generated read that locks no rows takes one
+round trip: it is sent without asking for the connection's state, and a failed
+transaction or a lost connection is refused from the failure. A hand-built
+read takes four round trips, the first a ping. The ping is how Selecto learns the
+connection's state before it sends anything: a transaction your code opened
+with a raw `BEGIN`, a failed transaction, a statement still in progress or a
+lost connection. Selecto also checks whether the driver offers
+`pg_transaction_status`, `pg_pipeline` and `pg_can_pipeline`. When it does, it
+reads the transaction state without a round trip and sends a hand-built read's
+transaction as one libpq pipeline, so either read takes one round trip. Every
+check is the same either way. A DBD::Pg 3.22.0 with
+these methods (proposed upstream) can be installed from a pinned fork; it
+needs libpq 14 or later:
+
+```sh
+cpanm https://github.com/seeken/dbdpg/archive/6d80b3fd084394306f4c735fa000b22c037437ab.tar.gz
+```
+
+### PostgreSQL result values
+
+The PostgreSQL adapter returns the values DBD::Pg fetched, untouched, unless
+you ask for *canonical values*. Ask per call or for the whole adapter:
+
+```perl
+my $rows = $engine->all($query, canonical_values => 1)->{rows};   # one read
+my $stream = $engine->stream($query, canonical_values => 1);
+
+my $adapter = Selecto->adapter(postgresql => (
+    dbh => $dbh,
+    canonical_values => 1,   # every read, as before 0.2.2; a call may pass 0
+));
+```
+
+| PostgreSQL type | Driver value (default, DBD::Pg 3) | Canonical value |
+| --- | --- | --- |
+| `smallint`, `integer`, `bigint` | Perl number, `42` | the same |
+| `boolean` | `1` / `0` | the same |
+| `numeric` | string at the column scale, `"10.500"`, `"7152.00"` | string without trailing zeros, `"10.5"`, `"7152"` |
+| `real`, `double precision` | Perl number (a JSON number), `1.5`, `1e+10` | its Perl string (a JSON string), `"1.5"`, `"10000000000"`, `"Inf"` |
+| `timestamp` | `"2024-01-01 10:00:00"` | `"2024-01-01T10:00:00"` |
+| `timestamptz` | server text, `"2024-01-01 10:00:00+00"` | ISO in the session time zone, `"2024-01-01T10:00:00"`, `"2024-01-01T04:00:00-06"` (a zero offset is removed; other offsets kept) |
+| `date` | server text, `"2024-01-01"` | `"2024-01-01"` |
+| text, `json`/`jsonb` (text), arrays, others | unchanged | unchanged |
+
+The API handler (`Selecto::API::EngineHandler`), canned pages, co-domain
+lookups and `export_scalars` ask for canonical values themselves, so their
+JSON is unchanged. Canonical values are decoded in Perl by default, from the
+session's `ISO` `DateStyle` (the default); under another style a result with
+a date or timestamp refuses (`date_style`).
+`canonical_sql => 1` (opt-in, default 0) has PostgreSQL format the canonical
+values of fields declared `decimal` (PostgreSQL 13 and newer), `date`,
+`naive_datetime` and `utc_datetime` in the outermost select list with
+`trim_scale` and `TO_CHAR` (chosen by the column's actual type); those are
+always ISO, whatever the session `DateStyle`, and the rest is decoded in
+Perl. The Perl decode measured faster at every result size, so the SQL path
+is off by default. See `perldoc Selecto::PostgreSQL` (RESULT VALUES). The
+other adapters always return canonical values.
+
+PostgreSQL also carries a caller's database role and settings for row-level
+security; see [database row-policy context](db_context.md). Fluent writes on
+PostgreSQL additionally support transaction-scoped `return_for_update`, owned
+related inserts, and read-side `select_for_update`; see
+[fluent writes](fluent-writes.md).
+
+## SQLite
+
+SQLite checks the connected library for CTEs (3.8.3), modern window frames
+(3.28.0), RETURNING and bounded materialization (3.35.0), write graphs
+(3.37.0), JSON1 and FTS5. It supports typed computed values, JSON extraction and structural
+containment, JSON/array rowsets, UTC calendar formats and buckets, streaming,
+schema introspection and query plans. JSON containment distinguishes missing
+keys, null, booleans, numbers and strings recursively. JSON-backed typed
+arrays use the existing array builders.
+
+SQLite related collections support stable ordering, per-parent limits/cursors,
+scoped through relations and bounded API subtables. A child overflow refuses
+the whole response; successful subtable metadata includes `limit` and
+`complete=true`. Query execution and streaming preserve the supplied DBI
+handle's transaction and `query_only` state. Trusted adapter tools may use
+the explicitly named `execute_query_unsafe` method.
+
+FTS5 queries require a supplied root virtual table with fields declared
+`fts5` or `text_search_document`, or an ordinary table that declares
+`source.fts5_index`; plain/phrase modes quote input, while
+boolean/websearch modes use FTS5 query grammar. Rollups are emulated with
+`UNION ALL` over at most 31 distinct dimensions. SQLite named timezones,
+LATERAL and row locks remain unsupported. Decimal calculations use
+SQLite floating-point semantics, with no fixed-scale guarantee.
+
+Owned-set synchronization through write graphs is described in
+[SQLite owned-set synchronization](sqlite-owned-sync.md).
+
+## MySQL and MariaDB
+
+MySQL and MariaDB compare tenant and site identity exactly, as PostgreSQL
+does: a text tenant column is compared byte for byte as well as under its
+collation, so tenant `t1` never reads or writes the rows of `T1` or `t1 `
+whatever the column's (case-insensitive or PAD SPACE) collation is.
+Exact comparison applies to columns declared as text (`string`, `text`,
+`char`, `varchar`) and to undeclared columns that hold text; a tenant uuid
+declared `string` and stored as `CHAR(36)` therefore compares case-sensitively
+(store it in one case). Columns declared temporal, decimal, json, uuid or
+binary compare as PostgreSQL compares them.
+Every generated MySQL/MariaDB read, stream and write first checks its session,
+per call (a hand-built read runs in the host's session as it is): the time zone must be UTC (`UTC`, `+00:00`, `Etc/UTC`, or `SYSTEM`
+on a server whose system zone is UTC; never `GMT`), the client, connection
+and result character sets utf8mb4, and `sql_mode` strict
+(`STRICT_TRANS_TABLES` or `STRICT_ALL_TABLES`). A connection that breaks it
+is refused with `invalid_connection` (`details.reason` names the setting;
+`Selecto::API::error_status` answers it with HTTP 500). On MySQL a session must
+not set `sql_select_limit` (reason `session_sql_select_limit`); on MariaDB each
+generated statement pins it, `group_concat_max_len`, `max_error_count` and
+`max_recursive_iterations` for itself.
+
+A generated statement never answers short. What the server says it cut (past the
+recursion limit, or a value past `max_allowed_packet`) refuses with `query_error`,
+category `result_incomplete`. To see every warning, a generated read raises
+`max_error_count` for itself. On MySQL that needs `SESSION_VARIABLES_ADMIN`:
+without it the server keeps 1024 warnings, and a read that raises more cannot be
+verified and refuses, category `result_unverified`, reason `warnings_unread`.
+Grant it to the application role if reads may raise more than 1024 warnings.
+
+## DuckDB
+
+DuckDB has no savepoints, so a managed write inside a transaction your code
+opened is refused (see [Transactions](#transactions)). How exact values travel
+to and from DuckDB is described in
+[DuckDB exact result transport](duckdb-result-transport.md).
+
+## Transactions
+
+Every write, batch and graph is atomic, and Selecto never commits work it did
+not start. Adapters take `transaction_mode`:
+
+- `managed` (default): on an idle handle the write runs in its own
+  `begin_work` ... `commit`. On a handle that is already inside a transaction
+  (`AutoCommit` off after `begin_work`, an `AutoCommit => 0` handle, or a raw
+  `BEGIN` that PostgreSQL reports) it runs in a
+  `SAVEPOINT` instead: it commits or rolls
+  back with your transaction, and a failed write rolls back only its
+  savepoint, so your transaction stays usable, on PostgreSQL too. DuckDB has
+  no savepoints and refuses a managed write inside an open transaction.
+  On MySQL and MariaDB open your transaction with `begin_work`. Both refuse a
+  write on a transaction the driver did not open, such as a raw `BEGIN` or
+  `START TRANSACTION` (`invalid_adapter`, reason
+  `transaction_outside_driver`).
+- `external`: you own the unit of work. The handle must have `AutoCommit`
+  off; the adapter never begins, commits or rolls back your transaction. Each
+  write runs in a savepoint of its own, so a write refused after its
+  statements ran undoes only itself. DuckDB has no savepoints: it runs the
+  write directly and refuses, before any DML, one that could be refused after
+  its statement ran (`transaction_unavailable`). Roll back yourself on an
+  exception you cannot handle.
+
+`transaction_handler` (managed mode) hands transaction control to your own
+code, which must run the given code reference once, atomically.
+
+```perl
+$dbh->begin_work;
+$engine->execute_write($command);   # SAVEPOINT ... RELEASE, no commit
+$dbh->rollback;                     # the write is undone with the rest
+
+my $external = Selecto->adapter(postgresql => (
+    dbh => $dbh, transaction_mode => 'external'));
+```
+
+[Connections, streams and interruption](ownership.md) covers
+`$engine->transaction`, stream cleanup and which side owns the handle.

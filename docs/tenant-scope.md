@@ -1,0 +1,63 @@
+# Tenant scope
+
+When one table holds several tenants' rows, declare the tenant field and give
+the engine the tenant from your authenticated session. Reads are then scoped
+automatically, inserts receive the tenant, and a command whose tenant value
+excludes the engine's tenant fails (`tenant_mismatch`). An `IN` list that
+includes the engine's tenant is narrowed to it.
+
+The example continues the [README quick start](../README.md#quick-start) and
+reuses its `$dbh`:
+
+```perl
+$dbh->do('CREATE TABLE notes (id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL, body TEXT)');
+$dbh->do(q{INSERT INTO notes VALUES (1, 7, 'ours'), (2, 8, 'theirs')});
+
+my $notes = Selecto::Domain->parse({
+    schema_version => 1,
+    name   => 'Notes',
+    source => {
+        source_table => 'notes', primary_key => 'id', tenant_field => 'shop_id',
+        fields  => [qw(id shop_id body)],
+        columns => {id => {type => 'integer'}, shop_id => {type => 'integer'},
+                    body => {type => 'string'}},
+        associations => {},
+    },
+    writes => {
+        scope      => {tenant => {field => 'shop_id', satisfied_by => ['trusted_context']}},
+        operations => {insert => {enabled => 1}, update => {enabled => 1}},
+        fields     => {body => {insertable => 1, updatable => 1}},
+    },
+});
+
+# The tenant comes from your authenticated session, never from the request body.
+my $shop7 = Selecto::Engine->new(
+    domain  => $notes,
+    adapter => Selecto->adapter(sqlite => (dbh => $dbh)),
+)->with_tenant(7);
+
+my $rows = $shop7->all($shop7->query->select('id', 'body'))->{rows};
+print scalar(@$rows), " visible note(s)\n";                   # 1 visible note(s)
+
+$shop7->execute_write($shop7->write_command(
+    operation => 'insert', assignments => {body => 'new'}));   # shop_id 7 is added
+
+eval { $shop7->execute_write($shop7->write_command(
+    operation => 'update', assignments => {body => 'x'},
+    filter => ['eq', 'shop_id', 8])) };
+print $@->code, "\n";                                         # tenant_mismatch
+```
+
+Bind the trusted tenant once with `$engine = $engine->with_tenant(8)`; the
+domain declares its tenant field, and trusted `with_tenant` fills omitted
+tenant assignments. [Fluent writes](fluent-writes.md) shows the same binding
+with the fluent write builder and named actions.
+
+Domains that express the boundary as a required predicate instead are covered
+under `with_required_predicate` in `perldoc Selecto::Domain`.
+
+The [security checklist](security-checklist.md) lists what to check before a
+tenant-scoped domain is exposed: where the tenant comes from, references to
+other tenants' rows, and the public surfaces that refuse to run without a
+tenant boundary. MySQL and MariaDB compare tenant identity exactly whatever
+the column's collation; see [database notes](databases.md#mysql-and-mariadb).

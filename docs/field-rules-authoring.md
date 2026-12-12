@@ -26,6 +26,19 @@ my $overlay = Selecto::Domain::DSL->define(sub {
 });
 ```
 
+The same rule as a plain hash in the domain's `writes` section:
+
+```perl
+writes => { fields => { quantity => {
+    insertable => JSON::PP::true, updatable => JSON::PP::true,
+    rules => [{gt => 0, message => 'Use a positive quantity.'}]
+}}}
+```
+
+Defaults are candidate stage and required enforcement. Authored messages apply
+only to failed outcomes; evaluation errors retain the stable code's default
+message. Deprecated supported validators lower to rules; writes.validations,
+list constraints and field constraints refuse at load with replacement guidance.
 
 The protocol authoring guide (shared specification) explains the full vocabulary and fifteen
 checked scenarios. All four Lead runtimes load and evaluate those shared synthetic

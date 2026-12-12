@@ -146,8 +146,10 @@ L<Selecto::API::EngineHandler>, if you need to.
 
 =back
 
-The F<README.md> in the distribution contains a complete, runnable walk
-through these steps using an in-memory SQLite database.
+The F<README.md> in the distribution walks through the domain, engine,
+query and write steps with runnable examples on an in-memory SQLite database. F<docs/tenant-scope.md>,
+F<docs/actions.md> and F<docs/http-api.md> continue from it for tenant scope,
+actions and HTTP.
 
 =head1 CLASS METHODS
 
