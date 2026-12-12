@@ -13,6 +13,7 @@ use Scalar::Util             qw(blessed looks_like_number);
 use Selecto::Error           ();
 use Selecto::Limits          ();
 use Selecto::OperationBudget ();
+use Selecto::XS              ();
 
 # A delimited cell is quoted (after doubling its quotes) when it contains the
 # separator, a quote, a tab, CR, LF or any non-ASCII character. A space alone
@@ -250,6 +251,24 @@ sub specification ( $class, $format ) {
 
 sub encode_result ( $class, $format, $result, %options ) {
     my $limits = $options{limits} // Selecto::Limits->new;
+    my $normalized = $class->normalize($format);
+    if (
+        defined($normalized)
+        && ( $normalized eq 'csv' || $normalized eq 'tsv' )
+        && Selecto::XS->available
+        && blessed($limits)
+        && $limits->isa('Selecto::Limits')
+      )
+    {
+        my $fast = Selecto::XS::encode_delimited_fast(
+            $result,
+            $normalized eq 'csv' ? ',' : "\t",
+            $limits->get('max_response_nodes'),
+            $limits->get('max_response_depth'),
+            $limits->get('max_response_bytes'),
+        );
+        return $fast if defined $fast;
+    }
     Selecto::OperationBudget->new(
         limits => $limits,
         code   => 'api_result_limit_exceeded'
@@ -258,7 +277,7 @@ sub encode_result ( $class, $format, $result, %options ) {
         label       => 'tabular result',
         bytes_limit => 'max_response_bytes'
     );
-    $format = $class->normalize($format);
+    $format = $normalized;
     Selecto::Error->throw( 'invalid_response_format',
         'unknown API response format',
     ) unless defined($format) && length($format) && $format ne 'json';

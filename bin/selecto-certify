@@ -13,7 +13,10 @@ $cert = rel2abs($cert);
 die "selecto-perl-certification was not found at $cert\n"
   unless -f catdir( $cert, 'lib', 'Selecto', 'Certification.pm' );
 
-unshift @INC, catdir( $core, 'lib' ), catdir( $cert, 'lib' );
+my @inc = ( catdir( $core, 'lib' ), catdir( $cert, 'lib' ) );
+unshift @inc, catdir( $core, 'blib', 'arch' )
+  if -d catdir( $core, 'blib', 'arch' );
+unshift @INC, @inc;
 require Selecto::Certification;
 
 my $ok = eval { Selecto::Certification->run(@ARGV); 1 };

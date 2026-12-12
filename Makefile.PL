@@ -3,6 +3,14 @@ use strict;
 use warnings;
 use ExtUtils::MakeMaker;
 
+my $can_xs = 0;
+if ( !$ENV{SELECTO_PUREPERL} ) {
+    $can_xs = eval {
+        require ExtUtils::CBuilder;
+        ExtUtils::CBuilder->new( quiet => 1 )->have_compiler ? 1 : 0;
+    } ? 1 : 0;
+}
+
 WriteMakefile(
     NAME             => 'Selecto',
     EXE_FILES        => ['bin/selecto-domain'],
@@ -11,6 +19,7 @@ WriteMakefile(
     AUTHOR           => 'Chris Rohlfs <seeken@gmail.com>',
     LICENSE          => 'artistic_2',
     MIN_PERL_VERSION => '5.034',
+    ( $can_xs ? ( LIBS => ['-lm'] ) : ( XS => {}, C => [] ) ),
     PREREQ_PM        => {
         'DBI'         => '1.652',
         'DateTime::TimeZone' => 0,

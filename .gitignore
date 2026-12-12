@@ -1,6 +1,9 @@
 Makefile
 MYMETA.json
 MYMETA.yml
+Selecto.bs
+Selecto.c
+Selecto.o
 blib/
 pm_to_blib
 cover_db/

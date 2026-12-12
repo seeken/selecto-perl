@@ -4,6 +4,9 @@ set -eu
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 local_lib="$repo_dir/local/lib/perl5"
 perl_paths="$local_lib:$repo_dir/lib"
+if [ -d "$repo_dir/blib/arch" ]; then
+  perl_paths="$repo_dir/blib/arch:$perl_paths"
+fi
 
 cert_dir=${SELECTO_LIVE_SELECTO_PERL_CERTIFICATION:-"$repo_dir/../selecto-perl-certification"}
 if [ -f "$cert_dir/lib/Selecto/Certification.pm" ]; then

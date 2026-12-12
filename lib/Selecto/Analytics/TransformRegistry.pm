@@ -95,6 +95,11 @@ sub definition {
     return { id => "$id", %{ dclone( $TRANSFORMS{"$id"} ) } };
 }
 
+sub has_transform {
+    my ( $class, $id ) = @_;
+    return defined($id) && !ref($id) && exists $TRANSFORMS{"$id"} ? 1 : 0;
+}
+
 sub allows {
     my ( $class, $id, $unit, $behavior ) = @_;
     return 0 unless defined($id) && !ref($id) && exists $TRANSFORMS{"$id"};
@@ -122,12 +127,36 @@ sub result_unit {
         'invalid_analytics',
         'analytical transform is not available',
         { transform => $id },
-    ) unless $class->allows( $id, $input_unit, $behavior );
-    my $input =
-      Selecto::Analytics::UnitRegistry->normalize_unit( $input_unit,
-        'transform input unit',
-      );
-    my $result = $TRANSFORMS{$id}{result};
+    ) unless defined($id) && !ref($id) && exists $TRANSFORMS{"$id"};
+    my $input = eval {
+        Selecto::Analytics::UnitRegistry->normalize_unit( $input_unit,
+            'transform input unit',
+        );
+    };
+    Selecto::Error->throw(
+        'invalid_analytics',
+        'analytical transform is not available',
+        { transform => $id },
+    ) unless $input;
+    my $normalized_behavior;
+    if ( defined $behavior ) {
+        $normalized_behavior = eval {
+            Selecto::Analytics::UnitRegistry->normalize_behavior( $behavior,
+                'transform input behavior',
+            );
+        };
+        Selecto::Error->throw(
+            'invalid_analytics',
+            'analytical transform is not available',
+            { transform => $id },
+        ) unless defined $normalized_behavior;
+    }
+    Selecto::Error->throw(
+        'invalid_analytics',
+        'analytical transform is not available',
+        { transform => $id },
+    ) unless _accepts( $TRANSFORMS{"$id"}, $input, $normalized_behavior );
+    my $result = $TRANSFORMS{"$id"}{result};
     return $input if $result eq 'preserve';
     return { kind => 'percentage', scale => 'whole' }
       if $result eq 'percentage';

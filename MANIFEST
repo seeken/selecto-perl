@@ -661,3 +661,6 @@ docs/http-api.md
 docs/migration.md
 docs/security-checklist.md
 docs/tenant-scope.md
+Selecto.xs
+lib/Selecto/XS.pm
+t/xs_acceleration.t

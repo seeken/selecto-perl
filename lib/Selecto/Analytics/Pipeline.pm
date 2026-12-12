@@ -7,12 +7,67 @@ use warnings;
 use List::Util                            qw(min max sum);
 use Selecto::Analytics::TransformRegistry ();
 use Selecto::Error                        ();
+use Selecto::XS                           ();
+
+my %OP_CODE = (
+    percent_of_total           => 1,
+    percent_change             => 2,
+    percentage_point_change    => 3,
+    index_to_first             => 4,
+    cumulative                 => 5,
+    moving_average             => 6,
+    exponential_moving_average => 7,
+    min_max                    => 8,
+    z_score                    => 9,
+);
 
 sub apply {
+    my ( $class, $values, $transforms, $unit, $behavior ) = @_;
+    my $series =
+      $class->apply_series( $values, $transforms, $unit, $behavior );
+    my $raw        = $series->{raw_values};
+    my $current    = $series->{values};
+    my $derivation = $series->{transforms};
+    return {
+        unit       => $series->{unit},
+        transforms => $derivation,
+        points     => [
+            map {
+                +{
+                    raw_value  => $raw->[$_],
+                    value      => $current->[$_],
+                    derivation => [
+                        map {
+                            +{ %$_, parameters => { %{ $_->{parameters} } } }
+                        } @$derivation
+                    ],
+                }
+            } 0 .. $#$raw
+        ],
+    };
+}
+
+sub apply_series {
     my ( $class, $values, $transforms, $unit, $behavior ) = @_;
     Selecto::Error->throw( 'invalid_analytics',
         'analytical values must be an array' )
       unless ref($values) eq 'ARRAY';
+    return _apply_source( $values, -1, $transforms, $unit, $behavior );
+}
+
+sub apply_column {
+    my ( $class, $rows, $col_index, $transforms, $unit, $behavior ) = @_;
+    Selecto::Error->throw( 'invalid_analytics',
+        'analytical values must be an array' )
+      unless ref($rows) eq 'ARRAY';
+    Selecto::Error->throw( 'invalid_analytics',
+        'analytical column index must be a non-negative integer' )
+      unless defined($col_index) && !ref($col_index) && "$col_index" =~ /\A\d+\z/;
+    return _apply_source( $rows, 0 + $col_index, $transforms, $unit, $behavior );
+}
+
+sub _apply_source {
+    my ( $source, $col_index, $transforms, $unit, $behavior ) = @_;
     $transforms //= [];
     Selecto::Error->throw( 'invalid_analytics',
         'analytical transforms must be an array' )
@@ -21,17 +76,24 @@ sub apply {
         'too many analytical transforms' )
       if @$transforms > 8;
 
-    my @raw          = map { _number_or_undef($_) } @$values;
-    my @current      = @raw;
     my $current_unit = $unit;
     my @derivation;
+    my @ops;
+    my @specs;
     for my $requested (@$transforms) {
         my $spec = _normalize_transform($requested);
         my $type = $spec->{type};
         my $output_unit =
           Selecto::Analytics::TransformRegistry->result_unit( $type,
             $current_unit, $behavior, );
-        @current = @{ _transform( $type, \@current, $spec ) };
+        my $param =
+          $type eq 'moving_average'
+          ? _integer_parameter( $spec, 'window', 2, 365 )
+          : $type eq 'exponential_moving_average'
+          ? _decimal_parameter( $spec, 'alpha', 0, 1, 1 )
+          : 0;
+        push @specs, $spec;
+        push @ops, [ $OP_CODE{$type} // 0, $param ];
         push @derivation,
           {
             type        => $type,
@@ -45,22 +107,40 @@ sub apply {
           || $type eq 'exponential_moving_average';
     }
 
+    if ( Selecto::XS->available ) {
+        my $pair =
+          $col_index < 0
+          ? Selecto::XS::analytics_series( $source, \@ops )
+          : Selecto::XS::analytics_column( $source, $col_index, \@ops );
+        if ( defined $pair ) {
+            return {
+                unit       => $current_unit,
+                transforms => \@derivation,
+                raw_values => $pair->[0],
+                values     => $pair->[1],
+            };
+        }
+    }
+
+    my @raw =
+      $col_index < 0
+      ? map { _number_or_undef($_) } @$source
+      : map {
+        Selecto::Error->throw( 'invalid_analytics',
+            'analytical values must be an array' )
+          unless ref($_) eq 'ARRAY';
+        _number_or_undef( $_->[$col_index] );
+      } @$source;
+    my $current = \@raw;
+    for my $i ( 0 .. $#specs ) {
+        $current = _transform( $specs[$i]{type}, $current, $specs[$i] );
+    }
+
     return {
         unit       => $current_unit,
         transforms => \@derivation,
-        points     => [
-            map {
-                +{
-                    raw_value  => $raw[$_],
-                    value      => $current[$_],
-                    derivation => [
-                        map {
-                            +{ %$_, parameters => { %{ $_->{parameters} } } }
-                        } @derivation
-                    ],
-                }
-            } 0 .. $#raw
-        ],
+        raw_values => \@raw,
+        values     => $current == \@raw ? [@raw] : $current,
     };
 }
 
@@ -79,7 +159,7 @@ sub _normalize_transform {
         'invalid_analytics',
         'analytical transform is not available',
         { transform => "$type" },
-    ) unless Selecto::Analytics::TransformRegistry->definition("$type");
+    ) unless Selecto::Analytics::TransformRegistry->has_transform("$type");
     my $parameters =
       ref( $requested->{parameters} ) eq 'HASH'
       ? { %{ $requested->{parameters} } }
@@ -158,17 +238,52 @@ sub _cumulative {
 
 sub _moving_average {
     my ( $values, $window ) = @_;
+    my $n = scalar @$values;
+    return [] unless $n;
+    my ( @prefix_sum, @prefix_cnt, @suffix_sum, @suffix_cnt );
+    for ( my $b = 0 ; $b < $n ; $b += $window ) {
+        my $end = $b + $window;
+        $end = $n if $end > $n;
+        my ( $s, $c ) = ( 0, 0 );
+        for ( my $j = $b ; $j < $end ; $j++ ) {
+            my $v = $values->[$j];
+            if ( defined $v ) {
+                $s += $v;
+                $c++;
+            }
+            $prefix_sum[$j] = $s;
+            $prefix_cnt[$j] = $c;
+        }
+        ( $s, $c ) = ( 0, 0 );
+        for ( my $j = $end - 1 ; $j >= $b ; $j-- ) {
+            my $v = $values->[$j];
+            if ( defined $v ) {
+                $s += $v;
+                $c++;
+            }
+            $suffix_sum[$j] = $s;
+            $suffix_cnt[$j] = $c;
+        }
+    }
     my @result;
-    for my $index ( 0 .. $#$values ) {
+    $#result = $n - 1;
+    for my $index ( 0 .. $n - 1 ) {
         if ( !defined( $values->[$index] ) ) {
-            push @result, undef;
+            $result[$index] = undef;
             next;
         }
         my $start = $index - $window + 1;
         $start = 0 if $start < 0;
-        my @window_values = grep { defined } @$values[ $start .. $index ];
-        push @result,
-          @window_values ? sum(@window_values) / @window_values : undef;
+        my ( $total, $cnt );
+        if ( int( $start / $window ) == int( $index / $window ) ) {
+            $total = $prefix_sum[$index];
+            $cnt   = $prefix_cnt[$index];
+        }
+        else {
+            $total = $suffix_sum[$start] + $prefix_sum[$index];
+            $cnt   = $suffix_cnt[$start] + $prefix_cnt[$index];
+        }
+        $result[$index] = $cnt ? $total / $cnt : undef;
     }
     return \@result;
 }
