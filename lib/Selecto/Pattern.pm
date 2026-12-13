@@ -3,9 +3,14 @@ package Selecto::Pattern;
 use 5.034;
 use strict;
 use warnings;
-use bytes           ();
-use Selecto::Error  ();
-use Selecto::Limits ();
+use bytes                   ();
+use Hash::Util::FieldHash   qw(fieldhash);
+use Selecto::Error          ();
+use Selecto::Limits         ();
+
+fieldhash my %PATTERN_SOURCE;
+my %DFA_CACHE;
+my $DFA_CACHE_MAX = 256;
 
 # Thompson NFA for the portable ascii_v1 regular language. Neither compilation
 # nor execution delegates caller subjects to Perl's backtracking regex engine.
@@ -31,6 +36,7 @@ sub compile {
     my ( $start, $end ) = $self->_compile($ast);
     $self->{start} = $start;
     $self->{end}   = $end;
+    $PATTERN_SOURCE{$self} = $pattern;
     delete @{$self}{qw(pattern position)};
     return $self;
 }
@@ -255,6 +261,117 @@ sub _matches_char {
     return $class eq lc($class) ? !!$match : !$match;
 }
 
+sub _char_class_matches_sym {
+    my ( $test, $sym ) = @_;
+    my $kind = $test->[0];
+    return $sym < 128 && $sym == ord( $test->[1] ) if $kind eq 'char';
+    return $sym != 10 if $kind eq 'dot';
+    return $sym < 128 && $sym >= $test->[1] && $sym <= $test->[2]
+      if $kind eq 'range';
+    if ( $kind eq 'set' ) {
+        my $m = 0;
+        for my $member ( @$test[ 2 .. $#$test ] ) {
+            if ( _char_class_matches_sym( $member, $sym ) ) {
+                $m = 1;
+                last;
+            }
+        }
+        return $test->[1] ? !$m : $m;
+    }
+    my $c = $test->[1];
+    my $m =
+        lc($c) eq 'd' ? ( $sym >= 48 && $sym <= 57 )
+      : lc($c) eq 'w' ? ( ( $sym >= 48 && $sym <= 57 )
+          || ( $sym >= 65 && $sym <= 90 )
+          || ( $sym >= 97 && $sym <= 122 )
+          || $sym == 95 )
+      : ( $sym == 32 || $sym == 9 || $sym == 13 || $sym == 10 || $sym == 12 || $sym == 11 );
+    return $c eq lc($c) ? $m : !$m;
+}
+
+sub _get_dfa {
+    my ( $self, $search ) = @_;
+    my $src = $PATTERN_SOURCE{$self};
+    return undef unless defined $src;
+    my $key = ( $search ? '1' : '0' ) . "\0" . $src;
+    return $DFA_CACHE{$key} if exists $DFA_CACHE{$key};
+    my $states = $self->{states};
+    my $n      = scalar @$states;
+    if ( $n == 0 || $n > 62 ) {
+        $DFA_CACHE{$key} = undef if keys(%DFA_CACHE) < $DFA_CACHE_MAX;
+        return undef;
+    }
+    my @eps;
+    for my $s ( 0 .. $n - 1 ) {
+        my $mask = 0;
+        my @todo = ($s);
+        while (@todo) {
+            my $id  = pop @todo;
+            my $bit = 1 << $id;
+            next if $mask & $bit;
+            $mask |= $bit;
+            push @todo, @{ $states->[$id]{epsilon} };
+        }
+        $eps[$s] = $mask;
+    }
+    my @trans;
+    for my $s ( 0 .. $n - 1 ) {
+        my @row = (0) x 129;
+        for my $edge ( @{ $states->[$s]{edges} } ) {
+            my $tmask = $eps[ $edge->[1] ];
+            for my $sym ( 0 .. 128 ) {
+                $row[$sym] |= $tmask if _char_class_matches_sym( $edge->[0], $sym );
+            }
+        }
+        $trans[$s] = \@row;
+    }
+    my $start_mask = $eps[ $self->{start} ];
+    my $end_bit    = 1 << $self->{end};
+    my @masks      = ($start_mask);
+    my %mask_id    = ( $start_mask => 0 );
+    my @accept     = ( ( $start_mask & $end_bit ) ? 1 : 0 );
+    my @dfa;
+    my $st = 0;
+    while ( $st < @masks ) {
+        my $cur = $masks[$st];
+        my @active;
+        for my $bit ( 0 .. $n - 1 ) {
+            push @active, $bit if $cur & ( 1 << $bit );
+        }
+        my @drow;
+        $#drow = 128;
+        for my $sym ( 0 .. 128 ) {
+            my $nxt = $search ? $start_mask : 0;
+            for my $s (@active) {
+                $nxt |= $trans[$s][$sym];
+            }
+            if ( $nxt == 0 ) {
+                $drow[$sym] = -1;
+            }
+            else {
+                my $id = $mask_id{$nxt};
+                if ( !defined $id ) {
+                    if ( @masks >= 256 ) {
+                        $DFA_CACHE{$key} = undef if keys(%DFA_CACHE) < $DFA_CACHE_MAX;
+                        return undef;
+                    }
+                    $id            = scalar @masks;
+                    $mask_id{$nxt} = $id;
+                    push @masks,  $nxt;
+                    push @accept, ( $nxt & $end_bit ) ? 1 : 0;
+                }
+                $drow[$sym] = $id;
+            }
+        }
+        $dfa[$st] = \@drow;
+        $st++;
+    }
+    my $compiled = [ \@dfa, \@accept, $n ];
+    %DFA_CACHE = () if keys(%DFA_CACHE) >= $DFA_CACHE_MAX;
+    $DFA_CACHE{$key} = $compiled;
+    return $compiled;
+}
+
 sub matches {
     my ( $self, $text, %options ) = @_;
     return ( undef, 'evaluation_limit' )
@@ -266,6 +383,26 @@ sub matches {
     my $local_work = 0;
     my $work       = $options{work_ref} // \$local_work;
     my $search     = ( $options{match} // 'full' ) eq 'search';
+    my $tlen       = length($text);
+    if (   $limit - $$work >= 50_000
+        && $tlen <= 512
+        && ( my $dfa = $self->_get_dfa($search) ) )
+    {
+        my ( $table, $accept, $n_nfa ) = @$dfa;
+        my $est = ( $n_nfa * 6 + 16 ) * ( $tlen + 1 );
+        if ( $$work + $est <= $limit / 2 ) {
+            $$work += $tlen + 1;
+            my $st = 0;
+            return ( 1, undef ) if $search && $accept->[0];
+            for my $i ( 0 .. $tlen - 1 ) {
+                my $o = ord( substr( $text, $i, 1 ) );
+                $st = $table->[$st][ $o < 128 ? $o : 128 ];
+                return ( 0, undef ) if $st < 0;
+                return ( 1, undef ) if $search && $accept->[$st];
+            }
+            return ( $accept->[$st] ? 1 : 0, undef );
+        }
+    }
     my $closure    = sub {
         my ($seeds) = @_;
         my ( %seen, @todo );

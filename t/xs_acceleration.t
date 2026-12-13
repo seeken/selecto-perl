@@ -9,14 +9,20 @@ use Tie::Hash ();
 use Selecto::Analytics::Pipeline ();
 use Selecto::API::ResponsePolicy ();
 use Selecto::API::ResultFormatter ();
+use Selecto::DataRules ();
 use Selecto::Limits ();
 use Selecto::OperationBudget ();
 use Selecto::XS ();
 
 my $currency = { kind => 'currency', code => 'USD' };
 
-ok( Selecto::XS->available || $ENV{SELECTO_PERL_NO_XS} || $ENV{SELECTO_PUREPERL},
-    'Selecto::XS loads when compiled and not disabled' );
+ok(
+    Selecto::XS->available
+      || $ENV{SELECTO_PERL_NO_XS}
+      || $ENV{SELECTO_PUREPERL}
+      || ( defined( $ENV{SELECTO_XS} ) && !$ENV{SELECTO_XS} ),
+    'Selecto::XS loads when compiled and not disabled'
+);
 
 # Test apply_series and apply_column across all 9 transforms + gap/cancellation edge cases
 {
@@ -207,6 +213,142 @@ if ( Selecto::XS->available ) {
           'normalize_remote_rows rejects invalid non-leap date without mutating';
         is_deeply $bad_rows, [ ['2024-02-29'], ['2025-02-29'] ],
           'normalize_remote_rows leaves rows untouched on bailout';
+    }
+
+    # 5. DataRules XS compiled evaluator & copy_plain_fast parity
+    {
+        my $contract = {
+            schema      => 'selecto.data_rules.v1',
+            normalizers => {
+                clean_ref => {
+                    version => 1,
+                    steps   => [
+                        { op => 'text.trim', profile => 'ascii_whitespace_v1' },
+                        { op => 'text.uppercase', profile => 'ascii_v1' },
+                    ],
+                },
+            },
+            definitions => {
+                ref_pat => {
+                    version => 1,
+                    test    => {
+                        op      => 'text.pattern',
+                        profile => 'ascii_v1',
+                        pattern => 'ORD-[0-9]{4}',
+                        match   => 'full',
+                        flags   => [],
+                    },
+                },
+                pos_qty => {
+                    version => 1,
+                    test    => { op => 'number.range', min => '0.01', max => '9999.99' },
+                },
+                uniq_items => {
+                    version => 1,
+                    test    => {
+                        op    => 'all',
+                        rules => [
+                            { op => 'collection.count', min => 1, max => 50 },
+                            { op => 'collection.sum', path => ['amt'], max => '1000.00' },
+                            { op => 'collection.unique_by', paths => [ ['sku'], ['lot'] ] },
+                        ],
+                    },
+                },
+                status_in => {
+                    version => 1,
+                    test    => { op => 'membership.in', values => [ 'draft', 'open', 'closed' ] },
+                },
+                min_lt_max => {
+                    version => 1,
+                    test    => { op => 'value.compare_path', comparison => 'lte', path => ['max_qty'] },
+                },
+            },
+            bindings => {
+                b_ref => {
+                    subject    => { scope => 'candidate', path => ['ref'] },
+                    operations => [ 'insert', 'update' ],
+                    normalizer => { id => 'clean_ref', version => 1 },
+                    rule       => { id => 'ref_pat', version => 1 },
+                },
+                b_qty => {
+                    subject    => { scope => 'candidate', path => ['qty'] },
+                    operations => [ 'insert', 'update' ],
+                    rule       => { id => 'pos_qty', version => 1 },
+                },
+                b_items => {
+                    subject    => { scope => 'candidate', path => ['items'] },
+                    operations => ['insert'],
+                    rule       => { id => 'uniq_items', version => 1 },
+                },
+                b_status => {
+                    subject    => { scope => 'candidate', path => ['status'] },
+                    operations => [],
+                    rule       => { id => 'status_in', version => 1 },
+                },
+                b_cmp => {
+                    subject    => { scope => 'candidate', path => ['qty'] },
+                    operations => ['insert'],
+                    condition  => { op => 'path.test', path => ['max_qty'], test => { op => 'presence.non_null' } },
+                    rule       => { id => 'min_lt_max', version => 1 },
+                },
+            },
+        };
+
+        my $rules = Selecto::DataRules->parse($contract);
+        my $ok_subj = {
+            ref     => '  ord-1234  ',
+            qty     => '12.50',
+            max_qty => '20.00',
+            status  => 'open',
+            items   => [
+                { sku => 'A1', lot => 1, amt => '100.25' },
+                { sku => 'A1', lot => 2, amt => '250.75' },
+            ],
+        };
+        my $r_ok = $rules->evaluate( stage => 'candidate', operation => 'insert', subject => $ok_subj );
+        is $r_ok->{disposition}, 'passed', 'XS DataRules passes valid normalized subject';
+        is $r_ok->{values}{ref}, 'ORD-1234', 'XS DataRules applies trim+uppercase normalizer';
+        is $ok_subj->{ref}, '  ord-1234  ', 'XS DataRules does not mutate caller subject';
+
+        my $xs_direct = Selecto::XS::eval_data_rules(
+            $rules, 'candidate', 'insert', undef, undef, $ok_subj, 0,
+            10_000, 64, 131_072, 1_024, 2_000_000,
+        );
+        ok defined($xs_direct), 'Selecto::XS::eval_data_rules handles subject on C fast path';
+        is_deeply $xs_direct, $r_ok, 'XS direct envelope matches evaluate()';
+
+        my $dup_subj = {
+            ref     => 'ORD-9999',
+            qty     => '5',
+            max_qty => '10',
+            status  => 'open',
+            items   => [
+                { sku => 'A1', lot => 1, amt => '10.00' },
+                { sku => 'A1', lot => 1, amt => '20.00' },
+            ],
+        };
+        my $r_dup = $rules->evaluate( stage => 'candidate', operation => 'insert', subject => $dup_subj );
+        is $r_dup->{disposition}, 'failed', 'XS DataRules catches duplicate_collection_value';
+        my ($dup_out) = grep { $_->{binding_id} eq 'b_items' } @{ $r_dup->{outcomes} };
+        is $dup_out->{code}, 'duplicate_collection_value', 'XS DataRules returns exact failure code';
+
+        my $sum_subj = {
+            ref     => 'ORD-9999',
+            qty     => '5',
+            max_qty => '10',
+            status  => 'open',
+            items   => [
+                { sku => 'A1', lot => 1, amt => '600.00' },
+                { sku => 'A2', lot => 2, amt => '500.01' },
+            ],
+        };
+        my $r_sum = $rules->evaluate( stage => 'candidate', operation => 'insert', subject => $sum_subj );
+        is $r_sum->{disposition}, 'failed', 'XS DataRules catches collection.sum overflow';
+        my ($sum_out) = grep { $_->{binding_id} eq 'b_items' } @{ $r_sum->{outcomes} };
+        is $sum_out->{code}, 'invalid_collection_sum', 'XS DataRules returns invalid_collection_sum';
+
+        my $copied = Selecto::XS::copy_plain_fast( { a => [ 1, 'hi', JSON::PP::true ] }, 100, 10, 1000 );
+        is_deeply $copied, { a => [ 1, 'hi', JSON::PP::true ] }, 'copy_plain_fast copies plain trees';
     }
 }
 

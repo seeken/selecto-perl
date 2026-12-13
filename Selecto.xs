@@ -1861,6 +1861,8 @@ fail:
     return 0;
 }
 
+#include "xs_data_rules.h"
+
 MODULE = Selecto    PACKAGE = Selecto::XS
 
 PROTOTYPES: DISABLE
@@ -2010,5 +2012,61 @@ CODE:
     } else {
         RETVAL = &PL_sv_undef;
     }
+OUTPUT:
+    RETVAL
+
+SV *
+copy_plain_fast(value, max_nodes, max_depth, max_bytes)
+    SV *value
+    UV max_nodes
+    UV max_depth
+    UV max_bytes
+CODE:
+    {
+        dr_copy_st_t st;
+        SV *copy;
+        st.nodes = 1;
+        st.bytes = 0;
+        st.max_nodes = max_nodes;
+        st.max_depth = max_depth;
+        st.max_bytes = max_bytes;
+        st.bool_stash = NULL;
+        if (st.nodes > st.max_nodes) {
+            RETVAL = &PL_sv_undef;
+        } else {
+            copy = dr_copy_plain_sv(aTHX_ value, 0, &st);
+            RETVAL = copy ? copy : &PL_sv_undef;
+        }
+    }
+OUTPUT:
+    RETVAL
+
+SV *
+compile_data_rules(self)
+    SV *self
+CODE:
+    RETVAL = newSViv(dr_compile_pack_xs(aTHX_ self));
+OUTPUT:
+    RETVAL
+
+SV *
+eval_data_rules(self, stage, operation, action, auth_stage, subject, test_only, max_nodes, max_depth, max_bytes, max_digits, max_work)
+    SV *self
+    SV *stage
+    SV *operation
+    SV *action
+    SV *auth_stage
+    SV *subject
+    IV test_only
+    UV max_nodes
+    UV max_depth
+    UV max_bytes
+    UV max_digits
+    UV max_work
+CODE:
+    RETVAL = dr_eval_rules_xs(
+        aTHX_ self, stage, operation, action, auth_stage, subject,
+        (int)test_only, max_nodes, max_depth, max_bytes, max_digits, max_work
+    );
 OUTPUT:
     RETVAL

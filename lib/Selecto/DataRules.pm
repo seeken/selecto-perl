@@ -14,11 +14,14 @@ use Selecto::OperationBudget ();
 use Selecto::Pattern         ();
 use Selecto::RuleTest        ();
 use Selecto::Limits          ();
+use Selecto::XS              ();
 use Unicode::Normalize       ();
 use bytes                    ();
 use Hash::Util::FieldHash    qw(fieldhash);
 use Scalar::Util             qw(blessed refaddr reftype);
 our $SCHEMA = 'selecto.data_rules.v1';
+my $_XS_AVAILABLE   = Selecto::XS->available;
+my $_ORIG_NORMALIZE = \&_normalize;
 my %BOOLEAN = map { $_ => 1 }
   qw(JSON::PP::Boolean JSON::XS::Boolean Types::Serialiser::Boolean);
 
@@ -32,6 +35,16 @@ sub _copy_plain {
     Selecto::Error->throw( 'invalid_limits',
         'operation budget requires Selecto::Limits' )
       unless blessed($limits) && $limits->isa('Selecto::Limits');
+
+    if ( $_XS_AVAILABLE && defined($value) && ref($limits) eq 'Selecto::Limits' ) {
+        my $xs_copy = Selecto::XS::copy_plain_fast(
+            $value,
+            $limits->{max_expression_nodes},
+            $limits->{max_expression_depth},
+            $limits->{max_state_bytes},
+        );
+        return $xs_copy if defined $xs_copy;
+    }
 
     # This walk owns fresh counters. Read each trusted maximum once and call
     # the same throwing path only on a breach, rather than dispatching several
@@ -471,7 +484,7 @@ sub parse {
         ) if exists( $locations{$key} ) && $locations{$key} ne $steps;
         $locations{$key} = $steps;
     }
-    return bless {
+    my $self = bless {
         raw                => $raw,
         definitions        => \%definitions,
         normalizers        => \%normalizers,
@@ -479,11 +492,38 @@ sub parse {
         sorted_binding_ids => [ sort keys %bindings ],
         limits             => $limits
     }, $class;
+    Selecto::XS::compile_data_rules($self) if $_XS_AVAILABLE;
+    return $self;
 }
 
 sub evaluate {
     my ( $self, %request ) = @_;
-    return $self->_evaluate_request( \%request, 0 );
+    my $target = tied(%$self) ? Selecto::Domain::Loaded::_raw_read_view($self) : $self;
+    if (   $_XS_AVAILABLE
+        && !$PROOF_WORK
+        && !defined( $request{limits} )
+        && \&_normalize == $_ORIG_NORMALIZE
+        && ref( $target->{limits} ) eq 'Selecto::Limits'
+        && !$Selecto::RuleTest::_HAS_NATIVE_DECIMALS )
+    {
+        my $limits = $target->{limits};
+        my $res    = Selecto::XS::eval_data_rules(
+            $target,
+            $request{stage},
+            $request{operation},
+            $request{action},
+            $request{authoritative_stage},
+            $request{subject},
+            0,
+            $limits->{max_expression_nodes},
+            $limits->{max_expression_depth},
+            $limits->{max_state_bytes},
+            $limits->{max_rule_numeric_digits},
+            $limits->{max_rule_work},
+        );
+        return $res if defined $res;
+    }
+    return $target->_evaluate_request( \%request, 0 );
 }
 
 # Native providers use this only after the already-normalized values have
@@ -578,6 +618,29 @@ sub _evaluate_request {
       : $self->{limits};
     $limits = $limits->tightened( max_rule_work => $PROOF_LIMIT )
       if $PROOF_WORK;
+    if (   $_XS_AVAILABLE
+        && !$PROOF_WORK
+        && !$related_only
+        && \&_normalize == $_ORIG_NORMALIZE
+        && ref($limits) eq 'Selecto::Limits'
+        && !$Selecto::RuleTest::_HAS_NATIVE_DECIMALS )
+    {
+        my $res = Selecto::XS::eval_data_rules(
+            $self,
+            $request{stage},
+            $request{operation},
+            $request{action},
+            $request{authoritative_stage},
+            $request{subject},
+            $test_only ? 1 : 0,
+            $limits->{max_expression_nodes},
+            $limits->{max_expression_depth},
+            $limits->{max_state_bytes},
+            $limits->{max_rule_numeric_digits},
+            $limits->{max_rule_work},
+        );
+        return $res if defined $res;
+    }
     my $subject_value =
       _hash( $request{subject}, 'invalid_data_rules_request', 'subject' );
     my $local_work = 0;

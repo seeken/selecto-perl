@@ -17,6 +17,7 @@ use Selecto::Pattern ();
 # branch, normalizer and exact arithmetic operation in one evaluation.
 sub _fail { Selecto::Error->throw(@_) }
 my $NATIVE_DECIMALS;
+our $_HAS_NATIVE_DECIMALS = 0;
 
 # Only native write preparation opens this private scope after physical scalar
 # projection. Public rule requests have no option for admitting binary floats.
@@ -33,8 +34,14 @@ sub _with_projected_decimals {
           && !( $flags & ( B::SVf_POK() | B::SVf_IOK() ) );
     }
     my $previous = $NATIVE_DECIMALS;
-    $NATIVE_DECIMALS = { fields => \%fields };
-    my $scope = bless { restore => sub { $NATIVE_DECIMALS = $previous } },
+    $NATIVE_DECIMALS       = { fields => \%fields };
+    $_HAS_NATIVE_DECIMALS  = 1;
+    my $scope = bless {
+        restore => sub {
+            $NATIVE_DECIMALS      = $previous;
+            $_HAS_NATIVE_DECIMALS = defined($previous) ? 1 : 0;
+        }
+      },
       'Selecto::RuleTest::_NativeDecimalScope';
     return $work->();
 }
@@ -51,10 +58,14 @@ my $KIND_JSON = Cpanel::JSON::XS->new->allow_nonref;
 sub kind {
     my ($value) = @_;
     return 'null' unless defined $value;
-    return 'boolean'     if JSON::PP::is_bool($value);
-    return 'collection'  if ref($value) eq 'ARRAY';
-    return 'object'      if ref($value) eq 'HASH';
-    return 'unsupported' if ref $value;
+    my $r = ref($value);
+    if ($r) {
+        return 'collection' if $r eq 'ARRAY';
+        return 'object'     if $r eq 'HASH';
+        return 'boolean'    if JSON::PP::is_bool($value);
+        return 'unsupported';
+    }
+    return 'boolean' if JSON::PP::is_bool($value);
     my $wire = $KIND_JSON->encode($value);
     return substr( $wire, 0, 1 ) eq '"' ? 'text' : 'number';
 }
@@ -273,6 +284,21 @@ sub compile {
           if exists( $test->{unit} ) && $test->{unit} ne 'unicode_scalar';
         $prepared->{bounds} =
           _bounds( $test, $limits, $work, $op ne 'collection.sum' );
+        if ( $op ne 'collection.sum' ) {
+            my %bi;
+            my $all_small = 1;
+            for my $k ( keys %{ $prepared->{bounds} } ) {
+                my $raw = "$test->{$k}";
+                if ( $raw =~ /\A(?:0|[1-9][0-9]{0,14})\z/ ) {
+                    $bi{$k} = 0 + $raw;
+                }
+                else {
+                    $all_small = 0;
+                    last;
+                }
+            }
+            $prepared->{bounds_int} = \%bi if $all_small;
+        }
         $prepared->{path} = _path( $test->{path}, [ @$location, 'path' ] )
           if $op eq 'collection.sum';
     }
@@ -293,6 +319,9 @@ sub compile {
     elsif ( $op =~ /\Anumber\.(?:gt|gte|lt|lte)\z/ ) {
         _keys( $test, qw(op bound) );
         $prepared->{bound} = _operand( $test->{bound}, $limits, $work );
+        my $raw = "$test->{bound}";
+        $prepared->{bound_i} = 0 + $raw
+          if $raw =~ /\A-?(?:0|[1-9][0-9]{0,14})\z/;
     }
     elsif ( $op eq 'number.range' ) {
         _keys( $test, qw(op min max include_min include_max) );
@@ -305,6 +334,13 @@ sub compile {
                 'invalid_data_rules_contract',
                 'range inclusion must be Boolean'
             ) if exists( $test->{$_} ) && !JSON::PP::is_bool( $test->{$_} );
+        }
+        my ( $rmin, $rmax ) = ( "$test->{min}", "$test->{max}" );
+        if (   $rmin =~ /\A-?(?:0|[1-9][0-9]{0,14})\z/
+            && $rmax =~ /\A-?(?:0|[1-9][0-9]{0,14})\z/ )
+        {
+            $prepared->{min_i} = 0 + $rmin;
+            $prepared->{max_i} = 0 + $rmax;
         }
     }
     elsif ( $op eq 'number.multiple_of' ) {
@@ -631,8 +667,16 @@ sub evaluate {
             $code = 'blank';
         }
         elsif ( $op eq 'text.length' ) {
-            $ok = _within( $prepared->{bounds},
-                Math::BigRat->new( length($value) ) );
+            my $len = length($value);
+            if ( my $bi = $prepared->{bounds_int} ) {
+                $ok =
+                  ( !exists( $bi->{exact} ) || $len == $bi->{exact} )
+                  && ( !exists( $bi->{min} ) || $len >= $bi->{min} )
+                  && ( !exists( $bi->{max} ) || $len <= $bi->{max} );
+            }
+            else {
+                $ok = _within( $prepared->{bounds}, Math::BigRat->new($len) );
+            }
             $code = 'invalid_text_length';
         }
         elsif ( $op eq 'text.pattern' ) {
@@ -659,6 +703,45 @@ sub evaluate {
         return ( $ok ? 1 : 0, $ok ? undef : $code );
     }
     if ( $op =~ /\Anumber\./ ) {
+        if (   !ref($value)
+            && !JSON::PP::is_bool($value)
+            && (   $op eq 'number.integer'
+                || defined( $prepared->{bound_i} )
+                || ( $op eq 'number.range' && defined( $prepared->{min_i} ) ) ) )
+        {
+            my $flags = B::svref_2object( \$value )->FLAGS;
+            if (   ( ( $flags & B::SVf_POK() ) || ( $flags & B::SVf_IOK() ) )
+                && "$value" =~ /\A-?(?:0|[1-9][0-9]{0,14})\z/ )
+            {
+                my $blen = do { use bytes; length($value) };
+                if ( $blen <= $limits->get('max_rule_numeric_digits') ) {
+                    spend( $limits, $work, $blen + 1 );
+                    my $iv = 0 + $value;
+                    if ( $op eq 'number.integer' ) {
+                        return ( 1, undef );
+                    }
+                    if ( $op eq 'number.range' ) {
+                        my $ok =
+                          ( !exists( $test->{include_min} )
+                              || $test->{include_min}
+                              ? $iv >= $prepared->{min_i}
+                              : $iv > $prepared->{min_i} )
+                          && ( !exists( $test->{include_max} )
+                            || $test->{include_max}
+                            ? $iv <= $prepared->{max_i}
+                            : $iv < $prepared->{max_i} );
+                        return ( $ok ? 1 : 0, $ok ? undef : 'numeric_range' );
+                    }
+                    my $b  = $prepared->{bound_i};
+                    my $ok =
+                        $op eq 'number.gt'  ? $iv > $b
+                      : $op eq 'number.gte' ? $iv >= $b
+                      : $op eq 'number.lt'  ? $iv < $b
+                      :                       $iv <= $b;
+                    return ( $ok ? 1 : 0, $ok ? undef : 'numeric_bound' );
+                }
+            }
+        }
         my $number =
           _related_number( $value, $limits, $work, $subject_path, $root );
         return ( 0, 'invalid_type' ) unless defined $number;
@@ -707,9 +790,18 @@ sub evaluate {
     }
     return ( 0, 'invalid_type' ) unless $kind eq 'collection';
     if ( $op eq 'collection.count' ) {
-        my $ok =
-          _within( $prepared->{bounds}, Math::BigRat->new( scalar @$value ) );
-        return ( $ok, $ok ? undef : 'invalid_collection_count' );
+        my $cnt = scalar @$value;
+        my $ok;
+        if ( my $bi = $prepared->{bounds_int} ) {
+            $ok =
+              ( !exists( $bi->{exact} ) || $cnt == $bi->{exact} )
+              && ( !exists( $bi->{min} ) || $cnt >= $bi->{min} )
+              && ( !exists( $bi->{max} ) || $cnt <= $bi->{max} );
+        }
+        else {
+            $ok = _within( $prepared->{bounds}, Math::BigRat->new($cnt) );
+        }
+        return ( $ok ? 1 : 0, $ok ? undef : 'invalid_collection_count' );
     }
     if ( $op eq 'collection.sum' ) {
         my $total = Math::BigRat->new(0);

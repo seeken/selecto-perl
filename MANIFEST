@@ -662,5 +662,6 @@ docs/migration.md
 docs/security-checklist.md
 docs/tenant-scope.md
 Selecto.xs
+xs_data_rules.h
 lib/Selecto/XS.pm
 t/xs_acceleration.t

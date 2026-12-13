@@ -8,7 +8,7 @@ our $VERSION = '0.6.0';
 
 my $AVAILABLE = 0;
 
-if ( !$ENV{SELECTO_PERL_NO_XS} ) {
+if ( !$ENV{SELECTO_PERL_NO_XS} && !( defined $ENV{SELECTO_XS} && !$ENV{SELECTO_XS} ) ) {
     $AVAILABLE = eval {
         require XSLoader;
         XSLoader::load( 'Selecto', $VERSION );
@@ -47,10 +47,11 @@ Selecto::XS - optional XS acceleration kernels for Selecto
 
 Loads the compiled C/XS acceleration kernels for L<Selecto::Analytics::Pipeline>,
 L<Selecto::API::ResultFormatter>, L<Selecto::API::ResponsePolicy>,
-L<Selecto::OperationBudget>, L<Selecto::BoundedQuery>, and
-L<Selecto::API::RemoteQuery> when available. When the XS library is not
-compiled (or C<SELECTO_PERL_NO_XS=1> is set), C<available()> returns C<0> and
-callers transparently use the pure-Perl implementations.
+L<Selecto::OperationBudget>, L<Selecto::BoundedQuery>,
+L<Selecto::API::RemoteQuery>, and L<Selecto::DataRules> when available. When
+the XS library is not compiled (or C<SELECTO_PERL_NO_XS=1> / C<SELECTO_XS=0>
+is set), C<available()> returns C<0> and callers transparently use the
+pure-Perl implementations.
 
 =head1 AUTHOR
 
