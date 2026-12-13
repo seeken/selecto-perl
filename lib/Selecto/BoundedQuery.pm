@@ -14,6 +14,7 @@ use Selecto::Limits           ();
 use Selecto::OperationBudget  ();
 use Hash::Util::FieldHash     qw(fieldhash);
 use Selecto::ConfiguredDomain ();
+use Selecto::XS               ();
 
 fieldhash my %PREPARED_POLICY;
 
@@ -171,11 +172,13 @@ sub _prepare_operation {
         collections => \@collections,
         limits      => $limits
     };
-    $PREPARED_POLICY{$prepared} = {
-        policy        => $engine->_read_policy_identity,
-        tenant_policy => $engine->_has_read_tenant_policy ? 1 : 0,
-        statement     => Selecto::ConfiguredDomain->prepared_digest($prepared)
-    };
+    if ( $engine->_has_read_tenant_policy ) {
+        $PREPARED_POLICY{$prepared} = {
+            policy        => $engine->_read_policy_identity,
+            tenant_policy => 1,
+            statement     => Selecto::ConfiguredDomain->prepared_digest($prepared)
+        };
+    }
     return $prepared;
 }
 
@@ -410,7 +413,29 @@ sub _execute_operation {
                 $$zone_out = $outcome->{zone}
                   if $want_zone && defined $outcome->{zone};
                 my $own_deadline = $outcome->{deadline};
-                $admit->( $_, $own_deadline ) for @{ $outcome->{result}{rows} };
+                my $out_rows     = $outcome->{result}{rows};
+                if (
+                    !@$collections
+                    && ( !defined($own_deadline)
+                        || clock_gettime(CLOCK_MONOTONIC) < $own_deadline )
+                    && Selecto::XS::available()
+                    && Selecto::XS::admit_scalar_rows(
+                        $out_rows,
+                        scalar(@columns),
+                        $max_rows,
+                        $limits->get('max_total_cells'),
+                        $cell_limit,
+                        $limits->get('max_response_nodes'),
+                        $limits->get('max_response_depth'),
+                        $limits->get('max_response_bytes'),
+                    )
+                  )
+                {
+                    @rows = @$out_rows;
+                }
+                else {
+                    $admit->( $_, $own_deadline ) for @$out_rows;
+                }
                 $done = 1;
             }
         }
@@ -439,7 +464,27 @@ sub _execute_operation {
                     $adapter->can('_under_new_savepoint')
                   ? $adapter->_under_new_savepoint($run)
                   : $run->();
-                $admit->($_) for @{ $result->{rows} };
+                if (
+                    !@$collections
+                    && Selecto::XS::available()
+                    && Selecto::XS::admit_scalar_rows(
+                        $result->{rows},
+                        scalar(@columns),
+                        $max_rows,
+                        $limits->get('max_total_cells'),
+                        $cell_limit,
+                        $limits->get('max_response_nodes'),
+                        $limits->get('max_response_depth'),
+                        $limits->get('max_response_bytes'),
+                    )
+                  )
+                {
+                    $deadline->check( defer_rearm => 1 );
+                    @rows = @{ $result->{rows} };
+                }
+                else {
+                    $admit->($_) for @{ $result->{rows} };
+                }
             }
             else {
                 $deadline =

@@ -2850,21 +2850,22 @@ sub _expression_value {
 
 sub resolve {
     my ( $self, $path ) = @_;
-    my @segments = split /\./, "$path", -1;
-    if ( @segments == 1 ) {
-        my $field = $segments[0];
+    my $key = "$path";
+    if ( index( $key, '.' ) < 0 ) {
         Selecto::Error->throw( 'unknown_field', "unknown field $path" )
-          unless exists $self->{fields}{$field};
+          unless exists $self->{fields}{$key};
         return {
             association      => undef,
             associations     => [],
             association_path => undef,
-            field            => $field,
-            type             => $self->{fields}{$field},
+            field            => $key,
+            type             => $self->{fields}{$key},
         };
     }
+    my @segments    = split /\./, $key, -1;
     my $field       = pop @segments;
-    my $resolved    = $self->resolve_association( join( '.', @segments ) );
+    my $assoc_path  = join( '.', @segments );
+    my $resolved    = $self->resolve_association($assoc_path);
     my $association = $resolved->{association};
     my $fields      = $association->fields;
     Selecto::Error->throw( 'unknown_field', "unknown field $path" )
@@ -2872,7 +2873,7 @@ sub resolve {
     return {
         association      => $association,
         associations     => $resolved->{associations},
-        association_path => join( '.', @segments ),
+        association_path => $assoc_path,
         field            => $field,
         type             => $fields->{$field},
     };

@@ -9,6 +9,7 @@ use JSON::PP              ();
 use Scalar::Util          qw(blessed refaddr reftype);
 use Selecto::Error        ();
 use Selecto::Limits       ();
+use Selecto::XS           ();
 
 # The default policy, built once. Limits objects are immutable and budgets
 # only read them; each budget still has its own counters.
@@ -176,6 +177,31 @@ sub check_tree {
     my $scalar_limit  = $options{scalar_limit};
     my %allowed       = map { $_ => 1 } @{ $options{allowed_classes} // [] };
     my @allowed_bases = @{ $options{allowed_base_classes} // [] };
+
+    if ( Selecto::XS::available() ) {
+        my $limits    = $self->{limits};
+        my $counts    = $self->{counts};
+        my $rem_nodes = $limits->get($nodes_limit) - ( $counts->{$nodes_limit} // 0 );
+        my $rem_bytes =
+          $limits->get($byte_limit) - ( $counts->{"tree_bytes:$byte_limit"} // 0 );
+        if ( $rem_nodes >= 1 && $rem_bytes >= 0 ) {
+            my $scalar_max =
+              defined($scalar_limit) ? $limits->get($scalar_limit) : -1;
+            my $res = Selecto::XS::check_tree_fast(
+                $value,
+                $rem_nodes,
+                $limits->get($depth_limit),
+                $rem_bytes,
+                $scalar_max,
+                ( %allowed ? \%allowed : undef ),
+            );
+            if ( defined $res ) {
+                $counts->{$nodes_limit} += $res->[0];
+                $counts->{"tree_bytes:$byte_limit"} += $res->[1];
+                return $res->[1];
+            }
+        }
+    }
 
     # A flat stack of (node, depth, leave) triples, visited in the same order
     # as before, without allocating a record per node.

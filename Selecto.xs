@@ -1064,6 +1064,728 @@ fallback:
     return &PL_sv_undef;
 }
 
+/* --------------------------------------------------------------------------
+ * API response policy, tree budget, bounded scalar row admission &
+ * remote query scalar row normalization kernels
+ * -------------------------------------------------------------------------- */
+
+static inline STRLEN iv_digit_len(IV v) {
+    UV u;
+    STRLEN n = 0;
+    if (v < 0) {
+        n = 1;
+        u = (UV)(-(v + 1)) + 1;
+    } else {
+        u = (UV)v;
+    }
+    do {
+        n++;
+        u /= 10;
+    } while (u > 0);
+    return n;
+}
+
+static inline STRLEN uv_digit_len(UV u) {
+    STRLEN n = 0;
+    do {
+        n++;
+        u /= 10;
+    } while (u > 0);
+    return n;
+}
+
+static inline int is_json_pp_bool_sv(pTHX_ SV *sv) {
+    return SvROK(sv) && SvOBJECT(SvRV(sv)) && sv_derived_from(sv, "JSON::PP::Boolean");
+}
+
+static inline int is_core_bool(SV *sv) {
+#ifdef SvIsBOOL
+    return SvIsBOOL(sv) ? 1 : 0;
+#else
+    (void)sv;
+    return 0;
+#endif
+}
+
+static inline void scan_json_str_extra(const U8 *p, STRLEN len, int is_utf8, UV *extra_out) {
+    STRLEN i;
+    UV extra = 0;
+    if (is_utf8) {
+        for (i = 0; i < len; i++) {
+            U8 b = p[i];
+            if (b < 0x20) {
+                if (b == '\b' || b == '\t' || b == '\n' || b == '\f' || b == '\r')
+                    extra += 1;
+                else
+                    extra += 5;
+            } else if (b == '"' || b == '\\') {
+                extra += 1;
+            }
+        }
+    } else {
+        for (i = 0; i < len; i++) {
+            U8 b = p[i];
+            if (b >= 0x80) {
+                extra += 1;
+            } else if (b < 0x20) {
+                if (b == '\b' || b == '\t' || b == '\n' || b == '\f' || b == '\r')
+                    extra += 1;
+                else
+                    extra += 5;
+            } else if (b == '"' || b == '\\') {
+                extra += 1;
+            }
+        }
+    }
+    *extra_out = extra;
+}
+
+typedef struct {
+    UV nodes;
+    UV tree_bytes;
+    UV json_bytes;
+    UV max_nodes;
+    UV max_depth;
+    UV max_bytes;
+    const void *ancestors[66];
+} rp_json_walk_t;
+
+static int has_unsafe_container_magic(SV *rv) {
+    MAGIC *mg;
+    if (!SvMAGICAL(rv)) return 0;
+    if (SvGMAGICAL(rv)) return 1;
+    for (mg = SvMAGIC(rv); mg != NULL; mg = mg->mg_moremagic) {
+        if (mg->mg_type != PERL_MAGIC_ext && mg->mg_type != PERL_MAGIC_backref) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int walk_json_within(pTHX_ SV *node, UV depth, rp_json_walk_t *st) {
+    SV *rv;
+    svtype t;
+    UV a;
+
+    if (depth > st->max_depth || depth > 64) return 0;
+    if (!SvROK(node)) return 0;
+    rv = SvRV(node);
+    if (SvOBJECT(rv) || has_unsafe_container_magic(rv)) return 0;
+    for (a = 0; a < depth; a++) {
+        if (st->ancestors[a] == (const void *)rv) return 0;
+    }
+    st->ancestors[depth] = (const void *)rv;
+    t = SvTYPE(rv);
+
+    if (t == SVt_PVHV) {
+        HV *hv = (HV *)rv;
+        I32 count = HvUSEDKEYS(hv);
+        HE *he;
+        if (count == 0) {
+            st->json_bytes += 2;
+            return st->json_bytes <= st->max_bytes;
+        }
+        st->nodes += (UV)count;
+        if (st->nodes > st->max_nodes || depth + 1 > st->max_depth) return 0;
+        st->json_bytes += (UV)count + 1;
+
+        hv_iterinit(hv);
+        while ((he = hv_iternext(hv)) != NULL) {
+            I32 klen = HeKLEN(he);
+            const U8 *kptr;
+            int kutf8;
+            UV extra = 0;
+            SV *val;
+
+            if (klen == HEf_SVKEY) return 0;
+            kptr = (const U8 *)HeKEY(he);
+            kutf8 = HeKUTF8(he) ? 1 : 0;
+            st->tree_bytes += (UV)klen;
+            st->json_bytes += 3 + (UV)klen;
+            scan_json_str_extra(kptr, (STRLEN)klen, kutf8, &extra);
+            st->json_bytes += extra;
+
+            val = HeVAL(he);
+            if (!val || !SvOK(val)) {
+                st->json_bytes += 4;
+            } else if (SvGMAGICAL(val)) {
+                return 0;
+            } else if (SvROK(val)) {
+                SV *crv = SvRV(val);
+                if (SvOBJECT(crv)) {
+                    if (!sv_derived_from(val, "JSON::PP::Boolean")) return 0;
+                    st->tree_bytes += 1;
+                    st->json_bytes += SvTRUE(crv) ? 4 : 5;
+                } else {
+                    svtype ct = SvTYPE(crv);
+                    if (ct != SVt_PVHV && ct != SVt_PVAV) return 0;
+                    if (!walk_json_within(aTHX_ val, depth + 1, st)) return 0;
+                }
+            } else if (is_core_bool(val)) {
+                st->tree_bytes += 1;
+                st->json_bytes += SvTRUE(val) ? 4 : 5;
+            } else if (SvIOK(val) && !SvPOK(val) && !SvNOK(val)) {
+                STRLEN dlen = SvIsUV(val) ? uv_digit_len(SvUVX(val)) : iv_digit_len(SvIVX(val));
+                st->tree_bytes += dlen;
+                st->json_bytes += dlen;
+            } else if (SvPOK(val) && !SvIOK(val) && !SvNOK(val)) {
+                const U8 *p = (const U8 *)SvPVX_const(val);
+                STRLEN len = SvCUR(val);
+                UV vextra = 0;
+                st->tree_bytes += len;
+                st->json_bytes += 2 + len;
+                scan_json_str_extra(p, len, SvUTF8(val) ? 1 : 0, &vextra);
+                st->json_bytes += vextra;
+            } else {
+                return 0;
+            }
+            if (st->tree_bytes > st->max_bytes || st->json_bytes > st->max_bytes) return 0;
+        }
+        return 1;
+    }
+
+    if (t == SVt_PVAV) {
+        AV *av = (AV *)rv;
+        SSize_t top = av_len(av);
+        SSize_t i;
+        UV count;
+        if (top < 0) {
+            st->json_bytes += 2;
+            return st->json_bytes <= st->max_bytes;
+        }
+        count = (UV)(top + 1);
+        st->nodes += count;
+        if (st->nodes > st->max_nodes || depth + 1 > st->max_depth) return 0;
+        st->json_bytes += count + 1;
+
+        for (i = 0; i <= top; i++) {
+            SV **svp = av_fetch(av, i, 0);
+            SV *val = svp ? *svp : NULL;
+            if (!val || !SvOK(val)) {
+                st->json_bytes += 4;
+            } else if (SvGMAGICAL(val)) {
+                return 0;
+            } else if (SvROK(val)) {
+                SV *crv = SvRV(val);
+                if (SvOBJECT(crv)) {
+                    if (!sv_derived_from(val, "JSON::PP::Boolean")) return 0;
+                    st->tree_bytes += 1;
+                    st->json_bytes += SvTRUE(crv) ? 4 : 5;
+                } else {
+                    svtype ct = SvTYPE(crv);
+                    if (ct != SVt_PVHV && ct != SVt_PVAV) return 0;
+                    if (!walk_json_within(aTHX_ val, depth + 1, st)) return 0;
+                }
+            } else if (is_core_bool(val)) {
+                st->tree_bytes += 1;
+                st->json_bytes += SvTRUE(val) ? 4 : 5;
+            } else if (SvIOK(val) && !SvPOK(val) && !SvNOK(val)) {
+                STRLEN dlen = SvIsUV(val) ? uv_digit_len(SvUVX(val)) : iv_digit_len(SvIVX(val));
+                st->tree_bytes += dlen;
+                st->json_bytes += dlen;
+            } else if (SvPOK(val) && !SvIOK(val) && !SvNOK(val)) {
+                const U8 *p = (const U8 *)SvPVX_const(val);
+                STRLEN len = SvCUR(val);
+                UV vextra = 0;
+                st->tree_bytes += len;
+                st->json_bytes += 2 + len;
+                scan_json_str_extra(p, len, SvUTF8(val) ? 1 : 0, &vextra);
+                st->json_bytes += vextra;
+            } else {
+                return 0;
+            }
+            if (st->tree_bytes > st->max_bytes || st->json_bytes > st->max_bytes) return 0;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+typedef struct {
+    UV nodes;
+    UV bytes;
+    UV max_nodes;
+    UV max_depth;
+    UV max_bytes;
+    IV max_scalar_bytes; /* < 0 means disabled */
+    HV *allowed_classes;
+    const void *ancestors[66];
+} tree_walk_t;
+
+static int scalar_byte_len(SV *sv, UV *len_out) {
+    if (!sv || !SvOK(sv)) {
+        *len_out = 0;
+        return 1;
+    }
+    if (SvGMAGICAL(sv)) return 0;
+    if (is_core_bool(sv)) {
+        *len_out = 1;
+        return 1;
+    }
+    if (SvPOK(sv) && !SvIOK(sv) && !SvNOK(sv)) {
+        *len_out = (UV)SvCUR(sv);
+        return 1;
+    }
+    if (SvIOK(sv) && !SvPOK(sv) && !SvNOK(sv)) {
+        *len_out = SvIsUV(sv) ? uv_digit_len(SvUVX(sv)) : iv_digit_len(SvIVX(sv));
+        return 1;
+    }
+    return 0;
+}
+
+static int walk_tree_fast(pTHX_ SV *node, UV depth, tree_walk_t *st) {
+    if (depth > st->max_depth || depth > 64) return 0;
+
+    if (!node || !SvOK(node)) {
+        return 1;
+    }
+    if (SvGMAGICAL(node)) return 0;
+
+    if (!SvROK(node)) {
+        UV sz = 0;
+        if (!scalar_byte_len(node, &sz)) return 0;
+        if (st->max_scalar_bytes >= 0 && sz > (UV)st->max_scalar_bytes) return 0;
+        st->bytes += sz;
+        return st->bytes <= st->max_bytes;
+    }
+
+    {
+        SV *rv = SvRV(node);
+        svtype t;
+        UV a;
+        if (has_unsafe_container_magic(rv)) return 0;
+        if (SvOBJECT(rv)) {
+            if (sv_derived_from(node, "JSON::PP::Boolean")) {
+                if (st->max_scalar_bytes >= 0 && 1 > (UV)st->max_scalar_bytes) return 0;
+                st->bytes += 1;
+                return st->bytes <= st->max_bytes;
+            }
+            if (!st->allowed_classes) return 0;
+            {
+                HV *stash = SvSTASH(rv);
+                if (!stash) return 0;
+                if (!hv_exists(st->allowed_classes, HvNAME(stash), HvNAMELEN(stash))) return 0;
+            }
+        }
+        t = SvTYPE(rv);
+        if (t != SVt_PVAV && t != SVt_PVHV) return 0;
+
+        for (a = 0; a < depth; a++) {
+            if (st->ancestors[a] == (const void *)rv) return 0;
+        }
+        st->ancestors[depth] = (const void *)rv;
+
+        if (t == SVt_PVAV) {
+            AV *av = (AV *)rv;
+            SSize_t top = av_len(av);
+            SSize_t i;
+            if (top >= 0) {
+                st->nodes += (UV)(top + 1);
+                if (st->nodes > st->max_nodes) return 0;
+                for (i = 0; i <= top; i++) {
+                    SV **svp = av_fetch(av, i, 0);
+                    if (!walk_tree_fast(aTHX_ svp ? *svp : NULL, depth + 1, st)) return 0;
+                }
+            }
+            return 1;
+        } else {
+            HV *hv = (HV *)rv;
+            I32 count = HvUSEDKEYS(hv);
+            HE *he;
+            if (count > 0) {
+                st->nodes += (UV)count;
+                if (st->nodes > st->max_nodes) return 0;
+                hv_iterinit(hv);
+                while ((he = hv_iternext(hv)) != NULL) {
+                    I32 klen = HeKLEN(he);
+                    if (klen == HEf_SVKEY) return 0;
+                    st->bytes += (UV)klen;
+                    if (st->bytes > st->max_bytes) return 0;
+                    if (!walk_tree_fast(aTHX_ HeVAL(he), depth + 1, st)) return 0;
+                }
+            }
+            return 1;
+        }
+    }
+}
+
+static int admit_scalar_rows_xs(
+    pTHX_
+    AV *rows_av,
+    UV col_count,
+    UV max_rows,
+    UV max_total_cells,
+    UV max_cell_bytes,
+    UV max_nodes,
+    UV max_depth,
+    UV max_response_bytes
+) {
+    SSize_t top = av_len(rows_av);
+    UV row_count = (top < 0) ? 0 : (UV)(top + 1);
+    UV total_cells = 0;
+    UV total_nodes = 0;
+    UV total_bytes = 0;
+    SSize_t r;
+
+    if (has_unsafe_container_magic((SV *)rows_av)) return 0;
+    if (row_count == 0) return 1;
+    if (row_count > max_rows) return 0;
+    if (max_depth < 1) return 0;
+
+    /* Pass 1: read-only validation of every row & cell. */
+    for (r = 0; r <= top; r++) {
+        SV **rsvp = av_fetch(rows_av, r, 0);
+        SV *rsv = rsvp ? *rsvp : NULL;
+        AV *row_av;
+        SV **ov_svp;
+        UV c;
+
+        if (!rsv || !SvROK(rsv)) return 0;
+        if (SvOBJECT(SvRV(rsv)) || has_unsafe_container_magic(SvRV(rsv)) || SvTYPE(SvRV(rsv)) != SVt_PVAV) return 0;
+        row_av = (AV *)SvRV(rsv);
+        if ((UV)(av_len(row_av) + 1) != col_count + 1) return 0;
+
+        /* Check overflow flag (last element) is falsy */
+        ov_svp = av_fetch(row_av, (SSize_t)col_count, 0);
+        if (ov_svp && *ov_svp && SvTRUE(*ov_svp)) return 0;
+
+        total_cells += col_count;
+        if (total_cells > max_total_cells) return 0;
+
+        total_nodes += 1 + col_count;
+        if (total_nodes > max_nodes) return 0;
+
+        for (c = 0; c < col_count; c++) {
+            SV **csvp = av_fetch(row_av, (SSize_t)c, 0);
+            SV *csv = csvp ? *csvp : NULL;
+            UV sz = 0;
+            if (csv && SvROK(csv)) return 0;
+            if (!scalar_byte_len(csv, &sz)) return 0;
+            if (sz > max_cell_bytes) return 0;
+            total_bytes += sz;
+            if (total_bytes > max_response_bytes) return 0;
+        }
+    }
+
+    /* Pass 2: pop overflow column from every validated row. */
+    for (r = 0; r <= top; r++) {
+        SV **rsvp = av_fetch(rows_av, r, 0);
+        AV *row_av = (AV *)SvRV(*rsvp);
+        SV *popped = av_pop(row_av);
+        SvREFCNT_dec(popped);
+    }
+    return 1;
+}
+
+enum {
+    RCOL_INTEGER = 0,
+    RCOL_DECIMAL = 1,
+    RCOL_BOOLEAN = 2,
+    RCOL_DATE    = 3,
+    RCOL_STRING  = 4
+};
+
+typedef struct {
+    int type;
+    int nullable;
+    int decimal_string;
+    int needs_promote;
+    HV *col_hv;
+} remote_col_t;
+
+static int parse_strict_int_str(const char *s, STRLEN len, int *exceeds_js_safe, IV *iv_out) {
+    STRLEN i = 0;
+    int neg = 0;
+    const char *digits;
+    STRLEN dlen;
+    uint64_t acc = 0;
+    STRLEN j;
+
+    if (len == 0) return 0;
+    if (s[0] == '-') {
+        neg = 1;
+        i = 1;
+        if (i >= len) return 0;
+    }
+    digits = s + i;
+    dlen = len - i;
+    if (dlen == 1 && digits[0] == '0') {
+        if (neg) return 0; /* wait: \A-?(?:0|[1-9][0-9]*)\z matches -0! Handle -0 as 0 */
+    }
+    if (digits[0] == '0') {
+        if (dlen != 1) return 0;
+        *exceeds_js_safe = 0;
+        *iv_out = 0;
+        return 1;
+    }
+    if (digits[0] < '1' || digits[0] > '9') return 0;
+    for (j = 1; j < dlen; j++) {
+        if (digits[j] < '0' || digits[j] > '9') return 0;
+    }
+    if (dlen < 16) {
+        *exceeds_js_safe = 0;
+    } else if (dlen > 16) {
+        *exceeds_js_safe = 1;
+        *iv_out = 0;
+        return 1;
+    } else {
+        *exceeds_js_safe = (memcmp(digits, "9007199254740991", 16) > 0) ? 1 : 0;
+        if (*exceeds_js_safe) {
+            *iv_out = 0;
+            return 1;
+        }
+    }
+    for (j = 0; j < dlen; j++) {
+        acc = acc * 10 + (uint64_t)(digits[j] - '0');
+    }
+    *iv_out = neg ? -(IV)acc : (IV)acc;
+    return 1;
+}
+
+static int valid_decimal_str(const char *s, STRLEN len) {
+    STRLEN i = 0;
+    if (len == 0) return 0;
+    if (s[0] == '-') {
+        i = 1;
+        if (i >= len) return 0;
+    }
+    if (s[i] == '0') {
+        i++;
+    } else if (s[i] >= '1' && s[i] <= '9') {
+        i++;
+        while (i < len && s[i] >= '0' && s[i] <= '9') i++;
+    } else {
+        return 0;
+    }
+    if (i == len) return 1;
+    if (s[i] != '.') return 0;
+    i++;
+    if (i >= len) return 0;
+    while (i < len) {
+        if (s[i] < '0' || s[i] > '9') return 0;
+        i++;
+    }
+    return 1;
+}
+
+static int valid_date_str(const char *s, STRLEN len) {
+    static const int MDAYS[13] = {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int y, m, d, maxd;
+    if (len != 10 || s[4] != '-' || s[7] != '-') return 0;
+    if (s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' ||
+        s[2] < '0' || s[2] > '9' || s[3] < '0' || s[3] > '9' ||
+        s[5] < '0' || s[5] > '9' || s[6] < '0' || s[6] > '9' ||
+        s[8] < '0' || s[8] > '9' || s[9] < '0' || s[9] > '9')
+        return 0;
+    y = (s[0]-'0')*1000 + (s[1]-'0')*100 + (s[2]-'0')*10 + (s[3]-'0');
+    m = (s[5]-'0')*10 + (s[6]-'0');
+    d = (s[8]-'0')*10 + (s[9]-'0');
+    if (m < 1 || m > 12 || d < 1) return 0;
+    maxd = MDAYS[m];
+    if (m == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))) maxd = 29;
+    return d <= maxd ? 1 : 0;
+}
+
+static int normalize_remote_rows_xs(pTHX_ AV *rows_av, AV *cols_av, SV *sv_true, SV *sv_false) {
+    SSize_t col_top = av_len(cols_av);
+    SSize_t row_top = av_len(rows_av);
+    UV col_count = (col_top < 0) ? 0 : (UV)(col_top + 1);
+    remote_col_t stack_cols[64];
+    remote_col_t *cols = stack_cols;
+    UV c;
+    SSize_t r;
+
+    if (has_unsafe_container_magic((SV *)rows_av) || has_unsafe_container_magic((SV *)cols_av)) return 0;
+    if (col_count == 0) return 1;
+    if (col_count > 64) {
+        cols = (remote_col_t *)malloc(col_count * sizeof(remote_col_t));
+        if (!cols) return 0;
+    }
+
+    /* Parse column descriptors */
+    for (c = 0; c < col_count; c++) {
+        SV **csvp = av_fetch(cols_av, (SSize_t)c, 0);
+        HV *chv;
+        SV **t_svp, **n_svp, **e_svp;
+        const char *tstr;
+        STRLEN tlen;
+
+        if (!csvp || !*csvp || !SvROK(*csvp) || SvTYPE(SvRV(*csvp)) != SVt_PVHV) goto fail;
+        chv = (HV *)SvRV(*csvp);
+        t_svp = hv_fetchs(chv, "type", 0);
+        n_svp = hv_fetchs(chv, "nullable", 0);
+        e_svp = hv_fetchs(chv, "encoding", 0);
+        if (!t_svp || !*t_svp || !SvPOK(*t_svp)) goto fail;
+        tstr = SvPVX_const(*t_svp);
+        tlen = SvCUR(*t_svp);
+        if (tlen == 7 && memcmp(tstr, "integer", 7) == 0) cols[c].type = RCOL_INTEGER;
+        else if (tlen == 7 && memcmp(tstr, "decimal", 7) == 0) cols[c].type = RCOL_DECIMAL;
+        else if (tlen == 7 && memcmp(tstr, "boolean", 7) == 0) cols[c].type = RCOL_BOOLEAN;
+        else if (tlen == 4 && memcmp(tstr, "date", 4) == 0) cols[c].type = RCOL_DATE;
+        else if (tlen == 6 && memcmp(tstr, "string", 6) == 0) cols[c].type = RCOL_STRING;
+        else goto fail;
+
+        cols[c].nullable = (n_svp && *n_svp && SvTRUE(*n_svp)) ? 1 : 0;
+        cols[c].decimal_string = (e_svp && *e_svp && SvPOK(*e_svp) &&
+            SvCUR(*e_svp) == 14 && memcmp(SvPVX_const(*e_svp), "decimal-string", 14) == 0) ? 1 : 0;
+        cols[c].needs_promote = 0;
+        cols[c].col_hv = chv;
+    }
+
+    if (row_top < 0) {
+        if (cols != stack_cols) free(cols);
+        return 1;
+    }
+
+    /* Phase 1: Validate every cell without mutating anything. */
+    for (r = 0; r <= row_top; r++) {
+        SV **rsvp = av_fetch(rows_av, r, 0);
+        AV *row_av;
+        if (!rsvp || !*rsvp || !SvROK(*rsvp) || SvOBJECT(SvRV(*rsvp)) || has_unsafe_container_magic(SvRV(*rsvp)) || SvTYPE(SvRV(*rsvp)) != SVt_PVAV)
+            goto fail;
+        row_av = (AV *)SvRV(*rsvp);
+        if ((UV)(av_len(row_av) + 1) < col_count) goto fail;
+
+        for (c = 0; c < col_count; c++) {
+            SV **vsvp = av_fetch(row_av, (SSize_t)c, 0);
+            SV *v = vsvp ? *vsvp : NULL;
+            if (!v || !SvOK(v)) {
+                if (!cols[c].nullable) goto fail;
+                continue;
+            }
+            if (SvGMAGICAL(v)) goto fail;
+            switch (cols[c].type) {
+                case RCOL_INTEGER: {
+                    if (SvROK(v) || is_core_bool(v)) goto fail;
+                    if (SvIOK(v) && !SvPOK(v) && !SvNOK(v)) {
+                        if (SvIsUV(v)) {
+                            if (SvUVX(v) > 9007199254740991ULL) cols[c].needs_promote = 1;
+                        } else {
+                            IV iv = SvIVX(v);
+                            if (iv > 9007199254740991LL || iv < -9007199254740991LL)
+                                cols[c].needs_promote = 1;
+                        }
+                    } else if (SvPOK(v) && !SvNOK(v)) {
+                        int exceeds = 0;
+                        IV dummy = 0;
+                        if (!parse_strict_int_str(SvPVX_const(v), SvCUR(v), &exceeds, &dummy))
+                            goto fail;
+                        if (exceeds) cols[c].needs_promote = 1;
+                    } else {
+                        goto fail;
+                    }
+                    break;
+                }
+                case RCOL_DECIMAL: {
+                    if (SvROK(v) || is_core_bool(v)) goto fail;
+                    if (SvIOK(v) && !SvPOK(v) && !SvNOK(v)) {
+                        /* valid integer decimal */
+                    } else if (SvPOK(v) && !SvNOK(v)) {
+                        if (!valid_decimal_str(SvPVX_const(v), SvCUR(v))) goto fail;
+                    } else {
+                        goto fail;
+                    }
+                    break;
+                }
+                case RCOL_BOOLEAN: {
+                    if (SvROK(v)) {
+                        if (!is_json_pp_bool_sv(aTHX_ v)) goto fail;
+                    } else if (is_core_bool(v)) {
+                        /* ok */
+                    } else if (SvIOK(v) && !SvPOK(v) && !SvNOK(v)) {
+                        IV iv = SvIVX(v);
+                        if (iv != 0 && iv != 1) goto fail;
+                    } else if (SvPOK(v) && !SvNOK(v)) {
+                        STRLEN l = SvCUR(v);
+                        const char *p = SvPVX_const(v);
+                        if (l != 1 || (p[0] != '0' && p[0] != '1')) goto fail;
+                    } else {
+                        goto fail;
+                    }
+                    break;
+                }
+                case RCOL_DATE: {
+                    if (SvROK(v) || is_core_bool(v) || !SvPOK(v) || SvNOK(v)) goto fail;
+                    if (!valid_date_str(SvPVX_const(v), SvCUR(v))) goto fail;
+                    break;
+                }
+                case RCOL_STRING: {
+                    if (SvROK(v) || is_core_bool(v)) goto fail;
+                    if (!SvPOK(v) && !(SvIOK(v) && !SvNOK(v))) goto fail;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Phase 2: Apply promotions & in-place scalar normalization. */
+    for (c = 0; c < col_count; c++) {
+        if (cols[c].type == RCOL_INTEGER && cols[c].needs_promote && !cols[c].decimal_string) {
+            cols[c].decimal_string = 1;
+            (void)hv_stores(cols[c].col_hv, "encoding", newSVpvn("decimal-string", 14));
+        }
+    }
+
+    for (r = 0; r <= row_top; r++) {
+        SV **rsvp = av_fetch(rows_av, r, 0);
+        AV *row_av = (AV *)SvRV(*rsvp);
+        for (c = 0; c < col_count; c++) {
+            SV **vsvp = av_fetch(row_av, (SSize_t)c, 0);
+            SV *v = vsvp ? *vsvp : NULL;
+            if (!v || !SvOK(v)) continue;
+            switch (cols[c].type) {
+                case RCOL_INTEGER: {
+                    if (cols[c].decimal_string) {
+                        if (!SvPOK(v) || SvIOK(v) || SvNOK(v)) {
+                            STRLEN l;
+                            const char *p = SvPV_const(v, l);
+                            SV *nsv = newSVpvn(p, l);
+                            av_store(row_av, (SSize_t)c, nsv);
+                        }
+                    } else {
+                        if (!SvIOK(v) || SvPOK(v) || SvNOK(v)) {
+                            int exceeds = 0;
+                            IV iv = 0;
+                            parse_strict_int_str(SvPVX_const(v), SvCUR(v), &exceeds, &iv);
+                            av_store(row_av, (SSize_t)c, newSViv(iv));
+                        }
+                    }
+                    break;
+                }
+                case RCOL_DECIMAL:
+                case RCOL_DATE:
+                case RCOL_STRING: {
+                    if (!SvPOK(v) || SvIOK(v) || SvNOK(v)) {
+                        STRLEN l;
+                        const char *p = SvPV_const(v, l);
+                        SV *nsv = newSVpvn(p, l);
+                        if (SvUTF8(v)) SvUTF8_on(nsv);
+                        av_store(row_av, (SSize_t)c, nsv);
+                    }
+                    break;
+                }
+                case RCOL_BOOLEAN: {
+                    int bval;
+                    if (SvROK(v)) bval = SvTRUE(SvRV(v)) ? 1 : 0;
+                    else if (is_core_bool(v)) bval = SvTRUE(v) ? 1 : 0;
+                    else if (SvIOK(v) && !SvPOK(v)) bval = SvIVX(v) ? 1 : 0;
+                    else bval = (SvPVX_const(v)[0] == '1') ? 1 : 0;
+                    av_store(row_av, (SSize_t)c, SvREFCNT_inc(bval ? sv_true : sv_false));
+                    break;
+                }
+            }
+        }
+    }
+
+    if (cols != stack_cols) free(cols);
+    return 1;
+
+fail:
+    if (cols != stack_cols) free(cols);
+    return 0;
+}
+
 MODULE = Selecto    PACKAGE = Selecto::XS
 
 PROTOTYPES: DISABLE
@@ -1113,6 +1835,105 @@ CODE:
         RETVAL = encode_delimited_fast_xs(
             aTHX_ result_ref, sep_str, sep_len, max_nodes, max_depth, max_bytes
         );
+    }
+OUTPUT:
+    RETVAL
+
+SV *
+check_json_within(value_ref, max_nodes, max_depth, max_bytes)
+    SV *value_ref
+    UV max_nodes
+    UV max_depth
+    UV max_bytes
+CODE:
+    {
+        rp_json_walk_t st;
+        st.nodes = 1;
+        st.tree_bytes = 0;
+        st.json_bytes = 0;
+        st.max_nodes = max_nodes;
+        st.max_depth = max_depth;
+        st.max_bytes = max_bytes;
+        if (walk_json_within(aTHX_ value_ref, 0, &st)) {
+            RETVAL = newSVuv(st.json_bytes);
+        } else {
+            RETVAL = &PL_sv_undef;
+        }
+    }
+OUTPUT:
+    RETVAL
+
+SV *
+check_tree_fast(value_ref, max_nodes, max_depth, max_bytes, max_scalar_bytes, allowed_ref)
+    SV *value_ref
+    UV max_nodes
+    UV max_depth
+    UV max_bytes
+    IV max_scalar_bytes
+    SV *allowed_ref
+CODE:
+    {
+        tree_walk_t st;
+        st.nodes = 1;
+        st.bytes = 0;
+        st.max_nodes = max_nodes;
+        st.max_depth = max_depth;
+        st.max_bytes = max_bytes;
+        st.max_scalar_bytes = max_scalar_bytes;
+        st.allowed_classes = (allowed_ref && SvROK(allowed_ref) && SvTYPE(SvRV(allowed_ref)) == SVt_PVHV)
+            ? (HV *)SvRV(allowed_ref)
+            : NULL;
+        if (st.nodes <= st.max_nodes && walk_tree_fast(aTHX_ value_ref, 0, &st)) {
+            AV *res = newAV();
+            av_extend(res, 1);
+            av_push(res, newSVuv(st.nodes));
+            av_push(res, newSVuv(st.bytes));
+            RETVAL = newRV_noinc((SV *)res);
+        } else {
+            RETVAL = &PL_sv_undef;
+        }
+    }
+OUTPUT:
+    RETVAL
+
+SV *
+admit_scalar_rows(rows_ref, col_count, max_rows, max_total_cells, max_cell_bytes, max_nodes, max_depth, max_response_bytes)
+    SV *rows_ref
+    UV col_count
+    UV max_rows
+    UV max_total_cells
+    UV max_cell_bytes
+    UV max_nodes
+    UV max_depth
+    UV max_response_bytes
+CODE:
+    if (!SvROK(rows_ref) || SvOBJECT(SvRV(rows_ref)) || SvTYPE(SvRV(rows_ref)) != SVt_PVAV) {
+        RETVAL = &PL_sv_undef;
+    } else if (admit_scalar_rows_xs(
+        aTHX_ (AV *)SvRV(rows_ref), col_count, max_rows, max_total_cells,
+        max_cell_bytes, max_nodes, max_depth, max_response_bytes
+    )) {
+        RETVAL = newSViv(1);
+    } else {
+        RETVAL = &PL_sv_undef;
+    }
+OUTPUT:
+    RETVAL
+
+SV *
+normalize_remote_rows(rows_ref, cols_ref, sv_true, sv_false)
+    SV *rows_ref
+    SV *cols_ref
+    SV *sv_true
+    SV *sv_false
+CODE:
+    if (!SvROK(rows_ref) || SvTYPE(SvRV(rows_ref)) != SVt_PVAV ||
+        !SvROK(cols_ref) || SvTYPE(SvRV(cols_ref)) != SVt_PVAV) {
+        RETVAL = &PL_sv_undef;
+    } else if (normalize_remote_rows_xs(aTHX_ (AV *)SvRV(rows_ref), (AV *)SvRV(cols_ref), sv_true, sv_false)) {
+        RETVAL = newSViv(1);
+    } else {
+        RETVAL = &PL_sv_undef;
     }
 OUTPUT:
     RETVAL

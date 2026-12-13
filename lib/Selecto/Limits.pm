@@ -4,7 +4,7 @@ use 5.034;
 use strict;
 use warnings;
 use bytes          ();
-use Scalar::Util   qw(blessed);
+use Scalar::Util   qw(blessed refaddr);
 use Selecto::Error ();
 
 my %DEFAULTS = (
@@ -80,6 +80,7 @@ sub tightened {
 
 sub intersect {
     my ( $self, $other ) = @_;
+    return $self if ref($self) eq __PACKAGE__ && ref($other) eq __PACKAGE__ && refaddr($self) == refaddr($other);
     Selecto::Error->throw( 'invalid_limits',
         'limits must be a Selecto::Limits' )
       unless blessed($other) && $other->isa(__PACKAGE__);
@@ -89,21 +90,25 @@ sub intersect {
     # The same result and the same refusals as the line above, read straight
     # from the two records: nested write budgets intersect on every write,
     # and a get() and a tightened() step per limit was most of that cost.
+    my $same = 1;
     for my $name ( keys %DEFAULTS ) {
         Selecto::Error->throw( 'invalid_limits', 'unknown resource limit' )
           unless exists $other->{$name};
-    }
-    my %next = %$self;
-    for my $name ( keys %DEFAULTS ) {
+        my $value = $other->{$name};
         my $maximum =
           exists $self->{$name} ? $self->{$name} : $self->get($name);
-        my $value = $other->{$name};
         Selecto::Error->throw( 'invalid_limits',
             'a tightened ceiling must be a non-negative integer' )
           unless defined($value)
           && !ref($value)
           && "$value" =~ /\A[0-9]{1,9}\z/;
-        $next{$name} = 0 + $value if $value < $maximum;
+        $same = 0 if $value < $maximum;
+    }
+    return $self if $same;
+    my %next = %$self;
+    for my $name ( keys %DEFAULTS ) {
+        my $value = $other->{$name};
+        $next{$name} = 0 + $value if $value < $next{$name};
     }
     return bless \%next, __PACKAGE__;
 }

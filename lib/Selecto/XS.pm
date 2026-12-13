@@ -45,8 +45,10 @@ Selecto::XS - optional XS acceleration kernels for Selecto
 
 =head1 DESCRIPTION
 
-Loads the compiled C/XS acceleration kernels for L<Selecto::Analytics::Pipeline>
-and L<Selecto::API::ResultFormatter> when available. When the XS library is not
+Loads the compiled C/XS acceleration kernels for L<Selecto::Analytics::Pipeline>,
+L<Selecto::API::ResultFormatter>, L<Selecto::API::ResponsePolicy>,
+L<Selecto::OperationBudget>, L<Selecto::BoundedQuery>, and
+L<Selecto::API::RemoteQuery> when available. When the XS library is not
 compiled (or C<SELECTO_PERL_NO_XS=1> is set), C<available()> returns C<0> and
 callers transparently use the pure-Perl implementations.
 

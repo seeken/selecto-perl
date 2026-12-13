@@ -3,7 +3,7 @@ package Selecto::API::RemoteQuery;
 use Mojo::Base -base, -signatures;
 use JSON::PP                     ();
 use Cpanel::JSON::XS             ();
-use Scalar::Util                 qw(blessed);
+use Scalar::Util                 qw(blessed refaddr);
 use Math::BigInt                 ();
 use Selecto::API                 ();
 use Selecto::API::EngineHandler  ();
@@ -13,6 +13,7 @@ use Selecto::Error               ();
 use Selecto::Identifier          ();
 use Selecto::Limits              ();
 use Selecto::QueryLibrary        ();
+use Selecto::XS                  ();
 
 my $SCALAR_JSON    = Cpanel::JSON::XS->new->allow_nonref(1);
 my $CANONICAL_JSON = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1);
@@ -43,6 +44,16 @@ sub new ( $class, @args ) {
         bounded_results  => 1,
         default_timezone => $self->default_timezone,
         today            => $self->today,
+    );
+    $self->{query_handler} = Selecto::API::EngineHandler->new(
+        limits           => $self->limits,
+        max_limit        => $self->max_limit,
+        default_limit    => $self->default_limit,
+        bounded_results  => 1,
+        default_timezone => $self->default_timezone,
+        today            => $self->today,
+        max_orders       => $self->{handler}->max_orders +
+          $self->{handler}->max_fields,
     );
     _reject('internal_failure')
       unless $self->max_limit >= 1 && $self->default_limit >= 1;
@@ -547,7 +558,7 @@ sub query ( $self, $engine, $body ) {
           :                                            'string';
         $encoding = 'decimal-string'
           if $type eq 'integer' && exists $self->field_encodings->{$field};
-        my $metadata = $engine->domain->field_metadata($field);
+        my $metadata = $engine->domain->_field_metadata_view($field);
         push @columns,
           {
             id       => $id,
@@ -581,7 +592,10 @@ sub query ( $self, $engine, $body ) {
     }
 
     # The shared handler establishes has_more with one bounded lookahead row.
-    my $handler = Selecto::API::EngineHandler->new(
+    my $handler =
+      refaddr($limits) == refaddr( $self->limits )
+      ? $self->{query_handler}
+      : Selecto::API::EngineHandler->new(
         limits           => $limits,
         bounded_results  => 1,
         default_timezone => $self->default_timezone,
@@ -590,7 +604,7 @@ sub query ( $self, $engine, $body ) {
         default_limit    => $self->default_limit,
         max_orders       => $self->{handler}->max_orders +
           $self->{handler}->max_fields
-    );
+      );
     _reject('invalid_query')
       if exists( $query->{order_by} ) && ref( $query->{order_by} ) ne 'ARRAY';
     my @orders = @{ $query->{order_by} // [] };
@@ -624,24 +638,33 @@ sub query ( $self, $engine, $body ) {
             row_format => 'arrays',
             limit      => $limit,
             offset     => $offset
-        }
+        },
+        _skip_response_check => 1
     );
     _reject('internal_failure')
       unless @{ $result->{columns} } == @columns
       && !grep { $result->{columns}[$_] ne $columns[$_]{id} } 0 .. $#columns;
     my @rows = @{ $result->{rows} };
     my $more = $result->{has_more};
-    for my $i ( 0 .. $#columns ) {
-        my $column = $columns[$i];
-        if (
-            $column->{type} eq 'integer' && grep {
-                defined( $_->[$i] ) && _exceeds_js_safe_integer( $_->[$i] )
-            } @rows
-          )
-        {
-            $column->{encoding} = 'decimal-string';
+    unless (
+        Selecto::XS::available()
+        && Selecto::XS::normalize_remote_rows(
+            \@rows, \@columns, JSON::PP::true, JSON::PP::false
+        )
+      )
+    {
+        for my $i ( 0 .. $#columns ) {
+            my $column = $columns[$i];
+            if (
+                $column->{type} eq 'integer' && grep {
+                    defined( $_->[$i] ) && _exceeds_js_safe_integer( $_->[$i] )
+                } @rows
+              )
+            {
+                $column->{encoding} = 'decimal-string';
+            }
+            for my $row (@rows) { $row->[$i] = _scalar( $row->[$i], $column ); }
         }
-        for my $row (@rows) { $row->[$i] = _scalar( $row->[$i], $column ); }
     }
     if ( $row_format eq 'objects' ) {
         @rows = map {
@@ -693,7 +716,7 @@ sub explorer_metadata ( $self, $engine, %options ) {
     for my $field (@$fields) {
         _reject('hidden_field') unless $engine->domain->field_is_public($field);
         my $definition = $engine->domain->resolve($field);
-        my $metadata   = $engine->domain->field_metadata($field);
+        my $metadata   = $engine->domain->_field_metadata_view($field);
         my $type       = $definition->{type};
         $type = 'string'  if $type eq 'text';
         $type = 'decimal' if $type eq 'numeric';

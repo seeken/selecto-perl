@@ -11,6 +11,7 @@ use B                        ();
 use bytes                    ();
 use Selecto::Limits          ();
 use Selecto::OperationBudget ();
+use Selecto::XS              ();
 
 # Perl 5.36 and newer tell a scalar made as a number from one made as a
 # string without B; JSON::PP reports core booleans when it supports them.
@@ -67,7 +68,16 @@ sub public_data {
 # takes the exact walk, which raises the same error as before.
 sub check_json {
     my ( $class, $value, $limits ) = @_;
-    my $bytes = _json_bytes_within( $value, $limits );
+    my $bytes;
+    if ( Selecto::XS::available() && ref($limits) eq 'Selecto::Limits' ) {
+        $bytes = Selecto::XS::check_json_within(
+            $value,
+            $limits->{max_response_nodes},
+            $limits->{max_response_depth},
+            $limits->{max_response_bytes},
+        );
+    }
+    $bytes = _json_bytes_within( $value, $limits ) unless defined $bytes;
     return
       defined($bytes) ? $bytes : $class->_check_json_exact( $value, $limits );
 }

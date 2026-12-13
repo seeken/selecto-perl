@@ -20,7 +20,8 @@ my %ADAPTER_KEYS = map { $_ => 1 }
   qw(dbh compile_cache compile_cache_size canonical_values
   canonical_sql rollup_sort_fix temporary_relations catalog_trust transaction_mode
   transaction_handler query_budget_progress_handler _source_expansions _source_budget
-  allowed_roles allowed_settings db_context tenant_binding default_timezone today);
+  allowed_roles allowed_settings db_context tenant_binding default_timezone today
+  _rollup_sort_fix_enabled _sqlite_version_3_35_0 _sqlite_json_available _sqlite_fts5_available);
 
 sub render {
     my ( $class, $adapter, $domain, $query ) = @_;

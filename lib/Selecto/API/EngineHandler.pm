@@ -1126,37 +1126,43 @@ sub _query ( $self, $engine, $body, %options ) {
     if ($has_select) {
 
         # Validate caller intent before composing host-mandated output fields.
-        _api_selections( $domain, $body->{select}, $self->max_fields,
+        my $selection_plan =
+          _api_selections( $domain, $body->{select}, $self->max_fields,
             $self->limits, $engine->adapter, $self->_selection_options );
         my @required =
           @{ ( $domain->_contract_view // {} )->{required_selected} // [] };
-        my %required       = map { $_ => 1 } @required;
-        my $field_identity = sub {
-            my ($entry) = @_;
-            return $entry unless ref($entry);
-            return $entry->{field}
-              if ref($entry) eq 'HASH'
-              && !exists( $entry->{aggregate} )
-              && defined( $entry->{field} )
-              && ( $entry->{alias} // $entry->{field} ) eq $entry->{field};
-            return undef;
-        };
-        my %authored = map {
-            my $field = $field_identity->($_);
-            defined($field) ? ( $field => $_ ) : ()
-        } @{ $body->{select} };
-        my @selections = (
-            ( map { exists( $authored{$_} ) ? $authored{$_} : $_ } @required ),
-            (
-                grep {
-                    my $field = $field_identity->($_);
-                    !defined($field) || !$required{$field}
-                } @{ $body->{select} }
-            ),
-        );
-        my $selection_plan =
-          _api_selections( $domain, \@selections, $self->max_fields,
-            $self->limits, $engine->adapter, $self->_selection_options, );
+        if (@required) {
+            my %required       = map { $_ => 1 } @required;
+            my $field_identity = sub {
+                my ($entry) = @_;
+                return $entry unless ref($entry);
+                return $entry->{field}
+                  if ref($entry) eq 'HASH'
+                  && !exists( $entry->{aggregate} )
+                  && defined( $entry->{field} )
+                  && ( $entry->{alias} // $entry->{field} ) eq $entry->{field};
+                return undef;
+            };
+            my %authored = map {
+                my $field = $field_identity->($_);
+                defined($field) ? ( $field => $_ ) : ()
+            } @{ $body->{select} };
+            my @selections = (
+                (
+                    map { exists( $authored{$_} ) ? $authored{$_} : $_ }
+                      @required
+                ),
+                (
+                    grep {
+                        my $field = $field_identity->($_);
+                        !defined($field) || !$required{$field}
+                    } @{ $body->{select} }
+                ),
+            );
+            $selection_plan =
+              _api_selections( $domain, \@selections, $self->max_fields,
+                $self->limits, $engine->adapter, $self->_selection_options, );
+        }
         $query     = $query->select( $selection_plan->{expressions} );
         @subtables = @{ $selection_plan->{subtables} };
     }
@@ -1583,7 +1589,8 @@ sub _query ( $self, $engine, $body, %options ) {
     # also counts escaping, keys and metadata in the eventual public response.
     Selecto::API::ResponsePolicy->check_json(
         { data => $response, ok => JSON::PP::true },
-        $self->limits );
+        $self->limits )
+      unless $options{_skip_response_check};
     if (my $span = Selecto::Telemetry->current_span) {
         $span->{delivery_rows} = scalar(@{$result->{rows}})
             if ($Selecto::Telemetry::SCOPE // {})->{reuse_operation};
@@ -2955,7 +2962,7 @@ sub _visible_field_definition ( $domain, $field, $role = undef ) {
             sort  => [qw(sortable sortable?)],
             group => [qw(groupable groupable?)]
         );
-        my $metadata = $domain->field_metadata($field);
+        my $metadata = $domain->_field_metadata_view($field);
         my ($flag) = grep { exists $metadata->{$_} } @{ $flags{$role} };
         Selecto::Error->throw( 'invalid_field', 'Field is unavailable.' )
           if defined($flag) && !$metadata->{$flag};
