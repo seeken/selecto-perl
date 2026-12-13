@@ -54,4 +54,18 @@ $error = $@ unless length $error;
 like "$error", qr/window must be an integer from 2 through 365/,
     'moving-average windows are server-side bounded';
 
+my $wide_int = 9007199254740993;
+my $high_prec = '12345678901234567890.123456789';
+my $passthrough = Selecto::Analytics::Pipeline->apply(
+    [$wide_int, $high_prec, undef], [], $currency, 'flow',
+);
+is $passthrough->{points}[0]{raw_value}, $wide_int,
+    'raw_value preserves exact >2^53 64-bit integer without double rounding';
+is $passthrough->{points}[0]{value}, $wide_int,
+    'passthrough value preserves exact >2^53 64-bit integer';
+if ( eval { require Selecto::XS; Selecto::XS->available } ) {
+    is $passthrough->{points}[1]{raw_value}, $high_prec,
+        'XS raw_value preserves >15-digit decimal strings verbatim';
+}
+
 done_testing;

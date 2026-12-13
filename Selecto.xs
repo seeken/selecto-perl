@@ -3,6 +3,7 @@
 #include "perl.h"
 #include "XSUB.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -328,6 +329,80 @@ static int apply_op(
     }
 }
 
+static SV *preserve_raw_number_sv(pTHX_ SV *src, double fallback_val) {
+    if (src && SvIOK(src) && !SvPOK(src)) {
+        return SvIOK_UV(src) ? newSVuv(SvUVX(src)) : newSViv(SvIVX(src));
+    }
+    if (src && SvPOK(src)) {
+        STRLEN len = 0;
+        const char *s = SvPV_const(src, len);
+        size_t start = (len > 0 && s[0] == '-') ? 1 : 0;
+        int all_digits = (len > start);
+        size_t j;
+        for (j = start; j < len; j++) {
+            if (s[j] < '0' || s[j] > '9') {
+                all_digits = 0;
+                break;
+            }
+        }
+        if (all_digits) {
+            char *end = NULL;
+            long long parsed;
+            errno = 0;
+            parsed = strtoll(s, &end, 10);
+            if (errno != ERANGE && end == s + len) {
+                return newSViv((IV)parsed);
+            }
+            return newSVpvn(s, len);
+        }
+        /* Preserve high-precision decimals (>15 significant digits) without double truncation. */
+        {
+            size_t sig = 0;
+            for (j = start; j < len; j++) {
+                if (s[j] >= '0' && s[j] <= '9') {
+                    if (sig > 0 || s[j] != '0') sig++;
+                }
+            }
+            if (sig > 15) return newSVpvn(s, len);
+        }
+    }
+    return newSVnv(fallback_val);
+}
+
+static AV *build_raw_av_from_src(
+    pTHX_
+    AV *src_av,
+    SSize_t col_index,
+    const double *vals,
+    const uint8_t *valid,
+    size_t n
+) {
+    AV *av = newAV();
+    size_t i;
+    if (n > 0) av_extend(av, (SSize_t)(n - 1));
+    if (col_index < 0) {
+        SV **arr = AvARRAY(src_av);
+        for (i = 0; i < n; i++) {
+            SV *el = valid[i] ? preserve_raw_number_sv(aTHX_ arr[i], vals[i]) : newSV(0);
+            av_store(av, (SSize_t)i, el);
+        }
+    } else {
+        SV **rows = AvARRAY(src_av);
+        for (i = 0; i < n; i++) {
+            SV *el;
+            if (!valid[i]) {
+                el = newSV(0);
+            } else {
+                AV *row_av = (AV *)SvRV(rows[i]);
+                SV *cell_sv = (col_index <= av_len(row_av)) ? AvARRAY(row_av)[col_index] : NULL;
+                el = preserve_raw_number_sv(aTHX_ cell_sv, vals[i]);
+            }
+            av_store(av, (SSize_t)i, el);
+        }
+    }
+    return av;
+}
+
 static AV *build_av_from_doubles(pTHX_ const double *vals, const uint8_t *valid, size_t n) {
     AV *av = newAV();
     size_t i;
@@ -421,9 +496,9 @@ static SV *run_analytics_xs(
             goto fail;
     }
 
-    raw_out = build_av_from_doubles(aTHX_ raw_val, raw_valid, n);
+    raw_out = build_raw_av_from_src(aTHX_ src_av, col_index, raw_val, raw_valid, n);
     val_out = (n_ops == 0)
-        ? build_av_from_doubles(aTHX_ raw_val, raw_valid, n)
+        ? build_raw_av_from_src(aTHX_ src_av, col_index, raw_val, raw_valid, n)
         : build_av_from_doubles(aTHX_ cur_val, cur_valid, n);
 
     free(raw_val);
