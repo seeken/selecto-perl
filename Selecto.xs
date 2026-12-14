@@ -972,6 +972,77 @@ static int serialize_json_node(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_b
     }
 }
 
+/* One data row (an unblessed array of exactly ncols cells) as a CRLF-terminated
+ * delimited line, appended to ob. The row's cells are charged to walk as
+ * check_tree charges them (scalar bytes, booleans 1, nested containers through
+ * serialize_json_node at depth 3); the row's own node and its ncols children are
+ * charged by the caller. active_base is the number of walk->active slots the
+ * caller holds (its containers); the row occupies the next slot. Returns 0 for
+ * any shape or budget the caller must hand to the pure-Perl encoder. */
+static int emit_row_av(
+    pTHX_
+    out_buf_t *ob,
+    out_buf_t *jb,
+    json_walk_t *walk,
+    SV *row_sv,
+    AV *rows_av,
+    size_t ncols,
+    unsigned char sep,
+    size_t active_base
+) {
+    AV *row_av;
+    SV **cells;
+    size_t c;
+    if (!row_sv || !SvROK(row_sv) || SvMAGICAL(row_sv)) return 0;
+    if (SvTYPE(SvRV(row_sv)) != SVt_PVAV || SvOBJECT(SvRV(row_sv))) return 0;
+    row_av = (AV *)SvRV(row_sv);
+    if (row_av == rows_av || SvMAGICAL((SV *)row_av)) return 0;
+    if ((size_t)(av_len(row_av) + 1) != ncols) return 0;
+    walk->active[active_base] = (const void *)row_av;
+    walk->active_len = active_base + 1;
+    cells = AvARRAY(row_av);
+    for (c = 0; c < ncols; c++) {
+        SV *sv = cells[c];
+        int bval = 0;
+        if (c > 0 && !ob_putc(ob, (char)sep)) return 0;
+        if (!sv || sv == &PL_sv_undef) continue;
+        if (SvMAGICAL(sv)) return 0;
+        if (!SvROK(sv)) {
+#ifdef SvIsBOOL
+            if (SvIsBOOL(sv)) return 0;
+#endif
+            if (!SvOK(sv)) continue;
+            if (SvIOK(sv) && !SvPOK(sv)) {
+                if (!emit_int_cell(ob, SvIOK_UV(sv) ? 1 : 0, SvIVX(sv), SvUVX(sv), &walk->tree_bytes, walk->max_bytes))
+                    return 0;
+            } else {
+                STRLEN len = 0;
+                const char *p = SvPV_const(sv, len);
+                walk->tree_bytes += (size_t)len;
+                if (walk->tree_bytes > walk->max_bytes) return 0;
+                if (!emit_pv_cell(ob, (const unsigned char *)p, (size_t)len, SvUTF8(sv) ? 1 : 0, sep))
+                    return 0;
+            }
+            continue;
+        }
+        if (is_json_pp_bool(aTHX_ sv, &bval)) {
+            walk->tree_bytes += 1;
+            if (walk->tree_bytes > walk->max_bytes) return 0;
+            if (bval) {
+                if (!ob_putmem(ob, "true", 4)) return 0;
+            } else {
+                if (!ob_putmem(ob, "false", 5)) return 0;
+            }
+            continue;
+        }
+        jb->len = 0;
+        if (!serialize_json_node(aTHX_ sv, 3, walk, jb)) return 0;
+        if (!emit_pv_cell(ob, (const unsigned char *)jb->buf, jb->len, 1, sep))
+            return 0;
+    }
+    return ob_putmem(ob, "\r\n", 2);
+}
+
 static SV *encode_delimited_fast_xs(
     pTHX_
     SV *result_sv,
@@ -1076,62 +1147,109 @@ static SV *encode_delimited_fast_xs(
     rows_arr = AvARRAY(rows_av);
     for (r = 0; r < nrows; r++) {
         SV *row_sv = rows_arr[r];
-        AV *row_av;
-        SV **cells;
         if (!row_sv || !SvROK(row_sv) || SvMAGICAL(row_sv)) goto fallback;
-        if (SvTYPE(SvRV(row_sv)) != SVt_PVAV || SvOBJECT(SvRV(row_sv))) goto fallback;
-        row_av = (AV *)SvRV(row_sv);
-        if (row_av == rows_av || row_av == cols_av) goto fallback;
-        if ((size_t)(av_len(row_av) + 1) != ncols) goto fallback;
-        walk.active[2] = (const void *)row_av;
-        walk.active_len = 3;
-        cells = AvARRAY(row_av);
-        for (c = 0; c < ncols; c++) {
-            SV *sv = cells[c];
-            int bval = 0;
-            if (c > 0 && !ob_putc(&ob, (char)sep)) goto fallback;
-            if (!sv || sv == &PL_sv_undef) continue;
-            if (SvMAGICAL(sv)) goto fallback;
-            if (!SvROK(sv)) {
-#ifdef SvIsBOOL
-                if (SvIsBOOL(sv)) goto fallback;
-#endif
-                if (!SvOK(sv)) continue;
-                if (SvIOK(sv) && !SvPOK(sv)) {
-                    if (!emit_int_cell(&ob, SvIOK_UV(sv) ? 1 : 0, SvIVX(sv), SvUVX(sv), &walk.tree_bytes, walk.max_bytes))
-                        goto fallback;
-                } else {
-                    STRLEN len = 0;
-                    const char *p = SvPV_const(sv, len);
-                    walk.tree_bytes += (size_t)len;
-                    if (walk.tree_bytes > walk.max_bytes) goto fallback;
-                    if (!emit_pv_cell(&ob, (const unsigned char *)p, (size_t)len, SvUTF8(sv) ? 1 : 0, sep))
-                        goto fallback;
-                }
-                continue;
-            }
-            if (is_json_pp_bool(aTHX_ sv, &bval)) {
-                walk.tree_bytes += 1;
-                if (walk.tree_bytes > walk.max_bytes) goto fallback;
-                if (bval) {
-                    if (!ob_putmem(&ob, "true", 4)) goto fallback;
-                } else {
-                    if (!ob_putmem(&ob, "false", 5)) goto fallback;
-                }
-                continue;
-            }
-            jb.len = 0;
-            if (!serialize_json_node(aTHX_ sv, 3, &walk, &jb)) goto fallback;
-            if (!emit_pv_cell(&ob, (const unsigned char *)jb.buf, jb.len, 1, sep))
-                goto fallback;
-        }
-        if (!ob_putmem(&ob, "\r\n", 2)) goto fallback;
+        if ((AV *)SvRV(row_sv) == cols_av) goto fallback;
+        if (!emit_row_av(aTHX_ &ob, &jb, &walk, row_sv, rows_av, ncols, sep, 2)) goto fallback;
     }
 
     ret = newSVpvn(ob.buf, ob.len);
     free(ob.buf);
     free(jb.buf);
     return ret;
+
+fallback:
+    free(ob.buf);
+    free(jb.buf);
+    return &PL_sv_undef;
+}
+
+/* Streaming chunk encoder (Selecto::API::ResultFormatter::DelimitedWriter).
+ * Encodes rows [start, ...) of rows_ref, at least one row and then whole rows
+ * until the chunk holds target_bytes, with the cell bytes of
+ * encode_delimited_fast_xs. Charges each row as check_tree charges it inside
+ * the rows array (the row node, its ncols children and their contents) against
+ * the remaining max_nodes / max_bytes tree budget and max_out output bytes.
+ * Returns [bytes, next_index, nodes_charged, tree_bytes_charged], or undef for
+ * any shape or budget the pure-Perl encoder must decide. */
+static SV *encode_delimited_rows_xs(
+    pTHX_
+    SV *rows_sv,
+    IV start,
+    UV ncols_uv,
+    const char *sep_str,
+    STRLEN sep_len,
+    UV target_bytes,
+    UV max_nodes,
+    UV max_depth,
+    UV max_bytes,
+    UV max_out
+) {
+    AV *rows_av;
+    SSize_t nrows_s;
+    size_t nrows, r, ncols = (size_t)ncols_uv;
+    unsigned char sep;
+    out_buf_t ob;
+    out_buf_t jb;
+    json_walk_t walk;
+    SV **rows_arr;
+    AV *res;
+
+    if (sep_len != 1) return &PL_sv_undef;
+    sep = (unsigned char)sep_str[0];
+    if (!rows_sv || !SvROK(rows_sv) || SvMAGICAL(rows_sv)) return &PL_sv_undef;
+    if (SvTYPE(SvRV(rows_sv)) != SVt_PVAV || SvOBJECT(SvRV(rows_sv))) return &PL_sv_undef;
+    rows_av = (AV *)SvRV(rows_sv);
+    if (SvMAGICAL((SV *)rows_av)) return &PL_sv_undef;
+    if (max_depth < 3) return &PL_sv_undef;
+    nrows_s = av_len(rows_av) + 1;
+    nrows = (size_t)nrows_s;
+    if (start < 0 || (size_t)start >= nrows) return &PL_sv_undef;
+
+    walk.nodes = 0;
+    walk.max_nodes = (size_t)max_nodes;
+    walk.max_depth = (size_t)max_depth;
+    walk.tree_bytes = 0;
+    walk.max_bytes = (size_t)max_bytes;
+    walk.active[0] = (const void *)rows_av;
+    walk.active_len = 1;
+
+    ob.buf = NULL;
+    ob.len = 0;
+    ob.cap = 0;
+    ob.max_bytes = (size_t)max_out;
+    jb.buf = NULL;
+    jb.len = 0;
+    jb.cap = 0;
+    jb.max_bytes = (size_t)max_out;
+
+    {
+        size_t est = (size_t)target_bytes + 4096;
+        if (est < 256) est = 256;
+        if (est > (size_t)max_out) est = (size_t)max_out;
+        if (est > 0) {
+            ob.buf = (char *)malloc(est);
+            if (!ob.buf) return &PL_sv_undef;
+            ob.cap = est;
+        }
+    }
+
+    rows_arr = AvARRAY(rows_av);
+    for (r = (size_t)start; r < nrows; r++) {
+        if (r > (size_t)start && ob.len >= (size_t)target_bytes) break;
+        if (ncols + 1 > walk.max_nodes - walk.nodes) goto fallback;
+        walk.nodes += ncols + 1;
+        if (!emit_row_av(aTHX_ &ob, &jb, &walk, rows_arr[r], rows_av, ncols, sep, 1)) goto fallback;
+    }
+
+    res = newAV();
+    av_extend(res, 3);
+    av_push(res, newSVpvn(ob.buf ? ob.buf : "", ob.len));
+    av_push(res, newSVuv((UV)r));
+    av_push(res, newSVuv((UV)walk.nodes));
+    av_push(res, newSVuv((UV)walk.tree_bytes));
+    free(ob.buf);
+    free(jb.buf);
+    return newRV_noinc((SV *)res);
 
 fallback:
     free(ob.buf);
@@ -1911,6 +2029,29 @@ CODE:
         const char *sep_str = SvPV_const(separator, sep_len);
         RETVAL = encode_delimited_fast_xs(
             aTHX_ result_ref, sep_str, sep_len, max_nodes, max_depth, max_bytes
+        );
+    }
+OUTPUT:
+    RETVAL
+
+SV *
+encode_delimited_rows(rows_ref, start, ncols, separator, target_bytes, max_nodes, max_depth, max_bytes, max_out)
+    SV *rows_ref
+    IV start
+    UV ncols
+    SV *separator
+    UV target_bytes
+    UV max_nodes
+    UV max_depth
+    UV max_bytes
+    UV max_out
+CODE:
+    {
+        STRLEN sep_len = 0;
+        const char *sep_str = SvPV_const(separator, sep_len);
+        RETVAL = encode_delimited_rows_xs(
+            aTHX_ rows_ref, start, ncols, sep_str, sep_len, target_bytes,
+            max_nodes, max_depth, max_bytes, max_out
         );
     }
 OUTPUT:

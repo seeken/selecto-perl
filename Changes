@@ -1,6 +1,21 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Streaming CSV and TSV: Selecto::API::ResultFormatter->stream_delimited
+      writes a {columns, rows} result to a sink (a code reference, a scalar
+      reference or a filehandle): the header line and the first row in its
+      first write, then whole rows about 64 KiB (chunk_bytes) at a time.
+      delimited_writer returns the incremental form (header, row, rows).
+      The bytes are encode_result's, byte for byte, in XS and pure-Perl
+      (SELECTO_PERL_NO_XS=1) modes, and the response node, depth and byte
+      budgets refuse at encode_result's thresholds, with its errors; chunks
+      written before a refusal stay written. With Selecto::XS, a new
+      row-range kernel (Selecto::XS::encode_delimited_rows) admits and
+      encodes each chunk in one pass, sharing the row encoder with
+      encode_result's kernel. Selecto::OperationBudget->check_tree accepts
+      depth and root_charged, so a tree admitted in slices charges what one
+      walk charges; tree_remaining and charge_tree expose the counters to
+      kernels that measure a slice themselves.
     - PostgreSQL 18: deleting a row, or changing its key, while a foreign
       key declared RESTRICT (ON DELETE or ON UPDATE) still references it
       now answers as a foreign-key violation. PostgreSQL 18 reports that

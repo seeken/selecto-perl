@@ -178,25 +178,34 @@ sub check_tree {
     my %allowed       = map { $_ => 1 } @{ $options{allowed_classes} // [] };
     my @allowed_bases = @{ $options{allowed_base_classes} // [] };
 
+    # A subtree checked on its own (a streamed slice of a larger tree): depth
+    # is the level $value sits at, and root_charged says its own node was
+    # already charged by its parent, so the counts left behind are the ones a
+    # walk of the whole tree would charge for this part of it.
+    my $start_depth = $options{depth} // 0;
+    my $root_charge = $options{root_charged} ? 0 : 1;
+
     if ( Selecto::XS::available() ) {
         my $limits    = $self->{limits};
         my $counts    = $self->{counts};
-        my $rem_nodes = $limits->get($nodes_limit) - ( $counts->{$nodes_limit} // 0 );
+        my $rem_nodes = $limits->get($nodes_limit) - ( $counts->{$nodes_limit} // 0 ) +
+          ( 1 - $root_charge );
         my $rem_bytes =
           $limits->get($byte_limit) - ( $counts->{"tree_bytes:$byte_limit"} // 0 );
-        if ( $rem_nodes >= 1 && $rem_bytes >= 0 ) {
+        my $rem_depth = $limits->get($depth_limit) - $start_depth;
+        if ( $rem_nodes >= 1 && $rem_bytes >= 0 && $rem_depth >= 0 ) {
             my $scalar_max =
               defined($scalar_limit) ? $limits->get($scalar_limit) : -1;
             my $res = Selecto::XS::check_tree_fast(
                 $value,
                 $rem_nodes,
-                $limits->get($depth_limit),
+                $rem_depth,
                 $rem_bytes,
                 $scalar_max,
                 ( %allowed ? \%allowed : undef ),
             );
             if ( defined $res ) {
-                $counts->{$nodes_limit} += $res->[0];
+                $counts->{$nodes_limit} += $res->[0] - ( 1 - $root_charge );
                 $counts->{"tree_bytes:$byte_limit"} += $res->[1];
                 return $res->[1];
             }
@@ -206,8 +215,9 @@ sub check_tree {
     # A flat stack of (node, depth, leave) triples, visited in the same order
     # as before, without allocating a record per node.
     my ( %active, @stack );
-    push @stack, $value, 0, 0;
-    $self->consume_count( $nodes_limit, 1, label => "$label nodes" );
+    push @stack, $value, $start_depth, 0;
+    $self->consume_count( $nodes_limit, 1, label => "$label nodes" )
+      if $root_charge;
     my $limits = $self->{limits};
     my $counts = $self->{counts};
 
@@ -282,6 +292,41 @@ sub check_tree {
           ( $bytes_max //= $limits->get($byte_limit) );
     }
     $counts->{"tree_bytes:$byte_limit"} += $bytes;
+    return $bytes;
+}
+
+# The node occurrences and tree bytes still available to check_tree under the
+# named (or default response/state) limits, for kernels that measure a subtree
+# within them before charging it with charge_tree.
+sub tree_remaining {
+    my ( $self, %options ) = @_;
+    my $byte_limit = $options{bytes_limit} // 'max_state_bytes';
+    my $response   = $byte_limit eq 'max_response_bytes'
+      || $byte_limit eq 'max_import_preview_bytes';
+    my $nodes_limit = $options{nodes_limit}
+      // ( $response ? 'max_response_nodes' : 'max_expression_nodes' );
+    my $limits = $self->{limits};
+    my $counts = $self->{counts};
+    return (
+        $limits->get($nodes_limit) - ( $counts->{$nodes_limit} // 0 ),
+        $limits->get($byte_limit) - ( $counts->{"tree_bytes:$byte_limit"} // 0 ),
+    );
+}
+
+# Charges node occurrences and bytes that a trusted kernel measured exactly as
+# check_tree would (within the remaining limits), leaving the same counters.
+sub charge_tree {
+    my ( $self, $nodes, $bytes, %options ) = @_;
+    my $byte_limit = $options{bytes_limit} // 'max_state_bytes';
+    my $response   = $byte_limit eq 'max_response_bytes'
+      || $byte_limit eq 'max_import_preview_bytes';
+    my $nodes_limit = $options{nodes_limit}
+      // ( $response ? 'max_response_nodes' : 'max_expression_nodes' );
+    my $label = $options{label} // 'input';
+    $self->consume_count( $nodes_limit, $nodes, label => "$label nodes" );
+    my $total = $self->{counts}{"tree_bytes:$byte_limit"} += $bytes;
+    $self->_check( $byte_limit, $total, "$label bytes" )
+      if $total > $self->{limits}->get($byte_limit);
     return $bytes;
 }
 
@@ -424,6 +469,15 @@ response-node/depth defaults. C<nodes_limit> and C<depth_limit> can explicitly
 select another named trusted limit. Depth counts actual container/scalar
 levels, including normalized expression record wrappers; an AST meeting its
 own depth check must also fit the normalized representation at compilation.
+
+A tree may be admitted in slices that together charge exactly what one walk
+of the whole tree charges: C<< depth => $level >> checks a subtree at the level
+it occupies in the whole tree, and C<< root_charged => 1 >> skips charging the
+subtree's own root node when its parent already counted it (as a streamed
+slice of rows wrapped in a fresh array is counted by the original rows array).
+C<tree_remaining> returns the node occurrences and tree bytes still available,
+and C<charge_tree($nodes, $bytes, ...)> charges counts a trusted kernel measured
+the way C<check_tree> does, under the same limits and refusals.
 
 C<consume_value> separately charges scalar parameter bytes. It does not charge
 tree admission again. C<consume_parameters> additionally charges actual emitted

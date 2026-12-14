@@ -329,33 +329,132 @@ sub _tabular_result ($result) {
 sub _delimited ( $columns, $rows, $separator, $limits ) {
     my $quote  = $separator eq ',' ? $QUOTE_CSV : $QUOTE_TSV;
     my $output = '';
-    my $append = sub ($cells) {
-
-        # The per-cell hot path: plain scalars skip _flat_value.
-        # Every '"' quotes its cell, so quotes are doubled only in quoted cells.
-        my $line = encode(
-            'UTF-8',
-            join(
-                $separator,
-                map {
-                    my $text =
-                      !defined($_) ? '' : ref($_) ? _flat_value($_) : "$_";
-                    $text = "'$text" if $text =~ $FORMULA_LEAD;
-                    $text =~ $quote
-                      ? '"' . ( $text =~ s/"/""/gr ) . '"'
-                      : $text;
-                } @$cells
-              )
-              . "\r\n"
-        );
+    for my $cells ( $columns, @$rows ) {
+        my $line = _delimited_line( $cells, $separator, $quote );
         $limits->check_count(
             'max_response_bytes',        length($output) + length($line),
             'api_result_limit_exceeded', 'encoded response bytes'
         );
         $output .= $line;
-    };
-    $append->($_) for $columns, @$rows;
+    }
     return $output;
+}
+
+# The per-cell hot path: plain scalars skip _flat_value. Every '"' quotes its
+# cell, so quotes are doubled only in quoted cells. The streaming writer
+# encodes its pure-Perl lines here too, so both bodies share every byte rule.
+sub _delimited_line ( $cells, $separator, $quote ) {
+    return encode(
+        'UTF-8',
+        join(
+            $separator,
+            map {
+                my $text = !defined($_) ? '' : ref($_) ? _flat_value($_) : "$_";
+                $text = "'$text" if $text =~ $FORMULA_LEAD;
+                $text =~ $quote
+                  ? '"' . ( $text =~ s/"/""/gr ) . '"'
+                  : $text;
+            } @$cells
+          )
+          . "\r\n"
+    );
+}
+
+# Validated column names, as _tabular_result reads them.
+sub _column_names ($columns) {
+    Selecto::Error->throw( 'invalid_api_result',
+        'tabular API response requires columns and rows',
+    ) unless ref($columns) eq 'ARRAY';
+    return [
+        map {
+            Selecto::Error->throw( 'invalid_api_result',
+                'tabular API column names must be scalars',
+            ) if !defined($_) || ref($_);
+            "$_";
+        } @$columns
+    ];
+}
+
+# One row's values in column order, as _tabular_result reads them.
+sub _row_values ( $row, $columns ) {
+    if ( ref($row) eq 'ARRAY' ) {
+        Selecto::Error->throw( 'invalid_api_result',
+            'tabular API row width does not match columns',
+        ) unless @$row == @$columns;
+        return $row;
+    }
+    return [ map { $row->{$_} } @$columns ] if ref($row) eq 'HASH';
+    Selecto::Error->throw( 'invalid_api_result',
+        'tabular API rows must be arrays or objects',
+    );
+}
+
+sub delimited_writer ( $class, $format, $columns, %options ) {
+    return Selecto::API::ResultFormatter::DelimitedWriter->new(
+        format  => $format,
+        columns => $columns,
+        %options
+    );
+}
+
+# Streams a {columns, rows} result to a sink: the header line and the first
+# row in one write, then whole rows in chunks of about chunk_bytes. The bytes
+# are encode_result's bytes for the same result.
+sub stream_delimited ( $class, $format, $result, %options ) {
+    my $sink = _sink( delete $options{sink} );
+    my $chunk_bytes = delete( $options{chunk_bytes} ) // 65_536;
+    Selecto::Error->throw( 'invalid_stream',
+        'chunk_bytes must be a positive integer' )
+      unless defined($chunk_bytes)
+      && !ref($chunk_bytes)
+      && "$chunk_bytes" =~ /\A[1-9][0-9]{0,15}\z/;
+    Selecto::Error->throw( 'invalid_api_result',
+        'tabular API response requires columns and rows',
+      )
+      unless ref($result) eq 'HASH'
+      && ref( $result->{columns} ) eq 'ARRAY'
+      && ref( $result->{rows} ) eq 'ARRAY';
+    my $writer = Selecto::API::ResultFormatter::DelimitedWriter->new(
+        format    => $format,
+        columns   => $result->{columns},
+        limits    => $options{limits},
+        _envelope => $result,
+    );
+    my $rows = $result->{rows};
+    my $first = $writer->header;
+    my $next  = 0;
+    if (@$rows) {
+        ( my $bytes, $next ) = $writer->_chunk( $rows, 0, 1 );
+        $first .= $bytes;
+    }
+    $sink->($first);
+    my $written = length $first;
+    while ( $next < @$rows ) {
+        ( my $bytes, $next ) = $writer->_chunk( $rows, $next, 0 + $chunk_bytes );
+        $sink->($bytes);
+        $written += length $bytes;
+    }
+    return $written;
+}
+
+# A code reference receives each chunk; a scalar reference has each chunk
+# appended; a filehandle (glob or IO object) has each chunk printed.
+sub _sink ($sink) {
+    my $type = ref($sink);
+    return $sink if $type eq 'CODE';
+    return sub { ${$sink} .= $_[0]; return }
+      if $type eq 'SCALAR' && !blessed($sink);
+    if ( $type eq 'GLOB' || ( blessed($sink) && $sink->can('print') ) ) {
+        return sub {
+            print {$sink} $_[0]
+              or Selecto::Error->throw( 'response_encoding_failed',
+                'could not write the delimited response' );
+            return;
+        };
+    }
+    Selecto::Error->throw( 'invalid_stream',
+'stream sink must be a code reference, a scalar reference or a filehandle'
+    );
 }
 
 sub _xlsx ( $columns, $rows, $limits ) {
@@ -499,6 +598,170 @@ sub _safe_xlsx_number ($value) {
     return 1;
 }
 
+package Selecto::API::ResultFormatter::DelimitedWriter;
+
+use 5.034;
+use Mojo::Base -base, -signatures;
+use Scalar::Util             qw(blessed);
+use Selecto::Error           ();
+use Selecto::Limits          ();
+use Selecto::OperationBudget ();
+use Selecto::XS              ();
+
+# An incremental CSV or TSV encoder with encode_result's bytes and budgets.
+# Every line it returns counts toward max_response_bytes; every row it encodes
+# is admitted against the response node/depth/byte budgets as encode_result
+# admits the whole {columns, rows} tree (the envelope is admitted when the
+# writer is made, each batch of rows before it is encoded).
+sub new ( $class, %args ) {
+    my $format = $args{format};
+    $format = Selecto::API::ResultFormatter->normalize($format)
+      unless defined($format) && !ref($format) && ( $format eq 'csv' || $format eq 'tsv' );
+    Selecto::Error->throw( 'invalid_response_format',
+        'delimited writers encode csv or tsv' )
+      unless defined($format) && ( $format eq 'csv' || $format eq 'tsv' );
+    my $limits  = $args{limits} // Selecto::Limits->new;
+    my $columns = Selecto::API::ResultFormatter::_column_names( $args{columns} );
+    my $budget  = Selecto::OperationBudget->new(
+        limits => $limits,
+        code   => 'api_result_limit_exceeded'
+    );
+    my $envelope = $args{_envelope};
+    $budget->check_tree(
+        ref($envelope) eq 'HASH'
+        ? { %$envelope, rows => [] }
+        : { columns => [@$columns], rows => [] },
+        label       => 'tabular result',
+        bytes_limit => 'max_response_bytes'
+    );
+    my $separator = $format eq 'csv' ? ',' : "\t";
+    return bless {
+        format    => $format,
+        separator => $separator,
+        quote     => $format eq 'csv' ? $QUOTE_CSV : $QUOTE_TSV,
+        columns   => $columns,
+        limits    => $limits,
+        budget    => $budget,
+        bytes     => 0,
+        lines     => 0,
+        xs        => Selecto::XS->available ? 1 : 0,
+    }, $class;
+}
+
+sub format  ($self) { return $self->{format} }
+sub columns ($self) { return [ @{ $self->{columns} } ] }
+
+# Bytes returned so far.
+sub bytes ($self) { return $self->{bytes} }
+
+sub header ($self) {
+
+    # The columns were admitted with the envelope; the XS kernel only encodes
+    # the header line here (it charges nothing), with encode_result's bytes.
+    my $line = $self->{xs}
+      ? Selecto::XS::encode_delimited_fast(
+        { columns => $self->{columns}, rows => [] },
+        $self->{separator}, ~0, ~0, ~0 )
+      : undef;
+    $line //= Selecto::API::ResultFormatter::_delimited_line( $self->{columns},
+        $self->{separator}, $self->{quote} );
+    $self->_count_output( length $line );
+    return $line;
+}
+
+sub row ( $self, $row ) {
+    my ($bytes) = $self->_chunk( [$row], 0, 1 );
+    return $bytes;
+}
+
+sub rows ( $self, $rows ) {
+    Selecto::Error->throw( 'invalid_api_result',
+        'tabular API response requires columns and rows',
+    ) unless ref($rows) eq 'ARRAY';
+    my ( $output, $next ) = ( '', 0 );
+    while ( $next < @$rows ) {
+        ( my $bytes, $next ) = $self->_chunk( $rows, $next, 16_777_216 );
+        $output .= $bytes;
+    }
+    return $output;
+}
+
+sub _count_output ( $self, $length ) {
+    $self->{limits}->check_count(
+        'max_response_bytes',        $self->{bytes} + $length,
+        'api_result_limit_exceeded', 'encoded response bytes'
+    );
+    $self->{bytes} += $length;
+    return;
+}
+
+# Encodes rows [start, next) of $rows: at least one row, then whole rows until
+# about $target bytes. Returns (bytes, next). The XS kernel admits and encodes
+# in one walk; any row it declines is decided by check_tree and the pure-Perl
+# line encoder instead, so refusals and bytes stay encode_result's.
+sub _chunk ( $self, $rows, $start, $target ) {
+    my $budget = $self->{budget};
+    my $limits = $self->{limits};
+    if ( $self->{xs} ) {
+        my ( $nodes, $tree_bytes ) =
+          $budget->tree_remaining( bytes_limit => 'max_response_bytes' );
+        my $out = $limits->get('max_response_bytes') - $self->{bytes};
+        if ( $nodes >= 0 && $tree_bytes >= 0 && $out >= 0 ) {
+            my $res = Selecto::XS::encode_delimited_rows(
+                $rows, $start,
+                scalar @{ $self->{columns} },
+                $self->{separator}, $target, $nodes,
+                $limits->get('max_response_depth'),
+                $tree_bytes, $out,
+            );
+            if ($res) {
+                $budget->charge_tree(
+                    $res->[2], $res->[3],
+                    label       => 'tabular result',
+                    bytes_limit => 'max_response_bytes'
+                );
+                $self->{bytes} += length $res->[0];
+                $self->{lines} += $res->[1] - $start;
+                return ( $res->[0], $res->[1] );
+            }
+        }
+    }
+
+    # Rows for about $target bytes at the average line length so far.
+    my $count = 1;
+    if ( $self->{lines} && $target > 1 ) {
+        my $average = $self->{bytes} / ( $self->{lines} + 1 );
+        $count = int( $target / ( $average || 1 ) ) || 1;
+    }
+    my $end = $start + $count;
+    $end = @$rows if $end > @$rows;
+    my @slice = @{$rows}[ $start .. $end - 1 ];
+    $budget->check_tree(
+        \@slice,
+        label        => 'tabular result',
+        bytes_limit  => 'max_response_bytes',
+        depth        => 1,
+        root_charged => 1
+    );
+    my ( $columns, $separator, $quote ) = @{$self}{qw(columns separator quote)};
+    my $output = '';
+    for my $row (@slice) {
+        my $line = Selecto::API::ResultFormatter::_delimited_line(
+            Selecto::API::ResultFormatter::_row_values( $row, $columns ),
+            $separator, $quote );
+        $limits->check_count(
+            'max_response_bytes',
+            $self->{bytes} + length($output) + length($line),
+            'api_result_limit_exceeded',
+            'encoded response bytes'
+        );
+        $output .= $line;
+    }
+    $self->{bytes} += length $output;
+    $self->{lines} += @slice;
+    return ( $output, $end );
+}
+
 1;
 
 __END__
@@ -532,6 +795,46 @@ module retain their XLSX representation and canonical response bytes.
 
 Encoding internals remain part of the L<Selecto> distribution; the capability
 methods above are supported application entry points.
+
+=head1 STREAMING CSV AND TSV
+
+  open my $out, '>:raw', $path or die $!;
+  my $bytes = Selecto::API::ResultFormatter->stream_delimited(
+      'csv', { columns => \@columns, rows => \@rows },
+      limits      => $limits,
+      sink        => $out,      # or sub { $response->write($_[0]) }, or \my $body
+      chunk_bytes => 65_536,    # the default
+  );
+
+C<stream_delimited> writes the same bytes as C<encode_result> for the same
+C<csv> or C<tsv> result (RFC 4180 quoting, canonical sorted-key JSON cells,
+formula-leading values neutralized after ASCII and Unicode White_Space,
+decimal text as given). Its first write holds the header line and the first
+row, so the first byte leaves before the rest is encoded; later writes hold
+whole rows, about C<chunk_bytes> at a time. It returns the number of bytes
+written. The sink is a code reference called with each chunk, a scalar
+reference each chunk is appended to, or a filehandle (a glob or an object with
+C<print>) each chunk is printed to.
+
+  my $writer = Selecto::API::ResultFormatter->delimited_writer('csv', \@columns,
+      limits => $limits);
+  $response->write($writer->header);
+  while (my $row = $stream->next) { $response->write($writer->row($row)) }
+
+C<delimited_writer> returns an incremental encoder: C<header> returns the
+header line, C<row($row)> one row's line (an array in column order or a hash
+read by column name), C<rows(\@rows)> the lines of several rows, and C<bytes>
+the bytes returned so far. Concatenated, they are C<encode_result>'s body.
+
+Both apply C<encode_result>'s response budgets at its thresholds:
+C<max_response_nodes>, C<max_response_depth> and C<max_response_bytes> over the
+C<{columns, rows}> tree (the envelope when the writer is made, each batch of
+rows before it is encoded), and C<max_response_bytes> over the encoded bytes.
+A refusal raises the same L<Selecto::Error> as C<encode_result>, but chunks
+already written stay written: a host that streams must treat a raised error as
+an aborted response. When L<Selecto::XS> is loaded, rows are admitted and
+encoded in one compiled pass; rows the kernel declines (and every row under
+C<SELECTO_PERL_NO_XS=1>) are encoded in pure Perl with the same bytes.
 
 =head1 SEE ALSO
 

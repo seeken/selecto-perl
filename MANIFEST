@@ -164,6 +164,7 @@ t/api_resources.t
 t/api_row_revision.t
 t/api_response_json_bytes.t
 t/api_result_formatter.t
+t/api_result_formatter_stream.t
 t/api_spa.t
 t/api_through_association_parity_live.t
 t/api_write_grants.t
