@@ -5,6 +5,7 @@ use strict;
 use warnings;
 use Digest::SHA               qw(sha256_hex);
 use Math::BigFloat            ();
+use Selecto::ExactMath        ();
 use Cpanel::JSON::XS          ();
 use Selecto::CanonicalJSON    ();
 use Selecto::Error            ();
@@ -25,7 +26,7 @@ sub token {
         my $type  = lc( $types->[$i] // 'string' );
         if ( defined $value ) {
             $value = "$value";
-            $value = Math::BigFloat->new($value)->bstr
+            $value = Selecto::ExactMath->decimal_text($value)
               if $type =~
 /\A(?:integer|int|bigint|smallint|decimal|numeric|float|double|real|epoch_datetime)\z/;
             $value = Cpanel::JSON::XS->new->allow_nonref->decode($value)

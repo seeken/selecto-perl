@@ -1450,19 +1450,21 @@ sub _numeric_instant_bound {
     require POSIX;
     Selecto::Error->throw( 'invalid_query', 'epoch bound must be finite' )
       unless POSIX::isfinite(0 + $value);
-    require Math::BigFloat;
-    my $decimal = Math::BigFloat->new("$value")->bstr;
-    # Integral guards must themselves fit signed bigint. Refuse out-of-range
-    # bounds before a FLOOR/CEIL guard could overflow during execution.
-    Selecto::Error->throw('invalid_query', 'epoch bound exceeds signed 64-bit comparison range')
-      if Math::BigFloat->new($decimal)->bcmp('-9223372036854775808') < 0
-      || Math::BigFloat->new($decimal)->bcmp('9223372036854775807') > 0;
-    # Integer scalar flags preserve bigint inference and its B-tree plan.
-    return 0 + $decimal if $decimal =~ /\A-?\d+\z/;
-    my $number = 0 + $value;
-    return $number if Math::BigFloat->new(sprintf('%.15g', $number))->bcmp($decimal) == 0
-      && Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($decimal) == 0;
-    return $decimal;
+    require Selecto::ExactMath;
+    return Selecto::ExactMath::run( sub {
+        my $decimal = Math::BigFloat->new("$value")->bstr;
+        # Integral guards must themselves fit signed bigint. Refuse out-of-range
+        # bounds before a FLOOR/CEIL guard could overflow during execution.
+        Selecto::Error->throw('invalid_query', 'epoch bound exceeds signed 64-bit comparison range')
+          if Math::BigFloat->new($decimal)->bcmp('-9223372036854775808') < 0
+          || Math::BigFloat->new($decimal)->bcmp('9223372036854775807') > 0;
+        # Integer scalar flags preserve bigint inference and its B-tree plan.
+        return 0 + $decimal if $decimal =~ /\A-?\d+\z/;
+        my $number = 0 + $value;
+        return $number if Math::BigFloat->new(sprintf('%.15g', $number))->bcmp($decimal) == 0
+          && Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($decimal) == 0;
+        return $decimal;
+    } );
 }
 
 sub _numeric_epoch_bound_sql {
@@ -1470,10 +1472,11 @@ sub _numeric_epoch_bound_sql {
     return $bound if $value =~ /\A-?\d+\z/;
     # UTC-only adapters may use an exact numeric scalar when the decimal
     # roundtrips through the driver without losing any digits.
-    require Math::BigFloat;
+    require Selecto::ExactMath;
     my $number = 0 + $value;
     Selecto::Error->throw('invalid_query', 'epoch bound cannot be represented exactly')
-      unless Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($value) == 0;
+      unless Selecto::ExactMath::run( sub {
+        Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($value) } ) == 0;
     return $bound;
 }
 
@@ -1510,8 +1513,9 @@ sub _compile_instant_bound {
         && !ref($value) && !Scalar::Util::looks_like_number($value) )
     {
         my ( $dt, undef, $fraction ) = _parse_instant_bound($value);
-        require Math::BigFloat;
-        $value = _numeric_instant_bound($instant, Math::BigFloat->new($dt->epoch)->badd($fraction || 0)->bstr);
+        require Selecto::ExactMath;
+        $value = _numeric_instant_bound( $instant, Selecto::ExactMath::run( sub {
+            Math::BigFloat->new($dt->epoch)->badd($fraction || 0)->bstr } ) );
     }
     elsif ( $instant->{type} eq 'utc_datetime' && _offset_instant_bound($value) )
     {

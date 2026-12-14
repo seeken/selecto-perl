@@ -7,6 +7,7 @@ use MIME::Base64                 qw(decode_base64 encode_base64);
 use JSON::PP                     ();
 use Scalar::Util                 qw(blessed);
 use Math::BigInt                 ();
+use Selecto::ExactMath           ();
 use Selecto::API::EngineHandler  ();
 use Selecto::API::ResponsePolicy ();
 use Selecto::Limits              ();
@@ -593,12 +594,11 @@ sub _output_scalar ( $v, $f ) {
     if ( $f->{type} eq 'integer' ) {
         _reject('internal_failure')
           unless !ref($v) && "$v" =~ /\A(?:0|[1-9][0-9]*|-[1-9][0-9]*)\z/;
-        my $n = Math::BigInt->new("$v");
         _reject('invalid_query')
-          if $n->bcmp('-9223372036854775808') < 0
-          || $n->bcmp('9223372036854775807') > 0
+          if _integer_cmp( $v, '-9223372036854775808' ) < 0
+          || _integer_cmp( $v, '9223372036854775807' ) > 0
           || $f->{encoding} eq 'json'
-          && $n->copy->babs->bcmp('9007199254740991') > 0;
+          && _integer_cmp( $v, '9007199254740991', 1 ) > 0;
     }
     _reject('invalid_query')    if $f->{type} eq 'date' && "$v" =~ /\A0000-/;
     _reject('internal_failure') if !ref($v) && "$v" =~ /[\x{d800}-\x{dfff}]/;
@@ -606,6 +606,17 @@ sub _output_scalar ( $v, $f ) {
     _reject('invalid_query')
       if !ref($value) && length( encode( 'UTF-8', "$value" ) ) > 16384;
     return $value;
+}
+
+# The exact order of an integer literal (or its magnitude) and a bound,
+# whatever the host's Math::BigInt settings.
+sub _integer_cmp ( $text, $bound, $magnitude = 0 ) {
+    return Selecto::ExactMath::run(
+        sub {
+            my $n = Math::BigInt->new("$text");
+            return ( $magnitude ? $n->babs : $n )->bcmp($bound);
+        }
+    );
 }
 
 sub _input_scalar ( $v, $f, $token ) {
@@ -622,13 +633,13 @@ sub _input_scalar ( $v, $f, $token ) {
           unless $type =~ /\A(?:integer|decimal)\z/
           && $encoded  =~ /\A-?(?:0|[1-9][0-9]*)\z/
           && ( !defined($token) || $token =~ /\A-?(?:0|[1-9][0-9]*)\z/ )
-          && Math::BigInt->new("$v")->babs->bcmp('9007199254740991') <= 0;
+          && _integer_cmp( $v, '9007199254740991', 1 ) <= 0;
     }
     _reject('invalid_query')
       if $type eq 'integer'
       && ( "$v" !~ /\A(?:0|[1-9][0-9]*|-[1-9][0-9]*)\z/
-        || Math::BigInt->new("$v")->bcmp('-9223372036854775808') < 0
-        || Math::BigInt->new("$v")->bcmp('9223372036854775807') > 0 );
+        || _integer_cmp( $v, '-9223372036854775808' ) < 0
+        || _integer_cmp( $v, '9223372036854775807' ) > 0 );
     _reject('invalid_query')
       if $type eq 'decimal'
       && "$v" !~ /\A-?(?:0|[1-9][0-9]{0,31})(?:\.[0-9]{1,6})?\z/;

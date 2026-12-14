@@ -6,6 +6,7 @@ use JSON::PP         ();
 use Cpanel::JSON::XS ();
 use Math::BigRat     ();
 use Math::BigFloat   ();
+use Selecto::ExactMath ();
 use Scalar::Util     qw(blessed reftype);
 use B                ();
 use bytes            ();
@@ -116,7 +117,7 @@ sub number {
             'native number exponent exceeds its digit limit' )
           if do { use bytes; length($value) }
           > $maximum + 2 || length($2) > 5 || abs($2) > $maximum;
-        $value = Math::BigFloat->new("$value")->bstr;
+        $value = Selecto::ExactMath->decimal_text($value);
     }
     _fail( $literal ? 'invalid_data_rules_contract' : 'evaluation_limit',
         'rule number exceeds its digit limit' )
@@ -128,7 +129,7 @@ sub number {
         do { use bytes; length($value) }
           + 1
     );
-    my $number = Math::BigRat->new("$value");
+    my $number = Selecto::ExactMath->rational($value);
     if ( $literal && !( $flags & B::SVp_POK() ) ) {
         _fail( 'invalid_data_rules_contract',
             'native numeric operands must be delivered integers' )
@@ -244,6 +245,16 @@ sub _literal {
     }
 }
 
+# The text of an authored operand, read from a private copy. Stringifying the
+# caller's scalar in place would cache a string slot (SVp_POK) on a native
+# integer or float, and every later reader (JSON encoders, the scalar-kind
+# classifier, FieldValidators' binary-operand check) would then take the
+# delivered number for text.
+sub _private_text {
+    my ($copy) = @_;
+    return "$copy";
+}
+
 sub compile {
     my ( $class, $test, $limits, $depth, $work, $location ) = @_;
     $location //= [];
@@ -288,7 +299,7 @@ sub compile {
             my %bi;
             my $all_small = 1;
             for my $k ( keys %{ $prepared->{bounds} } ) {
-                my $raw = "$test->{$k}";
+                my $raw = _private_text( $test->{$k} );
                 if ( $raw =~ /\A(?:0|[1-9][0-9]{0,14})\z/ ) {
                     $bi{$k} = 0 + $raw;
                 }
@@ -319,7 +330,7 @@ sub compile {
     elsif ( $op =~ /\Anumber\.(?:gt|gte|lt|lte)\z/ ) {
         _keys( $test, qw(op bound) );
         $prepared->{bound} = _operand( $test->{bound}, $limits, $work );
-        my $raw = "$test->{bound}";
+        my $raw = _private_text( $test->{bound} );
         $prepared->{bound_i} = 0 + $raw
           if $raw =~ /\A-?(?:0|[1-9][0-9]{0,14})\z/;
     }
@@ -335,7 +346,8 @@ sub compile {
                 'range inclusion must be Boolean'
             ) if exists( $test->{$_} ) && !JSON::PP::is_bool( $test->{$_} );
         }
-        my ( $rmin, $rmax ) = ( "$test->{min}", "$test->{max}" );
+        my ( $rmin, $rmax ) =
+          ( _private_text( $test->{min} ), _private_text( $test->{max} ) );
         if (   $rmin =~ /\A-?(?:0|[1-9][0-9]{0,14})\z/
             && $rmax =~ /\A-?(?:0|[1-9][0-9]{0,14})\z/ )
         {
@@ -675,7 +687,7 @@ sub evaluate {
                   && ( !exists( $bi->{max} ) || $len <= $bi->{max} );
             }
             else {
-                $ok = _within( $prepared->{bounds}, Math::BigRat->new($len) );
+                $ok = _within( $prepared->{bounds}, Selecto::ExactMath->rational($len) );
             }
             $code = 'invalid_text_length';
         }
@@ -799,12 +811,12 @@ sub evaluate {
               && ( !exists( $bi->{max} ) || $cnt <= $bi->{max} );
         }
         else {
-            $ok = _within( $prepared->{bounds}, Math::BigRat->new($cnt) );
+            $ok = _within( $prepared->{bounds}, Selecto::ExactMath->rational($cnt) );
         }
         return ( $ok ? 1 : 0, $ok ? undef : 'invalid_collection_count' );
     }
     if ( $op eq 'collection.sum' ) {
-        my $total = Math::BigRat->new(0);
+        my $total = Selecto::ExactMath->rational(0);
         for (@$value) {
             my ( $part, $found ) = at( $_, $prepared->{path} );
             return ( 0, 'missing_sum_field' ) unless $found;
@@ -949,7 +961,7 @@ sub _native_decimal {
         'native decimal exponent exceeds its digit limit' )
       if $decimal =~ /[eE]([+-]?[0-9]+)\z/
       && abs($1) > $limits->get('max_rule_numeric_digits');
-    $decimal = Math::BigFloat->new($decimal)->bstr if $decimal =~ /[eE]/;
+    $decimal = Selecto::ExactMath->decimal_text($decimal) if $decimal =~ /[eE]/;
     return number( $decimal, $limits, $work, 0 );
 }
 

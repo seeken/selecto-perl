@@ -1192,10 +1192,18 @@ static MGVTBL dr_pack_vtbl = {
 
 /* ---- Compilation helpers (from Perl HV/AV directly into C structs) ------ */
 
+/* Text of a scalar without caching a string slot (SVp_POK) on the caller's
+ * own SV: a native integer or float stringified in place would afterwards
+ * read as text to JSON encoders and the portable scalar-kind classifier. */
+static SV *dr_text_view(pTHX_ SV *sv) {
+    return SvPOK(sv) ? sv : sv_2mortal(newSVsv(sv));
+}
+
 static int dr_copy_sv_str(pTHX_ SV *sv, dr_str_t *out) {
     STRLEN len = 0;
     const char *p;
     if (!sv || !SvOK(sv) || SvROK(sv) || SvMAGICAL(sv)) return 0;
+    sv = dr_text_view(aTHX_ sv);
     p = SvPV_const(sv, len);
     out->str = (char *)malloc((size_t)len + 1);
     if (!out->str) return 0;
@@ -1211,6 +1219,7 @@ static int dr_copy_sv_utf8(pTHX_ SV *sv, dr_str_t *out, int *has_non_ascii_out) 
     const unsigned char *p;
     int is_u8, non_asc;
     if (!sv || !SvOK(sv) || SvROK(sv) || SvMAGICAL(sv)) return 0;
+    sv = dr_text_view(aTHX_ sv);
     p = (const unsigned char *)SvPV_const(sv, len);
     is_u8 = SvUTF8(sv) ? 1 : 0;
     non_asc = dr_has_non_ascii(p, (size_t)len);

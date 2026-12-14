@@ -8,6 +8,7 @@ use B                        ();
 use JSON::PP                 ();
 use Cpanel::JSON::XS         ();
 use Math::BigRat             ();
+use Selecto::ExactMath       ();
 use Digest::SHA              qw(sha256_hex);
 use Selecto::Error           ();
 use Selecto::OperationBudget ();
@@ -1004,7 +1005,7 @@ sub _decimal {
       unless defined $v
       && !ref $v
       && "$v" =~ /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/;
-    Math::BigRat->new("$v");
+    Selecto::ExactMath->rational($v);
 }
 
 my $STABLE_JSON =

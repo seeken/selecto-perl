@@ -61,6 +61,7 @@ lib/Selecto/Domain/Registry.pm
 lib/Selecto/DuckDB.pm
 lib/Selecto/Engine.pm
 lib/Selecto/Error.pm
+lib/Selecto/ExactMath.pm
 lib/Selecto/Expression.pm
 lib/Selecto/FieldPolicy.pm
 lib/Selecto/Files.pm
@@ -666,3 +667,6 @@ Selecto.xs
 xs_data_rules.h
 lib/Selecto/XS.pm
 t/xs_acceleration.t
+t/exact_math_isolation.t
+t/postgresql_float_precision.t
+t/rule_test_operand_identity.t

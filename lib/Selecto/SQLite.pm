@@ -10,6 +10,7 @@ use DBI                           qw(SQL_INTEGER SQL_DOUBLE SQL_VARCHAR);
 use Selecto::SQLite::Ownership    ();
 use Cpanel::JSON::XS              ();
 use Selecto::CanonicalJSON        ();
+use Selecto::ExactMath            ();
 use JSON::PP                      ();
 use Selecto::SQL::RollupEmulation ();
 use Hash::Util::FieldHash         ();
@@ -911,12 +912,16 @@ sub _json_available {
                   Cpanel::JSON::XS->new->allow_nonref(1)
                   ->allow_bignum(1)
                   ->allow_dupkeys(1);
-                return 0 unless eval {
-                    $left  = $json->decode($source);
-                    $right = $json->decode($needle);
-                    1;
-                };
-                return _json_contains_value( $left, $right ) ? 1 : 0;
+                return Selecto::ExactMath::run(
+                    sub {
+                        return 0 unless eval {
+                            $left  = $json->decode($source);
+                            $right = $json->decode($needle);
+                            1;
+                        };
+                        return _json_contains_value( $left, $right ) ? 1 : 0;
+                    }
+                );
             }
         );
         die 'SQLite JSON function registration failed' unless $registered;
@@ -926,21 +931,61 @@ sub _json_available {
             sub {
                 my ( $left, $right ) = @_;
                 return undef unless defined($left) && defined($right);
-                my $json = Cpanel::JSON::XS->new->canonical->allow_nonref;
+                my $json =
+                  Cpanel::JSON::XS->new->canonical->allow_nonref
+                  ->allow_bignum;
                 my ( $a, $b );
-                return 0 unless eval {
-                    $a = $json->decode($left);
-                    $b = $json->decode($right);
-                    1;
-                };
-                return Selecto::CanonicalJSON->encode($a) eq
-                  Selecto::CanonicalJSON->encode($b) ? 1 : 0;
+                return Selecto::ExactMath::run(
+                    sub {
+                        return 0 unless eval {
+                            $a = $json->decode($left);
+                            $b = $json->decode($right);
+                            1;
+                        };
+                        return _json_equal_value( $a, $b ) ? 1 : 0;
+                    }
+                );
             }
         );
         die 'SQLite JSON function registration failed' unless $registered;
         1;
     };
     return $self->{_sqlite_json_available} = $available ? 1 : 0;
+}
+
+# jsonb-style equality of two decoded documents: the same object keys, the
+# same array members in order, and equal scalars of the same JSON type, with
+# numbers compared by exact value (1.0 equals 1, as in jsonb). Both documents
+# are decoded with allow_bignum, so 0.30000000000000004 does not equal 0.3 and
+# 18446744073709551616 (a number) does not equal "18446744073709551616" (a
+# string), as they did when both were read through Perl floats and strings.
+sub _json_equal_value {
+    my ( $left, $right ) = @_;
+    my ( $left_type, $right_type ) = ( ref($left), ref($right) );
+    if ( $left_type eq 'HASH' || $right_type eq 'HASH' ) {
+        return 0
+          unless $left_type eq 'HASH'
+          && $right_type eq 'HASH'
+          && keys(%$left) == keys(%$right);
+        for my $key ( keys %$left ) {
+            return 0
+              unless exists( $right->{$key} )
+              && _json_equal_value( $left->{$key}, $right->{$key} );
+        }
+        return 1;
+    }
+    if ( $left_type eq 'ARRAY' || $right_type eq 'ARRAY' ) {
+        return 0
+          unless $left_type eq 'ARRAY'
+          && $right_type eq 'ARRAY'
+          && @$left == @$right;
+        for my $index ( 0 .. $#$left ) {
+            return 0
+              unless _json_equal_value( $left->[$index], $right->[$index] );
+        }
+        return 1;
+    }
+    return _json_contains_value( $left, $right, 1 );
 }
 
 # SQLite extracts JSON booleans as SQL integers. Structural containment must

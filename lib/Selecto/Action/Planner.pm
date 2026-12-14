@@ -18,6 +18,7 @@ use Selecto::Write::ConflictTarget ();
 use Selecto::Write::Expression     ();
 use Selecto::WriteRules            ();
 use Selecto::DataRules             ();
+use Selecto::ExactMath             ();
 use Selecto::Action::Grant         ();
 use Hash::Util::FieldHash          qw(fieldhash);
 
@@ -1153,8 +1154,15 @@ sub _integer_target {
             $value->isa('Math::BigFloat')
           ? $SAFE_INTEGER
           : '9223372036854775808';
-        $text = $value->as_int->bstr
-          if $value->is_int && $value->bacmp($limit) <= 0;
+        # The limit is objectified by Math::BigInt, so the host's rounding
+        # settings would otherwise round it (and admit a larger value).
+        $text = Selecto::ExactMath::run(
+            sub {
+                return $value->is_int && $value->bacmp($limit) <= 0
+                  ? $value->as_int->bstr
+                  : undef;
+            }
+        );
     }
     elsif ( defined($value) && !ref($value) && !JSON::PP::is_bool($value) ) {
 

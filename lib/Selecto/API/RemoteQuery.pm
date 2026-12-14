@@ -5,6 +5,7 @@ use JSON::PP                     ();
 use Cpanel::JSON::XS             ();
 use Scalar::Util                 qw(blessed refaddr);
 use Math::BigInt                 ();
+use Selecto::ExactMath           ();
 use Selecto::API                 ();
 use Selecto::API::EngineHandler  ();
 use Selecto::API::ResponsePolicy ();
@@ -809,7 +810,8 @@ sub _exceeds_js_safe_integer ($value) {
         return 1 if $len > 16;
         return $digits gt '9007199254740991' ? 1 : 0;
     }
-    return Math::BigInt->new($text)->babs->bcmp('9007199254740991') > 0
+    return Selecto::ExactMath::run(
+        sub { Math::BigInt->new($text)->babs->bcmp('9007199254740991') } ) > 0
       ? 1
       : 0;
 }

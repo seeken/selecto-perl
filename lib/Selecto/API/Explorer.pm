@@ -10,6 +10,7 @@ use Digest::SHA                   qw(sha256_hex);
 use JSON::PP                      ();
 use List::Util                    qw(max);
 use Math::BigFloat                ();
+use Selecto::ExactMath            ();
 use Scalar::Util                  qw(blessed);
 use Selecto::API                  ();
 use Selecto::Telemetry            ();
@@ -1885,7 +1886,7 @@ sub _axis_plan ( $plan, $kept ) {
 
 sub _pivot_value_key ( $axis, $value ) {
     return 'null' unless defined $value;
-    return Math::BigFloat->new("$value")->bstr if $NUMERIC{ $axis->{type} };
+    return Selecto::ExactMath->decimal_text($value) if $NUMERIC{ $axis->{type} };
 
     # SQL bindings and grouped wire values can spell the same timestamp
     # differently. Compare typed wire identity without changing either output.
@@ -3062,7 +3063,9 @@ sub _compare_value ( $x, $y, $type ) {
       unless defined($x) && defined($y);
     return ( $x ? 1 : 0 ) <=> ( $y ? 1 : 0 ) if $type eq 'boolean';
     if ( $NUMERIC{$type} ) {
-        return Math::BigFloat->new("$x")->bcmp( Math::BigFloat->new("$y") );
+        return Selecto::ExactMath::run(
+            sub { Math::BigFloat->new("$x")->bcmp( Math::BigFloat->new("$y") ) }
+        );
     }
     return "$x" cmp "$y";
 }
@@ -3308,12 +3311,14 @@ sub _wire ( $value, $type, $timezone = undef ) {
         return $text
           if $text =~ /\A-?[0-9]+\z/
           && length( $text =~ s/-//r ) > 15
-          && Math::BigInt->new($text)->babs->bcmp('9007199254740991') > 0;
+          && Selecto::ExactMath::run(
+            sub { Math::BigInt->new($text)->babs->bcmp('9007199254740991') } )
+          > 0;
         return 0 + $text;
     }
     if ( $type eq 'decimal' ) {
         my $text = "$value";
-        $text = Math::BigFloat->new($text)->bstr if $text =~ /e/i;
+        $text = Selecto::ExactMath->decimal_text($text) if $text =~ /e/i;
         return $text;
     }
     if ( $type eq 'boolean' ) {

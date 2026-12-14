@@ -1,6 +1,38 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - PostgreSQL canonical values: a real or double precision cell (a binary
+      double from DBD::Pg) is now the shortest decimal string that reads
+      back as the same double, so no bit is lost: 0.30000000000000004 rather
+      than 0.3, 9.007199254740992e+15 rather than 9.00719925474099e+15.
+      Every value Perl's own 15-digit string already wrote exactly is
+      unchanged (1.5, 1e+20, 0.1, Inf, 0 for -0); driver text and numeric
+      cells are untouched.
+    - Exact numbers no longer follow the host's Math::BigInt, Math::BigFloat
+      or Math::BigRat class settings. A host's accuracy or precision (or
+      bignum's upgrade and downgrade, or the NaN traps) rounded or retyped
+      what Selecto parsed: with Math::BigInt->accuracy(5) a signed 64-bit
+      bound 9223372036854775807 read as 9223400000000000000, and with a
+      Math::BigFloat downgrade as well a field validator admitted
+      9223372036854775806 against >= 9223372036854775807. The new
+      Selecto::ExactMath clears those settings (with local, so the host's
+      come back) around every Math::Big* number Selecto builds: rule
+      numbers, field validators and rules, write rules and policies,
+      document integers, row revision tokens, epoch bounds, action integer
+      targets, API scalars, and the allow_bignum JSON decoders.
+    - JSON containment and equality: MySQL and MariaDB decode a containment
+      needle with Cpanel::JSON::XS allow_bignum rather than JSON::PP's,
+      which read a 20-character integer beyond 64 bits
+      (18446744073709551616) as a float. SQLite's JSON equality decodes both
+      documents with allow_bignum and compares them structurally with exact
+      numbers, so 0.30000000000000004 no longer equals 0.3, nor a wide
+      number its string (1.0 still equals 1, as in jsonb).
+    - Selecto::RuleTest->compile no longer stringifies the caller's operands
+      in place (its small-integer fast paths now read a private copy), and
+      the compiled XS rules copy a numeric string the same way. The cached
+      string slot made a delivered native integer bound read as text
+      afterwards: FieldValidators handed it back as a string and
+      t/write_field_validators.t failed in XS and pure-Perl modes.
     - Streaming CSV and TSV: Selecto::API::ResultFormatter->stream_delimited
       writes a {columns, rows} result to a sink (a code reference, a scalar
       reference or a filehandle): the header line and the first row in its

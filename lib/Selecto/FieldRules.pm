@@ -6,6 +6,7 @@ use warnings;
 use JSON::PP              ();
 use Selecto::DataRules    ();
 use Selecto::RuleTest     ();
+use Selecto::ExactMath    ();
 use Selecto::Limits       ();
 use Selecto::Error        ();
 use Hash::Util::FieldHash qw(fieldhash);
@@ -135,7 +136,8 @@ sub test {
                   unless defined($n)
                   && $n->is_int
                   && !$n->is_neg
-                  && $n->bcmp('9007199254740991') <= 0;
+                  && $n->bcmp( Selecto::ExactMath->rational('9007199254740991') )
+                  <= 0;
                 $test->{$key} = 0 + $n->bstr;
             }
         }

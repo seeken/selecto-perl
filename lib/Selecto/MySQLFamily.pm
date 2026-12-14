@@ -7,6 +7,8 @@ use Selecto::Identifier           ();
 use Selecto::QueryEnforcement     ();
 use Selecto::Write                ();
 use JSON::PP                      ();
+use Cpanel::JSON::XS              ();
+use Selecto::ExactMath            ();
 use Selecto::Expression           ();
 use Selecto::InsertAdmission      ();
 use Selecto::SQL::RollupEmulation ();
@@ -2886,8 +2888,16 @@ sub _compile_json_contains {
         'JSON containment needle must be bound by the compiler' )
       unless ref($params) eq 'ARRAY' && @$params;
     my $encoded = pop @$params;
-    my $needle =
-      JSON::PP->new->allow_nonref(1)->allow_bignum(1)->decode($encoded);
+    # Every number in the needle is exact: integers beyond 64 bits as
+    # Math::BigInt, decimals as Math::BigFloat (JSON::PP's allow_bignum reads a
+    # 20-character integer such as 18446744073709551616 as a float), built
+    # without the host's Math::BigInt/BigFloat rounding settings.
+    my $needle = Selecto::ExactMath::run(
+        sub {
+            Cpanel::JSON::XS->new->allow_nonref(1)->allow_bignum(1)
+              ->decode($encoded);
+        }
+    );
     $self->_repeatable_sql($field_sql);
     local $self->{_selecto_json_depth} = 0;
     return

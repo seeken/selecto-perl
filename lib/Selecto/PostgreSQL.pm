@@ -3,6 +3,7 @@ package Selecto::PostgreSQL;
 use Selecto::DieScope ();
 use Mojo::Base 'Selecto::SQL';
 use Hash::Util::FieldHash ();
+use B                     ();
 use JSON::PP              ();
 use Mojo::JSON            ();
 use Scalar::Util          qw(blessed refaddr);
@@ -2357,7 +2358,8 @@ sub _decode {
     return ( $value eq 't' || "$value" eq '1' ) ? 1 : 0 if $type eq 'bool';
     return int($value)
       if $type =~ /\A(?:int2|int4|int8)\z/ && "$value" =~ /\A-?\d+\z/;
-    if ( $type =~ /\A(?:numeric|float4|float8)\z/ ) {
+    return _float_text($value) if $type eq 'float4' || $type eq 'float8';
+    if ( $type eq 'numeric' ) {
         my $normalized = "$value";
         $normalized =~ s/(\.\d*?)0+\z/$1/;
         $normalized =~ s/\.\z//;
@@ -2389,6 +2391,62 @@ sub _require_iso_dates {
         { reason => 'date_style' }
     ) unless "$value" =~ /\A\d{4,}-/;
     return 1;
+}
+
+# The canonical text of a real or double precision cell. DBD::Pg 3 fetches
+# both as binary doubles (strtod of the server text), and Perl's own "$value"
+# keeps only 15 significant digits, which silently rounded a double such as
+# 0.30000000000000004 to 0.3 or 2**53 to 9.00719925474099e+15.
+# A value made as a number is written as the shortest decimal that reads back
+# as the same double: Perl's own 15-digit text whenever that round-trips
+# (every value it already wrote exactly is unchanged), else 16 or 17 digits,
+# in exponent form from 1e15 as Perl and PostgreSQL write it. Text (another
+# handle's value, or a string the host passed) is the driver's and is only
+# trimmed, as before. -0 is 0; NaN and the infinities are Perl's NaN, Inf and
+# -Inf.
+sub _float_text {
+    my ($value) = @_;
+    if ( _float_number($value) ) {
+        my $text = "$value";
+        return $text eq '-0' ? '0' : $text
+          if _round_trips( $text, $value ) || $value != $value;
+        for my $digits ( 16, 17 ) {
+            $text = sprintf( '%.*g', $digits, $value );
+            next unless _round_trips( $text, $value );
+            if ( abs($value) >= 1e15 && $text !~ /e/ ) {
+                my ( $mantissa, $exponent ) =
+                  split /e/, sprintf( '%.*e', $digits - 1, $value );
+                $mantissa =~ s/\.?0+\z// if $mantissa =~ /\./;
+                $text = "${mantissa}e$exponent";
+            }
+            return $text;
+        }
+    }
+    my $normalized = "$value";
+    $normalized =~ s/(\.\d*?)0+\z/$1/;
+    $normalized =~ s/\.\z//;
+    return $normalized eq '-0' ? '0' : $normalized;
+}
+
+# Whether decimal text reads back as the double. It reads a private copy, so
+# the text returned stays a pure string (JSON encodes it as one).
+sub _round_trips {
+    my ($text) = @_;
+    return $text == $_[1];
+}
+
+# A scalar made as a binary number (not text the host or driver passed). Perl
+# before 5.36 cannot tell a number from its cached text, so it reads the
+# flags: a numeric slot and no public string slot.
+sub _float_number {
+    BEGIN {
+        warnings->unimport('experimental::builtin') if CREATED_AS_NUMBER;
+    }
+    return 0 if ref $_[0];
+    return _created_as_number( $_[0] ) if CREATED_AS_NUMBER;
+    my $flags = B::svref_2object( \$_[0] )->FLAGS;
+    return ( $flags & ( B::SVf_NOK() | B::SVf_IOK() ) )
+      && !( $flags & B::SVf_POK() ) ? 1 : 0;
 }
 
 # Column-wise _decode: the type branch is chosen once per column rather than
@@ -2448,7 +2506,12 @@ sub _decode_rows {
                   || $value =~ /\A-?\d+\z/;
             }
         }
-        elsif ( $type eq 'numeric' || $type eq 'float4' || $type eq 'float8' ) {
+        elsif ( $type eq 'float4' || $type eq 'float8' ) {
+            for my $row (@$rows) {
+                $row->[$i] = _float_text( $row->[$i] ) if defined $row->[$i];
+            }
+        }
+        elsif ( $type eq 'numeric' ) {
             for my $row (@$rows) {
                 next unless defined( my $value = $row->[$i] );
                 my $normalized = "$value";
@@ -3167,9 +3230,15 @@ trailing point, and C<-0> as C<0> (C<10.500> is C<10.5>, C<7152.00> is
 C<7152>; C<NaN> and the infinities are unchanged).
 
 =item * C<real>, C<double precision>: DBD::Pg returns Perl numbers; the
-canonical value is their Perl string, with the same trimming (C<1.5>,
-C<10000000000> for C<1e+10>, C<0.3> for C<0.30000000000000004>, C<Inf>), so
-it encodes as a JSON string.
+canonical value is the shortest decimal string that reads back as the same
+double, so no bit of the value is lost: Perl's own 15-digit string when that
+is exact (C<1.5>, C<10000000000> for C<1e+10>, C<1e+20>, C<0.1>, C<Inf>,
+C<NaN>, C<0> for C<-0>), otherwise 16 or 17 significant digits, in exponent
+form from C<1e+15> (C<0.30000000000000004>, C<9.007199254740992e+15>,
+C<1.7976931348623157e+308>). It encodes as a JSON string. Before 0.6.0 the value
+was always Perl's 15-digit string (C<0.3> for C<0.30000000000000004>). Text a
+handle returns instead of a number is the driver's text with the C<numeric>
+trimming.
 
 =item * C<timestamp>, C<timestamptz>: the ISO form in the session
 C<TimeZone>, with C<T> between date and time, the fraction without trailing

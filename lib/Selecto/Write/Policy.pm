@@ -7,6 +7,7 @@ no overloading;
 use Scalar::Util                   qw(blessed reftype);
 use JSON::PP                       ();
 use Math::BigRat ();
+use Selecto::ExactMath ();
 use Selecto::Error                 ();
 use Selecto::Domain::QueryContract ();
 use Selecto::Expression            ();
@@ -238,7 +239,7 @@ sub collection {
                 if (defined($value) && $type =~ /\A(?:integer|decimal|number|float)\z/) {
                     _fail('required_data_rule_pending', 'unique numeric value must be exact')
                         if ref($value) || length("$value") > 4096 || "$value" !~ /\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?\z/;
-                    $value = Math::BigRat->new("$value")->bstr;
+                    $value = Selecto::ExactMath->rational($value)->bstr;
                 } elsif (defined($value) && $type eq 'boolean') {
                     $value = JSON::PP::is_bool($value) ? ($$value ? '1' : '0') : "$value";
                     _fail('required_data_rule_pending', 'unique boolean value must be known') unless $value =~ /\A[01]\z/;

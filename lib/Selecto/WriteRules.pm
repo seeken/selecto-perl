@@ -8,6 +8,7 @@ use JSON::PP                        ();
 use Cpanel::JSON::XS                ();
 use Math::BigInt                    ();
 use Math::BigFloat                  ();
+use Selecto::ExactMath              ();
 use B                               ();
 use Selecto::InsertAdmission        ();
 use Selecto::Error                  ();
@@ -592,7 +593,8 @@ sub _typed_subject {
               && "$value" =~ /\A[+-]?[0-9]+\z/
               && length("$value") <=
               $engine->limits->get('max_rule_numeric_digits') + 1;
-            my $canonical = Math::BigInt->new("$value")->bstr;
+            my $canonical = Selecto::ExactMath::run(
+                sub { Math::BigInt->new("$value")->bstr } );
             Selecto::InsertAdmission::_value( 'integer', $canonical, $field );
             $value = 0 + $canonical;
         }
@@ -605,7 +607,7 @@ sub _typed_subject {
               $engine->limits->get('max_rule_numeric_digits') + 2
               && (!defined($1)
                 || abs($1) <= $engine->limits->get('max_rule_numeric_digits') );
-            $value = Math::BigFloat->new("$value")->bstr;
+            $value = Selecto::ExactMath->decimal_text($value);
             if ( $engine->adapter->name eq 'sqlite' ) {
                 my ($stored) = $engine->adapter->dbh->selectrow_array(
                     'SELECT CAST(? AS NUMERIC)',
@@ -882,7 +884,11 @@ sub _key {
                 if ( ( $domain->fields->{$_} // '' ) eq 'integer' ) {
                     _pending('collection identity must retain exact integers')
                       unless "$value" =~ /\A[+-]?[0-9]+\z/;
-                    +{ integer => Math::BigInt->new("$value")->bstr };
+                    +{
+                        integer => Selecto::ExactMath::run(
+                            sub { Math::BigInt->new("$value")->bstr }
+                        )
+                    };
                 }
                 else { +{ string => "$value" } }
             } @$fields
