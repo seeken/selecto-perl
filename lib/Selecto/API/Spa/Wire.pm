@@ -185,6 +185,10 @@ sub validate_state ($class, $spa, $entry, $body) {
             $class->refuse(422, 'invalid_query', 'Invalid field label.') if exists($config->{alias}) && !$spa->_valid_label($config->{alias});
         }
     }
+    if (exists($s->{graph}) && defined($s->{graph})) {
+        require Selecto::API::Spa::Graph;
+        Selecto::API::Spa::Graph->validate($s, $spa->limits->{max_graph_series});
+    }
 }
 
 sub color ($class, $body, $response) {
@@ -287,6 +291,12 @@ sub validate_fields ($class, $spa, $entry, $body) {
             push @ids, map { ref($_) eq 'HASH' ? $_->{field} : () } @{$s->{$key}} if ref($s->{$key}) eq 'ARRAY';
         }
         push @ids, keys %{$s->{$_}} for grep { ref($s->{$_}) eq 'HASH' } qw(fieldConfigs groupConfigs);
+        if (ref($s->{graph}) eq 'HASH') {
+            for my $key (qw(seriesGroup series colorBy patternBy)) {
+                push @ids, $s->{graph}{$key}
+                  if exists($s->{graph}{$key}) && defined($s->{graph}{$key}) && !ref($s->{graph}{$key});
+            }
+        }
     }
     my $walk;
     $walk = sub ($group, $depth) {

@@ -38,9 +38,10 @@ my %DEFAULT_LIMITS = (
     filter_depth => 3,
     in_values    => 100,
     text         => 255,
-    page_number  => 10_000,
-    page_size    => 500,
-    groups       => 1000,
+    page_number      => 10_000,
+    page_size        => 500,
+    groups           => 1000,
+    max_graph_series => 12,
 );
 my %FORMATS = map { $_ => 1 } qw(number plain percent date_short date_medium date_long
   datetime_short datetime_medium time_short time_medium yes_no);
@@ -291,7 +292,7 @@ sub _query ($self, $body, $context, $options) {
       : $self->_aggregate( $domain, $run, $body->{view}, $state, $orders, $page_info );
     if ($body->{view} eq 'graph') {
         require Selecto::API::Spa::Graph;
-        Selecto::API::Spa::Graph->shape($domain, $body, $result);
+        Selecto::API::Spa::Graph->shape($domain, $body, $result, $limits->{max_graph_series});
     }
     Selecto::API::Spa::Wire->color($body, $result);
     return $result;
@@ -483,12 +484,23 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
       if grep { $ids{ $_->{id} }++ || $fields->{ $_->{id} } } @aggregates;
     _invalid('Choose a group or an aggregate') unless @$group_by || @aggregates;
 
-    # Explorers carry the Detail sort into these views; ignore entries that
-    # name neither a group field nor an aggregate.
-    my @sorts = grep {
-        my $f = $_->{field};
-        _is_string($f) && ( ( grep { $_ eq $f } @$group_by ) || $ids{$f} )
-    } @$orders;
+    # Explorers carry the Detail sort into these views. Match a group field,
+    # an aggregate id/alias, or an underlying sortable measure field (resolved
+    # to its matching aggregate column); ignore unrelated Detail sorts.
+    my %group_set = map { $_ => 1 } @$group_by;
+    my @sorts;
+    for my $order (@$orders) {
+        my $f = $order->{field};
+        next unless _is_string($f);
+        if ( $group_set{$f} || $ids{$f} ) {
+            push @sorts, $order;
+        }
+        elsif ( my ($matched) = grep { $_->{field}{id} eq $f } @aggregates ) {
+            _invalid('Invalid order')
+              unless $known->($f) && _allows( $fields->{$f}, 'sortable' );
+            push @sorts, { %$order, field => $matched->{id} };
+        }
+    }
     my %types = (
         ( map { $_ => $state->{groupConfigs}{$_}{format} ? 'text' : $fields->{$_}{type} } @$group_by ),
         ( map { $_->{id} => $_->{type} } @aggregates )
@@ -903,7 +915,7 @@ Limits are fixed after construction; the accessor returns a defensive copy.
 Rebuild the API to change them. Overrides for the request limits: C<selected> (5), C<columns> (20), C<alias>
 (80), C<order_by> (6), C<group_by> (3), C<aggregates> (8), C<filter_rules>
 (50), C<filter_depth> (3), C<in_values> (100), C<text> (255), C<page_number>
-(10000), C<page_size> (500) and C<groups> (1000).
+(10000), C<page_size> (500), C<groups> (1000) and C<max_graph_series> (12).
 
 =item base_path
 
