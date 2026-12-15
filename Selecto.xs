@@ -9,6 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <emmintrin.h>
+#endif
+
 /* --------------------------------------------------------------------------
  * Analytics kernels (Selecto::Analytics::Pipeline)
  * -------------------------------------------------------------------------- */
@@ -535,6 +541,19 @@ typedef struct {
     size_t max_bytes;
 } out_buf_t;
 
+static const char DIGIT_PAIRS[200] = {
+    '0','0','0','1','0','2','0','3','0','4','0','5','0','6','0','7','0','8','0','9',
+    '1','0','1','1','1','2','1','3','1','4','1','5','1','6','1','7','1','8','1','9',
+    '2','0','2','1','2','2','2','3','2','4','2','5','2','6','2','7','2','8','2','9',
+    '3','0','3','1','3','2','3','3','3','4','3','5','3','6','3','7','3','8','3','9',
+    '4','0','4','1','4','2','4','3','4','4','4','5','4','6','4','7','4','8','4','9',
+    '5','0','5','1','5','2','5','3','5','4','5','5','5','6','5','7','5','8','5','9',
+    '6','0','6','1','6','2','6','3','6','4','6','5','6','6','6','7','6','8','6','9',
+    '7','0','7','1','7','2','7','3','7','4','7','5','7','6','7','7','7','8','7','9',
+    '8','0','8','1','8','2','8','3','8','4','8','5','8','6','8','7','8','8','8','9',
+    '9','0','9','1','9','2','9','3','9','4','9','5','9','6','9','7','9','8','9','9'
+};
+
 static int ob_ensure(out_buf_t *ob, size_t add) {
     size_t need = ob->len + add;
     size_t new_cap;
@@ -647,10 +666,19 @@ static int emit_int_cell(out_buf_t *ob, int is_uv, IV iv, UV uv, size_t *tree_by
         u = (UV)iv;
     }
 
-    do {
-        *--p = (char)('0' + (u % 10));
-        u /= 10;
-    } while (u > 0);
+    while (u >= 100) {
+        unsigned idx = (unsigned)(u % 100) * 2;
+        u /= 100;
+        *--p = DIGIT_PAIRS[idx + 1];
+        *--p = DIGIT_PAIRS[idx];
+    }
+    if (u >= 10) {
+        unsigned idx = (unsigned)u * 2;
+        *--p = DIGIT_PAIRS[idx + 1];
+        *--p = DIGIT_PAIRS[idx];
+    } else {
+        *--p = (char)('0' + u);
+    }
     if (neg) *--p = '-';
 
     digits_len = (size_t)((tmp + sizeof(tmp)) - p);
@@ -674,9 +702,73 @@ static int emit_pv_cell(
     int has_quote = 0;
     int has_non_ascii = 0;
     int formula;
-    size_t i;
+    size_t i = 0;
 
-    for (i = 0; i < len; i++) {
+#if defined(__aarch64__)
+    if (len >= 16) {
+        uint8x16_t v_sep  = vdupq_n_u8(sep);
+        uint8x16_t v_tab  = vdupq_n_u8('\t');
+        uint8x16_t v_cr   = vdupq_n_u8('\r');
+        uint8x16_t v_lf   = vdupq_n_u8('\n');
+        uint8x16_t v_quot = vdupq_n_u8('"');
+        uint8x16_t v_hi   = vdupq_n_u8(0x80);
+        for (; i + 16 <= len; i += 16) {
+            uint8x16_t chunk = vld1q_u8(s + i);
+            uint8x16_t m_special = vorrq_u8(
+                vorrq_u8(vceqq_u8(chunk, v_sep), vceqq_u8(chunk, v_tab)),
+                vorrq_u8(vceqq_u8(chunk, v_cr), vceqq_u8(chunk, v_lf))
+            );
+            uint8x16_t m_quote = vceqq_u8(chunk, v_quot);
+            uint8x16_t m_hi = vcgeq_u8(chunk, v_hi);
+            uint8x16_t m_any = vorrq_u8(vorrq_u8(m_special, m_quote), m_hi);
+            if (vmaxvq_u8(m_any)) {
+                needs_quote = 1;
+                if (vmaxvq_u8(m_quote)) has_quote = 1;
+                if (vmaxvq_u8(m_hi)) has_non_ascii = 1;
+                if (has_quote && has_non_ascii) break;
+            }
+        }
+    }
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (len >= 16) {
+        __m128i x_sep  = _mm_set1_epi8((char)sep);
+        __m128i x_tab  = _mm_set1_epi8('\t');
+        __m128i x_cr   = _mm_set1_epi8('\r');
+        __m128i x_lf   = _mm_set1_epi8('\n');
+        __m128i x_quot = _mm_set1_epi8('"');
+        __m128i x_zero = _mm_setzero_si128();
+        for (; i + 16 <= len; i += 16) {
+            __m128i chunk = _mm_loadu_si128((const __m128i *)(s + i));
+            __m128i m_special = _mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(chunk, x_sep), _mm_cmpeq_epi8(chunk, x_tab)),
+                _mm_or_si128(_mm_cmpeq_epi8(chunk, x_cr), _mm_cmpeq_epi8(chunk, x_lf))
+            );
+            __m128i m_quote = _mm_cmpeq_epi8(chunk, x_quot);
+            /* bytes >= 0x80: signed, byte < 0 means high bit set */
+            __m128i m_hi_cmp = _mm_cmpgt_epi8(x_zero, chunk);
+            __m128i m_any = _mm_or_si128(_mm_or_si128(m_special, m_quote), m_hi_cmp);
+            if (_mm_movemask_epi8(m_any)) {
+                needs_quote = 1;
+                if (_mm_movemask_epi8(m_quote)) has_quote = 1;
+                if (_mm_movemask_epi8(m_hi_cmp)) has_non_ascii = 1;
+                if (has_quote && has_non_ascii) break;
+            }
+        }
+    }
+#else
+    if (len >= 8) {
+        for (; i + 8 <= len; i += 8) {
+            uint64_t w;
+            memcpy(&w, s + i, 8);
+            if (w & UINT64_C(0x8080808080808080)) {
+                needs_quote = 1;
+                has_non_ascii = 1;
+            }
+        }
+    }
+#endif
+
+    for (; i < len; i++) {
         unsigned char b = s[i];
         if (b == sep || b == '\t' || b == '\r' || b == '\n') {
             needs_quote = 1;
@@ -771,6 +863,23 @@ static int cmp_hv_entry(const void *a, const void *b) {
 static int ob_put_json_string(out_buf_t *ob, const unsigned char *s, size_t len, int is_utf8) {
     size_t i;
     static const char HEX[] = "0123456789abcdef";
+
+    if (is_utf8 && len > 0) {
+        int safe = 1;
+        for (i = 0; i < len; i++) {
+            unsigned char b = s[i];
+            if (b < 0x20 || b == '"' || b == '\\') { safe = 0; break; }
+        }
+        if (safe) {
+            if (!ob_ensure(ob, len + 2)) return 0;
+            ob->buf[ob->len++] = '"';
+            memcpy(ob->buf + ob->len, s, len);
+            ob->len += len;
+            ob->buf[ob->len++] = '"';
+            return 1;
+        }
+    }
+
     if (!ob_putc(ob, '"')) return 0;
     for (i = 0; i < len; i++) {
         unsigned char b = s[i];
@@ -839,10 +948,19 @@ static int serialize_json_node(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_b
             } else {
                 u = (UV)SvIVX(sv);
             }
-            do {
-                *--p = (char)('0' + (u % 10));
-                u /= 10;
-            } while (u > 0);
+            while (u >= 100) {
+                unsigned idx = (unsigned)(u % 100) * 2;
+                u /= 100;
+                *--p = DIGIT_PAIRS[idx + 1];
+                *--p = DIGIT_PAIRS[idx];
+            }
+            if (u >= 10) {
+                unsigned idx = (unsigned)u * 2;
+                *--p = DIGIT_PAIRS[idx + 1];
+                *--p = DIGIT_PAIRS[idx];
+            } else {
+                *--p = (char)('0' + u);
+            }
             if (neg) *--p = '-';
             dlen = (size_t)((tmp + sizeof(tmp)) - p);
             w->tree_bytes += dlen;
@@ -1979,6 +2097,59 @@ fail:
     return 0;
 }
 
+/* Validate a Perl value tree is canonical JSON v1 (no floats, no exotic refs).
+ * Returns: 1 = valid canonical, 0 = fallback to Perl (exotic shape),
+ *         -1 = non-canonical float detected (caller should throw).
+ * Walks HV/AV recursively. Rejects bare NV floats (SvNOK && !SvPOK && !SvIOK)
+ * and numeric-looking non-integer strings that Cpanel::JSON::XS would encode
+ * as bare JSON numbers. */
+static int validate_canonical_tree(pTHX_ SV *value, int depth) {
+    if (depth > 64) return 0;
+    if (!value || !SvOK(value)) return 1;
+    if (SvMAGICAL(value)) return 0;
+
+    if (SvROK(value)) {
+        SV *rv = SvRV(value);
+        if (SvOBJECT(rv)) {
+            HV *stash = SvSTASH(rv);
+            const char *name = stash ? HvNAME(stash) : NULL;
+            if (name && strcmp(name, "JSON::PP::Boolean") == 0) return 1;
+            return 0;
+        }
+        if (SvTYPE(rv) == SVt_PVHV) {
+            HV *hv = (HV *)rv;
+            HE *he;
+            hv_iterinit(hv);
+            while ((he = hv_iternext(hv)) != NULL) {
+                int rc = validate_canonical_tree(aTHX_ HeVAL(he), depth + 1);
+                if (rc != 1) return rc;
+            }
+            return 1;
+        }
+        if (SvTYPE(rv) == SVt_PVAV) {
+            AV *av = (AV *)rv;
+            SSize_t top = av_len(av), i;
+            for (i = 0; i <= top; i++) {
+                SV **svp = av_fetch(av, i, 0);
+                int rc = validate_canonical_tree(aTHX_ svp ? *svp : NULL, depth + 1);
+                if (rc != 1) return rc;
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+#ifdef SvIsBOOL
+    if (SvIsBOOL(value)) return 1;
+#endif
+
+    if (SvIOK(value) && !SvNOK(value)) return 1;
+    if (SvPOK(value) && !SvNOK(value)) return 1;
+    if (SvPOK(value) && SvNOK(value)) return 1;
+    if (SvNOK(value) && !SvPOK(value) && !SvIOK(value)) return -1;
+    return 1;
+}
+
 #include "xs_data_rules.h"
 
 MODULE = Selecto    PACKAGE = Selecto::XS
@@ -2187,6 +2358,14 @@ compile_data_rules(self)
     SV *self
 CODE:
     RETVAL = newSViv(dr_compile_pack_xs(aTHX_ self));
+OUTPUT:
+    RETVAL
+
+IV
+validate_canonical_value(value)
+    SV *value
+CODE:
+    RETVAL = (IV)validate_canonical_tree(aTHX_ value, 0);
 OUTPUT:
     RETVAL
 

@@ -14,11 +14,14 @@ use Selecto::Limits               ();
 use Selecto::Domain               ();
 use Selecto::Error                ();
 use Selecto::Telemetry            ();
+use Selecto::XS                   ();
 
 our $CANONICAL_JSON       = 'selecto.canonical-json.v1';
 our $DEFAULT_PATH         = '/api/v1/selecto';
 our $JSON_CONTENT_TYPE    = 'application/json; charset=utf-8';
 our $OPENAPI_CONTENT_TYPE = 'application/vnd.oai.openapi+json;version=3.1';
+
+my $_JSON_SCALAR = Cpanel::JSON::XS->new->allow_nonref(1);
 
 has [qw(domain base_path telemetry)];
 
@@ -517,6 +520,22 @@ sub canonical_json ($value) {
 
 sub _validate_canonical_value ( $value, $path ) {
     return unless defined $value;
+
+    # XS fast path: walk the entire tree in C, detecting bare NV floats
+    # without JSON encoding. Returns 1 (valid), 0 (exotic shape, fall through
+    # to Perl), or -1 (bare float detected — Perl finds the exact path).
+    if ( $path eq '$' && Selecto::XS::available() ) {
+        my $rc = Selecto::XS::validate_canonical_value($value);
+        return if $rc == 1;
+        if ( $rc == -1 && !ref($value) ) {
+            Selecto::Error->throw(
+                'non_canonical_value',
+                'floats are outside Selecto Canonical JSON v1',
+                { path => $path },
+            );
+        }
+    }
+
     if ( blessed($value) ) {
         return if JSON::PP::is_bool($value);
         Selecto::Error->throw(
@@ -547,7 +566,9 @@ sub _validate_canonical_value ( $value, $path ) {
     # intentional JSON string type (notably exact NUMERIC/DECIMAL values from
     # DBI adapters). Use JSON::PP's scalar typing decision before rejecting a
     # native non-integer number from Canonical JSON v1.
-    my $encoded_scalar = Cpanel::JSON::XS->new->allow_nonref(1)->encode($value);
+    # IMPORTANT: encode FIRST — stringification sets SVp_POK, which changes
+    # how Cpanel::JSON::XS encodes the value.
+    my $encoded_scalar = $_JSON_SCALAR->encode($value);
     if (   $encoded_scalar !~ /\A"/
         && looks_like_number($value)
         && "$value" !~ /\A-?(?:0|[1-9][0-9]*)\z/ )

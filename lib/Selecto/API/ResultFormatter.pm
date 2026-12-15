@@ -579,15 +579,13 @@ sub _flat_value ($value) {
 
 sub _native_number ($value) {
     return 0 if ref($value) || !looks_like_number($value);
-    my $encoded =
-      Cpanel::JSON::XS->new->allow_nonref(1)->utf8(0)->encode($value);
+    my $encoded = $CELL_JSON->encode($value);
     return $encoded !~ /\A"/ ? 1 : 0;
 }
 
 sub _safe_xlsx_number ($value) {
     return 0 unless _native_number($value);
-    my $encoded =
-      Cpanel::JSON::XS->new->allow_nonref(1)->utf8(0)->encode($value);
+    my $encoded = $CELL_JSON->encode($value);
     if ( $encoded =~ /\A-?(?:0|[1-9][0-9]*)\z/ ) {
         my $digits = $encoded =~ s/\A-//r;
         my $limit  = '9007199254740991';
@@ -735,6 +733,89 @@ sub _chunk ( $self, $rows, $start, $target ) {
     }
     my $end = $start + $count;
     $end = @$rows if $end > @$rows;
+
+    my ( $columns, $separator, $quote ) = @{$self}{qw(columns separator quote)};
+    my $ncols = scalar @$columns;
+
+    # --- Fused fast path: inline check_tree + encoding in one pass ---
+    # For rows of plain scalars (the common case), this avoids per-row
+    # subroutine calls to check_tree, _row_values, _delimited_line, and
+    # _flat_value. On any exotic cell (ref/blessed), limit breach, or
+    # shape mismatch, we return whatever rows were already encoded and let
+    # the caller invoke _chunk again — which will fall to the slow path
+    # for the exotic row. This keeps error codes/messages 100% identical.
+    my $counts     = $budget->{counts};
+    my $node_key   = 'max_response_nodes';
+    my $byte_key   = 'max_response_bytes';
+    my $tb_key     = "tree_bytes:$byte_key";
+    my $max_nodes  = $limits->get($node_key);
+    my $max_tbytes = $limits->get($byte_key);
+    my $max_out    = $limits->get($byte_key);
+    my $cur_nodes  = $counts->{$node_key} // 0;
+    my $cur_tbytes = $counts->{$tb_key}   // 0;
+    my $cur_out    = $self->{bytes};
+
+    if ( $limits->get('max_response_depth') >= 2 ) {
+        my $output = '';
+        my $r      = $start;
+        FAST_ROW: while ( $r < $end ) {
+            my $row = $rows->[$r];
+            my $cells;
+            if ( ref($row) eq 'ARRAY' ) {
+                last FAST_ROW unless @$row == $ncols;
+                $cells = $row;
+            } elsif ( ref($row) eq 'HASH' ) {
+                $cells = [ @{$row}{@$columns} ];
+            } else {
+                last FAST_ROW;
+            }
+
+            my $pend_nodes = $cur_nodes + 1 + $ncols;
+            last FAST_ROW if $pend_nodes > $max_nodes;
+
+            my $pend_tbytes = $cur_tbytes;
+            my $line = '';
+            for my $ci ( 0 .. $#$cells ) {
+                $line .= $separator if $ci > 0;
+                my $v = $cells->[$ci];
+                if ( !defined $v ) {
+                    next;
+                }
+                last FAST_ROW if ref($v);
+
+                my $text = "$v";
+                $pend_tbytes += do { use bytes; length($text) };
+                last FAST_ROW if $pend_tbytes > $max_tbytes;
+
+                $text = "'$text" if $text =~ $FORMULA_LEAD;
+                if ( $text =~ $quote ) {
+                    $text =~ s/"/""/g;
+                    $text = "\"$text\"";
+                }
+                $line .= $text;
+            }
+            $line .= "\r\n";
+            $line = Encode::encode( 'UTF-8', $line );
+
+            my $projected = $cur_out + length($output) + length($line);
+            last FAST_ROW if $projected > $max_out;
+
+            $cur_nodes  = $pend_nodes;
+            $cur_tbytes = $pend_tbytes;
+            $output .= $line;
+            $r++;
+        }
+
+        if ( $r > $start ) {
+            $counts->{$node_key} = $cur_nodes;
+            $counts->{$tb_key}   = $cur_tbytes;
+            $self->{bytes} += length $output;
+            $self->{lines} += $r - $start;
+            return ( $output, $r >= $end ? $end : $r );
+        }
+    }
+
+    # --- Slow path: exact original logic (ref cells, exotic shapes) ---
     my @slice = @{$rows}[ $start .. $end - 1 ];
     $budget->check_tree(
         \@slice,
@@ -743,7 +824,6 @@ sub _chunk ( $self, $rows, $start, $target ) {
         depth        => 1,
         root_charged => 1
     );
-    my ( $columns, $separator, $quote ) = @{$self}{qw(columns separator quote)};
     my $output = '';
     for my $row (@slice) {
         my $line = Selecto::API::ResultFormatter::_delimited_line(

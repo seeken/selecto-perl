@@ -1855,6 +1855,79 @@ fail:
     return 0;
 }
 
+/* ---- Validate-in-place subject admission (no copy, for read-only eval) -- */
+
+static int dr_validate_plain_sv(pTHX_ SV *src, UV depth, UV *nodes, UV *bytes,
+                                UV max_nodes, UV max_depth, UV max_bytes,
+                                const void **ancestors) {
+    if (depth > max_depth || depth > 64) return 0;
+    if (!src || !SvOK(src)) return 1;
+    if (SvMAGICAL(src)) return 0;
+
+    if (SvROK(src)) {
+        SV *rv = SvRV(src);
+        UV a;
+        if (SvOBJECT(rv)) {
+            int bval = 0;
+            if (dr_check_blessed_bool(aTHX_ src, &bval) != 1) return 0;
+            *bytes += 1;
+            return *bytes <= max_bytes;
+        }
+        if (has_unsafe_container_magic(rv)) return 0;
+        for (a = 0; a < depth; a++) {
+            if (ancestors[a] == (const void *)rv) return 0;
+        }
+        ancestors[depth] = (const void *)rv;
+
+        if (SvTYPE(rv) == SVt_PVHV) {
+            HV *hv = (HV *)rv;
+            I32 nkeys = HvUSEDKEYS(hv);
+            HE *he;
+            if (nkeys < 0) return 0;
+            *nodes += (UV)nkeys;
+            if (*nodes > max_nodes) return 0;
+            hv_iterinit(hv);
+            while ((he = hv_iternext(hv)) != NULL) {
+                I32 klen = HeKLEN(he);
+                if (klen == HEf_SVKEY) return 0;
+                *bytes += (UV)klen;
+                if (*bytes > max_bytes) return 0;
+                if (!dr_validate_plain_sv(aTHX_ HeVAL(he), depth + 1,
+                        nodes, bytes, max_nodes, max_depth, max_bytes, ancestors))
+                    return 0;
+            }
+            return 1;
+        }
+        if (SvTYPE(rv) == SVt_PVAV) {
+            AV *av = (AV *)rv;
+            SSize_t top = av_len(av), i;
+            if (top >= 0) {
+                *nodes += (UV)(top + 1);
+                if (*nodes > max_nodes) return 0;
+            }
+            for (i = 0; i <= top; i++) {
+                SV **svp = av_fetch(av, i, 0);
+                if (!dr_validate_plain_sv(aTHX_ svp ? *svp : NULL, depth + 1,
+                        nodes, bytes, max_nodes, max_depth, max_bytes, ancestors))
+                    return 0;
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+    if (is_core_bool(src)) return 0;
+    if (SvPOK(src)) {
+        *bytes += (UV)SvCUR(src);
+        return *bytes <= max_bytes;
+    }
+    if (SvIOK(src)) {
+        *bytes += (UV)(SvIsUV(src) ? uv_digit_len(SvUVX(src)) : iv_digit_len(SvIVX(src)));
+        return *bytes <= max_bytes;
+    }
+    return 0;
+}
+
 /* ---- Single-pass subject copy + admission (copy_plain_fast) ------------- */
 
 typedef struct {
@@ -2253,7 +2326,45 @@ static int dr_apply_normalizer(
                 return 0;
             }
         } else if (op == DR_NORM_NFC) {
-            if (dr_has_non_ascii((const unsigned char *)buf, len)) return 2;
+            if (dr_has_non_ascii((const unsigned char *)buf, len)) {
+                /* Call Perl's Unicode::Normalize::NFC on this string instead
+                 * of bailing out of the entire C evaluation. The module is
+                 * always pre-loaded by Selecto::DataRules. */
+                dSP;
+                SV *in_sv, *out_sv;
+                const char *nfc_pv;
+                STRLEN nfc_len;
+                int nfc_count;
+
+                in_sv = sv_2mortal(newSVpvn(buf, len));
+                if (is_utf8) SvUTF8_on(in_sv);
+
+                ENTER; SAVETMPS;
+                PUSHMARK(SP);
+                XPUSHs(in_sv);
+                PUTBACK;
+                nfc_count = call_pv("Unicode::Normalize::NFC", G_SCALAR);
+                SPAGAIN;
+                if (nfc_count != 1) {
+                    POPs;
+                    PUTBACK; FREETMPS; LEAVE;
+                    return 2;
+                }
+                out_sv = POPs;
+                PUTBACK;
+                nfc_pv = SvPV(out_sv, nfc_len);
+                if (nfc_len > DR_MAX_TEXT_BYTES) {
+                    FREETMPS; LEAVE;
+                    return 2;
+                }
+                if (nfc_len != len || memcmp(buf, nfc_pv, len) != 0) {
+                    memcpy(buf, nfc_pv, nfc_len);
+                    len = nfc_len;
+                    is_utf8 = SvUTF8(out_sv) ? 1 : 0;
+                    mutated = 1;
+                }
+                FREETMPS; LEAVE;
+            }
         } else {
             return 2;
         }
@@ -2954,23 +3065,43 @@ static SV *dr_eval_rules_xs(
         if (b->n_norm_steps > 0) any_normalizer = 1;
     }
 
-    /* Step 1: Deep-copy & admit subject tree */
-    copy_st.nodes = 1;
-    copy_st.bytes = 0;
-    copy_st.max_nodes = max_nodes;
-    copy_st.max_depth = max_depth;
-    copy_st.max_bytes = max_bytes;
-    copy_st.bool_stash = NULL;
-    if (copy_st.nodes > copy_st.max_nodes) {
-        if (app != app_stack) free(app);
-        return &PL_sv_undef;
+    /* Step 1: Admit subject tree.
+     * When no normalizer will mutate (test_only, unavailable, or none
+     * declared): validate in place, evaluate against the original tree, then
+     * deep-copy once at the end for the result `values` key.
+     * When normalizers are present: deep-copy up front as before. */
+    if (!any_normalizer || test_only || unavailable) {
+        const void *val_ancestors[66];
+        UV val_nodes = 1, val_bytes = 0;
+        if (val_nodes > max_nodes) {
+            if (app != app_stack) free(app);
+            return &PL_sv_undef;
+        }
+        if (!dr_validate_plain_sv(aTHX_ subject_sv, 0, &val_nodes, &val_bytes,
+                max_nodes, max_depth, max_bytes, val_ancestors)) {
+            if (app != app_stack) free(app);
+            return &PL_sv_undef;
+        }
+        norm_hv = (HV *)SvRV(subject_sv);
+        norm_sv = NULL;
+    } else {
+        copy_st.nodes = 1;
+        copy_st.bytes = 0;
+        copy_st.max_nodes = max_nodes;
+        copy_st.max_depth = max_depth;
+        copy_st.max_bytes = max_bytes;
+        copy_st.bool_stash = NULL;
+        if (copy_st.nodes > copy_st.max_nodes) {
+            if (app != app_stack) free(app);
+            return &PL_sv_undef;
+        }
+        norm_sv = dr_copy_plain_sv(aTHX_ subject_sv, 0, &copy_st);
+        if (!norm_sv) {
+            if (app != app_stack) free(app);
+            return &PL_sv_undef;
+        }
+        norm_hv = (HV *)SvRV(norm_sv);
     }
-    norm_sv = dr_copy_plain_sv(aTHX_ subject_sv, 0, &copy_st);
-    if (!norm_sv) {
-        if (app != app_stack) free(app);
-        return &PL_sv_undef;
-    }
-    norm_hv = (HV *)SvRV(norm_sv);
 
     /* Step 2: Preflight every applicable binding before normalizers/conditions */
     ctx.max_digits = max_digits;
@@ -3080,6 +3211,20 @@ static SV *dr_eval_rules_xs(
     if (loc_done != loc_done_stack) free(loc_done);
     if (loc_fail != loc_fail_stack) free(loc_fail);
     if (app != app_stack) free(app);
+
+    /* When we validated in place (norm_sv == NULL), deep-copy the subject now
+     * for the result's `values` key — callers may mutate it. The copy is
+     * already admitted; limits were checked by dr_validate_plain_sv above. */
+    if (!norm_sv) {
+        copy_st.nodes = 1;
+        copy_st.bytes = 0;
+        copy_st.max_nodes = max_nodes;
+        copy_st.max_depth = max_depth;
+        copy_st.max_bytes = max_bytes;
+        copy_st.bool_stash = NULL;
+        norm_sv = dr_copy_plain_sv(aTHX_ subject_sv, 0, &copy_st);
+        if (!norm_sv) goto fallback;
+    }
 
     env_hv = newHV();
     hv_ksplit(env_hv, 5);

@@ -43,6 +43,7 @@ use Selecto::Telemetry              ();
 
 fieldhash my %ACTION_COMMAND_WORK;
 fieldhash my %CONFIGURED_DOMAIN;
+my $_JSON_CANONICAL = Cpanel::JSON::XS->new->allow_nonref(1)->canonical(1);
 sub _govern_graph_root {
     my ($self, $node) = @_;
     return $self->_governed_write($node->{command}, _graph_node => $node);
@@ -169,8 +170,7 @@ sub _accepted_command_work {
     $domain //= $self->{domain};
     Selecto::Error->throw( 'action_plan_mismatch',
         'action command differs from accepted planning evidence' )
-      unless $record->{contract} eq Cpanel::JSON::XS->new->allow_nonref(1)
-      ->canonical->encode( $domain->contract )
+      unless $record->{contract} eq $_JSON_CANONICAL->encode( $domain->contract )
       && $record->{digest} eq $self->_action_command_digest($command);
     return $record->{work};
 }
@@ -178,8 +178,7 @@ sub _accepted_command_work {
 sub _retain_command_work {
     my ( $self, $command, $work ) = @_;
     $ACTION_COMMAND_WORK{$command} = {
-        contract => Cpanel::JSON::XS->new->allow_nonref(1)
-          ->canonical->encode( $self->{domain}->contract ),
+        contract => $_JSON_CANONICAL->encode( $self->{domain}->contract ),
         digest => $self->_action_command_digest($command),
         work   => $work,
       }
@@ -1403,8 +1402,7 @@ sub _batch_engines {
       )
       ->consume_count( 'max_expression_nodes', scalar(@$engines),
         label => 'configured batch engines' );
-    my $context = Cpanel::JSON::XS->new->allow_nonref(1)
-      ->canonical->encode( $self->{write_context} );
+    my $context = $_JSON_CANONICAL->encode( $self->{write_context} );
 
     for my $index ( 0 .. $#$engines ) {
         my $engine = $engines->[$index];
@@ -1419,8 +1417,7 @@ sub _batch_engines {
           unless refaddr( $engine->{adapter} ) == refaddr( $self->{adapter} );
         Selecto::Error->throw( 'tenant_mismatch',
             'batch engines must agree on trusted write context' )
-          unless Cpanel::JSON::XS->new->allow_nonref(1)
-          ->canonical->encode( $engine->{write_context} ) eq $context;
+          unless $_JSON_CANONICAL->encode( $engine->{write_context} ) eq $context;
     }
     return [@$engines];
 }
@@ -2433,10 +2430,8 @@ sub _pin_write_tenant {
           unless grep {
                  $_->kind eq $guard->kind
               && _is_tenant_comparison( $_, $column )
-              && Cpanel::JSON::XS->new->allow_nonref(1)
-              ->canonical->encode( [ _comparison_values($_) ] ) eq
-              Cpanel::JSON::XS->new->allow_nonref(1)
-              ->canonical->encode( [ _comparison_values($guard) ] )
+              && $_JSON_CANONICAL->encode( [ _comparison_values($_) ] ) eq
+              $_JSON_CANONICAL->encode( [ _comparison_values($guard) ] )
           } _conjuncts( $command->scope_predicate );
     }
     return ( $command, $sets || $inserts );
@@ -4263,8 +4258,7 @@ sub _action_assignments {
                 { field => $field }
             ) unless $type =~ /\A(?:json|jsonb|map)\z/;
             my $encoded = eval {
-                Cpanel::JSON::XS->new->allow_nonref(1)
-                  ->canonical->encode($value);
+                $_JSON_CANONICAL->encode($value);
             };
             Selecto::Error->throw(
                 'invalid_action_changes',
@@ -5088,13 +5082,9 @@ sub _match_relationship {
 
 sub _same_contract {
     my ( $a, $b ) = @_;
-    return Cpanel::JSON::XS->new->allow_nonref(1)
-      ->canonical(1)
-      ->encode(
+    return $_JSON_CANONICAL->encode(
         { map { ( $_ => $a->{$_} ) } grep { $_ ne 'edge_id' } sort keys %$a } )
-      eq Cpanel::JSON::XS->new->allow_nonref(1)
-      ->canonical(1)
-      ->encode(
+      eq $_JSON_CANONICAL->encode(
         { map { ( $_ => $b->{$_} ) } grep { $_ ne 'edge_id' } sort keys %$b } );
 }
 
