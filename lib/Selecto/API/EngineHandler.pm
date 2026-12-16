@@ -1122,6 +1122,10 @@ sub _query ( $self, $engine, $body, %options ) {
       : undef;
     local $self->{_group_aliases} =
       $group_plan ? $group_plan->{aliases} : undef;
+    local $self->{_allow_internal_select} =
+      ref( $options{allow_internal_select} ) eq 'HASH'
+      ? $options{allow_internal_select}
+      : undef;
 
     if ($has_select) {
 
@@ -3010,10 +3014,11 @@ sub _required_string ( $value, $label ) {
 
 sub _selection_options ($self) {
     return {
-        aggregates => $self->aggregate_selections,
-        explorer   => $self->explorer_extensions,
-        handler    => $self,
-        groups     => $self->{_group_aliases}
+        aggregates            => $self->aggregate_selections,
+        explorer              => $self->explorer_extensions,
+        handler               => $self,
+        groups                => $self->{_group_aliases},
+        allow_internal_select => $self->{_allow_internal_select},
     };
 }
 
@@ -3074,7 +3079,7 @@ sub _api_selections ( $domain, $value, $maximum, $limits, $adapter,
                 'subtable selections cannot contain another array',
             ) if ref($nested_entry) eq 'ARRAY';
             my $selection = _api_selection_entry( $domain, $nested_entry,
-                'subtable select entry', \@hidden, );
+                'subtable select entry', \@hidden, $options );
             $field_count++;
             next unless $selection;
             my $definition = $selection->{definition};
@@ -3234,8 +3239,14 @@ sub _api_aggregate_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
     my $field      = _required_string( $entry->{field}, "$label field" );
     my $definition = $domain->resolve($field);
     unless ( $domain->field_is_public($field) ) {
-        push @$hidden, $field;
-        return undef;
+        my $meta = $domain->_field_metadata_view($field);
+        unless ( ref( $options->{allow_internal_select} ) eq 'HASH'
+            && $options->{allow_internal_select}{$field}
+            && !( ref($meta) eq 'HASH' && ( $meta->{hidden} || $meta->{redacted} ) ) )
+        {
+            push @$hidden, $field;
+            return undef;
+        }
     }
 
     # A to-many path would multiply the root rows each aggregate summarises.
@@ -3342,8 +3353,14 @@ sub _api_selection_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
     # Nothing about a hidden field (its type, its association) is checked or
     # reported; the caller refuses it once the other entries are validated.
     unless ( $domain->field_is_public($field) ) {
-        push @$hidden, $field;
-        return undef;
+        my $meta = $domain->_field_metadata_view($field);
+        unless ( ref( $options->{allow_internal_select} ) eq 'HASH'
+            && $options->{allow_internal_select}{$field}
+            && !( ref($meta) eq 'HASH' && ( $meta->{hidden} || $meta->{redacted} ) ) )
+        {
+            push @$hidden, $field;
+            return undef;
+        }
     }
     Selecto::Error->throw(
         'invalid_api_query',

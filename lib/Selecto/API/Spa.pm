@@ -504,12 +504,14 @@ sub _query ($self, $body, $context, $options) {
 
 sub _detail_count ( $self, $domain, $run, $state, $started ) {
     my $fields   = $domain->{fields};
+    my $internal = $state->{_internal_fields} // {};
     my $selected = $state->{selected};
     my $is_nested = 0;
     if ((!exists($state->{preventDenormalization}) || $state->{preventDenormalization}) && ref($selected) eq 'ARRAY') {
         for my $id (@$selected) {
-            next unless _is_string($id) && $fields->{$id};
-            my $resolved = $domain->{domain}->resolve($fields->{$id}{selector});
+            my $f = _is_string($id) ? ($fields->{$id} // $internal->{$id}) : undef;
+            next unless $f;
+            my $resolved = $domain->{domain}->resolve($f->{selector});
             if (grep { $_->cardinality eq 'many' } @{$resolved->{associations} // []}) {
                 $is_nested = 1;
                 last;
@@ -542,15 +544,19 @@ sub _detail_count ( $self, $domain, $run, $state, $started ) {
 
 sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
     my ( $fields, $limits ) = ( $domain->{fields}, $self->limits );
-    my $known    = sub ($id) { _is_string($id) && $fields->{$id} };
-    my $selected = $state->{selected};
+    my $internal     = $state->{_internal_fields} // {};
+    my $known        = sub ($id) { _is_string($id) && $fields->{$id} };
+    my $known_select = sub ($id) { _is_string($id) && ( $fields->{$id} || $internal->{$id} ) };
+    my $field_for    = sub ($id) { $fields->{$id} // $internal->{$id} };
+    my $hidden_count = scalar( keys %{ $state->{_hidden} // {} } );
+    my $selected     = $state->{selected};
     my %seen;
     _invalid('Invalid selection')
       unless ref($selected) eq 'ARRAY'
       && @$selected >= 1
-      && @$selected <= $limits->{selected} + scalar(keys %{$state->{_hidden} // {}})
+      && @$selected <= $limits->{selected} + $hidden_count
       && !grep {
-        !$known->($_) || !_allows( $fields->{$_}, 'selectable' ) || $seen{$_}++
+        !$known_select->($_) || !_allows( $field_for->($_), 'selectable' ) || $seen{$_}++
       } @$selected;
     my @occurrences = map { +{ field => $_ } } @$selected;
     if (!defined($state->{columns}) && ref($state->{fieldConfigs}) eq 'HASH') {
@@ -561,11 +567,11 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
         _invalid('Invalid columns')
           unless ref($columns) eq 'ARRAY'
           && @$columns >= 1
-          && @$columns <= $limits->{columns};
+          && @$columns <= $limits->{columns} + $hidden_count;
         for my $column (@$columns) {
             _invalid('Invalid column')
               unless _is_hash($column)
-              && $known->( $column->{field} )
+              && $known_select->( $column->{field} )
               && ( !defined( $column->{alias} )
                 || $self->_valid_label( $column->{alias} ) )
               && (
@@ -586,18 +592,33 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
             && (!exists($column->{alias}) || $self->_valid_label($column->{alias}))
             && (!exists($column->{format}) || _is_string($column->{format}) && $FORMATS{$column->{format}});
     }
-    _invalid('Invalid order') if grep {
-             !$known->( $_->{field} )
-          || !_allows( $fields->{ $_->{field} }, 'sortable' )
-    } @$orders;
+    for my $order (@$orders) {
+        my $ord_field = $order->{field};
+        _invalid('Invalid order') unless $known->($ord_field);
+        my $f = $fields->{$ord_field};
+        my $is_many = ( ref($f->{relationship}) eq 'HASH' && ( $f->{relationship}{cardinality} // '' ) eq 'many' ) ? 1 : 0;
+        if (!$is_many) {
+            my $resolved = eval { $domain->{domain}->resolve($f->{selector}) };
+            $is_many = 1 if $resolved && grep { $_->cardinality eq 'many' } @{ $resolved->{associations} // [] };
+        }
+        Selecto::API::Spa::Wire->refuse( 422, 'invalid_query', "To-many field '$ord_field' cannot be used in orderBy." )
+          if $is_many;
+        _invalid('Invalid order') unless _allows( $f, 'sortable' );
+    }
+    if ( keys %$internal ) {
+        $run = {
+            %$run,
+            allow_internal_select => { map { $_->{selector} => 1 } values %$internal },
+        };
+    }
     if (!exists($state->{preventDenormalization}) || $state->{preventDenormalization}) {
         my %many;
         for my $id (@$selected) {
-            my $resolved = $domain->{domain}->resolve($fields->{$id}{selector});
+            my $resolved = $domain->{domain}->resolve($field_for->($id)->{selector});
             my @associations = @{$resolved->{associations} // []};
             if (grep { $_->cardinality eq 'many' } @associations) {
                 _invalid('Nested detail currently requires a direct to-many relationship') unless @associations == 1;
-                my ($path) = split /\./, $fields->{$id}{selector};
+                my ($path) = split /\./, $field_for->($id)->{selector};
                 push @{$many{$path}}, $id;
             }
         }
@@ -620,7 +641,7 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
             select => [
                 map {
                     +{
-                        field => $fields->{ $selected->[$_] }{selector},
+                        field => $field_for->( $selected->[$_] )->{selector},
                         alias => "c$_"
                     }
                 } 0 .. $#$selected
@@ -651,25 +672,28 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
     }
     my ( %count, @columns );
     for my $occurrence (@occurrences) {
-        my $field = $fields->{ $occurrence->{field} };
+        my $field = $field_for->( $occurrence->{field} );
         my $n     = ++$count{ $field->{id} };
         my $alias = _is_string( $occurrence->{alias} )
           && $occurrence->{alias} =~ /\S/ ? $occurrence->{alias} : undef;
+        my $format = defined( $occurrence->{format} )
+          ? $occurrence->{format}
+          : $field->{format};
         push @columns,
           {
             id    => $n == 1 ? $field->{id} : "$field->{id}~$n",
             label => $alias // $field->{label},
             type  => $field->{type},
             (
-                defined( $occurrence->{format} )
-                ? ( format => $occurrence->{format} )
+                defined($format)
+                ? ( format => $format )
                 : ()
             ),
             ( $n > 1 ? ( field => $field->{id}, occurrence => $n ) : () )
           };
     }
     for my $column (@columns) {
-        my $field = $fields->{$column->{field} // $column->{id}};
+        my $field = $field_for->($column->{field} // $column->{id});
         $column->{$_} = dclone($field->{$_}) for grep { ref($field->{$_}) } qw(link unit);
         $column->{hidden} = JSON::PP::true if $state->{_hidden}{$column->{field} // $column->{id}};
     }
@@ -901,10 +925,13 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
     my @columns = (
         (
             map {
+                my $gf = $state->{groupConfigs}{$_}{format};
+                my $col_format = ( defined($gf) && length($gf) ) ? undef : $fields->{$_}{format};
                 +{
                     id    => $_,
                     label => $state->{groupConfigs}{$_}{alias} // $fields->{$_}{label},
-                    type  => $types{$_}
+                    type  => $types{$_},
+                    ( defined($col_format) ? ( format => $col_format ) : () ),
                 }
             } @$group_by
         ),
@@ -959,6 +986,7 @@ sub _run ( $self, $run, $body, $role = 'data' ) {
             ( @{ $run->{filters} } ? ( filters => $run->{filters} ) : () )
         },
         ($run->{capture_sql} ? ( include_sql => 1 ) : ()),
+        ($run->{allow_internal_select} ? ( allow_internal_select => $run->{allow_internal_select} ) : ()),
     );
     if ($run->{capture_sql} && ref($res->{_sql}) eq 'HASH') {
         if ($role eq 'count') {

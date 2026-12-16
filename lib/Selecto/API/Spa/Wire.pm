@@ -81,16 +81,22 @@ sub configure_entry ($class, $spa, $entry) {
 }
 
 sub nested_detail ($class, $spa, $entry, $run, $state, $orders, $page, $occurrences, $many) {
+    my $internal = $state->{_internal_fields} // {};
+    my $field_for = sub ($id) { $entry->{fields}{$id} // $internal->{$id} };
     my %nested = map { ($_ => 1) } map { @$_ } values %$many;
     my (@select, @columns, %position, %seen);
     for my $o (@$occurrences) {
         next if $nested{$o->{field}};
-        my $f = $entry->{fields}{$o->{field}};
+        my $f = $field_for->($o->{field});
         my $n = ++$seen{$f->{id}};
         my $id = $f->{id} . ($n > 1 ? "~$n" : '');
         my $alias = 'c' . scalar(@select);
         push @select, {field => $f->{selector}, alias => $alias};
+        my $col_format = defined($o->{format}) ? $o->{format} : $f->{format};
         push @columns, {id => $id, label => $o->{alias} // $f->{label}, type => $f->{type},
+            (defined($col_format) ? (format => $col_format) : ()),
+            (ref($f->{link}) eq 'HASH' ? (link => dclone($f->{link})) : ()),
+            (ref($f->{unit}) eq 'HASH' ? (unit => dclone($f->{unit})) : ()),
             $state->{_hidden}{$f->{id}} ? (hidden => JSON::PP::true) : (),
             $n > 1 ? (field => $f->{id}, occurrence => $n) : ()};
         $position{$id} = $alias;
@@ -102,10 +108,18 @@ sub nested_detail ($class, $spa, $entry, $run, $state, $orders, $page, $occurren
         my @children;
         my @nested_fields;
         for my $id (@{$many->{$path}}) {
-            my $f = $entry->{fields}{$id};
+            my $f = $field_for->($id);
             my $key = $f->{selector} =~ s/\A[^.]+\.//r;
             push @children, {field => $f->{selector}, alias => $key};
-            push @nested_fields, {id => $id, key => $key, label => $f->{label}, type => $f->{type}};
+            my $nested_format = (ref($state->{fieldConfigs}) eq 'HASH'
+                && ref($state->{fieldConfigs}{$id}) eq 'HASH'
+                && defined($state->{fieldConfigs}{$id}{format}))
+                ? $state->{fieldConfigs}{$id}{format}
+                : $f->{format};
+            push @nested_fields, {id => $id, key => $key, label => $f->{label}, type => $f->{type},
+                (defined($nested_format) ? (format => $nested_format) : ()),
+                (ref($f->{link}) eq 'HASH' ? (link => dclone($f->{link})) : ()),
+                $state->{_hidden}{$id} ? (hidden => JSON::PP::true) : ()};
         }
         push @select, \@children;
         push @columns, {id => $path, label => $path, type => 'nested', nestedFields => \@nested_fields};
@@ -236,30 +250,93 @@ sub pivot ($class, $body, $response) {
     return {%$response, columns => \@columns, rows => \@rows};
 }
 
+sub _domain_wire_type ($domain_type) {
+    my $t = lc($domain_type // 'string');
+    return 'integer'  if $t =~ /\A(?:integer|int|smallint|bigint|id)\z/;
+    return 'decimal'  if $t =~ /\A(?:decimal|numeric|number)\z/;
+    return 'float'    if $t =~ /\A(?:float|double|real)\z/;
+    return 'boolean'  if $t =~ /\A(?:bool|boolean)\z/;
+    return 'date'     if $t eq 'date';
+    return 'time'     if $t eq 'time';
+    return 'datetime' if $t =~ /\A(?:utc_datetime|naive_datetime|epoch_datetime|datetime|timestamp|timestamptz)\z/;
+    return 'uuid'     if $t eq 'uuid';
+    return 'json'     if $t =~ /\A(?:json|jsonb)\z/;
+    return 'text';
+}
+
+sub _resolve_internal_link_target ($entry, $target_id, $owner_id) {
+    return undef unless defined($target_id) && !ref($target_id) && length($target_id);
+    my $domain = $entry->{domain} or return undef;
+    my $selector = $target_id =~ s/\Asource\.//r;
+    my $resolved = eval { $domain->resolve($selector) };
+    return undef unless $resolved;
+    my $meta = $domain->field_metadata($selector);
+    return undef if ref($meta) eq 'HASH' && ($meta->{hidden} || $meta->{redacted});
+    my @assocs = @{$resolved->{associations} // []};
+    if (grep { $_->cardinality eq 'many' } @assocs) {
+        return undef unless @assocs == 1;
+        my $owner_field = $entry->{fields}{$owner_id};
+        return undef unless $owner_field;
+        my $owner_resolved = eval { $domain->resolve($owner_field->{selector}) };
+        my @owner_assocs = $owner_resolved ? @{$owner_resolved->{associations} // []} : ();
+        return undef unless @owner_assocs == 1
+            && ($owner_resolved->{association_path} // '') eq ($resolved->{association_path} // '');
+    }
+    return {
+        id         => $target_id,
+        selector   => $selector,
+        label      => $target_id,
+        type       => _domain_wire_type($resolved->{type}),
+        selectable => JSON::PP::true,
+    };
+}
+
 sub prepare_detail ($class, $spa, $entry, $state) {
     return unless ref($state) eq 'HASH' && ref($state->{selected}) eq 'ARRAY';
     delete $state->{_hidden};
+    delete $state->{_internal_fields};
     my $action_id = $state->{rowClickAction} // $entry->{descriptor}{defaults}{rowClickAction} // '__default_modal__';
     $class->refuse(422, 'invalid_query', 'Invalid row action.') if ref($action_id);
-    my @required;
+    my @requirements;
     if ($action_id ne '' && $action_id ne '__default_modal__') {
         my ($action) = grep { $_->{id} eq $action_id } (@{$entry->{descriptor}{rowActions} // []}, @{$entry->{descriptor}{detailActions} // []});
-        $class->refuse(422, 'invalid_query', 'Unknown row action.') unless $action;
-        push @required, @{$action->{requiredFields} // []};
+        $class->refuse(422, 'invalid_query', "Unknown row action '$action_id'.") unless $action;
+        push @requirements, map { +{ id => $_, kind => 'row_action', owner => $action_id } } @{$action->{requiredFields} // []};
     }
     for my $action (@{$entry->{descriptor}{actions} // []}) {
         if (ref($action->{selection}) eq 'HASH') {
-            push @required, grep { defined } @{$action->{selection}}{qw(targetField eligibilityField)};
-            push @required, map { $_->{field} } @{$action->{selection}{rowDetails} // []};
+            my $aid = $action->{id} // 'action';
+            for my $req_id (
+                (grep { defined } @{$action->{selection}}{qw(targetField eligibilityField)}),
+                (map { $_->{field} } @{$action->{selection}{rowDetails} // []}),
+            ) {
+                push @requirements, { id => $req_id, kind => 'action', owner => $aid };
+            }
         }
     }
     for my $id (@{$state->{selected}}) {
         my $field = $entry->{fields}{$id};
-        push @required, $field->{link}{targetField} if $field && ref($field->{link}) eq 'HASH' && defined($field->{link}{targetField});
+        if ($field && ref($field->{link}) eq 'HASH' && defined($field->{link}{targetField})) {
+            push @requirements, { id => $field->{link}{targetField}, kind => 'link', owner => $id };
+        }
     }
     my %selected = map { ($_ => 1) } @{$state->{selected}};
-    for my $id (@required) {
-        $class->refuse(422, 'invalid_query', 'Row action requires an unavailable field.') unless $entry->{fields}{$id};
+    for my $req (@requirements) {
+        my $id = $req->{id};
+        if (!$entry->{fields}{$id}) {
+            if ($req->{kind} eq 'link'
+                && (my $internal = _resolve_internal_link_target($entry, $id, $req->{owner})))
+            {
+                $state->{_internal_fields}{$id} = $internal;
+            } else {
+                my $msg = $req->{kind} eq 'link'
+                    ? "Link on '$req->{owner}' requires unavailable field '$id'."
+                    : $req->{kind} eq 'action'
+                        ? "Action '$req->{owner}' requires unavailable field '$id'."
+                        : "Row action '$req->{owner}' requires unavailable field '$id'.";
+                $class->refuse(422, 'invalid_query', $msg);
+            }
+        }
         next if $selected{$id}++;
         push @{$state->{selected}}, $id;
         push @{$state->{columns}}, {field => $id} if ref($state->{columns}) eq 'ARRAY';

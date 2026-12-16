@@ -178,6 +178,53 @@ subtest 'host configuration' => sub {
     is_deeply \@contexts, ['request-7'], 'receives the request context';
 };
 
+subtest 'descriptor field format defaults and unselected fieldConfigs' => sub {
+    my $plain_desc = {
+        %$descriptor,
+        fields => [
+            map {
+                $_->{id} eq 'source.id'
+                    ? { %$_, format => 'plain', groupable => JSON::PP::true }
+                    : $_
+            } @{$descriptor->{fields}}
+        ],
+    };
+    my $plain_spa = Selecto::API::Spa->new(domains => [{descriptor => $plain_desc, engine => $engine}]);
+
+    my $detail = $plain_spa->request({
+        method => 'POST', path => '/api/selecto/query',
+        body   => request('detail', {
+            selected     => ['source.id', 'source.height'],
+            fieldConfigs => { 'source.age' => { format => 'plain' } },
+        }),
+    });
+    is $detail->{status}, 200, 'unselected fieldConfigs entry is accepted';
+    is $detail->{json}{columns}[0]{format}, 'plain', 'descriptor field format carries onto detail result column';
+    ok !exists($detail->{json}{columns}[1]{format}), 'unformatted numeric column keeps default grouping';
+
+    my $override = $plain_spa->request({
+        method => 'POST', path => '/api/selecto/query',
+        body   => request('detail', {
+            selected     => ['source.id'],
+            fieldConfigs => { 'source.id' => { format => 'number' } },
+        }),
+    });
+    is $override->{status}, 200, 'user fieldConfigs format overrides descriptor default';
+    is $override->{json}{columns}[0]{format}, 'number', 'column format reflects user override';
+
+    my $agg = $plain_spa->request({
+        method => 'POST', path => '/api/selecto/query',
+        body   => request('aggregate', {
+            groupBy    => ['source.id'],
+            rollup     => JSON::PP::false,
+            aggregates => [{ field => 'source.id', function => 'count', alias => 'tree_count' }],
+        }),
+    });
+    is $agg->{status}, 200, 'aggregate grouped by plain id field runs';
+    is $agg->{json}{columns}[0]{format}, 'plain', 'aggregate group column carries field format';
+    ok !exists($agg->{json}{columns}[1]{format}), 'count measure on id field does not inherit plain format';
+};
+
 subtest 'a database failure is redacted' => sub {
     $dbh->do('DROP TABLE trees');
     my $failure = post(request('detail', {selected => ['source.id']}));
