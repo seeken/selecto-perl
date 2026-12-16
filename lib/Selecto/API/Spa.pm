@@ -14,6 +14,7 @@ use Selecto::Error              ();
 use Selecto::ReadScope          ();
 use Selecto::API::Spa::Wire     ();
 use Storable qw(dclone);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 # The Selecto SPA explorer protocol (selecto.spa.*/v1) over the canonical
 # API's query handler: this module validates explorer requests against the
@@ -367,6 +368,10 @@ sub query ( $self, $body, $context = undef ) {
     return $self->_query($body, $context, {});
 }
 
+sub count ( $self, $body, $context = undef ) {
+    return $self->_query($body, $context, { count_only => 1 });
+}
+
 # Trusted internal planning options never come from a wire request.
 sub _query ($self, $body, $context, $options) {
     _invalid('Unsupported query')
@@ -446,7 +451,8 @@ sub _query ($self, $body, $context, $options) {
     }
     local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
     my $presentation = ref($body->{presentation}) eq 'HASH' ? $body->{presentation} : {};
-    my $req_timezone = defined($presentation->{timezone}) ? $presentation->{timezone} : undef;
+    my $req_timezone = defined($presentation->{timezone}) ? $presentation->{timezone}
+        : ($domain->{descriptor}{asOf}{defaultTimezone} // undef);
     my $req_as_of    = defined($presentation->{asOf}) ? $presentation->{asOf}
         : defined($state->{asOf}) ? $state->{asOf} : undef;
     _invalid('Invalid timezone') if defined($req_timezone) && !_is_string($req_timezone);
@@ -454,11 +460,25 @@ sub _query ($self, $body, $context, $options) {
     local $engine->adapter->{_selecto_read_clock} = $engine->adapter->read_clock(
         default_timezone => $req_timezone // $self->default_timezone, today => $self->today);
     my $library = Selecto::API::Spa::Wire->library($domain, $state);
+    my $capture_sql = !$options->{validate_only} && (
+        ($self->services && $self->services->can('show_sql_allowed'))
+            ? $self->services->show_sql_allowed($self, $domain, $context)
+            : ($domain->{spec}{show_sql} ? 1 : 0)
+    );
+    my $defer_count = !$options->{count_only} && !$options->{validate_only}
+        && exists($body->{deferCount}) && _is_true($body->{deferCount}) ? 1 : 0;
+    my $started = $capture_sql ? clock_gettime(CLOCK_MONOTONIC) : undef;
     my $run = {engine => $engine, filters => [($filter ? $filter : ()), @{$options->{filters} // []}],
         library => $library, validate_only => $options->{validate_only},
+        capture_sql => $capture_sql, debug => ($capture_sql ? {} : undef),
+        defer_count => $defer_count, count_only => $options->{count_only} ? 1 : 0,
         (defined($req_timezone) ? (timezone => $req_timezone) : ()),
         (defined($req_as_of)    ? (as_of    => $req_as_of)    : ())};
     my $page_info = { number => 0 + $number, size => 0 + $size };
+    if ($options->{count_only}) {
+        _invalid('Deferred count is only supported for detail queries') unless $body->{view} eq 'detail';
+        return $self->_detail_count($domain, $run, $state, $started);
+    }
     my $result = $body->{view} eq 'detail'
       ? $self->_detail( $domain, $run, $state, $orders, $page_info )
       : $self->_aggregate( $domain, $run, $body->{view}, $state, $orders, $page_info );
@@ -467,11 +487,57 @@ sub _query ($self, $body, $context, $options) {
         Selecto::API::Spa::Graph->shape($domain, $body, $result, $limits->{max_graph_series});
     }
     Selecto::API::Spa::Wire->color($body, $result);
+    if ($capture_sql && ref($run->{debug}) eq 'HASH' && keys %{$run->{debug}}) {
+        my $elapsed_ms = sprintf('%.2f', (clock_gettime(CLOCK_MONOTONIC) - $started) * 1000) + 0;
+        $result->{debug} = {
+            %{$run->{debug}},
+            timings  => { totalMs => $elapsed_ms },
+            rowCount => scalar(@{$result->{rows} // []}),
+        };
+    }
     if (!$options->{validate_only} && $self->services && $self->services->can('results_note')) {
         my $note = $self->services->results_note($self, $domain, $body, $result, $context);
         $result->{resultsNote} = "$note" if defined($note) && !ref($note) && length("$note");
     }
     return $result;
+}
+
+sub _detail_count ( $self, $domain, $run, $state, $started ) {
+    my $fields   = $domain->{fields};
+    my $selected = $state->{selected};
+    my $is_nested = 0;
+    if ((!exists($state->{preventDenormalization}) || $state->{preventDenormalization}) && ref($selected) eq 'ARRAY') {
+        for my $id (@$selected) {
+            next unless _is_string($id) && $fields->{$id};
+            my $resolved = $domain->{domain}->resolve($fields->{$id}{selector});
+            if (grep { $_->cardinality eq 'many' } @{$resolved->{associations} // []}) {
+                $is_nested = 1;
+                last;
+            }
+        }
+    }
+    my $count_res = $self->_run(
+        $run,
+        {
+            select => [
+                $is_nested
+                    ? { aggregate => 'count_distinct', field => $domain->{primary_key}, alias => 'total' }
+                    : { aggregate => 'count', alias => 'total' }
+            ],
+            limit => 1,
+        },
+        'count',
+    );
+    my $total = 0 + ($count_res->{rows}[0][0] // 0);
+    my %out = (
+        schema    => 'selecto.spa.query-count/v1',
+        totalRows => $total,
+    );
+    if ($run->{capture_sql} && ref($run->{debug}) eq 'HASH' && keys %{$run->{debug}}) {
+        my $elapsed_ms = sprintf('%.2f', (clock_gettime(CLOCK_MONOTONIC) - $started) * 1000) + 0;
+        $out{debug} = { %{$run->{debug}}, timings => { totalMs => $elapsed_ms } };
+    }
+    return \%out;
 }
 
 sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
@@ -548,13 +614,6 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
     push @order_by, { field => $domain->{primary_key}, direction => 'asc' }
       if defined( $domain->{primary_key} )
       && !grep { $_->{field} eq $domain->{primary_key} } @order_by;
-    my $total = $self->_run(
-        $run,
-        {
-            select => [ { aggregate => 'count', alias => 'total' } ],
-            limit  => 1
-        }
-    )->{rows}[0][0];
     my $result = $self->_run(
         $run,
         {
@@ -569,8 +628,27 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
             order_by => \@order_by,
             limit    => $page->{size},
             offset   => ( $page->{number} - 1 ) * $page->{size},
-        }
+        },
+        'data',
     );
+    my $has_more = $result->{has_more} ? 1 : 0;
+    my ($total, $count_deferred);
+    if ($run->{defer_count}) {
+        if ($has_more) {
+            $count_deferred = 1;
+        } else {
+            $total = ($page->{number} - 1) * $page->{size} + scalar(@{$result->{rows}});
+        }
+    } else {
+        $total = $self->_run(
+            $run,
+            {
+                select => [ { aggregate => 'count', alias => 'total' } ],
+                limit  => 1
+            },
+            'count',
+        )->{rows}[0][0];
+    }
     my ( %count, @columns );
     for my $occurrence (@occurrences) {
         my $field = $fields->{ $occurrence->{field} };
@@ -610,7 +688,12 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
         schema  => $QUERY_RESPONSE,
         columns => \@columns,
         rows    => \@rows,
-        page    => { %$page, totalRows => 0 + ( $total // 0 ) }
+        page    => {
+            %$page,
+            ($count_deferred
+                ? (hasMore => JSON::PP::true, countDeferred => JSON::PP::true)
+                : (totalRows => 0 + ($total // 0))),
+        }
     };
 }
 
@@ -796,7 +879,21 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
             $left{JSON::PP->new->canonical->encode($item->{row}{$group_by->[0]})} = 1;
             $right{JSON::PP->new->canonical->encode($item->{row}{$group_by->[1]})} = 1;
         }
-        _invalid('Grid axis product exceeds the limit') if keys(%left) * keys(%right) > $limits->{groups};
+        my $grid_limits = ref($domain->{descriptor}{gridLimits}) eq 'HASH'
+            ? $domain->{descriptor}{gridLimits} : {};
+        if (defined($grid_limits->{maxColumns}) && keys(%right) > $grid_limits->{maxColumns}) {
+            Selecto::API::Spa::Wire->refuse(422, 'grid_limit_exceeded',
+                "Grid exceeds the maximum column count ($grid_limits->{maxColumns}).");
+        }
+        my $max_cells = defined($grid_limits->{maxResultCells})
+            ? min($grid_limits->{maxResultCells}, $limits->{groups})
+            : $limits->{groups};
+        if (keys(%left) * keys(%right) > $max_cells) {
+            Selecto::API::Spa::Wire->refuse(422, 'grid_limit_exceeded',
+                'Grid axis product exceeds the limit.')
+                if defined($grid_limits->{maxResultCells});
+            _invalid('Grid axis product exceeds the limit');
+        }
     }
     my ( $number, $size ) = @$page{qw(number size)};
     my @page_items = $grid ? @merged
@@ -850,8 +947,8 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
     };
 }
 
-sub _run ( $self, $run, $body ) {
-    return $self->{handler}->query(
+sub _run ( $self, $run, $body, $role = 'data' ) {
+    my $res = $self->{handler}->query(
         $run->{engine},
         {
             %$body,
@@ -860,8 +957,19 @@ sub _run ( $self, $run, $body ) {
             ( defined($run->{timezone}) ? ( timezone => $run->{timezone} ) : () ),
             ( defined($run->{as_of})    ? ( as_of    => $run->{as_of} )    : () ),
             ( @{ $run->{filters} } ? ( filters => $run->{filters} ) : () )
-        }
+        },
+        ($run->{capture_sql} ? ( include_sql => 1 ) : ()),
     );
+    if ($run->{capture_sql} && ref($res->{_sql}) eq 'HASH') {
+        if ($role eq 'count') {
+            $run->{debug}{countSql}    = $res->{_sql}{sql};
+            $run->{debug}{countParams} = $res->{_sql}{params};
+        } else {
+            $run->{debug}{sql}    = $res->{_sql}{sql};
+            $run->{debug}{params} = $res->{_sql}{params};
+        }
+    }
+    return $res;
 }
 
 # An explorer filter group as one canonical filter (an any/all group or a

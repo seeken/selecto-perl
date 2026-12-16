@@ -55,7 +55,7 @@ sub configure_entry ($class, $spa, $entry) {
     my %supported = map { ($_ => 1) } (@FEATURES, $spa->services ? @{$spa->services->features($entry)} : ());
     $d->{protocolFeatures} = [grep { $supported{$_} } qw(not_in field_choices picker_hidden true_percentage null_handling_auto
         api_console row_actions link_targets saved_views_v2 graph_series grid_colorize grid_export column_occurrences localization
-        action_presentation action_lookups canned_pages record_editor row_refresh query_options)];
+        action_presentation action_lookups canned_pages record_editor row_refresh query_options defer_count live_updates)];
     for my $action (@{$d->{rowActions} // []}, @{$d->{detailActions} // []}) {
         my $url = $action->{payload}{urlTemplate};
         Selecto::Error->throw('invalid_spa_host', 'Unsafe row-action URL') if defined($url)
@@ -110,11 +110,20 @@ sub nested_detail ($class, $spa, $entry, $run, $state, $orders, $page, $occurren
         push @select, \@children;
         push @columns, {id => $path, label => $path, type => 'nested', nestedFields => \@nested_fields};
     }
-    my $total = $spa->_run($run, {select => [{aggregate => 'count_distinct', field => $entry->{domain}->primary_key, alias => 'total'}], limit => 1})->{rows}[0][0];
     my $result = $spa->_run($run, {select => \@select, row_format => 'objects',
         order_by => [(map { +{field => $entry->{fields}{$_->{field}}{selector}, direction => $_->{direction} // 'asc'} } @$orders),
             {field => $entry->{domain}->primary_key, direction => 'asc'}],
-        limit => $page->{size}, offset => ($page->{number} - 1) * $page->{size}});
+        limit => $page->{size}, offset => ($page->{number} - 1) * $page->{size}}, 'data');
+    my ($total, $count_deferred);
+    if ($run->{defer_count}) {
+        if ($result->{has_more}) {
+            $count_deferred = 1;
+        } else {
+            $total = ($page->{number} - 1) * $page->{size} + scalar(@{$result->{rows}});
+        }
+    } else {
+        $total = $spa->_run($run, {select => [{aggregate => 'count_distinct', field => $entry->{domain}->primary_key, alias => 'total'}], limit => 1}, 'count')->{rows}[0][0];
+    }
     my @rows = map {
         my $r = $_;
         +{map {
@@ -124,7 +133,8 @@ sub nested_detail ($class, $spa, $entry, $run, $state, $orders, $page, $occurren
                 : Selecto::API::Spa->wire_value($r->{$position{$c->{id}}}, $c->{type})
         } @columns}
     } @{$result->{rows}};
-    return {schema => 'selecto.spa.query-response/v1', columns => \@columns, rows => \@rows, page => {%$page, totalRows => 0 + ($total // 0)}};
+    return {schema => 'selecto.spa.query-response/v1', columns => \@columns, rows => \@rows,
+        page => {%$page, ($count_deferred ? (hasMore => JSON::PP::true, countDeferred => JSON::PP::true) : (totalRows => 0 + ($total // 0)))}};
 }
 
 sub library ($class, $entry, $state) {
@@ -193,7 +203,7 @@ sub validate_state ($class, $spa, $entry, $body) {
     }
     if (exists($s->{graph}) && defined($s->{graph})) {
         require Selecto::API::Spa::Graph;
-        Selecto::API::Spa::Graph->validate($s, $spa->limits->{max_graph_series});
+        Selecto::API::Spa::Graph->validate($s, $spa->limits->{max_graph_series}, $entry->{descriptor});
     }
 }
 
@@ -358,6 +368,12 @@ sub dispatch ($class, $spa, $request) {
         $class->authorize($spa, $context, $id, 'read') if defined $id && !ref($id);
         $class->entry($spa, $id, $context) if ref($body) eq 'HASH' && !($spa->services && $spa->services->can('prepare_query_context'));
         return {status => 200, json => $spa->query($body, $context)};
+    }
+    if ($method eq 'POST' && $path eq "$base/query/count") {
+        my $id = ref($body) eq 'HASH' ? $body->{domainId} : undef;
+        $class->authorize($spa, $context, $id, 'read') if defined $id && !ref($id);
+        $class->entry($spa, $id, $context) if ref($body) eq 'HASH' && !($spa->services && $spa->services->can('prepare_query_context'));
+        return {status => 200, json => $spa->count($body, $context)};
     }
     if ($method eq 'POST' && $path =~ m{\A\Q$base\E/exports/([^/]+)\z}) {
         my $id = ref($body) eq 'HASH' ? $body->{domainId} : undef;

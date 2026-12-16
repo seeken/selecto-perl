@@ -55,9 +55,17 @@ sub decorate ($class, $d) {
     } @$catalog];
 }
 
-sub validate ($class, $s, $max_series = 12) {
+sub validate ($class, $s, $max_series = 12, $descriptor = undef) {
     my $graph = $s->{graph} // {};
     _invalid() unless ref($graph) eq 'HASH';
+    my $palette_name;
+    if (exists($graph->{palette}) && defined($graph->{palette})) {
+        _invalid() unless _is_string($graph->{palette}) && $graph->{palette} =~ /\A[a-z][a-z0-9_-]{0,31}\z/;
+        if (ref($descriptor) eq 'HASH' && ref($descriptor->{graphPalettes}) eq 'HASH') {
+            _invalid() unless exists $descriptor->{graphPalettes}{$graph->{palette}};
+        }
+        $palette_name = $graph->{palette};
+    }
     my $chart = exists($graph->{chartType}) ? $graph->{chartType} : 'bar';
     _invalid() unless _is_string($chart)
         && $chart =~ /\A(?:bar|horizontal_bar|stacked_bar|line|area|pie|doughnut|scatter|dumbbell)\z/;
@@ -168,13 +176,14 @@ sub validate ($class, $s, $max_series = 12) {
         color_by            => $color_by,
         pattern_by          => $pattern_by,
         color_palette       => $color_palette,
+        palette             => $palette_name,
         reference_lines     => $reference_lines,
     };
 }
 
 sub shape ($class, $entry, $request, $result, $max_series = 12) {
     my $s = $request->{state};
-    my $v = $class->validate($s, $max_series);
+    my $v = $class->validate($s, $max_series, $entry->{descriptor});
     my ($graph, $chart, $breakout, $settings) = @{$v}{qw(graph chart breakout settings)};
     my ($color_by, $pattern_by, $color_palette) = @{$v}{qw(color_by pattern_by color_palette)};
     my @groups = @{$v->{groups}};
@@ -280,9 +289,19 @@ sub shape ($class, $entry, $request, $result, $max_series = 12) {
             push @point_patterns, $hatch ? 'hatch' : undef;
         }
     }
+    my $palette_name = $v->{palette};
+    my $palette_colors = defined($palette_name) && ref($entry->{descriptor}{graphPalettes}) eq 'HASH'
+        ? $entry->{descriptor}{graphPalettes}{$palette_name} : undef;
+    if (ref($palette_colors) eq 'ARRAY' && @$palette_colors) {
+        for my $idx (0 .. $#series) {
+            next if defined($series[$idx]{color}) && length($series[$idx]{color});
+            $series[$idx]{color} = $palette_colors->[$idx % @$palette_colors];
+        }
+    }
     $result->{chart} = {labels => \@labels, series => [map { +{name => $_->{name}, values => [map { defined($_) ? 0 + $_ : 0 } @{$_->{rawValues}}]} } @series]};
     $result->{graph} = {chartType => $chart, showTable => $graph->{showTable} ? JSON::PP::true : JSON::PP::false,
         labels => \@labels, labelFields => \@label_fields, axes => \@axes, series => \@series,
+        (defined($palette_name) ? (palette => $palette_name) : ()),
         (defined($breakout) ? (seriesGroup => {field => $breakout, label => $entry->{fields}{$breakout}{label}, values => \@breaks}) : ()),
         (defined($v->{value_scale}) ? (valueScale => $v->{value_scale}) : ()),
         (defined($v->{x_scale}) ? (xScale => $v->{x_scale}) : ()),

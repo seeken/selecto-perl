@@ -1591,12 +1591,19 @@ sub _query ( $self, $engine, $body, %options ) {
         { data => $response, ok => JSON::PP::true },
         $self->limits )
       unless $options{_skip_response_check};
+    my $debug_sql;
+    if ( $options{include_sql} ) {
+        my $stmt = $engine->compile( $paged->( $limit == 0 ? 1 : $limit + 1 ) );
+        $debug_sql = { sql => $stmt->sql, params => [ @{ $stmt->params } ] };
+    }
     if (my $span = Selecto::Telemetry->current_span) {
         $span->{delivery_rows} = scalar(@{$result->{rows}})
             if ($Selecto::Telemetry::SCOPE // {})->{reuse_operation};
     }
-    return Selecto::API::ResponsePolicy->bind_limits( $response,
+    my $bound = Selecto::API::ResponsePolicy->bind_limits( $response,
         $self->limits );
+    $bound->{_sql} = $debug_sql if $debug_sql;
+    return $bound;
 }
 
 # A selected boolean field is JSON true or false, whatever the driver returns
