@@ -67,8 +67,12 @@ my %OPERATOR = (
     in                    => 'in',
     not_in                => 'not_in',
     contains              => 'text_contains',
+    contains_ci           => 'text_contains_ci',
     starts_with           => 'starts_with',
+    starts_with_ci        => 'starts_with_ci',
     ends_with             => 'ends_with',
+    ends_with_ci          => 'ends_with_ci',
+    on                    => 'on',
     is_null               => 'is_null',
     is_not_null           => 'not_null',
     date_shortcut         => 'date_shortcut',
@@ -90,6 +94,16 @@ sub _export_limit ($self, $name, $default, @value) {
 }
 sub max_export_rows ($self, @value) { $self->_export_limit('max_export_rows', 10_000, @value) }
 sub max_export_bytes ($self, @value) { $self->_export_limit('max_export_bytes', 16_777_216, @value) }
+sub max_cached_domains ($self, @value) {
+    if (@value) {
+        _host_error('max_cached_domains must be an integer between 1 and 1024')
+            unless defined($value[0]) && !ref($value[0])
+                && $value[0] =~ /\A[1-9][0-9]{0,3}\z/ && $value[0] <= 1024;
+        $self->{max_cached_domains} = 0 + $value[0];
+        return $self;
+    }
+    return exists($self->{max_cached_domains}) ? $self->{max_cached_domains} : 64;
+}
 has base_path           => '/api/selecto';
 has unavailable_message => 'The database is unavailable';
 # Limits and the compiled handler form one configuration. Rebuild the API to
@@ -109,6 +123,7 @@ sub new ( $class, @args ) {
     my $self = $class->SUPER::new(@args);
     $self->max_export_rows($self->max_export_rows);
     $self->max_export_bytes($self->max_export_bytes);
+    $self->max_cached_domains($self->max_cached_domains);
     _host_error('limits must be a hash') unless ref( $self->limits ) eq 'HASH';
     my %limits = ( %DEFAULT_LIMITS, %{ $self->limits } );
     for my $name ( keys %limits ) {
@@ -122,16 +137,47 @@ sub new ( $class, @args ) {
     my $domains = $self->domains;
     _host_error('domains must be a non-empty array')
       unless ref($domains) eq 'ARRAY' && @$domains;
-    my %by_id;
+    my (%by_id, @domain_order);
+    $self->{_fp_cache} = {};
+    $self->{_fp_cache_order} = [];
     for my $entry (@$domains) {
         _host_error('each domain needs a descriptor and an engine')
-          unless ref($entry) eq 'HASH'
-          && ref( $entry->{descriptor} ) eq 'HASH'
-          && (
-            ref( $entry->{engine} ) eq 'CODE'
-            || ( blessed( $entry->{engine} )
-                && $entry->{engine}->isa('Selecto::Engine') )
-          );
+          unless ref($entry) eq 'HASH';
+        my $is_resolve = ref($entry->{resolve}) eq 'CODE';
+        my $has_engine_obj = blessed($entry->{engine}) && $entry->{engine}->isa('Selecto::Engine');
+        my $has_engine_cb  = ref($entry->{engine}) eq 'CODE';
+        my $has_config     = blessed($entry->{config}) && $entry->{config}->can('id');
+        my $has_static_domain = $has_engine_obj
+            || (blessed($entry->{domain}) && $entry->{domain}->isa('Selecto::Domain'));
+        my $is_dynamic = $is_resolve
+            || (!$has_static_domain && ($has_engine_cb || ($has_config && $self->services && $self->services->can('resolve_domain'))));
+
+        if ($is_dynamic) {
+            my $id = defined($entry->{id}) && !ref($entry->{id}) ? $entry->{id}
+                : ref($entry->{descriptor}) eq 'HASH' && _is_string($entry->{descriptor}{id}) ? $entry->{descriptor}{id}
+                : $has_config ? $entry->{config}->id
+                : undef;
+            _host_error('a dynamic domain entry needs an id')
+                unless _is_string($id) && length($id);
+            _host_error("duplicate domain $id") if $by_id{$id};
+            my $spec = {%$entry, id => $id};
+            $spec->{descriptor} = dclone($entry->{descriptor})
+                if ref($entry->{descriptor}) eq 'HASH';
+            $by_id{$id} = {
+                id         => $id,
+                dynamic    => 1,
+                spec       => $spec,
+                resolve    => $entry->{resolve},
+                engine     => $entry->{engine},
+                descriptor => $spec->{descriptor},
+            };
+            push @domain_order, $id;
+            next;
+        }
+
+        _host_error('each domain needs a descriptor and an engine')
+          unless ref( $entry->{descriptor} ) eq 'HASH'
+          && ( $has_engine_cb || $has_engine_obj );
         my $descriptor = dclone($entry->{descriptor});
         $entry = {%$entry, descriptor => $descriptor};
         _host_error('descriptor must be a selecto.spa domain descriptor')
@@ -140,39 +186,16 @@ sub new ( $class, @args ) {
           && ref( $descriptor->{fields} ) eq 'ARRAY';
         _host_error("duplicate domain $descriptor->{id}")
           if $by_id{ $descriptor->{id} };
-        my $domain =
-          blessed( $entry->{engine} )
-          ? $entry->{engine}->domain
-          : $entry->{domain};
+        my $domain = $has_engine_obj ? $entry->{engine}->domain : $entry->{domain};
         _host_error('an engine factory needs its domain')
           unless blessed($domain) && $domain->isa('Selecto::Domain');
-        my %fields;
-        for my $field ( @{ $descriptor->{fields} } ) {
-            _host_error('descriptor fields need an id and a type')
-              unless ref($field) eq 'HASH'
-              && _is_string( $field->{id} )
-              && _is_string( $field->{type} );
-            my $selector = _selector($field);
-
-            # Advertising a field is not authority to read it: the canonical
-            # handler refuses internal fields, and so does the descriptor.
-            _host_error(
-                "descriptor field $field->{id} is not a public domain field")
-              unless eval { $domain->resolve($selector); 1 }
-              && $domain->field_is_public($selector);
-            $fields{ $field->{id} } = { %$field, selector => $selector };
-        }
-        my $primary_key = $domain->primary_key;
-        $by_id{ $descriptor->{id} } = {
-            spec        => $entry,
-            domain      => $domain,
-            descriptor  => $descriptor,
-            engine      => $entry->{engine},
-            fields      => \%fields,
-            primary_key => $primary_key
-        };
+        my $compiled = $self->_compile_entry($entry, $domain, $descriptor);
+        $compiled->{engine} = $entry->{engine};
+        $by_id{ $descriptor->{id} } = $compiled;
+        push @domain_order, $descriptor->{id};
     }
     $self->{by_id} = \%by_id;
+    $self->{domain_order} = \@domain_order;
     my $limits = $self->limits;
     $self->{handler} = Selecto::API::EngineHandler->new(
         default_timezone     => $self->default_timezone,
@@ -195,12 +218,138 @@ sub new ( $class, @args ) {
     return $self;
 }
 
-sub descriptors ($self) {
-    return [ map { dclone($self->{by_id}{$_->{descriptor}{id}}{descriptor}) } @{ $self->domains } ];
+sub _compile_entry ($self, $spec, $domain, $descriptor) {
+    $descriptor = dclone($descriptor);
+    _host_error('descriptor must be a selecto.spa domain descriptor')
+      unless ref($descriptor) eq 'HASH'
+      && ( $descriptor->{schema} // '' ) eq $DESCRIPTOR
+      && _is_string( $descriptor->{id} )
+      && ref( $descriptor->{fields} ) eq 'ARRAY';
+    my %fields;
+    for my $field ( @{ $descriptor->{fields} } ) {
+        _host_error('descriptor fields need an id and a type')
+          unless ref($field) eq 'HASH'
+          && _is_string( $field->{id} )
+          && _is_string( $field->{type} );
+        my $selector = _selector($field);
+
+        # Advertising a field is not authority to read it: the canonical
+        # handler refuses internal fields, and so does the descriptor.
+        _host_error(
+            "descriptor field $field->{id} is not a public domain field")
+          unless eval { $domain->resolve($selector); 1 }
+          && $domain->field_is_public($selector);
+        $fields{ $field->{id} } = { %$field, selector => $selector };
+    }
+    my $compiled = {
+        spec        => $spec,
+        domain      => $domain,
+        descriptor  => $descriptor,
+        fields      => \%fields,
+        primary_key => $domain->primary_key,
+    };
+    Selecto::API::Spa::Wire->configure_entry($self, $compiled);
+    return $compiled;
 }
 
-sub descriptor ( $self, $id ) {
-    my $entry = _is_string($id) ? $self->{by_id}{$id} : undef;
+sub domain_ids ($self) {
+    return [@{$self->{domain_order} // []}];
+}
+
+sub resolve_entry ($self, $id, $context = undef) {
+    Selecto::API::Spa::Wire->refuse(404, 'domain_not_found', 'Domain not found.')
+        unless _is_string($id) && $self->{by_id}{$id};
+    my $entry = $self->{by_id}{$id};
+    return $entry unless $entry->{dynamic};
+
+    my $opt_key = ref($context) eq 'HASH' && ref($context->{query_options}) eq 'HASH'
+        ? JSON::PP->new->canonical->utf8->encode($context->{query_options})
+        : '';
+    my $req_key = "$id\0$opt_key";
+    if (ref($context) eq 'HASH' && ref($context->{_spa_resolved}) eq 'HASH'
+        && $context->{_spa_resolved}{$req_key}) {
+        return $context->{_spa_resolved}{$req_key};
+    }
+
+    my ($engine, $domain, $custom_desc);
+    if ($entry->{resolve}) {
+        my $res = $entry->{resolve}->($context, $self);
+        if (blessed($res) && $res->isa('Selecto::Engine')) {
+            ($engine, $domain) = ($res, $res->domain);
+        } elsif (ref($res) eq 'HASH') {
+            $engine      = $res->{engine};
+            $domain      = $res->{domain} // (blessed($engine) && $engine->isa('Selecto::Engine') ? $engine->domain : undef);
+            $custom_desc = $res->{descriptor};
+        } else {
+            _host_error('resolve callback must return a Selecto::Engine or {domain, engine}');
+        }
+    } elsif ($entry->{engine}) {
+        $engine = $entry->{engine}->($context);
+        $domain = blessed($engine) && $engine->isa('Selecto::Engine') ? $engine->domain : undef;
+    } elsif ($self->services && $self->services->can('resolve_domain')) {
+        my $res = $self->services->resolve_domain($self, $entry, $context);
+        if (blessed($res) && $res->isa('Selecto::Engine')) {
+            ($engine, $domain) = ($res, $res->domain);
+        } elsif (ref($res) eq 'HASH') {
+            $engine      = $res->{engine};
+            $domain      = $res->{domain} // (blessed($engine) && $engine->isa('Selecto::Engine') ? $engine->domain : undef);
+            $custom_desc = $res->{descriptor};
+        }
+    }
+
+    _host_error('engine factory returned a different domain')
+        unless blessed($engine) && $engine->isa('Selecto::Engine')
+            && blessed($domain) && $domain->isa('Selecto::Domain')
+            && $engine->domain->fingerprint eq $domain->fingerprint;
+
+    my $fp_key = "$id\0" . $domain->fingerprint;
+    my $cached;
+    if (!defined($custom_desc) && ref($entry->{descriptor}) ne 'CODE'
+        && !($self->services && $self->services->can('descriptor_cache_bypass') && $self->services->descriptor_cache_bypass($entry, $context))) {
+        $cached = $self->{_fp_cache}{$fp_key};
+    }
+    if (!$cached) {
+        my $desc = defined($custom_desc) ? $custom_desc
+            : ref($entry->{descriptor}) eq 'CODE' ? $entry->{descriptor}->($domain, $context, $entry->{spec})
+            : ref($entry->{descriptor}) eq 'HASH' ? $entry->{descriptor}
+            : ($self->services && $self->services->can('build_descriptor'))
+                ? $self->services->build_descriptor($self, $entry, $domain, $context)
+                : undef;
+        _host_error("dynamic domain $id produced no descriptor")
+            unless ref($desc) eq 'HASH';
+        $desc = {%$desc, id => $id} unless defined $desc->{id};
+        _host_error("dynamic domain $id descriptor id mismatch")
+            unless ($desc->{id} // '') eq $id;
+        my $compiled = $self->_compile_entry($entry->{spec}, $domain, $desc);
+        if (!defined($custom_desc) && ref($entry->{descriptor}) ne 'CODE') {
+            my $max = $self->max_cached_domains;
+            if (!exists($self->{_fp_cache}{$fp_key}) && @{$self->{_fp_cache_order}} >= $max) {
+                my $evict = shift @{$self->{_fp_cache_order}};
+                delete $self->{_fp_cache}{$evict};
+            }
+            push @{$self->{_fp_cache_order}}, $fp_key unless exists $self->{_fp_cache}{$fp_key};
+            $self->{_fp_cache}{$fp_key} = $compiled;
+        }
+        $cached = $compiled;
+    }
+
+    my $resolved = {
+        %$cached,
+        spec    => $entry->{spec},
+        engine  => $engine,
+        dynamic => 1,
+    };
+    $context->{_spa_resolved}{$req_key} = $resolved if ref($context) eq 'HASH';
+    return $resolved;
+}
+
+sub descriptors ($self, $context = undef) {
+    return [ map { dclone($self->resolve_entry($_, $context)->{descriptor}) } @{ $self->{domain_order} } ];
+}
+
+sub descriptor ( $self, $id, $context = undef ) {
+    return undef unless _is_string($id) && $self->{by_id}{$id};
+    my $entry = $self->resolve_entry($id, $context);
     return $entry ? dclone($entry->{descriptor}) : undef;
 }
 
@@ -228,8 +377,23 @@ sub _query ($self, $body, $context, $options) {
       && $self->{by_id}{ $body->{domainId} }
       && _is_string( $body->{view} )
       && $body->{view} =~ /\A(?:detail|aggregate|graph)\z/;
-    my $domain = $self->{by_id}{ $body->{domainId} };
-    $domain = {%$domain, descriptor => $self->services->descriptor($self, $domain, $context)} if $self->services;
+    my $raw_entry = $self->{by_id}{ $body->{domainId} };
+    if (ref($body->{state}) eq 'HASH' && exists($body->{state}{queryOptions})) {
+        _invalid('Invalid query options') unless ref($body->{state}{queryOptions}) eq 'HASH';
+    }
+    if ($self->services && $self->services->can('prepare_query_context')) {
+        $context = $self->services->prepare_query_context($self, $raw_entry, $body, $context);
+    }
+    my $domain = $self->resolve_entry( $body->{domainId}, $context );
+    if ($self->services) {
+        my $overlaid = $self->services->descriptor($self, $domain, $context);
+        my %fields = %{ $domain->{fields} };
+        for my $f (@{$overlaid->{fields} // []}) {
+            next unless ref($f) eq 'HASH' && defined($f->{id}) && exists($fields{$f->{id}});
+            $fields{$f->{id}} = {%{$fields{$f->{id}}}, %$f, selector => $fields{$f->{id}}{selector}};
+        }
+        $domain = {%$domain, descriptor => $overlaid, fields => \%fields};
+    }
     Selecto::API::Spa::Wire->validate_fields($self, $domain, $body);
     my $limits = $self->limits;
     my $state  = ref($body->{state}) eq 'HASH' ? dclone($body->{state}) : $body->{state};
@@ -281,11 +445,19 @@ sub _query ($self, $body, $context, $options) {
             sub { $self->_query($body, $context, {%$options, clock_engine => $engine}) });
     }
     local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
+    my $presentation = ref($body->{presentation}) eq 'HASH' ? $body->{presentation} : {};
+    my $req_timezone = defined($presentation->{timezone}) ? $presentation->{timezone} : undef;
+    my $req_as_of    = defined($presentation->{asOf}) ? $presentation->{asOf}
+        : defined($state->{asOf}) ? $state->{asOf} : undef;
+    _invalid('Invalid timezone') if defined($req_timezone) && !_is_string($req_timezone);
+    _invalid('Invalid asOf') if defined($req_as_of) && !_is_string($req_as_of);
     local $engine->adapter->{_selecto_read_clock} = $engine->adapter->read_clock(
-        default_timezone => $self->default_timezone, today => $self->today);
+        default_timezone => $req_timezone // $self->default_timezone, today => $self->today);
     my $library = Selecto::API::Spa::Wire->library($domain, $state);
     my $run = {engine => $engine, filters => [($filter ? $filter : ()), @{$options->{filters} // []}],
-        library => $library, validate_only => $options->{validate_only}};
+        library => $library, validate_only => $options->{validate_only},
+        (defined($req_timezone) ? (timezone => $req_timezone) : ()),
+        (defined($req_as_of)    ? (as_of    => $req_as_of)    : ())};
     my $page_info = { number => 0 + $number, size => 0 + $size };
     my $result = $body->{view} eq 'detail'
       ? $self->_detail( $domain, $run, $state, $orders, $page_info )
@@ -295,6 +467,10 @@ sub _query ($self, $body, $context, $options) {
         Selecto::API::Spa::Graph->shape($domain, $body, $result, $limits->{max_graph_series});
     }
     Selecto::API::Spa::Wire->color($body, $result);
+    if (!$options->{validate_only} && $self->services && $self->services->can('results_note')) {
+        my $note = $self->services->results_note($self, $domain, $body, $result, $context);
+        $result->{resultsNote} = "$note" if defined($note) && !ref($note) && length("$note");
+    }
     return $result;
 }
 
@@ -681,6 +857,8 @@ sub _run ( $self, $run, $body ) {
             %$body,
             $run->{validate_only} ? (limit => 0) : (),
             %{$run->{library} // {}},
+            ( defined($run->{timezone}) ? ( timezone => $run->{timezone} ) : () ),
+            ( defined($run->{as_of})    ? ( as_of    => $run->{as_of} )    : () ),
             ( @{ $run->{filters} } ? ( filters => $run->{filters} ) : () )
         }
     );
