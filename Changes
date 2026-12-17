@@ -1,6 +1,13 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Threaded Perl XS build: Selecto.xs defines PERL_NO_GET_CONTEXT, so every
+      static helper touching Perl SV/API macros (including is_core_bool,
+      scalar_byte_len, has_unsafe_container_magic, and the DataRules SV
+      helpers in xs_data_rules.h) now accepts pTHX_ and receives aTHX_ from
+      its callers. Previously `perl Makefile.PL && make` failed on threaded
+      Perl 5.36+ builds (such as Debian x86_64-linux-gnu-thread-multi) with
+      "'my_perl' undeclared" in is_core_bool / scalar_byte_len.
     - PostgreSQL canonical values: a real or double precision cell (a binary
       double from DBD::Pg) is now the shortest decimal string that reads
       back as the same double, so no bit is lost: 0.30000000000000004 rather

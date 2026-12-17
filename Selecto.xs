@@ -1409,10 +1409,12 @@ static inline int is_json_pp_bool_sv(pTHX_ SV *sv) {
     return SvROK(sv) && SvOBJECT(SvRV(sv)) && sv_derived_from(sv, "JSON::PP::Boolean");
 }
 
-static inline int is_core_bool(SV *sv) {
+static inline int is_core_bool(pTHX_ SV *sv) {
 #ifdef SvIsBOOL
+    PERL_UNUSED_CONTEXT;
     return SvIsBOOL(sv) ? 1 : 0;
 #else
+    PERL_UNUSED_CONTEXT;
     (void)sv;
     return 0;
 #endif
@@ -1461,8 +1463,9 @@ typedef struct {
     const void *ancestors[66];
 } rp_json_walk_t;
 
-static int has_unsafe_container_magic(SV *rv) {
+static int has_unsafe_container_magic(pTHX_ SV *rv) {
     MAGIC *mg;
+    PERL_UNUSED_CONTEXT;
     if (!SvMAGICAL(rv)) return 0;
     if (SvGMAGICAL(rv)) return 1;
     for (mg = SvMAGIC(rv); mg != NULL; mg = mg->mg_moremagic) {
@@ -1481,7 +1484,7 @@ static int walk_json_within(pTHX_ SV *node, UV depth, rp_json_walk_t *st) {
     if (depth > st->max_depth || depth > 64) return 0;
     if (!SvROK(node)) return 0;
     rv = SvRV(node);
-    if (SvOBJECT(rv) || has_unsafe_container_magic(rv)) return 0;
+    if (SvOBJECT(rv) || has_unsafe_container_magic(aTHX_ rv)) return 0;
     for (a = 0; a < depth; a++) {
         if (st->ancestors[a] == (const void *)rv) return 0;
     }
@@ -1532,7 +1535,7 @@ static int walk_json_within(pTHX_ SV *node, UV depth, rp_json_walk_t *st) {
                     if (ct != SVt_PVHV && ct != SVt_PVAV) return 0;
                     if (!walk_json_within(aTHX_ val, depth + 1, st)) return 0;
                 }
-            } else if (is_core_bool(val)) {
+            } else if (is_core_bool(aTHX_ val)) {
                 st->tree_bytes += 1;
                 st->json_bytes += SvTRUE(val) ? 4 : 5;
             } else if (SvIOK(val) && !SvPOK(val) && !SvNOK(val)) {
@@ -1587,7 +1590,7 @@ static int walk_json_within(pTHX_ SV *node, UV depth, rp_json_walk_t *st) {
                     if (ct != SVt_PVHV && ct != SVt_PVAV) return 0;
                     if (!walk_json_within(aTHX_ val, depth + 1, st)) return 0;
                 }
-            } else if (is_core_bool(val)) {
+            } else if (is_core_bool(aTHX_ val)) {
                 st->tree_bytes += 1;
                 st->json_bytes += SvTRUE(val) ? 4 : 5;
             } else if (SvIOK(val) && !SvPOK(val) && !SvNOK(val)) {
@@ -1624,13 +1627,14 @@ typedef struct {
     const void *ancestors[66];
 } tree_walk_t;
 
-static int scalar_byte_len(SV *sv, UV *len_out) {
+static int scalar_byte_len(pTHX_ SV *sv, UV *len_out) {
+    PERL_UNUSED_CONTEXT;
     if (!sv || !SvOK(sv)) {
         *len_out = 0;
         return 1;
     }
     if (SvGMAGICAL(sv)) return 0;
-    if (is_core_bool(sv)) {
+    if (is_core_bool(aTHX_ sv)) {
         *len_out = 1;
         return 1;
     }
@@ -1655,7 +1659,7 @@ static int walk_tree_fast(pTHX_ SV *node, UV depth, tree_walk_t *st) {
 
     if (!SvROK(node)) {
         UV sz = 0;
-        if (!scalar_byte_len(node, &sz)) return 0;
+        if (!scalar_byte_len(aTHX_ node, &sz)) return 0;
         if (st->max_scalar_bytes >= 0 && sz > (UV)st->max_scalar_bytes) return 0;
         st->bytes += sz;
         return st->bytes <= st->max_bytes;
@@ -1665,7 +1669,7 @@ static int walk_tree_fast(pTHX_ SV *node, UV depth, tree_walk_t *st) {
         SV *rv = SvRV(node);
         svtype t;
         UV a;
-        if (has_unsafe_container_magic(rv)) return 0;
+        if (has_unsafe_container_magic(aTHX_ rv)) return 0;
         if (SvOBJECT(rv)) {
             if (sv_derived_from(node, "JSON::PP::Boolean")) {
                 if (st->max_scalar_bytes >= 0 && 1 > (UV)st->max_scalar_bytes) return 0;
@@ -1739,7 +1743,7 @@ static int admit_scalar_rows_xs(
     UV total_bytes = 0;
     SSize_t r;
 
-    if (has_unsafe_container_magic((SV *)rows_av)) return 0;
+    if (has_unsafe_container_magic(aTHX_ (SV *)rows_av)) return 0;
     if (row_count == 0) return 1;
     if (row_count > max_rows) return 0;
     if (max_depth < 1) return 0;
@@ -1753,7 +1757,7 @@ static int admit_scalar_rows_xs(
         UV c;
 
         if (!rsv || !SvROK(rsv)) return 0;
-        if (SvOBJECT(SvRV(rsv)) || has_unsafe_container_magic(SvRV(rsv)) || SvTYPE(SvRV(rsv)) != SVt_PVAV) return 0;
+        if (SvOBJECT(SvRV(rsv)) || has_unsafe_container_magic(aTHX_ SvRV(rsv)) || SvTYPE(SvRV(rsv)) != SVt_PVAV) return 0;
         row_av = (AV *)SvRV(rsv);
         if ((UV)(av_len(row_av) + 1) != col_count + 1) return 0;
 
@@ -1772,7 +1776,7 @@ static int admit_scalar_rows_xs(
             SV *csv = csvp ? *csvp : NULL;
             UV sz = 0;
             if (csv && SvROK(csv)) return 0;
-            if (!scalar_byte_len(csv, &sz)) return 0;
+            if (!scalar_byte_len(aTHX_ csv, &sz)) return 0;
             if (sz > max_cell_bytes) return 0;
             total_bytes += sz;
             if (total_bytes > max_response_bytes) return 0;
@@ -1907,7 +1911,7 @@ static int normalize_remote_rows_xs(pTHX_ AV *rows_av, AV *cols_av, SV *sv_true,
     UV c;
     SSize_t r;
 
-    if (has_unsafe_container_magic((SV *)rows_av) || has_unsafe_container_magic((SV *)cols_av)) return 0;
+    if (has_unsafe_container_magic(aTHX_ (SV *)rows_av) || has_unsafe_container_magic(aTHX_ (SV *)cols_av)) return 0;
     if (col_count == 0) return 1;
     if (col_count > 64) {
         cols = (remote_col_t *)malloc(col_count * sizeof(remote_col_t));
@@ -1953,7 +1957,7 @@ static int normalize_remote_rows_xs(pTHX_ AV *rows_av, AV *cols_av, SV *sv_true,
     for (r = 0; r <= row_top; r++) {
         SV **rsvp = av_fetch(rows_av, r, 0);
         AV *row_av;
-        if (!rsvp || !*rsvp || !SvROK(*rsvp) || SvOBJECT(SvRV(*rsvp)) || has_unsafe_container_magic(SvRV(*rsvp)) || SvTYPE(SvRV(*rsvp)) != SVt_PVAV)
+        if (!rsvp || !*rsvp || !SvROK(*rsvp) || SvOBJECT(SvRV(*rsvp)) || has_unsafe_container_magic(aTHX_ SvRV(*rsvp)) || SvTYPE(SvRV(*rsvp)) != SVt_PVAV)
             goto fail;
         row_av = (AV *)SvRV(*rsvp);
         if ((UV)(av_len(row_av) + 1) < col_count) goto fail;
@@ -1968,7 +1972,7 @@ static int normalize_remote_rows_xs(pTHX_ AV *rows_av, AV *cols_av, SV *sv_true,
             if (SvGMAGICAL(v)) goto fail;
             switch (cols[c].type) {
                 case RCOL_INTEGER: {
-                    if (SvROK(v) || is_core_bool(v)) goto fail;
+                    if (SvROK(v) || is_core_bool(aTHX_ v)) goto fail;
                     if (SvIOK(v) && !SvPOK(v) && !SvNOK(v)) {
                         if (SvIsUV(v)) {
                             if (SvUVX(v) > 9007199254740991ULL) cols[c].needs_promote = 1;
@@ -1989,7 +1993,7 @@ static int normalize_remote_rows_xs(pTHX_ AV *rows_av, AV *cols_av, SV *sv_true,
                     break;
                 }
                 case RCOL_DECIMAL: {
-                    if (SvROK(v) || is_core_bool(v)) goto fail;
+                    if (SvROK(v) || is_core_bool(aTHX_ v)) goto fail;
                     if (SvIOK(v) && !SvPOK(v) && !SvNOK(v)) {
                         /* valid integer decimal */
                     } else if (SvPOK(v) && !SvNOK(v)) {
@@ -2002,7 +2006,7 @@ static int normalize_remote_rows_xs(pTHX_ AV *rows_av, AV *cols_av, SV *sv_true,
                 case RCOL_BOOLEAN: {
                     if (SvROK(v)) {
                         if (!is_json_pp_bool_sv(aTHX_ v)) goto fail;
-                    } else if (is_core_bool(v)) {
+                    } else if (is_core_bool(aTHX_ v)) {
                         /* ok */
                     } else if (SvIOK(v) && !SvPOK(v) && !SvNOK(v)) {
                         IV iv = SvIVX(v);
@@ -2017,12 +2021,12 @@ static int normalize_remote_rows_xs(pTHX_ AV *rows_av, AV *cols_av, SV *sv_true,
                     break;
                 }
                 case RCOL_DATE: {
-                    if (SvROK(v) || is_core_bool(v) || !SvPOK(v) || SvNOK(v)) goto fail;
+                    if (SvROK(v) || is_core_bool(aTHX_ v) || !SvPOK(v) || SvNOK(v)) goto fail;
                     if (!valid_date_str(SvPVX_const(v), SvCUR(v))) goto fail;
                     break;
                 }
                 case RCOL_STRING: {
-                    if (SvROK(v) || is_core_bool(v)) goto fail;
+                    if (SvROK(v) || is_core_bool(aTHX_ v)) goto fail;
                     if (!SvPOK(v) && !(SvIOK(v) && !SvNOK(v))) goto fail;
                     break;
                 }
@@ -2079,7 +2083,7 @@ static int normalize_remote_rows_xs(pTHX_ AV *rows_av, AV *cols_av, SV *sv_true,
                 case RCOL_BOOLEAN: {
                     int bval;
                     if (SvROK(v)) bval = SvTRUE(SvRV(v)) ? 1 : 0;
-                    else if (is_core_bool(v)) bval = SvTRUE(v) ? 1 : 0;
+                    else if (is_core_bool(aTHX_ v)) bval = SvTRUE(v) ? 1 : 0;
                     else if (SvIOK(v) && !SvPOK(v)) bval = SvIVX(v) ? 1 : 0;
                     else bval = (SvPVX_const(v)[0] == '1') ? 1 : 0;
                     av_store(row_av, (SSize_t)c, SvREFCNT_inc(bval ? sv_true : sv_false));

@@ -80,6 +80,31 @@ cpanm --installdeps .
 perl Makefile.PL && make test && make install
 ```
 
+### Verifying XS acceleration
+
+Selecto includes optional C/XS kernels (`Selecto::XS`) that accelerate
+analytics pipelines, CSV/TSV export encoding, response-budget checks, and
+Data Rules evaluation. When installing from a git checkout, you must run
+`perl Makefile.PL && make` for the XS extension to compile and load; if the XS
+extension is not built (or when `SELECTO_PERL_NO_XS=1` is set), callers fall
+back transparently to pure Perl.
+
+Verify that `Selecto::XS` is active after installing:
+
+```sh
+perl -MSelecto::XS -e 'print Selecto::XS->available, "\n"'
+```
+
+From an uninstalled git checkout after `perl Makefile.PL && make`, pass
+`-Mblib`:
+
+```sh
+perl -Mblib -MSelecto::XS -e 'print Selecto::XS->available, "\n"'
+```
+
+This prints `1` when the compiled XS extension is loaded and `0` when running
+in pure-Perl mode.
+
 ## Quick start
 
 This complete program uses an in-memory SQLite database (`cpanm DBD::SQLite`).

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Builds Selecto.xs with strict compiler checks and runs the test suite in
+# both XS and pure-Perl modes inside a disposable Perl container (threaded or
+# non-threaded).
+set -euo pipefail
+mode=${1:?mode required (threaded or non-threaded)}
+case "$mode" in
+ threaded)
+  image=perl:5.40-threaded
+  expect_threads=define
+ ;;
+ non-threaded)
+  image=perl:5.40-bookworm
+  expect_threads=undef
+ ;;
+ *)
+  echo "unsupported mode: $mode" >&2
+  exit 2
+ ;;
+esac
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+name=xs-threading-${mode}-${GITHUB_RUN_ID:-local}-$$
+cleanup() {
+ code=$?
+ docker rm -f "$name" >/dev/null 2>&1 || true
+ exit "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+extra=(); if [[ -n ${SELECTO_CI_CPUSET:-} ]]; then extra+=(--cpuset-cpus "$SELECTO_CI_CPUSET"); fi
+docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
+docker run --name "$name" --memory 4g --memory-swap 4g ${extra[@]+"${extra[@]}"} \
+ -e EXPECT_USETHREADS="$expect_threads" \
+ -e DEBIAN_FRONTEND=noninteractive \
+ -v "$repo:/source:ro" "$image" nice -n 10 bash /source/ci/xs-threading/test.sh

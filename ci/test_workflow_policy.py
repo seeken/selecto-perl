@@ -40,6 +40,14 @@ ALLOWED = {
         'perl /tmp/cpanm --quiet --mirror https://cpan.metacpan.org --notest --local-lib-contained /tmp/local --installdeps .',
         "perl /tmp/cpanm --quiet --mirror https://cpan.metacpan.org --notest --local-lib-contained /tmp/local 'DBD::MariaDB@1.24' 'DBD::Pg~>=3.21.2' 'DBD::SQLite@1.76'",
     },
+    # Threaded and non-threaded XS verification runs in disposable Perl Docker
+    # containers without the private sibling checkout.
+    'ci/xs-threading/test.sh': {
+        'cp "$(command -v cpanm)" /tmp/cpanm',
+        'perl /tmp/cpanm --quiet --mirror https://cpan.metacpan.org --notest --local-lib-contained /tmp/local --installdeps .',
+        'perl /tmp/cpanm --quiet --mirror https://cpan.metacpan.org --notest --local-lib-contained /tmp/local DBD::SQLite Excel::Writer::XLSX',
+        'perl Makefile.PL',
+    },
     'Makefile.PL': set(),
     'script/verify-rules-package': {
         'perl Makefile.PL', 'perl Makefile.PL INSTALL_BASE="$stage/installed"',

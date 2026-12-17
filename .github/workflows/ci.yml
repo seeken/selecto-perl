@@ -69,3 +69,21 @@ jobs:
           name: perl-library-selecto-perl-${{ github.run_attempt }}
           path: ${{ runner.temp }}/selecto-perl-ci-evidence/*.json
           if-no-files-found: error
+
+  xs-threading:
+    name: XS build and test (${{ matrix.mode }} Perl)
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, beep-vm]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [threaded, non-threaded]
+    steps:
+      - name: Checkout protected library commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build XS and run test suite (${{ matrix.mode }})
+        run: bash ci/xs-threading/run "${{ matrix.mode }}"

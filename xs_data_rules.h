@@ -407,7 +407,7 @@ static int dr_append_canon_json(pTHX_ dr_strbuf_t *b, SV *sv, int depth, UV max_
         SV *rv = SvRV(sv);
         int bc = dr_check_blessed_bool(aTHX_ sv, &bval);
         if (bc == 1) return bval ? dr_sb_putmem(b, "true", 4) : dr_sb_putmem(b, "false", 5);
-        if (bc < 0 || SvOBJECT(rv) || has_unsafe_container_magic(rv)) return 0;
+        if (bc < 0 || SvOBJECT(rv) || has_unsafe_container_magic(aTHX_ rv)) return 0;
         if (SvTYPE(rv) == SVt_PVAV) {
             AV *av = (AV *)rv;
             SSize_t top = av_len(av);
@@ -483,7 +483,7 @@ static int dr_append_canon_json(pTHX_ dr_strbuf_t *b, SV *sv, int depth, UV max_
         }
         return 0;
     }
-    if (is_core_bool(sv)) return 0;
+    if (is_core_bool(aTHX_ sv)) return 0;
     if (SvPOK(sv)) {
         return dr_sb_put_json_str(b, (const unsigned char *)SvPVX_const(sv), (size_t)SvCUR(sv), SvUTF8(sv) ? 1 : 0);
     }
@@ -520,7 +520,7 @@ static int dr_sv_to_dec(pTHX_ SV *sv, UV max_digits, dr_dec_t *out) {
     if (!sv || !SvOK(sv)) return 0;
     if (SvMAGICAL(sv)) return -1;
     if (SvROK(sv)) return 0;
-    if (is_core_bool(sv)) return 0;
+    if (is_core_bool(aTHX_ sv)) return 0;
     if (SvPOK(sv)) {
         return dr_parse_dec_str(SvPVX_const(sv), (size_t)SvCUR(sv), max_digits, out);
     }
@@ -1178,6 +1178,7 @@ static void dr_free_pack(dr_pack_t *pack) {
 }
 
 static int dr_mg_free(pTHX_ SV *sv, MAGIC *mg) {
+    PERL_UNUSED_CONTEXT;
     (void)sv;
     if (mg->mg_ptr) {
         dr_free_pack((dr_pack_t *)mg->mg_ptr);
@@ -1873,7 +1874,7 @@ static int dr_validate_plain_sv(pTHX_ SV *src, UV depth, UV *nodes, UV *bytes,
             *bytes += 1;
             return *bytes <= max_bytes;
         }
-        if (has_unsafe_container_magic(rv)) return 0;
+        if (has_unsafe_container_magic(aTHX_ rv)) return 0;
         for (a = 0; a < depth; a++) {
             if (ancestors[a] == (const void *)rv) return 0;
         }
@@ -1916,7 +1917,7 @@ static int dr_validate_plain_sv(pTHX_ SV *src, UV depth, UV *nodes, UV *bytes,
         return 0;
     }
 
-    if (is_core_bool(src)) return 0;
+    if (is_core_bool(aTHX_ src)) return 0;
     if (SvPOK(src)) {
         *bytes += (UV)SvCUR(src);
         return *bytes <= max_bytes;
@@ -1962,7 +1963,7 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
                 return ref;
             }
         }
-        if (has_unsafe_container_magic(rv)) return NULL;
+        if (has_unsafe_container_magic(aTHX_ rv)) return NULL;
         for (a = 0; a < depth; a++) {
             if (st->ancestors[a] == (const void *)rv) return NULL;
         }
@@ -2017,7 +2018,7 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
         return NULL;
     }
 
-    if (is_core_bool(src)) return NULL;
+    if (is_core_bool(aTHX_ src)) return NULL;
     if (SvPOK(src)) {
         STRLEN len = SvCUR(src);
         SV *copy;
@@ -2096,8 +2097,9 @@ static inline int dr_set_path(pTHX_ HV *root_hv, const dr_path_t *path, SV *new_
     return 1;
 }
 
-static int dr_check_text_sv(SV *sv, dr_eval_ctx_t *ctx) {
+static int dr_check_text_sv(pTHX_ SV *sv, dr_eval_ctx_t *ctx) {
     STRLEN len = SvCUR(sv);
+    PERL_UNUSED_CONTEXT;
     if (len > DR_MAX_TEXT_BYTES) return 0;
     if (SvUTF8(sv) && dr_has_utf8_surrogate((const unsigned char *)SvPVX_const(sv), (size_t)len))
         return 0;
@@ -2143,7 +2145,7 @@ static int dr_check_value(pTHX_ SV *sv, int depth, dr_eval_ctx_t *ctx) {
         return 0;
     }
     if (SvPOK(sv)) {
-        return dr_check_text_sv(sv, ctx);
+        return dr_check_text_sv(aTHX_ sv, ctx);
     }
     if (SvIOK(sv)) {
         STRLEN dlen = SvIsUV(sv) ? uv_digit_len(SvUVX(sv)) : iv_digit_len(SvIVX(sv));
@@ -2152,7 +2154,8 @@ static int dr_check_value(pTHX_ SV *sv, int depth, dr_eval_ctx_t *ctx) {
     return 0;
 }
 
-static int dr_check_num_preflight(SV *val, int present, UV max_digits) {
+static int dr_check_num_preflight(pTHX_ SV *val, int present, UV max_digits) {
+    PERL_UNUSED_CONTEXT;
     if (!present || !val || !SvOK(val) || SvROK(val)) return 1;
     if (SvPOK(val)) {
         STRLEN len = SvCUR(val);
@@ -2176,8 +2179,9 @@ static int dr_check_num_preflight(SV *val, int present, UV max_digits) {
     return 0;
 }
 
-static int dr_numeric_order_candidate(SV *sv, UV max_digits) {
+static int dr_numeric_order_candidate(pTHX_ SV *sv, UV max_digits) {
     dr_dec_t dummy;
+    PERL_UNUSED_CONTEXT;
     if (!sv || !SvOK(sv) || SvROK(sv)) return 0;
     if (SvIOK(sv) && !SvPOK(sv)) return 1;
     if (SvPOK(sv)) {
@@ -2207,7 +2211,7 @@ static int dr_preflight_node(pTHX_ const dr_node_t *node, SV *val, int present, 
         case DR_OP_NUM_RANGE:
         case DR_OP_NUM_INTEGER:
         case DR_OP_NUM_MULTIPLE_OF:
-            return dr_check_num_preflight(val, present, ctx->max_digits);
+            return dr_check_num_preflight(aTHX_ val, present, ctx->max_digits);
         case DR_OP_COLL_SUM: {
             if (present && val && SvROK(val) && !SvOBJECT(SvRV(val)) && SvTYPE(SvRV(val)) == SVt_PVAV) {
                 AV *av = (AV *)SvRV(val);
@@ -2220,7 +2224,7 @@ static int dr_preflight_node(pTHX_ const dr_node_t *node, SV *val, int present, 
                     if (elem && *elem && SvROK(*elem) && !SvOBJECT(SvRV(*elem)) && SvTYPE(SvRV(*elem)) == SVt_PVHV) {
                         found = dr_at_path(aTHX_ (HV *)SvRV(*elem), &node->path, &part);
                     }
-                    if (!dr_check_num_preflight(part, found, ctx->max_digits)) return 0;
+                    if (!dr_check_num_preflight(aTHX_ part, found, ctx->max_digits)) return 0;
                 }
             }
             return 1;
@@ -2231,10 +2235,10 @@ static int dr_preflight_node(pTHX_ const dr_node_t *node, SV *val, int present, 
             if (!dr_check_value(aTHX_ found ? rel : NULL, 0, ctx)) return 0;
             if (node->subop != DR_CMP_EQ && node->subop != DR_CMP_NEQ) {
                 if (present && found &&
-                    dr_numeric_order_candidate(val, ctx->max_digits) &&
-                    dr_numeric_order_candidate(rel, ctx->max_digits)) {
-                    if (!dr_check_num_preflight(val, present, ctx->max_digits)) return 0;
-                    if (!dr_check_num_preflight(rel, found, ctx->max_digits)) return 0;
+                    dr_numeric_order_candidate(aTHX_ val, ctx->max_digits) &&
+                    dr_numeric_order_candidate(aTHX_ rel, ctx->max_digits)) {
+                    if (!dr_check_num_preflight(aTHX_ val, present, ctx->max_digits)) return 0;
+                    if (!dr_check_num_preflight(aTHX_ rel, found, ctx->max_digits)) return 0;
                 }
             }
             return 1;
@@ -2346,7 +2350,7 @@ static int dr_apply_normalizer(
                 nfc_count = call_pv("Unicode::Normalize::NFC", G_SCALAR);
                 SPAGAIN;
                 if (nfc_count != 1) {
-                    POPs;
+                    while (nfc_count-- > 0) (void)POPs;
                     PUTBACK; FREETMPS; LEAVE;
                     return 2;
                 }
@@ -2529,7 +2533,7 @@ static const char *dr_eval_node(
                     if ((!SvUTF8(val) && dr_has_non_ascii(p1, l1)) ||
                         (!SvUTF8(rel) && dr_has_non_ascii(p2, l2)))
                         return DR_FALLBACK;
-                    if (!dr_check_text_sv(val, ctx) || !dr_check_text_sv(rel, ctx)) return DR_FALLBACK;
+                    if (!dr_check_text_sv(aTHX_ val, ctx) || !dr_check_text_sv(aTHX_ rel, ctx)) return DR_FALLBACK;
                     m = l1 < l2 ? l1 : l2;
                     c = m ? memcmp(p1, p2, m) : 0;
                     if (c == 0) c = (l1 > l2) - (l1 < l2);
@@ -2602,7 +2606,7 @@ static const char *dr_eval_node(
             size_t slen;
             int is_utf8;
             if (SvROK(val) || !SvPOK(val)) return "invalid_type";
-            if (!dr_check_text_sv(val, ctx)) return DR_FALLBACK;
+            if (!dr_check_text_sv(aTHX_ val, ctx)) return DR_FALLBACK;
             s = (const unsigned char *)SvPVX_const(val);
             slen = (size_t)SvCUR(val);
             is_utf8 = SvUTF8(val) ? 1 : 0;
