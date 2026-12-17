@@ -1,0 +1,711 @@
+use 5.034;
+use strict;
+use warnings;
+use feature qw(signatures);
+no warnings qw(experimental::signatures);
+
+use Test::More;
+use DBI ();
+use JSON::PP ();
+use Selecto ();
+use Selecto::API::Spa ();
+use Selecto::Domain ();
+use Selecto::Engine ();
+use Selecto::PostgreSQL ();
+use Selecto::SQLite ();
+use lib 't/lib';
+use TestPostgreSQL ();
+use TestSelecto;
+
+plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
+
+{
+    package SpySQLiteAdapter;
+    use Mojo::Base 'Selecto::SQLite', -signatures;
+    has query_log => sub { [] };
+    sub execute_query ( $self, $statement, @rest ) {
+        push @{ $self->query_log }, $statement->sql;
+        return $self->SUPER::execute_query( $statement, @rest );
+    }
+    sub reset_log ($self) { $self->query_log( [] ) }
+}
+
+{
+    # Subclass of Selecto::PostgreSQL that compiles real PostgreSQL SQL
+    # (GROUP BY ROLLUP (...) + GROUPING (...)) and executes the equivalent
+    # query against a local SQLite engine so native single-query ROLLUP
+    # behavior is verified even without an external PostgreSQL server.
+    package SpyPostgreSQLAdapter;
+    use Mojo::Base 'Selecto::PostgreSQL', -signatures;
+    has query_log     => sub { [] };
+    has sqlite_engine => undef;
+    has last_query    => undef;
+
+    sub supports ( $self, $feature ) {
+        return 1 if "$feature" eq 'canonical_values';
+        return $self->SUPER::supports($feature);
+    }
+
+    sub compile ( $self, $domain, $query, %options ) {
+        $self->last_query($query);
+        return $self->SUPER::compile( $domain, $query, %options );
+    }
+
+    sub execute_query ( $self, $statement, %options ) {
+        push @{ $self->query_log }, $statement->sql;
+        my $q = $self->last_query;
+        return $self->sqlite_engine->all( $q, %options );
+    }
+
+    sub reset_log ($self) { $self->query_log( [] ) }
+}
+
+my $domain = Selecto::Domain->parse({
+    schema_version => 1,
+    domain_version => '1.0.0',
+    name           => 'Sales',
+    source         => {
+        source_table => 'sales',
+        primary_key  => 'id',
+        fields       => [qw(id region category subcategory qty amount price active occurred_on tag)],
+        columns      => {
+            id          => { type => 'integer' },
+            region      => { type => 'string' },
+            category    => { type => 'string' },
+            subcategory => { type => 'string' },
+            qty         => { type => 'integer' },
+            amount      => { type => 'decimal' },
+            price       => { type => 'integer' },
+            active      => { type => 'boolean' },
+            occurred_on => { type => 'date' },
+            tag         => { type => 'string' },
+        },
+        associations => {},
+    },
+    schemas => {},
+    joins   => {},
+});
+
+my $dbh = DBI->connect(
+    'dbi:SQLite:dbname=:memory:',
+    '', '',
+    { RaiseError => 1, PrintError => 0, AutoCommit => 1 }
+);
+$dbh->do(<<'SQL');
+CREATE TABLE sales (
+    id INTEGER PRIMARY KEY,
+    region TEXT,
+    category TEXT,
+    subcategory TEXT,
+    qty INTEGER,
+    amount NUMERIC,
+    price INTEGER,
+    active INTEGER,
+    occurred_on TEXT,
+    tag TEXT
+)
+SQL
+
+# Includes:
+# - real NULL keys at multiple levels (region NULL, category NULL, both NULL)
+# - decimal values chosen to expose IEEE-754 drift (0.10 + 0.20 = 0.3, not 0.30000000000000004)
+# - NULL numeric values (for sum / sum+ignoreNulls / min / max / count parity)
+# - overlapping tag values across groups (for count_distinct non-additivity)
+# - unequal group sizes (for avg non-additivity)
+my @seed_rows = (
+    [ 1,  'East', 'Books', 'Fiction',    2, '0.10', 10, 1, '2025-01-10', 'promo' ],
+    [ 2,  'East', 'Books', 'NonFiction', 4, '0.20', 30, 0, '2025-01-20', 'promo' ],
+    [ 3,  'East', 'Music', 'Jazz',       1, '1.50', undef, 1, '2025-02-05', 'vip' ],
+    [ 4,  'West', 'Books', 'Fiction',    3, '2.25', 20, 1, '2025-02-15', 'promo' ],
+    [ 5,  'West', undef,   'Misc',       5, '3.00', 40, 0, '2025-02-20', 'vip' ],
+    [ 6,  undef,  'Books', 'Fiction',    6, '4.00', 50, 1, '2025-01-05', 'clearance' ],
+    [ 7,  undef,  undef,   'Other',      7, undef,  undef, 0, '2025-02-25', 'promo' ],
+    [ 8,  'West', 'Music', 'Rock',       2, '0.70', 15, 1, '2025-01-12', 'vip' ],
+);
+$dbh->do(
+    'INSERT INTO sales VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    undef, @$_
+) for @seed_rows;
+
+my @ops = qw(equals not_equals greater_than less_than in is_null is_not_null);
+sub field_spec ( $id, $label, $type, @aggs ) {
+    return {
+        id                 => $id,
+        label              => $label,
+        type               => $type,
+        selectable         => JSON::PP::true,
+        sortable           => JSON::PP::true,
+        groupable          => JSON::PP::true,
+        aggregatable       => JSON::PP::true,
+        filterOperators    => [@ops],
+        aggregateFunctions => \@aggs,
+    };
+}
+
+my $descriptor = {
+    schema        => 'selecto.spa.domain-descriptor/v1',
+    schemaVersion => 1,
+    id            => 'sales',
+    name          => 'Sales',
+    source        => 'sales',
+    primaryKey    => 'id',
+    fields        => [
+        field_spec( 'source.id',          'ID',          'integer', qw(count count_distinct sum avg min max) ),
+        field_spec( 'source.region',      'Region',      'text',    qw(count count_distinct min max) ),
+        field_spec( 'source.category',    'Category',    'text',    qw(count count_distinct min max) ),
+        field_spec( 'source.subcategory', 'Subcategory', 'text',    qw(count count_distinct min max) ),
+        field_spec( 'source.qty',         'Qty',         'integer', qw(count count_distinct sum avg min max) ),
+        field_spec( 'source.amount',      'Amount',      'decimal', qw(count count_distinct sum avg min max) ),
+        field_spec( 'source.price',       'Price',       'integer', qw(count count_distinct sum avg min max) ),
+        field_spec( 'source.active',      'Active',      'boolean', qw(count true_count false_count true_percentage) ),
+        field_spec( 'source.occurred_on', 'Date',        'date',    qw(count min max) ),
+        field_spec( 'source.tag',         'Tag',         'text',    qw(count count_distinct min max) ),
+    ],
+};
+
+my $sqlite_spy = SpySQLiteAdapter->new( dbh => $dbh );
+my $sqlite_engine = Selecto::Engine->new( domain => $domain, adapter => $sqlite_spy );
+my $sqlite_spa = Selecto::API::Spa->new(
+    domains => [ { descriptor => $descriptor, engine => $sqlite_engine } ],
+    limits  => { aggregates => 12 },
+);
+
+my $pg_spy = SpyPostgreSQLAdapter->new(
+    dbh           => TestSelecto::DBH->new,
+    sqlite_engine => Selecto::Engine->new(
+        domain  => $domain,
+        adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),
+    ),
+);
+my $pg_engine = Selecto::Engine->new( domain => $domain, adapter => $pg_spy );
+my $pg_spa = Selecto::API::Spa->new(
+    domains => [ { descriptor => $descriptor, engine => $pg_engine } ],
+    limits  => { aggregates => 12 },
+);
+
+sub req ( $state, %extra ) {
+    return {
+        schema   => 'selecto.spa.query-request/v1',
+        domainId => 'sales',
+        view     => 'aggregate',
+        state    => $state,
+        filters  => { conjunction => 'and', items => [] },
+        page     => { number => 1, size => 100 },
+        %extra,
+    };
+}
+
+sub post ( $spa, $body ) {
+    return $spa->request( { method => 'POST', path => '/api/selecto/query', body => $body } );
+}
+
+subtest 'SQLite additive in-memory rollup runs in 1 query with exact parity' => sub {
+    my $state = {
+        groupBy    => [ 'source.region', 'source.category' ],
+        rollup     => JSON::PP::true,
+        aggregates => [
+            { field => 'source.id',     function => 'count',       alias => 'n' },
+            { field => 'source.qty',    function => 'sum',         alias => 'qty_sum' },
+            { field => 'source.amount', function => 'sum',         alias => 'amt_sum' },
+            { field => 'source.price',  function => 'sum',         alias => 'price_sum' },
+            { field => 'source.price',  function => 'sum',         alias => 'price_sum_nz', ignoreNulls => JSON::PP::true },
+            { field => 'source.qty',    function => 'min',         alias => 'qty_min' },
+            { field => 'source.qty',    function => 'max',         alias => 'qty_max' },
+            { field => 'source.active', function => 'true_count',  alias => 'active_t' },
+            { field => 'source.active', function => 'false_count', alias => 'active_f' },
+        ],
+    };
+
+    $sqlite_spy->reset_log;
+    my $sqlite_res = post( $sqlite_spa, req($state) );
+    is $sqlite_res->{status}, 200, 'SQLite additive 2-level rollup succeeds';
+    is scalar( @{ $sqlite_spy->query_log } ), 1, 'SQLite additive 2-level rollup executes exactly 1 query';
+
+    $pg_spy->reset_log;
+    my $pg_res = post( $pg_spa, req($state) );
+    is $pg_res->{status}, 200, 'PostgreSQL native 2-level rollup succeeds';
+    is scalar( @{ $pg_spy->query_log } ), 1, 'PostgreSQL native 2-level rollup executes exactly 1 query';
+    like $pg_spy->query_log->[0], qr/GROUP BY ROLLUP \(/, 'PostgreSQL emits native GROUP BY ROLLUP';
+    like $pg_spy->query_log->[0], qr/GROUPING\(/, 'PostgreSQL emits GROUPING() marker';
+    unlike $pg_spy->query_log->[0], qr/UNION ALL/, 'PostgreSQL does not emulate rollup with UNION ALL';
+
+    # Exact parity between SQLite additive fast path and PostgreSQL native ROLLUP.
+    is_deeply $sqlite_res->{json}, $pg_res->{json},
+        'SQLite additive rollup and PostgreSQL native ROLLUP produce identical response payloads';
+
+    my $rows = $sqlite_res->{json}{rows};
+    my $meta = $sqlite_res->{json}{rowMeta};
+
+    # Verify exact decimal sum without IEEE-754 float drift:
+    # East/Books = 0.10 + 0.20 = 0.3; East/Music = 1.50; East subtotal = 1.8
+    my ($east_books) = grep {
+        defined( $_->{'source.region'} ) && $_->{'source.region'} eq 'East'
+          && defined( $_->{'source.category'} ) && $_->{'source.category'} eq 'Books'
+    } @$rows;
+    is $east_books->{amt_sum}, '0.3', 'decimal sum of 0.10 + 0.20 has no float drift';
+    is $east_books->{qty_sum}, 6, 'integer sum stays integer';
+
+    my ($east_sub_idx) = grep {
+        $meta->[$_]{rollupLevel} == 1
+          && defined( $rows->[$_]{'source.region'} )
+          && $rows->[$_]{'source.region'} eq 'East'
+    } 0 .. $#$rows;
+    ok defined($east_sub_idx), 'found East subtotal row';
+    is $rows->[$east_sub_idx]{amt_sum}, '1.8', 'East subtotal decimal sum is exact (0.3 + 1.5 = 1.8)';
+    is $rows->[$east_sub_idx]{qty_sum}, 7, 'East subtotal integer sum is 7';
+    is $rows->[$east_sub_idx]{price_sum}, 40, 'East subtotal sum ignores NULL price';
+    is $rows->[$east_sub_idx]{price_sum_nz}, 40, 'East subtotal sum with ignoreNulls is 40';
+    is $rows->[$east_sub_idx]{qty_min}, 1, 'East subtotal min is 1';
+    is $rows->[$east_sub_idx]{qty_max}, 4, 'East subtotal max is 4';
+    is $rows->[$east_sub_idx]{active_t}, 2, 'East subtotal true_count is 2';
+    is $rows->[$east_sub_idx]{active_f}, 1, 'East subtotal false_count is 1';
+    is_deeply $meta->[$east_sub_idx], {
+        rollupLevel => 1,
+        rollupKind  => 'subtotal',
+        drilldowns  => [ {
+            columnId    => 'source.region',
+            constraints => [ { field => 'source.region', operator => 'equals', value => 'East' } ],
+        } ],
+    }, 'East subtotal rowMeta matches exact contract';
+
+    # Real NULL group keys vs subtotal NULL vs grand total:
+    # For region=NULL:
+    #   index 0: detail (NULL, NULL)  level=2
+    #   index 1: detail (NULL, Books) level=2
+    #   index 2: subtotal (NULL, undef) level=1
+    is $meta->[0]{rollupLevel}, 2, 'real (NULL, NULL) detail row has level 2';
+    is $meta->[0]{rollupKind}, 'detail', 'real (NULL, NULL) detail row is detail';
+    is $rows->[0]{'source.region'}, undef, 'real (NULL, NULL) region is undef';
+    is $rows->[0]{'source.category'}, undef, 'real (NULL, NULL) category is undef';
+    is $rows->[0]{n}, 1, 'real (NULL, NULL) detail count is 1';
+    is $rows->[0]{price_sum}, undef, 'all-NULL group sum is undef';
+    is $rows->[0]{price_sum_nz}, 0, 'all-NULL group sum with ignoreNulls is 0';
+
+    is $meta->[1]{rollupLevel}, 2, 'real (NULL, Books) detail row has level 2';
+    is $rows->[1]{'source.region'}, undef, 'real (NULL, Books) region is undef';
+    is $rows->[1]{'source.category'}, 'Books', 'real (NULL, Books) category is Books';
+
+    is $meta->[2]{rollupLevel}, 1, 'NULL-region subtotal has level 1';
+    is $meta->[2]{rollupKind}, 'subtotal', 'NULL-region subtotal is subtotal';
+    is $rows->[2]{'source.region'}, undef, 'NULL-region subtotal region is undef';
+    is $rows->[2]{'source.category'}, undef, 'NULL-region subtotal category is undef';
+    is $rows->[2]{n}, 2, 'NULL-region subtotal combines both NULL-region groups';
+    is $rows->[2]{qty_sum}, 13, 'NULL-region subtotal qty_sum is 6 + 7 = 13';
+    is $rows->[2]{amt_sum}, '4', 'NULL-region subtotal decimal sum skips NULL detail sum';
+    is_deeply $meta->[2]{drilldowns}, [ {
+        columnId    => 'source.region',
+        constraints => [ { field => 'source.region', operator => 'equals', value => undef } ],
+    } ], 'NULL-region subtotal drilldown preserves undef constraint';
+
+    # Grand total is last
+    is $meta->[-1]{rollupLevel}, 0, 'grand total is last with level 0';
+    is $meta->[-1]{rollupKind}, 'total', 'grand total kind is total';
+    is_deeply $meta->[-1]{drilldowns}, [], 'grand total has empty drilldowns';
+    is $rows->[-1]{n}, 8, 'grand total count is 8';
+    is $rows->[-1]{qty_sum}, 30, 'grand total qty_sum is 30';
+    is $rows->[-1]{amt_sum}, '11.75', 'grand total decimal sum is exact 11.75';
+    is $rows->[-1]{active_t}, 5, 'grand total true_count is 5';
+    is $rows->[-1]{active_f}, 3, 'grand total false_count is 3';
+};
+
+subtest '3-level rollup and groups-only rollup both execute in 1 query' => sub {
+    my $state3 = {
+        groupBy    => [ 'source.region', 'source.category', 'source.subcategory' ],
+        rollup     => JSON::PP::true,
+        aggregates => [
+            { field => 'source.id',  function => 'count', alias => 'n' },
+            { field => 'source.qty', function => 'sum',   alias => 'q' },
+        ],
+    };
+    $sqlite_spy->reset_log;
+    my $s3 = post( $sqlite_spa, req($state3) );
+    is $s3->{status}, 200, 'SQLite 3-level rollup succeeds';
+    is scalar( @{ $sqlite_spy->query_log } ), 1, 'SQLite 3-level additive rollup uses 1 query (not 4)';
+
+    $pg_spy->reset_log;
+    my $p3 = post( $pg_spa, req($state3) );
+    is $p3->{status}, 200, 'PG 3-level rollup succeeds';
+    is scalar( @{ $pg_spy->query_log } ), 1, 'PG 3-level native rollup uses 1 query';
+    is_deeply $s3->{json}, $p3->{json}, '3-level rollup exact parity between SQLite additive and PG native';
+
+    my $groups_only = {
+        groupBy    => [ 'source.region', 'source.category' ],
+        rollup     => JSON::PP::true,
+        aggregates => [],
+    };
+    $sqlite_spy->reset_log;
+    my $sg = post( $sqlite_spa, req($groups_only) );
+    is $sg->{status}, 200, 'SQLite groups-only rollup succeeds';
+    is scalar( @{ $sqlite_spy->query_log } ), 1, 'SQLite groups-only rollup uses 1 query';
+
+    $pg_spy->reset_log;
+    my $pg = post( $pg_spa, req($groups_only) );
+    is $pg->{status}, 200, 'PG groups-only rollup succeeds';
+    is scalar( @{ $pg_spy->query_log } ), 1, 'PG groups-only rollup uses 1 query';
+    is_deeply $sg->{json}, $pg->{json}, 'groups-only rollup exact parity';
+};
+
+subtest 'non-additive aggregates: PG stays 1 query, SQLite falls back cleanly with exact results' => sub {
+    my $state = {
+        groupBy    => [ 'source.region', 'source.category' ],
+        rollup     => JSON::PP::true,
+        aggregates => [
+            { field => 'source.id',     function => 'count',           alias => 'n' },
+            { field => 'source.qty',    function => 'avg',             alias => 'qty_avg' },
+            { field => 'source.tag',    function => 'count_distinct',  alias => 'distinct_tags' },
+            { field => 'source.active', function => 'true_percentage', alias => 'active_pct' },
+        ],
+    };
+
+    $sqlite_spy->reset_log;
+    my $sqlite_res = post( $sqlite_spa, req($state) );
+    is $sqlite_res->{status}, 200, 'SQLite non-additive rollup succeeds';
+    is scalar( @{ $sqlite_spy->query_log } ), 3,
+        'SQLite falls back to N+1 queries (3 for 2 groups) when non-additive aggregates are requested';
+
+    $pg_spy->reset_log;
+    my $pg_res = post( $pg_spa, req($state) );
+    is $pg_res->{status}, 200, 'PG non-additive rollup succeeds';
+    is scalar( @{ $pg_spy->query_log } ), 1,
+        'PG native ROLLUP still executes in 1 query for avg, count_distinct, and true_percentage';
+
+    is_deeply $sqlite_res->{json}, $pg_res->{json},
+        'SQLite fallback and PG native single-query ROLLUP match exactly for non-additive aggregates';
+
+    # Grand total distinct tags across all rows is 3 (promo, vip, clearance)
+    is $pg_res->{json}{rows}[-1]{distinct_tags}, 3, 'grand total count_distinct is 3 (not sum of group distincts)';
+    is $pg_res->{json}{rows}[-1]{qty_avg} + 0, 3.75, 'grand total weighted avg is 30/8 = 3.75';
+    is $pg_res->{json}{rows}[-1]{active_pct} + 0, 62.5, 'grand total true_percentage is 5/8 = 62.5';
+};
+
+subtest 'empty result set rollup' => sub {
+    my $empty_filter = {
+        conjunction => 'and',
+        items       => [ { field => 'source.id', operator => 'equals', value => -999 } ],
+    };
+    my $state = {
+        groupBy    => [ 'source.region', 'source.category' ],
+        rollup     => JSON::PP::true,
+        aggregates => [
+            { field => 'source.id',     function => 'count',      alias => 'n' },
+            { field => 'source.qty',    function => 'sum',        alias => 'qty_sum' },
+            { field => 'source.price',  function => 'sum',        alias => 'price_nz', ignoreNulls => JSON::PP::true },
+            { field => 'source.qty',    function => 'min',        alias => 'qty_min' },
+            { field => 'source.qty',    function => 'max',        alias => 'qty_max' },
+            { field => 'source.active', function => 'true_count', alias => 'active_t' },
+        ],
+    };
+
+    $sqlite_spy->reset_log;
+    my $s_empty = post( $sqlite_spa, req( $state, filters => $empty_filter ) );
+    is $s_empty->{status}, 200, 'SQLite empty rollup succeeds';
+    is scalar( @{ $sqlite_spy->query_log } ), 1, 'SQLite empty additive rollup runs 1 query';
+
+    $pg_spy->reset_log;
+    my $p_empty = post( $pg_spa, req( $state, filters => $empty_filter ) );
+    is $p_empty->{status}, 200, 'PG empty rollup succeeds';
+    is scalar( @{ $pg_spy->query_log } ), 1, 'PG empty rollup runs 1 query';
+
+    is_deeply $s_empty->{json}{rows}, [ {
+        'source.region'   => undef,
+        'source.category' => undef,
+        n                 => 0,
+        qty_sum           => undef,
+        price_nz          => undef,
+        qty_min           => undef,
+        qty_max           => undef,
+        active_t          => 0,
+    } ], 'empty rollup emits 1 grand-total row with 0 counts and undef sum/min/max';
+    is_deeply $s_empty->{json}{rowMeta}, [
+        { rollupLevel => 0, rollupKind => 'total', drilldowns => [] }
+    ], 'empty rollup rowMeta is level 0 total';
+    is_deeply $s_empty->{json}, $p_empty->{json}, 'empty rollup exact parity between SQLite and PG';
+
+    # Also empty rollup with non-additive aggregates
+    my $nonadd_state = {
+        groupBy    => [ 'source.region' ],
+        rollup     => JSON::PP::true,
+        aggregates => [
+            { field => 'source.id',  function => 'count_distinct', alias => 'dn' },
+            { field => 'source.qty', function => 'avg',            alias => 'a' },
+        ],
+    };
+    my $s_na = post( $sqlite_spa, req( $nonadd_state, filters => $empty_filter ) );
+    my $p_na = post( $pg_spa,     req( $nonadd_state, filters => $empty_filter ) );
+    is_deeply $s_na->{json}, $p_na->{json}, 'empty non-additive rollup exact parity';
+    is_deeply $p_na->{json}{rows}, [ { 'source.region' => undef, dn => 0, a => undef } ],
+        'empty non-additive rollup returns 0 for count_distinct and undef for avg';
+};
+
+subtest 'formatted groupConfigs with rollup' => sub {
+    my $state = {
+        groupBy      => [ 'source.occurred_on', 'source.region' ],
+        groupConfigs => { 'source.occurred_on' => { format => 'month' } },
+        rollup       => JSON::PP::true,
+        aggregates   => [
+            { field => 'source.id',  function => 'count', alias => 'n' },
+            { field => 'source.qty', function => 'sum',   alias => 'q' },
+        ],
+    };
+
+    $sqlite_spy->reset_log;
+    my $s_fmt = post( $sqlite_spa, req($state) );
+    is $s_fmt->{status}, 200, 'SQLite formatted-group rollup succeeds';
+    is scalar( @{ $sqlite_spy->query_log } ), 1, 'SQLite formatted-group additive rollup runs 1 query';
+
+    $pg_spy->reset_log;
+    my $p_fmt = post( $pg_spa, req($state) );
+    is $p_fmt->{status}, 200, 'PG formatted-group rollup succeeds';
+    is scalar( @{ $pg_spy->query_log } ), 1, 'PG formatted-group native rollup runs 1 query';
+    like $pg_spy->query_log->[0], qr/GROUP BY ROLLUP \(/, 'PG uses native ROLLUP for formatted group';
+    is_deeply $s_fmt->{json}, $p_fmt->{json}, 'formatted-group rollup exact parity';
+    is $p_fmt->{json}{rows}[-1]{n}, 8, 'formatted-group grand total count is 8';
+    is $p_fmt->{json}{rows}[-1]{q}, 30, 'formatted-group grand total qty sum is 30';
+};
+
+subtest 'Too many groups refusal across all paths' => sub {
+    # Full 2-level rollup on (region, category) has:
+    # 7 detail groups + 3 subtotals + 1 grand total = 11 rows total.
+    my $state = {
+        groupBy    => [ 'source.region', 'source.category' ],
+        rollup     => JSON::PP::true,
+        aggregates => [ { field => 'source.id', function => 'count', alias => 'n' } ],
+    };
+
+    # Limit = 11 -> succeeds on both
+    for my $pair ( [ 'SQLite', $sqlite_engine, $sqlite_spy ], [ 'PG', $pg_engine, $pg_spy ] ) {
+        my ( $label, $eng, $spy ) = @$pair;
+        my $spa_exact = Selecto::API::Spa->new(
+            domains => [ { descriptor => $descriptor, engine => $eng } ],
+            limits  => { groups => 11 },
+        );
+        $spy->reset_log;
+        my $ok_res = post( $spa_exact, req($state) );
+        is $ok_res->{status}, 200, "$label: exact limit (11) succeeds";
+        is $ok_res->{json}{page}{totalRows}, 11, "$label: returns all 11 rollup rows";
+        is scalar( @{ $spy->query_log } ), 1, "$label: exact limit executes 1 query";
+
+        # Limit = 10 -> detail rows (7) fit, but total rollup rows (11) exceed 10 -> 422!
+        my $spa_tight = Selecto::API::Spa->new(
+            domains => [ { descriptor => $descriptor, engine => $eng } ],
+            limits  => { groups => 10 },
+        );
+        $spy->reset_log;
+        my $tight_res = post( $spa_tight, req($state) );
+        is $tight_res->{status}, 422, "$label: limit 10 refuses 11 rollup rows with 422";
+        is $tight_res->{json}{error}{code}, 'invalid_query', "$label: error code is invalid_query";
+        is scalar( @{ $spy->query_log } ), 1, "$label: refusal still runs at most 1 query";
+
+        # Limit = 5 -> detail rows (7) already exceed 5 -> 422!
+        my $spa_small = Selecto::API::Spa->new(
+            domains => [ { descriptor => $descriptor, engine => $eng } ],
+            limits  => { groups => 5 },
+        );
+        $spy->reset_log;
+        my $small_res = post( $spa_small, req($state) );
+        is $small_res->{status}, 422, "$label: limit 5 refuses 7 detail groups with 422";
+        is scalar( @{ $spy->query_log } ), 1, "$label: detail overflow runs 1 query";
+    }
+};
+
+subtest 'field literally named grouping falls back cleanly on native ROLLUP adapter' => sub {
+    my $g_domain = Selecto::Domain->parse({
+        schema_version => 1,
+        domain_version => '1.0.0',
+        name           => 'Items',
+        source         => {
+            source_table => 'g_items',
+            primary_key  => 'id',
+            fields       => [qw(id grouping qty)],
+            columns      => {
+                id       => { type => 'integer' },
+                grouping => { type => 'string' },
+                qty      => { type => 'integer' },
+            },
+            associations => {},
+        },
+        schemas => {},
+        joins   => {},
+    });
+    $dbh->do('CREATE TABLE g_items (id INTEGER PRIMARY KEY, grouping TEXT, qty INTEGER)');
+    $dbh->do("INSERT INTO g_items VALUES (1, 'A', 10), (2, 'B', 20)");
+    my $g_desc = {
+        schema        => 'selecto.spa.domain-descriptor/v1',
+        schemaVersion => 1,
+        id            => 'g_items',
+        name          => 'Items',
+        source        => 'g_items',
+        primaryKey    => 'id',
+        fields        => [
+            field_spec( 'source.id',       'ID',       'integer', qw(count sum) ),
+            field_spec( 'source.grouping', 'Grouping', 'text',    qw(count) ),
+            field_spec( 'source.qty',      'Qty',      'integer', qw(count sum) ),
+        ],
+    };
+    my $g_pg_spy = SpyPostgreSQLAdapter->new(
+        dbh           => TestSelecto::DBH->new,
+        sqlite_engine => Selecto::Engine->new(
+            domain  => $g_domain,
+            adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),
+        ),
+    );
+    my $g_spa = Selecto::API::Spa->new(
+        domains => [ {
+            descriptor => $g_desc,
+            engine     => Selecto::Engine->new( domain => $g_domain, adapter => $g_pg_spy ),
+        } ],
+    );
+    my $res = $g_spa->request({
+        method => 'POST',
+        path   => '/api/selecto/query',
+        body   => {
+            schema   => 'selecto.spa.query-request/v1',
+            domainId => 'g_items',
+            view     => 'aggregate',
+            state    => {
+                groupBy    => ['source.grouping'],
+                rollup     => JSON::PP::true,
+                aggregates => [ { field => 'source.qty', function => 'sum', alias => 'total_qty' } ],
+            },
+            filters => { conjunction => 'and', items => [] },
+            page    => { number => 1, size => 30 },
+        },
+    });
+    is $res->{status}, 200, 'field named grouping succeeds without EngineHandler marker collision';
+    is scalar( @{ $g_pg_spy->query_log } ), 1, 'falls back to 1-query additive in-memory rollup';
+    is_deeply $res->{json}{rows}, [
+        { 'source.grouping' => 'A',   total_qty => 10 },
+        { 'source.grouping' => 'B',   total_qty => 20 },
+        { 'source.grouping' => undef, total_qty => 30 },
+    ], 'exact rows when group column is literally named grouping';
+};
+
+subtest 'live PostgreSQL single-query ROLLUP' => sub {
+    plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL not configured'
+      unless TestPostgreSQL->configured && eval { require DBD::Pg; 1 };
+
+    my $pg_dbh = TestPostgreSQL->connect;
+    my $schema = 'selecto_spa_rollup_' . $$ . '_' . int( rand(1_000_000) );
+    $pg_dbh->do(qq{CREATE SCHEMA "$schema"});
+    $pg_dbh->do(qq{SET search_path TO "$schema"});
+
+    my $cleanup = eval {
+        $pg_dbh->do(<<'SQL');
+CREATE TABLE sales (
+    id INTEGER PRIMARY KEY,
+    region TEXT,
+    category TEXT,
+    subcategory TEXT,
+    qty INTEGER,
+    amount NUMERIC(10, 2),
+    price INTEGER,
+    active BOOLEAN,
+    occurred_on DATE,
+    tag TEXT
+)
+SQL
+        for my $r (@seed_rows) {
+            my @vals = @$r;
+            $vals[7] = $vals[7] ? 't' : 'f';
+            $pg_dbh->do(
+                'INSERT INTO sales VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                undef, @vals
+            );
+        }
+
+        my $live_pg_log = [];
+        {
+            package LiveSpyPGAdapter;
+            use Mojo::Base 'Selecto::PostgreSQL', -signatures;
+            has query_log => sub { [] };
+            sub supports ( $self, $feature ) {
+                return 1 if "$feature" eq 'canonical_values';
+                return $self->SUPER::supports($feature);
+            }
+            sub execute_query ( $self, $statement, @rest ) {
+                push @{ $self->query_log }, $statement->sql;
+                return $self->SUPER::execute_query( $statement, @rest );
+            }
+        }
+
+        my $live_adapter = LiveSpyPGAdapter->new( dbh => $pg_dbh, query_log => $live_pg_log );
+        my $live_engine  = Selecto::Engine->new( domain => $domain, adapter => $live_adapter );
+        my $live_spa     = Selecto::API::Spa->new(
+            domains => [ { descriptor => $descriptor, engine => $live_engine } ],
+        );
+
+        # 1. Mixed additive + non-additive 2-level rollup on live PG -> 1 query!
+        @$live_pg_log = ();
+        my $live_res = post( $live_spa, req({
+            groupBy    => [ 'source.region', 'source.category' ],
+            rollup     => JSON::PP::true,
+            aggregates => [
+                { field => 'source.id',     function => 'count',           alias => 'n' },
+                { field => 'source.qty',    function => 'sum',             alias => 'qty_sum' },
+                { field => 'source.amount', function => 'sum',             alias => 'amt_sum' },
+                { field => 'source.qty',    function => 'avg',             alias => 'qty_avg' },
+                { field => 'source.tag',    function => 'count_distinct',  alias => 'distinct_tags' },
+                { field => 'source.active', function => 'true_percentage', alias => 'active_pct' },
+            ],
+        }) );
+        is $live_res->{status}, 200, 'live PG 2-level mixed rollup succeeds';
+        is scalar(@$live_pg_log), 1, 'live PG executes exactly 1 query';
+        like $live_pg_log->[0], qr/GROUP BY ROLLUP \(/, 'live PG SQL uses GROUP BY ROLLUP';
+        is $live_res->{json}{rows}[0]{'source.region'}, undef, 'live PG real (NULL, NULL) detail first';
+        is $live_res->{json}{rowMeta}[0]{rollupLevel}, 2, 'live PG real (NULL, NULL) detail has level 2';
+        is $live_res->{json}{rowMeta}[2]{rollupLevel}, 1, 'live PG NULL-region subtotal has level 1';
+        is $live_res->{json}{rowMeta}[-1]{rollupLevel}, 0, 'live PG grand total has level 0';
+        is $live_res->{json}{rows}[-1]{n}, 8, 'live PG grand total count = 8';
+        is $live_res->{json}{rows}[-1]{qty_sum}, 30, 'live PG grand total qty_sum = 30';
+        is $live_res->{json}{rows}[-1]{amt_sum} + 0, 11.75, 'live PG grand total amt_sum = 11.75';
+        is $live_res->{json}{rows}[-1]{distinct_tags}, 3, 'live PG grand total count_distinct = 3';
+
+        # 2. Formatted groupConfigs with rollup on live PG -> 1 query!
+        @$live_pg_log = ();
+        my $fmt_res = post( $live_spa, req({
+            groupBy      => [ 'source.occurred_on', 'source.region' ],
+            groupConfigs => { 'source.occurred_on' => { format => 'month' } },
+            rollup       => JSON::PP::true,
+            aggregates   => [
+                { field => 'source.id',  function => 'count', alias => 'n' },
+                { field => 'source.qty', function => 'sum',   alias => 'q' },
+            ],
+        }) );
+        is $fmt_res->{status}, 200, 'live PG formatted-group rollup succeeds';
+        is scalar(@$live_pg_log), 1, 'live PG formatted-group rollup executes 1 query';
+        is $fmt_res->{json}{rows}[-1]{n}, 8, 'live PG formatted-group grand total = 8';
+        is $fmt_res->{json}{rows}[-1]{q}, 30, 'live PG formatted-group qty sum = 30';
+
+        # 3. Empty result rollup on live PG -> 1 query, 1 total row!
+        @$live_pg_log = ();
+        my $empty_res = post( $live_spa, req(
+            {
+                groupBy    => [ 'source.region', 'source.category' ],
+                rollup     => JSON::PP::true,
+                aggregates => [
+                    { field => 'source.id',  function => 'count', alias => 'n' },
+                    { field => 'source.qty', function => 'sum',   alias => 'q' },
+                ],
+            },
+            filters => {
+                conjunction => 'and',
+                items       => [ { field => 'source.id', operator => 'equals', value => -999 } ],
+            },
+        ) );
+        is $empty_res->{status}, 200, 'live PG empty rollup succeeds';
+        is scalar(@$live_pg_log), 1, 'live PG empty rollup runs 1 query';
+        is_deeply $empty_res->{json}{rows}, [ {
+            'source.region'   => undef,
+            'source.category' => undef,
+            n                 => 0,
+            q                 => undef,
+        } ], 'live PG empty rollup returns 1 grand total row';
+        1;
+    };
+    my $err = $@;
+    eval { $pg_dbh->do(qq{DROP SCHEMA IF EXISTS "$schema" CASCADE}) };
+    $pg_dbh->disconnect;
+    die $err unless $cleanup;
+};
+
+done_testing;

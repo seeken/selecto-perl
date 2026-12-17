@@ -8,9 +8,12 @@ use Mojo::Base -base, -signatures;
 use B                           ();
 use JSON::PP                    ();
 use List::Util                  qw(max min);
+use Math::BigFloat              ();
+use Math::BigInt                ();
 use Scalar::Util                qw(blessed);
 use Selecto::API::EngineHandler ();
 use Selecto::Error              ();
+use Selecto::ExactMath          ();
 use Selecto::ReadScope          ();
 use Selecto::API::Spa::Wire     ();
 use Storable qw(dclone);
@@ -55,6 +58,8 @@ my %FUNCTION_LABEL = (
     max            => 'Max',
     true_count => 'True count', false_count => 'False count', true_percentage => 'True percentage'
 );
+my %ADDITIVE_AGGREGATE = map { $_ => 1 } qw(count sum min max true_count false_count);
+my %COUNT_AGGREGATE    = map { $_ => 1 } qw(count count_distinct true_count false_count);
 
 # Explorer operator => canonical filter operator.
 my %OPERATOR = (
@@ -798,76 +803,217 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
       && !$grid
       && @$group_by;
 
-    # Rollup runs one bounded grouped query per prefix of the groups, the
-    # portable path for databases without a common ROLLUP syntax.
-    my @levels =
-      $rollup ? ( ( reverse 1 .. @$group_by ), 0 ) : ( scalar @$group_by );
-    my @merged;
-    for my $level (@levels) {
-        my @groups =
-          map { $fields->{$_}{selector} } @$group_by[ 0 .. $level - 1 ];
-        my @group_definitions;
-        my @group_selections;
-        for my $i (0 .. $#groups) {
-            my $config = $state->{groupConfigs}{$group_by->[$i]} // {};
-            _invalid('Invalid group configuration') unless _is_hash($config);
-            if (defined($config->{format}) && $config->{format} ne '') {
-                push @group_definitions, {field => $groups[$i], alias => "g$i", format => $config->{format}};
-                push @group_selections, {group => "g$i"};
-            } else {
-                push @group_definitions, $groups[$i];
-                push @group_selections, {field => $groups[$i], alias => "g$i"};
-            }
+    my @all_groups = map { $fields->{$_}{selector} } @$group_by;
+    my ( @all_group_definitions, @all_group_selections );
+    my $has_formatted_group = 0;
+    for my $i ( 0 .. $#all_groups ) {
+        my $config = $state->{groupConfigs}{ $group_by->[$i] } // {};
+        _invalid('Invalid group configuration') unless _is_hash($config);
+        if ( defined( $config->{format} ) && $config->{format} ne '' ) {
+            $has_formatted_group = 1;
+            push @all_group_definitions,
+              { field => $all_groups[$i], alias => "g$i", format => $config->{format} };
+            push @all_group_selections, { group => "g$i" };
         }
-        my @select = (
-            @group_selections,
+        else {
+            push @all_group_definitions, $all_groups[$i];
+            push @all_group_selections, { field => $all_groups[$i], alias => "g$i" };
+        }
+    }
+    my @agg_selections = map {
+        +{
+            aggregate => $aggregates[$_]{function},
+            field     => $aggregates[$_]{field}{selector},
+            alias     => "a$_",
             (
-                map {
-                    +{
-                        aggregate => $aggregates[$_]{function},
-                        field     => $aggregates[$_]{field}{selector},
-                        alias     => "a$_",
-                        (exists($aggregates[$_]{ignore_nulls}) && $aggregates[$_]{ignore_nulls}
-                            ? (ignore_nulls => 'auto') : ())
-                    }
-                } 0 .. $#aggregates
+                exists( $aggregates[$_]{ignore_nulls} ) && $aggregates[$_]{ignore_nulls}
+                ? ( ignore_nulls => 'auto' )
+                : ()
             )
-        );
+        }
+    } 0 .. $#aggregates;
 
-        # A grand total with no aggregates selects nothing: one empty row.
-        my $result =
-          @select
-          ? $self->_run(
+    my @merged;
+    if (
+        $rollup
+        && _can_native_rollup(
+            $run->{engine}->adapter, $group_by, \@all_groups, $has_formatted_group
+        )
+      )
+    {
+        # Native single-query GROUP BY ROLLUP(...) with GROUPING(...) bitmask.
+        my $n             = scalar @$group_by;
+        my %mask_to_level = map { ( ( 1 << ( $n - $_ ) ) - 1 ) => $_ } 0 .. $n;
+        my $result        = $self->_run(
             $run,
             {
-                select => \@select,
-                limit  => $limits->{groups},
-                (
-                    @groups
-                    ? (
-                        group_by => \@group_definitions,
-                        # Sort the bounded complete result below, including
-                        # computed group expressions that are not field paths.
-                      )
-                    : ()
-                )
+                select   => [ @all_group_selections, @agg_selections ],
+                group_by => \@all_group_definitions,
+                rollup   => JSON::PP::true,
+                limit    => $limits->{groups},
             }
-          )
-          : { rows => [ [] ], has_more => 0 };
+        );
         _invalid('Too many groups')
           if $result->{has_more}
-          || @merged + @{ $result->{rows} } > $limits->{groups};
+          || @{ $result->{rows} } > $limits->{groups};
+        my $grouping_idx = $n + @aggregates;
         for my $row ( @{ $result->{rows} } ) {
+            my $mask  = 0 + ( $row->[$grouping_idx] // 0 );
+            my $level = $mask_to_level{$mask};
+            _host_error("Unexpected rollup grouping mask $mask")
+              unless defined $level;
             my %out;
             $out{ $group_by->[$_] } =
               $_ < $level
               ? _wire( $row->[$_], $types{ $group_by->[$_] } )
               : undef
-              for 0 .. $#$group_by;
+              for 0 .. $n - 1;
             $out{ $aggregates[$_]{id} } =
-              _wire( $row->[ @groups + $_ ], $aggregates[$_]{type} )
+              _wire( $row->[ $n + $_ ], $aggregates[$_]{type} )
               for 0 .. $#aggregates;
             push @merged, { row => \%out, level => $level };
+        }
+        if ( !@merged && !$run->{validate_only} ) {
+            push @merged,
+              { row => _empty_rollup_total( $group_by, \@aggregates ), level => 0 };
+        }
+    }
+    elsif ( $rollup && !grep { !$ADDITIVE_AGGREGATE{ $_->{function} } } @aggregates ) {
+
+        # Additive in-memory rollup fast path: 1 detail-level grouped query,
+        # deriving every subtotal prefix and grand total in memory.
+        my $n      = scalar @$group_by;
+        my $result = $self->_run(
+            $run,
+            {
+                select   => [ @all_group_selections, @agg_selections ],
+                group_by => \@all_group_definitions,
+                limit    => $limits->{groups},
+            }
+        );
+        _invalid('Too many groups')
+          if $result->{has_more}
+          || @{ $result->{rows} } > $limits->{groups};
+        my @detail;
+        for my $row ( @{ $result->{rows} } ) {
+            my %out;
+            $out{ $group_by->[$_] } =
+              _wire( $row->[$_], $types{ $group_by->[$_] } )
+              for 0 .. $n - 1;
+            $out{ $aggregates[$_]{id} } =
+              _wire( $row->[ $n + $_ ], $aggregates[$_]{type} )
+              for 0 .. $#aggregates;
+            push @detail, { row => \%out, level => $n };
+        }
+        if ( !@detail ) {
+            push @merged,
+              { row => _empty_rollup_total( $group_by, \@aggregates ), level => 0 }
+              unless $run->{validate_only};
+        }
+        else {
+            @merged = @detail;
+            my $key_json = JSON::PP->new->canonical;
+            my $prev     = \@detail;
+            for my $level ( reverse 0 .. $n - 1 ) {
+                my ( %buckets, @order );
+                for my $item (@$prev) {
+                    my $src = $item->{row};
+                    my $key =
+                      $level == 0
+                      ? ''
+                      : $key_json->encode(
+                        [ map { $src->{ $group_by->[$_] } } 0 .. $level - 1 ] );
+                    my $bucket = $buckets{$key};
+                    if ( !$bucket ) {
+                        my %out;
+                        $out{ $group_by->[$_] } =
+                          $_ < $level ? $src->{ $group_by->[$_] } : undef
+                          for 0 .. $n - 1;
+                        $bucket = {
+                            row   => \%out,
+                            level => $level,
+                            acc   => [
+                                map { _agg_init( $_, $src->{ $_->{id} } ) } @aggregates
+                            ],
+                        };
+                        $buckets{$key} = $bucket;
+                        push @order, $bucket;
+                        _invalid('Too many groups')
+                          if @merged + @order > $limits->{groups};
+                    }
+                    else {
+                        for my $ai ( 0 .. $#aggregates ) {
+                            $bucket->{acc}[$ai] = _agg_combine(
+                                $aggregates[$ai],
+                                $bucket->{acc}[$ai],
+                                $src->{ $aggregates[$ai]{id} },
+                            );
+                        }
+                    }
+                }
+                my @level_rows;
+                for my $bucket (@order) {
+                    my $out = $bucket->{row};
+                    for my $ai ( 0 .. $#aggregates ) {
+                        $out->{ $aggregates[$ai]{id} } =
+                          _agg_finish( $aggregates[$ai], $bucket->{acc}[$ai] );
+                    }
+                    push @level_rows, { row => $out, level => $level };
+                }
+                push @merged, @level_rows;
+                $prev = \@level_rows;
+            }
+        }
+    }
+    else {
+
+        # Plain grouped/totals query, or fallback per-level rollup when native
+        # ROLLUP is unavailable and a non-additive aggregate is requested.
+        my @levels =
+          $rollup ? ( ( reverse 1 .. @$group_by ), 0 ) : ( scalar @$group_by );
+        for my $level (@levels) {
+            my @group_definitions =
+              $level ? @all_group_definitions[ 0 .. $level - 1 ] : ();
+            my @group_selections =
+              $level ? @all_group_selections[ 0 .. $level - 1 ] : ();
+            my @select = ( @group_selections, @agg_selections );
+
+            # A grand total with no aggregates selects nothing: one empty row.
+            my $result =
+              @select
+              ? $self->_run(
+                $run,
+                {
+                    select => \@select,
+                    limit  => $limits->{groups},
+                    (
+                        @group_definitions
+                        ? (
+                            group_by => \@group_definitions,
+
+                            # Sort the bounded complete result below, including
+                            # computed group expressions that are not field paths.
+                          )
+                        : ()
+                    )
+                }
+              )
+              : { rows => [ [] ], has_more => 0 };
+            _invalid('Too many groups')
+              if $result->{has_more}
+              || @merged + @{ $result->{rows} } > $limits->{groups};
+            for my $row ( @{ $result->{rows} } ) {
+                my %out;
+                $out{ $group_by->[$_] } =
+                  $_ < $level
+                  ? _wire( $row->[$_], $types{ $group_by->[$_] } )
+                  : undef
+                  for 0 .. $#$group_by;
+                $out{ $aggregates[$_]{id} } =
+                  _wire( $row->[ $level + $_ ], $aggregates[$_]{type} )
+                  for 0 .. $#aggregates;
+                push @merged, { row => \%out, level => $level };
+            }
         }
     }
     @merged = sort {
@@ -1121,6 +1267,93 @@ sub _compare ( $x, $y, $type ) {
     return defined($x) ? 1 : defined($y) ? -1 : 0
       unless defined($x) && defined($y);
     return $NUMERIC{$type} ? $x <=> $y : $x cmp $y;
+}
+
+sub _can_native_rollup ( $adapter, $group_by, $groups, $has_formatted_group ) {
+    return 0
+      unless $adapter && $adapter->can('supports') && $adapter->supports('rollup');
+    return 0 if $adapter->can('_emulates_rollup') && $adapter->_emulates_rollup;
+    return 0 if @$group_by > 31;
+    return 0 if grep { $_ eq 'grouping' } @$groups;
+    return 0
+      if $has_formatted_group
+      && !(
+        $adapter->can('_reuses_parameter_identity')
+        && $adapter->_reuses_parameter_identity
+      );
+    return 1;
+}
+
+sub _empty_rollup_total ( $group_by, $aggregates ) {
+    my %out = map { $_ => undef } @$group_by;
+    for my $agg (@$aggregates) {
+        $out{ $agg->{id} } = $COUNT_AGGREGATE{ $agg->{function} } ? 0 : undef;
+    }
+    return \%out;
+}
+
+sub _agg_init ( $agg, $value ) {
+    return defined($value) ? $value : 0 if $COUNT_AGGREGATE{ $agg->{function} };
+    return $value;
+}
+
+sub _agg_combine ( $agg, $acc, $value ) {
+    my $fn = $agg->{function};
+    if ( $COUNT_AGGREGATE{$fn} ) {
+        return $acc unless defined $value;
+        return _exact_add( $acc, $value, 'integer' );
+    }
+    return $acc   unless defined $value;
+    return $value unless defined $acc;
+    return _exact_add( $acc, $value, $agg->{type} ) if $fn eq 'sum';
+    my $cmp = _compare_exact( $value, $acc, $agg->{type} );
+    return $fn eq 'min'
+      ? ( $cmp < 0 ? $value : $acc )
+      : ( $cmp > 0 ? $value : $acc );
+}
+
+sub _agg_finish ( $agg, $acc ) {
+    return $acc unless $agg->{function} eq 'sum' || $COUNT_AGGREGATE{ $agg->{function} };
+    return _wire( $acc, $agg->{type} );
+}
+
+sub _exact_add ( $x, $y, $type ) {
+    if ( $type eq 'integer' ) {
+        if ( "$x" =~ /\A-?[0-9]{1,14}\z/ && "$y" =~ /\A-?[0-9]{1,14}\z/ ) {
+            return $x + $y;
+        }
+        return Selecto::ExactMath::run(
+            sub { Math::BigInt->new("$x")->badd( Math::BigInt->new("$y") )->bstr }
+        );
+    }
+    if (   "$x" =~ /\A-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z/
+        && "$y" =~ /\A-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z/ )
+    {
+        return Selecto::ExactMath::run(
+            sub { Math::BigFloat->new("$x")->badd( Math::BigFloat->new("$y") )->bstr }
+        );
+    }
+    return $x + $y;
+}
+
+sub _compare_exact ( $x, $y, $type ) {
+    return defined($x) ? 1 : defined($y) ? -1 : 0
+      unless defined($x) && defined($y);
+    return ( $x ? 1 : 0 ) <=> ( $y ? 1 : 0 ) if $type eq 'boolean';
+    if ( $NUMERIC{$type} ) {
+        if (
+            $type eq 'decimal'
+            || (   $type eq 'integer'
+                && ( "$x" !~ /\A-?[0-9]{1,15}\z/ || "$y" !~ /\A-?[0-9]{1,15}\z/ ) )
+          )
+        {
+            return Selecto::ExactMath::run(
+                sub { Math::BigFloat->new("$x")->bcmp( Math::BigFloat->new("$y") ) }
+            );
+        }
+        return $x <=> $y;
+    }
+    return $x cmp $y;
 }
 
 sub _error ( $code, $message ) {

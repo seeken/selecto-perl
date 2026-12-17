@@ -671,3 +671,4 @@ t/xs_acceleration.t
 t/exact_math_isolation.t
 t/postgresql_float_precision.t
 t/rule_test_operand_identity.t
+t/api_spa_rollup.t
