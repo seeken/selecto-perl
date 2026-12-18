@@ -833,55 +833,21 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         }
     } 0 .. $#aggregates;
 
-    my @merged;
-    if (
-        $rollup
-        && _can_native_rollup(
-            $run->{engine}->adapter, $group_by, \@all_groups, $has_formatted_group
-        )
-      )
-    {
-        # Native single-query GROUP BY ROLLUP(...) with GROUPING(...) bitmask.
-        my $n             = scalar @$group_by;
-        my %mask_to_level = map { ( ( 1 << ( $n - $_ ) ) - 1 ) => $_ } 0 .. $n;
-        my $result        = $self->_run(
-            $run,
-            {
-                select   => [ @all_group_selections, @agg_selections ],
-                group_by => \@all_group_definitions,
-                rollup   => JSON::PP::true,
-                limit    => $limits->{groups},
-            }
-        );
-        _invalid('Too many groups')
-          if $result->{has_more}
-          || @{ $result->{rows} } > $limits->{groups};
-        my $grouping_idx = $n + @aggregates;
-        for my $row ( @{ $result->{rows} } ) {
-            my $mask  = 0 + ( $row->[$grouping_idx] // 0 );
-            my $level = $mask_to_level{$mask};
-            _host_error("Unexpected rollup grouping mask $mask")
-              unless defined $level;
-            my %out;
-            $out{ $group_by->[$_] } =
-              $_ < $level
-              ? _wire( $row->[$_], $types{ $group_by->[$_] } )
-              : undef
-              for 0 .. $n - 1;
-            $out{ $aggregates[$_]{id} } =
-              _wire( $row->[ $n + $_ ], $aggregates[$_]{type} )
-              for 0 .. $#aggregates;
-            push @merged, { row => \%out, level => $level };
-        }
-        if ( !@merged && !$run->{validate_only} ) {
-            push @merged,
-              { row => _empty_rollup_total( $group_by, \@aggregates ), level => 0 };
-        }
-    }
-    elsif ( $rollup && !grep { !$ADDITIVE_AGGREGATE{ $_->{function} } } @aggregates ) {
+    my $adapter          = $run->{engine}->adapter;
+    my $all_additive     = !grep { !$ADDITIVE_AGGREGATE{ $_->{function} } } @aggregates;
+    my $can_native       = $rollup
+      && _can_native_rollup( $adapter, $group_by, \@all_groups, $has_formatted_group );
+    my $prefers_additive = _prefers_additive_rollup($adapter);
 
-        # Additive in-memory rollup fast path: 1 detail-level grouped query,
-        # deriving every subtotal prefix and grand total in memory.
+    my @merged;
+    if ( $rollup && $all_additive && ( $prefers_additive || !$can_native ) ) {
+
+        # Additive in-memory rollup: 1 plain detail-level GROUP BY query,
+        # deriving every subtotal prefix and grand total in memory. Preferred
+        # over native ROLLUP when the adapter answers true to
+        # prefers_additive_rollup (the default, including PostgreSQL, which
+        # does not parallelise grouping sets) and used as the 1-query fallback
+        # when native ROLLUP is unavailable.
         my $n      = scalar @$group_by;
         my $result = $self->_run(
             $run,
@@ -963,6 +929,48 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
                 push @merged, @level_rows;
                 $prev = \@level_rows;
             }
+        }
+    }
+    elsif ( $rollup && $can_native ) {
+
+        # Native single-query GROUP BY ROLLUP(...) with GROUPING(...) bitmask:
+        # used for rollups with non-additive aggregates (avg, count_distinct,
+        # true_percentage) and for all-additive rollups on adapters whose
+        # prefers_additive_rollup returns false (such as DuckDB).
+        my $n             = scalar @$group_by;
+        my %mask_to_level = map { ( ( 1 << ( $n - $_ ) ) - 1 ) => $_ } 0 .. $n;
+        my $result        = $self->_run(
+            $run,
+            {
+                select   => [ @all_group_selections, @agg_selections ],
+                group_by => \@all_group_definitions,
+                rollup   => JSON::PP::true,
+                limit    => $limits->{groups},
+            }
+        );
+        _invalid('Too many groups')
+          if $result->{has_more}
+          || @{ $result->{rows} } > $limits->{groups};
+        my $grouping_idx = $n + @aggregates;
+        for my $row ( @{ $result->{rows} } ) {
+            my $mask  = 0 + ( $row->[$grouping_idx] // 0 );
+            my $level = $mask_to_level{$mask};
+            _host_error("Unexpected rollup grouping mask $mask")
+              unless defined $level;
+            my %out;
+            $out{ $group_by->[$_] } =
+              $_ < $level
+              ? _wire( $row->[$_], $types{ $group_by->[$_] } )
+              : undef
+              for 0 .. $n - 1;
+            $out{ $aggregates[$_]{id} } =
+              _wire( $row->[ $n + $_ ], $aggregates[$_]{type} )
+              for 0 .. $#aggregates;
+            push @merged, { row => \%out, level => $level };
+        }
+        if ( !@merged && !$run->{validate_only} ) {
+            push @merged,
+              { row => _empty_rollup_total( $group_by, \@aggregates ), level => 0 };
         }
     }
     else {
@@ -1269,6 +1277,12 @@ sub _compare ( $x, $y, $type ) {
     return $NUMERIC{$type} ? $x <=> $y : $x cmp $y;
 }
 
+sub _prefers_additive_rollup ($adapter) {
+    return $adapter->prefers_additive_rollup ? 1 : 0
+      if $adapter && $adapter->can('prefers_additive_rollup');
+    return 1;
+}
+
 sub _can_native_rollup ( $adapter, $group_by, $groups, $has_formatted_group ) {
     return 0
       unless $adapter && $adapter->can('supports') && $adapter->supports('rollup');
@@ -1431,6 +1445,34 @@ L<Selecto::API::EngineHandler>, the canonical API's handler, with its
 C<filter_groups> and C<aggregate_selections> extensions enabled: field
 visibility, filter translation (including conditional choice filters), tenant
 boundaries, response limits and execution are the canonical API's.
+
+Aggregate rollups choose between three execution paths:
+
+=over 4
+
+=item *
+
+B<Additive in-memory rollup (1 plain C<GROUP BY> query)>: runs when every
+requested aggregate is additive (C<count>, C<sum>, C<min>, C<max>,
+C<true_count>, C<false_count>) and either the adapter answers true to
+C<prefers_additive_rollup> (the default, including L<Selecto::PostgreSQL>,
+because PostgreSQL does not parallelise grouping sets) or native C<ROLLUP> is
+unavailable. Subtotals and the grand total are folded in memory with exact
+arithmetic.
+
+=item *
+
+B<Native single-query C<GROUP BY ROLLUP(...)>>: runs when the adapter supports
+native C<ROLLUP> and either a non-additive aggregate (such as C<avg>,
+C<count_distinct>, or C<true_percentage>) is requested or the adapter's
+C<prefers_additive_rollup> returns false (such as L<Selecto::DuckDB>).
+
+=item *
+
+B<Per-level fallback>: runs one bounded C<GROUP BY> per prefix level only when
+native C<ROLLUP> is unavailable and a non-additive aggregate is requested.
+
+=back
 
 =head1 CONSTRUCTOR
 

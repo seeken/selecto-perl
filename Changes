@@ -1,6 +1,22 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - SPA aggregate rollups now prefer the single-query additive in-memory
+      rollup path over native GROUP BY ROLLUP when every requested aggregate is
+      additive (count, sum, min, max, true_count, false_count) and the adapter
+      answers true to the new prefers_additive_rollup hook (the default on
+      Selecto::Adapter and explicitly true on Selecto::PostgreSQL). PostgreSQL
+      does not parallelise grouping sets: a native GROUP BY ROLLUP plans as a
+      single-process MixedAggregate over a plain Seq Scan, whereas a plain
+      GROUP BY gets a parallel plan (Gather / Parallel Seq Scan / Partial
+      Aggregate) and folds subtotals and the grand total in memory with the
+      same rows, levels, NULL-group separation, empty-input totals and groups
+      limit refusal. Requests with a non-additive aggregate (avg,
+      count_distinct, true_percentage) still run native GROUP BY ROLLUP as one
+      query where supported, and adapters whose grouping sets parallelise well
+      (Selecto::DuckDB answers 0 to prefers_additive_rollup) keep native
+      GROUP BY ROLLUP for all-additive rollups; adapters without native ROLLUP
+      fall back to per-level queries only for non-additive rollups.
     - Threaded Perl XS build: Selecto.xs defines PERL_NO_GET_CONTEXT, so every
       static helper touching Perl SV/API macros (including is_core_bool,
       scalar_byte_len, has_unsafe_container_magic, and the DataRules SV

@@ -28,6 +28,16 @@ one row per root. Indirect plural paths are refused. Grid queries require two
 groups, one measure and no rollup; both fetched groups and dense axis products
 are bounded. Invalid request collections and native policy errors produce the
 SPA error envelope. Rollup metadata remains aligned with paginated rows.
+Aggregate rollups prefer a single plain `GROUP BY` query with exact in-memory
+subtotal and grand-total folding when every aggregate is additive (`count`,
+`sum`, `min`, `max`, `true_count`, `false_count`) and the adapter's
+`prefers_additive_rollup` hook is true (the default, including PostgreSQL,
+because PostgreSQL does not parallelise grouping sets); requests with
+non-additive aggregates (`avg`, `count_distinct`, `true_percentage`), or
+adapters that return false from `prefers_additive_rollup` (such as DuckDB),
+run a single native `GROUP BY ROLLUP(...)` query where supported, falling back
+to per-level queries only when native `ROLLUP` is unavailable for a
+non-additive request.
 A grid whose state has no `rollup` member is accepted here, since an absent
 `rollup` is off; the Go and TypeScript hosts require `rollup: false` for a grid.
 

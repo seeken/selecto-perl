@@ -103,6 +103,11 @@ sub edit_transaction_identity {
 *_sql_name = Selecto::SQL::_name_speller( \&Selecto::SQL::quote_identifier, 1 );
 sub _reuses_parameter_identity { return 1; }
 
+# PostgreSQL does not run grouping sets (GROUP BY ROLLUP) in parallel, so a
+# plain GROUP BY with in-memory additive subtotals is much faster on large
+# tables than a single-process MixedAggregate over a plain Seq Scan.
+sub prefers_additive_rollup { return 1; }
+
 sub bounded_stream_supported {
     return Selecto::DieScope::selecto(\&bounded_stream_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
       if $SIG{__DIE__};
@@ -3349,6 +3354,12 @@ C<NULLS FIRST> ordering for multi-level hierarchies. PostgreSQL 17 and older
 need that ordering and pagination wrapped around a C<rollupfix> subquery.
 With C<auto> the adapter reads C<server_version_num> once and disables the
 wrapper on PostgreSQL 18 and newer; C<1> or C<0> force it on or off.
+
+C<prefers_additive_rollup> returns C<1> because PostgreSQL does not
+parallelise grouping sets: a plain C<GROUP BY> can plan with parallel workers,
+so L<Selecto::API::Spa> uses the single-query additive in-memory rollup path
+when every aggregate is additive and keeps native C<GROUP BY ROLLUP> for
+non-additive aggregates.
 
 =head2 canonical_values
 

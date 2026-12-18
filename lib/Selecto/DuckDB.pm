@@ -16,6 +16,9 @@ sub name                       { return 'duckdb'; }
 sub dialect                    { return __PACKAGE__; }
 sub _reuses_parameter_identity { return 1; }
 
+# DuckDB parallelises grouping sets natively, so SPA rollups keep GROUP BY ROLLUP.
+sub prefers_additive_rollup { return 0; }
+
 sub placeholder {
     my ( $self, $index ) = @_;
     Selecto::Error->throw( 'invalid_query',
@@ -1953,7 +1956,8 @@ plain name (lowercase letters, digits and underscores, not a keyword) bare,
 double-quotes every other name, and uses numbered C<$1> parameters.
 
 Supported: transactions, CTEs and recursive CTEs, window functions, set
-operations, C<ROLLUP>, streaming, computed value expressions and
+operations, C<ROLLUP> (with C<prefers_additive_rollup> returning C<0> so SPA
+rollups keep native C<GROUP BY ROLLUP>), streaming, computed value expressions and
 C<json_text>, and writes with C<RETURNING> and write graphs. Lateral joins,
 JSON and array rowsets, array predicates, full-text search and row locks fail
 closed.

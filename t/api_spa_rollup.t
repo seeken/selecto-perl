@@ -58,6 +58,15 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
     }
 
     sub reset_log ($self) { $self->query_log( [] ) }
+    BEGIN { $INC{'SpyPostgreSQLAdapter.pm'} = __FILE__ }
+}
+
+{
+    # Same PostgreSQL SQL compiler, but opting into native ROLLUP for
+    # all-additive requests so tests can compare additive vs native paths.
+    package SpyNativeRollupAdapter;
+    use Mojo::Base 'SpyPostgreSQLAdapter', -signatures;
+    sub prefers_additive_rollup ($self) { return 0; }
 }
 
 my $domain = Selecto::Domain->parse({
@@ -183,6 +192,19 @@ my $pg_spa = Selecto::API::Spa->new(
     limits  => { aggregates => 12 },
 );
 
+my $native_spy = SpyNativeRollupAdapter->new(
+    dbh           => TestSelecto::DBH->new,
+    sqlite_engine => Selecto::Engine->new(
+        domain  => $domain,
+        adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),
+    ),
+);
+my $native_engine = Selecto::Engine->new( domain => $domain, adapter => $native_spy );
+my $native_spa = Selecto::API::Spa->new(
+    domains => [ { descriptor => $descriptor, engine => $native_engine } ],
+    limits  => { aggregates => 12 },
+);
+
 sub req ( $state, %extra ) {
     return {
         schema   => 'selecto.spa.query-request/v1',
@@ -223,15 +245,25 @@ subtest 'SQLite additive in-memory rollup runs in 1 query with exact parity' => 
 
     $pg_spy->reset_log;
     my $pg_res = post( $pg_spa, req($state) );
-    is $pg_res->{status}, 200, 'PostgreSQL native 2-level rollup succeeds';
-    is scalar( @{ $pg_spy->query_log } ), 1, 'PostgreSQL native 2-level rollup executes exactly 1 query';
-    like $pg_spy->query_log->[0], qr/GROUP BY ROLLUP \(/, 'PostgreSQL emits native GROUP BY ROLLUP';
-    like $pg_spy->query_log->[0], qr/GROUPING\(/, 'PostgreSQL emits GROUPING() marker';
-    unlike $pg_spy->query_log->[0], qr/UNION ALL/, 'PostgreSQL does not emulate rollup with UNION ALL';
+    is $pg_res->{status}, 200, 'PostgreSQL additive 2-level rollup succeeds';
+    is scalar( @{ $pg_spy->query_log } ), 1, 'PostgreSQL additive 2-level rollup executes exactly 1 query';
+    like $pg_spy->query_log->[0], qr/GROUP BY /, 'PostgreSQL emits plain GROUP BY for all-additive rollup';
+    unlike $pg_spy->query_log->[0], qr/ROLLUP/i, 'PostgreSQL avoids GROUP BY ROLLUP for all-additive rollup';
+    unlike $pg_spy->query_log->[0], qr/GROUPING\(/i, 'PostgreSQL omits GROUPING() on additive path';
 
-    # Exact parity between SQLite additive fast path and PostgreSQL native ROLLUP.
+    $native_spy->reset_log;
+    my $native_res = post( $native_spa, req($state) );
+    is $native_res->{status}, 200, 'Native-preferring 2-level rollup succeeds';
+    is scalar( @{ $native_spy->query_log } ), 1, 'Native-preferring 2-level rollup executes exactly 1 query';
+    like $native_spy->query_log->[0], qr/GROUP BY ROLLUP \(/, 'Native-preferring adapter emits native GROUP BY ROLLUP';
+    like $native_spy->query_log->[0], qr/GROUPING\(/, 'Native-preferring adapter emits GROUPING() marker';
+    unlike $native_spy->query_log->[0], qr/UNION ALL/, 'Native-preferring adapter does not emulate rollup with UNION ALL';
+
+    # Exact parity between SQLite additive, PostgreSQL additive, and native ROLLUP.
     is_deeply $sqlite_res->{json}, $pg_res->{json},
-        'SQLite additive rollup and PostgreSQL native ROLLUP produce identical response payloads';
+        'SQLite additive rollup and PostgreSQL additive rollup produce identical response payloads';
+    is_deeply $pg_res->{json}, $native_res->{json},
+        'PostgreSQL additive rollup and native GROUP BY ROLLUP produce identical response payloads';
 
     my $rows = $sqlite_res->{json}{rows};
     my $meta = $sqlite_res->{json}{rowMeta};
@@ -325,8 +357,14 @@ subtest '3-level rollup and groups-only rollup both execute in 1 query' => sub {
     $pg_spy->reset_log;
     my $p3 = post( $pg_spa, req($state3) );
     is $p3->{status}, 200, 'PG 3-level rollup succeeds';
-    is scalar( @{ $pg_spy->query_log } ), 1, 'PG 3-level native rollup uses 1 query';
-    is_deeply $s3->{json}, $p3->{json}, '3-level rollup exact parity between SQLite additive and PG native';
+    is scalar( @{ $pg_spy->query_log } ), 1, 'PG 3-level additive rollup uses 1 query';
+    unlike $pg_spy->query_log->[0], qr/ROLLUP/i, 'PG 3-level all-additive rollup omits ROLLUP';
+    $native_spy->reset_log;
+    my $n3 = post( $native_spa, req($state3) );
+    is $n3->{status}, 200, 'Native 3-level rollup succeeds';
+    like $native_spy->query_log->[0], qr/GROUP BY ROLLUP \(/, 'Native 3-level rollup uses GROUP BY ROLLUP';
+    is_deeply $s3->{json}, $p3->{json}, '3-level rollup exact parity between SQLite and PG additive';
+    is_deeply $p3->{json}, $n3->{json}, '3-level rollup exact parity between PG additive and native ROLLUP';
 
     my $groups_only = {
         groupBy    => [ 'source.region', 'source.category' ],
@@ -342,7 +380,11 @@ subtest '3-level rollup and groups-only rollup both execute in 1 query' => sub {
     my $pg = post( $pg_spa, req($groups_only) );
     is $pg->{status}, 200, 'PG groups-only rollup succeeds';
     is scalar( @{ $pg_spy->query_log } ), 1, 'PG groups-only rollup uses 1 query';
-    is_deeply $sg->{json}, $pg->{json}, 'groups-only rollup exact parity';
+    unlike $pg_spy->query_log->[0], qr/ROLLUP/i, 'PG groups-only rollup omits ROLLUP';
+    $native_spy->reset_log;
+    my $ng = post( $native_spa, req($groups_only) );
+    is_deeply $sg->{json}, $pg->{json}, 'groups-only rollup exact parity (SQLite vs PG)';
+    is_deeply $pg->{json}, $ng->{json}, 'groups-only rollup exact parity (PG vs native)';
 };
 
 subtest 'non-additive aggregates: PG stays 1 query, SQLite falls back cleanly with exact results' => sub {
@@ -368,6 +410,8 @@ subtest 'non-additive aggregates: PG stays 1 query, SQLite falls back cleanly wi
     is $pg_res->{status}, 200, 'PG non-additive rollup succeeds';
     is scalar( @{ $pg_spy->query_log } ), 1,
         'PG native ROLLUP still executes in 1 query for avg, count_distinct, and true_percentage';
+    like $pg_spy->query_log->[0], qr/GROUP BY ROLLUP \(/,
+        'PG still emits native GROUP BY ROLLUP for non-additive aggregates';
 
     is_deeply $sqlite_res->{json}, $pg_res->{json},
         'SQLite fallback and PG native single-query ROLLUP match exactly for non-additive aggregates';
@@ -456,9 +500,16 @@ subtest 'formatted groupConfigs with rollup' => sub {
     $pg_spy->reset_log;
     my $p_fmt = post( $pg_spa, req($state) );
     is $p_fmt->{status}, 200, 'PG formatted-group rollup succeeds';
-    is scalar( @{ $pg_spy->query_log } ), 1, 'PG formatted-group native rollup runs 1 query';
-    like $pg_spy->query_log->[0], qr/GROUP BY ROLLUP \(/, 'PG uses native ROLLUP for formatted group';
-    is_deeply $s_fmt->{json}, $p_fmt->{json}, 'formatted-group rollup exact parity';
+    is scalar( @{ $pg_spy->query_log } ), 1, 'PG formatted-group additive rollup runs 1 query';
+    unlike $pg_spy->query_log->[0], qr/ROLLUP/i, 'PG prefers plain GROUP BY for formatted all-additive rollup';
+
+    $native_spy->reset_log;
+    my $n_fmt = post( $native_spa, req($state) );
+    is $n_fmt->{status}, 200, 'Native formatted-group rollup succeeds';
+    is scalar( @{ $native_spy->query_log } ), 1, 'Native formatted-group rollup runs 1 query';
+    like $native_spy->query_log->[0], qr/GROUP BY ROLLUP \(/, 'Native-preferring adapter uses native ROLLUP for formatted group';
+    is_deeply $s_fmt->{json}, $p_fmt->{json}, 'formatted-group rollup exact parity (SQLite vs PG)';
+    is_deeply $p_fmt->{json}, $n_fmt->{json}, 'formatted-group rollup exact parity (PG vs native)';
     is $p_fmt->{json}{rows}[-1]{n}, 8, 'formatted-group grand total count is 8';
     is $p_fmt->{json}{rows}[-1]{q}, 30, 'formatted-group grand total qty sum is 30';
 };
@@ -472,8 +523,13 @@ subtest 'Too many groups refusal across all paths' => sub {
         aggregates => [ { field => 'source.id', function => 'count', alias => 'n' } ],
     };
 
-    # Limit = 11 -> succeeds on both
-    for my $pair ( [ 'SQLite', $sqlite_engine, $sqlite_spy ], [ 'PG', $pg_engine, $pg_spy ] ) {
+    # Limit = 11 -> succeeds on all paths (SQLite, PG additive, Native ROLLUP)
+    for my $pair (
+        [ 'SQLite', $sqlite_engine, $sqlite_spy ],
+        [ 'PG',     $pg_engine,     $pg_spy ],
+        [ 'Native', $native_engine, $native_spy ],
+      )
+    {
         my ( $label, $eng, $spy ) = @$pair;
         my $spa_exact = Selecto::API::Spa->new(
             domains => [ { descriptor => $descriptor, engine => $eng } ],
@@ -673,6 +729,7 @@ SQL
         }) );
         is $fmt_res->{status}, 200, 'live PG formatted-group rollup succeeds';
         is scalar(@$live_pg_log), 1, 'live PG formatted-group rollup executes 1 query';
+        unlike $live_pg_log->[0], qr/ROLLUP/i, 'live PG formatted all-additive rollup runs plain GROUP BY';
         is $fmt_res->{json}{rows}[-1]{n}, 8, 'live PG formatted-group grand total = 8';
         is $fmt_res->{json}{rows}[-1]{q}, 30, 'live PG formatted-group qty sum = 30';
 
@@ -694,6 +751,7 @@ SQL
         ) );
         is $empty_res->{status}, 200, 'live PG empty rollup succeeds';
         is scalar(@$live_pg_log), 1, 'live PG empty rollup runs 1 query';
+        unlike $live_pg_log->[0], qr/ROLLUP/i, 'live PG empty all-additive rollup runs plain GROUP BY';
         is_deeply $empty_res->{json}{rows}, [ {
             'source.region'   => undef,
             'source.category' => undef,

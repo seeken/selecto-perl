@@ -79,6 +79,7 @@ sub edit_transaction_identity ($self) {
 }
 sub supports                   ( $self, $feature ) { return 0; }
 sub text_search_rank_direction ($self)             { return 'desc'; }
+sub prefers_additive_rollup    ($self)             { return 1; }
 
 sub capability ( $self, $feature ) {
     return { supported => $self->supports($feature) ? 1 : 0 };
@@ -324,6 +325,17 @@ C<projection_sum>. The base class supports nothing.
 =head2 capability
 
 Returns C<< {supported => 0|1} >> for a feature.
+
+=head2 prefers_additive_rollup
+
+Returns true (the default) when SPA rollups whose aggregates are all additive
+(C<count>, C<sum>, C<min>, C<max>, C<true_count>, C<false_count>) should run a
+single plain C<GROUP BY> query and compute subtotal prefixes and the grand
+total in memory rather than emitting native C<GROUP BY ROLLUP(...)>. Adapters
+whose grouping sets run as fast as plain grouping (such as L<Selecto::DuckDB>)
+may override this to return false and keep native C<GROUP BY ROLLUP>.
+Requests containing non-additive aggregates (C<avg>, C<count_distinct>,
+C<true_percentage>) still use native C<GROUP BY ROLLUP> whenever supported.
 
 =head2 write_capabilities
 
