@@ -33,3 +33,7 @@ script/with-local-deps "$(mise which perl)" "$(dirname "$(mise which perl)")/pro
 [tasks.author]
 description = "Check pinned default Perl::Tidy formatting and Perl::Critic severity 5"
 run = 'script/with-local-deps "$(mise which perl)" script/author-check'
+
+[tasks."fuzz:smoke"]
+description = "Run high-throughput runtime API & XS C boundary fuzz smoke suite"
+run = 'script/with-local-deps "$(mise which perl)" "$(dirname "$(mise which perl)")/prove" --exec "$(mise which perl)" -lv t/fuzz_runtime_apis.t'

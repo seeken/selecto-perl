@@ -17,6 +17,8 @@
 #define DR_MAX_NFA_STATES 64
 #define DR_MAX_DFA_STATES 256
 #define DR_MAX_VALUE_DEPTH 32
+#define DR_MAX_AST_DEPTH 64
+#define DR_MAX_REGEX_DEPTH 32
 #define DR_MAX_CONTAINER 1000
 #define DR_MAX_TEXT_BYTES 4096
 #define DR_MIN_FAST_WORK 50000
@@ -149,11 +151,11 @@ static int dr_parse_dec_str(const char *s, size_t n, UV max_digits, dr_dec_t *ou
     size_t i = 0, int_end, digits, k;
     int neg = 0, scale = 0;
 
-    if (n > (size_t)max_digits + 2) return -1;
+    if (max_digits < (UV)(SIZE_MAX - 2) && n > (size_t)max_digits + 2) return -1;
     if (n == 0) return 0;
 
     /* Count digits first if string could exceed max_digits */
-    if (n > (size_t)max_digits) {
+    if (max_digits < (UV)SIZE_MAX && n > (size_t)max_digits) {
         size_t dcnt = 0;
         for (k = 0; k < n; k++) {
             if (s[k] >= '0' && s[k] <= '9') dcnt++;
@@ -273,6 +275,7 @@ static int dr_sb_grow(dr_strbuf_t *b, size_t need) {
 }
 
 static inline int dr_sb_putc(dr_strbuf_t *b, char c) {
+    if (b->len >= ((size_t)1 << 24)) return 0;
     if (b->len + 1 > b->cap && !dr_sb_grow(b, b->len + 1)) return 0;
     b->data[b->len++] = c;
     return 1;
@@ -280,6 +283,7 @@ static inline int dr_sb_putc(dr_strbuf_t *b, char c) {
 
 static inline int dr_sb_putmem(dr_strbuf_t *b, const char *p, size_t n) {
     if (n == 0) return 1;
+    if (n > ((size_t)1 << 24) || b->len > ((size_t)1 << 24) - n) return 0;
     if (b->len + n > b->cap && !dr_sb_grow(b, b->len + n)) return 0;
     memcpy(b->data + b->len, p, n);
     b->len += n;
@@ -562,6 +566,7 @@ typedef struct {
     const char *p;
     size_t pos;
     size_t len;
+    int depth;
     int overflow;
 } dr_nfa_builder_t;
 
@@ -609,8 +614,14 @@ static dr_nfa_frag_t dr_nfa_parse_atom(dr_nfa_builder_t *b) {
     ch = b->p[b->pos];
     if (ch == '(') {
         dr_nfa_frag_t inner;
+        if (b->depth >= DR_MAX_REGEX_DEPTH) {
+            b->overflow = 1;
+            return bad;
+        }
+        b->depth++;
         b->pos++;
         inner = dr_nfa_parse_alt(b);
+        b->depth--;
         if (b->overflow || b->pos >= b->len || b->p[b->pos] != ')') {
             b->overflow = 1;
             return bad;
@@ -659,10 +670,13 @@ static dr_nfa_frag_t dr_nfa_parse_atom(dr_nfa_builder_t *b) {
                 } else {
                     high = (unsigned char)b->p[b->pos++];
                 }
-                if (low > high) { b->overflow = 1; return bad; }
-                for (c = low; c <= high && c < 128; c++) bits[c] = 1;
+                if (low < 0 || low >= 128 || high < 0 || high >= 128 || low > high) { b->overflow = 1; return bad; }
+                for (c = low; c <= high; c++) bits[c] = 1;
             } else if (low >= 0 && low < 128) {
                 bits[low] = 1;
+            } else {
+                b->overflow = 1;
+                return bad;
             }
         }
         if (b->pos >= b->len || b->p[b->pos] != ']') { b->overflow = 1; return bad; }
@@ -1222,6 +1236,7 @@ static int dr_copy_sv_utf8(pTHX_ SV *sv, dr_str_t *out, int *has_non_ascii_out) 
     if (!sv || !SvOK(sv) || SvROK(sv) || SvMAGICAL(sv)) return 0;
     sv = dr_text_view(aTHX_ sv);
     p = (const unsigned char *)SvPV_const(sv, len);
+    if ((size_t)len > ((size_t)1 << 20)) return 0;
     is_u8 = SvUTF8(sv) ? 1 : 0;
     non_asc = dr_has_non_ascii(p, (size_t)len);
     if (has_non_ascii_out) *has_non_ascii_out = non_asc;
@@ -1257,10 +1272,12 @@ static int dr_compile_path(pTHX_ SV *path_sv, dr_path_t *out) {
     AV *av;
     SSize_t top, i;
     memset(out, 0, sizeof(*out));
-    if (!path_sv || !SvROK(path_sv) || SvTYPE(SvRV(path_sv)) != SVt_PVAV) return 0;
+    if (!path_sv || SvMAGICAL(path_sv) || !SvROK(path_sv) ||
+        SvOBJECT(SvRV(path_sv)) || has_unsafe_container_magic(aTHX_ SvRV(path_sv)) ||
+        SvTYPE(SvRV(path_sv)) != SVt_PVAV) return 0;
     av = (AV *)SvRV(path_sv);
     top = av_len(av);
-    if (top < 0) return 0;
+    if (top < 0 || top >= DR_MAX_VALUE_DEPTH) return 0;
     out->segs = (dr_seg_t *)calloc((size_t)(top + 1), sizeof(dr_seg_t));
     if (!out->segs) return 0;
     out->len = (size_t)(top + 1);
@@ -1268,7 +1285,8 @@ static int dr_compile_path(pTHX_ SV *path_sv, dr_path_t *out) {
         SV **svp = av_fetch(av, i, 0);
         dr_str_t tmp = {NULL, 0, 0};
         int non_asc = 0;
-        if (!svp || !*svp || !dr_copy_sv_utf8(aTHX_ *svp, &tmp, &non_asc)) {
+        if (!svp || !*svp || !dr_copy_sv_utf8(aTHX_ *svp, &tmp, &non_asc) || tmp.len > DR_MAX_TEXT_BYTES) {
+            dr_free_str(&tmp);
             dr_free_path(out);
             return 0;
         }
@@ -1314,17 +1332,20 @@ static int dr_compile_canon(pTHX_ SV *sv, dr_canon_t *out) {
     return 1;
 }
 
-static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out) {
+static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out, int depth) {
     HV *hv;
     SV **op_svp;
     const char *op;
     STRLEN op_len;
 
     memset(out, 0, sizeof(*out));
-    if (!test_sv || !SvROK(test_sv) || SvTYPE(SvRV(test_sv)) != SVt_PVHV) return 0;
+    if (depth > DR_MAX_AST_DEPTH) return 0;
+    if (!test_sv || SvMAGICAL(test_sv) || !SvROK(test_sv) ||
+        SvOBJECT(SvRV(test_sv)) || has_unsafe_container_magic(aTHX_ SvRV(test_sv)) ||
+        SvTYPE(SvRV(test_sv)) != SVt_PVHV) return 0;
     hv = (HV *)SvRV(test_sv);
     op_svp = hv_fetchs(hv, "op", 0);
-    if (!op_svp || !*op_svp || !SvPOK(*op_svp)) return 0;
+    if (!op_svp || !*op_svp || SvMAGICAL(*op_svp) || SvROK(*op_svp) || !SvPOK(*op_svp)) return 0;
     op = SvPVX_const(*op_svp);
     op_len = SvCUR(*op_svp);
 
@@ -1332,17 +1353,19 @@ static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out) {
         SV **rules_svp = hv_fetchs(hv, "rules", 0);
         AV *av;
         SSize_t top, i;
-        if (!rules_svp || !*rules_svp || !SvROK(*rules_svp) || SvTYPE(SvRV(*rules_svp)) != SVt_PVAV) return 0;
+        if (!rules_svp || !*rules_svp || SvMAGICAL(*rules_svp) || !SvROK(*rules_svp) ||
+            SvOBJECT(SvRV(*rules_svp)) || has_unsafe_container_magic(aTHX_ SvRV(*rules_svp)) ||
+            SvTYPE(SvRV(*rules_svp)) != SVt_PVAV) return 0;
         av = (AV *)SvRV(*rules_svp);
         top = av_len(av);
-        if (top < 0) return 0;
+        if (top < 0 || top >= DR_MAX_CONTAINER) return 0;
         out->op = DR_OP_ALL;
         out->children = (dr_node_t *)calloc((size_t)(top + 1), sizeof(dr_node_t));
         if (!out->children) return 0;
         out->n_children = (size_t)(top + 1);
         for (i = 0; i <= top; i++) {
             SV **c = av_fetch(av, i, 0);
-            if (!c || !dr_compile_node(aTHX_ *c, &out->children[i])) return 0;
+            if (!c || !dr_compile_node(aTHX_ *c, &out->children[i], depth + 1)) return 0;
         }
         return 1;
     }
@@ -1350,17 +1373,19 @@ static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out) {
         SV **rules_svp = hv_fetchs(hv, "rules", 0);
         AV *av;
         SSize_t top, i;
-        if (!rules_svp || !*rules_svp || !SvROK(*rules_svp) || SvTYPE(SvRV(*rules_svp)) != SVt_PVAV) return 0;
+        if (!rules_svp || !*rules_svp || SvMAGICAL(*rules_svp) || !SvROK(*rules_svp) ||
+            SvOBJECT(SvRV(*rules_svp)) || has_unsafe_container_magic(aTHX_ SvRV(*rules_svp)) ||
+            SvTYPE(SvRV(*rules_svp)) != SVt_PVAV) return 0;
         av = (AV *)SvRV(*rules_svp);
         top = av_len(av);
-        if (top < 0) return 0;
+        if (top < 0 || top >= DR_MAX_CONTAINER) return 0;
         out->op = DR_OP_ANY;
         out->children = (dr_node_t *)calloc((size_t)(top + 1), sizeof(dr_node_t));
         if (!out->children) return 0;
         out->n_children = (size_t)(top + 1);
         for (i = 0; i <= top; i++) {
             SV **c = av_fetch(av, i, 0);
-            if (!c || !dr_compile_node(aTHX_ *c, &out->children[i])) return 0;
+            if (!c || !dr_compile_node(aTHX_ *c, &out->children[i], depth + 1)) return 0;
         }
         return 1;
     }
@@ -1371,7 +1396,7 @@ static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out) {
         out->children = (dr_node_t *)calloc(1, sizeof(dr_node_t));
         if (!out->children) return 0;
         out->n_children = 1;
-        return dr_compile_node(aTHX_ *rule_svp, &out->children[0]);
+        return dr_compile_node(aTHX_ *rule_svp, &out->children[0], depth + 1);
     }
     if (op_len == 9 && memcmp(op, "path.test", 9) == 0) {
         SV **path_svp = hv_fetchs(hv, "path", 0);
@@ -1382,7 +1407,7 @@ static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out) {
         out->children = (dr_node_t *)calloc(1, sizeof(dr_node_t));
         if (!out->children) return 0;
         out->n_children = 1;
-        return dr_compile_node(aTHX_ *sub_svp, &out->children[0]);
+        return dr_compile_node(aTHX_ *sub_svp, &out->children[0], depth + 1);
     }
     if (op_len == 17 && memcmp(op, "presence.required", 17) == 0) {
         out->op = DR_OP_PRESENCE_REQUIRED;
@@ -1439,7 +1464,8 @@ static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out) {
         SV **p_svp = hv_fetchs(hv, "pattern", 0);
         SV **m_svp = hv_fetchs(hv, "match", 0);
         int full;
-        if (!p_svp || !*p_svp || !SvPOK(*p_svp) || !m_svp || !*m_svp || !SvPOK(*m_svp)) return 0;
+        if (!p_svp || !*p_svp || SvMAGICAL(*p_svp) || SvROK(*p_svp) || !SvPOK(*p_svp) ||
+            !m_svp || !*m_svp || SvMAGICAL(*m_svp) || SvROK(*m_svp) || !SvPOK(*m_svp)) return 0;
         full = (SvCUR(*m_svp) == 4 && memcmp(SvPVX_const(*m_svp), "full", 4) == 0) ? 1 : 0;
         out->pattern = (dr_pattern_t *)malloc(sizeof(dr_pattern_t));
         if (!out->pattern) return 0;
@@ -1531,10 +1557,12 @@ static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out) {
         SV **vals_svp = hv_fetchs(hv, "values", 0);
         AV *av;
         SSize_t top, i;
-        if (!vals_svp || !*vals_svp || !SvROK(*vals_svp) || SvTYPE(SvRV(*vals_svp)) != SVt_PVAV) return 0;
+        if (!vals_svp || !*vals_svp || SvMAGICAL(*vals_svp) || !SvROK(*vals_svp) ||
+            SvOBJECT(SvRV(*vals_svp)) || has_unsafe_container_magic(aTHX_ SvRV(*vals_svp)) ||
+            SvTYPE(SvRV(*vals_svp)) != SVt_PVAV) return 0;
         av = (AV *)SvRV(*vals_svp);
         top = av_len(av);
-        if (top < 0) return 0;
+        if (top < 0 || top >= DR_MAX_CONTAINER) return 0;
         out->members = (dr_canon_t *)calloc((size_t)(top + 1), sizeof(dr_canon_t));
         if (!out->members) return 0;
         out->n_members = (size_t)(top + 1);
@@ -1571,10 +1599,12 @@ static int dr_compile_node(pTHX_ SV *test_sv, dr_node_t *out) {
         SV **ps_svp = hv_fetchs(hv, "paths", 0);
         AV *av;
         SSize_t top, i;
-        if (!ps_svp || !*ps_svp || !SvROK(*ps_svp) || SvTYPE(SvRV(*ps_svp)) != SVt_PVAV) return 0;
+        if (!ps_svp || !*ps_svp || SvMAGICAL(*ps_svp) || !SvROK(*ps_svp) ||
+            SvOBJECT(SvRV(*ps_svp)) || has_unsafe_container_magic(aTHX_ SvRV(*ps_svp)) ||
+            SvTYPE(SvRV(*ps_svp)) != SVt_PVAV) return 0;
         av = (AV *)SvRV(*ps_svp);
         top = av_len(av);
-        if (top < 0) return 0;
+        if (top < 0 || top >= DR_MAX_CONTAINER) return 0;
         out->unique_paths = (dr_path_t *)calloc((size_t)(top + 1), sizeof(dr_path_t));
         if (!out->unique_paths) return 0;
         out->n_unique_paths = (size_t)(top + 1);
@@ -1636,7 +1666,8 @@ static int dr_compile_pack_xs(pTHX_ SV *self_sv) {
     HV *loc_map = NULL;
     int next_loc = 0;
 
-    if (!self_sv || !SvROK(self_sv) || SvTYPE(SvRV(self_sv)) != SVt_PVHV) return 0;
+    if (!self_sv || SvMAGICAL(self_sv) || !SvROK(self_sv) ||
+        has_unsafe_container_magic(aTHX_ SvRV(self_sv)) || SvTYPE(SvRV(self_sv)) != SVt_PVHV) return 0;
     self_hv = (HV *)SvRV(self_sv);
 
     ids_svp = hv_fetchs(self_hv, "sorted_binding_ids", 0);
@@ -1644,10 +1675,10 @@ static int dr_compile_pack_xs(pTHX_ SV *self_sv) {
     defs_svp = hv_fetchs(self_hv, "definitions", 0);
     norms_svp = hv_fetchs(self_hv, "normalizers", 0);
     if (!ids_svp || !binds_svp || !defs_svp || !norms_svp) return 0;
-    if (!SvROK(*ids_svp) || SvTYPE(SvRV(*ids_svp)) != SVt_PVAV) return 0;
-    if (!SvROK(*binds_svp) || SvTYPE(SvRV(*binds_svp)) != SVt_PVHV) return 0;
-    if (!SvROK(*defs_svp) || SvTYPE(SvRV(*defs_svp)) != SVt_PVHV) return 0;
-    if (!SvROK(*norms_svp) || SvTYPE(SvRV(*norms_svp)) != SVt_PVHV) return 0;
+    if (!*ids_svp || SvMAGICAL(*ids_svp) || !SvROK(*ids_svp) || has_unsafe_container_magic(aTHX_ SvRV(*ids_svp)) || SvTYPE(SvRV(*ids_svp)) != SVt_PVAV) return 0;
+    if (!*binds_svp || SvMAGICAL(*binds_svp) || !SvROK(*binds_svp) || has_unsafe_container_magic(aTHX_ SvRV(*binds_svp)) || SvTYPE(SvRV(*binds_svp)) != SVt_PVHV) return 0;
+    if (!*defs_svp || SvMAGICAL(*defs_svp) || !SvROK(*defs_svp) || has_unsafe_container_magic(aTHX_ SvRV(*defs_svp)) || SvTYPE(SvRV(*defs_svp)) != SVt_PVHV) return 0;
+    if (!*norms_svp || SvMAGICAL(*norms_svp) || !SvROK(*norms_svp) || has_unsafe_container_magic(aTHX_ SvRV(*norms_svp)) || SvTYPE(SvRV(*norms_svp)) != SVt_PVHV) return 0;
 
     ids_av = (AV *)SvRV(*ids_svp);
     binds_hv = (HV *)SvRV(*binds_svp);
@@ -1772,12 +1803,12 @@ static int dr_compile_pack_xs(pTHX_ SV *self_sv) {
         test_svp = hv_fetchs(def_hv, "test", 0);
         if (!test_svp) goto fail;
         b->rule_node = (dr_node_t *)calloc(1, sizeof(dr_node_t));
-        if (!b->rule_node || !dr_compile_node(aTHX_ *test_svp, b->rule_node)) goto fail;
+        if (!b->rule_node || !dr_compile_node(aTHX_ *test_svp, b->rule_node, 0)) goto fail;
 
         cond_svp = hv_fetchs(bhv, "condition", 0);
         if (cond_svp && *cond_svp && SvOK(*cond_svp)) {
             b->cond_node = (dr_node_t *)calloc(1, sizeof(dr_node_t));
-            if (!b->cond_node || !dr_compile_node(aTHX_ *cond_svp, b->cond_node)) goto fail;
+            if (!b->cond_node || !dr_compile_node(aTHX_ *cond_svp, b->cond_node, 0)) goto fail;
         }
 
         /* Normalizer pipeline */
@@ -1871,8 +1902,7 @@ static int dr_validate_plain_sv(pTHX_ SV *src, UV depth, UV *nodes, UV *bytes,
         if (SvOBJECT(rv)) {
             int bval = 0;
             if (dr_check_blessed_bool(aTHX_ src, &bval) != 1) return 0;
-            *bytes += 1;
-            return *bytes <= max_bytes;
+            return uv_add_le(bytes, 1, max_bytes);
         }
         if (has_unsafe_container_magic(aTHX_ rv)) return 0;
         for (a = 0; a < depth; a++) {
@@ -1885,14 +1915,12 @@ static int dr_validate_plain_sv(pTHX_ SV *src, UV depth, UV *nodes, UV *bytes,
             I32 nkeys = HvUSEDKEYS(hv);
             HE *he;
             if (nkeys < 0) return 0;
-            *nodes += (UV)nkeys;
-            if (*nodes > max_nodes) return 0;
+            if (!uv_add_le(nodes, (UV)nkeys, max_nodes)) return 0;
             hv_iterinit(hv);
             while ((he = hv_iternext(hv)) != NULL) {
                 I32 klen = HeKLEN(he);
-                if (klen == HEf_SVKEY) return 0;
-                *bytes += (UV)klen;
-                if (*bytes > max_bytes) return 0;
+                if (klen == HEf_SVKEY || klen < 0) return 0;
+                if (!uv_add_le(bytes, (UV)klen, max_bytes)) return 0;
                 if (!dr_validate_plain_sv(aTHX_ HeVAL(he), depth + 1,
                         nodes, bytes, max_nodes, max_depth, max_bytes, ancestors))
                     return 0;
@@ -1903,8 +1931,7 @@ static int dr_validate_plain_sv(pTHX_ SV *src, UV depth, UV *nodes, UV *bytes,
             AV *av = (AV *)rv;
             SSize_t top = av_len(av), i;
             if (top >= 0) {
-                *nodes += (UV)(top + 1);
-                if (*nodes > max_nodes) return 0;
+                if (!uv_add_le(nodes, (UV)(top + 1), max_nodes)) return 0;
             }
             for (i = 0; i <= top; i++) {
                 SV **svp = av_fetch(av, i, 0);
@@ -1919,12 +1946,10 @@ static int dr_validate_plain_sv(pTHX_ SV *src, UV depth, UV *nodes, UV *bytes,
 
     if (is_core_bool(aTHX_ src)) return 0;
     if (SvPOK(src)) {
-        *bytes += (UV)SvCUR(src);
-        return *bytes <= max_bytes;
+        return uv_add_le(bytes, (UV)SvCUR(src), max_bytes);
     }
     if (SvIOK(src)) {
-        *bytes += (UV)(SvIsUV(src) ? uv_digit_len(SvUVX(src)) : iv_digit_len(SvIVX(src)));
-        return *bytes <= max_bytes;
+        return uv_add_le(bytes, (UV)(SvIsUV(src) ? uv_digit_len(SvUVX(src)) : iv_digit_len(SvIVX(src))), max_bytes);
     }
     return 0;
 }
@@ -1953,8 +1978,7 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
         if (SvOBJECT(rv)) {
             int bc = dr_check_blessed_bool(aTHX_ src, &bval);
             if (bc != 1) return NULL;
-            st->bytes += 1;
-            if (st->bytes > st->max_bytes) return NULL;
+            if (!uv_add_le(&st->bytes, 1, st->max_bytes)) return NULL;
             if (!st->bool_stash) st->bool_stash = gv_stashpvs("JSON::PP::Boolean", GV_ADD);
             {
                 SV *bit = newSViv(bval);
@@ -1975,17 +1999,15 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
             HV *copy;
             HE *he;
             if (nkeys < 0) return NULL;
-            st->nodes += (UV)nkeys;
-            if (st->nodes > st->max_nodes) return NULL;
+            if (!uv_add_le(&st->nodes, (UV)nkeys, st->max_nodes)) return NULL;
             copy = newHV();
             if (nkeys > 0) hv_ksplit(copy, (IV)nkeys);
             hv_iterinit(hv);
             while ((he = hv_iternext(hv)) != NULL) {
                 I32 klen = HeKLEN(he);
                 SV *cv;
-                if (klen == HEf_SVKEY) { SvREFCNT_dec((SV *)copy); return NULL; }
-                st->bytes += (UV)klen;
-                if (st->bytes > st->max_bytes) { SvREFCNT_dec((SV *)copy); return NULL; }
+                if (klen == HEf_SVKEY || klen < 0) { SvREFCNT_dec((SV *)copy); return NULL; }
+                if (!uv_add_le(&st->bytes, (UV)klen, st->max_bytes)) { SvREFCNT_dec((SV *)copy); return NULL; }
                 cv = dr_copy_plain_sv(aTHX_ HeVAL(he), depth + 1, st);
                 if (!cv) { SvREFCNT_dec((SV *)copy); return NULL; }
                 if (!hv_store(copy, HeKEY(he), HeKUTF8(he) ? -klen : klen, cv, HeHASH(he))) {
@@ -2002,8 +2024,7 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
             AV *copy;
             SSize_t i;
             if (top >= 0) {
-                st->nodes += (UV)(top + 1);
-                if (st->nodes > st->max_nodes) return NULL;
+                if (!uv_add_le(&st->nodes, (UV)(top + 1), st->max_nodes)) return NULL;
             }
             copy = newAV();
             if (top >= 0) av_extend(copy, top);
@@ -2022,8 +2043,7 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
     if (SvPOK(src)) {
         STRLEN len = SvCUR(src);
         SV *copy;
-        st->bytes += (UV)len;
-        if (st->bytes > st->max_bytes) return NULL;
+        if (!uv_add_le(&st->bytes, (UV)len, st->max_bytes)) return NULL;
         copy = newSVpvn(SvPVX_const(src), len);
         if (SvUTF8(src)) SvUTF8_on(copy);
         return copy;
@@ -2031,13 +2051,11 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
     if (SvIOK(src)) {
         if (SvIsUV(src)) {
             UV u = SvUVX(src);
-            st->bytes += (UV)uv_digit_len(u);
-            if (st->bytes > st->max_bytes) return NULL;
+            if (!uv_add_le(&st->bytes, (UV)uv_digit_len(u), st->max_bytes)) return NULL;
             return newSVuv(u);
         } else {
             IV v = SvIVX(src);
-            st->bytes += (UV)iv_digit_len(v);
-            if (st->bytes > st->max_bytes) return NULL;
+            if (!uv_add_le(&st->bytes, (UV)iv_digit_len(v), st->max_bytes)) return NULL;
             return newSViv(v);
         }
     }
@@ -2054,8 +2072,12 @@ typedef struct {
 } dr_eval_ctx_t;
 
 static inline int dr_spend(dr_eval_ctx_t *ctx, UV units) {
+    if (units > ctx->work_limit || ctx->work > ctx->work_limit - units) {
+        ctx->work = ctx->work_limit;
+        return 0;
+    }
     ctx->work += units;
-    return ctx->work <= ctx->work_limit;
+    return 1;
 }
 
 static inline int dr_at_path(pTHX_ HV *root_hv, const dr_path_t *path, SV **out_val) {
@@ -2084,7 +2106,10 @@ static inline int dr_set_path(pTHX_ HV *root_hv, const dr_path_t *path, SV *new_
     for (i = 0; i + 1 < path->len; i++) {
         const dr_seg_t *seg = &path->segs[i];
         SV **svp = (SV **)hv_common_key_len(cur_hv, seg->key, seg->klen_arg, HV_FETCH_JUST_SV, NULL, seg->hash);
-        if (!svp || !*svp || !SvROK(*svp) || SvTYPE(SvRV(*svp)) != SVt_PVHV) return 0;
+        if (!svp || !*svp || !SvROK(*svp) || SvTYPE(SvRV(*svp)) != SVt_PVHV) {
+            SvREFCNT_dec(new_val);
+            return 0;
+        }
         cur_hv = (HV *)SvRV(*svp);
     }
     {
@@ -2149,6 +2174,7 @@ static int dr_check_value(pTHX_ SV *sv, int depth, dr_eval_ctx_t *ctx) {
     }
     if (SvIOK(sv)) {
         STRLEN dlen = SvIsUV(sv) ? uv_digit_len(SvUVX(sv)) : iv_digit_len(SvIVX(sv));
+        if (ctx->max_digits >= UV_MAX - 2) return 1;
         return (UV)dlen <= ctx->max_digits + 2;
     }
     return 0;
@@ -2162,8 +2188,8 @@ static int dr_check_num_preflight(pTHX_ SV *val, int present, UV max_digits) {
         const char *s = SvPVX_const(val);
         STRLEN i;
         UV digits = 0;
-        if (len > max_digits + 2) return 0;
-        if (len > max_digits) {
+        if (max_digits < UV_MAX - 2 && (UV)len > max_digits + 2) return 0;
+        if ((UV)len > max_digits) {
             for (i = 0; i < len; i++) {
                 if (s[i] >= '0' && s[i] <= '9') digits++;
             }
@@ -2347,9 +2373,9 @@ static int dr_apply_normalizer(
                 PUSHMARK(SP);
                 XPUSHs(in_sv);
                 PUTBACK;
-                nfc_count = call_pv("Unicode::Normalize::NFC", G_SCALAR);
+                nfc_count = call_pv("Unicode::Normalize::NFC", G_SCALAR | G_EVAL);
                 SPAGAIN;
-                if (nfc_count != 1) {
+                if (SvTRUE(ERRSV) || nfc_count != 1) {
                     while (nfc_count-- > 0) (void)POPs;
                     PUTBACK; FREETMPS; LEAVE;
                     return 2;
@@ -2765,6 +2791,7 @@ static const char *dr_eval_node(
             av = (AV *)SvRV(val);
             n = av_len(av) + 1;
             if (n <= 0) return NULL;
+            if (n > DR_MAX_CONTAINER) return DR_FALLBACK;
             /* Conservative work check for pure-Perl O(N^2) unique_by budget */
             if (!dr_spend(ctx, ((UV)n * (UV)(n - 1)) / 2 + (UV)n * (UV)node->n_unique_paths))
                 return DR_FALLBACK;
@@ -3001,7 +3028,8 @@ static SV *dr_eval_rules_xs(
     HV *env_hv;
 
     if (max_work < DR_MIN_FAST_WORK) return &PL_sv_undef;
-    if (!self_sv || !SvROK(self_sv) || SvTYPE(SvRV(self_sv)) != SVt_PVHV) return &PL_sv_undef;
+    if (!self_sv || SvMAGICAL(self_sv) || !SvROK(self_sv) ||
+        has_unsafe_container_magic(aTHX_ SvRV(self_sv)) || SvTYPE(SvRV(self_sv)) != SVt_PVHV) return &PL_sv_undef;
     mg = mg_findext(SvRV(self_sv), PERL_MAGIC_ext, &dr_pack_vtbl);
     if (!mg) {
         dr_compile_pack_xs(aTHX_ self_sv);
@@ -3212,10 +3240,6 @@ static SV *dr_eval_rules_xs(
         disp_str = "passed"; disp_len = 6;
     }
 
-    if (loc_done != loc_done_stack) free(loc_done);
-    if (loc_fail != loc_fail_stack) free(loc_fail);
-    if (app != app_stack) free(app);
-
     /* When we validated in place (norm_sv == NULL), deep-copy the subject now
      * for the result's `values` key — callers may mutate it. The copy is
      * already admitted; limits were checked by dr_validate_plain_sv above. */
@@ -3229,6 +3253,10 @@ static SV *dr_eval_rules_xs(
         norm_sv = dr_copy_plain_sv(aTHX_ subject_sv, 0, &copy_st);
         if (!norm_sv) goto fallback;
     }
+
+    if (loc_done != loc_done_stack) free(loc_done);
+    if (loc_fail != loc_fail_stack) free(loc_fail);
+    if (app != app_stack) free(app);
 
     env_hv = newHV();
     hv_ksplit(env_hv, 5);

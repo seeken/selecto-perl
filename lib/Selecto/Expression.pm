@@ -7,6 +7,7 @@ use Scalar::Util             qw(blessed);
 use Selecto::Error           ();
 use Selecto::OperationBudget ();
 use Cpanel::JSON::XS         ();
+use JSON::PP                 ();
 our $_CONSTRUCTION_LIMITS;
 
 sub new {
@@ -92,7 +93,15 @@ sub _measured {
     );
 }
 
-sub field { my ( $class, $name ) = @_; return $class->new( 'field', "$name" ); }
+sub field {
+    my ( $class, $name ) = @_;
+    Selecto::Error->throw(
+        'invalid_query',
+        'field name must be a defined string',
+        { path => [] }
+    ) unless defined($name) && !ref($name);
+    return $class->new( 'field', "$name" );
+}
 
 sub literal {
     my ( $class, $value ) = @_;
