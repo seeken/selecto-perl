@@ -549,7 +549,8 @@ subtest 'Too many groups refusal across all paths' => sub {
         $spy->reset_log;
         my $tight_res = post( $spa_tight, req($state) );
         is $tight_res->{status}, 422, "$label: limit 10 refuses 11 rollup rows with 422";
-        is $tight_res->{json}{error}{code}, 'invalid_query', "$label: error code is invalid_query";
+        is $tight_res->{json}{error}{code}, 'too_many_groups', "$label: error code is too_many_groups";
+        is $tight_res->{json}{error}{details}{limit}, 10, "$label: error details names limit 10";
         is scalar( @{ $spy->query_log } ), 1, "$label: refusal still runs at most 1 query";
 
         # Limit = 5 -> detail rows (7) already exceed 5 -> 422!
@@ -560,6 +561,8 @@ subtest 'Too many groups refusal across all paths' => sub {
         $spy->reset_log;
         my $small_res = post( $spa_small, req($state) );
         is $small_res->{status}, 422, "$label: limit 5 refuses 7 detail groups with 422";
+        is $small_res->{json}{error}{code}, 'too_many_groups', "$label: detail overflow code is too_many_groups";
+        is $small_res->{json}{error}{details}{limit}, 5, "$label: detail overflow details names limit 5";
         is scalar( @{ $spy->query_log } ), 1, "$label: detail overflow runs 1 query";
     }
 };

@@ -420,17 +420,32 @@ sub _query ($self, $body, $context, $options) {
     _invalid('Invalid page')
       unless _is_integer($number)
       && $number >= 1
-      && $number <= $limits->{page_number}
       && _is_integer($size)
-      && $size >= 1
-      && $size <= $limits->{page_size};
-    Selecto::API::Spa::Wire->refuse(422, 'page_limit_exceeded', 'Page offset exceeds the limit.')
-        if ($number - 1) * $size > 100_000;
+      && $size >= 1;
+    Selecto::API::Spa::Wire->refuse(
+        422, 'page_limit_exceeded',
+        'Page number cannot exceed ' . _format_count( $limits->{page_number} ) . '.',
+        { limit => 0 + $limits->{page_number} },
+    ) if $number > $limits->{page_number};
+    Selecto::API::Spa::Wire->refuse(
+        422, 'page_limit_exceeded',
+        'Page size cannot exceed ' . _format_count( $limits->{page_size} ) . ' rows.',
+        { limit => 0 + $limits->{page_size} },
+    ) if $size > $limits->{page_size};
+    Selecto::API::Spa::Wire->refuse(
+        422, 'page_limit_exceeded',
+        'Page offset exceeds the limit.',
+        { limit => 100_000 },
+    ) if ( $number - 1 ) * $size > 100_000;
     my $orders = $state->{orderBy} // [];
+    _invalid('Invalid order') unless ref($orders) eq 'ARRAY';
+    Selecto::API::Spa::Wire->refuse(
+        422, 'too_many_sorts',
+        'You can sort by at most ' . _format_count( $limits->{order_by} ) . ' fields.',
+        { limit => 0 + $limits->{order_by}, count => scalar(@$orders) },
+    ) if @$orders > $limits->{order_by};
     _invalid('Invalid order')
-      unless ref($orders) eq 'ARRAY'
-      && @$orders <= $limits->{order_by}
-      && !grep {
+      if grep {
              !_is_hash($_)
           || !_is_string( $_->{direction} // 'asc' )
           || ( $_->{direction} // 'asc' ) !~ /\A(?:asc|desc)\z/
@@ -481,7 +496,10 @@ sub _query ($self, $body, $context, $options) {
         (defined($req_as_of)    ? (as_of    => $req_as_of)    : ())};
     my $page_info = { number => 0 + $number, size => 0 + $size };
     if ($options->{count_only}) {
-        _invalid('Deferred count is only supported for detail queries') unless $body->{view} eq 'detail';
+        Selecto::API::Spa::Wire->refuse(
+            422, 'unsupported_deferred_count',
+            'Deferred count is only supported for detail queries.',
+        ) unless $body->{view} eq 'detail';
         return $self->_detail_count($domain, $run, $state, $started);
     }
     my $result = $body->{view} eq 'detail'
@@ -557,10 +575,14 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
     my $selected     = $state->{selected};
     my %seen;
     _invalid('Invalid selection')
-      unless ref($selected) eq 'ARRAY'
-      && @$selected >= 1
-      && @$selected <= $limits->{selected} + $hidden_count
-      && !grep {
+      unless ref($selected) eq 'ARRAY' && @$selected >= 1;
+    Selecto::API::Spa::Wire->refuse(
+        422, 'too_many_columns',
+        'You can select at most ' . _format_count( $limits->{selected} ) . ' columns.',
+        { limit => 0 + $limits->{selected} },
+    ) if @$selected > $limits->{selected} + $hidden_count;
+    _invalid('Invalid selection')
+      if grep {
         !$known_select->($_) || !_allows( $field_for->($_), 'selectable' ) || $seen{$_}++
       } @$selected;
     my @occurrences = map { +{ field => $_ } } @$selected;
@@ -570,9 +592,12 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
     if ( defined $state->{columns} ) {
         my $columns = $state->{columns};
         _invalid('Invalid columns')
-          unless ref($columns) eq 'ARRAY'
-          && @$columns >= 1
-          && @$columns <= $limits->{columns} + $hidden_count;
+          unless ref($columns) eq 'ARRAY' && @$columns >= 1;
+        Selecto::API::Spa::Wire->refuse(
+            422, 'too_many_columns',
+            'You can display at most ' . _format_count( $limits->{columns} ) . ' columns.',
+            { limit => 0 + $limits->{columns} },
+        ) if @$columns > $limits->{columns} + $hidden_count;
         for my $column (@$columns) {
             _invalid('Invalid column')
               unless _is_hash($column)
@@ -622,7 +647,10 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
             my $resolved = $domain->{domain}->resolve($field_for->($id)->{selector});
             my @associations = @{$resolved->{associations} // []};
             if (grep { $_->cardinality eq 'many' } @associations) {
-                _invalid('Nested detail currently requires a direct to-many relationship') unless @associations == 1;
+                Selecto::API::Spa::Wire->refuse(
+                    422, 'unsupported_nested_detail',
+                    'Nested detail currently requires a direct to-many relationship.',
+                ) unless @associations == 1;
                 my ($path) = split /\./, $field_for->($id)->{selector};
                 push @{$many{$path}}, $id;
             }
@@ -731,15 +759,23 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
     my $known    = sub ($id) { _is_string($id) && $fields->{$id} };
     my $group_by = $state->{groupBy} // [];
     my %seen;
+    _invalid('Invalid groups') unless ref($group_by) eq 'ARRAY';
+    Selecto::API::Spa::Wire->refuse(
+        422, 'too_many_group_by_fields',
+        'You can group by at most ' . _format_count( $limits->{group_by} ) . ' fields.',
+        { limit => 0 + $limits->{group_by}, count => scalar(@$group_by) },
+    ) if @$group_by > $limits->{group_by};
     _invalid('Invalid groups')
-      unless ref($group_by) eq 'ARRAY'
-      && @$group_by <= $limits->{group_by}
-      && !grep {
+      if grep {
         !$known->($_) || !_allows( $fields->{$_}, 'groupable' ) || $seen{$_}++
       } @$group_by;
     my $requested = $state->{aggregates} // [];
-    _invalid('Invalid aggregates')
-      unless ref($requested) eq 'ARRAY' && @$requested <= $limits->{aggregates};
+    _invalid('Invalid aggregates') unless ref($requested) eq 'ARRAY';
+    Selecto::API::Spa::Wire->refuse(
+        422, 'too_many_aggregates',
+        'You can include at most ' . _format_count( $limits->{aggregates} ) . ' measures.',
+        { limit => 0 + $limits->{aggregates}, count => scalar(@$requested) },
+    ) if @$requested > $limits->{aggregates};
     my @aggregates = map {
         my $item = $_;
         _invalid('Invalid aggregate')
@@ -857,7 +893,7 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
                 limit    => $limits->{groups},
             }
         );
-        _invalid('Too many groups')
+        _too_many_groups( $limits->{groups} )
           if $result->{has_more}
           || @{ $result->{rows} } > $limits->{groups};
         my @detail;
@@ -904,7 +940,7 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
                         };
                         $buckets{$key} = $bucket;
                         push @order, $bucket;
-                        _invalid('Too many groups')
+                        _too_many_groups( $limits->{groups} )
                           if @merged + @order > $limits->{groups};
                     }
                     else {
@@ -948,7 +984,10 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
                 limit    => $limits->{groups},
             }
         );
-        _invalid('Too many groups')
+        _too_many_groups(
+            $limits->{groups},
+            ( !$result->{has_more} ? scalar( @{ $result->{rows} } ) : undef )
+        )
           if $result->{has_more}
           || @{ $result->{rows} } > $limits->{groups};
         my $grouping_idx = $n + @aggregates;
@@ -1007,9 +1046,13 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
                 }
               )
               : { rows => [ [] ], has_more => 0 };
-            _invalid('Too many groups')
-              if $result->{has_more}
-              || @merged + @{ $result->{rows} } > $limits->{groups};
+            if ( $result->{has_more} || @merged + @{ $result->{rows} } > $limits->{groups} ) {
+                my $exact =
+                  ( !$result->{has_more} && $level == $levels[-1] )
+                  ? @merged + @{ $result->{rows} }
+                  : undef;
+                _too_many_groups( $limits->{groups}, $exact );
+            }
             for my $row ( @{ $result->{rows} } ) {
                 my %out;
                 $out{ $group_by->[$_] } =
@@ -1060,17 +1103,21 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         my $grid_limits = ref($domain->{descriptor}{gridLimits}) eq 'HASH'
             ? $domain->{descriptor}{gridLimits} : {};
         if (defined($grid_limits->{maxColumns}) && keys(%right) > $grid_limits->{maxColumns}) {
-            Selecto::API::Spa::Wire->refuse(422, 'grid_limit_exceeded',
-                "Grid exceeds the maximum column count ($grid_limits->{maxColumns}).");
+            Selecto::API::Spa::Wire->refuse(
+                422, 'grid_limit_exceeded',
+                'Grid exceeds the maximum column count (' . _format_count($grid_limits->{maxColumns}) . ').',
+                { limit => 0 + $grid_limits->{maxColumns}, columns => scalar(keys %right) },
+            );
         }
         my $max_cells = defined($grid_limits->{maxResultCells})
             ? min($grid_limits->{maxResultCells}, $limits->{groups})
             : $limits->{groups};
         if (keys(%left) * keys(%right) > $max_cells) {
-            Selecto::API::Spa::Wire->refuse(422, 'grid_limit_exceeded',
-                'Grid axis product exceeds the limit.')
-                if defined($grid_limits->{maxResultCells});
-            _invalid('Grid axis product exceeds the limit');
+            Selecto::API::Spa::Wire->refuse(
+                422, 'grid_limit_exceeded',
+                'Grid exceeds the maximum cell count (' . _format_count($max_cells) . '). Add a filter, or group by fewer fields.',
+                { limit => 0 + $max_cells, cells => keys(%left) * keys(%right) },
+            );
         }
     }
     my ( $number, $size ) = @$page{qw(number size)};
@@ -1177,10 +1224,14 @@ sub _group ( $self, $domain, $group, $depth, $rules ) {
 
 sub _rule ( $self, $domain, $item, $rules ) {
     my $limits = $self->limits;
+    _invalid('Invalid filter') unless _is_hash($item);
+    Selecto::API::Spa::Wire->refuse(
+        422, 'too_many_filters',
+        'Queries can have at most ' . _format_count( $limits->{filter_rules} ) . ' filter rules.',
+        { limit => 0 + $limits->{filter_rules} },
+    ) if ++$$rules > $limits->{filter_rules};
     _invalid('Invalid filter')
-      unless _is_hash($item)
-      && ++$$rules <= $limits->{filter_rules}
-      && _is_string( $item->{field} )
+      unless _is_string( $item->{field} )
       && $domain->{fields}{ $item->{field} };
     my $field    = $domain->{fields}{ $item->{field} };
     my $operator = $item->{operator};
@@ -1193,8 +1244,12 @@ sub _rule ( $self, $domain, $item, $rules ) {
     if ( $operator eq 'in' || $operator eq 'not_in' ) {
         _invalid('Invalid filter value')
           unless ref( $item->{value} ) eq 'ARRAY'
-          && @{ $item->{value} } >= 1
-          && @{ $item->{value} } <= $limits->{in_values};
+          && @{ $item->{value} } >= 1;
+        Selecto::API::Spa::Wire->refuse(
+            422, 'too_many_filter_values',
+            'A filter list can have at most ' . _format_count( $limits->{in_values} ) . ' values.',
+            { limit => 0 + $limits->{in_values}, count => scalar( @{ $item->{value} } ) },
+        ) if @{ $item->{value} } > $limits->{in_values};
         $filter{value} =
           [ map { $self->_scalar( $field, $_ ) } @{ $item->{value} } ];
     }
@@ -1229,9 +1284,12 @@ sub _scalar ( $self, $field, $value ) {
         _invalid('Invalid filter value') unless JSON::PP::is_bool($value);
         return $value ? JSON::PP::true : JSON::PP::false;
     }
-    _invalid('Invalid filter value')
-      unless _is_string($value)
-      && _text_length($value) <= $self->limits->{text};
+    _invalid('Invalid filter value') unless _is_string($value);
+    Selecto::API::Spa::Wire->refuse(
+        422, 'filter_value_too_long',
+        'Filter text cannot exceed ' . _format_count( $self->limits->{text} ) . ' characters.',
+        { limit => 0 + $self->limits->{text} },
+    ) if _text_length($value) > $self->limits->{text};
     return $value;
 }
 
@@ -1375,6 +1433,24 @@ sub _error ( $code, $message ) {
         schema => $ERROR,
         error  => { code => $code, message => $message, issues => [] }
     };
+}
+
+sub _format_count ($n) {
+    my $s = '' . ( 0 + $n );
+    1 while $s =~ s/\A(-?\d+)(\d{3})/$1,$2/;
+    return $s;
+}
+
+sub _too_many_groups ( $limit, $found = undef ) {
+    my $formatted_limit = _format_count($limit);
+    my $message =
+      defined($found)
+      ? 'This summary has ' . _format_count($found)
+      . " groups, which exceeds the limit of $formatted_limit. Add a filter, or group by fewer fields."
+      : "This summary has more than $formatted_limit groups. Add a filter, or group by fewer fields.";
+    my %details = ( limit => 0 + $limit );
+    $details{groups} = 0 + $found if defined($found);
+    Selecto::API::Spa::Wire->refuse( 422, 'too_many_groups', $message, \%details );
 }
 
 sub _invalid ($message) {

@@ -167,7 +167,7 @@ subtest 'the list and the graph leave the grid flag alone' => sub {
     # make six cells. The graph has five groups and no grid to bound.
     my $tight = host([qw(detail aggregate graph export aggregate_grid)], limits => {groups => 5});
     my $over  = post(ask('aggregate', \%gridded), $tight);
-    is_deeply [$over->{status}, $over->{json}{error}{code}], [422, 'invalid_query'], 'a grid over the axis limit is refused in the aggregate view';
+    is_deeply [$over->{status}, $over->{json}{error}{code}], [422, 'grid_limit_exceeded'], 'a grid over the axis limit is refused in the aggregate view';
     my $graphed = post(ask('graph', \%gridded), $tight);
     is $graphed->{status}, 200, 'a graph with the flag is not held to the grid axis limit' or diag explain $graphed->{json};
     is scalar @{$graphed->{json}{rows} // []}, 5, 'and returns its five groups';

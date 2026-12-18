@@ -673,3 +673,4 @@ t/postgresql_float_precision.t
 t/rule_test_operand_identity.t
 t/api_spa_rollup.t
 t/api_spa_rollup_additive_preference.t
+t/api_spa_too_many_groups.t

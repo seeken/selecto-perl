@@ -15,16 +15,25 @@ my $JSON = JSON::PP->new->canonical->utf8;
 my @FEATURES = qw(not_in field_choices picker_hidden true_percentage null_handling_auto api_console row_actions link_targets graph_series
     grid_colorize grid_export column_occurrences row_refresh);
 
-sub refuse ($class, $status, $code, $message) {
-    Selecto::Error->throw('spa_wire', $message, {status => $status, code => $code});
+sub refuse ($class, $status, $code, $message, $details = undef) {
+    Selecto::Error->throw('spa_wire', $message, {
+        status => $status,
+        code   => $code,
+        (ref($details) eq 'HASH' && keys %$details ? (error_details => dclone($details)) : ()),
+    });
 }
 
 sub failure ($class, $spa, $error) {
-    my ($status, $code, $message) = (500, 'execution_error', 'The Selecto request could not be completed.');
+    my ($status, $code, $message, $error_details) = (500, 'execution_error', 'The Selecto request could not be completed.', undef);
     if (blessed($error) && $error->isa('Selecto::Error')) {
         my $native = $error->code;
         if ($native eq 'spa_wire') {
-            ($status, $code, $message) = ($error->details->{status}, $error->details->{code}, $error->message);
+            ($status, $code, $message, $error_details) = (
+                $error->details->{status},
+                $error->details->{code},
+                $error->message,
+                $error->details->{error_details},
+            );
         } elsif ($native eq 'missing_tenant_scope') {
             ($status, $code, $message) = (403, $native, 'Trusted tenant scope is required.');
         } elsif ($native eq 'hidden_field') {
@@ -40,7 +49,12 @@ sub failure ($class, $spa, $error) {
         }
     }
     return {status => $status, json => {schema => 'selecto.spa.error/v1',
-        error => {code => $code, message => $message, issues => []}}};
+        error => {
+            code    => $code,
+            message => $message,
+            issues  => [],
+            (ref($error_details) eq 'HASH' && keys %$error_details ? (details => dclone($error_details)) : ()),
+        }}};
 }
 
 sub configure ($class, $spa) {
@@ -398,7 +412,8 @@ sub validate_fields ($class, $spa, $entry, $body) {
     }
     my $walk;
     $walk = sub ($group, $depth) {
-        $class->refuse(422, 'filter_depth_exceeded', 'Filter nesting exceeds the limit.') if $depth > $spa->limits->{filter_depth};
+        $class->refuse(422, 'filter_depth_exceeded', 'Filter nesting exceeds the limit.',
+            {limit => 0 + $spa->limits->{filter_depth}}) if $depth > $spa->limits->{filter_depth};
         return unless ref($group) eq 'HASH';
         if (ref($group->{items}) eq 'ARRAY') { $walk->($_, $depth + (ref($_) eq 'HASH' && exists($_->{items}) ? 1 : 0)) for @{$group->{items}} }
         else { push @ids, $group->{field} }

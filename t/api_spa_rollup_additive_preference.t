@@ -444,14 +444,17 @@ subtest 'equivalence on empty result set and at the groups limit' => sub {
     my $native_refused = post( $native_under, req($limit_state) );
     is $pg_refused->{status}, 422, 'PG additive rollup refuses 13 rollup rows at limit 12';
     is $native_refused->{status}, 422, 'Native rollup refuses 13 rollup rows at limit 12';
-    is $pg_refused->{json}{error}{code}, 'invalid_query', 'wire error code is invalid_query';
+    is $pg_refused->{json}{error}{code}, 'too_many_groups', 'wire error code is too_many_groups';
+    is $pg_refused->{json}{error}{details}{limit}, 12, 'wire error details carries limit 12';
+    like $pg_refused->{json}{error}{message}, qr/more than 12 groups/, 'wire message names the group limit';
     is_deeply $pg_refused->{json}, $native_refused->{json},
         'Too many groups refusal payload is identical across additive and native paths';
 
     my $pg_err = do { local $@; eval { $pg_under->query( req($limit_state) ) }; $@ };
     my $nat_err = do { local $@; eval { $native_under->query( req($limit_state) ) }; $@ };
-    is $pg_err->code,    'invalid_spa_query', 'additive direct query throws invalid_spa_query';
-    is $pg_err->message, 'Too many groups',   'additive direct query message is Too many groups';
+    is $pg_err->code,    'spa_wire', 'additive direct query throws typed spa_wire refusal';
+    is $pg_err->details->{code}, 'too_many_groups', 'additive direct query refusal code is too_many_groups';
+    like $pg_err->message, qr/more than 12 groups/, 'additive direct query message names the limit';
     is $nat_err->code,    $pg_err->code,      'native direct query error code matches';
     is $nat_err->message, $pg_err->message,   'native direct query message matches';
 
