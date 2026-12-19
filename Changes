@@ -136,6 +136,11 @@ Revision history for Selecto
       change: see docs/migration.md, "Numbers in a JSON path". Off
       PostgreSQL a path with more than four such segments is refused with
       unsupported_feature.
+    - Fixed: array_contains, array_overlap, array_contained and json_contains
+      on MySQL 8 in a CTE, a joined or lateral subquery, compare_any,
+      compare_all or exists. MySQL took the condition for a constant, so rows
+      were lost, or kept under a negation. Results change: see
+      docs/migration.md, "Array and JSON conditions in nested queries on MySQL".
     - A correlated lateral join of a query with set operations is refused with
       invalid_query. It used to compile only the first operand and drop the
       others. Use one lateral join for each operand, and the set operation on

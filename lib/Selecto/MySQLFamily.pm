@@ -3032,11 +3032,14 @@ sub _json_array_has_sql {
     my $item  = $self->quote_identifier('item');
 
     # Counted, not EXISTS: MySQL 8.4 semijoin rewrites of EXISTS over a
-    # correlated JSON_TABLE in WHERE drop matching rows.
+    # correlated JSON_TABLE in WHERE drop matching rows. The last condition is
+    # always true for an element. It names the document outside JSON_TABLE, or
+    # MySQL takes the count for a constant when the query is itself nested.
     return
 "(SELECT COUNT(*) FROM JSON_TABLE(CASE WHEN JSON_TYPE($json) = 'ARRAY' THEN $json END, "
       . "'\$[*]' COLUMNS ($item JSON PATH '\$')) AS $alias WHERE "
-      . $test->("$alias.$item") . ') > 0';
+      . $test->("$alias.$item")
+      . " AND $json IS NOT NULL) > 0";
 }
 
 # Never NULL: a JSON null element read through JSON_TABLE is SQL NULL on MySQL.

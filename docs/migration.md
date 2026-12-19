@@ -509,6 +509,17 @@ Off PostgreSQL, a path with more than four segments of digits is refused with
 `unsupported_feature`. Check computed fields and saved queries too: search for
 `json_text`.
 
+## Array and JSON conditions in nested queries on MySQL
+
+Results change in 0.6.0 on MySQL 8 for `array_contains`, `array_overlap`,
+`array_contained` and for a `json_contains` with an array or a scalar in its
+value, where the condition is in a CTE, a joined subquery, a lateral join,
+`compare_any`, `compare_all` or `exists`. MySQL read the condition as false for
+every row there. Inner joins lost rows, left joins gave NULL, `compare_all('ne', ...)`
+and the negation of a condition kept too many. They now select the rows a plain
+query selects. Plain queries and MariaDB are unchanged, and no code has to
+change; remove workarounds that repeat the condition in the outer query.
+
 ## Query builders compose
 
 Repeated `where` (or `filter`) calls AND predicates in call order. Repeated

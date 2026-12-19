@@ -688,4 +688,5 @@ t/migration_nested_tenants.t
 t/tenant_key_names.t
 t/tenant_same_names.t
 t/json_text_segments.t
+t/json_nested_predicates_live.t
 docs/query-features.md
