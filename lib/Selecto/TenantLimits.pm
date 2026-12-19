@@ -574,6 +574,24 @@ sub _within {
     return !grep { !$admitted->{$_} } keys %{ _common( $entry->{sets}, $type ) };
 }
 
+# The tenants that the eq and in conditions of a predicate on a column have in
+# common, as they are spelled there, or undef without such a condition.
+sub ids_on {
+    my ( $class, $domain, $predicate, $column ) = @_;
+    my @sets = grep { defined }
+      map { _ids( $_, $column ) } _conjuncts( $predicate // () );
+    return undef unless @sets;
+    my $type   = $class->field_type( $domain, $column );
+    my $common = _common( \@sets, $type );
+    my %seen;
+    return [
+        grep {
+            my $key = $class->tenant_key( $_, $type );
+            $common->{$key} && !$seen{$key}++
+        } @{ $sets[0] }
+    ];
+}
+
 # The ids that every list has, by their key as values of $type.
 sub _common {
     my ( $sets, $type ) = @_;

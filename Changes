@@ -96,6 +96,18 @@ Revision history for Selecto
       (pub = 1), also without a nested query. Give the engine the tenant, or
       add eq on it to the predicate; both leave out public rows of other
       tenants. LEFT and INNER joins are unchanged.
+    - Security: a write graph on a domain limited to tenants by more than a list
+      (a list and <>, a range, NOT, an OR) wrote child rows for tenants outside
+      the limit: it inserted, updated and deleted them, moved rows to them, and
+      removed them as missing from an owned set. The whole limit now holds for
+      child rows. Unless it leaves one tenant, a child is refused with
+      missing_tenant_scope when the limit also names a column that is no tenant
+      column (tenant_id = 7 OR public = 1). So is a reference to a tenant-scoped
+      relation that such a limit cannot vouch for. Give the engine the tenant:
+      docs/migration.md, "Writes under a limit that names no tenant", lists the
+      writes. Updates, inserts and upserts of the root were already held to the
+      whole limit. in ('07', 9) before eq 7 on an integer field refuses child
+      inserts of tenant 7 with tenant_mismatch: spell the tenant as the rows do.
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

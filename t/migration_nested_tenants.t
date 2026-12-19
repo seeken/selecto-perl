@@ -8,9 +8,11 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
+use Selecto::Write;
 
 # Runs every before/after in docs/migration.md of the sections on tenants: each
-# "before" is refused, each "after" returns what the "before" returned in 0.5.
+# "before" is refused, each "after" returns what the "before" returned in 0.5 (or,
+# under "Writes under a limit that names no tenant", writes the tenant's row).
 # SQLite has no lateral joins, so that one needs PostgreSQL; the others run on both.
 
 my $page = "$FindBin::Bin/../docs/migration.md";
@@ -21,6 +23,12 @@ my ($section) = $text =~ /^## Nested queries name their tenant\n(.*?)(?=^## |\z)
 my ($limited) = $text =~ /^## A limited domain declares its tenant\n(.*?)(?=^## |\z)/ms
   or BAIL_OUT('the section on limited domains is missing');
 my ($finder) = $limited =~ /```perl\n(sub tenant_relations .*?)```/s;
+my ($writes) = $text =~ /^## Writes under a limit that names no tenant\n(.*?)(?=^## |\z)/ms
+  or BAIL_OUT('the section on writes is missing');
+our $public;
+my @written;
+( $public, @written ) = $writes =~ /```perl\n(.*?)\# before\n(.*?)\# after\n(.*?)```/s;
+is( scalar(@written), 2, 'the writes have a before and an after' );
 my @limited;
 push @limited, [ $1, $2, $3 ] while $limited =~ /^### ([^\n]+)\n(?:(?!^###|```).)*```perl\n\# before\n(.*?)\# after\n(.*?)```/msg;
 is( scalar(@limited), 3, 'and so has every case of a limited domain' );
@@ -193,6 +201,75 @@ for my $backend (@backends) {
             is( $read ? 'ok' : $@->code, $prints || $exception ? 'missing_tenant_scope' : 'ok', "$kind: and the read is as it says" );
         }
     }
-    $dbh->do("DROP TABLE $_") for qw(mnt_customers mnt_orders mnt_regions);
+
+    # "Writes under a limit that names no tenant": every write of its table.
+    $dbh->do("DROP TABLE IF EXISTS $_") for qw(mnt_tickets mnt_notes);
+    $dbh->do('CREATE TABLE mnt_tickets (id INTEGER PRIMARY KEY, customer_id INTEGER, v INTEGER, public INTEGER, tenant_id INTEGER)');
+    $dbh->do('CREATE TABLE mnt_notes (id INTEGER PRIMARY KEY, ticket_id INTEGER, v INTEGER, tenant_id INTEGER)');
+    my $writable = sub {
+        return ( operations => { map { ( $_ => { enabled => 1 } ) } qw(insert update delete) },
+            fields => { map { ( $_ => { insertable => 1, updatable => 1 } ) } @_ } );
+    };
+    my @ticket = qw(id customer_id v public tenant_id);
+    my @note   = qw(id ticket_id v tenant_id);
+    my $ticket = sub {
+        my ( $owned, $to ) = @_;
+        my $notes = { schema_version => 1, name => 'notes', source => relation( mnt_notes => \@note, tenant_field => 'tenant_id' ),
+            schemas => {}, joins => {}, writes => { $writable->(@note) } };
+        return $parse->( tickets => relation( mnt_tickets => \@ticket, tenant_field => 'tenant_id',
+                $to ? ( associations => { customer => { queryable => 'customer', owner_key => 'customer_id', related_key => 'id', cardinality => 'one' } } ) : () ),
+            schemas => { customer => relation( mnt_customers => [qw(id v tenant_id)], $to && $to eq 'undeclared' ? () : ( tenant_field => 'tenant_id' ) ) },
+            writes => { $writable->(@ticket), relationships => { notes => { writable => 1, parent_key => 'id', child_key => 'ticket_id',
+                    allowed_ops => [qw(insert update delete)], domain => $notes,
+                    $owned ? ( ownership => 'owned', strategy => 'sync', identity_fields => ['id'], delete_missing => 1 ) : () } } } );
+    };
+    my $command = sub { my ( $table, $operation, $values, $id ) = @_;
+        return Selecto::Write::Command->new( relation => "mnt_$table", operation => $operation, expected_count => 1,
+            $values ? ( assignments => $values ) : (), $id ? ( predicate => Selecto::Expression->eq( 'id', $id ) ) : () ) };
+    my $change = $command->( tickets => update => { v => 2 }, 1 );
+    my $graph  = sub { my ( $root, $child, %more ) = @_;
+        return Selecto::Write::Graph->new( %more, nodes => [ { id => 'ticket', command => $root },
+                { id => 'note', command => $child, bindings => [ { from => 'ticket', key => 'id', field => 'ticket_id' } ] } ] ) };
+    my $new   = { id => 20, v => 1, tenant_id => 7 };
+    my $other = { id => 20, v => 1, tenant_id => 8 };
+    my @write = (
+        [ 'a child insert', missing_tenant_scope => 'ok', $graph->( $change, $command->( notes => insert => $new ) ) ],
+        [ 'a child update', missing_tenant_scope => 'ok', $graph->( $change, $command->( notes => update => { v => 5 }, 10 ) ) ],
+        [ 'a child delete', missing_tenant_scope => 'ok', $graph->( $change, $command->( notes => delete => undef, 10 ) ) ],
+        [ 'a child with a new root', missing_tenant_scope => 'ok',
+            $graph->( $command->( tickets => insert => { id => 5, v => 1, public => 0, tenant_id => 7 } ), $command->( notes => insert => $new ) ) ],
+        [ 'an owned set', missing_tenant_scope => 'ok', $graph->( $change, $command->( notes => update => { v => 5 }, 10 ),
+                owned_sets => [ { parent => 'ticket', relationship => 'notes', nodes => ['note'], delete_missing => 1 } ] ), 1 ],
+        [ 'a child of another tenant', missing_tenant_scope => 'tenant_mismatch', $graph->( $change, $command->( notes => insert => $other ) ) ],
+        [ 'a reference', missing_tenant_scope => 'ok', $command->( tickets => update => { customer_id => 1 }, 1 ), 0, 'declared' ],
+        [ 'a reference to a relation without a tenant field', invalid_domain => 'invalid_domain', $command->( tickets => update => { customer_id => 1 }, 1 ), 0, 'undeclared' ],
+        [ 'the root alone', ok => 'ok', $change ],
+    );
+    my $write = sub {
+        my ( $code, $tickets, $asked ) = @_;
+        %{ $dbh->{CachedKids} // {} } = ();
+        $dbh->do("DELETE FROM $_") for qw(mnt_tickets mnt_notes);
+        $dbh->do('INSERT INTO mnt_tickets VALUES (1, NULL, 1, 0, 7), (2, NULL, 1, 1, 8)');
+        $dbh->do('INSERT INTO mnt_notes VALUES (10, 1, 1, 7), (11, 1, 1, 8)');
+        my $on = eval "$public; $code; \$engine" or return "$@";
+        my $ran = eval { $asked->isa('Selecto::Write::Graph') ? $on->execute_graph($asked) : $on->execute_write($asked); 1 };
+        is( $dbh->selectrow_array('SELECT count(*) FROM mnt_notes WHERE tenant_id = 8 AND v = 1'), 1, "$kind: no other tenant's row changes" );
+        return $ran ? 'ok' : ref($@) ? $@->code : "$@";
+    };
+    for my $case (@write) {
+        my ( $label, $refused, $fixed, $asked, $owned, $to ) = @$case;
+        my $tickets = $ticket->( $owned, $to );
+        is( $write->( $written[0], $tickets, $asked ), $refused, "$kind: before, $label" );
+        is( $write->( $written[1], $tickets, $asked ), $fixed,   "$kind: after, $label" );
+    }
+    my $or_null = $public =~ s/eq\('public', 1\)/is_null('tenant_id')/r;
+    {
+        local $public = $or_null;
+        my $asked = $graph->( $change, $command->( notes => insert => { id => 20, v => 1 } ) );
+        is( $write->( $written[0], $ticket->(), $asked ), 'query_rule_not_evaluable', "$kind: before, a child insert without its tenant field" );
+        like( $@->message, qr/sets no tenant_id.*give the engine the tenant/, "$kind: the message mentions the tenant" );
+        is( $write->( $written[1], $ticket->(), $asked ), 'ok', "$kind: after, a child insert without its tenant field" );
+    }
+    $dbh->do("DROP TABLE $_") for qw(mnt_customers mnt_orders mnt_regions mnt_tickets mnt_notes);
 }
 done_testing;

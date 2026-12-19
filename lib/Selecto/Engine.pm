@@ -2126,7 +2126,10 @@ sub _governed_write {
     $command = $command->with_foreign_key_guards(
         _foreign_key_guards(
             _domain_references( $self->{domain} ),  $command,
-            $self->_trusted_tenant_sets($required), %details,
+            $self->_reference_tenant_sets(
+                $self->_trusted_tenant_sets($required), $required
+            ),
+            %details,
         )
     );
     require Selecto::RowRevision;
@@ -2310,7 +2313,18 @@ sub _write_tenant_conditions {
           ? Selecto::Expression->eq( $column, $pins->[0] )
           : Selecto::Expression->in( $column, [@$pins] );
     }
+    push @conditions, map { $self->_inherited_conditions($_) } @{ $rules->{pinned} };
     return @conditions;
+}
+
+# A graph child is held to the root's other conditions on a pinned column too.
+sub _inherited_conditions {
+    my ( $self, $column, %where ) = @_;
+    my $root = $self->{_graph_root};
+    return () unless $root && exists $root->{pinned}{$column};
+    return _child_conditions( $root->{required}, $column,
+        $root->{pinned}{$column}, $self->{domain}->fields, $root->{tenants},
+        field => $column, %where );
 }
 
 # a trusted engine tenant limits every write of a domain with a
@@ -2450,6 +2464,12 @@ sub _pin_write_tenant {
               $_JSON_CANONICAL->encode( [ _comparison_values($guard) ] )
           } _conjuncts( $command->scope_predicate );
     }
+    if ( my @open = $self->_inherited_conditions( $column, %where ) ) {
+        $command =
+          $command->with_scope_predicate(
+            Selecto::QueryEnforcement::combine( $command->scope_predicate,
+                @open ) );
+    }
     return ( $command, $sets || $inserts );
 }
 
@@ -2548,7 +2568,12 @@ sub _graph_engine {
             pinned => {
                 map { ( $_ => _pin_set( $required, $_ ) ) }
                   @{ $rules->{pinned} }
-            }
+            },
+            required => $required,
+            tenants  => _root_tenant_fields(
+                $self->{domain}->tenant_field,
+                $self->{domain}->write_tenant_scope
+            ),
         };
     };
     return $engine;
@@ -2675,26 +2700,52 @@ sub _check_required_tenant_assignment {
 sub _trusted_write_tenants {
     my ( $self, $required ) = @_;
     return [ $self->{scope}{tenant} ] if defined $self->{scope}{tenant};
-    return _required_tenants( $required, $self->{domain}->tenant_field );
+    return $self->_required_tenants( $required, $self->{domain}->tenant_field );
 }
 
 # The tenants a required predicate's top-level eq/in conjuncts on $field
-# admit, intersected; undef when none bounds the field.
+# admit, intersected (possibly none); undef when none bounds the field.
 sub _required_tenants {
-    my ( $required, $field ) = @_;
+    my ( $self, $required, $field ) = @_;
     return undef unless defined($field) && defined($required);
-    my $values;
-    for my $conjunct ( _conjuncts($required) ) {
-        next
-          unless ( $conjunct->kind eq 'eq' || $conjunct->kind eq 'in' )
-          && _is_tenant_comparison( $conjunct, $field );
-        my $argument = $conjunct->arguments->[1];
-        my @allowed =
-          $conjunct->kind eq 'eq' ? ( $argument->arguments->[0] ) : @$argument;
-        my %allowed = map { ( "$_" => 1 ) } @allowed;
-        $values = $values ? [ grep { $allowed{"$_"} } @$values ] : [@allowed];
-    }
-    return $values && @$values ? $values : undef;
+    return Selecto::TenantLimits->ids_on( $self->{domain}, $required, $field );
+}
+
+# The host's conditions on a column that are not eq or in (<>, NOT, a range, an
+# OR): an id list beside them admits more than they do.
+sub _open_conditions {
+    my ( $required, $column ) = @_;
+    return grep {
+        !(
+            ( $_->kind eq 'eq' || $_->kind eq 'in' )
+            && _is_tenant_comparison( $_, $column )
+          )
+          && grep { defined($_) && !ref($_) && $_ eq $column }
+          Selecto::Expression->field_references($_)
+    } _conjuncts($required);
+}
+
+# Those conditions, for a graph child's rows. One that names a column which is
+# not a tenant column of the root says nothing of a child's row: it is left out
+# where the lists ($set) leave one tenant, and otherwise refused.
+sub _child_conditions {
+    my ( $required, $column, $set, $fields, $tenants, %where ) = @_;
+    my %tenant     = map { ( $_ => 1 ) } @$tenants;
+    my $mixed      = sub {
+        return grep { !$tenant{$_} || !exists $fields->{$_} }
+          Selecto::Expression->field_references( $_[0] );
+    };
+    my @conditions = _open_conditions( $required, $column );
+    return grep { !$mixed->($_) } @conditions if $set && @$set == 1;
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        "the tenants that a graph child may be written for cannot be told from"
+          . " the conditions on $column: limit $column with eq or in, apart from"
+          . ' other conditions',
+        \%where
+      )
+      if grep { $mixed->($_) } @conditions;
+    return @conditions;
 }
 
 # a graph child or owned-sync row that stores a root tenant column
@@ -2709,16 +2760,16 @@ sub _required_tenants {
 # instead, and is not passed here.
 sub _confine_child_tenants {
     my ( $self, $command, $sets, $fields, %details ) = @_;
-    return ( $command, [] ) unless $sets && ref($fields) eq 'HASH';
+    return ( $command, [] ) unless ref($fields) eq 'HASH';
+    my $roots = _root_tenant_fields(
+        $self->{domain}->tenant_field,
+        $self->{domain}->write_tenant_scope
+    );
     my %columns =
       ref($sets) eq 'HASH'
       ? %{ $sets->{columns} }
-      : map { ( $_ => $sets ) } @{
-        _root_tenant_fields(
-            $self->{domain}->tenant_field,
-            $self->{domain}->write_tenant_scope
-        )
-      };
+      : map { ( $_ => $sets ) } @$roots;
+    my $required = $self->_host_required_predicate;
 
     # a child insert omitting the column the engine tenant binds
     # on the root carries the tenant, as a root insert does.
@@ -2727,9 +2778,19 @@ sub _confine_child_tenants {
     my ( @scopes, @filled );
     for my $column ( sort keys %columns ) {
         my $set = $columns{$column};
-        next unless $set && exists $fields->{$column};
+        next unless exists $fields->{$column};
         my %where =
           ( relation => $command->relation, field => $column, %details );
+        my @open =
+          defined($bound) && $column eq $bound
+          ? ()
+          : _child_conditions( $required, $column, $set, $fields, $roots,
+            %where );
+        next unless $set || @open;
+        Selecto::Error->throw( 'tenant_mismatch',
+            'the domain is limited to no tenant that a graph child could have',
+            \%where )
+          if $set && !@$set;
         Selecto::Error->throw(
             'query_enforcement_unsupported_operation',
             'upsert is not supported on a graph child confined to a tenant set',
@@ -2743,7 +2804,7 @@ sub _confine_child_tenants {
                 'tenant value must match the trusted tenant scope', \%where )
               if !defined($value)
               || ref($value)
-              || !grep { "$_" eq "$value" } @$set;
+              || $set && !grep { "$_" eq "$value" } @$set;
         }
         elsif ( $command->operation eq 'insert'
             && defined($bound)
@@ -2753,9 +2814,12 @@ sub _confine_child_tenants {
                 { %{ $command->assignments }, $column => $tenant } );
             push @filled, $column;
         }
-        push @scopes, @$set == 1
+        push @scopes,
+          @$set == 1
           ? Selecto::Expression->eq( $column, $set->[0] )
-          : Selecto::Expression->in( $column, [@$set] );
+          : Selecto::Expression->in( $column, [@$set] )
+          if $set;
+        push @scopes, @open;
     }
     return ( $command, \@filled ) unless @scopes;
     return (
@@ -2787,12 +2851,34 @@ sub _trusted_tenant_sets {
     return {
         any     => $tenants,
         columns => {
-            $scope->{field} => _required_tenants( $required, $scope->{field} ),
+            $scope->{field} => $self->_required_tenants( $required, $scope->{field} ),
             $field          => defined( $self->{scope}{tenant} )
             ? [ $self->{scope}{tenant} ]
-            : _required_tenants( $required, $field ),
+            : $self->_required_tenants( $required, $field ),
         },
     };
+}
+
+# The same sets for reference guards, which hold a referenced row to an id list:
+# an empty set where the host's other conditions leave the tenants undecided. One
+# tenant in the list settles them.
+sub _reference_tenant_sets {
+    my ( $self, $sets, $required ) = @_;
+    my $tenant = $self->{scope}{tenant};
+    my $field  = $self->{domain}->tenant_field;
+    if ( ref($sets) eq 'HASH' ) {
+        my %columns = %{ $sets->{columns} };
+        for my $column ( keys %columns ) {
+            next if defined($tenant) && $column eq $field;
+            $columns{$column} = []
+              if @{ $columns{$column} // [] } != 1
+              && _open_conditions( $required, $column );
+        }
+        return { %$sets, columns => \%columns };
+    }
+    return $sets
+      if defined($tenant) || !defined($field) || $sets && @$sets == 1;
+    return _open_conditions( $required, $field ) ? [] : $sets;
 }
 
 # The references a relation declares, for the foreign-key tenant guard:
@@ -3184,6 +3270,16 @@ sub _foreign_key_guards {
                 tenant_field => $tenant_field
             },
         ) if $kind eq 'tenant' && !@conditions;
+        Selecto::Error->throw(
+            'missing_tenant_scope',
+            'the tenants that this reference may name cannot be told from the'
+              . " domain's conditions: limit its tenant column with eq or in",
+            {
+                %where,
+                referenced   => $candidate->{relation},
+                tenant_field => $tenant_field
+            },
+        ) if grep { !@{ $_->[1] } } @conditions;
         my $key = join "\0", @{$candidate}{qw(field relation target_field)},
           map { $_->[0] } @conditions;
         next if $seen{$key}++;
@@ -4957,7 +5053,11 @@ sub _validate_graph_node {
     $command = $command->with_foreign_key_guards(
         _foreign_key_guards(
             _contract_references( $edge->{contract}, $edge->{table} ),
-            $command, $tenants, graph_node => $node->{id},
+            $command,
+            $self->_reference_tenant_sets(
+                $tenants, $self->_host_required_predicate
+            ),
+            graph_node => $node->{id},
         )
     );
     require Selecto::RowRevision;

@@ -36,7 +36,12 @@ sub prepare {
         $type = 'string' if $type eq 'text';
         _unsupported()
           unless $type =~ /\A(?:integer|decimal|string|boolean|uuid)\z/;
-        _not_evaluable($field) unless exists $assignments->{$field};
+        Selecto::Error->throw(
+            'query_rule_not_evaluable',
+            "the insert sets no $field, which the insert policy limits: set it,"
+              . ' or give the engine the tenant if it is the tenant column',
+            { field => $field }
+        ) unless exists $assignments->{$field};
         my $value = $assignments->{$field};
 
         if ( blessed($value) && $value->isa('Selecto::Write::Expression') ) {

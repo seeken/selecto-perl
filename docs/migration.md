@@ -40,6 +40,9 @@ These are refused with or without a tenant:
 | --- | --- | --- |
 | a `lateral_join` with `correlations` of a query with `union`, `intersect` or `except`; all operands but the first were dropped | `invalid_query` | one lateral join for each operand, then the set operation on the outer queries |
 
+[Writes under a limit that names no tenant](#writes-under-a-limit-that-names-no-tenant)
+has the table for writes.
+
 The last three rows of the first table are not about a primary key of that name,
 unless it is that of the limited table itself, nor about a table that declares its
 tenant. So a table `org_settings` whose primary key is `org_id`, and that declares no
@@ -273,7 +276,8 @@ none are refused too.
 
 Other reads with such a limit run as before. They nest no query on a
 tenant-scoped domain and reach a tenant-scoped relation, if any, by an
-association that pairs the tenant fields.
+association that pairs the tenant fields. Some writes are refused: see
+[writes under a limit that names no tenant](#writes-under-a-limit-that-names-no-tenant).
 
 ```perl
 # before
@@ -427,6 +431,56 @@ my $engine = $engine_for->($depots->with_required_predicate(
     Selecto::Expression->eq('id', 1)), scope => {tenant => 7});
 my $query = $engine->query->with_cte('t', $routes, $totals, join => $by_id);
 ```
+
+## Writes under a limit that names no tenant
+
+Breaking in 0.6.0, for a domain with a `tenant_field` (or a
+`writes.scope.tenant` field) whose tenant comes only from its required
+predicate. Where the `eq` and `in` conditions on the field leave one tenant,
+nothing changes. Under any other limit, such as `tenant_id = 7 OR public = 1`,
+these writes used to reach rows of other tenants and are refused before any SQL
+is sent:
+
+| Write | Limit on the tenant field | Error |
+| --- | --- | --- |
+| insert, update or delete of a graph child that has the field, also with a new root | one condition names another field too: `tenant_id = 7 OR public = 1` | `missing_tenant_scope` |
+| the same for an owned set | the same | `missing_tenant_scope` |
+| a graph child for a tenant outside the limit | a range (`>`, `>=`, `<`, `<=`), `<>`, `NOT`, an `OR`, a test for NULL | an error, by the limit it breaks |
+| insert of a graph child without its tenant field | the same | `query_rule_not_evaluable` |
+| insert or move of a graph child to no tenant, NULL | `tenant_id = 7 OR tenant_id IS NULL` | an error, by the limit it breaks |
+| a reference to a tenant-scoped relation, declared as a to-one association | any of these | `missing_tenant_scope` |
+| a reference by an association to a relation that declares no `tenant_field` | any of these | `invalid_domain` |
+
+The fix is the same for all but two: give the engine the tenant. It then also
+leaves out the rows of other tenants that the predicate admits, in reads too.
+Write a child without a tenant through a domain without that limit. For the last,
+declare the `tenant_field` of the relation as well.
+
+```perl
+my $mine_or_public = Selecto::Expression->any(
+    Selecto::Expression->eq('tenant_id', 7), Selecto::Expression->eq('public', 1));
+# before
+my $engine = Selecto::Engine->new(adapter => $adapter,
+    domain => $tickets->with_required_predicate($mine_or_public));
+# after
+my $engine = Selecto::Engine->new(adapter => $adapter,
+    domain => $tickets->with_required_predicate($mine_or_public),
+    scope => {tenant => 7});
+```
+
+A domain with two tenant columns, limited on the second in such a way, needs `eq`
+on that one in its predicate: the engine's tenant is the first.
+
+`between` is not one of these limits. No write was accepted under it before, of the
+root or of a child, and none is now, with the engine's tenant or without. Write the
+tenants as `eq` or `in`.
+
+On an integer field, `in ('07', 9)` placed before `eq 7` refuses the insert of a
+child of tenant 7 with `tenant_mismatch`: the tenant is taken as the first list
+spells it. Write it as the rows have it, 7.
+
+Updates, inserts and upserts of the root alone were held to the whole limit
+before, and are unchanged unless they set a reference.
 
 ## Query builders compose
 
