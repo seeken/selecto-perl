@@ -504,6 +504,17 @@ Where both spellings hold a row with the same unique key, the `UPDATE` fails wit
 `UNIQUE constraint failed` and changes nothing: merge those rows by hand, then run
 it again.
 
+## Text in an association's conditions on SQLite
+
+Results change in 0.6.0. On SQLite an association's fixed `where`, its `through`
+`where`, and its `eq` and `ne` conditions now compare text exactly, also on
+`NOCASE` and `RTRIM` columns, as on MySQL and MariaDB. Rows stored in another
+spelling drop out of joins, counts and sums; under `ne` they are added. Your own
+filters still follow the column's collation, so one query can treat `OPEN` two
+ways: `where => {status => 'open'}` in the domain leaves the row out, and the
+filter `eq('orders.status', 'open')` matches it. Store one spelling, or drop the
+`where` and filter in the query.
+
 ## Numbers in a JSON path
 
 Results change in 0.6.0 on MySQL, MariaDB, SQLite and DuckDB for a `json_text`

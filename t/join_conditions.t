@@ -200,4 +200,40 @@ subtest 'fingerprint, contract and export' => sub {
     ok(JSON::PP::is_bool($exported->[1]{open}) && $exported->[1]{open}, 'contract_json exports open 1 as JSON true');
 };
 
+# SQLite folds the case of a NOCASE column. The domain's own comparisons (a
+# fixed where, also of a through bridge, and eq and ne conditions) do not follow
+# it; the filters of a query do.
+subtest 'SQLite compares the text of a domain exactly' => sub {
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
+    $dbh->do($_) for 'CREATE TABLE jobs (id INTEGER PRIMARY KEY, grade TEXT COLLATE NOCASE)',
+        'CREATE TABLE parts (id INTEGER PRIMARY KEY, job_id INTEGER, status TEXT COLLATE NOCASE, grade TEXT COLLATE NOCASE, qty INTEGER)',
+        'CREATE TABLE links (job_id INTEGER, part_id INTEGER, status TEXT COLLATE NOCASE)',
+        q{INSERT INTO jobs VALUES (1, 'a')},
+        q{INSERT INTO parts VALUES (1, 1, 'open', 'a', 1), (2, 1, 'OPEN', 'A', 10), (3, 1, 'shut', 'b', 100)},
+        q{INSERT INTO links VALUES (1, 1, 'open'), (1, 2, 'OPEN'), (1, 3, 'shut')};
+    my $engine = sub {
+        my (%association) = @_;
+        return Selecto::Engine->new(adapter => Selecto->adapter(sqlite => (dbh => $dbh)), domain => Selecto::Domain->new(
+            name => 'Jobs', table => 'jobs', primary_key => 'id', fields => {id => 'integer', grade => 'string'},
+            associations => {parts => {table => 'parts', owner_key => 'id', related_key => 'job_id', target_primary_key => 'id',
+                cardinality => 'many', fields => {id => 'integer', status => 'string', grade => 'string', qty => 'integer'},
+                %association}}));
+    };
+    my $ids = sub {
+        my ($jobs, @where) = @_;
+        my $query = $jobs->query->select('parts.id')->order_by('parts.id');
+        $query = $query->where(@where) if @where;
+        return join ',', map { $_->[0] } @{$jobs->all($query)->{rows}};
+    };
+    my $open = $engine->(where => {status => 'open'});
+    is($ids->($open), '1', 'a fixed where');
+    is_deeply($open->all($open->query->select(Selecto::Expression->related_count('parts', 'id')->as('n'),
+        Selecto::Expression->related_sum('parts', 'qty')->as('q')))->{rows}, [[1, 1]], '... also in a count and a sum');
+    is($ids->($engine->(related_key => 'id', through => {table => 'links', owner_key => 'job_id', related_key => 'part_id',
+        where => {status => 'open'}})), '1', 'the where of a bridge');
+    is($ids->($engine->(conditions => [{left => 'grade', op => 'eq', right => 'grade'}])), '1', 'an eq condition');
+    is($ids->($engine->(conditions => [{left => 'grade', op => 'ne', right => 'grade'}])), '2,3', 'a ne condition');
+    is($ids->($engine->(), Selecto::Expression->eq('parts.status', 'open')), '1,2', 'a filter follows the collation');
+};
+
 done_testing;

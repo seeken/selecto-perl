@@ -120,6 +120,12 @@ Revision history for Selecto
       rows in another spelling of its value, which were left out. Rows that
       spell one tenant in several ways: docs/migration.md, "Tenants in another
       spelling on SQLite".
+    - On SQLite an association's fixed where, its through where, and its eq and
+      ne conditions now compare text exactly, also on NOCASE and RTRIM columns,
+      as on MySQL and MariaDB. Rows stored in another spelling drop out of
+      joins, counts and sums; under ne they are added. Your own filters still
+      follow the column's collation, so one query can treat 'OPEN' two ways.
+      See docs/migration.md, "Text in an association's conditions on SQLite".
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

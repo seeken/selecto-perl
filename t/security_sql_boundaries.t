@@ -27,10 +27,10 @@ for my $name (qw(sqlite mysql mariadb postgresql duckdb)) {
             my $statement = $engine->compile($engine->query->select(
                 Selecto::Expression->literal(99)->as('value'), 'child.name')
                 ->where(Selecto::Expression->eq('id', 1)));
-            # On MySQL and MariaDB the bridge pin (a column with no declared
-            # type) compares as identity, decided by the server: its value is
-            # bound for the collated and the byte comparison.
-            my $bridge = $name eq 'mysql' || $name eq 'mariadb' ? [3, 3] : [3];
+            # On SQLite, MySQL and MariaDB the bridge pin (a column with no
+            # declared type) compares as identity, decided by the server: its
+            # value is bound for the collated and the byte comparison.
+            my $bridge = $name =~ /\A(?:sqlite|mysql|mariadb)\z/ ? [3, 3] : [3];
             is_deeply $statement->params, $through ? [99, 7, @$bridge, 1] : [99, 7, 1],
                 'bindings follow SELECT, target JOIN, bridge JOIN, WHERE';
             if ($name eq 'postgresql' || $name eq 'duckdb') {

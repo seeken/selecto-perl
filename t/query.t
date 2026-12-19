@@ -698,8 +698,10 @@ for my $dialect (Selecto::PostgreSQL->new(dbh => $dbh), Selecto::SQLite->new(dbh
         Selecto::Expression->literal('marker')->as('marker'),
         Selecto::Expression->related_collection('tags', ['label'])->as('tags'),
     )->where(Selecto::Expression->eq('id',7)));
-    is_deeply $compiled->params, ['marker',2,1,7],
-        $dialect->name . ' binds each through collection predicate exactly once in SQL order';
+    # SQLite also compares the bridge pin, whose column has no declared type, by
+    # its bytes, so its value is bound again.
+    is_deeply $compiled->params, ['marker', 2, $dialect->name eq 'sqlite' ? (1, 1) : 1, 7],
+        $dialect->name . ' binds each through collection predicate in SQL order';
     like $compiled->sql, qr/(?<![\w"\$.])c_tags\.active = .* WHERE .*(?<![\w"\$.])ct_tags\.active = /,
         $dialect->name . ' emits target predicates before bridge predicates';
 }

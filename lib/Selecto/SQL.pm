@@ -6181,8 +6181,8 @@ my %CONDITION_OPERATOR = ( lt => '<', lte => '<=', gt => '>', gte => '>=' );
 
 # An association's conditions, after its key equality: each compares an owner
 # column with a target column. eq and ne compare text as the dialect's key
-# identity does (byte-exact on MySQL, MariaDB and DuckDB); an open bound also
-# matches a NULL target column. Conditions only narrow the join.
+# identity does (byte-exact on SQLite, MySQL, MariaDB and DuckDB); an open
+# bound also matches a NULL target column. Conditions only narrow the join.
 sub _join_condition_sql {
     my ( $self, $association, $owner_alias, $target_alias ) = @_;
     my $conditions = $association->conditions or return;

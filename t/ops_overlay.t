@@ -28,7 +28,7 @@ $dbh->do($_) for ('CREATE TABLE orders(id INTEGER)','CREATE TABLE parties(id INT
  'INSERT INTO order_party_roles VALUES(1,7,2),(1,8,1)');
 my $engine=Selecto::Engine->new(domain=>$domain,adapter=>Selecto::SQLite->new(dbh=>$dbh));
 my $q=$engine->query->select('id','carrier.party_name');
-unlike $engine->compile($q)->sql, qr/CAST/i, 'integer join has no cast';
+like $engine->compile($q)->sql, qr/ON t_carrier\.party_id = j_carrier\.id\)/, 'integer join has no cast';
 is_deeply $engine->all($q)->{rows}, [[1,'Alpha']], 'composed bridge executes integer join';
 ok !eval { Selecto::Domain->compose($base,{source=>{source_table=>undef}});1 }, 'required key deletion still fails strict parsing';
 done_testing;

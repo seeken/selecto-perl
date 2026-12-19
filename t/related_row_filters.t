@@ -470,7 +470,7 @@ subtest 'every dialect uses the shared correlation' => sub {
         is_deeply(
             $statement->params,
             (
-                $dialect =~ /mysql|mariadb/
+                $dialect =~ /sqlite|mysql|mariadb/
                 ? [ 'open', 'open', 50 ]
                 : [ 'open', 50 ]
             ),
