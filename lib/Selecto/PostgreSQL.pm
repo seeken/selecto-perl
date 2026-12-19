@@ -160,7 +160,7 @@ sub _normalize_iana_zone {
     return $valid ? "$raw" : 'UTC';
 }
 
-# Runs a small bounded statement in its own READ ONLY NOT DEFERRABLE
+# Runs a small bounded statement in its own READ ONLY
 # transaction with a transaction-local statement_timeout (never loosening a
 # stricter host ceiling) and optional session TimeZone read. Returns undef if
 # the host already holds a raw-BEGIN transaction (without touching it), so the
@@ -216,6 +216,10 @@ sub _bounded_direct_own_query {
     # Sequential path (stock DBD::Pg 3.21.2 or pipeline disabled / hooked):
     # combine BEGIN + raw-BEGIN detection + non-loosening timeout (+ zone) into
     # one simple query, run the parameterized statement, then ROLLBACK (3 RTs).
+    # The BEGIN is bare, as in $BEGIN_OR_JOIN: with transaction modes it would
+    # change or abort a transaction the host opened with a raw BEGIN. The
+    # SELECT sets READ ONLY, and only in a transaction of its own; it has taken
+    # its snapshot by then, so a host's default DEFERRABLE does not make it wait.
     if ( $dbh->can('pg_transaction_status') ) {
         my $status = $dbh->pg_transaction_status;
         return undef if $status == 2;    # host raw BEGIN -> savepoint path
@@ -225,8 +229,7 @@ sub _bounded_direct_own_query {
     }
     my $zone_col = $want_zone ? q{, pg_catalog.current_setting('TimeZone')} : '';
     my $begin_sql =
-        q{BEGIN READ ONLY NOT DEFERRABLE; }
-      . q{WITH state AS MATERIALIZED (}
+        q{BEGIN; WITH state AS MATERIALIZED (}
       . q{SELECT pg_catalog.statement_timestamp() OPERATOR(pg_catalog.=) pg_catalog.transaction_timestamp() AS own, }
       . q{current_ceiling.prior, current_ceiling.ms FROM (}
       . Selecto::QueryBudget::_timeout_setting_sql()
@@ -236,6 +239,7 @@ sub _bounded_direct_own_query {
       . qq{CAST($ms AS pg_catalog.int8) THEN ms ELSE CAST($ms AS pg_catalog.int8) END AS pg_catalog.text) }
       . q{OPERATOR(pg_catalog.||) 'ms', true) ELSE prior END}
       . $zone_col
+      . q{, CASE WHEN own THEN pg_catalog.set_config('transaction_read_only', 'on', true) END}
       . q{ FROM state};
 
     my @row;
@@ -253,25 +257,15 @@ sub _bounded_direct_own_query {
         _refuse_connection_state('unknown')
           if $state =~ /\A08/ || !eval { $dbh->{Active} };
         my $status = $self->_pg_transaction_status;
-        if ( $status == 2 || $status == 3 ) {
-            my $rb_ok = eval {
-                local $dbh->{PrintError} = 0;
-                local $dbh->{PrintWarn}  = 0;
-                local $dbh->{RaiseError} = 1;
-                defined( $dbh->do('ROLLBACK') );
-            };
-            unless ($rb_ok) {
-                Selecto::Adapter::_quarantine_handle($dbh);
-                eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-            }
-        }
-        elsif ( $status == 1 ) {
-            _refuse_connection_state('active');
-        }
-        elsif ( $status == 4 ) {
+        _refuse_connection_state('active') if $status == 1;
+
+        # A transaction is open and the SELECT did not say whose: it is never
+        # rolled back, and the connection is not used again, so a COMMIT of
+        # the host's fails instead of reporting success.
+        if ( $status != 0 ) {
             Selecto::Adapter::_quarantine_handle($dbh);
             eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-            _refuse_connection_state('unknown');
+            _refuse_connection_state('unknown') if $status == 4;
         }
         die $err if defined blessed($err);
         Selecto::Error->throw( 'query_budget_unavailable',
@@ -1089,6 +1083,11 @@ sub supports {
       || "$feature" eq 'array_rowset'
       || "$feature" eq 'array_predicates'
       || "$feature" eq 'json_contains'
+      || "$feature" eq 'json_exists'
+      || "$feature" eq 'date_trunc'
+      || "$feature" eq 'statistical_aggregates'
+      || "$feature" eq 'quantified_comparison'
+      || "$feature" eq 'set_operations_all'
       || "$feature" eq 'export_scalars' ? 1 : 0;
 }
 
@@ -1595,6 +1594,30 @@ sub _compile_json_text {
       . join( ', ', @markers ) . ')';
 }
 
+# A JSON null is a value here, not SQL NULL, so an existing path is never NULL.
+sub _compile_json_exists {
+    my ( $self, $field_sql, $segments, $params ) = @_;
+    my @markers =
+      map { push @$params, $_; $self->placeholder( scalar @$params ) }
+      @$segments;
+    return
+        'JSONB_EXTRACT_PATH(CAST('
+      . $field_sql
+      . ' AS JSONB), '
+      . join( ', ', @markers )
+      . ') IS NOT NULL';
+}
+
+# PostgreSQL 12 and newer truncate an instant in a named zone, and keep the
+# two passes of a repeated hour apart.
+sub _date_trunc_instant_sql {
+    my ( $self, $unit, $sql, $timezone, $params ) = @_;
+    return $self->_date_trunc_sql( $unit, $sql ) unless defined $timezone;
+    push @$params, $timezone;
+    return
+      "DATE_TRUNC('$unit', $sql, " . $self->placeholder( scalar @$params ) . ')';
+}
+
 sub _compile_row_lock {
     my ( $self, $mode ) = @_;
     Selecto::Error->throw( 'invalid_query', 'unsupported row lock mode' )
@@ -1712,11 +1735,9 @@ sub _related_collection_exact_text_sql { return "($_[1])::text"; }
 
 sub _compile_related_collection_sql {
     my ( $self, $spec ) = @_;
-    my @pairs = $self->_related_collection_json_pairs( $spec->{fields},
-        $spec->{quoted_alias}, 1 );
     my $aggregate =
-        'JSON_AGG(JSON_BUILD_OBJECT('
-      . join( ', ', @pairs ) . ')'
+        'JSON_AGG('
+      . $self->_related_collection_record_sql( $spec, 'JSON_BUILD_OBJECT' )
       . ( defined( $spec->{order} ) ? " ORDER BY $spec->{order}" : '' ) . ')';
     my $sql =
       $self->_related_collection_aggregate_sql( $aggregate, $spec->{from},

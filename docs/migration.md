@@ -4,6 +4,430 @@ Notes for code written against an earlier release. The complete list of
 changes for each version is in [Changes](../Changes); this page holds the
 notes that need more room than a changelog line.
 
+## What 0.6.0 refuses to read
+
+Each of these ran before, for a query limited to a tenant. Each is now an error
+before any SQL is sent: `mixed_tenant_scopes` for the second row,
+`missing_tenant_scope` for the others. The sections below explain them, with
+examples. `$tenant_is_7` stands for `Selecto::Expression->eq('tenant_id', 7)`.
+
+`with_required_predicate` **replaces** the predicate that a domain has, its
+`required_filters` included. Wherever a fix is to limit a domain that has one,
+take the query from an engine with the tenant, `scope => {tenant => 7}`, which keeps
+the predicate, or pass both: `$domain->with_required_predicate(Selecto::Expression->all($domain->required_predicate, $tenant_is_7))`.
+
+| Refused | Fix |
+| --- | --- |
+| `with_cte`, `with_recursive_cte`, `subquery_join` or `lateral_join` on a tenant domain without its tenant | pass `$domain->with_required_predicate($tenant_is_7)`; for a domain that has a predicate, pass both or use an engine with the tenant, as above |
+| a nested query on more tenants than the query around it | the same |
+| a limited domain without a `tenant_field` that joins, counts or checks a tenant relation; API, Explorer and SPA handlers answer 403 | `->with_tenant_field('tenant_id')`, or `scope => {tenant => 7}` on its engine |
+| such a domain that nests an unlimited shared domain which reads a tenant relation | `scope => {tenant => 7}` on its engine |
+| a domain whose only tenant is `writes.scope.tenant`, under a tenant filter or read context on another field, that reads a tenant relation | `scope => {tenant => 7}` on its engine |
+| a tenant limit that is a range, `<>`, `NOT`, an `OR` or a test for NULL, on the nested query or on the one around it | write it as `eq` or `in` |
+| two or more tenants and another condition on the field, `in (7, 8)` and `<> 9`, where a query is nested or a shared table lies in between | keep only the `eq` or `in` |
+| a limit that leaves no tenant, `eq 7` and `eq 8`, in the same places; it gave no rows | limit the query to the tenant it should read |
+| a `RIGHT` or `FULL` join to a tenant relation, also without any nested query, under a limit that is an `OR` with another column, `tenant_id = 7 OR pub = 1`, alone or beside `in (7, 8)`, or that names no tenant, `pub = 1` | `scope => {tenant => 7}` on the engine, or `eq` on the tenant beside the condition: `all($condition, $tenant_is_7)`. Both also leave out the public rows of other tenants. `LEFT` and `INNER` joins run as before |
+| a nested domain with two tenant columns that is limited on one, where the outer query limits both | add `eq` on the other |
+| two domains that give one column name different roles, tenant in one and site in the other | declare it the same way in both |
+| a nested query that joins a site relation from the tenant column, or reads a tenant relation where the outer query limits only the site | limit both columns of the outer query, or read that relation in a query of its own |
+| a nested domain, or an operand of a set operation, that declares no tenant and has a field with the name of the outer tenant field | declare its `tenant_field` and limit the domain on that; if the field means something else, declare the one that is the tenant, or leave the field out of a table shared by all tenants |
+| a relation of that kind, reached by a nested query or an operand | declare the `tenant_field` of the relation; if the field means something else, the same |
+| a domain, operand or relation that declares nothing and has a field with the name of the outer `writes.scope.tenant` field, a site | leave the field out; or, for a domain or operand, declare it as `writes.scope.tenant` and limit the domain on it. Do not declare a site as `tenant_field` |
+
+These are refused with or without a tenant:
+
+| Refused | Error | Fix |
+| --- | --- | --- |
+| a `lateral_join` with `correlations` of a query with `union`, `intersect` or `except`; all operands but the first were dropped | `invalid_query` | one lateral join for each operand, then the set operation on the outer queries |
+
+The last three rows of the first table are not about a primary key of that name,
+unless it is that of the limited table itself, nor about a table that declares its
+tenant. So a table `org_settings` whose primary key is `org_id`, and that declares no
+`tenant_field`, is **not limited and not refused** in a query on customers with the
+tenant field `org_id`: the settings of every organisation are read, as before.
+Declare its `tenant_field`: as a relation it is then limited, and as a nested domain
+it needs its limit like any other. Where
+organisations are limited on their `id`, the `id` of an order says nothing about the
+tenant, and a domain of orders needs its limit only on its own tenant field,
+`org_id`. A relation that declares a `tenant_field` is limited on that and on no
+other column, as in a plain join.
+
+## Nested queries name their tenant
+
+Breaking in 0.6.0. Inside a query limited to a tenant, a query your code nests
+on a domain with a `tenant_field` is no longer given that tenant. It must be
+limited to the tenant itself, or the read is refused with
+`missing_tenant_scope` before any SQL is sent. Nothing returns wrong rows
+meanwhile: affected calls fail, and the message names the call, the domain, its
+tenant field and the fix.
+
+Affected: `with_cte`, `with_recursive_cte`, `subquery_join` and `lateral_join`
+given a domain, at any depth. Not affected: query members and associations
+declared in the domain, which still get the tenant; nested domains without a
+`tenant_field`, but for the last three rows of the first table above; queries taken from an engine that
+has the tenant; engines without a tenant.
+
+To find the calls, search for those four names. In each one, change where the
+nested query comes from. The shortest fix is one derived domain for each tenant
+and nested domain, passed instead of the plain one:
+
+```perl
+my $orders7 = $orders->with_required_predicate(
+    Selecto::Expression->eq('tenant_id', $tenant));
+```
+
+In the examples `$engine` reads customers for tenant 7, `$orders` is a domain
+with the tenant field `tenant_id`, and `$sums` is
+`Selecto::Query->new->select('customer_id', Selecto::Expression->sum('total')->as('v'))->group_by('customer_id')`.
+
+### with_cte
+
+```perl
+# before
+my $query = $engine->query->with_cte('t', $orders, $sums, join => $by_customer);
+# after
+my $query = $engine->query->with_cte('t', $orders7, $sums, join => $by_customer);
+```
+
+### with_cte, from an engine
+
+When the nested domain has an engine of its own, a callback keeps its policies
+too and needs no derived domain. The same works for `subquery_join` and
+`lateral_join`, which take the engine's domain and query.
+
+```perl
+# before
+my $query = $engine->query->with_cte('t', $orders, $sums, join => $by_customer);
+# after
+my $query = $engine->query->with_cte('t', sub {
+    $orders_engine->with_tenant($tenant)->query
+        ->select('customer_id', Selecto::Expression->sum('total')->as('v'))
+        ->group_by('customer_id');
+}, join => $by_customer);
+```
+
+### A nested domain that has a predicate
+
+`with_required_predicate` replaces the predicate, so pass the old one too. Without
+it the nested query reads the rows that the old one hid. An engine with the tenant,
+as in the section before this one, keeps it as well.
+
+```perl
+# before
+my $large = $orders->with_required_predicate(Selecto::Expression->gt('total', 5));
+my $query = $engine->query->with_cte('t', $large, $sums, join => $by_customer);
+# after
+my $large  = $orders->with_required_predicate(Selecto::Expression->gt('total', 5));
+my $large7 = $large->with_required_predicate(Selecto::Expression->all(
+    $large->required_predicate, Selecto::Expression->eq('tenant_id', $tenant)));
+my $query = $engine->query->with_cte('t', $large7, $sums, join => $by_customer);
+```
+
+### with_recursive_cte
+
+```perl
+# before
+my $query = $engine->query->with_recursive_cte('t', $orders, $roots, $children,
+    join => $by_customer, recursive_join => $parent, max_depth => 5);
+# after
+my $query = $engine->query->with_recursive_cte('t', $orders7, $roots, $children,
+    join => $by_customer, recursive_join => $parent, max_depth => 5);
+```
+
+### subquery_join
+
+```perl
+# before
+my $query = $engine->query->subquery_join('t', $orders, $sums, on => $same_customer);
+# after
+my $query = $engine->query->subquery_join('t', $orders7, $sums, on => $same_customer);
+```
+
+### lateral_join
+
+```perl
+# before
+my $query = $engine->query->lateral_join('t', $orders, $sum,
+    correlations => {customer_id => 'id'});
+# after
+my $query = $engine->query->lateral_join('t', $orders7, $sum,
+    correlations => {customer_id => 'id'});
+```
+
+### The engine's own domain
+
+A callback is given the engine, so its query has the tenant.
+
+```perl
+# before
+my $query = $engine->query->with_cte('t', $engine->domain,
+    Selecto::Query->new->select('id', 'v'), join => $by_id);
+# after
+my $query = $engine->query->with_cte('t',
+    sub { shift->query->select('id', 'v') }, join => $by_id);
+```
+
+### A CTE inside a CTE
+
+Each level names the tenant, also below a nested domain without a tenant field.
+
+```perl
+# before
+my $inner = Selecto::Query->new->select('id', 't.v')
+    ->with_cte('t', $orders, $sums, join => $by_customer);
+my $query = $engine->query->with_cte('t', $engine->domain, $inner,
+    columns => ['id', 'v'], join => $by_id);
+# after
+my $query = $engine->query->with_cte('t', sub {
+    shift->query->select('id', 't.v')
+        ->with_cte('t', $orders7, $sums, join => $by_customer);
+}, columns => ['id', 'v'], join => $by_id);
+```
+
+### A query built without an engine
+
+`Selecto::Query->new` given to an engine with a tenant takes the engine's
+tenant for itself, not for the queries nested in it.
+
+```perl
+# before
+my $query = Selecto::Query->new->with_cte('t', $orders, $sums, join => $by_customer);
+# after
+my $query = Selecto::Query->new->with_cte('t', $orders7, $sums, join => $by_customer);
+```
+
+### A root without a tenant field
+
+A shared table read by an engine with a tenant counts as limited too.
+
+```perl
+# before
+my $query = $regions->query->with_cte('t', $orders, $sums, join => $by_customer);
+# after
+my $query = $regions->query->with_cte('t', $orders7, $sums, join => $by_customer);
+```
+
+If that engine's tenant comes from `require_tenant_filter` or a read context
+instead of `with_tenant`, also declare the `tenant_field` of its domain:
+which column names the tenant is never guessed.
+
+### A nested query in a set operand
+
+```perl
+# before
+my $query = $engine->query->with_cte('t', $orders, $sums, join => $by_customer)
+    ->select('id', 't.v')->union($none);
+# after
+my $query = $engine->query->with_cte('t', $orders7, $sums, join => $by_customer)
+    ->select('id', 't.v')->union($none);
+```
+
+### retarget, then subquery_join
+
+```perl
+# before
+my $query = $engine->query->retarget('orders')->subquery_join('t', $orders, $sums,
+    on => $customer_of_order);
+# after
+my $query = $engine->query->retarget('orders')->subquery_join('t', $orders7, $sums,
+    on => $customer_of_order);
+```
+
+### The tenant in a plain where
+
+A `where` is an ordinary filter that any code building the query can add or
+leave out, so it does not count. Keep it or drop it, and bind the domain.
+
+```perl
+# before
+my $query = $engine->query->with_cte('t', $orders,
+    $sums->where(Selecto::Expression->eq('tenant_id', 7)), join => $by_customer);
+# after
+my $query = $engine->query->with_cte('t', $orders7, $sums, join => $by_customer);
+```
+
+### A nested query on more than the tenant
+
+A nested domain limited to several tenants used to be narrowed to the outer
+one. It is now `mixed_tenant_scopes`.
+
+```perl
+# before
+my $several = $orders->with_required_predicate(
+    Selecto::Expression->in('tenant_id', [7, 8]));
+my $query = $engine->query->with_cte('t', $several, $sums, join => $by_customer);
+# after
+my $query = $engine->query->with_cte('t', $orders7, $sums, join => $by_customer);
+```
+
+### A limit that is not eq or in
+
+Where queries are nested, and where a query reaches a tenant-scoped relation
+past a table without a tenant field, both limits must be lists of tenants: `eq`
+or `in` on the tenant field, with any conditions on other fields. A range, `<>`,
+`NOT`, an `OR` or a test for NULL on the tenant field is refused with
+`missing_tenant_scope`, on the outer query as well as the nested one, unless the
+`eq` and `in` conditions on the field, the engine's tenant included, leave one
+tenant: `tenant_id = 7 AND tenant_id IS NOT NULL` is tenant 7. Limits that leave
+none are refused too.
+
+Other reads with such a limit run as before. They nest no query on a
+tenant-scoped domain and reach a tenant-scoped relation, if any, by an
+association that pairs the tenant fields.
+
+```perl
+# before
+my $bounded = $orders->with_required_predicate(
+    Selecto::Expression->between('tenant_id', 7, 7));
+my $query = $engine->query->with_cte('t', $bounded, $sums, join => $by_customer);
+# after
+my $bounded = $orders->with_required_predicate(
+    Selecto::Expression->eq('tenant_id', 7));
+my $query = $engine->query->with_cte('t', $bounded, $sums, join => $by_customer);
+```
+
+A domain with a `tenant_field` and another `writes.scope.tenant` field is limited
+on both wherever the outer query is. The columns pair by those roles, not by
+their names. Values may be spelled in any way that the column's type makes equal
+(`7` and `'07'` on an integer). See
+[nested queries and tenants](query-features.md#nested-queries-and-tenants).
+
+## A limited domain declares its tenant
+
+Breaking in 0.6.0. A domain that has a required predicate and declares no
+`tenant_field` can no longer read a relation that declares one. The read is
+refused with `missing_tenant_scope` before any SQL is sent. It used to limit the
+domain's own rows only: people of tenant 7, joined to orders, read every
+tenant's orders.
+
+The rule does not look at what the predicate says. `tenant_id = 7` and
+`status = 'active'` are refused alike, because nothing in the domain says which
+column names a tenant, and it is not guessed. `required_filters` in the domain
+are a required predicate too.
+
+Affected, when the domain reaches the relation: joins of every type; its fields
+in select, where, group and order; `exists`; `related_count`, `related_sum`,
+`related_values` and `related_collection`; query members; retargets to it, through it
+or away from it; set operands and nested queries on such a domain; and the same
+reads through the API, Explorer and SPA handlers. The Explorer and SPA handlers
+answer 403 and leave the domain, the relation and the fix out of the message,
+because it goes to the client: run the same read on the engine to see them. A predicate
+that itself reads the relation refuses every read of the domain. Not affected:
+reads of the root and of relations without a tenant field, domains without a
+required predicate, engines that have the tenant, engines with a pinned schema,
+and writes.
+
+To find them before you upgrade, run this on every engine your host makes, after
+it has added its predicate, filters and tenant. Make an engine for each domain
+that you only nest, too. It prints the relations that a read will be refused,
+joined or not, each once by the shortest path to it, and query members that read
+others:
+
+```perl
+sub tenant_relations {
+    my ($contract) = @_;
+    my $schemas = $contract->{schemas};
+    my %members = map {
+        my $group = $_;
+        map { ( "member $_" => { queryable => $group->{$_}{source} } ) } keys %$group;
+    } values %{ $contract->{query_members} // {} };
+    my @pending = ([ '', $contract->{source} ], [ '', { associations => \%members } ]);
+    my ( %seen, @found );
+    while (my $next = shift @pending) {
+        my ( $path, $relation ) = @$next;
+        my $associations = $relation->{associations} // {};
+        for my $name (sort keys %$associations) {
+            my $schema = $associations->{$name}{queryable} // next;
+            next if !$schemas->{$schema} || $seen{$schema}++;
+            push @found, "$path$name" if defined $schemas->{$schema}{tenant_field};
+            push @pending, [ "$path$name.", $schemas->{$schema} ];
+        }
+    }
+    return @found;
+}
+
+sub report {
+    my ($engine) = @_;
+    my $domain = $engine->read_domain;
+    return if defined $engine->scope->{tenant} || !defined $domain->required_predicate
+        || defined $domain->tenant_field || $domain->write_tenant_scope;
+    my $contract = $domain->contract;
+    my @found = $contract ? tenant_relations($contract)
+        : 'built without a contract, check its associations by hand';
+    print $domain->name, ': ', join(', ', @found), "\n" if @found;
+}
+report($engine);
+```
+
+An engine with a pinned schema may be printed, and is not affected. A domain
+whose only tenant is its `writes.scope.tenant` field is not printed: such reads
+are refused only if the engine has a tenant filter or read context on another
+field.
+
+The search reads one domain at a time, so it prints nothing for a limited domain
+without a tenant relation of its own that nests a domain without a limit, when
+only the nested one reads such a relation. That is refused as well: see
+[a nested query reads the relation](#a-nested-query-reads-the-relation). To find
+it, search for `with_cte`, `with_recursive_cte`, `subquery_join` and
+`lateral_join` in queries of limited domains without a `tenant_field`.
+
+In the examples `$people` is such a domain, which joins `orders`, and
+`$engine_for` makes an engine of a domain and engine options. `with_tenant` needs
+a declared tenant field, so an engine of such a domain takes the tenant as
+`scope => {tenant => 7}` in `Selecto::Engine->new` or `with_scope`.
+
+### The predicate names the tenant
+
+Declare the field, in the domain or where the predicate is added.
+
+```perl
+# before
+my $engine = $engine_for->($people->with_required_predicate(
+    Selecto::Expression->eq('tenant_id', 7)));
+# after
+my $engine = $engine_for->($people->with_tenant_field('tenant_id')
+    ->with_required_predicate(Selecto::Expression->eq('tenant_id', 7)));
+```
+
+A declared tenant field also counts for writes: see
+[tenant scope](tenant-scope.md). To leave them as they are, give the engine the
+tenant instead.
+
+### The predicate is another condition
+
+Give the engine the tenant. The condition stays, and the relation is limited to
+the tenant.
+
+```perl
+# before
+my $engine = $engine_for->($people->with_required_predicate(
+    Selecto::Expression->eq('status', 'active')));
+# after
+my $engine = $engine_for->($people->with_required_predicate(
+    Selecto::Expression->eq('status', 'active')), scope => {tenant => 7});
+```
+
+A trusted report that reads every tenant on purpose uses the domain without the
+predicate, and puts the condition in the query's `where`.
+
+### A nested query reads the relation
+
+Neither domain declares a tenant field: `$depots` has the limit, and `$routes`
+joins `orders`. `$totals` is
+`Selecto::Query->new->select('id', Selecto::Expression->field('orders.total')->as('v'))`.
+Give the engine of the outer query the tenant. The relation is limited to it.
+
+```perl
+# before
+my $engine = $engine_for->($depots->with_required_predicate(
+    Selecto::Expression->eq('id', 1)));
+my $query = $engine->query->with_cte('t', $routes, $totals, join => $by_id);
+# after
+my $engine = $engine_for->($depots->with_required_predicate(
+    Selecto::Expression->eq('id', 1)), scope => {tenant => 7});
+my $query = $engine->query->with_cte('t', $routes, $totals, join => $by_id);
+```
+
 ## Query builders compose
 
 Repeated `where` (or `filter`) calls AND predicates in call order. Repeated

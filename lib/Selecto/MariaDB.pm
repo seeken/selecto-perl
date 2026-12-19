@@ -5,6 +5,14 @@ use Mojo::Base 'Selecto::MySQLFamily';
 sub name    { return 'mariadb'; }
 sub dialect { return __PACKAGE__; }
 
+# MariaDB rounds the statistics of exact numbers to their scale plus four
+# digits, so a small variance would read as zero.
+sub _statistical_sql {
+    my ( $self, $function, $argument ) = @_;
+    return $self->SUPER::_statistical_sql( $function,
+        "CAST($argument AS DOUBLE)" );
+}
+
 1;
 
 __END__

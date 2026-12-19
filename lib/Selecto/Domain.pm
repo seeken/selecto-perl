@@ -491,11 +491,12 @@ sub _refresh_fingerprint {
             grep { $_ ne 'domain_fingerprint' } keys %$contract
         };
     }
-    for
-      my $key (qw(write_tenant_scope _tenant_family _tenant_carry _read_prefix))
-    {
+    for my $key (qw(write_tenant_scope _tenant_family _read_prefix)) {
         $fingerprint_value->{$key} = $self->{$key} if defined $self->{$key};
     }
+    $fingerprint_value->{_tenant_carry} =
+      [ map { _limit_value($_) } @{ $self->{_tenant_carry} } ]
+      if $self->{_tenant_carry};
     $fingerprint_value->{authored_predicates} =
       [ map { _expression_value($_) }
           @{ $self->{_selecto_authored_predicates} } ]
@@ -522,6 +523,14 @@ sub _check_predicate_depth {
             'required predicate is nested too deeply',
             { reason => 'expression_depth' }
         ) if $depth > $limit;
+
+        # A required predicate is domain metadata: it names this domain's
+        # fields and has no engine that could govern another domain's query.
+        Selecto::Error->throw( 'invalid_domain',
+            'a required predicate cannot contain a subquery' )
+          if blessed($value)
+          && $value->isa('Selecto::Expression')
+          && ( $value->{kind} // '' ) eq 'quantified';
         my $type = Scalar::Util::reftype($value) // next;
         next if $active{ refaddr($value) }++;
         push @stack,
@@ -2821,6 +2830,21 @@ sub _validate_computed_predicate_cycles {
         }
     };
     $visit->($_) for sort keys %$dependencies;
+}
+
+# A limit carried onto a domain (see Selecto::TenantLimits).
+sub _limit_value {
+    my ($limit) = @_;
+    my $entries = $limit->{entries};
+    return {
+        ( map { ( $_ => $limit->{$_} ) } qw(domain columns undeclared) ),
+        entries => {
+            map {
+                ( $_ => [ map { _expression_value($_) }
+                          @{ $entries->{$_}{conditions} } ] )
+            } keys %$entries
+        }
+    };
 }
 
 sub _expression_value {
@@ -6145,6 +6169,21 @@ Returns a copy whose every read and every engine write is guarded by
 C<$expression>, a L<Selecto::Expression>. Use this for request-level
 visibility such as "only this customer's rows". The copy has its own
 fingerprint; the original is not changed.
+
+The expression B<replaces> a required predicate that the domain already has,
+from an earlier call or from C<required_filters>: rows which that one hid are
+read again. To add a condition, pass both:
+
+  my $narrower = $domain->with_required_predicate(
+      Selecto::Expression->all($domain->required_predicate, $expression));
+
+An engine's tenant (C<< scope => {tenant => 7} >>) is added to the predicate
+and replaces nothing.
+
+On a domain without a C<tenant_field>, the predicate is not known to name a
+tenant, whatever it says. A read that reaches a relation with a C<tenant_field>
+is then refused with C<missing_tenant_scope>, unless the engine has the tenant.
+Add L</with_tenant_field> when the predicate names it.
 
 Every required predicate guards writes made through L<Selecto::Engine>
 (C<execute_write>, C<execute_batch>, the root of C<execute_graph>,

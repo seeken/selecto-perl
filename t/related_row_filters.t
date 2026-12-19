@@ -93,6 +93,14 @@ sub document {
         },
     };
 }
+
+# The same with orders that belong to no tenant: a required predicate on a root
+# without a tenant field may not read a tenant's.
+sub shared_document {
+    my $document = document();
+    delete $document->{schemas}{order}{tenant_field};
+    return $document;
+}
 my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '',
     { RaiseError => 1, PrintError => 0 } );
 $dbh->do('CREATE TABLE rr_people (id INTEGER, name TEXT, tenant_id INTEGER)');
@@ -190,8 +198,22 @@ is_deeply(
 );
 is_deeply( rows( [ 'exists', 'open_orders', [ 'gt', 'total', 50 ] ] ),
     [], 'fixed association policy confines the inner rows' );
-my $required =
-  engine()->domain->with_required_predicate( $E->exists('orders') );
+my $unnamed = engine()->domain->with_required_predicate( $E->exists('orders') );
+is(
+    code_of(
+        sub {
+            my $people = Selecto::Engine->new(
+                domain  => $unnamed,
+                adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) )
+            );
+            $people->all( $people->query->select('id') );
+        }
+    ),
+    'missing_tenant_scope',
+    'a required predicate of a root without a tenant field reads no tenant rows'
+);
+my $required = engine( shared_document() )
+  ->domain->with_required_predicate( $E->exists('orders') );
 my $guarded = Selecto::Engine->new(
     domain  => $required,
     adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) )
@@ -206,7 +228,7 @@ is(
     'query_rule_unsupported_field',
     'unconditioned existence is not a write guard'
 );
-my $canonical = document();
+my $canonical = shared_document();
 $canonical->{required_filters} =
   [ [ 'exists', 'orders', [ 'gt', 'total', 50 ] ] ];
 my $ce = engine($canonical);
@@ -435,7 +457,7 @@ subtest 'every dialect uses the shared correlation' => sub {
         my $adapter =
           Selecto->adapter( $dialect => ( dbh => TestSelecto::DBH->new ) );
         my $eng = Selecto::Engine->new(
-            domain  => Selecto::Domain->parse( document() ),
+            domain  => Selecto::Domain->parse( shared_document() ),
             adapter => $adapter
         );
         my $statement = $eng->compile( $eng->query->select('id')

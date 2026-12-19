@@ -1,5 +1,6 @@
 package Selecto::SQL;
 
+use Selecto::TenantLimits ();
 use Selecto::DieScope ();
 use Mojo::Base 'Selecto::Adapter';
 use JSON::PP                      ();
@@ -34,6 +35,9 @@ our @FEATURE_INVENTORY = qw(
 our %WRITE_CAPABILITIES = map { $_ => 1 } qw(
   insert update upsert delete transactions atomic_batch mutation_expressions
 );
+
+my %STATISTICAL =
+  map { $_ => 1 } qw(stddev_samp stddev_pop var_samp var_pop);
 
 has compile_cache      => 1;
 has compile_cache_size => 256;
@@ -470,13 +474,44 @@ sub _compile_query {
       if @$operations && defined( $query->row_lock );
     unless (@$operations) {
         require Selecto::CompileCache;
-        return Selecto::CompileCache->render( $self, $domain, $query )
-          // $self->_compile_single( $domain, $query );
+        return (
+            $self->{_selecto_instant_selection}
+            ? undef
+            : Selecto::CompileCache->render( $self, $domain, $query )
+        ) // $self->_compile_single( $domain, $query );
     }
     Selecto::Error->throw( 'unsupported_feature',
         'adapter does not support set operations' )
       unless $self->supports('set_operations');
+    Selecto::Error->throw( 'unsupported_feature',
+        'adapter does not support INTERSECT ALL or EXCEPT ALL' )
+      if ( grep { $_->{all} && $_->{operation} ne 'union' } @$operations )
+      && !$self->supports('set_operations_all');
 
+    # Operands are siblings: a tenant the host bound to any of them, at any
+    # depth, limits them all, whatever their order.
+    my @domains = _operand_domains( $domain, $query );
+    local $self->{_selecto_enclosing} = $self->{_selecto_enclosing};
+    local $self->{_selecto_operands};
+    my $root = $domain;
+    if ( @domains > 1 ) {
+        my $around = $self->{_selecto_enclosing} // [];
+        $self->{_selecto_enclosing} =
+          [ @$around, grep { Selecto::TenantLimits->limits($_) } @domains ];
+
+        # Where they stand in the list, from and up to.
+        $self->{_selecto_operands} =
+          [ scalar(@$around), scalar @{ $self->{_selecto_enclosing} } ];
+
+        # Without a tenant of its own the first operand limits nothing. One on
+        # a shared table still stands for the engine's tenant.
+        undef $root
+          if defined( $domain->tenant_field )
+          && !defined( $domain->{_read_prefix} )
+          && !Selecto::TenantLimits->limits($domain);
+        $domain = $self->_bounded_source_domain( $root, $domain,
+            'the first query of a set operation' );
+    }
     my $left    = $self->_compile_single( $domain, $query->_set_base_query );
     my $sql     = $left->sql;
     my @params  = @{ $left->params };
@@ -484,6 +519,7 @@ sub _compile_query {
 
     # Collection columns decode only when every operand selects them alike.
     my $collections = $left->{_selecto_collections};
+
     for my $index ( 0 .. $#$operations ) {
         my $operation = $operations->[$index];
 
@@ -491,29 +527,42 @@ sub _compile_query {
         # INTERSECT is mixed with UNION or EXCEPT). Preserve the immutable
         # builder's left-to-right operation order by making each completed
         # compound an explicit derived-table operand before the next edge.
-        if ( $index > 0 ) {
-            $sql =
-                'SELECT * FROM ('
-              . $sql . ') AS '
-              . $self->_sql_name(
-                '__selecto_set_left_' . ( $index + 1 ) );
+        $sql = $self->_derived_operand_sql( $sql,
+            '__selecto_set_left_' . ( $index + 1 ) )
+          if $index > 0;
+        my $operand_domain = $domain;
+        if ( defined $operation->{domain} ) {
+            my $label = "$operation->{operation} operand";
+            $self->_validate_operand( @{$operation}{qw(domain query)}, $label );
+            $operand_domain =
+              $self->_bounded_source_domain( $root, $operation->{domain},
+                $label );
         }
-        my $right = $self->compile( $domain, $operation->{query} );
+        my $right = $self->compile( $operand_domain, $operation->{query} );
         Selecto::Error->throw( 'invalid_query',
             'set operation operands must select the same number of columns',
         ) unless @{ $right->columns } == @$columns;
+        $self->_check_operand_types( $domain, $query, $operand_domain,
+            $operation->{query} )
+          if defined $operation->{domain};
         undef $collections
           unless _value_key($collections) eq
           _value_key( $right->{_selecto_collections} );
         my $right_sql =
           $self->_shift_placeholders( $right->sql, scalar @params );
-        if ( @{ $operation->{query}->set_operations } ) {
-            $right_sql =
-                'SELECT * FROM ('
-              . $right_sql . ') AS '
-              . $self->_sql_name(
-                '__selecto_set_right_' . ( $index + 1 ) );
-        }
+        $right_sql = $self->_derived_operand_sql( $right_sql,
+            '__selecto_set_right_' . ( $index + 1 ) )
+          if @{ $operation->{query}->set_operations }
+          || $right_sql =~ /\AWITH\b/
+          || ( $operand_domain->_contract_view // {} )->{required_order_by};
+
+        # A WITH clause written first names the second operand's tables too,
+        # and so could shadow one of them. Keep it to its own operand. Later
+        # operands follow a derived table, which keeps it already.
+        $sql = $self->_derived_operand_sql( $sql, '__selecto_set_left_1' )
+          if $index == 0
+          && $sql =~ /\AWITH\b/
+          && $self->_cte_names_reach_operand( $domain, $query, $operation );
         my $keyword =
           uc( $operation->{operation} ) . ( $operation->{all} ? ' ALL' : '' );
         $sql .= " $keyword " . $right_sql;
@@ -574,8 +623,149 @@ sub _compile_query {
     return $statement;
 }
 
+sub _derived_operand_sql {
+    my ( $self, $sql, $name ) = @_;
+    return 'SELECT * FROM (' . $sql . ') AS ' . $self->_sql_name($name);
+}
+
+# Whether a WITH clause in front of a compound could replace a table that its
+# second operand reads.
+sub _cte_names_reach_operand {
+    my ( $self, $domain, $query, $operation ) = @_;
+    return 1 if defined $operation->{domain};
+    my %named = map { ( lc( $_->{name} ) => 1 ) } @{ $query->ctes },
+      @{ $query->values_sources };
+
+    # Both operands are compiled and paid for. Looking again costs the
+    # caller's limits nothing.
+    local $self->{_source_budget} = Selecto::OperationBudget->new(
+        limits => $self->{_source_budget}->limits,
+        code   => 'invalid_query'
+    );
+    return
+      scalar grep { $named{$_} }
+      keys %{ $self->_physical_relations( $domain, $operation->{query} ) };
+}
+
+# A set operand or quantified subquery is held to the policy of the compiling
+# engine wherever it is reached.
+sub _validate_operand {
+    my ( $self, $domain, $query, $label ) = @_;
+    my $engine = $self->{_selecto_compile_engine} or return;
+    Selecto::QueryBinding->validate_operand( $engine, $domain, $query, $label );
+    return;
+}
+
+# The domains a compound query reads: its own and its operands', each once.
+sub _operand_domains {
+    my ( $domain, $query ) = @_;
+    my ( @domains, %seen );
+    my @pending = ( [ $domain, $query ] );
+    while ( my $entry = shift @pending ) {
+        my ( $own, $compound ) = @$entry;
+        push @domains, $own unless $seen{ refaddr($own) }++;
+        push @pending,
+          map { [ $_->{domain} // $own, $_->{query} ] }
+          @{ $compound->{set_operations} };
+    }
+    return @domains;
+}
+
+# Databases coerce some unlike columns and refuse others; declared types that
+# differ are refused alike on all of them.
+sub _check_operand_types {
+    my ( $self, $left_domain, $left, $right_domain, $right ) = @_;
+    $right = Selecto::QueryPolicy->apply( $right_domain, $right,
+        $self->{_selecto_compile_limits} );
+    my ( $selected, $operand ) = ( $left->selections, $right->selections );
+    $left_domain  = _selection_domain( $left_domain,  $left );
+    $right_domain = _selection_domain( $right_domain, $right );
+    for my $index ( 0 .. $#$selected ) {
+        my $expected =
+          $self->_operand_class( $left_domain, $selected->[$index] );
+        my $found = $self->_operand_class( $right_domain, $operand->[$index] );
+        Selecto::Error->throw(
+            'invalid_query',
+            'set operation operands must select compatible types',
+            { position => $index + 1, types => [ $expected, $found ] }
+        ) unless _same_operand_class( $expected, $found );
+    }
+    return;
+}
+
+# The domain a query's selections name their fields in: the target of a
+# retargeted one.
+sub _selection_domain {
+    my ( $domain, $query ) = @_;
+    my $spec = $query->retarget_spec or return $domain;
+    require Selecto::Retarget;
+    return Selecto::Retarget->relation_domain( $domain,
+        Selecto::Retarget->target( $domain, $spec->{path} ) );
+}
+
+# What an expression's declared type compares and combines with, or undef when
+# no declaration says (the database then decides). An instant is a point in
+# time (utc_datetime, epoch_datetime); a naive timestamp has no zone.
+sub _operand_class {
+    my ( $self, $domain, $expression ) = @_;
+    my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
+    if ( $kind eq 'field' ) {
+        my $resolved = eval { $domain->resolve( $arguments->[0] ) };
+        return $resolved ? _type_class( $resolved->{type} ) : undef;
+    }
+    if ( $kind eq 'value' ) {
+        require Selecto::ValueExpression;
+        my $category = Selecto::ValueExpression->infer( $arguments->[0],
+            resolve =>
+              sub { return $self->_value_field_type( $domain, $_[0] ); } );
+        return $category eq 'datetime' ? 'timestamp' : _type_class($category);
+    }
+    return $self->_operand_class( $domain, $arguments->[0] )
+      if $kind eq 'min' || $kind eq 'max';
+    if ( $kind eq 'date_trunc' ) {
+        my $class = $self->_operand_class( $domain, $arguments->[0] ) // '';
+        return $class eq 'instant' ? 'instant' : 'naive';
+    }
+    return 'instant' if $kind eq 'epoch_datetime';
+    return 'string'  if $kind eq 'trim';
+    return 'number'
+      if $kind =~
+/\A(?:count(?:_field|_distinct|_bucket)?|sum|sum_zero|avg|(?:stddev|var)_(?:samp|pop)|true_count|false_count|true_percentage|ratio_of_sums)\z/;
+    return undef;
+}
+
+sub _type_class {
+    my ($type) = @_;
+    my $name = ref($type) || !defined($type) ? '' : lc("$type");
+    return 'uuid' if $name eq 'uuid';
+    return 'instant'
+      if $name =~ /\A(?:utc_datetime|epoch_datetime|timestamptz)\z/;
+    require Selecto::ValueExpression;
+    my $category = Selecto::ValueExpression->category($name);
+    return
+        $category eq 'integer' || $category eq 'decimal' ? 'number'
+      : $category eq 'datetime'                          ? 'naive'
+      : $category eq 'other'                             ? undef
+      :                                                    $category;
+}
+
+# A value expression's timestamp may be either kind.
+sub _same_operand_class {
+    my ( $left, $right ) = @_;
+    return 1 if !defined($left) || !defined($right) || $left eq $right;
+    return 1
+      if $left eq 'timestamp' && $right =~ /\A(?:instant|naive)\z/
+      || $right eq 'timestamp' && $left =~ /\A(?:instant|naive)\z/;
+    return 0;
+}
+
 sub _compile_single {
     my ( $self, $domain, $query, %options ) = @_;
+
+    # Set for the subquery an instant is compared with; not for its own
+    # sources and subqueries.
+    my $instants = $self->{_selecto_instant_selection};
+    local $self->{_selecto_instant_selection};
     return $self->_compile_retargeted( $domain, $query, %options )
       if defined $query->retarget_spec;
     $query = $self->_expand_query( $domain, $query );
@@ -585,6 +775,8 @@ sub _compile_single {
     }
     local $self->{_root_alias}  = $options{root_alias} // 's0';
     local $self->{_tenant_root} = $domain;
+    local $self->{_selecto_enclosing} =
+      [ @{ $self->{_selecto_enclosing} // [] }, $domain ];
     local $self->{_timezone}    = $query->timezone
       // $self->{_selecto_read_clock}{timezone};
     local $self->{_read_prefix} = $domain->{_read_prefix};
@@ -704,7 +896,9 @@ sub _compile_single {
             local $self->{_suppress_field_timezone} =
               $self->{_suppress_field_timezone}
               || ($self->{_selecto_driver_values} && _plain_instant_field($domain, $_));
-            $self->_compile_selection_expression( $domain, $_, \@params,
+            $instants
+              ? $self->_compile_instant_sql( $domain, $_, \@params )
+              : $self->_compile_selection_expression( $domain, $_, \@params,
                 \%compiled_selections, \%options, );
         };
         push @collections, [ $selection_position - 1, $collection ]
@@ -1145,28 +1339,11 @@ sub _association_joins {
               $self->_tenant_pair_sql( $association, $parent_alias,
                 $lookup_alias );
             if ($preserves_target) {
+                # The tenant pair is in ON, which a preserved row escapes, so the
+                # limits it would carry are bound here too.
                 push @target_only,
                   $self->_tenant_bound_sql( $association, $lookup_alias,
-                    $params );
-
-                # A tenant-paired target is bound by the pair in ON, which a
-                # preserved row escapes: bind it to the engine tenant too.
-                my $engine = $self->{_selecto_compile_engine};
-                my $tenant = $engine ? $engine->scope->{tenant} : undef;
-                push @target_only,
-                  $self->_identity_values_sql(
-                    $self->_qualified(
-                        $lookup_alias, $association->target_tenant_field
-                    ),
-                    [$tenant],
-                    $params,
-                    $self->_association_identity_exact(
-                        $association, $association->target_tenant_field
-                    ),
-                  )
-                  if defined($tenant)
-                  && defined( $association->source_tenant_field )
-                  && defined( $association->target_tenant_field );
+                    $params, preserved => 1 );
             }
             else {
                 push @target_on,
@@ -1409,17 +1586,187 @@ sub _compile_field_instant_bound {
 
 sub _compile_compare_operand {
     my ( $self, $domain, $expression, $other, $params ) = @_;
+    my ( $kind, $other_kind ) = ( $expression->kind, $other->kind );
+    if (   $kind eq 'date_trunc' && $self->_truncated_instant( $domain, $expression )
+        || $other_kind eq 'date_trunc' && $self->_truncated_instant( $domain, $other ) )
+    {
+        return $self->_compile_truncated_bound( $domain, $other,
+            $expression->arguments->[0], $params )
+          if $kind eq 'literal';
+        return $self->_compile_instant_sql( $domain, $expression, $params );
+    }
     return $self->_compile_field_instant_bound( $domain, $expression, $other, $params )
-      if $expression->kind ne 'literal' && $other->kind ne 'literal';
+      if $kind ne 'literal' && $other_kind ne 'literal';
     my $instant = $self->_instant_operand( $domain, $other );
     if ( $self->_instant_operand( $domain, $expression ) ) {
         return $self->_compile_storage_operand( $domain, $expression, $params );
     }
     return $self->_compile_expression( $domain, $expression, $params )
-      unless $instant && $expression->kind eq 'literal';
+      unless $instant && $kind eq 'literal';
     return $self->_compile_instant_bound( $domain, $instant,
         $expression->arguments->[0], $params );
 }
+
+# The stored instant an expression truncates, or undef.
+sub _truncated_instant {
+    my ( $self, $domain, $expression ) = @_;
+    return undef
+      unless $expression->kind eq 'date_trunc'
+      && $self->_operand_class( $domain, $expression ) eq 'instant';
+    return { type => 'utc_datetime' };
+}
+
+# A literal compared with a truncated instant is read in the zone that
+# truncated it when it names none.
+sub _compile_truncated_bound {
+    my ( $self, $domain, $truncated, $value, $params ) = @_;
+    local $self->{_timezone} = $truncated->arguments->[2]
+      // $self->_read_timezone;
+    return $self->_compile_instant_bound( $domain,
+        $self->_truncated_instant( $domain, $truncated ),
+        $value, $params );
+}
+
+# An instant as the database's own timestamp, not shown in the read's zone.
+sub _compile_instant_sql {
+    my ( $self, $domain, $expression, $params ) = @_;
+    return uc( $expression->kind ) . '('
+      . $self->_compile_instant_sql( $domain, $expression->arguments->[0],
+        $params ) . ')'
+      if $expression->kind eq 'min' || $expression->kind eq 'max';
+    return $self->_compile_expression( $domain, $expression, $params )
+      if $self->_truncated_instant( $domain, $expression );
+    my $field =
+        $expression->kind eq 'epoch_datetime'
+      ? $expression->arguments->[0]
+      : $expression;
+    Selecto::Error->throw( 'invalid_query',
+        'an instant can be compared only with an instant field or literal' )
+      unless $field->kind eq 'field'
+      && ( $self->_operand_class( $domain, $field ) // '' ) eq 'instant';
+    local $self->{_suppress_field_timezone} = 1;
+    local $self->{_selecto_on_raw}          = 0;
+    my $sql = $self->_compile_expression( $domain, $field, $params );
+    return $domain->resolve( $field->arguments->[0] )->{type} eq
+      'epoch_datetime' ? $self->_epoch_instant_sql($sql) : $sql;
+}
+
+# The start of a period, with the timestamp type of its operand: an instant
+# stays an instant, a naive timestamp or a date becomes a naive timestamp.
+sub _compile_date_trunc {
+    my ( $self, $domain, $expression, $params ) = @_;
+    Selecto::Error->throw( 'unsupported_feature',
+        'adapter does not support date_trunc' )
+      unless $self->supports('date_trunc');
+    my ( $operand, $unit, $timezone ) = @{ $expression->arguments };
+    $domain->resolve( $operand->arguments->[0] ) if $operand->kind eq 'field';
+    my $class = $self->_operand_class( $domain, $operand ) // '';
+    Selecto::Error->throw( 'invalid_query',
+        'date_trunc requires a date or time field' )
+      unless $operand->kind =~ /\A(?:field|epoch_datetime)\z/
+      && $class =~ /\A(?:date|naive|instant)\z/;
+    if ( $class eq 'instant' ) {
+        my $zone = $timezone // $self->_read_timezone;
+        $self->_validate_instant_timezone($zone);
+        return $self->_date_trunc_instant_sql( $unit,
+            $self->_compile_instant_sql( $domain, $operand, $params ),
+            $zone, $params );
+    }
+    Selecto::Error->throw( 'invalid_query',
+        'date_trunc timezone requires a utc_datetime or epoch_datetime field' )
+      if defined $timezone;
+    Selecto::Error->throw( 'invalid_query',
+        "date_trunc $unit requires a time" )
+      if $class eq 'date' && $unit =~ /\A(?:second|minute|hour)\z/;
+    my $sql = $self->_compile_expression( $domain, $operand, $params );
+    return $self->_date_trunc_sql( $unit,
+        $class eq 'date'
+        ? "CAST($sql AS " . $self->_value_type_sql('naive_datetime') . ')'
+        : $sql );
+}
+
+sub _date_trunc_sql {
+    my ( $self, $unit, $sql ) = @_;
+    return "DATE_TRUNC('$unit', $sql)";
+}
+
+my %SQL_COMPARISON = (
+    eq  => '=',
+    ne  => '<>',
+    gt  => '>',
+    gte => '>=',
+    lt  => '<',
+    lte => '<=',
+);
+
+# left OP ANY|ALL (subquery). The subquery is a statement of its own: nothing
+# of the expression around it may reach its compilation.
+sub _compile_quantified {
+    my ( $self, $domain, $expression, $params ) = @_;
+    Selecto::Error->throw( 'unsupported_feature',
+        'adapter does not support quantified comparisons' )
+      unless $self->supports('quantified_comparison');
+    my ( $left, $operator, $quantifier, $source ) =
+      @{ $expression->arguments };
+    Selecto::Error->throw( 'invalid_query', 'quantified comparison is invalid' )
+      unless defined($operator)
+      && $SQL_COMPARISON{$operator}
+      && defined($quantifier)
+      && $quantifier =~ /\A(?:any|all)\z/
+      && ref($source) eq 'HASH'
+      && blessed( $source->{domain} )
+      && $source->{domain}->isa('Selecto::Domain')
+      && blessed( $source->{query} )
+      && $source->{query}->isa('Selecto::Query')
+      && @{ $source->{query}->selections } == 1;
+    my $query = $source->{query};
+    my $label = "compare_$quantifier";
+    $self->_validate_operand( $source->{domain}, $query, $label );
+    my $source_domain =
+      $self->_bounded_source_domain( $self->{_tenant_root} // $domain,
+        $source->{domain}, $label );
+    my $class = $self->_operand_class( $domain, $left );
+    my $found =
+      $self->_operand_class( _selection_domain( $source_domain, $query ),
+        $query->selections->[0] );
+    Selecto::Error->throw(
+        'invalid_query',
+        'quantified comparison requires compatible types',
+        { types => [ $class, $found ] }
+      )
+      if !_same_operand_class( $class, $found )
+      || ( $found // '' ) eq 'instant' && ( $class // '' ) ne 'instant';
+    my $instant = ( $class // '' ) eq 'instant';
+    my $left_sql =
+        $instant
+      ? $self->_compile_instant_sql( $domain, $left, $params )
+      : $self->_compile_expression( $domain, $left, $params );
+    my $statement = do {
+        local @{$self}{
+            qw(_suppress_field_timezone _instant_fields _selecto_on_raw
+              _selecto_field_prefix _selecto_computed_stack _computed_visiting
+              _rollup_branch _rollup_projection _previous _recursion_depth
+              _exists_base_path _exists_depth _exists_condition_joins
+              _selecto_in_host _selecto_timestamp_nullness
+              _selecto_inline_integers _selecto_partition_bytes
+              _selecto_group_bytes _selecto_pair_parent_types
+              _selecto_collection_out)
+        };
+        local $self->{_selecto_instant_selection} = $instant;
+        $self->compile( $source_domain, $query );
+    };
+    Selecto::Error->throw( 'invalid_query',
+        'quantified subquery must select exactly one column' )
+      unless @{ $statement->columns } == 1;
+    my $sql = $self->_shift_placeholders( $statement->sql, scalar @$params );
+    push @$params, @{ $statement->params };
+    return
+        "$left_sql $SQL_COMPARISON{$operator} "
+      . uc($quantifier) . ' ('
+      . $self->_quantified_subquery_sql( $query, $sql ) . ')';
+}
+
+sub _quantified_subquery_sql { return $_[2]; }
 
 # Native comparisons have always admitted the database's short offset forms.
 # Recognize all of them before deciding that a bound is a local wall clock.
@@ -1626,9 +1973,19 @@ sub _compile_retargeted {
     require Selecto::Retarget;
     my $spec          = $query->retarget_spec;
     my $target        = Selecto::Retarget->target( $domain, $spec->{path} );
-    my $engine        = $self->{_selecto_compile_engine};
     my $target_domain = Selecto::Retarget->target_domain( $domain, $target,
-        tenant => ( $engine ? $engine->scope->{tenant} : undef ) );
+        $self->_engine_tenant );
+
+    # The queries around this one have admitted the domain it starts in. They
+    # limit its target too.
+    $target_domain = Selecto::TenantLimits->bind_source(
+        $_, $target_domain,
+        $self->_engine_tenant,
+        label  => "retarget to $target->{path}",
+        target => 1
+      )
+      for grep { Selecto::TenantLimits->limits($_) }
+      @{ $self->{_selecto_enclosing} // [] };
     my $key =
       Selecto::Expression->field("$target->{path}.$target->{primary_key}");
     my $context = Selecto::Query->new(
@@ -1667,8 +2024,12 @@ sub _compile_retargeted {
             exact  => $self->_association_identity_exact( $association, $_ )
         }
     } @identity;
+
+    # The context stands where the query does, not inside the target's query.
+    my $around            = $self->{_selecto_enclosing};
     my $context_predicate = sub {
         my ($params) = @_;
+        local $self->{_selecto_enclosing} = $around;
         my $statement = $self->_compile_single(
             $domain, $context,
             root_alias => 'r0',
@@ -1707,6 +2068,7 @@ sub _compile_retargeted {
         }
       )
       : ();
+
     return $self->_compile_single(
         $target_domain,
         $query->_copy( retarget => undef ),
@@ -2062,9 +2424,13 @@ sub _physical_relations {
         push @pending,
           map { [ $_->{domain}, $_->{query}, {}, $depth + 1 ] }
           ( @{ $intent->lateral_joins }, @{ $intent->subqueries } );
+        push @pending, map {
+            [ $_->{domain} // $current, $_->{query}, $dependencies,
+                $depth + 1 ]
+        } @{ $intent->set_operations };
         push @pending,
-          map { [ $current, $_->{query}, $dependencies, $depth + 1 ] }
-          @{ $intent->set_operations };
+          map { [ @$_[ 0, 1 ], $dependencies, $depth + 1 ] }
+          $intent->_quantified_sources;
     }
     return \%physical;
 }
@@ -2180,7 +2546,8 @@ sub _compile_cte_prefix {
     my $recursive = 0;
     for my $spec (@$ctes) {
         $spec->{domain} = $self->_bounded_source_domain( $root, $spec->{domain},
-            "CTE $spec->{name}" );
+            ( $spec->{recursive} ? 'with_recursive_cte' : 'with_cte' )
+              . " $spec->{name}" );
         my $columns = $spec->{columns};
         my @statements;
         if ( $spec->{recursive} ) {
@@ -2429,17 +2796,54 @@ sub _compile_values_joins {
 
 # Every CTE, lateral and subquery source reads its own relation, so the root's
 # trusted tenant boundary is carried onto a tenant-scoped source relation, or
-# the source is refused with missing_tenant_scope. Declared members
-# arrive already bounded; inline sources are bounded here.
+# the source is refused with missing_tenant_scope. Declared members arrive
+# bounded to their own root and are bounded here to the queries around it;
+# inline sources must bring the tenant themselves.
 sub _bounded_source_domain {
     my ( $self, $root, $source, $label ) = @_;
-    require Selecto::QueryMember;
-    my $engine = $self->{_selecto_compile_engine};
-    return Selecto::QueryMember->bound_source_domain(
-        $root, $source,
-        label        => $label,
-        tenant       => ( $engine ? $engine->scope->{tenant} : undef ),
-        allow_prefix => 1
+
+    # Every query around the source counts, not only the nearest: a shared
+    # table in between has no tenant of its own to pass on. One on this very
+    # domain has the same limits.
+    for my $outer (
+        ( defined($root) ? $root : () ),
+        grep {
+            !( defined($root) && refaddr($_) == refaddr($root) )
+              && ( defined( $_->tenant_field )
+                || Selecto::TenantLimits->limits($_) )
+        } @{ $self->{_selecto_enclosing} // [] }
+      )
+    {
+        next if refaddr($outer) == refaddr($source);
+        my $declared = $source->{_declared_source};
+        $source = Selecto::TenantLimits->bind_source(
+            $outer, $source,
+            $self->_engine_tenant,
+            label  => $label,
+            prefix => 1,
+            inline => !$declared,
+            own    => $declared
+              && defined($root)
+              && refaddr($outer) == refaddr($root)
+        );
+    }
+    return $source;
+}
+
+# The trusted tenant of the compiling engine, for Selecto::TenantLimits. Where
+# the engine's domain declares a tenant field it is in the required predicate of
+# the domain that is read, and stands for no other domain's tenant column.
+sub _engine_tenant {
+    my ($self) = @_;
+    my $engine = $self->{_selecto_compile_engine} or return;
+    my $tenant = $engine->scope->{tenant} // return;
+    return (
+        bound => 1,
+        (
+            defined( $engine->domain->tenant_field )
+            ? ()
+            : ( tenant => $tenant )
+        )
     );
 }
 
@@ -2449,7 +2853,7 @@ sub _compile_subquery_joins {
     for my $spec ( @{ $query->subqueries } ) {
         $spec->{domain} =
           $self->_bounded_source_domain( $domain, $spec->{domain},
-            "subquery $spec->{name}" );
+            "subquery_join $spec->{name}" );
         my @paired = map { $_->{right} } grep {
             $self->_member_pair_exact(
                 [ $domain, $_->{left} ],
@@ -2532,6 +2936,23 @@ sub _compile_function_laterals {
     return \@joins;
 }
 
+# A correlation is a condition on the child's own rows, which a compound
+# query has no single place for.
+sub _compile_lateral_child {
+    my ( $self, $spec, $query, $correlations ) = @_;
+    unless ( @{ $query->set_operations } ) {
+        return $self->_compile_single(
+            $spec->{domain}, $query,
+            root_alias       => 'l_' . $spec->{name},
+            extra_predicates => $correlations
+        );
+    }
+    Selecto::Error->throw( 'invalid_query',
+        'a correlated lateral query cannot contain set operations' )
+      if @$correlations;
+    return $self->compile( $spec->{domain}, $query );
+}
+
 sub _compile_lateral_joins {
     my ( $self, $domain, $query, $params ) = @_;
     my $laterals = $query->lateral_joins;
@@ -2543,7 +2964,7 @@ sub _compile_lateral_joins {
     for my $spec (@$laterals) {
         $spec->{domain} =
           $self->_bounded_source_domain( $domain, $spec->{domain},
-            "lateral $spec->{name}" );
+            "lateral_join $spec->{name}" );
         my $child_alias = 'l_' . $spec->{name};
         my @correlations;
         for my $child ( sort keys %{ $spec->{correlations} } ) {
@@ -2571,11 +2992,8 @@ sub _compile_lateral_joins {
             local $self->{_selecto_group_bytes} =
               $self->_member_group_bytes( $spec->{query}, undef,
                 $paired ? ('lateral') : () );
-            $self->_compile_single(
-                $spec->{domain}, $spec->{query},
-                root_alias       => $child_alias,
-                extra_predicates => \@correlations
-            );
+            $self->_compile_lateral_child( $spec, $spec->{query},
+                \@correlations );
         };
         Selecto::Error->throw( 'invalid_query',
             'lateral projection width does not match declared columns' )
@@ -3540,6 +3958,12 @@ sub _value_key {
         sort keys %$value )
       . '}'
       if ref($value) eq 'HASH';
+
+    # The subqueries of two quantified comparisons are the same only when they
+    # are the same objects.
+    return 'o:' . refaddr($value)
+      if blessed($value)
+      && ( $value->isa('Selecto::Query') || $value->isa('Selecto::Domain') );
     unless ( ref($value) ) {
         my $type = _numeric_scalar_type($value);
         return
@@ -3653,12 +4077,13 @@ sub _compile_expression {
     }
     if ( $kind eq 'value' ) {
         require Selecto::ValueExpression;
-        Selecto::ValueExpression->infer( $arguments->[0],
-            resolve =>
-              sub { return $self->_value_field_type( $domain, $_[0] ); }, );
+        my $resolve =
+          sub { return $self->_value_field_type( $domain, $_[0] ); };
+        my $value =
+          Selecto::ValueExpression->settle( $arguments->[0], $resolve );
+        Selecto::ValueExpression->infer( $value, resolve => $resolve );
         return '('
-          . $self->_compile_value_expression( $domain, $arguments->[0],
-            $params ) . ')';
+          . $self->_compile_value_expression( $domain, $value, $params ) . ')';
     }
     return $self->_compile_structured_compare( $domain, $expression, $params )
       if $kind eq 'structured_compare';
@@ -3673,14 +4098,7 @@ sub _compile_expression {
         || $kind eq 'lt'
         || $kind eq 'lte' )
     {
-        my $operator = {
-            eq  => '=',
-            ne  => '<>',
-            gt  => '>',
-            gte => '>=',
-            lt  => '<',
-            lte => '<=',
-        }->{$kind};
+        my $operator = $SQL_COMPARISON{$kind};
         my $left = $self->_compile_compare_operand( $domain,
             $arguments->[0], $arguments->[1], $params );
         my $right = $self->_compile_compare_operand( $domain,
@@ -3719,6 +4137,15 @@ sub _compile_expression {
         # Mixed fields/literals retain main's rendering, including the literal.
         if ( $arguments->[1]->kind ne 'literal'
             || $arguments->[2]->kind ne 'literal' ) {
+            return $self->_between_sql(
+                $self->_compile_compare_operand(
+                    $domain, @$arguments[ 0, 1 ], $params
+                ),
+                map {
+                    $self->_compile_compare_operand( $domain, $_,
+                        $arguments->[0], $params )
+                } @$arguments[ 1, 2 ]
+            ) if grep { $self->_truncated_instant( $domain, $_ ) } @$arguments;
             my $raw = $self->_same_stored_instant_representation( $domain, @$arguments );
             return $self->_between_sql( map {
                 $raw
@@ -3768,6 +4195,24 @@ sub _compile_expression {
             $self->_compile_expression( $domain, $operand, $params ),
             $element, $arguments->[1], $params, );
     }
+    if ( $kind eq 'json_exists' ) {
+        Selecto::Error->throw( 'unsupported_feature',
+            'adapter does not support JSON path tests' )
+          unless $self->supports('json_exists');
+        my ( $operand, $segments ) = @$arguments;
+        Selecto::Error->throw( 'invalid_query',
+            'json_exists requires a JSON field' )
+          unless blessed($operand)
+          && $operand->kind eq 'field'
+          && ( _type_class(
+                $domain->resolve( $operand->arguments->[0] )->{type} ) // '' )
+          eq 'json';
+        return $self->_compile_json_exists(
+            $self->_compile_expression( $domain, $operand, $params ),
+            $segments, $params );
+    }
+    return $self->_compile_quantified( $domain, $expression, $params )
+      if $kind eq 'quantified';
     if ( $kind eq 'json_contains' ) {
         Selecto::Error->throw( 'unsupported_feature',
             'adapter does not support JSON containment' )
@@ -3799,9 +4244,13 @@ sub _compile_expression {
         my $operand =
           $self->_compile_storage_operand( $domain, $arguments->[0], $params );
         my $instant = $self->_instant_operand( $domain, $arguments->[0] );
+        my $truncated = $self->_truncated_instant( $domain, $arguments->[0] );
         my @markers = map {
             $instant
               ? $self->_compile_instant_bound( $domain, $instant, $_, $params )
+              : $truncated
+              ? $self->_compile_truncated_bound( $domain, $arguments->[0], $_,
+                $params )
               : do { push @$params, $_; $self->placeholder( scalar @$params ) }
         } @$values;
         my @guards = map {
@@ -3902,6 +4351,8 @@ sub _compile_expression {
           . $self->_nullif_sql( "COUNT($denominator)", '0' ) . ')';
     }
     return $self->_compile_on( $domain, $expression, $params ) if $kind eq 'on';
+    return $self->_compile_date_trunc( $domain, $expression, $params )
+      if $kind eq 'date_trunc';
     return $self->_compile_date_shortcut( $domain, $expression, $params )
       if $kind eq 'date_shortcut';
     return $self->_compile_dialect_expression( $domain, $expression, $params )
@@ -3922,6 +4373,11 @@ sub _compile_expression {
           . $self->_compile_expression( $domain, $arguments->[0], $params )
           . ')';
     }
+    if ( $STATISTICAL{$kind} ) {
+        $self->_require_statistical_aggregates;
+        return $self->_statistical_sql( $kind,
+            $self->_compile_expression( $domain, $arguments->[0], $params ) );
+    }
     if ( $kind eq 'sum_zero' ) {
         return
             'SUM(COALESCE('
@@ -3929,6 +4385,19 @@ sub _compile_expression {
           . ', 0))';
     }
     Selecto::Error->throw( 'invalid_query', "unsupported expression $kind" );
+}
+
+sub _require_statistical_aggregates {
+    my ($self) = @_;
+    Selecto::Error->throw( 'unsupported_feature',
+        'adapter does not support standard deviation or variance' )
+      unless $self->supports('statistical_aggregates');
+    return;
+}
+
+sub _statistical_sql {
+    my ( $self, $function, $argument ) = @_;
+    return uc($function) . "($argument)";
 }
 
 sub _compile_window {
@@ -3941,9 +4410,11 @@ sub _compile_window {
       row_number rank dense_rank percent_rank cume_dist ntile
       lag lead first_value last_value nth_value
       count sum avg min max
+      stddev_samp stddev_pop var_samp var_pop
     );
     Selecto::Error->throw( 'invalid_query', 'window function is not available' )
       unless defined($function) && $functions{$function};
+    $self->_require_statistical_aggregates if $STATISTICAL{$function};
     Selecto::Error->throw( 'invalid_query',
         'window arguments must be an array' )
       unless ref($arguments) eq 'ARRAY';
@@ -3955,7 +4426,10 @@ sub _compile_window {
         map { $self->_compile_expression( $domain, $_, $params ) }
           @$arguments );
     $argument_sql = '*' if $function eq 'count' && !@$arguments;
-    my $call = uc($function) . '(' . $argument_sql . ')';
+    my $call =
+      $STATISTICAL{$function}
+      ? $self->_statistical_sql( $function, $argument_sql )
+      : uc($function) . '(' . $argument_sql . ')';
     my @clauses;
     my $partitions = $over->{partition_by} // [];
     Selecto::Error->throw( 'invalid_query',
@@ -4055,6 +4529,10 @@ sub _validate_window_arity {
         avg          => [ 1, 1 ],
         min          => [ 1, 1 ],
         max          => [ 1, 1 ],
+        stddev_samp  => [ 1, 1 ],
+        stddev_pop   => [ 1, 1 ],
+        var_samp     => [ 1, 1 ],
+        var_pop      => [ 1, 1 ],
     }->{$function}->@*;
     Selecto::Error->throw( 'invalid_query',
         "window function $function has an invalid number of arguments",
@@ -4114,7 +4592,16 @@ sub _compile_related_collection_at {
           && $_ ne 'limit'
           && $_ ne 'after'
           && $_ ne 'aggregate'
+          && $_ ne 'values'
       } keys %$options;
+    Selecto::Error->throw( 'invalid_query',
+        'related values require one scalar child field' )
+      if $options->{values}
+      && ( ref($fields) ne 'ARRAY'
+        || @$fields != 1
+        || ref( $fields->[0] )
+        || defined( $options->{aggregate} )
+        || $expression->kind ne 'related_collection' );
     Selecto::Error->throw( 'invalid_query',
         'related collection association is invalid' )
       unless defined($association_name)
@@ -4505,16 +4992,17 @@ sub _compile_related_collection_at {
 
     # How each member of a child record decodes: by its declared type, as
     # text when stringified, or as a nested collection.
-    ${ $self->{_selecto_collection_out} } = {
-        map {
-            (
-                $_->{key} => $_->{collection} ? { collection => $_->{collection} }
-                : $_->{stringify}             ? { type       => 'text' }
-                : defined( $_->{type} )       ? { type       => "$_->{type}" }
-                :                               {}
-            )
-        } @collection_fields
-      }
+    # A list of values has the one member's decoding instead of a record's.
+    my %members = map {
+        (
+            $_->{key} => $_->{collection} ? { collection => $_->{collection} }
+            : $_->{stringify}             ? { type       => 'text' }
+            : defined( $_->{type} )       ? { type       => "$_->{type}" }
+            :                               {}
+        )
+    } @collection_fields;
+    ${ $self->{_selecto_collection_out} } =
+      $options->{values} ? [ values %members ] : \%members
       if ref( $self->{_selecto_collection_out} ) eq 'SCALAR';
     return $self->_compile_related_collection_sql(
         {
@@ -4523,7 +5011,8 @@ sub _compile_related_collection_at {
             from         => $from,
             where        => $where,
             order        => $order,
-            ( defined($limit) ? ( limit => $limit ) : () ),
+            ( defined($limit)    ? ( limit  => $limit ) : () ),
+            ( $options->{values} ? ( values => 1 )      : () ),
         }
     );
 }
@@ -4615,6 +5104,17 @@ sub _related_collection_cursor_predicate {
       . join( ' OR ', @terms ) . '))';
 }
 
+# One child of a collection as a JSON value: a record built by $object, or the
+# bare value of a related_values list.
+sub _related_collection_record_sql {
+    my ( $self, $spec, $object ) = @_;
+    return $self->_related_collection_member_sql( $spec->{fields}[0], 1 )
+      if $spec->{values};
+    my @pairs = $self->_related_collection_json_pairs( $spec->{fields},
+        $spec->{quoted_alias}, 1 );
+    return $object . '(' . join( ', ', @pairs ) . ')';
+}
+
 sub _related_collection_json_pairs {
     my ( $self, $fields, $quoted_alias, $exact_decimals_as_text ) = @_;
     return map {
@@ -4625,14 +5125,21 @@ sub _related_collection_json_pairs {
           && !ref($key)
           && "$key" =~
           /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
-        my $sql = $self->_related_collection_value_sql($_);
-        $sql = $self->_related_collection_exact_text_sql($sql)
-          if $exact_decimals_as_text
-          && !$_->{stringify}
-          && defined( $_->{type} )
-          && $_->{type} =~ /\A(?:decimal|numeric|number)\z/;
-        "'$key', $sql"
+        "'$key', "
+          . $self->_related_collection_member_sql( $_,
+            $exact_decimals_as_text )
     } @$fields;
+}
+
+sub _related_collection_member_sql {
+    my ( $self, $field, $exact_decimals_as_text ) = @_;
+    my $sql = $self->_related_collection_value_sql($field);
+    return $self->_related_collection_exact_text_sql($sql)
+      if $exact_decimals_as_text
+      && !$field->{stringify}
+      && defined( $field->{type} )
+      && $field->{type} =~ /\A(?:decimal|numeric|number)\z/;
+    return $sql;
 }
 
 sub _related_collection_value_sql {
@@ -5353,6 +5860,34 @@ sub _value_type_sql {
     return $cast;
 }
 
+sub _compile_json_exists {
+    Selecto::Error->throw( 'unsupported_feature',
+        'adapter does not support JSON path tests' );
+}
+
+# The SQL/JSON paths a list of segments can mean. A numeric segment is an
+# object key or an array index, as in PostgreSQL's path functions. Each entry
+# is a path, then the prefixes that must be arrays for its indexes to be real.
+sub _json_path_readings {
+    my ( $self, $segments ) = @_;
+    my @readings = ( ['$'] );
+    for my $segment (@$segments) {
+        my $index =
+          $segment =~ /\A0*([0-9]{1,9})\z/ ? int($1) : undef;
+        @readings = map {
+            my ( $path, @arrays ) = @$_;
+            (
+                [ qq{$path."$segment"}, @arrays ],
+                ( defined($index) ? [ "$path\[$index]", @arrays, $path ] : () )
+            )
+        } @readings;
+        Selecto::Error->throw( 'unsupported_feature',
+            'JSON path has more than four numeric segments' )
+          if @readings > 16;
+    }
+    return @readings;
+}
+
 sub _compile_json_text {
     Selecto::Error->throw( 'unsupported_feature',
         'adapter does not support JSON text extraction' );
@@ -5845,62 +6380,78 @@ sub _identity_root_columns {
       $family->{tenant}, $family->{site};
 }
 
-# a tenant-scoped relation joined from a shared parent (one that
-# declares no tenant_field, such as a shared root) is bound to the trusted
-# engine tenant in its join condition, so a left join keeps the parent row
-# without exposing another tenant's. A tenant-scoped parent is itself bounded
-# (the root by Selecto::Engine::read_domain, a joined parent by this rule or
-# its tenant pair), so its pair carries the bound.
-#
-# such an unpaired relation is also bound to the
-# admitted tenant sets of the compile root (its required tenant conjuncts, or
-# those a retarget carried past an untenanted hop) as IN, so a root bounded
-# only by a required predicate keeps its boundary past a shared hop. In a
-# two-column tenant family only the tenant_field column takes those bounds:
-# a relation tenanted on the write-scope (site) column pairs by name with a
-# hop chained to the root or is refused, since a shared hop that merely
-# stores that column is no pairing source. A bounded root with nothing to
-# carry refuses the relation with missing_tenant_scope; a root with no
-# boundary at all keeps reading every tenant.
+# The conditions that a tenant-scoped relation needs besides the pair that joins
+# it on its tenant (see Selecto::TenantLimits::on_relation). One joined from a
+# shared parent, which has no tenant to pair with, is bound to the limits of the
+# root, so that a left join keeps the parent row without exposing another
+# tenant's. The limits of the queries around this one count wherever a pair does
+# not carry them, and all of them where the join keeps rows its pairs reject
+# (preserved => 1).
 sub _tenant_bound_sql {
-    my ( $self, $association, $target_alias, $params ) = @_;
-    my $field = $association->target_tenant_field;
+    my ( $self, $association, $target_alias, $params, %options ) = @_;
+    my $root = $self->{_tenant_root};
+    unless ( defined $association->target_tenant_field ) {
+        $self->_assert_declared_relation($association);
+        return ();
+    }
+    my @around = grep { !$root || refaddr($_) != refaddr($root) }
+      @{ $self->{_selecto_enclosing} // [] };
     return ()
-      unless defined($field) && !defined( $association->source_tenant_field );
-    my $engine = $self->{_selecto_compile_engine};
-    my $tenant = $engine ? $engine->scope->{tenant} : undef;
-    my $root   = $self->{_tenant_root};
-    my $family = $root ? $root->tenant_family : undef;
-    require Selecto::QueryMember;
-    my ( $sets, $bounded ) =
-      $root ? Selecto::QueryMember->admitted_tenant_sets($root) : ( [], 0 );
-    $bounded ||= defined $tenant;
-    my $refuse = sub {
-        Selecto::Error->throw( 'missing_tenant_scope', $_[0],
-            { tenant_field => "$field", association => $association->name } );
+      if !@around
+      && !$options{preserved}
+      && defined $association->source_tenant_field;
+    return map {
+        my ( $field, $condition ) = @$_;
+        $self->_tenant_condition_sql(
+            $self->_qualified( $target_alias, $field ),
+            $condition, $params,
+            $self->_association_identity_exact( $association, $field )
+        )
+      } Selecto::TenantLimits->on_relation( $root, \@around, $association,
+        %options, $self->_engine_tenant );
+}
+
+# What a query that the host nested or combined reaches must tell its tenant (see
+# Selecto::TenantLimits::assert_declared). The outermost query reads its relations
+# as they are declared. A declared member reaches none.
+sub _assert_declared_relation {
+    my ( $self, $association ) = @_;
+    my ( $root, @around ) = reverse @{ $self->{_selecto_enclosing} // [] };
+    return unless @around;
+    my $operands = $self->{_selecto_operands};
+    my @beside =
+      $operands && $operands->[1] == @around
+      ? splice( @around, 0, $operands->[1] - $operands->[0] )
+      : ();
+    Selecto::TenantLimits->assert_declared( $root, $association, \@around,
+        \@beside, $self->_engine_tenant );
+    return;
+}
+
+# A condition on one tenant column, as SQL on $column.
+my %TENANT_ORDER = ( gt => '>', gte => '>=', lt => '<', lte => '<=' );
+
+sub _tenant_condition_sql {
+    my ( $self, $column, $condition, $params, $exact ) = @_;
+    my $kind = $condition->kind;
+    my ( $first, @rest ) = @{ $condition->arguments };
+    my $sql = sub {
+        return $self->_tenant_condition_sql( $column, $_[0], $params, $exact );
     };
-    if ( $family && "$field" ne $family->{tenant} ) {
-        return () unless $bounded;
-        $refuse->(
-'a relation tenanted on the write-scope column must pair by name with a hop chained to the tenant-bound root'
-        );
-    }
-    my @predicates;
-    my $exact  = $self->_association_identity_exact( $association, $field );
-    my $column = $self->_qualified( $target_alias, $field );
-    push @predicates,
-      $self->_identity_values_sql( $column, [$tenant], $params, $exact )
-      if defined $tenant;
-    for my $set (@$sets) {
-        my ( $from, $values ) = @$set;
-        next if $family && $from ne "$field";
-        push @predicates,
-          $self->_identity_values_sql( $column, $values, $params, $exact );
-    }
-    return @predicates if @predicates || !$bounded;
-    $refuse->(
-'a tenant-scoped relation past an untenanted hop has no tenant boundary of the root to carry'
-    );
+    return '(' . join( $kind eq 'and' ? ' AND ' : ' OR ', map { $sql->($_) } @$first ) . ')'
+      if $kind eq 'and' || $kind eq 'or';
+    return 'NOT (' . $sql->($first) . ')' if $kind eq 'not';
+    return "$column IS NULL"              if $kind eq 'is_null';
+    return "$column IS NOT NULL"          if $kind eq 'not_null';
+    my @values = map { ref($_) ? $_->arguments->[0] : $_ }
+      map { ref($_) eq 'ARRAY' ? @$_ : $_ } @rest;
+    my $marker = sub { push @$params, $_[0]; $self->placeholder( scalar @$params ) };
+    return "$column BETWEEN " . join ' AND ', map { $marker->($_) } @values
+      if $kind eq 'between';
+    return "$column $TENANT_ORDER{$kind} " . $marker->( $values[0] )
+      if $TENANT_ORDER{$kind};
+    my $same = $self->_identity_values_sql( $column, \@values, $params, $exact );
+    return $kind eq 'eq' || $kind eq 'in' ? $same : "NOT ($same)";
 }
 
 # An association's fixed where policy (on its target, or on a through

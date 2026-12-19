@@ -53,8 +53,17 @@ domain declares its tenant field, and trusted `with_tenant` fills omitted
 tenant assignments. [Fluent writes](fluent-writes.md) shows the same binding
 with the fluent write builder and named actions.
 
+A CTE, lateral or subquery join, set operand or quantified subquery added to a
+query limited to a tenant must be limited to the same tenant itself; see
+[nested queries and tenants](query-features.md#nested-queries-and-tenants), and
+[migration notes](migration.md#nested-queries-name-their-tenant) for a
+before and after of each call.
+
 Domains that express the boundary as a required predicate instead are covered
-under `with_required_predicate` in `perldoc Selecto::Domain`.
+under `with_required_predicate` in `perldoc Selecto::Domain`. Such a domain
+declares its `tenant_field` too: without it, any required predicate makes a read
+of a relation that declares one `missing_tenant_scope`, unless the engine has the
+tenant ([migration notes](migration.md#a-limited-domain-declares-its-tenant)).
 
 The [security checklist](security-checklist.md) lists what to check before a
 tenant-scoped domain is exposed: where the tenant comes from, references to

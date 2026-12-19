@@ -203,7 +203,7 @@ is_deeply($orders->all($dependency_query)->{rows}, [[101,101],[102,undef],[103,u
     'explicit prior-CTE dependencies remain executable and distinct from physical sources');
 is_deeply($permissive->all($permissive->query->select('id')->subquery_join('manual', $domain, $child,
     on => [{left => 'id', right => 'id'}])->order_by('id'))->{rows}, [[1],[2]], 'permissive public derived subquery retains actual child tenant authority');
-refusal('scoped source refuses an unconfigured child', 'mixed_tenant_scopes', sub {
+refusal('scoped source refuses an unconfigured child', 'missing_tenant_scope', sub {
     $permissive->query->with_cte('manual', $domain, Selecto::Query->new->select('id'));
 });
 my $wrong_builder = engine(domain => $domain, mode => 'strict', member_builders => {

@@ -65,13 +65,20 @@ sub _category_of_cast {
         $type eq 'utc_datetime' ? 'utc_datetime' : $type );
 }
 
+# The type of a literal that the helpers of Selecto::Expression were given as
+# text that looks like a number, until settle() reads the other operands. It is
+# not part of the portable AST.
+use constant UNSETTLED => 'unsettled';
+
 # Structural validation that needs no domain. Returns a normalized deep copy.
-our $_ALLOW_PREVIOUS = 0;
+our $_ALLOW_PREVIOUS  = 0;
+our $_ALLOW_UNSETTLED = 0;
 our $_BUDGET;
 
 sub parse {
     my ( $class, $ast, %options ) = @_;
-    local $_ALLOW_PREVIOUS = $options{allow_previous} ? 1 : 0;
+    local $_ALLOW_PREVIOUS  = $options{allow_previous}  ? 1 : 0;
+    local $_ALLOW_UNSETTLED = $options{allow_unsettled} ? 1 : 0;
     local $_BUDGET         = $options{budget} // Selecto::OperationBudget->new(
         ( defined( $options{limits} ) ? ( limits => $options{limits} ) : () ),
         code => 'invalid_value_expression' );
@@ -122,7 +129,9 @@ sub _parse {
         if ( defined $type ) {
             _fail( "$label literal type must be one of "
                   . join( ', ', sort keys %CAST_TYPE ) )
-              unless !ref($type) && $CAST_TYPE{$type};
+              unless !ref($type)
+              && ( $CAST_TYPE{$type}
+                || $_ALLOW_UNSETTLED && $type eq UNSETTLED );
         }
         else {
             # The same rule in every runtime: digits are integer, digits with a
@@ -328,13 +337,121 @@ sub _filter_fields {
     return Selecto::Expression->field_references( $_[0] );
 }
 
+# The literal of a value that the host gave a helper: a Perl number or text.
+sub host_literal {
+    my ( $class, $value ) = @_;
+    return [ 'literal', $value ]
+      if !defined($value) || ref($value) || JSON::PP::is_bool($value);
+    return [ 'literal', $value,
+        "$value" =~ /\A-?[0-9]+\z/ ? 'integer' : 'decimal' ]
+      if _made_as_number($value);
+    return [
+        'literal',
+        $value,
+        "$value" =~ /\A[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z/
+        ? UNSETTLED
+        : 'string'
+    ];
+}
+
+# Perl before 5.36 cannot tell a number that was once printed from text.
+sub _made_as_number {
+    if ( $] >= 5.036 ) {
+        no if $] >= 5.036, warnings => 'experimental::builtin';
+        no strict 'refs';
+        return &{'builtin::created_as_number'}( $_[0] );
+    }
+    require B;
+    my $flags = B::svref_2object( \$_[0] )->FLAGS;
+    return ( $flags & ( B::SVf_IOK() | B::SVf_NOK() ) )
+      && !( $flags & B::SVf_POK() );
+}
+
+# The expression with a type for every unsettled literal. Text stays text: it is
+# read as a number only beside operands that are numbers, in a coalesce, a case or
+# arithmetic.
+sub settle {
+    my ( $class, $ast, $resolve ) = @_;
+    return _unsettled($ast) ? _settle( $ast, $resolve ) : $ast;
+}
+
+sub _unsettled {
+    my ($node) = @_;
+    my ( $operator, undef, $type ) = map { $_ // '' } @$node;
+    return $type eq UNSETTLED if $operator eq 'literal';
+    return grep { _unsettled($_) } _operands($node);
+}
+
+# The value expressions directly inside one.
+sub _operands {
+    my ($node) = @_;
+    my ( $operator, @arguments ) = @$node;
+    $operator //= '';
+    return map { $_->[1] } @arguments if $operator eq 'case';
+    return
+      if $operator eq 'field'
+      || $operator eq 'literal'
+      || $operator eq 'json_text'
+      || $operator eq 'previous';
+    return grep { ref } @arguments;
+}
+
+sub _settle {
+    my ( $node, $resolve, $number ) = @_;
+    my ( $operator, @arguments ) = @$node;
+    return $node unless _unsettled($node);
+    return [
+        'literal',
+        $arguments[0],
+        !$number                     ? 'string'
+        : "$arguments[0]" =~ /[.eE]/ ? 'decimal'
+        :                              'integer'
+      ]
+      if $operator eq 'literal';
+    if ( $operator eq 'case' ) {
+        $number = _beside_number( $node, $resolve, $number );
+        return [
+            'case',
+            map { [ $_->[0], _settle( $_->[1], $resolve, $number ) ] }
+              @arguments
+        ];
+    }
+    $number =
+        $operator eq 'coalesce' ? _beside_number( $node, $resolve, $number )
+      : $ARITHMETIC{$operator} || $operator eq 'clamp_zero';
+    return [
+        $operator,
+        map { ref($_) ? _settle( $_, $resolve, $number ) : $_ } @arguments
+    ];
+}
+
+# Whether the settled operands of a coalesce or a case are numbers, or else
+# those of the expression around it.
+sub _beside_number {
+    my ( $node, $resolve, $around ) = @_;
+    my ($category) = _settled_categories( $node, $resolve );
+    return $around unless defined $category;
+    return $category eq 'integer' || $category eq 'decimal';
+}
+
+sub _settled_categories {
+    my ( $node, $resolve ) = @_;
+    return map {
+            !_unsettled($_)        ? _infer( $_, $resolve )
+          : $_->[0] eq 'literal' ? ()
+          : $_->[0] eq 'coalesce'
+          || $_->[0] eq 'case' ? _settled_categories( $_, $resolve )
+          : _infer( _settle( $_, $resolve ), $resolve )
+    } _operands($node);
+}
+
 # Type inference against a resolver that returns the declared type of a field
 # path (and dies for unknown paths). Returns the result category.
 sub infer {
     my ( $class, $ast, %options ) = @_;
     my $resolve = $options{resolve} // Selecto::Error->throw( 'invalid_domain',
         'value expression inference requires a resolver' );
-    return _infer( $ast, $resolve );
+    return _infer( $class->settle( $ast, $resolve ), $resolve );
 }
 
 sub _infer {

@@ -57,6 +57,12 @@ sub _collection {
         _invalid() unless defined $value;
     }
     _invalid() unless ref($value) eq 'ARRAY';
+
+    # A related_values list: its node holds the one specification of its values.
+    if ( ref($node) eq 'ARRAY' ) {
+        $_ = _member( $_, $node->[0], $mode ) for @$value;
+        return $value;
+    }
     for my $record (@$value) {
         _invalid() unless ref($record) eq 'HASH';
         for my $key ( keys %$node ) {

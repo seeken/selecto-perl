@@ -5,6 +5,7 @@ use strict;
 use warnings;
 use Scalar::Util   qw(blessed);
 use Storable       qw(dclone);
+use Selecto::TenantLimits ();
 use Selecto::Error ();
 
 # Retarget moves a query's row grain from the domain root to the relation at
@@ -100,37 +101,30 @@ sub target {
 # and the trusted engine tenant when given) onto the target's tenant_field,
 # failing closed when a scoped root's boundary cannot be carried.
 #
-# The rebuilt domain also carries the root's admitted tenant sets: its own hops are compiled apart from the context, so an untenanted
-# target (a shared bin) or a site_id target would otherwise lose the root's
-# boundary for later tenant joins, collections and inline sources.
+# The rebuilt domain also carries the root's limits: its own hops are compiled
+# apart from the context, so an untenanted target (a shared bin) or a site_id
+# target would otherwise lose them for later tenant joins, collections and
+# inline sources.
 sub target_domain {
     my ( $class, $domain, $target, %options ) = @_;
     my $relation_domain = $class->relation_domain( $domain, $target );
     my $relation        = _contract_relation( $domain, $target );
     return $relation_domain unless $relation;
-    require Selecto::QueryMember;
-    my ( $sets, $bounded ) =
-      Selecto::QueryMember->admitted_tenant_sets($domain);
-    if ( $bounded || defined $options{tenant} ) {
-        my $field = $domain->tenant_field
-          // ( $domain->{_tenant_carry} // {} )->{field};
-        my $family = $domain->tenant_family;
-        $field           = $family->{tenant} if $family;
-        $relation_domain = $relation_domain->_derive_metadata(
-            _tenant_carry => {
-                field => defined($field) ? "$field" : undef,
-                sets  => [
-                    map  { [ @{ $_->[1] } ] }
-                    grep { !$family || $_->[0] eq $family->{tenant} } @$sets
-                ],
-            }
-        );
-    }
-    return Selecto::QueryMember->bound_source_domain(
+    my $limits =
+      Selecto::TenantLimits->carried( $domain, @options{qw(tenant bound)} );
+    $relation_domain =
+      $relation_domain->_derive_metadata( _tenant_carry => $limits )
+      if @$limits;
+
+    # The target of a two-column root may be tenanted on a column the root is
+    # not limited on. Its rows are still only those that pair by name with rows
+    # of the root, which the context selects under the root's own limits.
+    return Selecto::TenantLimits->bind_source(
         $domain, $relation_domain,
-        label        => "retarget to $target->{path}",
-        tenant       => $options{tenant},
-        chained_site => 1
+        own    => 1,
+        label  => "retarget to $target->{path}",
+        %options,
+        target => 1
     );
 }
 

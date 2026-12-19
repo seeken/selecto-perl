@@ -329,5 +329,80 @@ subtest 'PostgreSQL: healthy guards behave as before' => sub {
     $healthy->('healthy guards');
 };
 
+subtest 'PostgreSQL: a bounded read never ends or changes a raw host transaction' => sub {
+    # The read is the first thing in the transaction, or follows a host write.
+    for my $before (0, 1) {
+        my $name = $before ? 'after a host write' : 'first in the transaction';
+        $reset->();
+        $dbh->do('BEGIN');
+        $insert->(1) if $before;
+        is_deeply(Selecto::BoundedQuery->all($engine, $page)->{rows}, [$before ? [1] : (), [100]], "$name: the read runs");
+        is($dbh->pg_ping, 3, "$name: the host transaction is still open");
+        is(($dbh->selectrow_array('SHOW transaction_read_only'))[0], 'off', "$name: and still writable");
+        $insert->(2);
+        $dbh->do('COMMIT');
+        is_deeply($committed->(), [$before ? 1 : (), 2, 100], "$name: every host write commits");
+    }
+
+    # Reads in a row, with a host write before, between and after them.
+    require Selecto::API::Explorer;
+    my $explorer = Selecto::API::Explorer->new(id => 'items', publication => 'guard', clock => '2026-12-01T00:00:00Z');
+    my %read = (
+        bounded  => sub { scalar @{Selecto::BoundedQuery->all($engine, $page)->{rows}} },
+        all      => sub { scalar @{$engine->all($page)->{rows}} },
+        stream   => sub { my $open = $engine->stream($page); my $count = 0; $count++ while $open->next; $count },
+        explorer => sub {
+            my $answer = $explorer->request($engine, {method => 'POST', path => '/api/v1/selecto/explorer-query',
+                content_type => 'application/json', body => {format => 'selecto.explorer-query', format_version => 1, query => {select => ['id']}}});
+            scalar @{JSON::PP->new->decode($answer->{body})->{data}{rows} // die $answer->{body}};
+        },
+    );
+    for my $begin ('BEGIN', 'begin_work') {
+        for my $name (sort keys %read) {
+            $reset->();
+            $begin eq 'BEGIN' ? $dbh->do('BEGIN') : $dbh->begin_work;
+            my @seen;
+            for my $write (1, 2) {
+                $insert->($write);
+                push @seen, eval { $read{$name}->() } // "$@";
+            }
+            $insert->(3);
+            $begin eq 'BEGIN' ? $dbh->do('COMMIT') : $dbh->commit;
+            is_deeply(\@seen, [2, 3], "$begin, $name: both reads see the writes before them");
+            is_deeply($committed->(), [1, 2, 3, 100], "$begin, $name: every write commits");
+        }
+    }
+
+    # Its own transaction is read only.
+    $reset->();
+    my $native = \&DBD::Pg::db::selectrow_array;
+    my $mode;
+    {
+        no warnings qw(redefine once);
+        local *Selecto::PostgreSQL::execute_query = sub { $mode = ($native->($dbh, 'SHOW transaction_read_only'))[0]; die "seen\n" };
+        eval { $adapter->_bounded_direct_own_query(statement('SELECT 1'), timeout_ms => 1000, dispatch => sub { $adapter->execute_query }) };
+    }
+    is($mode, 'on', 'a read on an idle handle is in a READ ONLY transaction') unless $dbh->can('pg_transaction_status');
+    is($dbh->pg_ping, 1, 'which ends with it');
+
+    # The probe itself fails and cannot say whose transaction is open.
+    $reset->();
+    my $own = $connect->();
+    my $own_engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => $own)));
+    $own->do('BEGIN');
+    $own->do("INSERT INTO $table VALUES (1, 'host 1')");
+    my @sent;
+    {
+        no warnings qw(redefine once);
+        my $do = \&DBD::Pg::db::do;
+        local *DBD::Pg::db::do = sub { push @sent, $_[1]; $do->(@_) };
+        local *DBD::Pg::db::selectrow_array = sub { $native->($_[0], 'SELECT 1/0') };
+        isnt(code_of(sub { Selecto::BoundedQuery->all($own_engine, $page) }), 'ok', 'a failed probe refuses the read');
+    }
+    is_deeply([grep { /ROLLBACK/ } @sent], [], 'it rolls nothing back');
+    ok(!eval { $own->do('COMMIT'); 1 }, 'and a later COMMIT fails instead of reporting success');
+    is_deeply($committed->(), [100], 'with nothing committed');
+};
+
 $dbh->do("DROP TABLE IF EXISTS $table");
 done_testing;

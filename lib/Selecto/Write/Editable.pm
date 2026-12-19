@@ -94,6 +94,7 @@ sub validate_read {
       || $query->grouping_mode ne 'plain'
       || $query->offset_value
       || defined( $query->limit_value ) && $query->limit_value == 0
+      || $query->_quantified_sources
       || grep { @{ $query->{$_} // [] } }
       qw(set_operations ctes lateral_joins json_rowsets array_rowsets members values_sources subqueries function_laterals);
     my $keys = $engine->domain->primary_keys;

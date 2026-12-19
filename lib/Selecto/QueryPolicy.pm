@@ -77,6 +77,7 @@ sub apply {
 
 my %AGGREGATE = map { $_ => 1 } qw(
   count count_field count_distinct sum sum_zero avg min max
+  stddev_samp stddev_pop var_samp var_pop
   true_count false_count true_percentage ratio_of_sums count_bucket grouping dimension_display
 );
 
@@ -156,6 +157,10 @@ sub _portable {
             ? $value
             : [ $kind eq 'ne' ? 'neq' : $kind, $value ] ];
     }
+
+    # The subquery is not a filter of this domain and is not portable data.
+    return [ "compare_$args->[2]", $args->[1], _portable( $args->[0] ) ]
+      if $kind eq 'quantified';
     return [
         $kind,
         map {

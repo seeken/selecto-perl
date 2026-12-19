@@ -4,6 +4,7 @@ use Selecto::DieScope ();
 use 5.034;
 use strict;
 use warnings;
+use Hash::Util::FieldHash qw(fieldhash);
 use Scalar::Util          qw(blessed reftype);
 use Storable              qw(dclone);
 use DateTime::TimeZone    ();
@@ -24,6 +25,23 @@ our $RECURSION_DEPTH_COLUMN = 'selecto_depth';
 sub new {
     my ( $class, %args ) = @_;
     return $class->_build( \%args, 0 );
+}
+
+# The set operations that queries hold. No code modifies them and callers only
+# see copies, so each added operand is checked and copied once and not again by
+# every query built from that one.
+fieldhash my %CHECKED_OPERATION;
+
+sub _checked_operation {
+    my ($given) = @_;
+    my $operation = {
+        operation => "$given->{operation}",
+        all       => $given->{all} ? 1 : 0,
+        query     => $given->{query},
+        ( defined( $given->{domain} ) ? ( domain => $given->{domain} ) : () ),
+    };
+    $CHECKED_OPERATION{$operation} = 1;
+    return $operation;
 }
 
 # $share_library: the applied query library comes from an existing query's own
@@ -60,9 +78,9 @@ sub _build {
         Selecto::Error->throw( 'invalid_query',
             'set operation must be an object' )
           unless ref($operation) eq 'HASH';
+        next if $CHECKED_OPERATION{$operation};
         my @unknown_operation_keys =
-          sort grep { $_ ne 'operation' && $_ ne 'all' && $_ ne 'query' }
-          keys %$operation;
+          sort grep { !/\A(?:operation|all|query|domain)\z/ } keys %$operation;
         Selecto::Error->throw(
             'invalid_query',
             'set operation contains unsupported keys',
@@ -76,11 +94,13 @@ sub _build {
           unless blessed( $operation->{query} )
           && $operation->{query}->isa(__PACKAGE__);
         Selecto::Error->throw( 'invalid_query',
+            'set operation domain must be a Selecto domain' )
+          if defined( $operation->{domain} )
+          && !( blessed( $operation->{domain} )
+            && $operation->{domain}->isa('Selecto::Domain') );
+        Selecto::Error->throw( 'invalid_query',
             'set operation all option must be boolean' )
           if exists( $operation->{all} ) && ref( $operation->{all} );
-        Selecto::Error->throw( 'invalid_query',
-            'portable ALL semantics are available only for UNION' )
-          if $operation->{operation} ne 'union' && $operation->{all};
         Selecto::Error->throw( 'invalid_query',
             'set operands cannot carry outer ordering or pagination',
           )
@@ -153,11 +173,7 @@ sub _build {
         : undef,
         set_operations => [
             map {
-                {
-                    operation => "$_->{operation}",
-                    all       => $_->{all} ? 1 : 0,
-                    query     => $_->{query},
-                }
+                $CHECKED_OPERATION{$_} ? $_ : _checked_operation($_)
             } @$set_operations
         ],
         ctes          => [ map { _clone_cte_spec($_) } @$ctes ],
@@ -188,6 +204,14 @@ sub _build {
     }, $class;
 }
 
+# An expression as given, with its callbacks called, or the field of that name.
+sub _expression {
+    my ( $self, $value ) = @_;
+    return blessed($value) && $value->isa('Selecto::Expression')
+      ? Selecto::Expression->_with_called_sources( $value, $self )
+      : Selecto::Expression->field($value);
+}
+
 sub select {
     my ( $self, @values ) = @_;
     $self->_ensure_pre_set_mutation('select');
@@ -203,12 +227,7 @@ sub select {
       && defined( $values[0][0] )
       && $values[0][0] eq 'raw_sql';
     @values = @{ $values[0] } if @values == 1 && ref( $values[0] ) eq 'ARRAY';
-    my @expressions = map {
-        blessed($_)
-          && $_->isa('Selecto::Expression')
-          ? $_
-          : Selecto::Expression->field($_)
-    } @values;
+    my @expressions = map { $self->_expression($_) } @values;
     return $self->_copy(
         selections => [ @{ $self->{selections} }, @expressions ] );
 }
@@ -267,7 +286,10 @@ sub where {
       unless @expressions == 1
       && blessed( $expressions[0] )
       && $expressions[0]->isa('Selecto::Expression');
-    my $expression = $expressions[0];
+    my $expression =
+      Selecto::Expression->_with_called_sources( $expressions[0], $self );
+    my @nested = Selecto::Expression->quantified_sources($expression);
+    Selecto::QueryBinding->guard_nested( $self, @nested ) if @nested;
     return $self->_copy(
           predicate => defined( $self->{predicate} )
         ? Selecto::Expression->all( $self->{predicate}, $expression )
@@ -298,12 +320,7 @@ sub group_by {
     @fields = @{ $fields[0] } if @fields == 1 && ref( $fields[0] ) eq 'ARRAY';
     return $self->_copy(
         groups => [
-            map {
-                blessed($_)
-                  && $_->isa('Selecto::Expression')
-                  ? $_
-                  : Selecto::Expression->field($_)
-            } @fields
+            map { $self->_expression($_) } @fields
         ],
         grouping_mode => 'plain',
         grouping_sets => undef
@@ -319,12 +336,7 @@ sub group_by_rollup {
       unless @fields;
     return $self->_copy(
         groups => [
-            map {
-                blessed($_)
-                  && $_->isa('Selecto::Expression')
-                  ? $_
-                  : Selecto::Expression->field($_)
-            } @fields
+            map { $self->_expression($_) } @fields
         ],
         grouping_mode => 'rollup',
         grouping_sets => undef
@@ -340,12 +352,7 @@ sub group_by_cube {
       unless @fields;
     return $self->_copy(
         groups => [
-            map {
-                blessed($_)
-                  && $_->isa('Selecto::Expression')
-                  ? $_
-                  : Selecto::Expression->field($_)
-            } @fields
+            map { $self->_expression($_) } @fields
         ],
         grouping_mode => 'cube',
         grouping_sets => undef
@@ -366,11 +373,7 @@ sub group_by_grouping_sets {
     for my $set (@sets) {
         my ( @members, %in_set );
         for my $field (@$set) {
-            my $expression =
-              blessed($field)
-              && $field->isa('Selecto::Expression')
-              ? $field
-              : Selecto::Expression->field($field);
+            my $expression = $self->_expression($field);
             my $key = Selecto::SQL::_expression_key($expression);
             if ( !exists $position{$key} ) {
                 $position{$key} = @groups;
@@ -474,11 +477,7 @@ sub order_by {
     Selecto::Error->throw( 'invalid_query',
         'order direction must be asc or desc' )
       unless $direction eq 'asc' || $direction eq 'desc';
-    my $expression =
-      blessed($field)
-      && $field->isa('Selecto::Expression')
-      ? $field
-      : Selecto::Expression->field($field);
+    my $expression = $self->_expression($field);
     return $self->_copy(
         orders => [ @{ $self->{orders} }, [ $expression, $direction ] ] );
 }
@@ -578,27 +577,40 @@ sub _retarget_spec {
 }
 
 sub union {
-    my ( $self, $query, %opts ) = @_;
-    return $self->_set_operation( 'union', $query, %opts );
+    my ( $self, @operand ) = @_;
+    return $self->_set_operation( 'union', @operand );
 }
 
 sub union_all {
-    my ( $self, $query ) = @_;
-    return $self->_set_operation( 'union', $query, all => 1 );
+    my ( $self, @operand ) = @_;
+    return $self->_set_operation( 'union', @operand, all => 1 );
 }
 
 sub intersect {
-    my ( $self, $query, %opts ) = @_;
-    return $self->_set_operation( 'intersect', $query, %opts );
+    my ( $self, @operand ) = @_;
+    return $self->_set_operation( 'intersect', @operand );
 }
 
 sub except {
-    my ( $self, $query, %opts ) = @_;
-    return $self->_set_operation( 'except', $query, %opts );
+    my ( $self, @operand ) = @_;
+    return $self->_set_operation( 'except', @operand );
 }
 
+# The operand is a query on this query's own domain, or a source of its own:
+# a domain and its query, or a callback returning a configured query.
 sub _set_operation {
-    my ( $self, $operation, $query, %opts ) = @_;
+    my ( $self, $operation, @operand ) = @_;
+    my ( $domain, $query, %opts );
+    if (
+        ref( $operand[0] ) eq 'CODE'
+        || ( blessed( $operand[0] ) && $operand[0]->isa('Selecto::Domain') )
+      )
+    {
+        Selecto::QueryBinding->guard_source( $self, 'ad_hoc_source_forbidden' );
+        ( $domain, $query, %opts ) =
+          $self->_operand_source( "$operation operand", $self, @operand );
+    }
+    else { ( $query, %opts ) = @operand }
     my @unknown = sort grep { $_ ne 'all' } keys %opts;
     Selecto::Error->throw(
         'invalid_query',
@@ -618,22 +630,55 @@ sub _set_operation {
         'set operation all option must be boolean' )
       if exists( $opts{all} ) && ref( $opts{all} );
     Selecto::Error->throw( 'invalid_query',
-        'portable ALL semantics are available only for UNION' )
-      if $operation ne 'union' && $opts{all};
-    Selecto::Error->throw( 'invalid_query',
         'row locks cannot be combined with set operations' )
       if defined( $self->{row_lock} ) || defined( $query->row_lock );
-    Selecto::QueryBinding->compose( $self, $query );
+    Selecto::QueryBinding->compose( $self, $query ) unless defined $domain;
     return $self->_copy(
         set_operations => [
             @{ $self->{set_operations} },
             {
                 operation => $operation,
                 all       => $opts{all} ? 1 : 0,
-                query     => $query
+                query     => $query,
+                ( defined($domain) ? ( domain => $domain ) : () ),
             },
         ]
     );
+}
+
+# Reads the source of a set operand or quantified subquery from the front of
+# @source and returns its governed domain and query, then what is left. $left
+# is the query it joins, when that is known. A strict query cannot become an
+# ad hoc source.
+sub _operand_source {
+    my ( $class, $label, $left, $domain, @source ) = @_;
+    my $query;
+    if ( ref($domain) eq 'CODE' ) {
+        ( $domain, $query ) = _callback_source( $label, $left, $domain );
+    }
+    else { $query = shift @source }
+    _domain_query( $domain, $query, $label );
+    Selecto::QueryBinding->guard_source( $query, 'ad_hoc_source_forbidden' );
+    $domain = Selecto::QueryBinding->source_domain( $left, $domain, $query,
+        $label );
+    return ( $domain, $query, @source );
+}
+
+# Calls back for a configured query and returns its read domain and the query.
+sub _callback_source {
+    my ( $label, $left, $callback ) = @_;
+    my $owner =
+      defined($left) ? Selecto::QueryBinding->owner($left) : undef;
+    $owner->assert_domain_identity if $owner;
+    my $query       = Selecto::DieScope::host( $callback, $owner );
+    my $child_owner = blessed($query) && UNIVERSAL::isa( $query, __PACKAGE__ )
+      ? Selecto::QueryBinding->owner($query)
+      : undef;
+    Selecto::Error->throw( 'invalid_query',
+        "$label callback must return a configured Selecto query" )
+      unless $child_owner;
+    $owner->assert_domain_identity if $owner;
+    return ( $child_owner->read_domain, $query );
 }
 
 sub with_cte {
@@ -644,25 +689,13 @@ sub with_cte {
     $self->_ensure_pre_set_mutation('with_cte');
     return $self->with_member( $name, group => 'ctes' ) unless defined $domain;
     Selecto::QueryBinding->guard_source( $self, 'ad_hoc_source_forbidden' );
-    if ( ref($domain) eq 'CODE' ) {
-        my $owner = Selecto::QueryBinding->owner($self);
-        $owner->assert_domain_identity if $owner;
-        $query = Selecto::DieScope::host($domain, $owner);
-        my $child_owner =
-             blessed($query)
-          && UNIVERSAL::isa( $query, __PACKAGE__ )
-          ? Selecto::QueryBinding->owner($query)
-          : undef;
-        Selecto::Error->throw( 'invalid_query',
-            'CTE callback must return a configured Selecto query' )
-          unless $child_owner;
-        $owner->assert_domain_identity if $owner;
-        $domain = $child_owner->read_domain;
-    }
+    ( $domain, $query ) = _callback_source( 'CTE', $self, $domain )
+      if ref($domain) eq 'CODE';
     _known_options( \%opts, [qw(columns join depends_on)], 'CTE' );
     _source_name( $name, 'CTE' );
     _domain_query( $domain, $query, 'CTE' );
-    $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query );
+    $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
+        "with_cte $name" );
     if ( defined( $opts{join} ) ) { _unique_source_name( $self, $name ) }
     else {
         Selecto::Error->throw( 'invalid_query', "duplicate CTE source $name" )
@@ -717,6 +750,8 @@ sub with_recursive_cte {
     _source_name( $name, 'recursive CTE' );
     _domain_query( $domain, $anchor,    'recursive CTE anchor' );
     _domain_query( $domain, $recursive, 'recursive CTE member' );
+    Selecto::QueryBinding->guard_nested( $self,
+        map { [ $domain, $_, "with_recursive_cte $name" ] } $anchor, $recursive );
     _unique_source_name( $self, $name );
     my $columns = $opts{columns} // _query_columns($anchor);
     _columns( $columns, 'recursive CTE' );
@@ -785,7 +820,8 @@ sub lateral_join {
     _known_options( \%opts, [qw(columns correlations type)], 'lateral join' );
     _source_name( $name, 'lateral alias' );
     _domain_query( $domain, $query, 'lateral query' );
-    $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query );
+    $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
+        "lateral_join $name" );
     _unique_source_name( $self, $name );
     my $columns = $opts{columns} // _query_columns($query);
     _columns( $columns, 'lateral query' );
@@ -796,7 +832,9 @@ sub lateral_join {
     my $correlations = $opts{correlations};
     Selecto::Error->throw( 'invalid_query',
         'lateral correlations must be a non-empty object' )
-      unless ref($correlations) eq 'HASH' && keys %$correlations;
+      if defined($correlations)
+      && !( ref($correlations) eq 'HASH' && keys %$correlations );
+    $correlations //= {};
 
     for my $child ( keys %$correlations ) {
         _source_name( $child,                  'lateral child field' );
@@ -960,7 +998,8 @@ sub subquery_join {
     _source_name( $name, 'subquery alias' );
     _unique_source_name( $self, $name );
     _domain_query( $domain, $query, 'subquery' );
-    $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query );
+    $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
+        "subquery_join $name" );
     my $columns = $options{columns} // _query_columns($query);
     _columns( $columns, 'subquery' );
     require Selecto::Domain::QueryContract;
@@ -1228,10 +1267,7 @@ sub count_query {
     if (@values) {
         $changes{selections} = [
             map {
-                blessed($_)
-                  && $_->isa('Selecto::Expression')
-                  ? $_
-                  : Selecto::Expression->field($_)
+                $self->_expression($_)
             } @values
         ];
     }
@@ -1284,6 +1320,19 @@ sub _nonnegative {
     return int($value);
 }
 
+# The domain, query and call of every quantified subquery of this query. Most
+# have none, and each compilation asks several times; the query is immutable.
+fieldhash my %WITHOUT_QUANTIFIED;
+
+sub _quantified_sources {
+    my ($self) = @_;
+    return if $WITHOUT_QUANTIFIED{$self};
+    my @sources = Selecto::Expression->quantified_sources(
+        [ @{$self}{qw(selections predicate groups orders)} ] );
+    $WITHOUT_QUANTIFIED{$self} = 1 unless @sources;
+    return @sources;
+}
+
 sub _copy {
     my ( $self, %changes ) = @_;
     my %state = (
@@ -1323,6 +1372,9 @@ sub _copy {
         !exists( $changes{applied_query_library} )
           && defined( $self->{applied_query_library} )
       );
+    $WITHOUT_QUANTIFIED{$copy} = 1
+      if $WITHOUT_QUANTIFIED{$self}
+      && !grep { exists $changes{$_} } qw(selections predicate groups orders);
     return Selecto::QueryBinding->inherit( $self, $copy );
 }
 
@@ -1824,9 +1876,18 @@ selections, for computing totals over the same filter.
 C<union>, C<union_all>, C<intersect> and C<except> combine queries.
 Chained operations are evaluated left to right on every dialect, and outer
 ordering and pagination apply to the combined result. Operands may not carry
-their own ordering or pagination. C<INTERSECT ALL> and C<EXCEPT ALL> are not
-offered because the supported databases disagree about them. After a set
-operation, only ordering and pagination may be added.
+their own ordering or pagination. After a set operation, only ordering and
+pagination may be added.
+
+  $orders->union($archive_domain, $archived, all => 1)->order_by('number');
+  $orders->except(sub { $archive_engine->query->select('number') });
+
+An operand on another domain is given as the domain and its query, or as a
+callback that returns a configured query. It is a source like those below:
+compiled on its own domain under its own policy, and refused in strict mode.
+Both operands must select as many columns, of compatible declared types.
+C<< all => 1 >> keeps duplicates; for C<intersect> and C<except> it needs the
+C<set_operations_all> capability. See F<docs/query-features.md>.
 
 =head1 ADVANCED SOURCES
 
@@ -1834,6 +1895,13 @@ Extra row sources are always domain-owned: each receives a domain and a
 query plus an explicit join contract, and callers cannot inject a table name
 or SQL fragment. Source names must be identifiers and unique within a query;
 their columns are addressed as C<name.column>.
+
+In a query limited to a tenant, a source on a domain with a tenant field must
+be limited to the same tenant itself: take its query from an engine with that
+scope, or give a domain with that required predicate. A source without a
+tenant is C<missing_tenant_scope>, one of another tenant
+C<mixed_tenant_scopes>. Members declared by the domain inherit the tenant.
+F<docs/migration.md> shows the change for each call.
 
 =head2 with_cte
 
@@ -1906,7 +1974,9 @@ is added.
       correlations => {equipment_id => 'id'},  # child field => parent field
       type         => 'left');                 # left, inner or cross
 
-A correlated lateral subquery (PostgreSQL).
+A lateral subquery. Without C<correlations> the child reads nothing of the
+parent row and every parent row sees the same child rows. Requires the
+C<lateral_join> capability.
 
 =head2 json_rowset
 
@@ -1954,6 +2024,11 @@ feature fails before any SQL is sent. At the time of writing:
   rollup            yes         yes     yes       no     no
   cube, grouping sets  yes      yes     yes       no     no
   lateral, json     yes         no      no        no     no
+  intersect/except all  yes     yes     no        no     8.0.31 / 10.5
+  date_trunc        yes         yes     no        no     UTC only
+  stddev, variance  yes         yes     no        no     yes
+  compare_any/all   yes         yes     no        no     yes
+  json_exists       yes         yes     yes       no     yes
   array rowsets     yes         no      no        no     no
   for_share         yes         no      no        no     no
 

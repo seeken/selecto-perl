@@ -106,7 +106,7 @@ sub prepare_read {
         next unless ref($e) eq 'Selecto::Expression';
         return ( $query, undef )
           if $e->kind =~
-/\A(?:row_revision_value|count|count_field|count_distinct|sum|sum_zero|avg|min|max|true_count|false_count|true_percentage|ratio_of_sums|dimension_display|aggregate|window)\z/;
+/\A(?:row_revision_value|count|count_field|count_distinct|sum|sum_zero|avg|min|max|stddev_samp|stddev_pop|var_samp|var_pop|true_count|false_count|true_percentage|ratio_of_sums|dimension_display|aggregate|window)\z/;
         push @scan, map { ref($_) eq 'ARRAY' ? @$_ : $_ } @{ $e->arguments };
     }
     # Revision admission and the eventual read must share one resolved date.

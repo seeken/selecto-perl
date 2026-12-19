@@ -72,6 +72,9 @@ sub _prepare_operation {
     require Selecto::QueryPolicy;
     $query =
       Selecto::QueryPolicy->apply( $engine->read_domain, $query, $limits );
+    Selecto::Error->throw( 'unsupported_feature',
+        'quantified subqueries are unavailable for bounded results' )
+      if $query->_quantified_sources;
     Selecto::OperationBudget->new( limits => $limits, code => 'invalid_query' )
       ->check_tree(
         $query,
@@ -157,7 +160,11 @@ sub _prepare_operation {
                 push @collections,
                   [
                     scalar(@select), $cap,
-                    ( defined($json_budget) ? (1) : () )
+                    (
+                        $options->{values} ? ( defined($json_budget) ? 1 : 0, 1 )
+                        : defined($json_budget) ? (1)
+                        :                         ()
+                    )
                   ];
             }
         }
@@ -558,7 +565,7 @@ sub admit_row {
 
     # Raw JSON must fit before decoding, even for custom host cache entries.
     for my $column ( @{ $collections // [] } ) {
-        my ( $index, $cap, $json_guard ) = @$column;
+        my ( $index, $cap, $json_guard, $values ) = @$column;
         my $value = $row->[$index];
         if ( defined($value) && !ref($value) ) {
             $limits->check_bytes(
@@ -575,11 +582,13 @@ sub admit_row {
               if $@;
         }
         Selecto::Error->throw( 'invalid_result', 'Invalid child collection' )
-          unless ref($value) eq 'ARRAY' && !grep { ref($_) ne 'HASH' } @$value;
+          unless ref($value) eq 'ARRAY'
+          && ( $values || !grep { ref($_) ne 'HASH' } @$value );
         Selecto::Error->throw( 'result_limit_exceeded',
             'Child projection exceeds its preaggregation budget' )
           if $json_guard
           && @$value == 1
+          && ref( $value->[0] ) eq 'HASH'
           && exists( $value->[0]{__selecto_nested_byte_overflow} );
         Selecto::Error->throw( 'result_limit_exceeded',
             'Child collection exceeds its resource limit' )

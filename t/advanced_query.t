@@ -45,18 +45,23 @@ for my $case (
     is_deeply($statement->params, [10, 20], "$keyword retains operand parameter order");
 }
 
-eval { $open->except($closed, all => 1) };
-is($@->code, 'invalid_query', 'non-portable EXCEPT ALL fails before SQL compilation');
+like($engine->compile($open->except($closed, all => 1))->sql, qr/ EXCEPT ALL /,
+    'EXCEPT ALL compiles where the adapter has it');
+eval {
+    Selecto::SQLite->new(dbh => TestSelecto::DBH->new)
+        ->compile(TestSelecto::orders_domain(), $open->except($closed, all => 1));
+};
+is($@->code, 'unsupported_feature', 'SQLite refuses EXCEPT ALL before any SQL is sent');
 
 eval { $open->union($closed, raw => 1) };
 is($@->code, 'invalid_query', 'unknown set-operation options fail closed');
 
 eval {
     Selecto::Query->new(set_operations => [{
-        operation => 'except', all => 1, query => $closed,
+        operation => 'except', query => $closed, domain => {name => 'orders'},
     }]);
 };
-is($@->code, 'invalid_query', 'direct query construction cannot bypass portable set semantics');
+is($@->code, 'invalid_query', 'direct query construction needs a real operand domain');
 
 eval {
     Selecto::Query->new(set_operations => [{

@@ -395,6 +395,7 @@ t/sqlite_fts_external.integration.t
 t/sqlite_projection_fts.integration.t
 t/sqlite_prefix_fts.integration.t
 lib/Selecto/Tenant/Context.pm
+lib/Selecto/TenantLimits.pm
 t/sqlite_query_safety.t
 t/sqlite_required_boolean.integration.t
 lib/Selecto/Domain/Schema.pm
@@ -674,3 +675,15 @@ t/rule_test_operand_identity.t
 t/api_spa_rollup.t
 t/api_spa_rollup_additive_preference.t
 t/api_spa_too_many_groups.t
+t/query_features.t
+t/query_features_live.t
+t/query_features_catalog_live.t
+t/nested_tenant_boundary.t
+t/nested_tenant_random.t
+t/nested_tenant_table.t
+t/undeclared_tenant_root.t
+t/tenant_limits.t
+t/migration_nested_tenants.t
+t/tenant_key_names.t
+t/tenant_same_names.t
+docs/query-features.md

@@ -1,6 +1,126 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - BREAKING: inside a query limited to a tenant, a query nested on a domain
+      with a tenant_field is no longer given that tenant. It must name the
+      tenant itself, or it is refused with missing_tenant_scope before any
+      SQL is sent. Affected calls: with_cte, with_recursive_cte,
+      subquery_join and lateral_join. There is no option for the old
+      behaviour. Members and associations declared in the domain still get
+      the tenant.
+
+          # before
+          $engine->query->with_cte('t', $orders, $sums, join => $on);
+          # after
+          my $orders7 = $orders->with_required_predicate(
+              Selecto::Expression->eq('tenant_id', 7));
+          $engine->query->with_cte('t', $orders7, $sums, join => $on);
+
+      with_required_predicate replaces a predicate that the domain already
+      has. For such a domain take the nested query from an engine with the
+      tenant, scope => {tenant => 7}, or pass
+      all($orders->required_predicate, $tenant_is_7).
+
+      A nested query of another tenant, or of more than the outer one, is
+      refused with mixed_tenant_scopes; it used to be narrowed. Each call has
+      a before and after in docs/migration.md, "Nested queries name their
+      tenant".
+    - BREAKING: a domain with a required predicate (with_required_predicate or
+      required_filters) and no tenant_field can no longer read a relation that
+      declares a tenant_field, by a join, exists, a related read, a member, a
+      retarget or a set operand. It is refused with missing_tenant_scope. The
+      predicate limited the domain's own rows only, and the relation's rows of
+      every tenant were read. Any predicate counts, status = 'active' as well
+      as tenant_id = 7: which column names the tenant is not guessed.
+
+          # before
+          $people->with_required_predicate($tenant_is_7);
+          # after
+          $people->with_tenant_field('tenant_id')
+              ->with_required_predicate($tenant_is_7);
+
+      Or give the engine scope => {tenant => 7}. Reads that stay on the root or
+      on shared tables, and writes, are unchanged. docs/migration.md, "A limited
+      domain declares its tenant", has tested examples and a search for
+      affected domains. "What 0.6.0 refuses to read", there, lists every
+      refusal of this release with its fix.
+    - Security: a query limited to a tenant only by a required predicate,
+      required_filters or a tenant filter did not limit a nested query on a
+      table without a tenant field that reaches a tenant-scoped relation. The
+      nested query read every tenant. The relation is now limited or refused.
+    - BREAKING: where a query is nested in a limited one, or reaches a
+      tenant-scoped relation past a table without a tenant field, the limits on
+      the tenant field must be eq or in. A range, <>, NOT, an OR or a test for
+      NULL on it is refused with missing_tenant_scope, also beside a list: it
+      used to be skipped. Where the eq and in conditions, and the engine's
+      tenant, leave one tenant, that is the limit, and other conditions on the
+      field are no reason to refuse. Limits that leave no tenant (eq 7 and
+      eq 8) are refused there too; they gave no rows.
+
+          # before
+          $orders->with_required_predicate($tenant_between_7_and_7);
+          # after
+          $orders->with_required_predicate(
+              Selecto::Expression->eq('tenant_id', 7));
+    - Security: where a domain has two tenant columns (tenant_field and the
+      field of writes.scope.tenant) and a query is limited on both, a nested
+      query on a table with both columns must be limited on each. A limit on
+      one was enough before. A relation is still limited on the one tenant
+      field that it declares. The columns pair by the role they are declared
+      in, not by name; domains that give one name different roles cannot be
+      nested in each other.
+    - A nested query or set operand of a query limited to a tenant is refused
+      where its domain, or a relation it reaches, declares no tenant and has a
+      field with the name of the limited one. It used to read every row.
+      Declare the tenant_field of that table; if the field is something else,
+      declare the one that is, or leave the field out of a shared table. The
+      same holds for the name of a limited writes.scope.tenant field: leave
+      it out, or declare it as writes.scope.tenant of the nested domain. A
+      primary key of that name does not count: the table is read as before.
+    - A domain that declares only writes.scope.tenant needs its tenant limited
+      when it is nested in a limited query or is a set operand of one. Its own
+      reads are unchanged.
+    - A read limited with require_tenant_filter or a read context, on a domain
+      that declares no tenant_field, refuses every tenant-scoped relation it
+      joins or nests: which column names the tenant is never guessed. Declare
+      the tenant_field, or give the engine the tenant.
+    - A query on a domain bound with with_required_predicate may be nested
+      under require_tenant_filter or a read context of the same tenant.
+    - Security: a RIGHT or FULL join to a tenant-scoped relation kept unmatched
+      rows of every tenant when the root's required predicate on the tenant
+      was not a plain list. A predicate whose conditions on the tenant name no
+      other column now applies to them as it is, so one that admits a tenant or
+      NULL keeps the rows without a tenant too. BREAKING: a RIGHT or FULL join
+      is refused with missing_tenant_scope where such a condition names another
+      column (tenant_id = 7 OR pub = 1) or the predicate names no tenant
+      (pub = 1), also without a nested query. Give the engine the tenant, or
+      add eq on it to the predicate; both leave out public rows of other
+      tenants. LEFT and INNER joins are unchanged.
+    - PostgreSQL: a bounded read inside a transaction that the host opened
+      with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
+      longer rolls the host's transaction back.
+    - A set operand with a CTE of its own is valid SQL as the second operand,
+      and the CTE of the first operand no longer replaces a table of the same
+      name that the second one reads.
+    - A nested query from an engine of the same tenant is accepted when its
+      domain names the tenant field differently or has none. It used to be
+      refused with mixed_tenant_scopes.
+    - Set operations accept an operand on another domain,
+      union($domain, $query) or union(sub { $engine->query... }), also for
+      union_all, intersect and except, and INTERSECT ALL and EXCEPT ALL with
+      all => 1 where the database has them.
+    - New expressions: date_trunc; stddev_samp, stddev_pop, var_samp, var_pop
+      (stddev and variance are the sample forms), also as window functions;
+      compare_any and compare_all; json_exists; related_values; and the
+      helpers coalesce, nullif, case, cast, json_text, add, subtract,
+      multiply and divide over the value AST. The helpers keep text as it is:
+      literal('00701') is not the number 701, which the AST of value still
+      reads unless it names the type. lateral_join no longer requires
+      correlations. See docs/query-features.md.
+    - A correlated lateral join of a query with set operations is refused with
+      invalid_query. It used to compile only the first operand and drop the
+      others. Use one lateral join for each operand, and the set operation on
+      the outer queries.
     - SPA aggregate rollups now prefer the single-query additive in-memory
       rollup path over native GROUP BY ROLLUP when every requested aggregate is
       additive (count, sum, min, max, true_count, false_count) and the adapter

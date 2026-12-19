@@ -10,6 +10,13 @@ use Cpanel::JSON::XS         ();
 use JSON::PP                 ();
 our $_CONSTRUCTION_LIMITS;
 
+# Set once a quantified comparison was given a callback to call later.
+our $_CALLBACKS = 0;
+
+# What the subquery of a quantified comparison holds besides expressions.
+my @OPERAND_CLASSES =
+  qw(Selecto::Query Selecto::Domain Selecto::Domain::Association);
+
 sub new {
     my ( $class, $kind, @arguments ) = @_;
     Selecto::Error->throw(
@@ -31,7 +38,10 @@ sub new {
     my ( $bytes, $nodes, $depth ) = $budget->check_composed_tree(
         \@arguments,
         label           => 'expression arguments',
-        allowed_classes => ['Selecto::Expression']
+        allowed_classes => [
+            'Selecto::Expression',
+            ( $kind eq 'quantified' ? @OPERAND_CLASSES : () )
+        ]
     );
     if ( $kind eq 'literal' ) {
 
@@ -160,6 +170,32 @@ sub max {
     return $class->new( 'max', $class->_operand($field) );
 }
 
+# Sample and population statistics. The short names are the sample forms, and
+# adapters emit the explicit _SAMP/_POP names: MySQL's bare STDDEV is the
+# population form, PostgreSQL's the sample form.
+sub stddev_samp {
+    my ( $class, $field ) = @_;
+    return $class->new( 'stddev_samp', $class->_operand($field) );
+}
+
+sub stddev_pop {
+    my ( $class, $field ) = @_;
+    return $class->new( 'stddev_pop', $class->_operand($field) );
+}
+
+sub var_samp {
+    my ( $class, $field ) = @_;
+    return $class->new( 'var_samp', $class->_operand($field) );
+}
+
+sub var_pop {
+    my ( $class, $field ) = @_;
+    return $class->new( 'var_pop', $class->_operand($field) );
+}
+
+sub stddev   { my ( $class, $field ) = @_; return $class->stddev_samp($field); }
+sub variance { my ( $class, $field ) = @_; return $class->var_samp($field); }
+
 sub true_count {
     my ( $class, $field ) = @_;
     return $class->new( 'true_count', $class->_operand($field) );
@@ -194,10 +230,13 @@ sub window {
     my ( $class, $function, $arguments, %over ) = @_;
     _known_options( \%over, [qw(partition_by order_by frame)], 'window' );
     $function = defined($function) ? lc("$function") : '';
+    $function = { stddev => 'stddev_samp', variance => 'var_samp' }->{$function}
+      // $function;
     $arguments //= [];
     $arguments = [$arguments] unless ref($arguments) eq 'ARRAY';
     my %field_arguments = map { $_ => 1 } qw(
       sum avg min max count first_value last_value nth_value lag lead
+      stddev_samp stddev_pop var_samp var_pop
     );
     my @arguments = map {
         my $index = $_;
@@ -291,7 +330,7 @@ sub related_collection {
     my ( $class, $association, $fields, %options ) = @_;
     _known_options(
         \%options,
-        [qw(filters order_by limit after aggregate)],
+        [qw(filters order_by limit after aggregate values)],
         'related collection'
     );
     Selecto::Error->throw( 'invalid_query',
@@ -419,12 +458,17 @@ sub related_collection {
           && !defined($limit)
           && !defined($after);
     }
+    my $values = $options{values} ? 1 : 0;
+    Selecto::Error->throw( 'invalid_query',
+        'related values require one scalar child field' )
+      if $values && ( @fields != 1 || ref( $fields[0] ) || defined($aggregate) );
     return
          @filters
       || @orders
       || defined($limit)
       || defined($after)
       || defined($aggregate)
+      || $values
       ? $class->new(
         'related_collection',
         "$association",
@@ -435,6 +479,7 @@ sub related_collection {
             ( defined($limit)     ? ( limit     => $limit )     : () ),
             ( defined($after)     ? ( after     => $after )     : () ),
             ( defined($aggregate) ? ( aggregate => $aggregate ) : () ),
+            ( $values             ? ( values    => 1 )          : () ),
         }
       )
       : $class->new( 'related_collection', "$association", \@fields );
@@ -450,6 +495,16 @@ sub related_count {
     my ( $class, $association, $field, %options ) = @_;
     return $class->related_collection( $association, [$field], %options,
         aggregate => 'count' );
+}
+
+# One list of scalars per parent row, instead of related_collection's list of
+# records.
+sub related_values {
+    my ( $class, $association, $field, %options ) = @_;
+    _known_options( \%options, [qw(filters order_by limit after)],
+        'related values' );
+    return $class->related_collection( $association, [$field], %options,
+        values => 1 );
 }
 
 sub text_search {
@@ -503,15 +558,34 @@ sub count_bucket {
 sub datetime_format {
     my ( $class, $field, $format, %options ) = @_;
     _known_options( \%options, [qw(timezone)], 'datetime format' );
-    my $timezone = $options{timezone};
-    if ( defined $timezone ) {
-        require DateTime::TimeZone;
-        Selecto::Error->throw( 'invalid_query',
-            'timezone must be a valid IANA timezone name' )
-          if ref($timezone) || !DateTime::TimeZone->is_valid_name("$timezone");
-    }
+    my $timezone = _timezone( $options{timezone} );
     return $class->new( 'datetime_format', $class->_operand($field),
-        "$format", ( defined($timezone) ? "$timezone" : () ) );
+        "$format", ( defined($timezone) ? $timezone : () ) );
+}
+
+my %TRUNC_UNIT =
+  map { $_ => 1 } qw(second minute hour day week month quarter year);
+
+# The start of the period holding a date or time, as a timestamp.
+sub date_trunc {
+    my ( $class, $unit, $value, %options ) = @_;
+    _known_options( \%options, [qw(timezone)], 'date_trunc' );
+    Selecto::Error->throw( 'invalid_query',
+        'date_trunc unit must be one of ' . join( ', ', sort keys %TRUNC_UNIT )
+    ) unless defined($unit) && !ref($unit) && $TRUNC_UNIT{$unit};
+    my $timezone = _timezone( $options{timezone} );
+    return $class->new( 'date_trunc', $class->_operand($value),
+        "$unit", ( defined($timezone) ? $timezone : () ) );
+}
+
+sub _timezone {
+    my ($timezone) = @_;
+    return undef unless defined $timezone;
+    require DateTime::TimeZone;
+    Selecto::Error->throw( 'invalid_query',
+        'timezone must be a valid IANA timezone name' )
+      if ref($timezone) || !DateTime::TimeZone->is_valid_name("$timezone");
+    return "$timezone";
 }
 
 sub date_shortcut {
@@ -547,6 +621,145 @@ sub value {
     );
     return $class->new( 'value',
         Selecto::ValueExpression->parse( $ast, %options ) );
+}
+
+# Typed helpers for the value AST. An operand is a field path, a field or
+# literal expression, another value expression, or a value AST.
+sub coalesce {
+    my ( $class, @values ) = @_;
+    return $class->_value_of(
+        [ 'coalesce', map { $class->_value_node($_) } @values ] );
+}
+
+# The value AST has no nullif; a CASE without ELSE yields the same NULL. The
+# comparison must be a filter, so both sides are fields or a literal.
+sub nullif {
+    my ( $class, $value, $other ) = @_;
+    my ( $left, $right ) = map { $class->_value_node($_) } ( $value, $other );
+    Selecto::Error->throw( 'invalid_value_expression',
+        'nullif compares a field with a field or a literal' )
+      unless $left->[0] eq 'field'
+      && ( $right->[0] eq 'field' || $right->[0] eq 'literal' );
+
+    # Nothing equals NULL, so NULLIF(x, NULL) is x.
+    return $class->_value_of($left)
+      if $right->[0] eq 'literal' && !defined $right->[1];
+    my $field     = $left->[1];
+    my $different = [ 'ne', $field, $right->[1] ];
+    $different =
+      [ 'or', [ 'ne', $field, $right ], [ 'is_null', $right->[1] ] ]
+      if $right->[0] eq 'field';
+    return $class->_value_of( [ 'case', [ $different, $left ] ] );
+}
+
+# case([$when, $then], ..., else => $value)
+sub case {
+    my ( $class, @branches ) = @_;
+    my @else;
+    if ( @branches >= 2 && !ref( $branches[-2] ) && $branches[-2] eq 'else' ) {
+        @else = ( [ 'else', $class->_value_node( $branches[-1] ) ] );
+        splice @branches, -2;
+    }
+    Selecto::Error->throw( 'invalid_value_expression',
+        'case requires [condition, value] pairs and an optional else value' )
+      if !@branches || grep { ref($_) ne 'ARRAY' || @$_ != 2 } @branches;
+    return $class->_value_of(
+        [
+            'case',
+            (
+                map {
+                    [ _filter_node( $_->[0] ), $class->_value_node( $_->[1] ) ]
+                } @branches
+            ),
+            @else
+        ]
+    );
+}
+
+sub cast {
+    my ( $class, $value, $type ) = @_;
+    return $class->_value_of( [ 'cast', $class->_value_node($value), $type ] );
+}
+
+sub json_text {
+    my ( $class, $field, $path ) = @_;
+    return $class->_value_of( [ 'json_text', _field_path($field), $path ] );
+}
+
+sub add      { return shift->_arithmetic( 'add',      @_ ); }
+sub subtract { return shift->_arithmetic( 'subtract', @_ ); }
+sub multiply { return shift->_arithmetic( 'multiply', @_ ); }
+sub divide   { return shift->_arithmetic( 'divide',   @_ ); }
+
+sub _arithmetic {
+    my ( $class, $operator, @operands ) = @_;
+    return $class->_value_of(
+        [ $operator, map { $class->_value_node($_) } @operands ] );
+}
+
+sub _value_of {
+    my ( $class, $ast ) = @_;
+    return $class->value( $ast, allow_unsettled => 1 );
+}
+
+sub _value_node {
+    my ( $class, $value ) = @_;
+    return $value if ref($value) eq 'ARRAY';
+    if ( blessed($value) && $value->isa(__PACKAGE__) ) {
+        return [ 'field', $value->arguments->[0] ] if $value->kind eq 'field';
+        if ( $value->kind eq 'literal' ) {
+            require Selecto::ValueExpression;
+            return Selecto::ValueExpression->host_literal(
+                $value->arguments->[0] );
+        }
+        return $value->arguments->[0] if $value->kind eq 'value';
+    }
+    Selecto::Error->throw( 'invalid_value_expression',
+        'a value operand must be a field, a literal or a value expression' )
+      if !defined($value) || ref($value);
+    return [ 'field', "$value" ];
+}
+
+sub _field_path {
+    my ($field) = @_;
+    return $field->arguments->[0]
+      if blessed($field)
+      && $field->isa(__PACKAGE__)
+      && $field->kind eq 'field';
+    return $field;
+}
+
+# The portable filter AST of a CASE condition, which may be given as that AST
+# or as one of the predicates the AST can say.
+sub _filter_node {
+    my ($condition) = @_;
+    return $condition unless blessed($condition) && $condition->isa(__PACKAGE__);
+    my ( $kind, $arguments ) = ( $condition->kind, $condition->arguments );
+    return [ $kind, map { _filter_node($_) } @{ $arguments->[0] } ]
+      if $kind eq 'and' || $kind eq 'or';
+    return [ $kind, _filter_node( $arguments->[0] ) ] if $kind eq 'not';
+    return [
+        $kind, $arguments->[0],
+        ( @$arguments > 1 ? _filter_node( $arguments->[1] ) : () )
+      ]
+      if $kind eq 'exists';
+    Selecto::Error->throw( 'invalid_value_expression',
+        "case conditions cannot use $kind" )
+      unless $kind =~
+/\A(?:eq|ne|gt|gte|lt|lte|between|in|on|is_null|not_null|json_contains|array_contains|array_contained|array_overlap|(?:starts_with|text_contains|ends_with)(?:_ci)?)\z/
+      && $arguments->[0]->kind eq 'field';
+    my ( $field, @operands ) = @$arguments;
+    return [
+        $kind,
+        $field->arguments->[0],
+        map {
+                !( blessed($_) && $_->isa(__PACKAGE__) ) ? $_
+              : $_->kind eq 'literal' ? $_->arguments->[0]
+              : $_->kind eq 'field'   ? [ 'field', $_->arguments->[0] ]
+              : Selecto::Error->throw( 'invalid_value_expression',
+                'case conditions compare fields and literals' )
+        } @operands
+    ];
 }
 
 sub is_null {
@@ -692,6 +905,125 @@ sub json_contains {
       || ref($document) eq 'ARRAY'
       || JSON::PP::is_bool($document);
     return $class->new( 'json_contains', $class->_operand($field), $document );
+}
+
+# True when the JSON path exists, also when its value is JSON null. Segments
+# follow the rules of the json_text value expression.
+sub json_exists {
+    my ( $class, $field, $path ) = @_;
+    require Selecto::ValueExpression;
+    my ( undef, $name, $segments ) = @{
+        Selecto::ValueExpression->parse(
+            [ 'json_text', _field_path($field), $path ]
+        )
+    };
+    return $class->new( 'json_exists', $class->field($name), $segments );
+}
+
+# Comparison with any or all rows of an uncorrelated one-column subquery:
+# compare_any($operator, $left, $domain, $query), or a callback returning a
+# configured query in place of ($domain, $query).
+sub compare_any {
+    my ( $class, @arguments ) = @_;
+    return $class->_quantified( 'any', @arguments );
+}
+
+sub compare_all {
+    my ( $class, @arguments ) = @_;
+    return $class->_quantified( 'all', @arguments );
+}
+
+sub _quantified {
+    my ( $class, $quantifier, $operator, $left, @source ) = @_;
+    Selecto::Error->throw( 'invalid_query',
+        'quantified comparison operator must be eq, ne, gt, gte, lt, or lte' )
+      unless defined($operator)
+      && !ref($operator)
+      && $operator =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/;
+    require Selecto::Query;
+
+    # A callback is called by the method of the query that takes the expression
+    # (where, select, group_by, order_by), with the engine of that query.
+    if ( @source == 1 && ref( $source[0] ) eq 'CODE' ) {
+        my $pending = $class->new(
+            'quantified', $class->_operand($left),
+            "$operator",  $quantifier, {}
+        );
+        $pending->{arguments}[3]{callback} = $source[0];
+        $_CALLBACKS = 1;
+        return $pending;
+    }
+    my ( $domain, $query ) =
+      Selecto::Query->_operand_source( "compare_$quantifier", undef, @source );
+    Selecto::Error->throw( 'invalid_query',
+        'quantified subquery must select exactly one column' )
+      unless @{ $query->selections } == 1;
+    return $class->new(
+        'quantified', $class->_operand($left),
+        "$operator",  $quantifier,
+        { domain => $domain, query => $query }
+    );
+}
+
+# An expression with the callbacks of its quantified comparisons called for $query.
+sub _with_called_sources {
+    my ( $class, $value, $query ) = @_;
+    return $value
+      unless $_CALLBACKS
+      && grep { !defined $_->[0] } $class->quantified_sources($value);
+    return $class->_call_sources( $value, $query );
+}
+
+sub _call_sources {
+    my ( $class, $value, $query ) = @_;
+    if ( ref($value) eq 'ARRAY' ) {
+        return [ map { $class->_call_sources( $_, $query ) } @$value ];
+    }
+    if ( ref($value) eq 'HASH' ) {
+        return { map { ( $_ => $class->_call_sources( $value->{$_}, $query ) ) }
+              keys %$value };
+    }
+    return $value unless blessed($value) && $value->isa(__PACKAGE__);
+    my ( $kind, @arguments ) = ( $value->{kind}, @{ $value->{arguments} } );
+    return $value if $kind eq 'field' || $kind eq 'literal';
+    my $called;
+    if ( $kind eq 'quantified' && $arguments[3]{callback} ) {
+        my ( $domain, $source ) =
+          Selecto::Query->_operand_source( "compare_$arguments[2]", $query,
+            $arguments[3]{callback} );
+        $called = $class->_quantified( @arguments[ 2, 1, 0 ], $domain, $source );
+    }
+    else {
+        $called = $class->new( $kind,
+            map { $class->_call_sources( $_, $query ) } @arguments );
+    }
+    return defined( $value->{alias_name} )
+      ? $called->as( $value->{alias_name} )
+      : $called;
+}
+
+# The domain, query and call of every quantified subquery in an expression tree.
+sub quantified_sources {
+    my ( $class, $value ) = @_;
+    my @sources;
+    my @pending = ($value);
+    while (@pending) {
+        my $node = pop @pending;
+        my $type = ref($node) or next;
+        if ( $type eq 'ARRAY' ) { push @pending, grep { ref } @$node }
+        elsif ( $type eq 'HASH' ) { push @pending, values %$node }
+        elsif ( $type eq __PACKAGE__ || blessed($node) && $node->isa(__PACKAGE__) )
+        {
+            my $kind = $node->{kind};
+            next if $kind eq 'field' || $kind eq 'literal';
+            my $arguments = $node->{arguments};
+            push @sources,
+              [ @{ $arguments->[3] }{qw(domain query)}, "compare_$arguments->[2]" ]
+              if $kind eq 'quantified';
+            push @pending, @$arguments;
+        }
+    }
+    return @sources;
 }
 
 sub all {
@@ -1009,6 +1341,12 @@ sub association_references {
 # its target. A relation with no exposed fields is unavailable to the public.
 sub validate_references {
     my ( $class, $domain, $value, %options ) = @_;
+
+    # A subquery reads a domain of its own, which the caller's field checks
+    # say nothing about.
+    Selecto::Error->throw( 'invalid_query',
+        'filter contains an unavailable field or association' )
+      if $options{public} && $class->quantified_sources($value);
     my $ok = eval {
         my @paths  = $class->association_references($value);
         my @fields = $class->field_references($value);
@@ -1088,12 +1426,18 @@ sub _known_options {
 
 sub as {
     my ( $self, $name ) = @_;
+    if ( $self->{kind} eq 'quantified' && $self->{arguments}[3]{callback} ) {
+        return bless { %$self, alias_name => "$name" }, ref($self);
+    }
     my ( $bytes, $nodes, $depth ) =
       Selecto::OperationBudget->new( code => 'invalid_query' )
       ->check_composed_tree(
         $self,
         label           => 'expression alias',
-        allowed_classes => ['Selecto::Expression']
+        allowed_classes => [
+            'Selecto::Expression',
+            ( $self->{kind} eq 'quantified' ? @OPERAND_CLASSES : () )
+        ]
       );
     my $copy = bless {
         kind       => $self->{kind},
@@ -1307,6 +1651,12 @@ prefixed inner fields from C<field_references>.
 Percentage of true values among non-null booleans; null for an empty or
 all-null group.
 
+=item C<stddev_samp($field)>, C<stddev_pop>, C<var_samp>, C<var_pop>
+
+Sample and population standard deviation and variance. C<stddev> and
+C<variance> are the sample forms, which are null for fewer than two values.
+Requires the C<statistical_aggregates> capability.
+
 =item C<grouping(@expressions)>
 
 The SQL C<GROUPING()> marker for rollup queries; see
@@ -1326,7 +1676,8 @@ C<row_number>, C<rank>, C<dense_rank>, C<window_sum>, C<window_avg>,
 C<lag($field, $offset, $default, %over)> and C<lead(...)> are shortcuts for
 C<< window($function, \@arguments, %over) >>, which accepts the allowlisted
 functions C<row_number rank dense_rank percent_rank cume_dist ntile lag lead
-first_value last_value nth_value count sum avg min max>. Frames take
+first_value last_value nth_value count sum avg min max stddev_samp stddev_pop
+var_samp var_pop>. Frames take
 C<type> (C<rows>, C<range> or C<groups>) and C<start>/C<end> boundaries:
 C<unbounded_preceding>, C<current_row>, C<unbounded_following>,
 C<< {preceding => N} >> or C<< {following => N} >>. Requires the
@@ -1354,6 +1705,10 @@ parent without children has C<[]>; see L<Selecto::CollectionValues>.
 
   # {columns => ['id', 'lines'],
   #  rows => [[101, [{sku => 'PALLET-48', quantity => 2}, ...]], [102, []]]}
+
+C<< related_values($association, $field, %options) >> gives one list of plain
+values per parent, C<['PALLET-48', ...]>, from one scalar child field. Its
+options, limits, decoding and empty list are those of C<related_collection>.
 
 =head2 trim, structured_compare, related_rows
 
@@ -1388,6 +1743,19 @@ DuckDB implement these; other adapters fail closed. The instant formats
 C<timezone_offset>) read a C<utc_datetime> column declared
 C<< storage => 'naive_utc' >> as C<(column AT TIME ZONE 'UTC')>, with or
 without L<Selecto::Query/use_timezone>.
+
+=head2 date_trunc
+
+  Selecto::Expression->date_trunc('month', 'ordered_at')
+  Selecto::Expression->date_trunc('day', 'ordered_at', timezone => 'America/Denver')
+
+The start of the C<second>, C<minute>, C<hour>, C<day>, C<week> (from
+Monday), C<month>, C<quarter> or C<year> holding a field's value: a timestamp,
+not text, for C<select>, C<group_by>, C<order_by> and filters. An instant
+(C<utc_datetime>, C<epoch_datetime>) is truncated in C<timezone>, else in the
+zone of the read, and stays an instant; a literal compared with it is read in
+the same zone. Naive timestamps and dates take no C<timezone>. Requires the
+C<date_trunc> capability.
 
 =head2 on
 
@@ -1472,6 +1840,51 @@ JSON containment with an object, array, string, number, Boolean or JSON null
 A computed value from the closed AST in L<Selecto::ValueExpression>,
 type-checked against the engine's domain. Requires the C<value_expressions>
 capability (PostgreSQL, DuckDB).
+
+=head2 coalesce, nullif, case, cast, json_text, add, subtract, multiply, divide
+
+  Selecto::Expression->coalesce('nickname', 'name')
+  Selecto::Expression->nullif('code', Selecto::Expression->literal(''))
+  Selecto::Expression->case(
+      [Selecto::Expression->gt('total', 100), Selecto::Expression->literal('large')],
+      else => Selecto::Expression->literal('small'))
+  Selecto::Expression->cast('id', 'string')
+  Selecto::Expression->json_text('document', ['address', 'city'])
+  Selecto::Expression->multiply('price', 'quantity')
+
+These build the same AST as C<value>. A string operand is a field path; give
+text as a C<literal>. Operands may be other value expressions, and C<case>
+conditions are predicates or filter ASTs. C<nullif> compares a field with a
+field or a literal.
+
+The text of a C<literal> stays as it is, C<'00701'> too. It is read as a number
+only beside operands that are numbers, and in arithmetic. An AST names its type:
+C<['literal', '00701', 'string']>.
+
+=head2 json_exists
+
+  Selecto::Expression->json_exists('document', ['address', 'city'])
+
+True when the path exists in a JSON field, also when its value is JSON null.
+Segments follow the rules of C<json_text>; a number is an array index or an
+object key. Requires the C<json_exists> capability.
+
+=head2 compare_any, compare_all
+
+  Selecto::Expression->compare_all('gt', 'total', $domain, $query)
+  Selecto::Expression->compare_any('eq', 'id', sub {
+      my ($engine) = @_;
+      $engine->with_scope(tenant => $tenant)->query->select('id');
+  })
+
+Compares a value (C<eq>, C<ne>, C<gt>, C<gte>, C<lt>, C<lte>) with the rows of
+an uncorrelated subquery that selects one column. C<compare_all> is true and
+C<compare_any> false for no rows, and a null among the rows follows SQL. The
+subquery is a source of its own, governed as in
+L<Selecto::Query/SET OPERATIONS>. A callback is called when C<where>, C<select>, C<group_by> or C<order_by>
+adds the comparison to a query, with the engine of that query (C<undef> when it has
+none). Requires the C<quantified_comparison>
+capability.
 
 =head2 dimension_display
 

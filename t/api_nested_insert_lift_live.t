@@ -13,6 +13,7 @@ use NestedLiftCases ();
 plan skip_all => 'API PostgreSQL database is not configured'
   unless TestPostgreSQL->configured;
 my $dbh = TestPostgreSQL->connect;
+$dbh->do(q{SET TIME ZONE 'UTC'});
 $dbh->do('SET client_min_messages = warning');
 NestedLiftCases->run(
     kind    => 'postgresql',

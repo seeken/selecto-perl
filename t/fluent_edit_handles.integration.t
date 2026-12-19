@@ -107,6 +107,15 @@ subtest 'read lock contends on a second connection and updates exact identity' =
     isa_ok(error(sub { $engine->query->filter(Selecto::Expression->eq('id', $id))->select_for_update('id') }), 'Selecto::Error', 'read outside callback refuses');
 };
 subtest 'identity, provenance and capability refusals' => sub {
+    # In a transaction of its own: one that refused a write keeps that error.
+    my $subquery = error(sub { $engine->transaction(sub {
+        my ($tx) = @_;
+        $tx->query->filter(Selecto::Expression->eq('id', $id))
+            ->filter(Selecto::Expression->compare_any('eq', 'id', sub { $engine->query->select('id') }))
+            ->select_for_update('id');
+    }) });
+    is($subquery && $subquery->message, 'select_for_update requires an ungrouped root query',
+        'a quantified subquery refuses');
     my $failure = error(sub { $engine->transaction(sub {
         my ($tx) = @_;
         isa_ok(error(sub { Selecto::Write->new($tx)->delete->filter(['id', $id])->return_for_update('id')->execute }), 'Selecto::Error', 'delete cannot return edit handle');

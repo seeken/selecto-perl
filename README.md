@@ -439,6 +439,8 @@ the transaction modes, PostgreSQL result values and how to add an adapter.
   and governed writes. Other adapters refuse a context.
 - [Telemetry](docs/telemetry.md): `Selecto::Telemetry`, an HTTP-neutral
   synchronous observer and independent read-audit hook.
+- [Query features](docs/query-features.md): set operations across domains,
+  nested queries and tenants, `date_trunc`, statistics and JSON path tests.
 - [Compile cache](docs/compile_cache.md): flat PostgreSQL/SQLite reads use a
   bounded pure-Perl render-plan cache, with live checks and an opt-out.
 - [Security checklist](docs/security-checklist.md) and

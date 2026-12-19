@@ -9,6 +9,7 @@ use Storable            qw(dclone);
 use Selecto::Error      ();
 use Selecto::Expression ();
 use Selecto::Domain::Loaded ();
+use Selecto::TenantLimits ();
 
 # Named query members declared as data in a domain's query_members section.
 #
@@ -432,199 +433,20 @@ sub _source_domain {
     );
     return if Selecto::Validation::Collector->current && !$member;
 
-    if ( defined $domain->{_read_prefix} ) {
-        $member =
-          $member->_derive_metadata( _read_prefix => $domain->{_read_prefix} );
-    }
-    return __PACKAGE__->bound_source_domain(
+    $member = $member->_derive_metadata(
+        _declared_source => 1,
+        (
+            defined( $domain->{_read_prefix} )
+            ? ( _read_prefix => $domain->{_read_prefix} )
+            : ()
+        )
+    ) if $member;
+    return Selecto::TenantLimits->bind_source(
         $domain, $member,
+        own    => 1,
         label  => $label,
         tenant => $tenant
     );
-}
-
-# A member reads its own relation, so the root's request scope does not reach
-# it through any join. When the member relation declares a tenant_field, the
-# root's trusted tenant boundary is required of the member too: the root's
-# tenant conditions re-expressed on the member's tenant field and, when the
-# root relation has no tenant field of its own, the trusted engine tenant. A
-# scoped root whose boundary cannot be carried over fails closed with
-# missing_tenant_scope rather than reading every tenant's rows.
-# The same rule bounds inline CTE, lateral and subquery sources at compile;
-# there an inline source already confined to the root's attached tenant
-# prefix (schema-per-tenant) is admitted as it is (allow_prefix).
-sub bound_source_domain {
-    my ( $class, $root, $source, %options ) = @_;
-    my $member_tenant = $source->tenant_field;
-    return $source unless defined $member_tenant;
-    my $required    = $root->required_predicate;
-    my $root_tenant = $root->tenant_field;
-    my $tenant      = $options{tenant};
-    my $prefix      = $options{allow_prefix} ? $root->{_read_prefix} : undef;
-    my $carry       = $root->{_tenant_carry};
-    return $source
-      unless defined($required)
-      || defined($tenant)
-      || defined($prefix)
-      || $carry;
-
-    # In a tenant family  the member's tenant column carries
-    # the conditions of the root column of its own name, never tenant_field's
-    # by position; matching no anchor of the root, nothing is carried.
-    my $family = $root->tenant_family;
-    my $paired = $root_tenant;
-    if ($family) {
-        $paired =
-          grep( { $_ eq "$member_tenant" } @{ $root->tenant_anchors } )
-          ? "$member_tenant"
-          : undef;
-    }
-    my @carried;
-
-    # A root rebuilt at an untenanted retarget hop carries the original root's
-    # admitted tenant sets  onto the member's tenant column.
-    if (
-        $carry
-        && ( !$family
-            || defined( $carry->{field} )
-            && $carry->{field} eq "$member_tenant" )
-      )
-    {
-        push @carried, map {
-            @$_ == 1
-              ? Selecto::Expression->eq( "$member_tenant", $_->[0] )
-              : Selecto::Expression->in( "$member_tenant", [@$_] )
-        } @{ $carry->{sets} };
-    }
-    if ( defined($required) && defined($paired) ) {
-        my @conjuncts =
-          $required->kind eq 'and'
-          ? @{ $required->arguments->[0] }
-          : ($required);
-        for my $conjunct (@conjuncts) {
-            my $rewritten = eval {
-                _rename_fields( $conjunct, { "$paired" => "$member_tenant" } );
-            };
-            push @carried, $rewritten if $rewritten;
-        }
-    }
-
-    # A tenant-scoped root already carries the engine tenant in its required
-    # predicate (Selecto::Engine::read_domain); a root without a tenant field
-    # does not, so the trusted tenant is applied to the member directly.
-    push @carried, Selecto::Expression->eq( "$member_tenant", $tenant )
-      if defined($tenant) && !defined($root_tenant);
-    unless (@carried) {
-        return $source
-          if defined($prefix)
-          && defined( $source->{_read_prefix} )
-          && "$source->{_read_prefix}" eq "$prefix";
-
-        # A retarget target tenanted on the family's site column is reached
-        # only through the context's by-name chain from the tenant-bound
-        # root (Selecto::SQL refuses an unchained one), so it is admitted.
-        return $source
-          if $options{chained_site}
-          && $family
-          && $family->{root}
-          && "$member_tenant" eq $family->{site};
-        Selecto::Error->throw(
-            'missing_tenant_scope',
-            ( $options{label} // 'query source' )
-              . ' reads a tenant-scoped relation but the root tenant scope cannot be applied to it',
-            { tenant_field => "$member_tenant" },
-        );
-    }
-
-    # Conditions the source already requires (an owned query's own engine
-    # boundary, or an earlier expansion) are not repeated.
-    require Selecto::SQL;
-    my $existing = $source->required_predicate;
-    my %present =
-      map { ( Selecto::SQL::_value_key($_) => 1 ) }
-      defined($existing)
-      ? (
-        $existing->kind eq 'and' ? @{ $existing->arguments->[0] } : $existing )
-      : ();
-    @carried = grep { !$present{ Selecto::SQL::_value_key($_) }++ } @carried;
-    return $source unless @carried;
-    my $carried =
-      @carried == 1 ? $carried[0] : Selecto::Expression->all(@carried);
-    return $source->with_required_predicate(
-        defined($existing)
-        ? Selecto::Expression->all( $existing, $carried )
-        : $carried
-    );
-}
-
-# The tenant sets a read domain admits: each top-level
-# positive conjunct (eq or IN over literals) of its required predicate on its
-# own tenant_field, and the sets a root rebuilt at an untenanted retarget hop
-# carries, as [[field, [values]], ...]. The flag says whether the domain is
-# bounded at all (a required predicate, or a carried boundary).
-sub admitted_tenant_sets {
-    my ( $class, $domain ) = @_;
-    my @sets;
-    my $required = $domain->required_predicate;
-    if ( defined( my $field = $domain->tenant_field ) ) {
-        require Selecto::Engine;
-        my @conjuncts = defined($required) ? ($required) : ();
-        while ( my $conjunct = shift @conjuncts ) {
-            next
-              unless Scalar::Util::blessed($conjunct)
-              && $conjunct->isa('Selecto::Expression');
-            if ( $conjunct->kind eq 'and' ) {
-                push @conjuncts, @{ $conjunct->arguments->[0] // [] };
-                next;
-            }
-            next
-              unless ( $conjunct->kind eq 'eq' || $conjunct->kind eq 'in' )
-              && Selecto::Engine::_is_tenant_comparison( $conjunct, "$field" );
-            my $value = $conjunct->arguments->[1];
-            push @sets,
-              [
-                "$field",
-                $conjunct->kind eq 'eq' ? [ $value->arguments->[0] ] : [@$value]
-              ];
-        }
-    }
-    my $carry = $domain->{_tenant_carry};
-    push @sets, map { [ $carry->{field}, [@$_] ] } @{ $carry->{sets} }
-      if $carry;
-
-    # A root without a tenant field of its own (a shared root) has no tenant
-    # boundary to carry, whatever else its required predicate bounds.
-    return ( \@sets,
-        defined( $domain->tenant_field ) && defined($required)
-          || $carry ? 1 : 0 );
-}
-
-# Copies an expression tree, renaming field references by $map. Dies when the
-# tree references a field outside $map, so partial rewrites never survive.
-sub _rename_fields {
-    my ( $value, $map ) = @_;
-    if ( Scalar::Util::blessed($value) && $value->isa('Selecto::Expression') ) {
-        die "unmapped association\n" if $value->kind eq 'exists';
-        if ( $value->kind eq 'field' ) {
-            my $name = $value->arguments->[0];
-            die "unmapped field\n" unless exists $map->{$name};
-            return Selecto::Expression->field( $map->{$name} );
-        }
-        my $copy = Selecto::Expression->new( $value->kind,
-            map { _rename_fields( $_, $map ) } @{ $value->arguments } );
-        return defined( $value->alias_name )
-          ? $copy->as( $value->alias_name )
-          : $copy;
-    }
-    return [ map { _rename_fields( $_, $map ) } @$value ]
-      if ref($value) eq 'ARRAY';
-    return {
-        map { ( $_ => _rename_fields( $value->{$_}, $map ) ) }
-          keys %$value
-      }
-      if ref($value) eq 'HASH';
-    die "unsupported expression node\n" if ref($value);
-    return $value;
 }
 
 sub _join {

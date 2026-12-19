@@ -371,13 +371,8 @@ subtest
                 [ [ 2, 103 ] ],
 "$type required tenant predicate excludes all other tenant targets"
             );
-            my ( $sets, $bounded ) =
-              Selecto::QueryMember->admitted_tenant_sets($dom);
-            is_deeply(
-                $sets,
-                [ [ 'tenant_id', [2] ] ],
-                'the required comparison is an admitted tenant set'
-            );
+            is_deeply( [ Selecto::TenantLimits->listed($dom) ],
+                [2], 'the required comparison lists the tenant' );
             my $query =
               $eng->query->retarget('orders')->select('id')->order_by('id');
             is_deeply(

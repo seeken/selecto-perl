@@ -68,6 +68,11 @@ sub supports {
       || "$feature" eq 'stream'
       || "$feature" eq 'value_expressions'
       || "$feature" eq 'json_text'
+      || "$feature" eq 'json_exists'
+      || "$feature" eq 'date_trunc'
+      || "$feature" eq 'statistical_aggregates'
+      || "$feature" eq 'quantified_comparison'
+      || "$feature" eq 'set_operations_all'
       || "$feature" eq 'right_join'
       || "$feature" eq 'full_join' ? 1 : 0;
 }
@@ -88,6 +93,34 @@ sub _compile_json_text {
         'JSON_EXTRACT_STRING('
       . $field_sql . ', '
       . $self->placeholder( scalar @$params ) . ')';
+}
+
+sub _compile_json_exists {
+    my ( $self, $field_sql, $segments, $params ) = @_;
+    my @tests = map {
+        push @$params, $_->[0];
+        "JSON_EXISTS($field_sql, " . $self->placeholder( scalar @$params ) . ')'
+    } $self->_json_path_readings($segments);
+    return 'COALESCE(' . join( ' OR ', @tests ) . ', FALSE)';
+}
+
+# DuckDB truncates to a DATE from day upwards; the result is a timestamp.
+sub _date_trunc_sql {
+    my ( $self, $unit, $sql ) = @_;
+    return "CAST(DATE_TRUNC('$unit', $sql) AS TIMESTAMP)";
+}
+
+# Below a day the time since the local start of the unit is subtracted from the
+# instant, which keeps the two passes of a repeated hour apart.
+sub _date_trunc_instant_sql {
+    my ( $self, $unit, $sql, $timezone, $params ) = @_;
+    push @$params, $timezone // 'UTC';
+    my $zone  = $self->placeholder( scalar @$params );
+    my $local = "($sql AT TIME ZONE $zone)";
+    my $start = $self->_date_trunc_sql( $unit, $local );
+    return $unit =~ /\A(?:second|minute|hour)\z/
+      ? "($sql - ($local - $start))"
+      : "($start AT TIME ZONE $zone)";
 }
 
 sub _values_cast_types {
@@ -1225,6 +1258,7 @@ sub _expression_numeric_type {
     return $self->_expression_numeric_type( $domain,
         $expression->arguments->[0] )
       if $kind =~ /\A(?:min|max|sum|sum_zero|avg)\z/;
+    return 'double' if $kind =~ /\A(?:stddev|var)_(?:samp|pop)\z/;
     return '' unless $kind eq 'field';
     my $resolved = eval { $domain->resolve( $expression->arguments->[0] ) };
     return $resolved ? $resolved->{type} : '';
@@ -1560,10 +1594,9 @@ sub _compile_timezone_offset_sql {
 
 sub _compile_related_collection_sql {
     my ( $self, $spec ) = @_;
-    my @pairs = $self->_related_collection_json_pairs( $spec->{fields},
-        $spec->{quoted_alias}, 1 );
     my $aggregate =
-      'JSON_GROUP_ARRAY(JSON_OBJECT(' . join( ', ', @pairs ) . '))';
+      'JSON_GROUP_ARRAY('
+      . $self->_related_collection_record_sql( $spec, 'JSON_OBJECT' ) . ')';
     return $self->_related_collection_aggregate_sql( $aggregate, $spec->{from},
         $spec->{where}, q{'[]'}, );
 }

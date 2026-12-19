@@ -9,6 +9,7 @@ use Cpanel::JSON::XS               ();
 use Selecto::Domain::QueryContract ();
 use Selecto::Identifier            ();
 use Selecto::Error                 ();
+use Selecto::TenantLimits           ();
 
 sub boolean {
     my ( $class, $given, $label ) = @_;
@@ -100,11 +101,13 @@ sub unique_filters {
 }
 
 # The scope evidence is the filter on the attached context's tenant_field or,
-# with no context attached (a trusted with_tenant engine), on the domain's.
+# with no context attached (a trusted with_tenant engine), on the domain's. Two
+# values are one tenant when the column's declared type makes them equal.
 sub report {
-    my ( $class, $required, $context, $filters, $default_field ) = @_;
-    my $field = $context->{tenant_field} // $default_field // 'tenant_id';
-    my %values;
+    my ( $class, $required, $context, $filters, $domain ) = @_;
+    my $field = $context->{tenant_field} // $domain->tenant_field
+      // 'tenant_id';
+    my @values;
     for my $filter (@$filters) {
         next
           unless ref($filter) eq 'ARRAY'
@@ -114,10 +117,12 @@ sub report {
           && $filter->[0] eq $field
           && defined( $filter->[1] )
           && !ref( $filter->[1] );
-        $values{ Cpanel::JSON::XS->new->allow_nonref(1)->encode( $filter->[1] )
-        } = $filter->[1];
+        my $value = $filter->[1];
+        push @values, $value
+          unless grep {
+            Selecto::TenantLimits->same_tenant( $domain, $field, $_, $value )
+          } @values;
     }
-    my @values = map { $values{$_} } sort keys %values;
     my $reason;
     if ( !@values ) {
         $reason = 'tenant_scope_missing'
@@ -127,9 +132,8 @@ sub report {
     }
     elsif ( @values > 1 ) { $reason = 'tenant_scope_ambiguous'; }
     elsif ( defined( $context->{tenant_id} )
-        && Cpanel::JSON::XS->new->allow_nonref(1)->encode( $values[0] ) ne
-        Cpanel::JSON::XS->new->allow_nonref(1)->encode( $context->{tenant_id} )
-      )
+        && !Selecto::TenantLimits->same_tenant( $domain, $field, $values[0],
+            $context->{tenant_id} ) )
     {
         $reason = 'tenant_scope_mismatch';
     }

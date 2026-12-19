@@ -180,6 +180,54 @@ for my $backend (@backends) {
         is_deeply(values_of($site->all($site->query->retarget('lines')->select('code'))->{rows}, 0), ['site 5 line'],
             'a site_id target carries the site_id conjunct by name');
 
+        # A query nested in one of two tenant columns pairs by name too: site 7
+        # is not tenant 7.
+        my $nested = sub {
+            my ($table, $field, $key) = @_;
+            return Selecto::Domain->parse({schema_version => 1, name => $table, schemas => {}, joins => {},
+                source => {%{relation($t{$table}, id => 'integer', $field => 'integer', $key => 'integer')}, tenant_field => $field}});
+        };
+        my $orders  = Selecto::Domain->parse(two_column(\%t))->with_required_predicate($x->eq('tenant_id', 7));
+        my $bound   = sub { $_[0]->with_required_predicate($x->eq($_[0]->tenant_field, $_[1])) };
+        my $lines   = $nested->(lines => 'site_id', 'order_id');
+        my $noted   = $nested->(notes => 'tenant_id', 'line_id');
+        my $ids     = sub { Selecto::Query->new->select($_[0], 'id') };
+        my $read_in = sub {
+            my ($outer, $domain, $query) = @_;
+            my $values;
+            my $code = code_of(sub { $values = values_of($outer->all($outer->query->with_cte('t', $domain, $query, columns => ['k', 'v'],
+                join => {owner_key => 'id', related_key => 'k', type => 'left'})->select('id', 't.v'))->{rows}, 1) });
+            return $code eq 'ok' ? $values : $code;
+        };
+        my $whole = Selecto::Engine->new(domain => Selecto::Domain->parse(two_column(\%t)), adapter => $adapter, scope => {tenant => 7});
+        is_deeply($read_in->($whole, $bound->($noted, 7), $ids->('line_id')), [1], 'a nested tenant_id source of tenant 7');
+        is($read_in->($whole, $bound->($noted, 5), $ids->('line_id')), 'mixed_tenant_scopes', 'one of tenant 5, the number of the site');
+        is($read_in->($whole, $bound->($lines, 7), $ids->('order_id')), 'missing_tenant_scope', 'a nested site_id source of site 7');
+        is_deeply($read_in->($site, $bound->($lines, 5), $ids->('order_id')), [1], 'one of the site the outer query names');
+        is($read_in->($site, $bound->($lines, 7), $ids->('order_id')), 'mixed_tenant_scopes', 'one of another site');
+        is_deeply($read_in->($whole, $orders, Selecto::Query->new->retarget('lines')->select('order_id', 'id')), [1],
+            'a nested retarget to a site_id relation pairs with its own root');
+        is_deeply($read_in->($whole, $orders, Selecto::Query->new->retarget('account')->select('id', 'id')), [1],
+            'a nested retarget to a tenant_id relation');
+        is($read_in->($whole, $orders, Selecto::Query->new->retarget('account.lines')->select('order_id', 'id')), 'missing_tenant_scope',
+            'a nested retarget to an unchained site_id relation');
+        # Nothing limits the outermost query; the one between reads tenant 7 at
+        # site 5 and is retargeted to a relation without a site.
+        my $both    = $orders->with_required_predicate($x->all($x->eq('tenant_id', 7), $x->eq('site_id', 5)));
+        my $open    = Selecto::Engine->new(domain => $noted, adapter => $adapter);
+        my $between = sub {
+            return $read_in->($open, $both, Selecto::Query->new->retarget('account')->with_cte('u', $_[0], $ids->('account_id'), columns => ['k', 'v'],
+                join => {owner_key => 'id', related_key => 'k', type => 'left'})->select('id', 'u.v'));
+        };
+        is($between->($orders), 'missing_tenant_scope', 'a source beside a retarget target is held to the site of the origin');
+        is_deeply($between->($both), [1], 'and accepted with it');
+        my $declared = two_column(\%t);
+        $declared->{query_members} = {ctes => {tenant_notes => {source => 'note', query => {select => ['line_id', 'body']},
+            join => {owner_key => 'id', related_key => 'line_id', type => 'left'}}}};
+        my $member = Selecto::Engine->new(domain => Selecto::Domain->parse($declared), adapter => $adapter, scope => {tenant => 7});
+        is_deeply(values_of($member->all($member->query->with_member('tenant_notes')->select('id', 'tenant_notes.body'))->{rows}, 1),
+            ['tenant 7 note'], 'a declared member is given the tenant_id');
+
         # An untenanted retarget hop under a required predicate, no engine tenant.
         $dbh->do("CREATE TABLE $t{customers} (id integer primary key, tenant_id integer, bin_id integer)");
         $dbh->do("CREATE TABLE $t{bins} (id integer primary key, label text)");
@@ -191,10 +239,13 @@ for my $backend (@backends) {
             source => {%{relation($t{bin_notes}, id => 'integer', bin_id => 'integer', tenant_id => 'integer', body => 'string')},
                 tenant_field => 'tenant_id'}, schemas => {}, joins => {}});
         for my $case (
-            ['required tenant_id IN (7, 8)', [['tenant_id', ['in', [7, 8]]]], ['note 7', 'note 8']],
-            ['required tenant_id = 7', [['tenant_id', 7]], ['note 7']],
+            ['required tenant_id IN (7, 8)', [['tenant_id', ['in', [7, 8]]]], ['note 7', 'note 8'], $x->in('tenant_id', [7, 8])],
+            ['required tenant_id = 7', [['tenant_id', 7]], ['note 7'], $x->eq('tenant_id', 7)],
         ) {
-            my ($label, $required, $allowed) = @$case;
+            my ($label, $required, $allowed, $tenant) = @$case;
+            my $source = sub {
+                return $_[0]->subquery_join('sq', $_[1], Selecto::Query->new->select('bin_id', 'body'),
+                    on => [{left => 'id', right => 'bin_id'}])->select('id', 'sq.body') };
             my $e = Selecto::Engine->new(domain => Selecto::Domain->parse(shared_hop(\%t, required => $required)), adapter => $adapter);
             my $bin = sub { $e->query->retarget('bin') };
             is_deeply(values_of($e->all($bin->()->select('id', 'notes.body'))->{rows}, 1), $allowed, "$label: retarget bin, then notes.body");
@@ -202,9 +253,12 @@ for my $backend (@backends) {
                 "$label: retarget bin, then a filter on notes.body");
             is_deeply(collected($e->all($bin->()->select('id', $x->related_collection('notes', ['body'])->as('n')))->{rows}, 'body'),
                 $allowed, "$label: retarget bin, then a notes collection");
-            is_deeply(values_of($e->all($bin->()->subquery_join('sq', $notes, Selecto::Query->new->select('bin_id', 'body'),
-                on => [{left => 'id', right => 'bin_id'}])->select('id', 'sq.body'))->{rows}, 1), $allowed,
-                "$label: retarget bin, then an inline source over notes");
+            is_deeply(values_of($e->all($source->($bin->(), $notes->with_required_predicate($tenant)))->{rows}, 1), $allowed,
+                "$label: retarget bin, then an inline source over the same tenants' notes");
+            is(code_of(sub { $e->all($source->($bin->(), $notes->with_required_predicate($x->in('tenant_id', [7, 9])))) }),
+                'mixed_tenant_scopes', "$label: retarget bin, then an inline source with a tenant outside them is refused");
+            is(code_of(sub { $e->all($source->(Selecto::Query->new->retarget('bin'), $notes)) }),
+                'missing_tenant_scope', "$label: retarget bin, then an inline source without a tenant is refused");
             is_deeply(values_of($e->all($e->query->retarget('bin.notes')->select('body'))->{rows}, 0), $allowed,
                 "$label: retarget bin.notes");
         }

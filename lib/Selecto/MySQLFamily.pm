@@ -138,7 +138,8 @@ my %FEATURE_VERSIONS = (
     window_functions => [ [ 8, 0, 2 ], [ 10, 2, 0 ] ],
 
     # INTERSECT and EXCEPT; UNION is older.
-    set_operations    => [ [ 8, 0, 31 ], [ 10, 3, 0 ] ],
+    set_operations     => [ [ 8, 0, 31 ], [ 10, 3, 0 ] ],
+    set_operations_all => [ [ 8, 0, 31 ], [ 10, 5, 0 ] ],
     rollup            => [ [ 8, 0, 1 ],  [ 10, 2, 2 ] ],
     value_expressions => [ [ 8, 0, 17 ], [ 10, 4, 0 ] ],
 
@@ -151,11 +152,16 @@ my %FEATURE_VERSIONS = (
     array_predicates => [ [ 8, 0, 4 ], [ 10, 6, 0 ] ],
     json_contains    => [ [ 8, 0, 4 ], [ 10, 6, 0 ] ],
     json_text        => [ [ 5, 7, 0 ], [ 10, 2, 3 ] ],
+    json_exists      => [ [ 5, 7, 8 ], [ 10, 2, 3 ] ],
 
     # MySQL: JSON_ARRAYAGG as a window aggregate and correlated derived
     # tables; MariaDB: JSON_ARRAYAGG with ORDER BY and LIMIT.
     ordered_related_collections => [ [ 8, 0, 14 ], [ 10, 5, 0 ] ],
     bounded_related_collections => [ [ 8, 0, 14 ], [ 10, 5, 0 ] ],
+
+    date_trunc             => [ [ 5, 7, 0 ], [ 10, 2, 0 ] ],
+    statistical_aggregates => [ [ 5, 7, 0 ], [ 10, 2, 0 ] ],
+    quantified_comparison  => [ [ 5, 7, 0 ], [ 10, 2, 0 ] ],
 
     # RIGHT JOIN everywhere; neither server has FULL JOIN (no entry).
     right_join => [ [ 5, 0, 0 ], [ 5, 0, 0 ] ],
@@ -2880,6 +2886,60 @@ sub _compile_json_text {
       . "ELSE JSON_UNQUOTE(JSON_EXTRACT($source, $second)) END";
 }
 
+# Both servers read index 0 of a value that is not an array as the value
+# itself, so every index also tests that it indexes an array.
+sub _compile_json_exists {
+    my ( $self, $source, $segments, $params ) = @_;
+    $self->_repeatable_sql($source);
+    my $bind = sub {
+        push @$params, $_[0];
+        return $self->placeholder( scalar @$params );
+    };
+    my @tests = map {
+        my ( $path, @arrays ) = @$_;
+        join( ' AND ',
+            "JSON_CONTAINS_PATH($source, 'one', " . $bind->($path) . ')',
+            map { "JSON_TYPE(JSON_EXTRACT($source, " . $bind->($_) . ")) = 'ARRAY'" }
+              @arrays )
+    } $self->_json_path_readings($segments);
+    return '(' . join( ' OR ', map { "($_)" } @tests ) . ') IS TRUE';
+}
+
+# MySQL-family DATETIME has no zone, and instants are UTC, which
+# _validate_instant_timezone holds an explicit zone to.
+sub _date_trunc_instant_sql {
+    my ( $self, $unit, $sql ) = @_;
+    return $self->_date_trunc_sql( $unit, $sql );
+}
+
+my %TRUNC_FORMAT = (
+    second => '%Y-%m-%d %H:%i:%s',
+    minute => '%Y-%m-%d %H:%i:00',
+    hour   => '%Y-%m-%d %H:00:00',
+    day    => '%Y-%m-%d',
+    month  => '%Y-%m-01',
+    year   => '%Y-01-01',
+);
+
+sub _date_trunc_sql {
+    my ( $self, $unit, $sql ) = @_;
+    return "CAST(DATE_FORMAT($sql, '$TRUNC_FORMAT{$unit}') AS DATETIME)"
+      if $TRUNC_FORMAT{$unit};
+    $self->_repeatable_sql($sql);
+    return "CAST(DATE_SUB(DATE($sql), INTERVAL WEEKDAY($sql) DAY) AS DATETIME)"
+      if $unit eq 'week';
+    return
+"CAST(DATE_ADD(MAKEDATE(YEAR($sql), 1), INTERVAL QUARTER($sql) - 1 QUARTER) AS DATETIME)";
+}
+
+# Neither server allows LIMIT directly in a quantified subquery.
+sub _quantified_subquery_sql {
+    my ( $self, $query, $sql ) = @_;
+    return $sql
+      unless defined( $query->limit_value ) || defined( $query->offset_value );
+    return $self->_derived_operand_sql( $sql, '__selecto_quantified' );
+}
+
 # Exact jsonb-style containment. JSON_CONTAINS also matches a scalar inside a
 # nested array ({"a": [1]} contains {"a": 1}), which PostgreSQL does not.
 sub _compile_json_contains {
@@ -3222,7 +3282,12 @@ sub _compile_lateral_joins {
     for my $spec (@$laterals) {
         $spec->{domain} =
           $self->_bounded_source_domain( $domain, $spec->{domain},
-            "lateral $spec->{name}" );
+            "lateral_join $spec->{name}" );
+        unless ( %{ $spec->{correlations} } ) {
+            push @joins,
+              $self->_uncorrelated_lateral_sql( $spec, $params );
+            next;
+        }
         my $child = $spec->{query};
         Selecto::Error->throw( 'unsupported_feature',
             'MariaDB lowers only ungrouped, non-aggregate lateral children' )
@@ -3305,6 +3370,30 @@ sub _compile_lateral_joins {
           . join( ' AND ', @on );
     }
     return \@joins;
+}
+
+# A child that reads nothing of the parent row is an ordinary derived table.
+sub _uncorrelated_lateral_sql {
+    my ( $self, $spec, $params ) = @_;
+    my $columns    = $spec->{columns};
+    my $selections = $spec->{query}->selections;
+    Selecto::Error->throw( 'invalid_query',
+        'lateral projection width does not match declared columns' )
+      unless @$columns == @$selections;
+    my $statement = $self->_compile_lateral_child(
+        $spec,
+        $spec->{query}->_copy(
+            selections =>
+              [ map { $selections->[$_]->as( $columns->[$_] ) } 0 .. $#$columns ]
+        ),
+        []
+    );
+    my $sql = $self->_shift_placeholders( $statement->sql, scalar @$params );
+    push @$params, @{ $statement->params };
+    my $join = ( $spec->{type} eq 'cross' ? 'CROSS JOIN' : uc("$spec->{type} join") )
+      . " ($sql) AS "
+      . $self->quote_identifier( $spec->{name} );
+    return $spec->{type} eq 'cross' ? $join : "$join ON TRUE";
 }
 
 sub _compile_function_laterals {
@@ -4705,9 +4794,7 @@ sub _decode {
 
 sub _compile_related_collection_sql {
     my ( $self, $spec ) = @_;
-    my @pairs = $self->_related_collection_json_pairs( $spec->{fields},
-        $spec->{quoted_alias}, 1 );
-    my $record = 'JSON_OBJECT(' . join( ', ', @pairs ) . ')';
+    my $record = $self->_related_collection_record_sql( $spec, 'JSON_OBJECT' );
 
     # Without a requested limit, the default primary-key order is applied
     # only where the server can order the aggregate.

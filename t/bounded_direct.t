@@ -340,7 +340,8 @@ subtest 'direct own-transaction and pipelined bounded API reads (synthetic handl
         is_deeply $body->{data}{rows}, [[1234, 'paid', '12.5', '2025-03-01']], 'stock-driver AP001 decodes canonical row';
         is $body->{meta}{timezone}, 'America/New_York', 'stock-driver AP001 returns session TimeZone';
         is scalar(@trace), 3, 'stock-driver AP001 makes exactly 3 DB round trips';
-        like $trace[0], qr/\Aselectrow:BEGIN READ ONLY NOT DEFERRABLE;.*set_config\('statement_timeout'.*current_setting\('TimeZone'\)/s, 'RT 1: BEGIN + timeout + TimeZone';
+        like $trace[0], qr/\Aselectrow:BEGIN; .*set_config\('statement_timeout'.*current_setting\('TimeZone'\).*CASE WHEN own THEN pg_catalog.set_config\('transaction_read_only'/s,
+            'RT 1: BEGIN + timeout + TimeZone + READ ONLY';
         like $trace[1], qr/\Aprepare:WITH selecto_bounded/, 'RT 2: bounded SELECT';
         is $trace[2], 'do:ROLLBACK', 'RT 3: ROLLBACK';
     }

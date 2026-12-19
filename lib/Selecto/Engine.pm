@@ -17,6 +17,7 @@ use Selecto::Domain::Registry       ();
 use Selecto::Error                  ();
 use Selecto::Query                  ();
 use Selecto::QueryEnforcement       ();
+use Selecto::TenantLimits           ();
 use Selecto::QueryLibrary           ();
 use Selecto::Write                  ();
 use Selecto::Write::Expression      ();
@@ -436,7 +437,7 @@ sub validate_tenant_scope {
     return Selecto::Tenant::Context->report(
         $self->{domain}->tenant_required,
         $self->{tenant_context} // {},
-        $filters, $self->{domain}->tenant_field
+        $filters, $self->{domain}
     );
 }
 
@@ -547,16 +548,18 @@ sub _assert_engine_tenant_agrees {
     my $tenant = $self->{scope}{tenant};
     my $field  = $self->{domain}->tenant_field;
     return unless defined($tenant) && defined($field);
+    my $domain = $self->{domain};
     Selecto::Error->throw(
         'tenant_mismatch',
         'required predicate excludes the engine tenant',
         { tenant_field => "$field" }
       )
-      if _excludes_tenant( $self->{domain}->required_predicate, $field,
-        $tenant )
+      if _excludes_tenant( $domain->required_predicate, $field, $tenant,
+        $domain )
       || grep {
         $_->[0] eq "$field"
-          && _excludes_tenant( Selecto::Expression->eq(@$_), $field, $tenant )
+          && _excludes_tenant( Selecto::Expression->eq(@$_), $field, $tenant,
+            $domain )
       } @{ $self->{tenant_required_filters} // [] };
     return;
 }
@@ -1012,7 +1015,8 @@ sub read_domain {
                 'tenant_mismatch',
                 'required predicate excludes the engine tenant',
                 { tenant_field => "$field" },
-            ) if _excludes_tenant( $required, $field, $tenant );
+              )
+              if _excludes_tenant( $required, $field, $tenant, $domain );
             my $trusted = Selecto::Expression->eq( $field, $tenant );
             $domain = $domain->with_required_predicate(
                 defined($required)
@@ -1028,6 +1032,13 @@ sub read_domain {
             my $predicate = Selecto::Expression->all(@required);
             $predicate->{_query_filter_list} = 1;
             $domain = $domain->with_required_predicate($predicate);
+
+            # The host limited this read to a tenant. On a domain that declares
+            # no tenant field nothing says which condition names it, so every
+            # tenant-scoped relation the read reaches is refused.
+            $domain = $domain->_derive_metadata(
+                _tenant_carry => [ Selecto::TenantLimits->undeclared($domain) ] )
+              unless defined $field;
         }
         my $prefix = ( $self->{tenant_context} // {} )->{prefix};
         if ( defined $prefix ) {
@@ -1086,15 +1097,16 @@ sub assert_tenant_boundary {
 }
 
 # True when a top-level positive tenant conjunct (eq or in over literals) on
-# the field cannot match the trusted tenant.
+# the field cannot match the trusted tenant. Values compare as text, or as the
+# column's declared type in $domain compares them.
 sub _excludes_tenant {
-    my ( $expression, $field, $tenant ) = @_;
+    my ( $expression, $field, $tenant, $domain ) = @_;
     return 0
       unless blessed($expression) && $expression->isa('Selecto::Expression');
     my $kind = $expression->kind;
     if ( $kind eq 'and' ) {
         for my $conjunct ( @{ $expression->arguments->[0] // [] } ) {
-            return 1 if _excludes_tenant( $conjunct, $field, $tenant );
+            return 1 if _excludes_tenant( $conjunct, $field, $tenant, $domain );
         }
         return 0;
     }
@@ -1103,7 +1115,11 @@ sub _excludes_tenant {
       && _is_tenant_comparison( $expression, $field );
     my $value   = $expression->arguments->[1];
     my @allowed = $kind eq 'eq' ? ( $value->arguments->[0] ) : @$value;
-    return !grep { "$_" eq "$tenant" } @allowed;
+    return !grep {
+        $domain
+          ? Selecto::TenantLimits->same_tenant( $domain, $field, $_, $tenant )
+          : "$_" eq "$tenant"
+    } @allowed;
 }
 
 sub projection_sum {
@@ -5545,6 +5561,11 @@ contradictory and ambiguous scope produce typed errors before compilation or
 execution. C<require_tenant_filter($field, $value)> adds an obligation through
 an approved copy. C<required_filters> and C<tenant_context> return isolated
 plain metadata copies.
+
+Neither names the tenant column of a domain that declares no C<tenant_field>.
+On such a domain, a read limited this way refuses every tenant-scoped relation
+it joins or nests with C<missing_tenant_scope>: declare the C<tenant_field>,
+or construct the engine with C<< scope => {tenant => ...} >>.
 
 A prefix names a separately quoted schema identifier. Prefix/compound reads
 support declared associations, native CTEs/subqueries and set operations.

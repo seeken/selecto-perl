@@ -55,6 +55,7 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         SQL _compile_single: // $self->{_selecto_read_clock}{timezone};
         SQL _compile_single: local $self->{_timezone} = $query->timezone
         SQL _compile_temporal_operand: return $elapsed ? 'CURRENT_TIMESTAMP' : $self->_read_date_sql($params);
+        SQL _compile_truncated_bound: local $self->{_timezone} = $truncated->arguments->[2]
         SQL _compile_with_clock: $self->{_selecto_as_of}, $query->timezone );
         SQL _compile_without_clock: && !defined( $self->today )
         SQL _compile_without_clock: local $self->{_selecto_read_clock} =

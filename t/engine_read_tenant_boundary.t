@@ -90,9 +90,11 @@ for my $backend (@backends) {
         # Line 3 hangs off tenant 7's order 1 but belongs to tenant 8.
         $dbh->do("INSERT INTO $t{lines} VALUES (1, 1, 7, 5), (2, 2, 8, 500), (3, 1, 8, 600)");
         my $pg = $name eq 'postgresql';
+        # An inline source brings the tenant itself; see query_member_tenant_boundary.t.
         my $lines_domain = Selecto::Domain->parse({schema_version => 1, name => 'Lines',
             source => {%{relation($t{lines}, id => 'integer', order_id => 'integer', tenant_id => 'integer', qty => 'integer')},
-                tenant_field => 'tenant_id'}, schemas => {}, joins => {}});
+                tenant_field => 'tenant_id'}, schemas => {}, joins => {}})
+            ->with_required_predicate($x->eq('tenant_id', 7));
 
         # Each read path returns the root ids (or values) it saw.
         my %paths = (
@@ -157,12 +159,6 @@ for my $backend (@backends) {
             for my $path (sort keys %paths) {
                 my $got;
                 my $code = code_of(sub { $got = $paths{$path}->($e) });
-                # A require_tenant_filter policy admits only engine-bound
-                # source queries; an ad hoc inline source is refused.
-                if ($variant =~ /require_tenant_filter/ && $path =~ /\A(?:inline subquery|lateral join)\z/) {
-                    is($code, 'mixed_tenant_scopes', "$variant: an ad hoc $path is refused");
-                    next;
-                }
                 is($code, 'ok', "$variant: $path reads") or next;
                 is_deeply($got, $expected{$path}, "$variant: $path returns only tenant 7's rows");
             }

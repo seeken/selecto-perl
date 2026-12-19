@@ -413,7 +413,7 @@ sub supports {
       if "$feature" eq 'cte' || "$feature" eq 'recursive_cte';
     return $self->_json_available
       if "$feature" =~
-/\A(?:json_rowset|json_contains|json_text|array_rowset|array_predicates)\z/;
+/\A(?:json_rowset|json_contains|json_exists|json_text|array_rowset|array_predicates)\z/;
     return $self->_json_available && $self->_sqlite_version_at_least( 3, 35, 0 )
       if "$feature" eq 'ordered_related_collections'
       || "$feature" eq 'bounded_related_collections';
@@ -1071,6 +1071,22 @@ sub _compile_json_text {
       . ' AS doc, '
       . $self->placeholder( scalar @$params )
       . ' AS path) AS __selecto_json)';
+}
+
+sub _compile_json_exists {
+    my ( $self, $source, $segments, $params ) = @_;
+    my @readings = $self->_json_path_readings($segments);
+    my @paths    = map {
+        push @$params, $readings[$_][0];
+        $self->placeholder( scalar @$params ) . " AS path$_"
+    } 0 .. $#readings;
+    my $tests = join( ' OR ',
+        map { "JSON_TYPE(__selecto_json.doc, __selecto_json.path$_) IS NOT NULL" }
+          0 .. $#readings );
+    return
+        "(SELECT $tests FROM (SELECT $source AS doc, "
+      . join( ', ', @paths )
+      . ') AS __selecto_json)';
 }
 
 sub _compile_array_predicate {
@@ -1830,16 +1846,16 @@ sub _compile_related_collection_sql {
             where => 'TRUE'
         };
     }
-    my @pairs = $self->_related_collection_json_pairs( $spec->{fields},
-        $spec->{quoted_alias}, 1 );
+    my $record = $self->_related_collection_record_sql( $spec, 'JSON_OBJECT' );
+
+    # JSON() below reads JSON text, so a bare value is encoded first.
+    $record = "JSON_QUOTE($record)" if $spec->{values};
     Selecto::Error->throw( 'unsupported_feature',
         'SQLite JSON functions are unavailable' )
       if eval { $self->dbh->isa('DBI::db') } && !$self->_json_available;
     my $sql =
         '(SELECT JSON_GROUP_ARRAY(JSON(__selecto_children.record)) FROM '
-      . '(SELECT JSON_OBJECT('
-      . join( ', ', @pairs )
-      . ') AS record FROM '
+      . "(SELECT $record AS record FROM "
       . $spec->{from}
       . ' WHERE '
       . $spec->{where}
