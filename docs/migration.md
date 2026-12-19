@@ -39,6 +39,7 @@ These are refused with or without a tenant:
 | Refused | Error | Fix |
 | --- | --- | --- |
 | a `lateral_join` with `correlations` of a query with `union`, `intersect` or `except`; all operands but the first were dropped | `invalid_query` | one lateral join for each operand, then the set operation on the outer queries |
+| a `json_text` whose path has more than four segments of digits, on a database other than PostgreSQL; see [numbers in a JSON path](#numbers-in-a-json-path) | `unsupported_feature` | read the outer part with one `json_text` and the rest in your code |
 
 [Writes under a limit that names no tenant](#writes-under-a-limit-that-names-no-tenant)
 has the table for writes.
@@ -481,6 +482,32 @@ spells it. Write it as the rows have it, 7.
 
 Updates, inserts and upserts of the root alone were held to the whole limit
 before, and are unchanged unless they set a reference.
+
+## Numbers in a JSON path
+
+Results change in 0.6.0 on MySQL, MariaDB, SQLite and DuckDB for a `json_text`
+whose path has a segment of digits, such as `['a', 0]`. It is now an array index
+or an object key, whichever the document has, as it always was on PostgreSQL and
+as it is for `json_exists`. Paths without such a segment are unchanged.
+
+| Document | Before | Now |
+| --- | --- | --- |
+| `{"a": [9, 8]}` | 9 | 9 |
+| `{"a": {"0": 7}}` | NULL; MySQL and MariaDB gave `{"0": 7}` | 7 |
+| `{"a": 5}` | NULL; MySQL and MariaDB gave 5 | NULL |
+
+On MySQL and MariaDB a value that is no array used to count as an array of one.
+Where that was wanted, read the value itself when the element is missing:
+
+```perl
+Selecto::Expression->coalesce(
+    Selecto::Expression->json_text('document', ['a', 0]),
+    Selecto::Expression->json_text('document', ['a']));
+```
+
+Off PostgreSQL, a path with more than four segments of digits is refused with
+`unsupported_feature`. Check computed fields and saved queries too: search for
+`json_text`.
 
 ## Query builders compose
 

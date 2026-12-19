@@ -87,12 +87,14 @@ sub _value_type_sql {
 
 sub _compile_json_text {
     my ( $self, $field_sql, $segments, $params ) = @_;
-    my $path = '$' . join( '', map { /\A\d+\z/ ? "[$_]" : ".$_" } @$segments );
-    push @$params, $path;
-    return
-        'JSON_EXTRACT_STRING('
-      . $field_sql . ', '
-      . $self->placeholder( scalar @$params ) . ')';
+
+    # At most one reading of the path finds a value.
+    my @texts = map {
+        push @$params, $_->[0];
+        "JSON_EXTRACT_STRING($field_sql, "
+          . $self->placeholder( scalar @$params ) . ')'
+    } $self->_json_path_readings($segments);
+    return @texts > 1 ? 'COALESCE(' . join( ', ', @texts ) . ')' : $texts[0];
 }
 
 sub _compile_json_exists {

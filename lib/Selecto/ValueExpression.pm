@@ -601,7 +601,8 @@ parsed.
   ['case', [CONDITION, NODE], ..., ['else', NODE]]   conditions use the filter AST
   ['add' | 'subtract' | 'multiply' | 'divide', NODE, NODE]
   ['cast', NODE, TYPE]                 string integer decimal boolean date utc_datetime
-  ['json_text', FIELD, [SEGMENT, ...]] segments of letters, digits and underscores
+  ['json_text', FIELD, [SEGMENT, ...]] segments of letters, digits and underscores;
+                                       a number is an array index or an object key
   ['lower' | 'upper', NODE]
   ['concat', NODE, NODE, ...]
   ['days_between' | 'hours_between' | 'fractional_days_between', START, END]

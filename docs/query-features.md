@@ -252,8 +252,8 @@ $query->where($E->compare_any('eq', 'id', sub {
 - True when the path exists, whatever its value, JSON null included. False
   when it is missing or the column is NULL, so the negation matches both.
 - Segments follow the rules of `json_text`: letters, digits and underscores.
-  They are bound, never SQL or jsonpath. A number is an array index or an
-  object key, whichever the document has; other databases than PostgreSQL
+  They are bound, never SQL or jsonpath. In both, a number is an array index or
+  an object key, whichever the document has; other databases than PostgreSQL
   allow four numeric segments in one path.
 
 ## Lateral joins without correlations

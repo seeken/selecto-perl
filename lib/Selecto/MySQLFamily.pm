@@ -2864,26 +2864,25 @@ sub _compile_array_rowset_join {
 sub _compile_json_text {
     my ( $self, $source, $segments, $params ) = @_;
     $self->_repeatable_sql($source);
-    my $path = '$' . join(
-        '',
-        map {
-            my $segment = "$_";
-            if ( $segment =~ /\A\d{1,9}\z/ ) {
-                "[$segment]";
-            }
-            else {
-                $segment =~ s/(["\\])/\\$1/g;
-                qq{."$segment"};
-            }
-        } @$segments
-    );
-    push @$params, $path;
-    my $first = $self->placeholder( scalar @$params );
-    push @$params, $path;
-    my $second = $self->placeholder( scalar @$params );
-    return
-        "CASE JSON_TYPE(JSON_EXTRACT($source, $first)) WHEN 'NULL' THEN NULL "
-      . "ELSE JSON_UNQUOTE(JSON_EXTRACT($source, $second)) END";
+    my $extract = sub {
+        push @$params, $_[0];
+        return "JSON_EXTRACT($source, "
+          . $self->placeholder( scalar @$params ) . ')';
+    };
+
+    # At most one reading of the path finds a value.
+    my @texts = map {
+        my ( $path, @arrays ) = @$_;
+        my @tests = map { 'JSON_TYPE(' . $extract->($_) . ") = 'ARRAY'" } @arrays;
+        my $text =
+            'CASE JSON_TYPE('
+          . $extract->($path)
+          . ") WHEN 'NULL' THEN NULL ELSE JSON_UNQUOTE("
+          . $extract->($path)
+          . ') END';
+        @tests ? "CASE WHEN @{[ join ' AND ', @tests ]} THEN $text END" : $text;
+    } $self->_json_path_readings($segments);
+    return @texts > 1 ? 'COALESCE(' . join( ', ', @texts ) . ')' : $texts[0];
 }
 
 # Both servers read index 0 of a value that is not an array as the value

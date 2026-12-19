@@ -129,6 +129,13 @@ Revision history for Selecto
       literal('00701') is not the number 701, which the AST of value still
       reads unless it names the type. lateral_join no longer requires
       correlations. See docs/query-features.md.
+    - Fixed: json_text with a segment of digits, ['a', 0], on MySQL, MariaDB,
+      SQLite and DuckDB. It read only array elements, so {"a": {"0": 7}} gave
+      NULL, and MySQL and MariaDB took a value that is no array as its own
+      element 0. A number is now an index or a key, as on PostgreSQL. Results
+      change: see docs/migration.md, "Numbers in a JSON path". Off
+      PostgreSQL a path with more than four such segments is refused with
+      unsupported_feature.
     - A correlated lateral join of a query with set operations is refused with
       invalid_query. It used to compile only the first operand and drop the
       others. Use one lateral join for each operand, and the set operation on

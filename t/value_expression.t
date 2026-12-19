@@ -229,7 +229,7 @@ my $duckdb = Selecto::Engine->new(
 my $duck_json = $duckdb->compile($duckdb->query->select('manufacturer', 'rate_dollars'));
 like($duck_json->sql, qr/JSON_EXTRACT_STRING\(s0\.metadata, \$1\)/, 'DuckDB extracts JSON text with a bound path');
 like($duck_json->sql, qr/AS DECIMAL\(38, 10\)/, 'DuckDB divides at a wide fixed decimal scale');
-is($duck_json->params->[0], '$.manufacturer', 'DuckDB binds its JSON path');
+is($duck_json->params->[0], '$."manufacturer"', 'DuckDB binds its JSON path');
 
 is(Selecto::ValueExpression->category('utc_datetime'), 'datetime', 'type categories normalize timestamps');
 is_deeply(Selecto::ValueExpression->parse(['literal', JSON::PP::true]), ['literal', 1, 'boolean'],

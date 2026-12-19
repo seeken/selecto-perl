@@ -1049,28 +1049,29 @@ sub _compile_json_contains {
     return 'selecto_json_contains(' . $_[1] . ', ' . $_[2] . ')';
 }
 
-sub _json_path {
-    my ( $self, $segments ) = @_;
-    return '$'
-      . join( '',
-        map { /\A\d+\z/ ? '[' . int($_) . ']' : '."' . $_ . '"' } @$segments );
-}
-
 sub _compile_json_text {
     my ( $self, $source, $segments, $params ) = @_;
     Selecto::Error->throw( 'unsupported_feature',
         'SQLite JSON functions are unavailable' )
       unless $self->supports('json_text');
-    push @$params, $self->_json_path($segments);
+    my ( @texts, @paths );
+    for my $reading ( $self->_json_path_readings($segments) ) {
+        my $path = @paths ? 'path' . @paths : 'path';
+        push @$params, $reading->[0];
+        push @paths, $self->placeholder( scalar @$params ) . " AS $path";
+        push @texts,
+          "CASE JSON_TYPE(__selecto_json.doc, __selecto_json.$path) "
+          . q{WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'null' THEN NULL }
+          . "ELSE CAST(JSON_EXTRACT(__selecto_json.doc, __selecto_json.$path) AS TEXT) END";
+    }
+
+    # At most one reading of the path finds a value.
     return
-        '(SELECT CASE JSON_TYPE(__selecto_json.doc, __selecto_json.path) '
-      . q{WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'null' THEN NULL }
-      . 'ELSE CAST(JSON_EXTRACT(__selecto_json.doc, __selecto_json.path) AS TEXT) END '
-      . 'FROM (SELECT '
-      . $source
-      . ' AS doc, '
-      . $self->placeholder( scalar @$params )
-      . ' AS path) AS __selecto_json)';
+        '(SELECT '
+      . ( @texts > 1 ? 'COALESCE(' . join( ', ', @texts ) . ')' : $texts[0] )
+      . " FROM (SELECT $source AS doc, "
+      . join( ', ', @paths )
+      . ') AS __selecto_json)';
 }
 
 sub _compile_json_exists {
