@@ -173,8 +173,8 @@ sub filter {
         _mode( $s, 'scalar' );
         _fail('related inserts cannot add filters') if defined $s->{edge};
         require Selecto::Write::QueryEnforcement;
-        my $evidence = Selecto::Write::QueryEnforcement->capture(
-            $s->{engine}->query->where( $args[0] ) );
+        my $evidence = Selecto::Write::QueryEnforcement->capture_filter(
+            $s->{engine}, $args[0] );
         my %fields = map { $_ => 1 } keys %{ $s->{engine}->domain->fields };
         my $predicate =
           Selecto::Write::QueryEnforcement::_filters( $evidence->{filters},
@@ -331,11 +331,9 @@ sub _command {
         $op = $op->filter($_)
           for @{ Selecto::Write::Editable->identity_filter( $s->{row} ) };
     }
-    $op = $op->enforce_query(
-        $engine->query->where(
-            Selecto::Expression->all( @{ $s->{predicates} } )
-        )
-    ) if @{ $s->{predicates} // [] };
+    $op = $op->_enforce_filter( $engine,
+        Selecto::Expression->all( @{ $s->{predicates} } ) )
+      if @{ $s->{predicates} // [] };
     for
       my $key (qw(returning conflict_target upsert_update_fields row_revision))
     {

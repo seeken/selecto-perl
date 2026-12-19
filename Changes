@@ -115,9 +115,9 @@ Revision history for Selecto
       insert could store a row for ACME. Writes now compare the bytes too, as
       reads do. An upsert that conflicts with another tenant's row is refused
       with cardinality_mismatch. Integer tenants are unchanged. A write that
-      a query guards now changes exactly the rows the query returns: with your
-      own ne or not_in on the writes.scope column, that includes the tenant's
-      rows in another spelling of its value, which were left out. Rows that
+      a query guards now compares the writes.scope column as the query does:
+      with your own ne or not_in on it, that includes the tenant's rows in
+      another spelling of its value, which were left out. Rows that
       spell one tenant in several ways: docs/migration.md, "Tenants in another
       spelling on SQLite".
     - On SQLite an association's fixed where, its through where, and its eq and
@@ -126,6 +126,46 @@ Revision history for Selecto
       joins, counts and sums; under ne they are added. Your own filters still
       follow the column's collation, so one query can treat 'OPEN' two ways.
       See docs/migration.md, "Text in an association's conditions on SQLite".
+    - Security: a write guarded by a query (enforce_query on an engine or an
+      operation, enforce_query_evidence) repeats only the query's filter, but
+      accepted queries in which something else also chose the rows. It then
+      changed or deleted every row of the filter: where an inner join to a CTE
+      left 2 rows of 6, all 6. Such a query is now refused before any SQL with
+      query_enforcement_unsupported_query; its details name the part.
+      Most likely to concern you: a selected or ordered field of an INNER
+      association is refused, even where every row has its parent (a NOT NULL
+      foreign key). Leaving the field out of the guarding query is enough.
+      Also refused: an inner or cross join to a CTE (also a recursive one), a
+      VALUES list, a subquery, a lateral query, a table function, a JSON or
+      array rowset or a query member of the domain; union, intersect and
+      except; aggregates, and group_by other than by the primary key; a filter
+      on a computed field, where the write compared a stored column of the
+      same name. A filter on a field that the domains of query and write
+      define differently (type, storage, computed) is refused with
+      query_source_mismatch. Right before and refused now: a guard with an
+      inner source that drops no row, and one whose two domains differ only in
+      the name of a type, as string and text. Remedy: leave the source out or
+      join it left; declare one type in both.
+      The domain's default_selected, required_selected,
+      required_order_by and required_group_by count as part of each query.
+      Left joins are accepted as before, and so is as_of.
+      The write also left out what limits the engine that the query came from,
+      where that was not the engine of the write: a required predicate, the
+      tenant, a tenant filter or read context. It now holds to them. A query
+      on another relation, or with a read prefix, is refused with
+      query_source_mismatch.
+      A second enforce_query on a command replaced the first query. The write
+      is now held to both.
+      limit and offset are still not repeated: a guard of one page writes
+      every row of its filter. Search your code for enforce_query,
+      enforce_query_evidence, QueryEnforcement->capture and
+      with_query_enforcement, and look at how each query is built. The rows
+      written wrongly cannot be told from the tables, only from an audit trail
+      or a backup. What to write instead: docs/migration.md, "Queries that
+      cannot guard a write".
+    - A window that partitions or orders by a field of an association, in a
+      query that reads the association nowhere else, joins it. It failed with a
+      database error.
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

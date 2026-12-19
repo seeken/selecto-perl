@@ -316,8 +316,41 @@ sub _native_filter {
         _copy( $args->[1]->arguments->[0] ) ];
 }
 
+# The evidence of two guards of one write: it is held to both.
+sub and_also {
+    my ( $class, $first, $second ) = @_;
+    my @sources = map {
+        Cpanel::JSON::XS->new->canonical->allow_nonref->encode(
+            { source => $_->{source}, backend => $_->{storage_backend} } )
+    } $first, $second;
+    _fail( 'query_source_mismatch',
+        'two queries that guard one write must read one source' )
+      if $sources[0] ne $sources[1];
+    return {
+        %$first,
+        filters => [ @{ $first->{filters} }, @{ $second->{filters} } ],
+        fields  => [ map { @{ $_->{fields} // [] } } $first, $second ],
+        applied_query_library => {
+            %{ $first->{applied_query_library}  // {} },
+            %{ $second->{applied_query_library} // {} }
+        }
+    };
+}
+
+# Evidence of a filter alone, for a write's own conditions: the rows are the
+# filter's whatever the domain adds to the queries it reads with.
+sub capture_filter {
+    my ( $class, $engine, $predicate ) = @_;
+    return $class->_capture( 1, $engine->query->where($predicate) );
+}
+
 sub capture {
-    my ( $class,  @args )  = @_;
+    my ( $class, @args ) = @_;
+    return $class->_capture( 0, @args );
+}
+
+sub _capture {
+    my ( $class,  $alone, @args )  = @_;
     my ( $engine, $query ) = @args == 1 ? ( undef, $args[0] ) : @args;
     _fail( 'invalid_query_enforcement',
         'query enforcement requires a genuine configured query' )
@@ -339,6 +372,10 @@ sub capture {
     _fail( 'invalid_query_enforcement',
         'retargeted queries cannot govern root writes' )
       if defined $query->retarget_spec;
+    require Selecto::QueryEnforcement;
+    Selecto::QueryEnforcement::require_predicate_rows( $engine->domain,
+        $query )
+      unless $alone;
     my $domain      = $engine->domain;
     my $read_domain = $engine->read_domain;
     _fail(
@@ -346,17 +383,26 @@ sub capture {
         'prefix-routed queries cannot govern an unqualified portable write',
         { fields => ['prefix'] }
     ) if defined( $read_domain->{_read_prefix} );
-    my $filters = [
-        map { _native_filter($_) }
-          grep { defined } $read_domain->required_predicate,
-        $query->predicate
-    ];
+    my @predicates =
+      grep { defined } $read_domain->required_predicate, $query->predicate;
+    my $filters = [ map { _native_filter($_) } @predicates ];
     _fail( 'query_enforcement_requires_filter',
         'an enforced query must contain an effective predicate' )
       unless @$filters;
     return _copy(
         {
             filters         => $filters,
+            (
+                $alone
+                ? ()
+                : (
+                    fields => [
+                        Selecto::QueryEnforcement::stored_fields(
+                            $domain, $query, @predicates
+                        )
+                    ]
+                )
+            ),
             storage_backend => $engine->adapter->name,
             source          => {
                 domain_name => $domain->name,
@@ -425,6 +471,15 @@ sub compile {
           unless ref( $evidence->{filters} ) eq 'ARRAY'
           && @{ $evidence->{filters} };
         $captured = _filters( $evidence->{filters}, \%fields );
+        my $columns = $contract->{source}{columns} // {};
+        for my $read ( @{ $evidence->{fields} // [] } ) {
+            for my $field ( grep { $columns->{$_} } sort keys %$read ) {
+                my $column = $columns->{$field};
+                Selecto::QueryEnforcement::require_definition( $field,
+                    $read->{$field},
+                    ref($column) ? $column : { type => $column } );
+            }
+        }
     }
     my $predicate = Selecto::QueryEnforcement::combine( $required, $captured );
     _fail(
@@ -488,6 +543,8 @@ Internal support for Operation.enforce_query and portable command compilation.
 Capture admits the whole native query without invoking metadata hooks and binds
 its effective root filters to its genuine configured source. Compilation lowers
 required and captured filters to native scope predicates. Query projections,
-ordering and pagination do not change write eligibility.
+ordering and pagination do not change write eligibility. A query in
+which something else chooses the rows is refused; see
+L<Selecto::Engine/enforce_query>.
 
 =cut

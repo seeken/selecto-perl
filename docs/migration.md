@@ -504,6 +504,103 @@ Where both spellings hold a row with the same unique key, the `UPDATE` fails wit
 `UNIQUE constraint failed` and changes nothing: merge those rows by hand, then run
 it again.
 
+## Queries that cannot guard a write
+
+Breaking in 0.6.0. `enforce_query` repeats the filter of a query in the write, and
+nothing else of it. A query whose rows depend on more than its filter was accepted,
+and the write reached every row of the filter. It is now refused before any SQL is
+sent with `query_enforcement_unsupported_query`. The details hold the `part`, and the
+`name` of the source, association or set operation:
+
+| `part` | The query has |
+| --- | --- |
+| `association` | a selection or an order that reads an association joined other than `left` |
+| `CTE`, `values source`, `subquery join`, `lateral join`, `table function`, `JSON rowset`, `array rowset` | an inner or cross join to one, also through a query member that the domain declares |
+| `set operation` | `union`, `union_all`, `intersect` or `except` |
+| `computed field` | a filter on a field that the domain computes |
+| `grouping`, `aggregate` | `group_by`, or an aggregate that is selected or ordered by, also inside a window; grouping by the primary key is accepted |
+
+A filter on a computed field failed in the database, unless the table has a column
+with the name of that field: then the write compared that column, and changed other
+rows than the query returns. Filter on the stored fields that it is computed from.
+Where query and write use two domains for one table, the fields of the filter must
+have the same `type` and `storage` in both. Otherwise the write is refused with
+`query_source_mismatch`, and the details hold the `field`. This compares names: a guard
+between domains that say `string` and `text` was right before, and is refused too.
+
+What the domain adds to each query counts as well: `default_selected`,
+`required_selected`, `required_order_by` and `required_group_by`.
+
+The first row is the one you are most likely to meet. An association joined `inner`
+is refused even where every row has its parent, as with a `NOT NULL` foreign key: the
+library cannot see that. Leave the field out of the query that guards the write:
+
+```perl
+my $shown = $engine->query->select('id', 'customer.name')->where($filter);
+my $guard = $engine->query->select('id')->where($filter);
+$engine->execute_write($engine->enforce_query($command, $guard));
+```
+
+The write now also holds to what limits the reads of the engine that the query came
+from: its domain's required predicate, its tenant, `require_tenant_filter` and
+`with_read_context`. These were left out where the write ran on another engine. A
+query on another relation, or one that reads with a `prefix`, is refused with
+`query_source_mismatch`.
+
+A second `enforce_query` on one command replaced the first query. The write is now
+held to both.
+
+Left joins remove no rows and are accepted as before. So is a value that only looks
+into an association, as `exists` in a `case` or a related collection does. `as_of` is accepted too: a
+guard holds only fixed values, and a relative date such as `today` is refused in it
+with `query_rule_unsupported_predicate`, as before.
+
+Search your code for `enforce_query`, `enforce_query_evidence`,
+`Selecto::QueryEnforcement->capture` and `with_query_enforcement`, and look at each
+query that they are given. The tables do not show which rows were written wrongly;
+compare with an audit trail or a backup.
+
+If a source only adds columns, leave it out of the guard or join it `left`. If it
+chooses the rows, put the condition in the filter of the query, on fields of the
+root. Where that is not possible, as with a condition on another table, read the
+keys first, in the same transaction, and put them in the predicate of the command.
+One `in` holds at most 100 values (`max_filter_values`), so take them in parts:
+
+```perl
+$engine->transaction(sub {
+    my ($tx) = @_;
+    my $result = $tx->all($tx->query->select('id')->with_cte(...));
+    my ($id) = grep { $result->{columns}[$_] eq 'id' } 0 .. $#{ $result->{columns} };
+    my %seen;
+    my @keys = grep { !$seen{$_}++ } map { $_->[$id] } @{ $result->{rows} };
+    while (my @some = splice @keys, 0, 100) {
+        $tx->execute_write(Selecto::Write::Command->new(
+            operation      => 'update',
+            relation       => 'orders',
+            assignments    => { status => 'closed' },
+            predicate      => Selecto::Expression->in('id', \@some),
+            expected_count => scalar @some,
+        ));
+    }
+});
+```
+
+Look the column up by name, as here: the fields of `required_selected` come before
+those you select. A join to many rows gives a key more than once, and
+`expected_count` counts each row once.
+
+This is also the way where `required_selected` or `required_order_by` of the domain is
+what is refused, because they are part of every query. With `required_group_by` a query
+gives one row for each group and cannot list every key: read the keys with an engine
+whose domain does not have it. The predicate of a command, and the `filter` of `$engine->write->update` and
+`$engine->write->delete`, are not queries and take no part of them.
+
+On PostgreSQL, end the first query with `->for_share`, so that no other transaction
+changes the rows in between. Elsewhere use an isolation level that prevents it.
+DuckDB has no savepoints, so a managed write cannot run in that transaction
+([databases.md](databases.md)): there read the keys and write without it, where nothing
+else writes to the database meanwhile.
+
 ## Text in an association's conditions on SQLite
 
 Results change in 0.6.0. On SQLite an association's fixed `where`, its `through`

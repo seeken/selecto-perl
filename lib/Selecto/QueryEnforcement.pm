@@ -21,6 +21,8 @@ sub new {
         ? "$args{domain_fingerprint}"
         : undef,
         predicate             => $args{predicate},
+        query_predicate       => $args{query_predicate} // $args{predicate},
+        read_limits           => [ @{ $args{read_limits} // [] } ],
         applied_definitions   => [ @{ $args{applied_definitions} // [] } ],
         predicate_fingerprint =>
           predicate_fingerprint_value( $args{predicate} ),
@@ -35,17 +37,214 @@ sub capture {
     Selecto::Error->throw( 'invalid_query',
         'query enforcement cannot use a retargeted query' )
       if defined $query->retarget_spec;
+    require_predicate_rows( $domain, $query );
     my $predicate = combine( $domain->required_predicate, $query->predicate );
     Selecto::Error->throw( 'query_enforcement_requires_filter',
         'query enforcement requires an effective predicate' )
       unless $predicate;
     validate( $domain, $predicate );
+    my $limits = _read_limits( $domain, $query );
+    my $read   = stored_fields( $domain, $query, $predicate, @$limits );
+    for my $field ( sort keys %$read ) {
+        require_definition( $field, $read->{$field},
+            $domain->_field_metadata_view($field) );
+    }
     return $class->new(
         domain_name        => $domain->name,
         root_relation      => $domain->table,
         primary_key        => $domain->primary_key,
         domain_fingerprint => $domain->fingerprint,
-        predicate          => $predicate,
+        predicate          => combine( @$limits, $predicate ),
+        query_predicate    => $predicate,
+        read_limits        => $limits,
+    );
+}
+
+# What the query's engine limits its reads to and $domain does not: another
+# domain's required predicate, the engine's tenant, a read context. The
+# evidence holds a write to it too.
+sub _read_limits {
+    my ( $domain, $query ) = @_;
+    require Selecto::QueryBinding;
+    my $owner = Selecto::QueryBinding->owner($query) or return [];
+    my $read = $owner->read_domain;
+    Selecto::Error->throw( 'query_source_mismatch',
+        'query and write source identities differ' )
+      if $read->table ne $domain->table
+      || $read->primary_key ne $domain->primary_key
+      || ( $read->{_read_prefix} // '' ) ne ( $domain->{_read_prefix} // '' );
+    my %known = map { ( predicate_fingerprint_value($_) => 1 ) }
+      _conjuncts( $domain->required_predicate );
+    my @limits = grep { !$known{ predicate_fingerprint_value($_) } }
+      _conjuncts( $read->required_predicate );
+    validate( $domain, $_ ) for @limits;
+    return \@limits;
+}
+
+# How the query reads the root fields of its filter, and the key it groups by:
+# {field => {type, storage}}. The write compares the column of that name, so a
+# field that the query computes is refused.
+sub stored_fields {
+    my ( $domain, $query, @predicates ) = @_;
+    require Selecto::QueryBinding;
+    my $owner = Selecto::QueryBinding->owner($query);
+    my $read  = $owner ? $owner->read_domain : $domain;
+    my %fields;
+    for my $field (
+        ( map { Selecto::Expression->field_references($_) } @predicates ),
+        @{ $query->groups } ? @{ $read->primary_keys } : ()
+      )
+    {
+        next if $field =~ /\./ || !exists $read->{fields}{$field};
+        my $column = $read->_field_metadata_view($field);
+        _refuse_part( 'computed field', $field ) if $column->{computed};
+        $fields{$field} = { map { ( $_ => $column->{$_} ) } qw(type storage) };
+    }
+    return \%fields;
+}
+
+# Refuses a guard that reads $field as $read where the write has $column.
+sub require_definition {
+    my ( $field, $read, $column ) = @_;
+    Selecto::Error->throw(
+        'query_source_mismatch',
+        "query and write define the field $field differently",
+        { field => $field }
+      )
+      if $column->{computed}
+      || grep { ( $read->{$_} // '' ) ne ( $column->{$_} // '' ) }
+      qw(type storage);
+    return;
+}
+
+# The evidence of two guards of one write: it is held to both.
+sub and_also {
+    my ( $self, $other ) = @_;
+    Selecto::Error->throw( 'query_source_mismatch',
+        'two queries that guard one write must read one source' )
+      if grep { ( $self->{$_} // '' ) ne ( $other->{$_} // '' ) }
+      qw(domain_name root_relation primary_key domain_fingerprint);
+    return $self
+      if $self->predicate_fingerprint eq $other->predicate_fingerprint;
+    return ref($self)->new(
+        %$self,
+        ( map { ( $_ => combine( $self->{$_}, $other->{$_} ) ) }
+              qw(predicate query_predicate) ),
+        ( map { ( $_ => [ @{ $self->{$_} }, @{ $other->{$_} } ] ) }
+              qw(read_limits applied_definitions) ),
+    );
+}
+
+sub _conjuncts {
+    my ($predicate) = @_;
+    return () unless $predicate;
+    return $predicate unless $predicate->kind eq 'and';
+    return map { _conjuncts($_) } @{ $predicate->arguments->[0] };
+}
+
+# This evidence for a write of an engine bound to $tenant on $field: without
+# the limit of the query's reads that such a write is held to already.
+sub limited_for {
+    my ( $self, $field, $tenant ) = @_;
+    my $bound =
+      defined($field) && defined($tenant)
+      ? predicate_fingerprint_value( Selecto::Expression->eq( $field, $tenant ) )
+      : '';
+    my @limits = grep { predicate_fingerprint_value($_) ne $bound }
+      @{ $self->{read_limits} };
+    return $self if @limits == @{ $self->{read_limits} };
+    return ref($self)->new(
+        %$self,
+        predicate   => combine( @limits, $self->{query_predicate} ),
+        read_limits => \@limits
+    );
+}
+
+# A write repeats only the query's predicate. Refuses, before any SQL, a query
+# in which something else decides the rows too. A left join to a source or an
+# association removes no row, and validate refuses a filter that reads one or
+# that depends on the clock, which is all that as_of changes. Ordering and
+# pagination are not repeated by the write; see enforce_query in
+# Selecto::Engine.
+sub require_predicate_rows {
+    my ( $domain, $query ) = @_;
+    _refuse_part( 'set operation', $query->set_operations->[0]{operation} )
+      if @{ $query->set_operations };
+
+    # The domain, with its query policy, is the one the query reads with.
+    require Selecto::QueryBinding;
+    my $owner = Selecto::QueryBinding->owner($query);
+    $domain = $owner->read_domain if $owner;
+    require Selecto::QueryPolicy;
+    $query = Selecto::QueryPolicy->apply( $domain, $query );
+
+    # Groups of one root row each keep every row of the filter.
+    my %grouped =
+      map { ( Selecto::QueryPolicy::_field_path($_) // '' ) => 1 }
+      @{ $query->groups };
+    my $rows = $query->grouping_mode eq 'plain'
+      && !grep { !$grouped{$_} } @{ $domain->primary_keys };
+    _refuse_part('grouping')
+      if !$rows && ( @{ $query->groups } || $query->grouping_mode ne 'plain' );
+    _refuse_part('aggregate')
+      if !$rows && grep { _aggregates($_) }
+      @{ $query->selections }, map { $_->[0] } @{ $query->orders };
+    if ( @{ $query->members } ) {
+        require Selecto::QueryMember;
+        $query = Selecto::QueryMember->expand( $domain, $query, $owner );
+    }
+    my @sources = (
+        ( map { [ 'CTE', $_->{name}, $_->{join}{type} ] }
+              grep { defined $_->{join} } @{ $query->ctes } ),
+        ( map { [ 'values source', $_->{name}, $_->{join}{type} ] }
+              grep { defined $_->{join} } @{ $query->values_sources } ),
+        ( map { [ 'subquery join', @$_{qw(name type)} ] }
+              @{ $query->subqueries } ),
+        ( map { [ 'lateral join', @$_{qw(name type)} ] }
+              @{ $query->lateral_joins } ),
+        ( map { [ 'table function', @$_{qw(name type)} ] }
+              @{ $query->function_laterals } ),
+        ( map { [ 'JSON rowset', @$_{qw(name type)} ] }
+              @{ $query->json_rowsets } ),
+        ( map { [ 'array rowset', @$_{qw(name type)} ] }
+              @{ $query->array_rowsets } ),
+    );
+    for my $source (@sources) {
+        my ( $part, $name, $type ) = @$source;
+        _refuse_part( $part, $name ) unless ( $type // '' ) eq 'left';
+    }
+    require Selecto::SQL;
+    my $compiler = bless {}, 'Selecto::SQL';
+    $compiler->{_query_sources} = $compiler->_query_sources( $domain, $query );
+    for my $path (
+        $compiler->_referenced_associations( $query, undef, $domain )
+      )
+    {
+        my $association = $domain->resolve_association($path)->{association};
+        _refuse_part( 'association', $path )
+          unless $association->join_type eq 'left';
+    }
+    return;
+}
+
+# An aggregate that makes one row of all, also as an operand of a window.
+sub _aggregates {
+    my ($node) = @_;
+    return 1 if Selecto::QueryPolicy::_aggregates($node);
+    return scalar grep { _aggregates($_) } @$node if ref($node) eq 'ARRAY';
+    return scalar grep { _aggregates($_) } values %$node if ref($node) eq 'HASH';
+    return blessed($node)
+      && $node->isa('Selecto::Expression')
+      && $node->kind !~ /\Arelated_(?:collection|rows)\z/
+      && _aggregates( $node->arguments );
+}
+
+sub _refuse_part {
+    my ( $part, $name ) = @_;
+    Selecto::Error->throw(
+        'query_enforcement_unsupported_query',
+        "a write repeats only the filter of its guarding query, not its $part",
+        { part => $part, ( defined($name) ? ( name => $name ) : () ) }
     );
 }
 

@@ -118,8 +118,25 @@ sub enforce_query {
     my ( $self, @query ) = @_;
     $self->snapshot;
     require Selecto::Write::QueryEnforcement;
-    return $self->_with(
-        query_enforcement => Selecto::Write::QueryEnforcement->capture(@query)
+    return $self->_with_evidence(
+        Selecto::Write::QueryEnforcement->capture(@query) );
+}
+
+sub _with_evidence {
+    my ( $self, $evidence ) = @_;
+    my $first = $self->snapshot->{query_enforcement};
+    $evidence =
+      Selecto::Write::QueryEnforcement->and_also( $first, $evidence )
+      if $first;
+    return $self->_with( query_enforcement => $evidence );
+}
+
+sub _enforce_filter {
+    my ( $self, $engine, $predicate ) = @_;
+    $self->snapshot;
+    require Selecto::Write::QueryEnforcement;
+    return $self->_with_evidence(
+        Selecto::Write::QueryEnforcement->capture_filter( $engine, $predicate )
     );
 }
 
@@ -185,8 +202,9 @@ C<compile(%trusted_host_options)> returns C<{command, context}>. Execute the
 command through the configured native Engine, which independently enforces its
 host domain and trusted write context. C<enforce_query($query)> captures a
 query bound to its genuine Engine; C<enforce_query($engine, $query)> also checks
-that exact owner. Captured predicates and source identity survive later query
-mutation and operation builders. Required and captured predicates refuse
+that exact owner. Only the filter is captured; L<Selecto::Engine/enforce_query>
+lists the queries that are refused. Captured predicates and source identity
+survive later query mutation and operation builders. Required and captured predicates refuse
 upsert. SQLite inserts defer predicate admission to actual typed storage; other
 portable inserts check their explicit candidate values before compilation.
 

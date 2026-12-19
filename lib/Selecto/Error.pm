@@ -301,6 +301,7 @@ BEGIN {
       query_budget_unsupported
       query_enforcement_requires_filter
       query_enforcement_unsupported_operation
+      query_enforcement_unsupported_query
       query_error
       query_field_not_found
       query_library_cycle

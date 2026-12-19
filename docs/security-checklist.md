@@ -50,6 +50,20 @@ are read scopes.
 Domains that express the tenant boundary as a required predicate are covered
 under `with_required_predicate` in `perldoc Selecto::Domain`.
 
+## Writes guarded by a query
+
+`enforce_query` repeats the **filter** of a query in the write, and nothing else of
+it. The write changes the rows that match the command, that filter and the limits of
+the engine that the query came from (its required predicate, tenant and read context).
+
+- `limit`, `offset` and the order are not repeated. A guard taken from a page of a
+  list reaches every row of the filter, not the rows of the page. Filter by the keys
+  of the page instead.
+- A query in which something else chooses the rows is refused with
+  `query_enforcement_unsupported_query`: an inner or cross joined source, a set
+  operation, grouping, aggregates, or an association that is not left joined. See
+  "Queries that cannot guard a write" in [migration.md](migration.md).
+
 ## What governed writes check
 
 Governed PostgreSQL and SQLite updates check trusted scope in the mutation's

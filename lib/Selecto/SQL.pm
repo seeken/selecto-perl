@@ -5961,26 +5961,18 @@ sub _expression_associations {
         }
         return @paths;
     }
-    my @names;
-    for my $argument (@$arguments) {
-        if ( blessed($argument) && $argument->isa('Selecto::Expression') ) {
-            push @names, $self->_expression_associations( $argument, $domain );
-        }
-        elsif ( ref($argument) eq 'ARRAY' ) {
+    return $self->_operand_associations( $arguments, $domain );
+}
 
-            # A plain scalar (an IN member, say) names no association.
-            push @names, map {
-                ref($_) ? $self->_expression_associations( $_, $domain ) : ()
-            } @$argument;
-        }
-        elsif ( ref($argument) eq 'HASH' ) {
-            push @names, map {
-                $self->_expression_associations( $argument->{$_}, $domain )
-              }
-              sort keys %$argument;
-        }
-    }
-    return @names;
+# Expressions at any depth of an operand: a window holds them in lists of its
+# options. A plain scalar (an IN member, say) names no association.
+sub _operand_associations {
+    my ( $self, $operand, $domain ) = @_;
+    my @operands =
+        ref($operand) eq 'ARRAY' ? grep { ref } @$operand
+      : ref($operand) eq 'HASH' ? map { $operand->{$_} } sort keys %$operand
+      :   return $self->_expression_associations( $operand, $domain );
+    return map { $self->_operand_associations( $_, $domain ) } @operands;
 }
 
 # Join dependencies differ from admission dependencies: fields read inside a

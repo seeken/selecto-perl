@@ -137,6 +137,8 @@ sub row_revision {
 
 sub with_query_enforcement {
     my ( $self, $evidence ) = @_;
+    my $first = $self->{query_enforcement};
+    $evidence = $first->and_also($evidence) if $first && $evidence;
     return $self->_with( query_enforcement => $evidence );
 }
 
@@ -760,7 +762,8 @@ L<Selecto::Engine/enforce_query> attaches the predicate of the query that
 selected a row to the write that changes it, so a row that stopped matching
 between read and write is not changed. The adapter combines the command
 predicate, trusted scope and captured predicate in one statement; SQL
-three-valued logic is preserved and domain drift fails closed.
+three-valued logic is preserved and domain drift fails closed. Nothing but the
+filter of the query is applied, not its C<limit> or C<offset>.
 
 =head1 TRANSACTIONS
 

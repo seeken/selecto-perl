@@ -4471,7 +4471,8 @@ sub enforce_query_evidence {
       if defined($tenant_field)
       && !_has_tenant_conjunct( $command->scope_predicate, $tenant_field )
       && !$self->_scopes_tenant_field($tenant_field);
-    return $command->with_query_enforcement($evidence);
+    return $command->with_query_enforcement(
+        $evidence->limited_for( $tenant_field, $self->{scope}{tenant} ) );
 }
 
 # True when execution will add the trusted tenant for this field itself.
@@ -5948,6 +5949,16 @@ storage inside the write transaction, before its INSERT. Preview compilation
 does not establish that live storage check. Upserts and
 predicates that reach into associations are rejected, and on a tenant-field
 domain the command must be tenant-scoped (C<missing_tenant_scope>).
+
+Only the filter is applied. C<limit>, C<offset> and the order are not: a query
+for one page guards every row of its filter. A query in which something else
+chooses the rows is refused with C<query_enforcement_unsupported_query>, whose
+details name the C<part>: an inner or cross joined CTE, VALUES list, subquery,
+lateral query, table function, rowset or query member, an association that is
+selected or ordered by and not left joined, a set operation, grouping other
+than by the primary key, or an aggregate. What the domain adds to each query,
+such as C<required_selected>, counts too. Called again on the guarded command,
+the write is held to both queries.
 
 =head2 enforce_query_evidence
 
