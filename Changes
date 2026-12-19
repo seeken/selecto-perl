@@ -108,6 +108,18 @@ Revision history for Selecto
       writes. Updates, inserts and upserts of the root were already held to the
       whole limit. in ('07', 9) before eq 7 on an integer field refuses child
       inserts of tenant 7 with tenant_mismatch: spell the tenant as the rows do.
+    - Security: on SQLite, a tenant or site in a NOCASE or RTRIM column was
+      compared by that collation, so a write of tenant acme updated and deleted
+      the rows of ACME (RTRIM: 'acme '), also as graph children and owned sets,
+      an upsert took them over on a conflict, and under an eq or in limit an
+      insert could store a row for ACME. Writes now compare the bytes too, as
+      reads do. An upsert that conflicts with another tenant's row is refused
+      with cardinality_mismatch. Integer tenants are unchanged. A write that
+      a query guards now changes exactly the rows the query returns: with your
+      own ne or not_in on the writes.scope column, that includes the tenant's
+      rows in another spelling of its value, which were left out. Rows that
+      spell one tenant in several ways: docs/migration.md, "Tenants in another
+      spelling on SQLite".
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

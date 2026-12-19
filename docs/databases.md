@@ -112,6 +112,21 @@ boolean/websearch modes use FTS5 query grammar. Rollups are emulated with
 LATERAL and row locks remain unsupported. Decimal calculations use
 SQLite floating-point semantics, with no fixed-scale guarantee.
 
+Reads and writes compare a declared tenant or site column (`tenant_field`,
+`writes.scope.tenant`) byte for byte as well as under its collation. Limited with
+`eq`, `in` or the engine's scope, tenant `acme` never reaches the rows of `ACME`
+or `acme ` in a `NOCASE` or `RTRIM` column. A range still follows the collation,
+and so does a required `eq` on a column that the domain does not declare as its
+tenant. The condition on the collated value is still sent, so an index on the
+column is used. An upsert that conflicts with the row of another tenant is
+refused with `cardinality_mismatch`.
+
+Exact comparison applies to fields declared as text, and to text stored in a
+field without a known type. Fields declared as numbers compare as numbers, so 7
+and `07` are one tenant there. Declare the type that the column has: for a field
+declared `string` over an `INTEGER` column, which stores `07` as 7, tenant `07`
+reaches no row.
+
 Owned-set synchronization through write graphs is described in
 [SQLite owned-set synchronization](sqlite-owned-sync.md).
 

@@ -483,6 +483,27 @@ spells it. Write it as the rows have it, 7.
 Updates, inserts and upserts of the root alone were held to the whole limit
 before, and are unchanged unless they set a reference.
 
+## Tenants in another spelling on SQLite
+
+In 0.6.0 a row whose tenant or site is stored as `ACME` or `acme ` in a `NOCASE`
+or `RTRIM` column is no longer read or written by tenant `acme`: you notice if
+your rows spell one tenant in several ways. If a spelling found here is the same
+tenant, and no other one, rewrite its rows once, outside Selecto. Repeat both
+statements for every table that has the tenant, child tables included, and for
+the site column. In the `UPDATE`, replace `ACME` with the spelling found; on an
+`RTRIM` column that is `acme` with its trailing spaces.
+
+```sql
+SELECT tenant_id, COUNT(*) FROM items
+ WHERE tenant_id = 'acme' AND CAST(tenant_id AS BLOB) <> CAST('acme' AS BLOB)
+ GROUP BY CAST(tenant_id AS BLOB);
+UPDATE items SET tenant_id = 'acme' WHERE CAST(tenant_id AS BLOB) = CAST('ACME' AS BLOB);
+```
+
+Where both spellings hold a row with the same unique key, the `UPDATE` fails with
+`UNIQUE constraint failed` and changes nothing: merge those rows by hand, then run
+it again.
+
 ## Numbers in a JSON path
 
 Results change in 0.6.0 on MySQL, MariaDB, SQLite and DuckDB for a `json_text`

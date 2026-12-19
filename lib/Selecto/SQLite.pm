@@ -2054,6 +2054,100 @@ sub _identity_predicate_sql {
     );
 }
 
+# A write compares the tenant and site columns its engine names as a read does.
+sub _writes_exact_tenants { return 1; }
+
+# Those columns of a command, each with how exactly it is compared (see
+# Selecto::SQL::_identity_text_type). One of a declared number is left out.
+sub _write_identity_columns {
+    my ( $self, $command ) = @_;
+    my $metadata = $command->metadata;
+    my $types    = $metadata->{__selecto_insert_types} // {};
+    my %columns;
+    for my $field ( @{ $metadata->{__selecto_tenant_fields} // [] } ) {
+        my $exact = Selecto::SQL::_identity_text_type( $types->{$field} );
+        $columns{$field} = $exact if $exact;
+    }
+    return \%columns;
+}
+
+sub _compile_write {
+    my ( $self, $command ) = @_;
+    local $self->{_selecto_identity_columns} =
+      $self->_write_identity_columns($command);
+    local $self->{_selecto_upsert_table} =
+      $self->_sql_name( Selecto::Identifier::checked( $command->relation ) );
+    return $self->SUPER::_compile_write($command);
+}
+
+sub _execute_compiled_write_in_transaction {
+    my ( $self, $command, @rest ) = @_;
+    my $columns = $self->_write_identity_columns($command);
+    local $self->{_selecto_identity_columns} = $columns;
+    return $self->SUPER::_execute_compiled_write_in_transaction( $command,
+        @rest )
+      unless $command->operation eq 'upsert'
+      && grep { $columns->{$_} } @{ $command->metadata->{conflict_target} };
+
+    # _compile_upsert_clause compares the tenant here: an upsert that writes no
+    # row met another tenant's, with returning values or without.
+    my $result = eval {
+        $self->SUPER::_execute_compiled_write_in_transaction( $command, @rest );
+    };
+    my $error = $@;
+    die $error
+      unless $result
+      || blessed($error)
+      && $error->isa('Selecto::Error')
+      && $error->code eq 'write_returning_missing';
+    Selecto::Error->throw( 'cardinality_mismatch',
+        'upsert conflict is outside its governed scope' )
+      unless $result && $result->affected_rows;
+    return $result;
+}
+
+sub _compile_write_predicate {
+    my ( $self, $expression, $params ) = @_;
+    my $columns = $self->{_selecto_identity_columns};
+    if (   $columns
+        && %$columns
+        && blessed($expression)
+        && $expression->isa('Selecto::Expression')
+        && $expression->kind =~ /\A(?:eq|ne|in)\z/ )
+    {
+        my ( $left, $right ) = @{ $expression->arguments };
+        my $field = Selecto::SQL::_write_field($left);
+        my $values =
+          $expression->kind eq 'in'
+          ? $right
+          : [ Selecto::SQL::_write_literal($right) ];
+        if ( $columns->{$field} && _sqlite_identity_scalars($values) ) {
+            my $sql = $self->_identity_values_sql( $self->_sql_name($field),
+                $values, $params, $columns->{$field} );
+            return $expression->kind eq 'ne' ? "NOT $sql" : $sql;
+        }
+    }
+    return $self->SUPER::_compile_write_predicate( $expression, $params );
+}
+
+# A unique index on a NOCASE or RTRIM column also finds the row of another
+# tenant, which the upsert must not update.
+sub _compile_upsert_clause {
+    my ( $self, $conflict, $updates ) = @_;
+    my $sql     = $self->SUPER::_compile_upsert_clause( $conflict, $updates );
+    my $columns = $self->{_selecto_identity_columns} // {};
+    my @same    = map {
+        my $field = $self->_sql_name($_);
+        $self->_identity_equal_sql( "$self->{_selecto_upsert_table}.$field",
+            "EXCLUDED.$field", $columns->{$_} )
+    } grep { $columns->{$_} } @$conflict;
+    return $sql unless @same;
+    my $owners = $self->{_selecto_graph_upsert_owners};
+    return join ' ', $sql,
+      ( $owners && @{ $owners->{fields} } ? 'AND' : 'WHERE' ),
+      join( ' AND ', @same );
+}
+
 package Selecto::SQLite::Stream;
 use Mojo::Base 'Selecto::Stream';
 
