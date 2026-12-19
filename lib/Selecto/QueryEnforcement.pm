@@ -21,6 +21,7 @@ sub new {
         ? "$args{domain_fingerprint}"
         : undef,
         predicate             => $args{predicate},
+        unplaced_tenant       => $args{unplaced_tenant},
         query_predicate       => $args{query_predicate} // $args{predicate},
         read_limits           => [ @{ $args{read_limits} // [] } ],
         applied_definitions   => [ @{ $args{applied_definitions} // [] } ],
@@ -57,6 +58,7 @@ sub capture {
         predicate          => combine( @$limits, $predicate ),
         query_predicate    => $predicate,
         read_limits        => $limits,
+        unplaced_tenant    => _unplaced_tenant( $domain, $query ),
     );
 }
 
@@ -79,6 +81,14 @@ sub _read_limits {
       _conjuncts( $read->required_predicate );
     validate( $domain, $_ ) for @limits;
     return \@limits;
+}
+
+# The tenant of the query's engine, where no column of the root says it.
+sub _unplaced_tenant {
+    my ( $domain, $query ) = @_;
+    my $owner = Selecto::QueryBinding->owner($query);
+    return undef if !$owner || defined $domain->tenant_field;
+    return $owner->{scope}{tenant};
 }
 
 # How the query reads the root fields of its filter, and the key it groups by:
@@ -128,6 +138,7 @@ sub and_also {
       if $self->predicate_fingerprint eq $other->predicate_fingerprint;
     return ref($self)->new(
         %$self,
+        unplaced_tenant => $self->{unplaced_tenant} // $other->{unplaced_tenant},
         ( map { ( $_ => combine( $self->{$_}, $other->{$_} ) ) }
               qw(predicate query_predicate) ),
         ( map { ( $_ => [ @{ $self->{$_} }, @{ $other->{$_} } ] ) }

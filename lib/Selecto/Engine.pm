@@ -1570,6 +1570,8 @@ sub _prepare_graph {
       Selecto::Write::PortableCommand->_accepted_graph_inputs($graph);
     my @nodes = @{ $graph->nodes };
     my %submitted = map { $_->{id} => $_->{command} } @nodes;
+    _require_guard_tenant( $self, $_->{command} )
+      for @nodes > 1 || @{ $graph->owned_sets } ? @nodes : ();
 
     # The constructor materializes downstream keys for execution, but result
     # policy governs only the caller's public returning intent. Re-derive the
@@ -1603,18 +1605,31 @@ sub _prepare_graph {
             domain        => $self->{domain},
             rule_input    => $rule_inputs{ $nodes[0]{id} },
             operation     => $nodes[0]{command}->operation,
+            limit         => _command_limit( $submitted{ $nodes[0]{id} } ),
         }
     );
     my $root_scope = $self->{domain}->write_tenant_scope;
     my $tenants =
       $self->_trusted_tenant_sets( $self->_host_required_predicate );
-
-    for my $node ( @nodes[ 1 .. $#nodes ] ) {
+    my $govern = sub {
+        my ($node) = @_;
+        my $bindings = $node->{bindings};
+        my %limits = map { ( Scalar::Util::refaddr($_) => $_ ) }
+          grep { defined }
+          map  { exists $contexts{$_} ? $contexts{$_}{limit} : undef }
+          map  { $_->{from} } @$bindings;
+        my $limit = @$bindings
+          ? Selecto::QueryEnforcement::combine( @limits{ sort keys %limits } )
+          : _command_limit( $submitted{ $node->{id} } );
+        local $self->{_graph_limit} = @$bindings ? $limit : undef;
         ( $contexts{ $node->{id} }, $node->{command} ) =
           $self->_validate_graph_node( $node, \%contexts, $root_scope,
-            $tenants, $graph->owned_sets, $relationship_work );
+            $self->_graph_tenant_sets($tenants),
+            $graph->owned_sets, $relationship_work );
+        $contexts{ $node->{id} }{limit}      = $limit;
         $contexts{ $node->{id} }{rule_input} = $rule_inputs{ $node->{id} };
-    }
+    };
+    $govern->($_) for @nodes[ 1 .. $#nodes ];
     for my $node ( $options{submitted_prepared} ? () : @nodes ) {
         next if $node->{reference_only};
         my $engine = $self->_graph_engine( $contexts{ $node->{id} }{domain} );
@@ -1629,9 +1644,7 @@ sub _prepare_graph {
         if ($node->{id} eq $nodes[0]{id}) {
             $node->{command} = $self->_govern_graph_root($node);
         } else {
-            ($contexts{$node->{id}}, $node->{command}) = $self->_validate_graph_node(
-                $node, \%contexts, $root_scope, $tenants, $graph->owned_sets, $relationship_work);
-            $contexts{$node->{id}}{rule_input} = $rule_inputs{$node->{id}};
+            $govern->($node);
         }
     }
     my $prepared = Selecto::Write::Graph->new(
@@ -1787,6 +1800,9 @@ sub _govern_owned_sets {
           [ grep { !$returned{$_}++ } @{ $root_metadata->{returning} } ];
         $nodes{ $set->{parent} }{command} =
           $nodes{ $set->{parent} }{command}->with_metadata($root_metadata);
+
+        # Cleanup deletes only rows the root's tenant boundary admits.
+        local $self->{_graph_limit} = $contexts->{ $set->{parent} }{limit};
         my $child_engine = $self->_graph_engine($child);
 
         # Cleanup is limited to owned rows. Its exact parent key is supplied
@@ -1806,10 +1822,9 @@ sub _govern_owned_sets {
                 scope_predicate => $ownership_scope
             )
         );
-
-        # Cleanup deletes only rows the root's tenant boundary admits.
         ($cleanup) =
-          $self->_confine_child_tenants( $cleanup, $tenants, $child->fields,
+          $self->_confine_child_tenants( $cleanup,
+            $self->_graph_tenant_sets($tenants), $child,
             owned_set => $set->{relationship} )
           unless $child_scope;
         push @prepared,
@@ -2445,7 +2460,7 @@ sub _pin_write_tenant {
             'missing_tenant_scope',
 'a write setting a pinned tenant column requires a host or required pin',
             \%where
-        ) unless $pins;
+        ) unless $pins && $self->_host_pins($column);
         if ($sets) {
             my $value = _literal_value( $assignments->{$column} );
             Selecto::Error->throw( 'tenant_mismatch',
@@ -2579,7 +2594,7 @@ sub _graph_engine {
     $engine->{_graph_root} = $self->{_graph_root} // do {
         my $rules = $self->_write_tenant_rules;
         my $required =
-          @{ $rules->{pinned} } ? $self->_host_required_predicate : undef;
+          @{ $rules->{pinned} } ? $self->_graph_required_predicate : undef;
         {
             bind   => $rules->{bind},
             pinned => {
@@ -2587,6 +2602,7 @@ sub _graph_engine {
                   @{ $rules->{pinned} }
             },
             required => $required,
+            host     => $self->_host_required_predicate,
             tenants  => _root_tenant_fields(
                 $self->{domain}->tenant_field,
                 $self->{domain}->write_tenant_scope
@@ -2628,6 +2644,16 @@ sub _tenant_pins {
     return $inherited unless $own;
     my %own = map { ( "$_" => 1 ) } @$own;
     return [ grep { $own{"$_"} } @$inherited ];
+}
+
+# True if the host pins $column for this write: in the required predicate of its
+# own domain, or of the root of its graph. The limit of one command or guard
+# holds rows, but does not say which tenant a row may be given to.
+sub _host_pins {
+    my ( $self, $column ) = @_;
+    my $root = $self->{_graph_root} or return 1;
+    return _pin_set( $self->_host_required_predicate, $column )
+      // _pin_set( $root->{host}, $column );
 }
 
 # Context-owned fields are checked as authored literal values before native
@@ -2728,6 +2754,46 @@ sub _required_tenants {
     return Selecto::TenantLimits->ids_on( $self->{domain}, $required, $field );
 }
 
+# What a graph child is held to: the limits of this engine and, while a graph
+# is prepared, the limit the host put on the command of the child's root.
+sub _graph_required_predicate {
+    my ($self) = @_;
+    return Selecto::QueryEnforcement::combine( $self->_host_required_predicate,
+        $self->{_graph_limit} );
+}
+
+sub _graph_tenant_sets {
+    my ( $self, $sets ) = @_;
+    return $sets unless defined $self->{_graph_limit};
+    return $self->_trusted_tenant_sets( $self->_graph_required_predicate );
+}
+
+# The limit a host puts on one command: its scope, and the limits of the
+# engine that the query guarding it came from.
+sub _command_limit {
+    my ($command) = @_;
+    my $guard = $command->query_enforcement;
+    return Selecto::QueryEnforcement::combine( $command->scope_predicate,
+        $guard ? @{ $guard->{read_limits} // [] } : () );
+}
+
+# The tenant of the engine that a guarding query came from limits no column of
+# a root without a tenant_field, so it would be lost for the children.
+sub _require_guard_tenant {
+    my ( $self, $command ) = @_;
+    my $guard  = $command->query_enforcement or return;
+    my $tenant = $guard->{unplaced_tenant} // return;
+    return
+      if defined( $self->{scope}{tenant} ) && "$self->{scope}{tenant}" eq "$tenant";
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        'the guarding query came from an engine with a tenant, which the root'
+          . ' of this graph does not declare: give this engine the tenant, or'
+          . ' declare the tenant_field of the root',
+        { relation => $command->relation }
+    );
+}
+
 # The host's conditions on a column that are not eq or in (<>, NOT, a range, an
 # OR): an id list beside them admits more than they do.
 sub _open_conditions {
@@ -2765,20 +2831,23 @@ sub _child_conditions {
     return @conditions;
 }
 
-# a graph child or owned-sync row that stores a root tenant column
-# is confined to that column's admitted set exactly as the root is, whether
-# the set comes from the engine tenant or only from the root's required
-# predicate: an update or delete matches only rows inside the set, an insert
-# must land inside it (the adapter admits insert candidates against the
-# scope), an assignment to the column must be one of the set's literal
-# values (tenant_mismatch), and an upsert is refused, as on a root with a
-# required predicate. $sets is _trusted_tenant_sets' answer for the root. A
-# child that declares its own writes.scope.tenant is governed by that scope
-# instead, and is not passed here.
+# A graph child or owned-sync row is confined to the tenants the root is
+# limited to, whether the engine's tenant, the root's required predicate or the
+# root command's scope names them: an update or delete matches only rows inside
+# the set, an insert must land inside it (the adapter admits insert candidates
+# against the scope), an assignment to the column must be one of the set's
+# literal values (tenant_mismatch), and an upsert is refused, as on a root with
+# a required predicate. $sets is _trusted_tenant_sets' answer for the root.
+#
+# A root tenant column reaches the child's column of that name, and where the
+# child has none the column the child declares as its tenant_field. Where the
+# host also limits a root column of that name, the child's tenants must lie
+# within it (_require_within_limit). A child that declares its own
+# writes.scope.tenant is governed by that scope instead, and is not passed here.
 sub _confine_child_tenants {
-    my ( $self, $command, $sets, $fields, %details ) = @_;
-    return ( $command, [] ) unless ref($fields) eq 'HASH';
-    my $roots = _root_tenant_fields(
+    my ( $self, $command, $sets, $child, %details ) = @_;
+    my $fields = $child->fields;
+    my $roots  = _root_tenant_fields(
         $self->{domain}->tenant_field,
         $self->{domain}->write_tenant_scope
     );
@@ -2786,24 +2855,37 @@ sub _confine_child_tenants {
       ref($sets) eq 'HASH'
       ? %{ $sets->{columns} }
       : map { ( $_ => $sets ) } @$roots;
-    my $required = $self->_host_required_predicate;
+    my $required = $self->_graph_required_predicate;
+    my $own      = $child->tenant_field;
+
+    # The root column that is its tenant, under the child's own name for it.
+    my $role    = $self->{domain}->tenant_field // $roots->[0];
+    my $renamed = defined($own)
+      && defined($role)
+      && !exists( $fields->{$role} )
+      && !exists( $columns{$own} ) ? $role : undef;
 
     # a child insert omitting the column the engine tenant binds
     # on the root carries the tenant, as a root insert does.
     my $tenant = $self->{scope}{tenant};
     my $bound  = defined($tenant) ? $self->_write_tenant_column : undef;
-    my ( @scopes, @filled );
-    for my $column ( sort keys %columns ) {
-        my $set = $columns{$column};
+    my ( @scopes, @filled, %held );
+    for my $root ( sort keys %columns ) {
+        my $set = $columns{$root};
+        my $column =
+          defined($renamed) && $root eq $renamed ? $own : $root;
         next unless exists $fields->{$column};
         my %where =
           ( relation => $command->relation, field => $column, %details );
-        my @open =
-          defined($bound) && $column eq $bound
+        my $by_engine = defined($bound) && $root eq $bound;
+        my @open = $by_engine
           ? ()
-          : _child_conditions( $required, $column, $set, $fields, $roots,
-            %where );
+          : map { $column eq $root ? $_ : _renamed_field( $_, $root, $column ) }
+          _child_conditions( $required, $root, $set,
+            { %$fields, $root => $fields->{$column} },
+            $roots, %where );
         next unless $set || @open;
+        $held{$column} = $set if $set;
         Selecto::Error->throw( 'tenant_mismatch',
             'the domain is limited to no tenant that a graph child could have',
             \%where )
@@ -2823,10 +2905,7 @@ sub _confine_child_tenants {
               || ref($value)
               || $set && !grep { "$_" eq "$value" } @$set;
         }
-        elsif ( $command->operation eq 'insert'
-            && defined($bound)
-            && $column eq $bound )
-        {
+        elsif ( $command->operation eq 'insert' && $by_engine ) {
             $command = $command->with_assignments(
                 { %{ $command->assignments }, $column => $tenant } );
             push @filled, $column;
@@ -2838,6 +2917,10 @@ sub _confine_child_tenants {
           if $set;
         push @scopes, @open;
     }
+    $self->_require_within_limit( $required, $own,
+        $held{$own} // ( @$roots || !defined($tenant) ? undef : [$tenant] ),
+        relation => $command->relation, %details )
+      if defined($own) && !exists( $columns{$own} );
     return ( $command, \@filled ) unless @scopes;
     return (
         $command->with_scope_predicate(
@@ -2847,6 +2930,46 @@ sub _confine_child_tenants {
         ),
         \@filled
     );
+}
+
+# The host limits the root on $column, which the root does not declare as its
+# tenant but the child does. The child is refused unless $set, what it is held
+# to on that column, is seen to lie within that limit.
+sub _require_within_limit {
+    my ( $self, $required, $column, $set, %where ) = @_;
+    return
+      unless grep { defined($_) && !ref($_) && $_ eq $column }
+      map { Selecto::Expression->field_references($_) } $required // ();
+    my $limit = Selecto::TenantLimits->ids_on( $self->{domain}, $required, $column );
+    my %limit = map { ( "$_" => 1 ) } @{ $limit // [] };
+    return
+      if $set
+      && $limit
+      && !_open_conditions( $required, $column )
+      && !grep { !$limit{"$_"} } @$set;
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        "the host limits $column, the tenant of this graph child, but the root"
+          . " does not declare $column as its tenant: declare it as the"
+          . ' tenant_field of the root',
+        { field => $column, %where }
+    );
+}
+
+# $expression with the field $from read as $to.
+sub _renamed_field {
+    my ( $expression, $from, $to ) = @_;
+    return [ map { _renamed_field( $_, $from, $to ) } @$expression ]
+      if ref($expression) eq 'ARRAY';
+    return $expression
+      unless blessed($expression) && $expression->isa('Selecto::Expression');
+    my $arguments = $expression->arguments;
+    return $arguments->[0] eq $from
+      ? Selecto::Expression->field($to)
+      : $expression
+      if $expression->kind eq 'field';
+    return Selecto::Expression->new( $expression->kind,
+        map { _renamed_field( $_, $from, $to ) } @$arguments );
 }
 
 # the admitted tenants of each root tenant column, for reference
@@ -5037,7 +5160,7 @@ sub _validate_graph_node {
     ) if defined $required;
     my $before_confine = $command->scope_predicate;
     ( $command, $filled ) =
-      $self->_confine_child_tenants( $command, $tenants, $edge->{fields},
+      $self->_confine_child_tenants( $command, $tenants, $nested_domain,
         graph_node => $node->{id} )
       unless $scope;
     my %prior = map { ( Scalar::Util::refaddr($_) => 1 ) }
@@ -5073,7 +5196,7 @@ sub _validate_graph_node {
             _contract_references( $edge->{contract}, $edge->{table} ),
             $command,
             $self->_reference_tenant_sets(
-                $tenants, $self->_host_required_predicate
+                $tenants, $self->_graph_required_predicate
             ),
             graph_node => $node->{id},
         )

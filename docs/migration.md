@@ -504,6 +504,99 @@ Where both spellings hold a row with the same unique key, the `UPDATE` fails wit
 `UNIQUE constraint failed` and changes nothing: merge those rows by hand, then run
 it again.
 
+## Children of a write graph follow the root's tenant
+
+Breaking in 0.6.0. Where the host limits the root of a write graph to a tenant, its
+children, grandchildren and owned sets are limited to it too, wherever the host says
+so: the tenant of the engine, the required predicate of the domain, the
+`scope_predicate` of the root's command, or the limits of the engine whose query
+guards that command. Only a required predicate and the engine's tenant counted
+before, and only where root and child gave the column one name.
+
+You are affected if a domain has writable `relationships`, its children do not
+declare `writes.scope.tenant`, and one of these holds:
+
+| The domains | Before | Now |
+| --- | --- | --- |
+| root and child declare `tenant_id`; the tenant is only in `with_scope_predicate` on the root's command | children of every tenant were reached | limited |
+| the root declares `org`, the child `tenant_id`, and the child has no column `org` | the same, also with the engine's tenant | the child's `tenant_id` holds the tenant of `org` |
+| the root has `tenant_id` but declares no `tenant_field`, or another one; the child declares `tenant_id`; the host limits `tenant_id` | the same | `missing_tenant_scope`: declare `tenant_field => 'tenant_id'` on the root |
+| root and child declare `tenant_id`; the limit of the command or guard is an `or` of it with another field, as `tenant_id = 8 or total > 5` | children of every tenant were reached | `missing_tenant_scope` for every write of a child, the tenant's own rows too: limit the graph to the tenant alone |
+| the root declares no `tenant_field`, the child does; the guarding query came from an engine with a tenant that the engine of the write does not have | the same | `missing_tenant_scope`: give the engine of the write the tenant |
+
+Until you can update, run these graphs on an engine that has the tenant
+(`scope => { tenant => 8 }`), and look at each nested domain. What to do depends on
+whether the child's table has the column that the root declares, here `tenant_id`:
+
+| The nested domain | Until you update |
+| --- | --- |
+| has `tenant_id`, and declares it as its `tenant_field` or declares none | nothing more; `writes.scope.tenant` on `tenant_id` is safe |
+| has `tenant_id`, but its `tenant_field` is another column, `site_id` | nothing more. **Do not add `writes.scope.tenant`**, on either column |
+| has no `tenant_id`; its own `tenant_field`, `site_id`, holds the tenant | add `writes.scope.tenant` on `site_id`, its own `tenant_field` |
+
+```perl
+# only in a child without the root's column, for an engine with the tenant
+writes => { scope => { tenant => { field => 'site_id' } }, ... }
+```
+
+In the second row `writes.scope.tenant` makes things worse, before this version and in
+it: on `tenant_id` the updates and deletes of the child reach every tenant, and an
+empty owned set deletes every tenant's rows below that parent; on `site_id` the number
+of the tenant is taken for a site. If you have added it there, remove it. To find the
+domains to remove it from, look for nested domains that have the root's column, here
+`tenant_id`, and in which `source.tenant_field` or the `field` of `writes.scope.tenant`
+names another one. Keep it in the domains of the third row.
+
+With `writes.scope.tenant` an engine without a tenant can no longer write the child: each
+write is refused with `missing_tenant_scope`. If your engine cannot have the tenant, leave
+it out and give the nested domain a required filter instead. This limits the updates,
+deletes and owned sets of the child in each of the three cases, but needs a domain for
+each tenant:
+
+```perl
+required_filters => [['tenant_id', 8]]   # of the child; its own column
+```
+
+It does not stop a move: in a child of the second row, with an engine without a tenant, an
+update can still set `tenant_id` from 8 to 7. Leave `tenant_id` out of the fields that the
+nested domain lets an update write.
+
+The third row of the first table runs where the child is held to tenants that are seen to lie within the
+host's limit: both name their values with `eq` or `in`. A root that declares
+`site_id`, limited to `site_id = 7` and `tenant_id in (7, 8)`, runs; with
+`site_id in (7, 8)` and `tenant_id = 8` it is refused. A limit such as
+`tenant_id <> 7` is refused there even if the engine has tenant 8: only `eq` and `in`
+show that 8 lies within it.
+
+A condition that names no tenant of the root or the child, such as
+`status = 'open'`, limits no children, and without any limit a graph still reaches
+all of them.
+
+The column that decides is the child's column with the name of the root's
+`tenant_field`. Only a child without one is limited on its own `tenant_field`. So
+where the root declares `site_id` and the child declares `tenant_id` but also has a
+`site_id`, a graph for site 1 reaches every line with `site_id` 1, whatever its
+`tenant_id` is. If its `tenant_id` must hold too, put it in the `scope_predicate` of
+the child's command. An owned set has no command for the rows it removes: do not use
+one on such a child.
+
+Find children whose tenant is not their parent's. Each was stored or changed by a
+write that reached too far, or means something else:
+
+```sql
+SELECT l.id, l.tenant_id, o.tenant_id AS order_tenant
+  FROM order_lines l JOIN orders o ON o.id = l.order_id
+ WHERE l.tenant_id <> o.tenant_id OR l.tenant_id IS NULL;
+```
+
+Rows that an owned set deleted can only be found in an audit trail or a backup.
+
+If `org` and `tenant_id` are different notions, so that a child of org 3 may belong
+to tenant 8, the graph now fails with `cardinality_mismatch`, or with
+`tenant_mismatch` where it stores the value, and an owned set leaves those rows.
+Leave the `tenant_field` out of the child's domain in that relationship, and limit
+the child in the `scope_predicate` of its own command.
+
 ## Queries that cannot guard a write
 
 Breaking in 0.6.0. `enforce_query` repeats the filter of a query in the write, and

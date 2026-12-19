@@ -166,6 +166,45 @@ Revision history for Selecto
     - A window that partitions or orders by a field of an association, in a
       query that reads the association nowhere else, joins it. It failed with a
       database error.
+    - Security: a write graph, and an owned set with it, changed child rows of
+      other tenants where the root was limited to one. It updated and deleted
+      them, inserted for other tenants, and an owned set deleted them as
+      missing, also for grandchildren. Now limited to the root's tenants:
+      . The tenant is only in the scope_predicate of the root's command, or in
+        the limits of the engine whose query guards it.
+      . Root and child declare a tenant_field of different names (org and
+        tenant_id), and the child has no column of the root's name: the
+        child's tenant_field now holds the root's tenant. This leaked under the
+        engine's tenant (with_tenant) and a required predicate too.
+        If you cannot update yet: declare writes => {scope => {tenant =>
+        {field => 'tenant_id'}}} in the child's domain, and in every
+        relationship that nests it. Older versions hold such a child to
+        the engine's tenant, and refuse it where the engine has none.
+        Only do this where the child has no column of the root's name. In one
+        that has it and declares another tenant_field, this opens the rows of
+        every tenant: read docs/migration.md, "Children of a write graph
+        follow the root's tenant", first.
+      As under a required predicate, an upsert of a limited child is refused
+      with query_enforcement_unsupported_operation, and an insert without its
+      tenant with query_rule_not_evaluable; only the engine's tenant fills it.
+      BREAKING, ran and is now refused with missing_tenant_scope:
+      . The host limits a column that the child declares as its tenant_field
+        and the root does not (the root declares none, or another). Remedy:
+        declare that tenant_field on the root. It runs where the child is held
+        to a tenant that lies within that limit, both given by eq or in.
+        Any other condition on that column is refused, also where the engine
+        has the tenant: tenant 8 with tenant_id <> 7.
+      . Root and child declare one tenant_field, and the limit is an or of it
+        with another field: tenant_id = 8 or total > 5. Every write of the
+        child is refused, also of the tenant's own rows: the limit does not say
+        which children it admits. Remedy: limit the graph to the tenant alone.
+      . The guarding query came from an engine with a tenant, the root declares
+        no tenant_field, and the engine of the write has not that tenant.
+        Remedy: give it the tenant.
+      BREAKING, ran and is now limited: a root and a child whose tenant_fields
+      of different names mean different things. How to find children of another
+      tenant, and what to write instead: docs/migration.md, "Children of a
+      write graph follow the root's tenant".
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.
