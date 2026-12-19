@@ -473,6 +473,8 @@ sub _compile_expression {
         sub { return $self->SUPER::_compile_expression(@_); },
       );
     return $sql if defined $sql;
+    $sql = $self->_identity_predicate_sql( $domain, $expression, $params );
+    return $sql if defined $sql;
     Selecto::Error->throw( 'unsupported_feature',
         'SQLite grouping markers require a rollup projection' )
       if blessed($expression)
@@ -1888,8 +1890,152 @@ sub _savepoint_command {
     return $self->SUPER::_savepoint_command( $action, $name );
 }
 
+# Exact byte-level text tenant/site identity comparison defends against SQLite
+# COLLATE NOCASE and COLLATE RTRIM columns while keeping integer keys numeric.
+sub _exact_identity_compare { return 1; }
+
+sub _identity_bytes_sql {
+    return "CAST($_[1] AS BLOB)";
+}
+
+sub _identity_text_guard {
+    my ( $self, $column, $exact, $bytes ) = @_;
+    return $bytes unless ( $exact // 0 ) == 2;
+    return "(typeof($column) <> 'text' OR $bytes)";
+}
+
+sub _identity_pair_guard {
+    my ( $self, $left, $right, $exact, $bytes ) = @_;
+    return $bytes unless ( $exact // 0 ) == 2;
+    return "((typeof($left) <> 'text' AND typeof($right) <> 'text') OR $bytes)";
+}
+
+sub _identity_equal_sql {
+    my ( $self, $left, $right, $exact, $params, $left_params, $right_params ) =
+      @_;
+    my $paste = sub {
+        push @$params, @{ $left_params // [] }, @{ $right_params // [] }
+          if $params;
+        return;
+    };
+    $paste->();
+    return "$left = $right" unless $exact;
+    $paste->() if ( $exact // 0 ) == 2;
+    $paste->();
+    my $bytes =
+      $self->_identity_bytes_sql($left) . ' = ' . $self->_identity_bytes_sql($right);
+    return
+      "($left = $right AND "
+      . $self->_identity_pair_guard( $left, $right, $exact, $bytes ) . ')';
+}
+
 # NULL-safe identity comparison (retarget rebinding).
-sub _identity_correlation_sql { return "$_[1] IS $_[2]"; }
+sub _identity_correlation_sql {
+    my ( $self, $inner, $outer, $exact ) = @_;
+    return "$inner IS $outer" unless $exact;
+    my $bytes =
+      $self->_identity_bytes_sql($inner) . ' IS ' . $self->_identity_bytes_sql($outer);
+    return
+      "($inner IS $outer AND "
+      . $self->_identity_pair_guard( $inner, $outer, $exact, $bytes ) . ')';
+}
+
+sub _identity_values_sql {
+    my ( $self, $column, $values, $params, $exact, $column_params ) = @_;
+    my @own = @{ $column_params // [] };
+    unless ($exact) {
+        push @$params, @own;
+        return $self->SUPER::_identity_values_sql( $column, $values, $params );
+    }
+    push @$params, @own;
+    my @collated =
+      map { push @$params, $_; $self->placeholder( scalar @$params ) } @$values;
+    push @$params, @own if ( $exact // 0 ) == 2;
+    push @$params, @own;
+    my @binary = map {
+        push @$params, $_;
+        'CAST(' . $self->placeholder( scalar @$params ) . ' AS BLOB)'
+    } @$values;
+    my $bytes = $self->_identity_bytes_sql($column);
+    return
+        "($column = $collated[0] AND "
+      . $self->_identity_text_guard( $column, $exact, "$bytes = $binary[0]" )
+      . ')'
+      if @$values == 1;
+    return
+        "($column IN ("
+      . join( ', ', @collated )
+      . ') AND '
+      . $self->_identity_text_guard( $column, $exact,
+        "$bytes IN (" . join( ', ', @binary ) . ')' ) . ')';
+}
+
+sub _sqlite_identity_scalars {
+    my ($values) = @_;
+    return ref($values) eq 'ARRAY'
+      && @$values
+      && !grep { !defined($_) || ref($_) } @$values;
+}
+
+sub _identity_predicate_sql {
+    my ( $self, $domain, $expression, $params ) = @_;
+    return undef
+      unless blessed($expression) && $expression->isa('Selecto::Expression');
+    my $kind = $expression->kind;
+    return undef unless $kind eq 'eq' || $kind eq 'ne' || $kind eq 'in';
+    if ( $kind eq 'ne' ) {
+        my $equal =
+          Selecto::Expression->new( 'eq', @{ $expression->arguments } );
+        my $sql = $self->_identity_predicate_sql( $domain, $equal, $params );
+        return defined($sql) ? "NOT ($sql)" : undef;
+    }
+    my ( $left, $right ) = @{ $expression->arguments };
+    my $operand = sub {
+        my @own;
+        my $sql = $self->_compile_expression( $domain, $_[0], \@own );
+        return ( $sql, \@own );
+    };
+    my $field_exact = sub {
+        my ($expr) = @_;
+        return 0
+          unless blessed($expr)
+          && $expr->isa('Selecto::Expression')
+          && $expr->kind eq 'field';
+        return $self->_identity_field_exact( $domain, $expr->arguments->[0] );
+    };
+    if ( $kind eq 'in' ) {
+        my $exact = $field_exact->($left) or return undef;
+        return undef unless _sqlite_identity_scalars($right);
+        my ( $column, $column_params ) = $operand->($left);
+        return $self->_identity_values_sql( $column, [@$right], $params,
+            $exact, $column_params );
+    }
+    my $left_exact  = $field_exact->($left);
+    my $right_exact = $field_exact->($right);
+    return undef unless $left_exact || $right_exact;
+    my ( $field, $other ) = $left_exact ? ( $left, $right ) : ( $right, $left );
+    my $is = sub {
+        blessed( $_[0] )
+          && $_[0]->isa('Selecto::Expression')
+          && $_[0]->kind eq $_[1];
+    };
+    if ( $is->( $other, 'field' ) ) {
+        my ( $left_sql,  $left_params )  = $operand->($left);
+        my ( $right_sql, $right_params ) = $operand->($right);
+        return $self->_identity_equal_sql( $left_sql, $right_sql,
+            $left_exact == 1 || $right_exact == 1 ? 1 : 2,
+            $params, $left_params, $right_params );
+    }
+    return undef
+      unless $is->( $other, 'literal' )
+      && _sqlite_identity_scalars( [ $other->arguments->[0] ] );
+    my ( $column, $column_params ) = $operand->($field);
+    return $self->_identity_values_sql(
+        $column, [ $other->arguments->[0] ],
+        $params, $left_exact || $right_exact,
+        $column_params
+    );
+}
 
 package Selecto::SQLite::Stream;
 use Mojo::Base 'Selecto::Stream';

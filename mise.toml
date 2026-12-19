@@ -37,3 +37,7 @@ run = 'script/with-local-deps "$(mise which perl)" script/author-check'
 [tasks."fuzz:smoke"]
 description = "Run high-throughput runtime API & XS C boundary fuzz smoke suite"
 run = 'script/with-local-deps "$(mise which perl)" "$(dirname "$(mise which perl)")/prove" --exec "$(mise which perl)" -lv t/fuzz_runtime_apis.t'
+
+[tasks."prop:test"]
+description = "Run deterministic property-based tests for tenant non-interference, zero-interpolation SQL, and algebraic invariants"
+run = 'script/with-local-deps "$(mise which perl)" "$(dirname "$(mise which perl)")/prove" --exec "$(mise which perl)" -lv t/prop_noninterference.t'
