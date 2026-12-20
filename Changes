@@ -332,6 +332,37 @@ Revision history for Selecto
       you build guarded commands with one engine and run them with another, for
       instance from a queue; docs/migration.md, "Guarded writes keep their
       tenant", says how to find them.
+    - BREAKING: the filter of an update or a delete reads the times of
+      utc_datetime and epoch_datetime fields as a query of the same engine
+      does. This holds for predicates of commands, filters of fluent and
+      portable writes, required predicates, required_filters, scope predicates
+      and children of graphs. Writes changed or deleted other rows than a
+      query with the same filter returns:
+      . PostgreSQL, DuckDB (TIMESTAMP) and MariaDB (DATETIME) ignored the
+        offset of a time. due < '2026-01-13T21:00:00+09:00' deleted the hours
+        0 to 20 of the day in UTC, not 0 to 11.
+      . PostgreSQL and DuckDB ignored the adapter's default_timezone.
+      . SQLite compared text: a T or a Z that the column does not hold, or the
+        reverse, deleted the whole day, or nothing of it.
+      . MySQL (DATETIME), and an update on MariaDB, failed with a database
+        error for a time with a Z.
+      Code that shifted its times to make up for this is now off by the same
+      amount where the adapter has a default_timezone, or where it changed the
+      bound itself. docs/migration.md, "Times in the filter of an update or a
+      delete", says how to find the calls and the rows, and which form of a
+      time is right before and after. Assigned values are stored as before. On
+      SQLite such a filter now needs an index on DATETIME(column).
+    - BREAKING: SQLite reads a time in the filter of a query as the instant
+      that it names. With a T or an offset it was compared as text, so
+      due >= '2026-01-13T12:00:00Z' missed the rest of that day, unless the
+      adapter had executed a write before. A date alone is its midnight.
+    - BREAKING: DuckDB reads a time in a limit of the host (a required
+      predicate, required_filters) on a TIMESTAMP column as it reads the same
+      time in a filter of the query. With use_timezone or the adapter's
+      default_timezone it compared the time as the column displays it, and the
+      limit let other rows through: due < '2026-01-13 12:00:00' under
+      Asia/Tokyo returned the hours 0 to 20 in UTC instead of 0 to 2. Columns
+      declared naive_utc and TIMESTAMPTZ columns were right.
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

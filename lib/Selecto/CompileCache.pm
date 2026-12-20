@@ -159,7 +159,10 @@ sub render {
             slots            => $statement->params,
             relations        => \@relations,
             association_work => $metadata->{association_work},
-            clock_used       => $clock_probe->{used} ? 1 : 0
+            clock_used       => $clock_probe->{used} ? 1 : 0,
+
+            # Values that the adapter brings into the form of a stored instant.
+            instants         => $clock_probe->{instants} // {}
         };
         for my $slot ( @{ $entry->{slots} } ) {
 
@@ -213,7 +216,14 @@ sub render {
     return Selecto::Statement->new(
         sql          => $entry->{sql},
         columns      => $entry->{columns},
-        params       => [ map { $values[$_] } @{ $entry->{slots} } ],
+        params       => [
+            map {
+                my $instant = $entry->{instants}{$_};
+                $instant
+                  ? $adapter->_stored_instant( $instant, $values[$_] )
+                  : $values[$_]
+            } @{ $entry->{slots} }
+        ],
         adapter_name => $adapter->name
     );
 }

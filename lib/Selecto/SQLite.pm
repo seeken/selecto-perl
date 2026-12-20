@@ -1350,28 +1350,46 @@ sub _instant_operand {
     return $instant && $instant->{type} eq 'epoch_datetime' ? $instant : undef;
 }
 
-# A read compares DATETIME(column), whose text has no T and is in UTC. The
-# write does too, with the bound in that form.
+sub _bound_instant { return shift->SUPER::_instant_operand(@_); }
+
+sub _compile_instant_bound {
+    my ( $self, $domain, $instant, $value, $params ) = @_;
+    return $self->SUPER::_compile_instant_bound( $domain, $instant, $value, $params )
+      if $instant->{type} ne 'utc_datetime';
+    $self->_validate_instant_timezone( $self->_read_timezone );
+
+    # The compile cache renders a marker for the value, and has the value of
+    # each query brought into form.
+    my $probe = $self->{_selecto_clock_probe};
+    if ( $probe && ( $value // '' ) =~ /\A\0selecto bind:([0-9]+)\0\z/ ) {
+        $probe->{instants}{$1} = $instant;
+        push @$params, $value;
+    }
+    else { push @$params, $self->_stored_instant( $instant, $value ) }
+    return $self->placeholder( scalar @$params );
+}
+
+# DATETIME(column) is UTC text like '2026-01-13 12:00:00', and compares as text.
+sub _stored_instant {
+    my ( $self, $instant, $value ) = @_;
+    $self->SUPER::_compile_instant_bound( undef, $instant, $value, \my @bound );
+    return undef unless defined $bound[0];
+    return $bound[0] =~
+      s{\A(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d)?(?:\.0+|(\.\d+))?)?\z}
+       {"$1 " . ( $2 // '00:00' ) . ( $3 // ':00' ) . ( $4 // '' )}er;
+}
+
+# A write compares DATETIME(column) too, with the bound in that form.
 sub _guard_instants {
     my ( $self, $instant, $values, $timezone ) = @_;
     my ($read) = $self->SUPER::_guard_instants( $instant, $values, $timezone );
     return $read if $instant->{type} eq 'epoch_datetime';
-    s/\A(\d{4}-\d{2}-\d{2})T/$1 / for grep { defined } @$read;
     return ( $read, $instant );
 }
 
 sub _write_instant_column {
     my ( $self, $instant, $column ) = @_;
     return $self->_compile_timezone_sql( $column, $instant->{type}, 'UTC' );
-}
-
-sub _compile_compare_operand {
-    my ( $self, $domain, $expression, $other, $params, @rest ) = @_;
-    my $instant = $self->SUPER::_instant_operand($domain, $other);
-    if ($instant && $instant->{type} eq 'utc_datetime' && $expression->kind eq 'literal') {
-        return $self->_compile_instant_bound($domain, $instant, $expression->arguments->[0], $params);
-    }
-    return $self->SUPER::_compile_compare_operand($domain, $expression, $other, $params, @rest);
 }
 
 sub _governed_dialect_field {

@@ -306,6 +306,7 @@ t/values_types.t
 t/write.t
 t/write_authority.t
 t/write_contract_retention.t
+t/write_filter_instants.t
 t/write_governance.t
 t/write_graph.t
 t/write_graph_child_scope.t

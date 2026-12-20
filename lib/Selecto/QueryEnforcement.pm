@@ -74,9 +74,25 @@ sub as_read {
     require Selecto::QueryBinding;
     my $owner = Selecto::QueryBinding->owner($query);
     $adapter = $owner->adapter if $owner;
-    require Selecto::SQL;
     my $zone = $query->timezone // ( $adapter && $adapter->default_timezone );
+    return _as_read_in( $domain, $adapter, $zone, @predicates );
+}
+
+# The same for a filter that a write has of its own, as a query without a zone
+# would read it.
+sub filter_as_read {
+    my ( $domain, $adapter, $predicate ) = @_;
+    return $predicate
+      unless defined($predicate) && $adapter->can('_guard_instants');
+    my ($read) =
+      _as_read_in( $domain, $adapter, $adapter->default_timezone, $predicate );
+    return $read;
+}
+
+sub _as_read_in {
+    my ( $domain, $adapter, $zone, @predicates ) = @_;
     return @predicates unless $adapter || defined $zone;
+    require Selecto::SQL;
     my $read = sub {
         my ( $field, $values ) = @_;
         my $instant = Selecto::SQL::_instant_operand( undef, $domain, $field )
@@ -114,6 +130,7 @@ sub map_instants {
           0 .. $#nodes;
         return $again->( $kind eq 'not' ? $read[0] : \@read );
     }
+    return $expression if defined instant_of($expression);
     my $null = $kind eq 'is_null' || $kind eq 'not_null';
     my ( $field, $value ) = @$arguments;
     return $expression

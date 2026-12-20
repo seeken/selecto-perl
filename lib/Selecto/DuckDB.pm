@@ -831,6 +831,9 @@ sub _identity_predicate_sql {
       && blessed( $arguments->[1] )
       && $arguments->[1]->isa('Selecto::Expression')
       && $arguments->[1]->kind eq 'field';
+
+    # An instant has no spelling to keep: it is compared as by any filter.
+    return undef if !$text_match && $self->_instant_operand( $domain, $subject );
     my $declared = $self->_declared_type( $domain, $subject );
     local $self->{_selecto_declared_integer} =
          defined($declared)

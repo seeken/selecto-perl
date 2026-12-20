@@ -2087,7 +2087,9 @@ sub _governed_write {
     );
     $command = $self->_materialize_write_context($command);
     $command = $self->_normalize_write_command($command);
-    my $required = $self->required_write_guard( $command->operation, %details );
+    $command = $self->_filters_as_read($command);
+    my $required = $self->_required_as_read( $command->operation,
+        $self->required_write_guard( $command->operation, %details ) );
     my $trusted;
     ( $command, $trusted ) =
       $self->_apply_write_tenant( $command, $required, %details );
@@ -2181,6 +2183,31 @@ sub _governed_write {
         }
     );
     return $self->_retain_command_work( $command, $accepted_work );
+}
+
+# An update or delete with the times in its filter, its host scope and its
+# evidence as a read of this engine compares them.
+sub _filters_as_read {
+    my ( $self, $command ) = @_;
+    return $command unless $command->operation =~ /\A(?:update|delete)\z/;
+    my ( $domain, $adapter ) = @{$self}{qw(domain adapter)};
+    my %read;
+    for my $part (qw(predicate scope_predicate)) {
+        my $filter = $command->$part // next;
+        my $read =
+          Selecto::QueryEnforcement::filter_as_read( $domain, $adapter, $filter );
+        $read{$part} = $read if refaddr($read) != refaddr($filter);
+    }
+    return %read ? $command->_with(%read) : $command;
+}
+
+# The same for the host's required predicate.
+sub _required_as_read {
+    my ( $self, $operation, $required ) = @_;
+    return $required
+      unless defined($required) && $operation =~ /\A(?:update|delete)\z/;
+    return Selecto::QueryEnforcement::filter_as_read( $self->{domain},
+        $self->{adapter}, $required );
 }
 
 # Every required predicate guards engine writes, beyond the shared protocol's
@@ -5294,6 +5321,7 @@ sub _validate_graph_node {
     $command = $nested_engine->_materialize_write_context($command);
     $command = $command->with_assignments(
         $nested_domain->normalize_write_assignments( $command->assignments ) );
+    $command = $nested_engine->_filters_as_read($command);
 
     if ( !$scope && $root_scope ) {
 
@@ -5313,8 +5341,12 @@ sub _validate_graph_node {
             },
         ) if exists $edge->{fields}{ $root_scope->{field} };
     }
-    my $required = $nested_engine->required_write_guard( $command->operation,
-        graph_node => $node->{id} );
+    my $required = $nested_engine->_required_as_read(
+        $command->operation,
+        $nested_engine->required_write_guard(
+            $command->operation, graph_node => $node->{id}
+        )
+    );
     my ( $trusted, $filled );
     ( $command, $trusted ) =
       $nested_engine->_apply_write_tenant( $command, $required,

@@ -748,7 +748,84 @@ rows that were changed wrongly lie between the two readings of a time, so at mos
 offset of the zone away from it; the tables do not show which they are, compare with an
 audit trail or a backup.
 
-Only guarded writes changed. The own filter of a write, and reads, are as before.
+The next section has the same change for a write's own filter.
+
+## Times in the filter of an update or a delete
+
+Breaking in 0.6.0. What the table above says of a guarding query now holds for every
+filter of an update or a delete on a `utc_datetime` or `epoch_datetime` field: the
+predicate of a command, `filter` of a fluent write or an operation, the domain's required
+predicate, `required_filters` of a write context, a scope predicate, and the same for the
+children of a graph. Such a filter chooses the rows that the same filter chooses in a
+query of that engine: a time without an offset is one of the adapter's `default_timezone`
+if it has one, else of the connection's zone; a time with an offset is the instant it
+names. A time that a query refuses is refused before any SQL with `invalid_query`.
+
+With rows at each hour of 13 January in UTC, these deletes removed:
+
+| Database, column | Filter | Before | Now |
+| --- | --- | --- | --- |
+| PostgreSQL and DuckDB, `TIMESTAMP`; MariaDB, `DATETIME` | `due < '2026-01-13T21:00:00+09:00'` | 0 to 20 | 0 to 11 |
+| PostgreSQL, DuckDB, `default_timezone => 'Asia/Tokyo'` | `due < '2026-01-13 12:00:00'` | 0 to 11 | 0 to 2 |
+| SQLite, `'2026-01-13 00:00:00'` | `due < '2026-01-13T12:00:00Z'` | all 24 | 0 to 11 |
+| SQLite, `'2026-01-13T00:00:00Z'` | `due < '2026-01-13 12:00:00'` | none | 0 to 11 |
+| MySQL, `DATETIME` | `due < '2026-01-13T12:00:00Z'` | a database error | 0 to 11 |
+
+Where `<` removed too much, `>=` left rows out, and the other way round. Nothing changes
+for a filter whose times are in UTC, in the form that the column holds, on an adapter
+without a `default_timezone` and a connection in UTC.
+
+**If your code made up for this, take that out before you upgrade.** Code that shifts a
+time to UTC and passes it without an offset is right as long as the adapter has no
+`default_timezone` and the connection is in UTC. With a `default_timezone` the shifted
+time is now read in that zone, and the write is off by its offset. The same goes for code
+that drops an offset after adding it, or that gives a later bound to reach rows that were
+missed. Pass the instant with a `Z` instead; on PostgreSQL and DuckDB, and on SQLite
+columns with a `T` and a `Z`, that is right before and after, so it can go out first. On
+MySQL, MariaDB and SQLite columns without a `T`, pass UTC without a `Z` until you upgrade.
+
+To find the calls, search for `default_timezone`, and for `->filter(`, `predicate =>` and
+`scope_predicate =>` with a field whose `type` is `utc_datetime` or `epoch_datetime`; look
+at required predicates and `required_filters` on such a field first, as they limit every
+write. To find the rows, take the two readings of each time: only rows between them can
+have been changed, or missed, wrongly. They are at most the offset apart, and on SQLite
+at most the day of the time. The tables do not show which rows were changed; an audit
+trail or a backup does.
+
+Four things to know:
+
+- Assigned values are stored as before. A time without an offset that an update assigns is
+  one of the connection's zone, also with a `default_timezone`. Give assigned times an
+  offset or a `Z`.
+- On SQLite the write compares `DATETIME(due)`, as a query does, so an index on `due` no
+  longer serves such a filter. Create one on the expression:
+  `CREATE INDEX visits_due ON visits (DATETIME(due))`.
+- On PostgreSQL and DuckDB a time without an offset, on an adapter without a
+  `default_timezone`, takes one more statement before the write, to read the zone of the
+  connection, as it does in a query.
+- A `between` in the filter of a write is refused before any SQL, as before. Write it as
+  `>=` and `<=`.
+
+## Times in the filter of a query on SQLite
+
+Breaking in 0.6.0. A query on a `utc_datetime` field compared the text of a time with
+`DATETIME(due)`, which has neither a `T` nor an offset. `due >= '2026-01-13T12:00:00Z'`
+missed the rest of that day, and `<` found all of it. An adapter that had executed a
+write before read times with an offset rightly, so one query could give two answers. `in`
+was wrong in both cases. A time is now the instant that it names, however it is written.
+A date alone is its midnight in UTC: `due = '2026-01-13'` finds a row of midnight, `>`
+leaves it out and `<=` includes it. Nothing changes for `'2026-01-13 12:00:00'`.
+
+## Times in a limit of the host on DuckDB
+
+Breaking in 0.6.0. A required predicate, or a filter in `required_filters`, on a
+`utc_datetime` field without a `storage`, whose column is a `TIMESTAMP`, compared its time
+with the text that the query displays. Under `use_timezone` or a `default_timezone` the
+limit therefore moved the wrong way: with rows at each hour of 13 January in UTC,
+`due < '2026-01-13 12:00:00'` under `Asia/Tokyo` returned the hours 0 to 20, so 18 rows
+more than the limit allows. It now returns 0 to 2, as the same filter of a query does.
+You are affected if such a limit is read with a zone other than UTC; those reads showed
+rows outside the limit. A time with a `Z` in the limit is the same instant in every zone.
 
 ## Guarded writes keep their tenant
 

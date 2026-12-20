@@ -1576,6 +1576,9 @@ sub _same_stored_instant_representation {
     return 1;
 }
 
+# The stored instant that a literal beside $operand is compared with, or undef.
+sub _bound_instant { return shift->_instant_operand(@_); }
+
 sub _compile_field_instant_bound {
     my ( $self, $domain, $expression, $other, $params ) = @_;
     my $raw = $self->_same_stored_instant_representation( $domain, $expression, $other );
@@ -1597,7 +1600,7 @@ sub _compile_compare_operand {
     }
     return $self->_compile_field_instant_bound( $domain, $expression, $other, $params )
       if $kind ne 'literal' && $other_kind ne 'literal';
-    my $instant = $self->_instant_operand( $domain, $other );
+    my $instant = $self->_bound_instant( $domain, $other );
     local $self->{_timezone} = $expression->arguments->[1]{timezone}
       if $instant && $kind eq 'literal' && $expression->arguments->[1];
     if ( $self->_instant_operand( $domain, $expression ) ) {
@@ -4285,7 +4288,7 @@ sub _compile_expression {
         # computed/association-existence operands on the left of IN.
         my $operand =
           $self->_compile_storage_operand( $domain, $arguments->[0], $params );
-        my $instant = $self->_instant_operand( $domain, $arguments->[0] );
+        my $instant = $self->_bound_instant( $domain, $arguments->[0] );
         local $self->{_timezone} = $arguments->[2]{timezone}
           if $instant && $arguments->[2];
         my $truncated = $self->_truncated_instant( $domain, $arguments->[0] );
