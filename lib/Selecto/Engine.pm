@@ -1574,6 +1574,8 @@ sub _prepare_graph {
     my %submitted = map { $_->{id} => $_->{command} } @nodes;
     _require_guard_tenant( $self, $_->{command} )
       for @nodes > 1 || @{ $graph->owned_sets } ? @nodes : ();
+    my $root_limit =
+      _command_limit( $self->_without_own_tenant( $nodes[0]{command} ) );
 
     # The constructor materializes downstream keys for execution, but result
     # policy governs only the caller's public returning intent. Re-derive the
@@ -1607,7 +1609,7 @@ sub _prepare_graph {
             domain        => $self->{domain},
             rule_input    => $rule_inputs{ $nodes[0]{id} },
             operation     => $nodes[0]{command}->operation,
-            limit         => _command_limit( $submitted{ $nodes[0]{id} } ),
+            limit         => $root_limit,
         }
     );
     my $root_scope = $self->{domain}->write_tenant_scope;
@@ -2046,6 +2048,7 @@ sub _governed_write {
     Selecto::Write::Policy->flat_relationships( $writes, $command->operation )
         unless $graph_node;
     my $accepted_work = $self->_accepted_command_work($command);
+    $command = $self->_without_own_tenant($command);
 
     # This write's tenant comparisons, each built once (see _tenant_comparison).
     local $self->{_tenant_comparisons} = [ refaddr($self), {} ];
@@ -4756,8 +4759,18 @@ sub enforce_query_evidence {
       if defined($tenant_field)
       && !_has_tenant_conjunct( $command->scope_predicate, $tenant_field )
       && !$self->_scopes_tenant_field($tenant_field);
-    return $command->with_query_enforcement(
-        $evidence->limited_for( $tenant_field, $self->{scope}{tenant} ) );
+    return $command->with_query_enforcement($evidence);
+}
+
+# $command without the tenant in its guard that this engine holds it to anyway.
+# Only the engine that runs it knows: another one may have made it.
+sub _without_own_tenant {
+    my ( $self, $command ) = @_;
+    my $guard   = $command->query_enforcement // return $command;
+    my $limited = $guard->limited_for( $self->{domain}->tenant_field,
+        $self->{scope}{tenant} );
+    return $command if refaddr($limited) == refaddr($guard);
+    return $command->_with( query_enforcement => $limited );
 }
 
 # True when execution will add the trusted tenant for this field itself.

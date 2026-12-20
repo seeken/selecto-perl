@@ -750,6 +750,26 @@ audit trail or a backup.
 
 Only guarded writes changed. The own filter of a write, and reads, are as before.
 
+## Guarded writes keep their tenant
+
+New in 0.6.0. A command that `enforce_query` made on an engine with a tenant belongs to
+that tenant, whichever engine runs it:
+
+```perl
+my $command = $tenant1->enforce_query($delete, $query);
+$tenant8->execute_write($command);   # tenant_mismatch
+$no_tenant->execute_write($command); # tenant 1's rows only
+```
+
+Before, the first deleted rows of tenant 8 that match the query's filter, and the second
+those of every tenant that the command's `scope_predicate` allows. A domain with
+`writes.scope.tenant` already refused the second with `missing_tenant_scope`.
+
+To find such code, look for commands from `enforce_query` or `enforce_query_evidence` that
+are stored, queued or passed on, and check that the engine that runs them is made with the
+same `scope`. The rows that were changed wrongly match the query's filter and belong to
+the tenant of the engine that ran the command.
+
 ## Queries that cannot guard a write
 
 Breaking in 0.6.0. `enforce_query` repeats the filter of a query in the write, and

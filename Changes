@@ -319,6 +319,19 @@ Revision history for Selecto
       A captured guard keeps the zone it was captured in, also if the session's
       zone changes before the write. docs/migration.md, "Times in the filter of
       a guarding query", says how to find affected writes.
+    - SECURITY: a write guarded by a query keeps the tenant of the engine that
+      made it. enforce_query and enforce_query_evidence on an engine with a
+      tenant left that tenant out of the guard, because the engine limits the
+      write to it anyway. When another engine ran the command, nothing did: a
+      delete made by the engine of tenant 1 and run by the engine of tenant 8
+      deleted tenant 8's rows, which the query never returned, and an engine
+      without a tenant deleted the rows of both if the command's own
+      scope_predicate allowed both. The first is now refused with
+      tenant_mismatch, and the second changes tenant 1's rows only. Nothing
+      changes where one engine makes and runs the command. You are affected if
+      you build guarded commands with one engine and run them with another, for
+      instance from a queue; docs/migration.md, "Guarded writes keep their
+      tenant", says how to find them.
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

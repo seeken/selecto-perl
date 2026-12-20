@@ -626,10 +626,41 @@ subtest 'the limits of the engine that reads' => sub {
             }
         }
     }
-    is_deeply(
-        [ Selecto::Expression->field_references(
-                $bound->enforce_query( $both->( command('update') ), $base->($bound) )->query_enforcement->predicate ) ],
-        [qw(id id)], 'a tenant that binds the write is not required twice' );
+    my @sent;
+    $dbh->{Callbacks} = { ChildCallbacks => { execute => sub { push @sent, $_[0]{Statement}; return } } };
+    $bound->execute_write( $bound->enforce_query( $both->( command('update') ), $base->($bound) ) );
+    $dbh->{Callbacks} = undef;
+    my ($update) = grep { /\A\s*UPDATE\b/i } @sent;
+    my $named = () = ( $update // '' ) =~ /\bowner_id"? = \?(?=.*\bRETURNING\b)/gs;
+    is( $named, 1, 'a tenant that binds the write is not required twice' ) or diag $update;
+
+    # The engine that runs the write need not be the one that made it.
+    my $declared = { %$document, writes => { %{ $document->{writes} }, scope => { tenant => { field => 'owner_id' } } } };
+    for my $case ( [ 'a command limited to both', $with_tenant, $both ], [ 'writes.scope', Selecto::Domain->parse($declared), sub { $_[0] } ] ) {
+        my ( $held, $of, $limit ) = @$case;
+        my ( $ones, $nines, $none ) = map { $make->( $of, $_ ? ( scope => { tenant => $_ } ) : () ) } 1, 9, undef;
+        my $query    = $base->($ones);
+        my $evidence = Selecto::QueryEnforcement->capture( $of, $query );
+        my %made     = (
+            enforce_query  => sub { $ones->enforce_query( $_[0], $query ) },
+            captured       => sub { $ones->enforce_query_evidence( $_[0], $evidence ) },
+            governed_write => sub { $ones->governed_write( $ones->enforce_query( $_[0], $query ) ) },
+        );
+        for my $way ( sort keys %made ) {
+            for my $operation (qw(update delete)) {
+                my $command = $made{$way}->( $limit->( command($operation) ) );
+                for my $runner ( [ '9', $nines ], [ 'no tenant', $none ], [ 'the same tenant', $ones ] ) {
+                    my ( $who, $engine ) = @$runner;
+                    my $name = "$held, $way, $operation, run by $who";
+                    fill($dbh);
+                    my $error = error_of( sub { $engine->execute_write($command) } );
+                    is( scalar( grep { $_ > 2 } split /,/, changed($dbh) ), 0, "$name: no row of 9 changes" );
+                    is( changed($dbh), '1,2', "$name: its rows change" ) if $who eq 'the same tenant';
+                    is( $error && $error->code, 'tenant_mismatch', "$name: is refused" ) if $who eq '9';
+                }
+            }
+        }
+    }
 
     my $owners_engine = $make->($owners);
     my $error = error_of( sub { $open->enforce_query( command('update'), $owners_engine->query->where( $E->eq( 'id', 1 ) ) ) } );
