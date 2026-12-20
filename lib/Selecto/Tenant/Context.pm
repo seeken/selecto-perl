@@ -24,9 +24,18 @@ sub boolean {
 
 # $default_field is the domain's tenant_field: a context that names no
 # tenant_field scopes that column, and tenant_id only when the domain has none.
+# A tenant that the host names without a value, as after a failed lookup, must not
+# give an engine that reads and writes the rows of all.
+sub undefined_tenant {
+    my ( $code, $key ) = @_;
+    _fail( $code,
+        "$key is undef: leave it out for an engine without a tenant on purpose" );
+}
+
 sub normalize {
     my ( $class, $given, $default_field ) = @_;
-    return {} unless defined $given;
+    undefined_tenant( 'invalid_tenant_context', 'the tenant of a read context' )
+      unless defined $given;
     $given = { tenant_id => $given } unless ref($given);
     my $value = Selecto::Domain::QueryContract->copy_declaration($given);
     my %known = map { $_ => 1 }
@@ -40,7 +49,9 @@ sub normalize {
         )
     );
     for my $key (qw(tenant_id id)) {
-        next unless defined $value->{$key};
+        next unless exists $value->{$key};
+        undefined_tenant( 'invalid_tenant_context', $key )
+          unless defined $value->{$key};
         _fail( 'invalid_tenant_context', 'tenant id must be a nonblank scalar' )
           unless !ref( $value->{$key} ) && "$value->{$key}" =~ /\S/;
     }

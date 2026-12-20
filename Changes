@@ -247,6 +247,20 @@ Revision history for Selecto
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.
+    - BREAKING: a tenant that the host names without a value is refused. scope =>
+      { tenant => undef }, with_scope(tenant => undef), tenant_id or tenant as
+      undef in write_context, with_write_context, with_read_context and
+      with_tenant({...}), and with_read_context(undef) gave an engine without a
+      tenant: after a failed lookup of the tenant, it read and wrote the rows of
+      all tenants. So did the nested forms write_context => { tenant => { id =>
+      undef } } and { tenant => { tenant_id => undef } }, and the same contexts
+      given to Selecto::Write::Multi, to the options of a portable command and to
+      the execution scope of an operation. With an engine that has a tenant,
+      with_read_context(undef) did nothing; it throws now as well. They now throw
+      invalid_tenant_scope, invalid_write_context or invalid_tenant_context.
+      What stops: code that means no tenant and passes undef for it, as an admin
+      page or a job over all tenants may do. Leave the key out there. How to
+      find such code: docs/migration.md, "A tenant without a value".
     - A set operand with a CTE of its own is valid SQL as the second operand,
       and the CTE of the first operand no longer replaces a table of the same
       name that the second one reads.

@@ -473,6 +473,7 @@ t/rebuild_tenant_bound.t
 t/engine_read_tenant_boundary.t
 t/tenant_scope_domain_field.t
 t/engine_write_tenant_boundary.t
+t/undefined_tenant.t
 t/write_tenant_limits.t
 t/write_tenant_comparison.t
 t/retarget_hop_pairing.t

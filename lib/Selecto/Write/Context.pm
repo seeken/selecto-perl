@@ -60,6 +60,10 @@ sub _true {
 
 sub _identity {
     my ( $state, $key, $value ) = @_;
+
+    # A tenant named without a value would leave the write without one.
+    Selecto::Tenant::Context::undefined_tenant( 'invalid_write_context', $key )
+      if $key eq 'tenant_id' && !defined $value;
     return unless defined $value;
     $value = __PACKAGE__->identifier($value) if $key eq 'tenant_field';
     _fail( 'invalid_write_context',
@@ -86,7 +90,8 @@ sub _filters {
 
 sub _tenant {
     my ( $state, $value ) = @_;
-    return unless defined $value;
+    Selecto::Tenant::Context::undefined_tenant( 'invalid_write_context', 'tenant' )
+      unless defined $value;
     if ( !ref($value) ) { _identity( $state, 'tenant_id', $value ); return }
     my @entries   = _entries($value);
     my $has_field = 0;
@@ -152,7 +157,7 @@ sub resolve {
     _fail( 'invalid_write_context', 'operation snapshot must be an object' )
       unless ref($snapshot) eq 'HASH';
     my $state = { identity => {}, values => {}, filters => [] };
-    _tenant( $state, $snapshot->{tenant} );
+    _tenant( $state, $snapshot->{tenant} ) if exists $snapshot->{tenant};
     for my $container ( $snapshot->{opts}, $snapshot->{execution_scope},
         $options )
     {

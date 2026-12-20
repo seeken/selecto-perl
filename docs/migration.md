@@ -763,6 +763,34 @@ ways: `where => {status => 'open'}` in the domain leaves the row out, and the
 filter `eq('orders.status', 'open')` matches it. Store one spelling, or drop the
 `where` and filter in the query.
 
+## A tenant without a value
+
+Breaking in 0.6.0. A tenant key that is there but undefined is refused. Before, it gave an
+engine without a tenant, which reads and writes the rows of all:
+
+```perl
+scope => { tenant => $user->tenant_id }    # undef after a failed lookup
+```
+
+| Where | The error |
+| --- | --- |
+| `scope => { tenant => undef }`, `with_scope(tenant => undef)` | `invalid_tenant_scope` |
+| `tenant_id`, `tenant` or an id within `tenant`, as undef in `write_context`, `with_write_context`, `Selecto::Write::Multi`, portable command options or an operation's execution scope | `invalid_write_context` |
+| `tenant_id` or `id` as undef in `with_read_context` or `with_tenant({...})`, and `with_read_context(undef)` | `invalid_tenant_context` |
+
+Code that means no tenant stops too if it passes undef for it. Leave the key out, which
+works in earlier versions as well:
+
+```perl
+scope => { defined $tenant ? ( tenant => $tenant ) : () }    # on purpose: all tenants
+```
+
+Write that only where reading all tenants is meant. Everywhere else a missing tenant should
+end the request. To find the places, search for `tenant =>`, `tenant_id =>` and
+`with_read_context(` in the code that builds engines, and ask of each whether its value can
+be undefined. An engine without a tenant is still built by leaving the key out; declare
+`tenant_required` on a domain that must never be used so.
+
 ## Numbers in a JSON path
 
 Results change in 0.6.0 on MySQL, MariaDB, SQLite and DuckDB for a `json_text`

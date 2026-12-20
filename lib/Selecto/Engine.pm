@@ -289,6 +289,8 @@ sub _trusted_scope {
         'engine scope contains unsupported keys',
         { keys => \@unknown }
     ) if @unknown;
+    Selecto::Tenant::Context::undefined_tenant( 'invalid_tenant_scope', 'tenant' )
+      if exists( $scope->{tenant} ) && !defined( $scope->{tenant} );
     my $tenant = Selecto::Write::Scope->trusted_tenant( $scope->{tenant} );
     return defined($tenant) ? { tenant => $tenant } : {};
 }
