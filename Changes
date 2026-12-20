@@ -378,6 +378,22 @@ Revision history for Selecto
       limit let other rows through: due < '2026-01-13 12:00:00' under
       Asia/Tokyo returned the hours 0 to 20 in UTC instead of 0 to 2. Columns
       declared naive_utc and TIMESTAMPTZ columns were right.
+    - BREAKING, SECURITY: on MySQL, MariaDB and DuckDB, a write guarded by a
+      query changes the rows that the query returns, also on a text column whose
+      collation ignores case. The write compared the query's own filters byte by
+      byte, the query does not. With notes acme, ACME and beta:
+      . note <> 'acme' (also not in, and not of eq) returns beta, and the delete
+        removed ACME too. It now keeps ACME.
+      . note = 'acme' (also in) returns acme and ACME, and the write changed
+        acme only. It now changes both.
+      SQLite was right. The tenant, the columns that a domain declares for it,
+      and every limit of the host stay exact, whoever names them.
+      WARNING: if you pass the tenant as an ordinary filter of the guarding
+      query, on a column that no domain declares as tenant, that byte comparison
+      protected you. tenant = 'acme' now writes ACME's rows too. Declare the
+      tenant_field, bind the tenant to the engine or make it a limit of the host.
+      How to find such guards and rows, and how to keep an exact comparison:
+      docs/migration.md, "Text in the filter of a guarding query".
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

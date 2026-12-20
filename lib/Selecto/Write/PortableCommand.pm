@@ -746,7 +746,7 @@ sub _compile_flat {
         $type );
     require Selecto::Write::Context;
     my $context = Selecto::Write::Context->resolve( $state, $opts );
-    my $query_predicate =
+    my ( $query_predicate, $host_predicate, $caller_predicate ) =
       Selecto::Write::QueryEnforcement->compile( $state, $contract );
     my $fields = _fields($contract);
     my $values =
@@ -897,8 +897,10 @@ sub _compile_flat {
     }
     my $predicate = $type eq 'update'
       || $type eq 'delete' ? $class->filters_predicate($filters) : undef;
+    my $context_predicate =
+      Selecto::Write::Context->required_predicate( $contract, $context );
     my $required = Selecto::QueryEnforcement::combine( $query_predicate,
-        Selecto::Write::Context->required_predicate( $contract, $context ) );
+        $context_predicate );
     my $backend = $opts->{storage_backend}
       // ( $state->{query_enforcement} // {} )->{storage_backend};
     _fail(
@@ -1011,13 +1013,18 @@ sub _compile_flat {
     }
     $metadata{row_revision} = $state->{row_revision}
       if exists $state->{row_revision};
+
+    # An update's or delete's predicate already holds the captured query.
+    $predicate =
+      Selecto::QueryEnforcement::combine( $predicate, $caller_predicate )
+      if $type eq 'insert';
     my $command = $host_command->_with(
         operation       => $type,
         relation        => $relation,
         assignments     => $values,
         predicate       => $predicate,
         scope_predicate => Selecto::QueryEnforcement::combine(
-            $required, $host_command->scope_predicate
+            $host_predicate, $context_predicate, $host_command->scope_predicate
         ),
         expected_count     => undef,
         metadata           => \%metadata,

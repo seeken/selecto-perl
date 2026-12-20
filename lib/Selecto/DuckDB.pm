@@ -1007,9 +1007,12 @@ sub _reused_group_sql {
     return $self->_identity_bytes_sql($sql) . ", $sql";
 }
 
+# A write compares the tenant and site columns its engine names as a read does.
+sub _writes_exact_tenants { return 1; }
+
 # Write predicates, foreign-key guards and stored-row checks compare the
 # command's identity columns (the engine's __selecto_tenant_fields, and
-# every field its scope predicate or query enforcement reads) the same way.
+# every field the host's scope of the command reads) the same way.
 sub _write_identity_columns {
     my ( $self, $command ) = @_;
     my $metadata =
@@ -1027,10 +1030,7 @@ sub _write_identity_columns {
       blessed($command)
       && $command->can('scope_predicate')
       ? map { Selecto::Expression->field_references($_) }
-      grep  { defined } $command->scope_predicate,
-      defined( $command->query_enforcement )
-          ? $command->query_enforcement->predicate
-          : undef
+      Selecto::SQL::_host_scope($command)
       : ();
     my %tenant = map { ( $_ => 1 ) } grep { defined($_) && !ref($_) } @$fields;
     return {

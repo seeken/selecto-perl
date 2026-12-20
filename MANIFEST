@@ -249,6 +249,7 @@ t/duckdb_identity_exactness.t
 t/duckdb_member_group_identity.t
 t/mutation_expression.t
 t/host_identity_paths_live.t
+t/enforced_query_rows.t
 t/host_limit_exact.t
 t/host_persisted_rules.t
 t/host_scope_identity_live.t

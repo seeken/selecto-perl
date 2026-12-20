@@ -2073,18 +2073,13 @@ sub _write_identity_columns {
       ? $metadata->{__selecto_insert_types}
       : {};
 
-    # The host-trusted parts of a command (its scope predicate and the
-    # query-enforcement evidence) decide scope identity too: every field any
-    # of their eq/ne/IN comparisons reads, at any depth.
+    # The host's scope of a command decides identity too: every field any of
+    # its eq/ne/IN comparisons reads, at any depth.
     my @host =
       blessed($command)
       && $command->can('scope_predicate')
       ? Selecto::SQL::_comparison_fields(
-        $command->scope_predicate,
-        defined( $command->query_enforcement )
-        ? $command->query_enforcement->predicate
-        : undef
-      )
+        Selecto::SQL::_host_scope($command) )
       : ();
     return {
         map { ( $_ => Selecto::SQL::_identity_text_type( $types->{$_} ) ) }

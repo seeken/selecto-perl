@@ -219,9 +219,9 @@ sub rows {
     my $query  = Selecto::Query->new->select(@$fields)->limit( $maximum + 1 );
     $query = $query->where($predicate) if defined $predicate;
 
-    # Trusted parts of the predicate (a command's scope predicate and
-    # query-enforcement evidence, engine-derived tenant conditions) compile
-    # as host identity, not as a caller filter.
+    # Trusted parts of the predicate (the host's scope of a command,
+    # engine-derived tenant conditions) compile as host identity, not as a
+    # caller filter.
     local $engine->adapter->{_selecto_trusted_predicates} = $options{trusted}
       if ref( $options{trusted} ) eq 'ARRAY';
     my $result = $engine->all($query);
@@ -306,12 +306,7 @@ sub candidate {
             _predicate($command),
             1,
             raw     => 1,
-            trusted => [
-                grep { defined } $command->scope_predicate,
-                $command->query_enforcement
-                ? $command->query_enforcement->predicate
-                : undef
-            ]
+            trusted => [ Selecto::SQL::_host_scope($command) ]
         );
         if (!@$rows && $graph_child) {
             # Diagnose a missing primary identity without replaying a write-once

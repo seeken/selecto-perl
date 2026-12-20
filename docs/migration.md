@@ -975,6 +975,44 @@ If a spelling means the same, store one (`UPDATE orders SET status = 'accepted'`
 for the rows found, outside Selecto), or name each in the limit:
 `in('status', ['accepted', 'ACCEPTED'])`.
 
+## Text in the filter of a guarding query
+
+Breaking in 0.6.0, on MySQL, MariaDB and DuckDB. A write that `enforce_query` guards
+compares the query's own filters as the query does. Before, it compared text exactly, and
+the query followed the collation of the column. Nothing changes for columns with a binary
+or case-sensitive collation, for numbers and for SQLite.
+
+With the notes `acme`, `ACME` and `beta` in a column that ignores case:
+
+| The query's filter | The query returns | The write changed | Now |
+| --- | --- | --- | --- |
+| `ne('note', 'acme')`, `not(in(...))`, `not(eq(...))` | `beta` | `ACME` and `beta` | `beta` |
+| `eq('note', 'acme')`, `in('note', ['acme'])` | `acme` and `ACME` | `acme` | `acme` and `ACME` |
+
+**Check first whether one of these filters names the tenant.** On a column that no domain
+declares, `eq('tenant', 'acme')` as a filter of the query now also writes the rows of
+`ACME`. Declare the column as `tenant_field`, give the engine the tenant, or install the
+filter as a limit of the host: `with_required_predicate`, `required_filters`, or the
+`scope_predicate` of the command. All of these compare exactly, in reads and writes, and so
+does every filter on a declared tenant column.
+
+To keep an exact comparison of another column, install it as a limit of the host, or give
+the column a binary collation, as `VARCHAR(20) COLLATE utf8mb4_bin`.
+
+You are affected if a query given to `enforce_query` filters on text. This finds values
+that are stored in more than one spelling; without one, nothing changes. The statements
+are for MySQL and MariaDB, then DuckDB:
+
+```sql
+SELECT note, COUNT(DISTINCT CAST(note AS BINARY)) FROM items
+ GROUP BY note HAVING COUNT(DISTINCT CAST(note AS BINARY)) > 1;
+SELECT MIN(note), COUNT(DISTINCT encode(note)) FROM items
+ GROUP BY note HAVING COUNT(DISTINCT encode(note)) > 1;
+```
+
+Rows that a guarded delete with `ne` removed wrongly held another spelling of the value in
+the filter. Only a backup or an audit trail shows them.
+
 ## Text in an association's conditions on SQLite
 
 Results change in 0.6.0. On SQLite an association's fixed `where`, its `through`

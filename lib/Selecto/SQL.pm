@@ -3771,15 +3771,10 @@ sub execute_graph_unsafe {
                 my $query = Selecto::Query->new->select(@fields)->limit(2);
                 $query = $query->where($predicate) if defined $predicate;
 
-                # The command's scope predicate and query-enforcement evidence
-                # are host-trusted, not a caller filter: their comparisons
+                # The host's scope is not a caller filter: its comparisons
                 # decide identity (exact on dialects with folding collations).
-                local $self->{_selecto_trusted_predicates} = [
-                    grep { defined } $command->scope_predicate,
-                    $command->query_enforcement
-                    ? $command->query_enforcement->predicate
-                    : undef
-                ];
+                local $self->{_selecto_trusted_predicates} =
+                  [ _host_scope($command) ];
                 my $rows =
                   $self->execute_query( $self->compile( $domain, $query ) )
                   ->{rows};
@@ -6172,21 +6167,28 @@ sub _expression_nodes {
     return @nodes;
 }
 
-# Every expression node of a write's scope: its scope predicate (engine
-# tenant, writes.scope, host scope, the required predicate), its query
-# enforcement and its post-image scope. A dialect compares these, and the
-# tenant columns, as identity; the caller's own predicate keeps the semantics
-# of the database.
+# What the host requires of a command's rows: its scope predicate (engine
+# tenant, writes.scope, host scope, the required predicate) and the host's part
+# of a guarding query.
+sub _host_scope {
+    my ($command) = @_;
+    return grep { defined } $command->scope_predicate,
+      defined( $command->query_enforcement )
+      ? $command->query_enforcement->host_predicate
+      : undef;
+}
+
+# Every expression node of that scope and of the post-image scope. A dialect
+# compares these, and the tenant columns, as identity; the caller's own
+# predicate and guarding query keep the semantics of the database, so that a
+# guarded write changes the rows that the query returns.
 sub _write_scope_nodes {
     my ($command) = @_;
     return {} unless blessed($command) && $command->can('scope_predicate');
     my $metadata = $command->can('metadata') ? $command->metadata : {};
     return {
         map { ( refaddr($_) => 1 ) } _expression_nodes(
-            $command->scope_predicate,
-            defined( $command->query_enforcement )
-            ? $command->query_enforcement->predicate
-            : undef,
+            _host_scope($command),
             ref($metadata) eq 'HASH' ? $metadata->{__selecto_post_image_scope}
             : undef
         )

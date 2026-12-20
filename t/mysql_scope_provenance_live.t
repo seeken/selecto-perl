@@ -86,19 +86,23 @@ for my $backend (@backends) {
     my $writes = Selecto::Domain->parse({schema_version => 1, name => 'Writes', source => relation('ssp_w', id => 'integer', k => 'string', note => 'string'),
         schemas => {}, joins => {}, writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
             fields => {note => {updatable => 1}}}});
-    for my $mode (qw(query_enforcement scope_predicate)) {
+    for my $mode (qw(query_enforcement scope_predicate query_filter)) {
         $dbh->do('DROP TABLE IF EXISTS ssp_w');
         $dbh->do('CREATE TABLE ssp_w (id INT PRIMARY KEY, k VARCHAR(8), note VARCHAR(8)) ENGINE=InnoDB');
         $dbh->do(q{INSERT INTO ssp_w VALUES (1, 'a', 'n'), (2, 'B', 'n'), (3, 'b', 'n'), (4, 'A', 'n')});
         my $engine = Selecto::Engine->new(adapter => $adapter->(), domain => $writes);
-        my %extra = $mode eq 'query_enforcement'
-            ? (query_enforcement => Selecto::QueryEnforcement->capture($writes, $engine->query->where($x->in('k', ['a', 'B']))))
-            : (scope_predicate => $x->in('k', ['a', 'B']));
+        my $in = $x->in('k', ['a', 'B']);
+        my $limited = Selecto::Engine->new(adapter => $adapter->(), domain => $writes->with_required_predicate($in));
+        my %extra = $mode eq 'scope_predicate' ? (scope_predicate => $in)
+            : (query_enforcement => Selecto::QueryEnforcement->capture($writes,
+                $mode eq 'query_filter' ? $engine->query->where($in) : $limited->query->where($x->gt('id', 0))));
+        # A filter of the query itself follows the collation, as its rows do.
+        my ($count, $rows) = $mode eq 'query_filter' ? (2, '1:n 2:u 3:u 4:n') : (1, '1:n 2:u 3:n 4:n');
         is(outcome(sub { $engine->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'ssp_w',
-            assignments => {note => 'u'}, predicate => $x->eq('k', 'b'), %extra))->affected_rows }), 'ok 1',
-            "$name $mode: the caller's k = 'b' keeps the collation, the scope stays exact");
-        is(join(' ', map { join ':', @$_ } @{$dbh->selectall_arrayref('SELECT id, note FROM ssp_w ORDER BY id')}), '1:n 2:u 3:n 4:n',
-            "$name $mode: only the in-scope 'B' row changed");
+            assignments => {note => 'u'}, predicate => $x->eq('k', 'b'), expected_count => $count, %extra))->affected_rows }), "ok $count",
+            "$name $mode: the caller's k = 'b' keeps the collation");
+        is(join(' ', map { join ':', @$_ } @{$dbh->selectall_arrayref('SELECT id, note FROM ssp_w ORDER BY id')}), $rows,
+            "$name $mode: only the rows in scope changed");
     }
 
     # A scope range on a non-text column (decided by the catalog) compiles

@@ -349,7 +349,8 @@ sub and_also {
       if $sources[0] ne $sources[1];
     return {
         %$first,
-        filters  => [ @{ $first->{filters} }, @{ $second->{filters} } ],
+        ( map { ( $_ => [ @{ $first->{$_} }, @{ $second->{$_} } ] ) }
+              qw(filters host) ),
         fields   => [ map { @{ $_->{fields} // [] } } $first, $second ],
         instants => [ @{ $first->{instants} }, @{ $second->{instants} } ],
         applied_query_library => {
@@ -405,8 +406,8 @@ sub _capture {
         'prefix-routed queries cannot govern an unqualified portable write',
         { fields => ['prefix'] }
     ) if defined( $read_domain->{_read_prefix} );
-    my @predicates =
-      grep { defined } $read_domain->required_predicate, $query->predicate;
+    my @required   = grep { defined } $read_domain->required_predicate;
+    my @predicates = ( @required, grep { defined } $query->predicate );
     @predicates = Selecto::QueryEnforcement::as_read( $domain, $query, undef,
         @predicates )
       unless $alone;
@@ -419,6 +420,9 @@ sub _capture {
         {
             filters         => $filters,
             instants        => \@instants,
+
+            # Which of the filters the host requires.
+            host => [ map { $_ < @required ? 1 : 0 } 0 .. $#predicates ],
             (
                 $alone
                 ? ()
@@ -443,6 +447,8 @@ sub _capture {
     );
 }
 
+# The effective predicate of a portable write, then the host's part of it and
+# the caller's: the filters of its captured query.
 sub compile {
     my ( $class, $state, $contract ) = @_;
     my %fields = map { $_ => 1 } (
@@ -452,7 +458,8 @@ sub compile {
     my $required =
       _filters( $state->{domain}{required_filters} // [], \%fields );
     my $evidence = $state->{query_enforcement};
-    my $captured;
+    my ( $captured, $caller );
+    my $host = $required;
     if ( defined $evidence ) {
         _fail( 'invalid_query_enforcement',
             'query evidence must be captured by Operation.enforce_query' )
@@ -498,19 +505,24 @@ sub compile {
           unless ref( $evidence->{filters} ) eq 'ARRAY'
           && @{ $evidence->{filters} };
         my @instants = @{ $evidence->{instants} // [] };
-        $captured = Selecto::QueryEnforcement::combine(
-            map {
-                my $read = shift(@instants) // {};
-                Selecto::QueryEnforcement::map_instants(
-                    _filter( $_, \%fields, 0 ),
-                    sub {
-                        my $instant = $read->{ $_[0]->arguments->[0] }
-                          or return;
-                        return ( $_[1], $instant );
-                    }
-                );
-            } @{ $evidence->{filters} }
-        );
+        my @filters =
+          map {
+              my $read = shift(@instants) // {};
+              Selecto::QueryEnforcement::map_instants(
+                  _filter( $_, \%fields, 0 ),
+                  sub {
+                      my $instant = $read->{ $_[0]->arguments->[0] }
+                        or return;
+                      return ( $_[1], $instant );
+                  }
+              );
+          } @{ $evidence->{filters} };
+        $captured = Selecto::QueryEnforcement::combine(@filters);
+        my @host = @{ $evidence->{host} // [ (1) x @filters ] };
+        $host = Selecto::QueryEnforcement::combine( $host,
+            @filters[ grep { $host[$_] } 0 .. $#filters ] );
+        $caller = Selecto::QueryEnforcement::combine(
+            @filters[ grep { !$host[$_] } 0 .. $#filters ] );
         my $columns = $contract->{source}{columns} // {};
         for my $read ( @{ $evidence->{fields} // [] } ) {
             for my $field ( grep { $columns->{$_} } sort keys %$read ) {
@@ -527,7 +539,7 @@ sub compile {
         'upsert cannot enforce required or captured query predicates',
         { operation => 'upsert' }
     ) if defined($predicate) && ( $state->{type} // '' ) eq 'upsert';
-    return $predicate;
+    return ( $predicate, $host, $caller );
 }
 
 # In-process admission of a portable insert candidate (query_enforced_scalar
@@ -582,7 +594,8 @@ Selecto::Write::QueryEnforcement - captured root query guards for portable write
 Internal support for Operation.enforce_query and portable command compilation.
 Capture admits the whole native query without invoking metadata hooks and binds
 its effective root filters to its genuine configured source. Compilation lowers
-required and captured filters to native scope predicates. Query projections,
+required filters, the captured query's included, to a native scope predicate and
+the captured query's own filters to the command's predicate. Query projections,
 ordering and pagination do not change write eligibility. A query in
 which something else chooses the rows is refused; see
 L<Selecto::Engine/enforce_query>.

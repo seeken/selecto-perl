@@ -254,9 +254,11 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
                 'a scope-predicate update runs');
             is_deeply($changed->(), [1], 'a host scope predicate changes only the exact row');
             $reset->();
-            is(code_of(sub { $engine->execute_write($engine->enforce_query($update->(),
+            my $returned = [map { $_->[0] } @{$engine->all($engine->query->select('id')->order_by('id')->where($x->eq('org_key', 't1')))->{rows}}];
+            is(code_of(sub { $engine->execute_write($engine->enforce_query($update->(expected_count => scalar @$returned),
                 $engine->query->where($x->eq('org_key', 't1')))) }), 'ok', 'a query-enforced update runs');
-            is_deeply($changed->(), [1], 'query-enforcement evidence changes only the exact row');
+            is_deeply($changed->(), $returned,
+                'a guarding query without a limit changes the rows that it returns');
             # Every =, <>, IN comparison at any depth of a host predicate is
             # exact: through OR, AND and NOT, and next to non-identity terms.
             for my $case (

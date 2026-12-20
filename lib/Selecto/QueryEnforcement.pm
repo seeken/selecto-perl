@@ -24,6 +24,7 @@ sub new {
         unplaced_tenant       => $args{unplaced_tenant},
         query_predicate       => $args{query_predicate} // $args{predicate},
         read_limits           => [ @{ $args{read_limits} // [] } ],
+        required              => [ @{ $args{required}    // [] } ],
         applied_definitions   => [ @{ $args{applied_definitions} // [] } ],
         predicate_fingerprint =>
           predicate_fingerprint_value( $args{predicate} ),
@@ -39,15 +40,19 @@ sub capture {
         'query enforcement cannot use a retargeted query' )
       if defined $query->retarget_spec;
     require_predicate_rows( $domain, $query );
-    my $predicate = combine( $domain->required_predicate, $query->predicate );
+    my @required = grep { defined } $domain->required_predicate;
+    my @terms    = ( @required, grep { defined } $query->predicate );
     Selecto::Error->throw( 'query_enforcement_requires_filter',
         'query enforcement requires an effective predicate' )
-      unless $predicate;
-    validate( $domain, $predicate );
+      unless @terms;
+    validate( $domain, combine(@terms) );
     my $limits = _read_limits( $domain, $query );
-    ( $predicate, @$limits ) =
-      as_read( $domain, $query, $adapter, $predicate, @$limits );
-    my $read   = stored_fields( $domain, $query, $predicate, @$limits );
+    my @read   = as_read( $domain, $query, $adapter, @terms, @$limits );
+    @terms    = splice( @read, 0, scalar @terms );
+    @required = @terms[ 0 .. $#required ];
+    $limits   = \@read;
+    my $predicate = combine(@terms);
+    my $read      = stored_fields( $domain, $query, $predicate, @$limits );
     for my $field ( sort keys %$read ) {
         require_definition( $field, $read->{$field},
             $domain->_field_metadata_view($field) );
@@ -60,6 +65,7 @@ sub capture {
         predicate          => combine( @$limits, $predicate ),
         query_predicate    => $predicate,
         read_limits        => $limits,
+        required           => \@required,
         unplaced_tenant    => _unplaced_tenant( $domain, $query ),
     );
 }
@@ -239,15 +245,20 @@ sub and_also {
         'two queries that guard one write must read one source' )
       if grep { ( $self->{$_} // '' ) ne ( $other->{$_} // '' ) }
       qw(domain_name root_relation primary_key domain_fingerprint);
+
+    # One filter may be the host's in one of them, and then compares exactly.
+    my ( $mine, $theirs ) =
+      map { predicate_fingerprint_value( $_->host_predicate ) } $self, $other;
     return $self
-      if $self->predicate_fingerprint eq $other->predicate_fingerprint;
+      if $self->predicate_fingerprint eq $other->predicate_fingerprint
+      && $mine eq $theirs;
     return ref($self)->new(
         %$self,
         unplaced_tenant => $self->{unplaced_tenant} // $other->{unplaced_tenant},
         ( map { ( $_ => combine( $self->{$_}, $other->{$_} ) ) }
               qw(predicate query_predicate) ),
         ( map { ( $_ => [ @{ $self->{$_} }, @{ $other->{$_} } ] ) }
-              qw(read_limits applied_definitions) ),
+              qw(read_limits required applied_definitions) ),
     );
 }
 
@@ -545,6 +556,15 @@ sub root_relation         { return $_[0]->{root_relation}; }
 sub primary_key           { return $_[0]->{primary_key}; }
 sub domain_fingerprint    { return $_[0]->{domain_fingerprint}; }
 sub predicate             { return $_[0]->{predicate}; }
+
+# The part of the predicate that the host requires, undef without one: the
+# domain's required predicate and what limits the query's engine. Its text
+# compares exactly. The rest is the caller's query, which the write compares as
+# the query does.
+sub host_predicate {
+    my ($self) = @_;
+    return combine( @{ $self->{read_limits} }, @{ $self->{required} } );
+}
 sub applied_definitions   { return [ @{ $_[0]->{applied_definitions} } ]; }
 sub predicate_fingerprint { return $_[0]->{predicate_fingerprint}; }
 

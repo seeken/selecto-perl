@@ -234,13 +234,9 @@ sub preview {
                 }
             )->where( Selecto::WriteRules::_predicate($command) )->limit(2);
 
-          # The command's scope predicate and evidence compile as host identity.
-            local $engine->adapter->{_selecto_trusted_predicates} = [
-                grep { defined } $command->scope_predicate,
-                $command->query_enforcement
-                ? $command->query_enforcement->predicate
-                : undef
-            ];
+            # The host's scope of the command compiles as host identity.
+            local $engine->adapter->{_selecto_trusted_predicates} =
+              [ Selecto::SQL::_host_scope($command) ];
             my $statement = $child->compile($query);
             push @statements,
               {

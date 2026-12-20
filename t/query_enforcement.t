@@ -37,8 +37,8 @@ my $query = $engine->query->select('id')->where(Selecto::Expression->all(
 my $guarded = $engine->enforce_query(Selecto::Write::Command->new(
     operation => 'update', relation => 'items', assignments => { status => 'approved' },
 ), $query);
-is_deeply($engine->adapter->preview_write($guarded)->{params}, ['approved', 7, 7, 1, 1, 'active', 'active'],
-    'effective query guard is added after assignments, each value bound once more for its exact comparison');
+is_deeply($engine->adapter->preview_write($guarded)->{params}, ['approved', 7, 7, 1, 'active'],
+    'effective query guard is added after assignments, the value of the limit bound once more for its exact comparison');
 
 $dbh->do(q{UPDATE items SET status = 'changed' WHERE id = 1});
 my $error = exception { $engine->execute_write($guarded) };

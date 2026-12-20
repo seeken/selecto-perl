@@ -133,6 +133,7 @@ for my $backend (@backends) {
                 relationships => {children => {writable => 1, parent_key => 'id', child_key => 'root_id',
                     allowed_ops => ['insert'], domain => $child}}}});
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain);
+        my $limited = Selecto::Engine->new(adapter => $engine->adapter, domain => $domain->with_required_predicate($x->eq('org_key', 't1')));
         my $anchor = sub {
             my ($id, %scope) = @_;
             my $command = Selecto::Write::Command->new(operation => 'update', relation => 'selecto_hs_roots',
@@ -152,7 +153,7 @@ for my $backend (@backends) {
             for my $case (
                 ['scope predicate', sub { $anchor->($id, scope_predicate => $x->eq('org_key', 't1')) }],
                 ['literal-left scope predicate', sub { $anchor->($id, scope_predicate => $x->eq($x->literal('t1'), $x->field('org_key'))) }],
-                ['query enforcement', sub { $engine->enforce_query($anchor->($id), $engine->query->where($x->eq('org_key', 't1'))) }],
+                ['guarding query of a limited engine', sub { $anchor->($id, query_enforcement => Selecto::QueryEnforcement->capture($domain, $limited->query->where($x->gt('id', 0)))) }],
             ) {
                 my ($label, $build) = @$case;
                 $reset->();
@@ -161,6 +162,9 @@ for my $backend (@backends) {
                 is_deeply($children->(), [], 'no child was bound to it');
             }
         }
+        $reset->();
+        is(code_of(sub { $engine->execute_graph($graph->($anchor->(1, query_enforcement =>
+            Selecto::QueryEnforcement->capture($domain, $limited->query->where($x->gt('id', 0)))))) }), 'ok', 'a guarding query of a limited engine reaches its own root');
         $reset->();
         is(code_of(sub { $engine->execute_graph($graph->($anchor->(1, scope_predicate => $x->eq('org_key', 't1')))) }), 'ok',
             'a read anchor on the own root binds its child');

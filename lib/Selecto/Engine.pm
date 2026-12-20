@@ -2121,7 +2121,7 @@ sub _governed_write {
             Selecto::QueryEnforcement::combine( $existing, $required ) )
           unless _has_conjunct( $existing, $required )
           || ( defined( $command->query_enforcement )
-            && _has_conjunct( $command->query_enforcement->predicate,
+            && _has_conjunct( $command->query_enforcement->host_predicate,
                 $required ) );
     }
     $command = Selecto::Write::Policy->_apply(
@@ -2304,18 +2304,17 @@ sub _write_tenant_column { return $_[0]->_write_tenant_rules->{bind}; }
 # tenant_field, its writes.scope.tenant field, pinned columns and any root
 # tenant columns a graph child stores. Adapters that re-read written rows
 # (MySQL-family RETURNING) keep exactly these conjuncts of the write scope.
-# The metadata pair for adapters that re-read written rows (MySQL family), and
-# the tenant and site columns alone for one that compares them exactly
-# (SQLite); every other adapter gets none, so governed writes there pay
-# nothing. A caller-supplied copy never survives: the key is replaced or absent.
+# The metadata pair for adapters that re-read written rows (MySQL family) or
+# compare those columns exactly (SQLite, DuckDB); every other adapter gets none, so
+# governed writes there pay nothing. A caller-supplied copy never survives: the
+# key is replaced or absent.
 sub _tenant_fields_metadata {
     my ( $self, @extra ) = @_;
     my $adapter = $self->{adapter};
-    return ( __selecto_tenant_fields => $self->_write_tenant_fields(@extra) )
-      if $adapter->can('_rereads_written_rows')
-      && $adapter->_rereads_written_rows;
     return ( __selecto_tenant_fields => $self->_write_tenant_columns(@extra) )
-      if $adapter->can('_writes_exact_tenants')
+      if $adapter->can('_rereads_written_rows')
+      && $adapter->_rereads_written_rows
+      || $adapter->can('_writes_exact_tenants')
       && $adapter->_writes_exact_tenants;
     return ();
 }
@@ -2330,25 +2329,6 @@ sub _write_tenant_columns {
         ( $scope ? $scope->{field} : undef ),
         @{ $self->_write_tenant_rules->{pinned} },
         @extra
-    ];
-}
-
-sub _write_tenant_fields {
-    my ( $self, @extra ) = @_;
-    my $domain = $self->{domain};
-    my $scope  = $domain->write_tenant_scope;
-    my %seen;
-
-    # Every eq/ne/IN comparison of the host's required predicate, at any
-    # depth, decides tenant or scope identity even without tenant_field.
-    my @host =
-      Selecto::SQL::_comparison_fields( $self->_host_required_predicate );
-    return [
-        grep { defined($_) && !$seen{$_}++ } $domain->tenant_field,
-        ( $scope ? $scope->{field} : undef ),
-        @{ $self->_write_tenant_rules->{pinned} },
-        @extra,
-        @host
     ];
 }
 
