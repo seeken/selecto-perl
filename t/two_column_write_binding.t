@@ -202,8 +202,10 @@ for my $backend (@backends) {
         $accepted->('a site_id child at a pinned site', sub { $engine->(host => [['site_id', 70]])->execute_graph($graph->(
             $root_update->(1), $line->('insert', undef, id => 12, site_id => 70, qty => 3))) },
             [[1, 7, 70, 'a', 5], @$original[1, 2]], [@$original_lines, [12, 1, 70, 3]]);
-        $refused->('a graph child under tenant 8\'s site 7 row', 'cardinality_mismatch', sub { $engine->()->execute_graph($graph->(
+        $refused->('a graph child under tenant 8\'s site 7 row', 'cardinality_mismatch', sub { $engine->(host => [['site_id', 7]])->execute_graph($graph->(
             $root_update->(2), $line->('update', 11, qty => 0))) });
+        $refused->('a site_id child without a pin', 'missing_tenant_scope', sub { $engine->()->execute_graph($graph->(
+            $root_update->(1), $line->('update', 10, qty => 0))) });
 
         $dbh->do("DROP TABLE $t{$_}") for qw(lines orders);
     };

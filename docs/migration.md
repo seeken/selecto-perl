@@ -539,13 +539,13 @@ whether the child's table has the column that the root declares, here `tenant_id
 writes => { scope => { tenant => { field => 'site_id' } }, ... }
 ```
 
-In the second row `writes.scope.tenant` makes things worse, before this version and in
-it: on `tenant_id` the updates and deletes of the child reach every tenant, and an
-empty owned set deletes every tenant's rows below that parent; on `site_id` the number
-of the tenant is taken for a site. If you have added it there, remove it. To find the
-domains to remove it from, look for nested domains that have the root's column, here
-`tenant_id`, and in which `source.tenant_field` or the `field` of `writes.scope.tenant`
-names another one. Keep it in the domains of the third row.
+In the second row `writes.scope.tenant` makes things worse in earlier versions: on
+`tenant_id` the updates and deletes of the child reach every tenant, and an
+empty owned set deletes every tenant's rows below that parent. On `site_id` the number
+of the tenant is taken for a site, in this version too. If you have added it there,
+remove it. To find the domains to remove it from, look for nested domains that have the
+root's column, here `tenant_id`, and in which `source.tenant_field` or the `field` of
+`writes.scope.tenant` names another one. Keep it in the domains of the third row.
 
 With `writes.scope.tenant` an engine without a tenant can no longer write the child: each
 write is refused with `missing_tenant_scope`. If your engine cannot have the tenant, leave
@@ -596,6 +596,64 @@ to tenant 8, the graph now fails with `cardinality_mismatch`, or with
 `tenant_mismatch` where it stores the value, and an owned set leaves those rows.
 Leave the `tenant_field` out of the child's domain in that relationship, and limit
 the child in the `scope_predicate` of its own command.
+
+## Children that declare another tenant column
+
+Breaking in 0.6.0. The tenant of the engine belongs to one column of the root: its
+`tenant_field`, or the `field` of its `writes.scope.tenant` if it has no `tenant_field`.
+Take an engine with tenant 8, and tables with a `tenant_id` and a `site_id`:
+
+| The root declares | The child declares | Before | Now |
+| --- | --- | --- | --- |
+| `tenant_id` | `tenant_field` `site_id` and `writes.scope.tenant` `tenant_id` | updates and deletes reached every tenant, an empty owned set deleted all rows below the parent | held to `tenant_id` 8 |
+| `tenant_id` | both, either way round, and the host limits `site_id` | that limit did not hold the child | held to both |
+| `tenant_field` `tenant_id` and `writes.scope.tenant` `site_id` | only `site_id`, with no limit on it | updates, deletes and empty owned sets ran, on every row below the parent; inserts were refused | `missing_tenant_scope` |
+| nothing | both | the child's `tenant_field` was held to 8, the other column not at all | `missing_tenant_scope`, unless the host limits the other column; then held to both |
+
+**The last two rows stop correct writes too.** If no order of tenant 8 has a line of another
+tenant, the third row did what you meant. So did the fourth if the child's `tenant_field`
+is the column of the engine's tenant. Add the limit before you update: it works in earlier
+versions too. Limit the column that the error names, here `site_id`, with `eq` or `in`, in
+one of these places:
+
+- `with_required_predicate` on the root's domain
+- `required_filters` in the nested domain
+- `required_filters` in the `write_context` of the engine
+
+`in('site_id', [5, 6])` serves a tenant with several sites. A limit in the `scope_predicate`
+of the root's command is enough for updates, deletes and owned sets in this version, but not
+for inserts, and earlier versions do not hold the children to it.
+
+The host limits a column with the required predicate of the root, the `scope_predicate`
+of its command or a guarding query. Only conditions with `eq` or `in` count; any other on
+such a column of the child, as `site_id <> 5` or an `or` with another field, is refused where
+the root does not declare the column, also where it ran before. The same holds for
+grandchildren. An insert into a
+child with two columns still needs the second one from a required predicate or
+`required_filters`, or it is refused with `missing_tenant_scope`.
+
+A limit in the `scope_predicate` of a child's command, or from a query that guards it, now
+also holds for what is below that child: its children and its owned sets. Before, with
+`tenant_id = 8` on the command of an order only, a graph of customer, order and lines
+reached the lines of every tenant below the order. The root has to declare the column that
+the limit names, as for a limit on the root itself. A limit that joins the tenant to another
+field by `or` refuses every write below that child, also those of its own tenant.
+A limit on a column that neither the root nor the line declares as its `tenant_field` is
+not taken for a tenant: it holds the order only, and the lines are neither limited nor
+refused.
+
+If a graph is refused now, choose one of these:
+
+- declare the root's column in the child, as its `tenant_field`
+- in the fourth row, declare the `tenant_field` on the root, so that the engine's tenant
+  has its column
+- limit the column that the error names, as above
+
+To find the domains, compare `source.tenant_field` and the `field` of
+`writes.scope.tenant` of each nested domain with those of its root, at every depth. To
+find rows that a graph changed wrongly, use the statement in the section above: they are
+below a parent of another tenant. Children that an owned set deleted can only be found in
+an audit trail or a backup.
 
 ## Queries that cannot guard a write
 

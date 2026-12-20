@@ -1626,7 +1626,13 @@ sub _prepare_graph {
           $self->_validate_graph_node( $node, \%contexts, $root_scope,
             $self->_graph_tenant_sets($tenants),
             $graph->owned_sets, $relationship_work );
-        $contexts{ $node->{id} }{limit}      = $limit;
+
+        # What the host requires of this node holds for what is below it too.
+        $contexts{ $node->{id} }{limit} =
+          @$bindings
+          ? Selecto::QueryEnforcement::combine( $limit,
+            _command_limit( $submitted{ $node->{id} } ) )
+          : $limit;
         $contexts{ $node->{id} }{rule_input} = $rule_inputs{ $node->{id} };
     };
     $govern->($_) for @nodes[ 1 .. $#nodes ];
@@ -2220,7 +2226,9 @@ sub _host_required_predicate {
 # the engine value. A graph child (an engine made by _graph_engine) never
 # binds a column the root pins, and binds its own tenant_field only when it
 # pairs by name with the root's bound column or the root has none; a
-# child's own writes.scope.tenant on another column keeps binding it.
+# child's own writes.scope.tenant on another column keeps binding it. On a child
+# with two columns the one that is not bound is pinned: to the engine value if it
+# is the root's bound column, and to what the host requires of it.
 sub _write_tenant_rules {
     my ($self) = @_;
     my $domain = $self->{domain};
@@ -2243,6 +2251,7 @@ sub _write_tenant_rules {
             && defined( $root->{bind} )
             && $column ne $root->{bind} )
         {
+            unshift @pinned, $column if @pinned && $self->_tenant_pins($column);
             $column = undef;
         }
     }
@@ -2398,6 +2407,7 @@ sub _apply_write_tenant {
         );
     }
     return ( $command, \@trusted ) unless defined $tenant;
+    $self->_require_child_tenants( $rules, relation => $command->relation, %details );
     if ( defined $column ) {
         my %where =
           ( relation => $command->relation, field => "$column", %details );
@@ -2592,9 +2602,8 @@ sub _graph_engine {
         limits        => $self->{limits}
     );
     $engine->{_graph_root} = $self->{_graph_root} // do {
-        my $rules = $self->_write_tenant_rules;
-        my $required =
-          @{ $rules->{pinned} } ? $self->_graph_required_predicate : undef;
+        my $rules    = $self->_write_tenant_rules;
+        my $required = $self->_graph_required_predicate;
         {
             bind   => $rules->{bind},
             pinned => {
@@ -2631,19 +2640,25 @@ sub _pin_set {
 }
 
 # The site values a write of this engine's domain may store in a pinned
-# column: the host's required and trusted-context conjuncts on it,
-# intersected with the root's pin when this is a graph child. Undef when
-# nothing pins it.
+# column: the host's required and trusted-context conjuncts on it. For a graph
+# child they are intersected with the root's pin, with the engine tenant if the
+# root binds that column, or with what the host requires of the root there. Undef
+# when nothing pins it.
 sub _tenant_pins {
     my ( $self, $column ) = @_;
-    my $own       = _pin_set( $self->_host_required_predicate, $column );
-    my $root      = $self->{_graph_root};
-    my $inherited = $root
-      && exists( $root->{pinned}{$column} ) ? $root->{pinned}{$column} : undef;
-    return $own       unless $inherited;
-    return $inherited unless $own;
-    my %own = map { ( "$_" => 1 ) } @$own;
-    return [ grep { $own{"$_"} } @$inherited ];
+    my @sets = _pin_set( $self->_host_required_predicate, $column );
+    if ( my $root = $self->{_graph_root} ) {
+        push @sets,
+            exists $root->{pinned}{$column} ? $root->{pinned}{$column}
+          : ( $root->{bind} // '' ) eq $column ? [ $self->{scope}{tenant} // () ]
+          :   _pin_set( $root->{required}, $column );
+    }
+    my ( $pins, @more ) = grep { defined } @sets;
+    for my $set (@more) {
+        my %also = map { ( "$_" => 1 ) } @$set;
+        $pins = [ grep { $also{"$_"} } @$pins ];
+    }
+    return $pins;
 }
 
 # True if the host pins $column for this write: in the required predicate of its
@@ -2653,7 +2668,50 @@ sub _host_pins {
     my ( $self, $column ) = @_;
     my $root = $self->{_graph_root} or return 1;
     return _pin_set( $self->_host_required_predicate, $column )
-      // _pin_set( $root->{host}, $column );
+      // ( exists $root->{pinned}{$column}
+        ? _pin_set( $root->{host}, $column )
+        : undef );
+}
+
+# What a host can do about a child whose tenant column $column nothing limits.
+sub _limit_remedy {
+    my ($column) = @_;
+    return " Limit $column with eq or in: in with_required_predicate on the root's"
+      . ' domain, or in required_filters of the nested domain. Or declare the'
+      . " root's tenant column on the child";
+}
+
+# Refuses a write of a graph child with writes.scope.tenant that nothing holds to
+# the tenant of the engine. That tenant belongs to the column that the root
+# binds. Where the child does not declare it, every tenant column that the child
+# does declare needs a limit of the host.
+sub _require_child_tenants {
+    my ( $self, $rules, %where ) = @_;
+    my $root  = $self->{_graph_root} or return;
+    my $scope = $self->{domain}->_write_tenant_scope_view or return;
+    my $bind  = $root->{bind} // '';
+    my $bound = $rules->{bind} // '';
+    my @columns =
+      @{ _root_tenant_fields( $self->{domain}->tenant_field, $scope ) };
+    for my $column ( grep { $_ ne $bind && !exists $root->{pinned}{$_} } @columns ) {
+        $self->_require_within_limit( $root->{required}, $column,
+            $column eq $bound ? [ $self->{scope}{tenant} ] : $self->_tenant_pins($column),
+            %where );
+    }
+    return if grep { $_ eq $bind } @columns;
+    for my $column ( grep { $_ ne $bound } @columns ) {
+        next
+          if $self->_tenant_pins($column)
+          || $self->_inherited_conditions( $column, %where );
+        Selecto::Error->throw(
+            'missing_tenant_scope',
+            "nothing says which $column this graph child may have: the engine's"
+              . ' tenant belongs to another column of the root, or to none.'
+              . _limit_remedy($column),
+            { %where, field => $column }
+        );
+    }
+    return;
 }
 
 # Context-owned fields are checked as authored literal values before native
@@ -2921,6 +2979,18 @@ sub _confine_child_tenants {
         $held{$own} // ( @$roots || !defined($tenant) ? undef : [$tenant] ),
         relation => $command->relation, %details )
       if defined($own) && !exists( $columns{$own} );
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        "the graph is limited to a tenant, but nothing says which $own this child"
+          . ' may have.'
+          . _limit_remedy($own),
+        { relation => $command->relation, field => $own, %details }
+      )
+      if !@scopes
+      && defined($own)
+      && exists( $columns{$own} )
+      && ( grep { $columns{$_} || _open_conditions( $required, $_ ) } keys %columns )
+      && !$self->_graph_engine($child)->_tenant_pins($own);
     return ( $command, \@filled ) unless @scopes;
     return (
         $command->with_scope_predicate(

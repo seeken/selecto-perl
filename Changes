@@ -205,6 +205,45 @@ Revision history for Selecto
       of different names mean different things. How to find children of another
       tenant, and what to write instead: docs/migration.md, "Children of a
       write graph follow the root's tenant".
+    - BREAKING, SECURITY: the children of a write graph that declare two tenant
+      columns (a tenant_field and another column in writes.scope.tenant), or
+      another one than the root's. The engine's tenant belongs to the column
+      that the root binds, its tenant_field. A child that declares this column
+      in either place is now held to it. Before, where the child named it in
+      writes.scope.tenant and another column as its tenant_field, its updates
+      and deletes reached the rows of every tenant below that parent, and an
+      empty owned set deleted them. The child's other column is held to what
+      the host requires of it, also where the root does not declare it.
+      A write of a child is now refused with missing_tenant_scope if nothing
+      says which of its tenants it may have. This stops CORRECT writes too: they
+      ran, and were right if your rows are consistent. With a tenant on the
+      engine, the cases are:
+      . the root declares tenant_id and site_id, the child only site_id, and
+        the host does not limit site_id: updates, deletes and empty owned sets.
+        They reached another tenant's row only where one was below the parent.
+        Inserts were refused before.
+      . the root declares neither and the child both, and the host does not
+        limit the column in the child's writes.scope.tenant: every write. The
+        child was held to the tenant on its tenant_field, which is right if
+        that is the column of the engine's tenant.
+      . the root has the column in the child's writes.scope.tenant but does not
+        declare it, and the host limits it other than by eq and in, as with
+        tenant_id <> 7, or in an or with another field
+      To keep these writes running, limit the column that the error names with eq
+      or in: in with_required_predicate on the root's domain, or in
+      required_filters of the nested domain or the write context. This works in
+      earlier versions too, so do it BEFORE you update.
+      Also, what the host requires of a child in the scope_predicate of its
+      command, or through a guarding query, now holds for the rows below that
+      child, as the root's does for all rows: grandchildren and owned sets of
+      other tenants were reached. If the root does not declare the tenant column
+      that this limit names, writes of grandchildren that do are refused. So are
+      all writes below a child whose limit joins the tenant to another field by
+      or, those of the own tenant too.
+      You are affected if a nested domain declares another tenant column than
+      its root, or if you limit the command of a child that has children. How
+      to find them, and the rows: docs/migration.md, "Children that declare
+      another tenant column".
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.
