@@ -4737,7 +4737,8 @@ sub apply_view {
 sub enforce_query {
     my ( $self, $command, $query ) = @_;
     return $self->enforce_query_evidence( $command,
-        Selecto::QueryEnforcement->capture( $self->domain, $query ),
+        Selecto::QueryEnforcement->capture( $self->domain, $query,
+            $self->adapter ),
     );
 }
 

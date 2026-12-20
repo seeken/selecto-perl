@@ -2039,6 +2039,8 @@ sub _validate_instant_timezone { return; }
 
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }
 
+sub _guard_instants { return shift->_guard_zoned_instants(@_); }
+
 sub _compile_iso8601_instant_sql {
     my ( $self, $sql, $timezone, $params ) = @_;
     return $self->_compile_rfc3339_instant_sql( $sql, $timezone, $params, 0 );

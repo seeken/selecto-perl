@@ -37,7 +37,9 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
     my $clock = qr/\b_timezone\b|\b_selecto_read_clock\b|->timezone\b|->today\b|\{\s*'?(?:timezone|today)'?\s*\}|\bCURRENT_(?:DATE|TIME)|->_now\b|\blocaltime\b/;
 
     # Lines that set, sample or resolve the clock, ask whether one is needed, or
-    # are the accessors themselves. Writes keep the database's own clock.
+    # are the accessors themselves. Writes keep the database's own clock, but a
+    # guard takes the zone once, at capture, for the times that it keeps, and its
+    # comparisons carry it. CompileCache takes no comparison that does.
     my %expected = map {($_ => 1)} grep {length} map {s/\A\s+//r} split /\n/, <<'LINES';
         CompileCache render: $adapter->{_selecto_read_clock}{timezone} // '',
         DuckDB _compile_dialect_expression: local $self->{_timezone} = $timezone // $read_timezone;
@@ -49,9 +51,13 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         PostgreSQL _read_clock_scope_needed: || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
         PostgreSQL _read_clock_sql: : q{SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD')};
         PostgreSQL _read_clock_sql: ? q{SELECT current_setting('TimeZone'), to_char(CURRENT_DATE, 'YYYY-MM-DD')}
+        QueryEnforcement as_read: $zone //= $adapter->read_clock->{timezone} if $local;
+        QueryEnforcement as_read: my $zone = $query->timezone // ( $adapter && $adapter->default_timezone );
         ReadScope host: $adapter->{_selecto_nested_budget} || defined $clock->{today};
         ReadScope host: my $clock = $adapter->{_selecto_read_clock} // {};
         SQL _compile_mutation_expression: return 'CURRENT_TIMESTAMP' if $kind eq 'current_timestamp';
+        SQL _compile_compare_operand: local $self->{_timezone} = $expression->arguments->[1]{timezone}
+        SQL _compile_expression: local $self->{_timezone} = $arguments->[2]{timezone}
         SQL _compile_single: // $self->{_selecto_read_clock}{timezone};
         SQL _compile_single: local $self->{_timezone} = $query->timezone
         SQL _compile_temporal_operand: return $elapsed ? 'CURRENT_TIMESTAMP' : $self->_read_date_sql($params);
@@ -59,6 +65,8 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         SQL _compile_with_clock: $self->{_selecto_as_of}, $query->timezone );
         SQL _compile_without_clock: && !defined( $self->today )
         SQL _compile_without_clock: local $self->{_selecto_read_clock} =
+        SQL _compile_write_instant: local $self->{_timezone} = $instant->{timezone};
+        SQL _guard_instants: local $self->{_timezone} = $timezone;
         SQL _group_expression_key: $self->{_timezone},
         SQL _read_clock_sql: : 'SELECT CURRENT_DATE';
         SQL _read_clock_sql: ? q{SELECT current_setting('TimeZone'), CURRENT_DATE}

@@ -5,7 +5,7 @@ use strict;
 use warnings;
 use Digest::SHA            qw(sha256_hex);
 use Selecto::CanonicalJSON ();
-use Scalar::Util           qw(blessed);
+use Scalar::Util           qw(blessed refaddr);
 use Encode                 ();
 use Math::BigInt           ();
 use Selecto::Error         ();
@@ -31,7 +31,7 @@ sub new {
 }
 
 sub capture {
-    my ( $class, $domain, $query ) = @_;
+    my ( $class, $domain, $query, $adapter ) = @_;
 
     # A retargeted query's predicate describes the target relation, not the
     # root rows a write would change.
@@ -45,6 +45,8 @@ sub capture {
       unless $predicate;
     validate( $domain, $predicate );
     my $limits = _read_limits( $domain, $query );
+    ( $predicate, @$limits ) =
+      as_read( $domain, $query, $adapter, $predicate, @$limits );
     my $read   = stored_fields( $domain, $query, $predicate, @$limits );
     for my $field ( sort keys %$read ) {
         require_definition( $field, $read->{$field},
@@ -60,6 +62,92 @@ sub capture {
         read_limits        => $limits,
         unplaced_tenant    => _unplaced_tenant( $domain, $query ),
     );
+}
+
+# @predicates with each comparison of an instant (a utc_datetime or
+# epoch_datetime field) as $query reads it. The adapter either turns the value
+# into what its reads bind, or has the comparison carry how it is read:
+# {type, storage, timezone}, the last argument of the literal, the IN or the
+# null test, for the compilers to follow.
+sub as_read {
+    my ( $domain, $query, $adapter, @predicates ) = @_;
+    require Selecto::QueryBinding;
+    my $owner = Selecto::QueryBinding->owner($query);
+    $adapter = $owner->adapter if $owner;
+    require Selecto::SQL;
+    my $zone = $query->timezone // ( $adapter && $adapter->default_timezone );
+    return @predicates unless $adapter || defined $zone;
+    my $read = sub {
+        my ( $field, $values ) = @_;
+        my $instant = Selecto::SQL::_instant_operand( undef, $domain, $field )
+          or return;
+        my $local = grep {
+                 defined
+              && !Selecto::SQL::_offset_instant_bound($_)
+              && !Scalar::Util::looks_like_number($_)
+        } @$values;
+        if ( !$adapter ) {
+            _refuse_part( 'timezone', $zone ) if $local;
+            return;
+        }
+
+        # Without a zone of its own a query reads in the connection's, which
+        # may change before the write.
+        $zone //= $adapter->read_clock->{timezone} if $local;
+        return $adapter->_guard_instants( $instant, $values, $zone );
+    };
+    return map { map_instants( $_, $read ) } @predicates;
+}
+
+# $read->($field, \@values) returns the values and how they are read, or
+# nothing for a field that is no instant. What has no instant stays the same
+# object, by which a write knows a predicate that it holds already.
+sub map_instants {
+    my ( $expression, $read ) = @_;
+    my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
+    my $again = sub { return ref($expression)->new( $kind, @_ ) };
+    if ( $kind eq 'and' || $kind eq 'or' || $kind eq 'not' ) {
+        my @nodes = $kind eq 'not' ? $arguments->[0] : @{ $arguments->[0] };
+        my @read  = map { map_instants( $_, $read ) } @nodes;
+        return $expression
+          unless grep { refaddr( $read[$_] ) != refaddr( $nodes[$_] ) }
+          0 .. $#nodes;
+        return $again->( $kind eq 'not' ? $read[0] : \@read );
+    }
+    my $null = $kind eq 'is_null' || $kind eq 'not_null';
+    my ( $field, $value ) = @$arguments;
+    return $expression
+      unless $null
+      || $kind eq 'in'
+      || $kind =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/
+      && blessed($value)
+      && $value->isa('Selecto::Expression')
+      && $value->kind eq 'literal';
+    my ( $values, $instant ) = $read->(
+        $field,
+        $null           ? []
+        : $kind eq 'in' ? $value
+        :                 [ $value->arguments->[0] ]
+    ) or return $expression;
+    my @instant = $instant // ();
+    return $again->( $field, @instant ) if $null;
+    return $again->( $field, $values, @instant ) if $kind eq 'in';
+    return $again->( $field, ref($value)->new( 'literal', @$values, @instant ) );
+}
+
+# How the comparison or null test $expression reads its instant, if it says so.
+sub instant_of {
+    my ($expression) = @_;
+    my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
+    return $arguments->[2] if $kind eq 'in';
+    return $arguments->[1] if $kind eq 'is_null' || $kind eq 'not_null';
+    return undef unless $kind =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/;
+    my $value = $arguments->[1];
+    return undef
+      unless blessed($value)
+      && $value->isa('Selecto::Expression')
+      && $value->kind eq 'literal';
+    return $value->arguments->[1];
 }
 
 # What the query's engine limits its reads to and $domain does not: another
@@ -337,6 +425,10 @@ sub evaluate {
     my ( $expression, $candidate, $fields, %options ) = @_;
     my $kind      = $expression->kind;
     my $arguments = $expression->arguments;
+
+    # The text of an instant says nothing without its zone.
+    _not_evaluable()
+      if $kind !~ /_null\z/ && defined( instant_of($expression) );
     if ( $kind =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/ ) {
         my $field = _root_field( $arguments->[0] );
         my $right = $arguments->[1];

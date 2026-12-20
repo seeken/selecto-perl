@@ -1075,6 +1075,7 @@ sub _compile_write_predicate {
     my ( $self, $expression, $params ) = @_;
     my $columns = $self->{_selecto_identity_columns};
     if (   $columns
+        && !Selecto::QueryEnforcement::instant_of($expression)
         && %$columns
         && blessed($expression)
         && $expression->isa('Selecto::Expression')
@@ -1525,6 +1526,8 @@ sub _numeric_epoch_bound_sql {
 sub _validate_instant_timezone { return; }
 
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }
+
+sub _guard_instants { return shift->_guard_zoned_instants(@_); }
 
 sub _compile_iso8601_instant_sql {
     my ( $self, $sql, $timezone, $params ) = @_;

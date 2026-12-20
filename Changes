@@ -294,6 +294,31 @@ Revision history for Selecto
       How to find wrong
       references: docs/migration.md, "References lie within the limits of the
       host".
+    - BREAKING: a write guarded by a query (enforce_query on an engine or an
+      operation, enforce_query_evidence) reads the times in the query's filter
+      as the query does. This concerns utc_datetime and epoch_datetime fields.
+      It sent them to the database as they were, and so changed or deleted
+      other rows than the query returns, more in one direction and fewer in the
+      other. The cases, with rows at each hour of a day in UTC:
+      . PostgreSQL and DuckDB, a time without an offset under use_timezone or
+        the adapter's default_timezone: due < '2026-01-13 12:00:00' in
+        Asia/Tokyo returned hours 0 to 2, and the delete removed 0 to 11. With
+        >= it left hours 3 to 11 that the query returned.
+      . PostgreSQL and DuckDB, a TIMESTAMP column and a time with an offset
+        other than UTC, also without a query zone: due <
+        '2026-01-13T21:00:00+09:00' returned 0 to 11, and 0 to 20 were removed.
+      . SQLite, a time with an offset or a T where the column holds neither, or
+        the reverse: such a delete removed the whole day, or nothing of it.
+      . MariaDB, a DATETIME column and a time with an offset other than UTC:
+        as a TIMESTAMP column of PostgreSQL. With a Z an update failed.
+      . MySQL, DATETIME: a time with a Z failed with a database error.
+      . DuckDB: = and in on such a field were refused with
+        query_rule_not_evaluable. They work now.
+      Nothing changes where the filter's times are in UTC, in the form that the
+      column holds, and neither a query zone nor a default zone is set.
+      A captured guard keeps the zone it was captured in, also if the session's
+      zone changes before the write. docs/migration.md, "Times in the filter of
+      a guarding query", says how to find affected writes.
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

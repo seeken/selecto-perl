@@ -716,6 +716,40 @@ SELECT o.id, o.tenant_id, c.tenant_id AS contact_tenant
  WHERE c.tenant_id <> o.tenant_id;
 ```
 
+## Times in the filter of a guarding query
+
+Breaking in 0.6.0. A write that `enforce_query` guards now reads the times in the
+query's filter as the query itself does. Before, the database got the text as it was:
+
+| The filter | Before | Now |
+| --- | --- | --- |
+| PostgreSQL, DuckDB: a time without an offset, with `use_timezone` or `default_timezone` | a time of the connection's zone, or UTC for a `TIMESTAMP` column | a time of the query's zone |
+| PostgreSQL, DuckDB: a time with an offset, on a `TIMESTAMP` column | the offset was ignored | the instant it names |
+| SQLite: a time with an offset or a `T`, on a column with neither, or the reverse | compared as text | the instant it names, in UTC |
+| MariaDB: a time with an offset, on a `DATETIME` column | the offset was ignored; with a `Z` an update failed | the instant it names |
+| MySQL: a time with a `Z`, on a `DATETIME` column | a database error | the instant it names |
+| DuckDB: `=` and `in` | refused with `query_rule_not_evaluable` | work |
+
+So a write could change more rows than the query returns, or fewer. With rows at each
+hour of 13 January in UTC, this deleted the hours 0 to 11, and the query returned 0 to 2:
+
+```perl
+my $query = $engine->query->select('id')
+    ->where(Selecto::Expression->lt('due', '2026-01-13 12:00:00'))
+    ->use_timezone('Asia/Tokyo');
+$engine->execute_write($engine->enforce_query($delete, $query));
+```
+
+You are affected if a guarding query filters on a `utc_datetime` or `epoch_datetime`
+field in one of these ways. Search for `enforce_query` beside `use_timezone`, and for
+adapters with a `default_timezone`. Where a write was meant to work as it did, write its
+times in UTC with a `Z`: `'2026-01-13T12:00:00Z'` means the same in every zone. The
+rows that were changed wrongly lie between the two readings of a time, so at most the
+offset of the zone away from it; the tables do not show which they are, compare with an
+audit trail or a backup.
+
+Only guarded writes changed. The own filter of a write, and reads, are as before.
+
 ## Queries that cannot guard a write
 
 Breaking in 0.6.0. `enforce_query` repeats the filter of a query in the write, and
@@ -730,6 +764,7 @@ sent with `query_enforcement_unsupported_query`. The details hold the `part`, an
 | `CTE`, `values source`, `subquery join`, `lateral join`, `table function`, `JSON rowset`, `array rowset` | an inner or cross join to one, also through a query member that the domain declares |
 | `set operation` | `union`, `union_all`, `intersect` or `except` |
 | `computed field` | a filter on a field that the domain computes |
+| `timezone` | a time without an offset in a query with `use_timezone` that no engine made |
 | `grouping`, `aggregate` | `group_by`, or an aggregate that is selected or ordered by, also inside a window; grouping by the primary key is accepted |
 
 A filter on a computed field failed in the database, unless the table has a column

@@ -1350,6 +1350,21 @@ sub _instant_operand {
     return $instant && $instant->{type} eq 'epoch_datetime' ? $instant : undef;
 }
 
+# A read compares DATETIME(column), whose text has no T and is in UTC. The
+# write does too, with the bound in that form.
+sub _guard_instants {
+    my ( $self, $instant, $values, $timezone ) = @_;
+    my ($read) = $self->SUPER::_guard_instants( $instant, $values, $timezone );
+    return $read if $instant->{type} eq 'epoch_datetime';
+    s/\A(\d{4}-\d{2}-\d{2})T/$1 / for grep { defined } @$read;
+    return ( $read, $instant );
+}
+
+sub _write_instant_column {
+    my ( $self, $instant, $column ) = @_;
+    return $self->_compile_timezone_sql( $column, $instant->{type}, 'UTC' );
+}
+
 sub _compile_compare_operand {
     my ( $self, $domain, $expression, $other, $params, @rest ) = @_;
     my $instant = $self->SUPER::_instant_operand($domain, $other);
@@ -2110,6 +2125,7 @@ sub _compile_write_predicate {
     my ( $self, $expression, $params ) = @_;
     my $columns = $self->{_selecto_identity_columns};
     if (   $columns
+        && !Selecto::QueryEnforcement::instant_of($expression)
         && %$columns
         && blessed($expression)
         && $expression->isa('Selecto::Expression')

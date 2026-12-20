@@ -316,6 +316,27 @@ sub _native_filter {
         _copy( $args->[1]->arguments->[0] ) ];
 }
 
+# How each captured filter reads the fields that are instants.
+sub _instants {
+    my ($predicate) = @_;
+    my ( %instants, @nodes );
+    @nodes = ($predicate);
+    while ( my $node = shift @nodes ) {
+        my ( $kind, $args ) = ( $node->kind, $node->arguments );
+        if ( $kind eq 'not' ) { push @nodes, $args->[0]; next }
+        if ( $kind eq 'and' || $kind eq 'or' ) {
+            push @nodes, @{ $args->[0] };
+            next;
+        }
+        my $instant = Selecto::QueryEnforcement::instant_of($node) // next;
+
+        # One zone for the query, but only a value without an offset needs it.
+        my $known = $instants{ $args->[0]->arguments->[0] } //= {};
+        $known->{$_} //= $instant->{$_} for keys %$instant;
+    }
+    return \%instants;
+}
+
 # The evidence of two guards of one write: it is held to both.
 sub and_also {
     my ( $class, $first, $second ) = @_;
@@ -328,8 +349,9 @@ sub and_also {
       if $sources[0] ne $sources[1];
     return {
         %$first,
-        filters => [ @{ $first->{filters} }, @{ $second->{filters} } ],
-        fields  => [ map { @{ $_->{fields} // [] } } $first, $second ],
+        filters  => [ @{ $first->{filters} }, @{ $second->{filters} } ],
+        fields   => [ map { @{ $_->{fields} // [] } } $first, $second ],
+        instants => [ @{ $first->{instants} }, @{ $second->{instants} } ],
         applied_query_library => {
             %{ $first->{applied_query_library}  // {} },
             %{ $second->{applied_query_library} // {} }
@@ -385,13 +407,18 @@ sub _capture {
     ) if defined( $read_domain->{_read_prefix} );
     my @predicates =
       grep { defined } $read_domain->required_predicate, $query->predicate;
-    my $filters = [ map { _native_filter($_) } @predicates ];
+    @predicates = Selecto::QueryEnforcement::as_read( $domain, $query, undef,
+        @predicates )
+      unless $alone;
+    my $filters  = [ map { _native_filter($_) } @predicates ];
+    my @instants = map { _instants($_) } @predicates;
     _fail( 'query_enforcement_requires_filter',
         'an enforced query must contain an effective predicate' )
       unless @$filters;
     return _copy(
         {
             filters         => $filters,
+            instants        => \@instants,
             (
                 $alone
                 ? ()
@@ -470,7 +497,20 @@ sub compile {
             'an enforced query must contain an effective predicate' )
           unless ref( $evidence->{filters} ) eq 'ARRAY'
           && @{ $evidence->{filters} };
-        $captured = _filters( $evidence->{filters}, \%fields );
+        my @instants = @{ $evidence->{instants} // [] };
+        $captured = Selecto::QueryEnforcement::combine(
+            map {
+                my $read = shift(@instants) // {};
+                Selecto::QueryEnforcement::map_instants(
+                    _filter( $_, \%fields, 0 ),
+                    sub {
+                        my $instant = $read->{ $_[0]->arguments->[0] }
+                          or return;
+                        return ( $_[1], $instant );
+                    }
+                );
+            } @{ $evidence->{filters} }
+        );
         my $columns = $contract->{source}{columns} // {};
         for my $read ( @{ $evidence->{fields} // [] } ) {
             for my $field ( grep { $columns->{$_} } sort keys %$read ) {

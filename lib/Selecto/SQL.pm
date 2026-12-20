@@ -1598,6 +1598,8 @@ sub _compile_compare_operand {
     return $self->_compile_field_instant_bound( $domain, $expression, $other, $params )
       if $kind ne 'literal' && $other_kind ne 'literal';
     my $instant = $self->_instant_operand( $domain, $other );
+    local $self->{_timezone} = $expression->arguments->[1]{timezone}
+      if $instant && $kind eq 'literal' && $expression->arguments->[1];
     if ( $self->_instant_operand( $domain, $expression ) ) {
         return $self->_compile_storage_operand( $domain, $expression, $params );
     }
@@ -1875,6 +1877,46 @@ sub _compile_instant_bound {
       if $instant->{type} eq 'epoch_datetime' && defined($value);
     return $bound;
 }
+
+# What a guarding query's comparison of an instant with @$values becomes in the
+# write that it guards: the values and, for an adapter whose writes must
+# compile them as its reads do, how they are read. See as_read in
+# Selecto::QueryEnforcement.
+sub _guard_instants {
+    my ( $self, $instant, $values, $timezone ) = @_;
+    $self->_validate_instant_timezone($timezone);
+    local $self->{_timezone} = $timezone;
+    my @read;
+    $self->_compile_instant_bound( undef, $instant, $_, \@read ) for @$values;
+    return \@read;
+}
+
+# As above, where a bound is SQL: the zone stays with the comparison.
+sub _guard_zoned_instants {
+    my ( $self, $instant, $values, $timezone ) = @_;
+    _validate_instant_bound_text($_) for @$values;
+    return ( $values, { %$instant, timezone => $timezone } );
+}
+
+sub _compile_write_instant {
+    my ( $self, $expression, $params ) = @_;
+    my $instant = Selecto::QueryEnforcement::instant_of($expression) // return;
+    my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
+    my $column = $self->_write_instant_column( $instant,
+        $self->_sql_name( _write_field( $arguments->[0] ) ) );
+    return "$column IS NULL"     if $kind eq 'is_null';
+    return "$column IS NOT NULL" if $kind eq 'not_null';
+    local $self->{_timezone} = $instant->{timezone};
+    my @bounds =
+      map { scalar $self->_compile_instant_bound( undef, $instant, $_, $params ) }
+      $kind eq 'in'
+      ? @{ $arguments->[1] }
+      : _write_literal( $arguments->[1] );
+    return $self->_in_list_sql( $column, \@bounds ) if $kind eq 'in';
+    return "$column $SQL_COMPARISON{$kind} $bounds[0]";
+}
+
+sub _write_instant_column { return $_[2]; }
 
 # PostgreSQL and DuckDB have zone-aware native storage. Only local text needs
 # the effective zone; explicit offsets already identify an instant. Cast the
@@ -4244,6 +4286,8 @@ sub _compile_expression {
         my $operand =
           $self->_compile_storage_operand( $domain, $arguments->[0], $params );
         my $instant = $self->_instant_operand( $domain, $arguments->[0] );
+        local $self->{_timezone} = $arguments->[2]{timezone}
+          if $instant && $arguments->[2];
         my $truncated = $self->_truncated_instant( $domain, $arguments->[0] );
         my @markers = map {
             $instant
@@ -6918,6 +6962,8 @@ sub _compile_write_predicate {
     my ( $self, $expression, $params ) = @_;
     Selecto::Error->throw( 'invalid_write', 'write predicate is required' )
       unless blessed($expression) && $expression->isa('Selecto::Expression');
+    my $instant = $self->_compile_write_instant( $expression, $params );
+    return $instant if defined $instant;
     my $kind      = $expression->kind;
     my $arguments = $expression->arguments;
     if ( $kind =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/ ) {
