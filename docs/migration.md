@@ -682,6 +682,40 @@ find rows that a graph changed wrongly, use the statement in the section above: 
 below a parent of another tenant. Children that an owned set deleted can only be found in
 an audit trail or a backup.
 
+## References lie within the limits of the host
+
+Breaking in 0.6.0. An order may name a contact only if the host lets this write have the
+contact's tenant. All of its limits count now, on the writing domain's tenant column and on
+a column with the name of the contact's `tenant_field`: the required predicate,
+`required_filters`, the `scope_predicate` of the command, and the limits of the engine whose
+query guards it. The filter of that query is not one of them. For contacts with the
+`tenant_field` `tenant_id`:
+
+| The order's domain | Limits | Before | Now |
+| --- | --- | --- | --- |
+| `tenant_field` `tenant_id` | `tenant_id in (1, 2)`, and `tenant_id = 2` on the command | contacts of 1 and 2 | of 2 |
+| `tenant_field` `tenant_id` | `tenant_id = 2` on the command only | every contact | of 2 |
+| no `tenant_field` | `tenant_id = 2` | every contact | of 2 |
+| `tenant_field` `site_id` | `site_id in (1, 2)` and `tenant_id = 2` | contacts of 1 and 2 | of 2 |
+| `tenant_field` `site_id` | `site_id = 1` and `tenant_id = 2` | contacts of 1 | `missing_tenant_scope` |
+
+A reference outside the limits fails as one to a contact that does not exist, with
+`cardinality_mismatch`.
+
+In the last row the order says that `site_id` is its tenant and the contact that
+`tenant_id` is. If they are two different things, make `tenant_id` the `tenant_field` of the
+order too. The limit on `site_id` still holds the orders, and no longer speaks for the
+contact's tenant.
+
+You are affected if you limit writes by the command, by a guard, or on a column that the
+domain does not declare as its tenant. Find the rows that name another tenant's contact:
+
+```sql
+SELECT o.id, o.tenant_id, c.tenant_id AS contact_tenant
+  FROM orders o JOIN contacts c ON c.id = o.contact_id
+ WHERE c.tenant_id <> o.tenant_id;
+```
+
 ## Queries that cannot guard a write
 
 Breaking in 0.6.0. `enforce_query` repeats the filter of a query in the write, and

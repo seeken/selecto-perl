@@ -263,6 +263,37 @@ Revision history for Selecto
       its root, or if you limit the command of a child that has children. How
       to find them, and the rows: docs/migration.md, "Children that declare
       another tenant column".
+    - BREAKING, SECURITY: the row that a write references, by a to-one
+      association or a declared foreign key, lies within every limit of the
+      host on its tenant column: in the required predicate, required_filters,
+      the scope_predicate of the command and the limits of a guarding query's
+      engine. Only the limit on the writing domain's own tenant_field counted.
+      So with a domain limited to tenant 1 and 2, and a command limited to
+      tenant 2, an order of tenant 2 accepted a contact of tenant 1. A domain
+      without a tenant_field, limited on tenant_id, accepted the contacts of
+      every tenant. Such a write now fails as for a contact that does not
+      exist. This holds in inserts, updates, batches, graphs and for children.
+      Refused with missing_tenant_scope, because the tenants cannot be told:
+      . the limits have no tenant in common, as site_id = 1 with
+        tenant_id = 2 where the domain's tenant_field is site_id: the contact
+        of tenant 1 was accepted and that of tenant 2 refused
+      . the limit is not eq or in, as tenant_id <> 7, on a domain that does not
+        declare that column
+      Where the scope keys of an association pair a tenant column of the domain
+      with one of the contact, these decide, not the names. Then a limit that
+      does not name the domain's column of that pair is refused with
+      missing_tenant_scope, as tenant_id in (1, 2), an or, or required_filters
+      tenant_id = 2 under the pair site_id to tenant_id. Before, such references
+      were not checked at all, so correct writes stop here too: limit the
+      domain's column of the pair, or give the engine its tenant.
+      Where the tenant_field of the domain and that of the contact differ, and
+      no scope key pairs them, a limit on the domain's tenant column alone is
+      taken for the contact's tenant: site_id = 2 refuses a contact whose
+      tenant_id is not 2, with cardinality_mismatch.
+      A guarding query no longer drops the required predicate for references.
+      How to find wrong
+      references: docs/migration.md, "References lie within the limits of the
+      host".
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

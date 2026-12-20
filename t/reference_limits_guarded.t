@@ -1,0 +1,20 @@
+use strict; use warnings; use Test::More;
+
+# A guarding query keeps the host's required predicate for references, and a
+# limit that does not name the column of a scope-key pair refuses the write.
+ use DBI; use JSON::PP(); use Scalar::Util 'blessed'; use Selecto; use Selecto::Domain(); use Selecto::Engine(); use Selecto::Expression(); use Selecto::Write(); my $E='Selecto::Expression'; my $y=JSON::PP::true;
+my $db=DBI->connect('dbi:SQLite:dbname=:memory:','','',{RaiseError=>1,PrintError=>0}); my $ad=Selecto->adapter(sqlite=>(dbh=>$db));
+$db->do("CREATE TABLE c(id INTEGER PRIMARY KEY,tenant_id INTEGER)"); $db->do("INSERT INTO c VALUES(1,1),(2,2)"); $db->do("CREATE TABLE o(id INTEGER PRIMARY KEY,tenant_id INTEGER,site_id INTEGER,contact_id INTEGER)");
+sub dom{my($tf,$pair)=@_;Selecto::Domain->parse({schema_version=>1,name=>'o',joins=>{},schemas=>{contact=>{source_table=>'c',primary_key=>'id',tenant_field=>'tenant_id',fields=>['id','tenant_id'],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'integer'}},associations=>{}}},
+ source=>{source_table=>'o',primary_key=>'id',$tf?(tenant_field=>$tf):(),fields=>[qw(id tenant_id site_id contact_id)],columns=>{map{($_=>{type=>'integer'})}qw(id tenant_id site_id contact_id)},associations=>{contact=>{queryable=>'contact',owner_key=>'contact_id',related_key=>'id',$pair?(source_scope_key=>'site_id',target_scope_key=>'tenant_id'):()}}},
+ writes=>{operations=>{map{($_=>{enabled=>$y})}qw(insert update)},fields=>{map{($_=>{insertable=>$y,updatable=>$y})}qw(id tenant_id site_id contact_id)}}})}
+my %want=('guarded, required tenant_id=2, contact 1'=>'cardinality_mismatch','guarded, required tenant_id=2, contact 2'=>'stored','unguarded, contact 1'=>'cardinality_mismatch','unguarded, contact 2'=>'stored');
+sub run{my($n,$f)=@_;$db->do("DELETE FROM o");$db->do("INSERT INTO o VALUES(1,2,2,NULL)");my $r=eval{$f->();1}?'stored':do{my $e=$@;blessed $e?$e->code:substr($e,0,90)};my($c)=$db->selectrow_array('SELECT contact_id FROM o');is($r,$want{$n}//'missing_tenant_scope',$n);is($c,$r eq 'stored'?$c:undef,"$n: the reference stored")}
+my $D=dom(undef,0); my $lim=$D->with_required_predicate($E->eq('tenant_id',2)); my $e=Selecto::Engine->new(adapter=>$ad,domain=>$lim);
+for my $c(1,2){ run("guarded, required tenant_id=2, contact $c",sub{$e->execute_write($e->enforce_query(Selecto::Write::Command->new(operation=>'update',relation=>'o',assignments=>{contact_id=>$c},predicate=>$E->eq('id',1),expected_count=>1),$e->query->where($E->gte('id',0))))});
+ run("unguarded, contact $c",sub{$e->execute_write(Selecto::Write::Command->new(operation=>'update',relation=>'o',assignments=>{contact_id=>$c},predicate=>$E->eq('id',1),expected_count=>1))});}
+my $P=dom('site_id',1);
+for my $l(['in',$E->in('tenant_id',[1,2])],['or',$E->any($E->eq('tenant_id',2),$E->eq('id',1))],['eq',$E->eq('tenant_id',2)]){ for my $c(1,2){ my $e2=Selecto::Engine->new(adapter=>$ad,domain=>$P->with_required_predicate($l->[1]));
+ run("pair site->tenant, required $l->[0], contact $c",sub{$e2->execute_write(Selecto::Write::Command->new(operation=>'update',relation=>'o',assignments=>{contact_id=>$c},predicate=>$E->eq('id',1),expected_count=>1))})}}
+
+done_testing;

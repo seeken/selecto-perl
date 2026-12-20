@@ -593,6 +593,13 @@ sub ids_on {
 }
 
 # The ids that every list has, by their key as values of $type.
+# The values of $set that $other has too, compared as a column of $type does.
+sub common {
+    my ( $class, $set, $other, $type ) = @_;
+    my $common = _common( [ $set, $other ], $type );
+    return [ grep { $common->{ $class->tenant_key( $_, $type ) } } @$set ];
+}
+
 sub _common {
     my ( $sets, $type ) = @_;
     my ( $first, @more ) = map {

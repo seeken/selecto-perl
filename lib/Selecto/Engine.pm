@@ -2158,6 +2158,9 @@ sub _governed_write {
             $self->_reference_tenant_sets(
                 $self->_trusted_tenant_sets($required), $required
             ),
+            $self->_reference_limit(
+                Selecto::QueryEnforcement::combine( $required, _command_limit($command) )
+            ),
             %details,
         )
     );
@@ -3127,6 +3130,42 @@ sub _reference_tenant_sets {
 # what the domain records about each referenced relation's tenancy.
 # The references description depends on the loaded domain alone, so it is
 # built once per domain (see Selecto::Domain::_derived); it is only read.
+# What the host requires of the rows of one write, as the tenants that a row
+# which they reference may have. Returns a function of the tenants that the
+# trusted scope allows (undef when it names none), the referenced column and the
+# root column that it pairs with, the tenant column of $root by default. Where the
+# scope keys of the domain pair them, the referenced column means only that one,
+# whatever its name. It gives these tenants without those outside the host's
+# limits on any of these columns: none if that cannot be told, undef where nothing
+# limits them.
+sub _reference_limit {
+    my ( $self, $predicate, $root ) = @_;
+    my $domain = $self->{domain};
+    $root //= $domain;
+    my $tenant_field = $root->tenant_field
+      // _root_tenant_fields( undef, $root->write_tenant_scope )->[0];
+    return sub {
+        my ( $set, $column, $pair, $authored ) = @_;
+        return $set unless defined $predicate;
+
+        # The written row itself is held to the limits on its own columns, so
+        # one tenant that they leave needs no list.
+        my %own = map { ( $_ => 1 ) } grep { defined } $pair // $tenant_field;
+        for my $name ( sort keys %{ { %own, $authored ? () : ( $column => 1 ) } } ) {
+            return []
+              if !( $own{$name} && $set && @$set == 1 )
+              && _open_conditions( $predicate, $name );
+            my $ids = Selecto::TenantLimits->ids_on( $domain, $predicate, $name )
+              // next;
+            $set = $set
+              ? Selecto::TenantLimits->common( $set, $ids,
+                Selecto::TenantLimits->field_type( $domain, $name ) )
+              : $ids;
+        }
+        return $set;
+    };
+}
+
 sub _domain_references {
     my ($domain) = @_;
     return $domain->_derived( engine_references => \&_build_domain_references );
@@ -3191,6 +3230,10 @@ sub _build_domain_references {
                       || $association->conditions ? 1 : 0,
                     source_scope_key    => $association->source_scope_key,
                     target_scope_key    => $association->target_scope_key,
+                    authored_scope      => defined(
+                        ( $contract->{source}{associations}{$_} // {} )
+                        ->{target_scope_key}
+                    ) ? 1 : 0,
                     target_tenant_field => ref($target) eq 'HASH'
                     ? $target->{tenant_field}
                     : undef,
@@ -3249,6 +3292,7 @@ sub _contract_references {
                         && @{ $spec->{conditions} } ) ? 1 : 0,
                     source_scope_key    => $spec->{source_scope_key},
                     target_scope_key    => $spec->{target_scope_key},
+                    authored_scope => defined( $spec->{target_scope_key} ) ? 1 : 0,
                     target_tenant_field => ref($target) eq 'HASH'
                     ? $target->{tenant_field}
                     : undef,
@@ -3352,7 +3396,7 @@ sub _schema_tenancy {
 # assigns a reference whose tenancy the domain does not record fails closed,
 # as in the Elixir core (foreign_key_tenant_scope_undeclared).
 sub _foreign_key_guards {
-    my ( $references, $command, $sets, %details ) = @_;
+    my ( $references, $command, $sets, $limit, %details ) = @_;
     _assert_reference_agreement( $references, %details );
     return [] if $command->operation eq 'delete';
 
@@ -3483,7 +3527,12 @@ sub _foreign_key_guards {
                     tenant_field => $tenant_field
                 },
             ) if $candidate->{declared};
-            next;
+
+            # Without a trusted tenant only a limit of the host on one of the
+            # tenant columns holds the referenced row.
+            next
+              unless grep { defined $limit->( undef, $_ ) } $tenant_field,
+              $columns ? keys %$columns : ();
         }
         Selecto::Error->throw( 'invalid_write',
             'a reference on a tenant-scoped write must be a literal value',
@@ -3494,11 +3543,22 @@ sub _foreign_key_guards {
         # in: the one trusted set, or on a two-column root the set of the root
         # column it pairs with. A column whose root column no
         # set bounds is left unguarded; a reference none can confine fails.
+
+        # Scope keys on a tenant column of the writing domain.
+        my $association = $candidate->{association} // {};
+        my $authored    = $association->{authored_scope} && grep {
+            $_ eq ( $association->{source_scope_key} // '' )
+        } @{ $references->{root_tenant_fields} // [] };
         my @conditions =
             $kind ne 'tenant' ? ()
-          : !$columns         ? ( [ $tenant_field, $tenants ] )
+          : !$columns ? (
+            map { defined( $_->[1] ) ? $_ : () } [
+                $tenant_field,
+                $limit->( $tenants, $tenant_field, $candidate->{tenancy}[2], $authored )
+            ]
+          )
           : map {
-            my $set = $columns->{ $_->[1] };
+            my $set = $limit->( $columns->{ $_->[1] }, @$_, $authored );
             $set ? ( [ $_->[0], $set ] ) : ()
           } _tenant_pairs( $references, $candidate, [ sort keys %$columns ],
             %where );
@@ -5300,6 +5360,13 @@ sub _validate_graph_node {
             $command,
             $self->_reference_tenant_sets(
                 $tenants, $self->_graph_required_predicate
+            ),
+            $nested_engine->_reference_limit(
+                Selecto::QueryEnforcement::combine(
+                    $self->_graph_required_predicate,
+                    _command_limit($command)
+                ),
+                $self->{domain}
             ),
             graph_node => $node->{id},
         )
