@@ -1110,6 +1110,10 @@ sub _admit_graph {
             _pending('collection rules require an authored child domain')
               unless ref( $edge->{domain} ) eq 'HASH';
             my $domain       = _relationship_domain( $edge->{domain} );
+
+            # The stored children count as a write of this graph would reach
+            # them: under every limit that the host has put on their parents.
+            local $root->{_graph_limit} = $contexts->{$id}{limit};
             my $child_engine = $root->_graph_engine($domain);
             my $parent_key   = $edge->{parent_key}
               // $engine->domain->primary_key;
@@ -1132,31 +1136,12 @@ sub _admit_graph {
                   unless !ref($maximum)
                   && "$maximum" =~ /\A[1-9][0-9]*\z/
                   && $maximum <= 1000;
-                my $predicate =
-                  Selecto::SQL::_key_comparison( $child_key, $owner_value );
-                if ( defined $root->scope->{tenant} ) {
-
-                    # the engine value binds only the child's
-                    # tenant column; a pinned site column takes its pin.
-                    my @conditions = $child_engine->_write_tenant_conditions;
-                    $predicate =
-                      Selecto::Expression->all( $predicate, @conditions )
-                      if @conditions;
-                }
-                elsif ( my $scope = $domain->write_tenant_scope ) {
-                    my $tenants = $root->_trusted_write_tenants(
-                        $root->domain->required_predicate );
-                    _pending(
-                        'stored child candidate requires trusted tenant scope')
-                      unless $tenants && @$tenants;
-                    $predicate = Selecto::Expression->all(
-                        $predicate,
-                        @$tenants == 1
-                        ? Selecto::Expression->eq( $scope->{field},
-                            $tenants->[0] )
-                        : Selecto::Expression->in( $scope->{field}, $tenants )
-                    );
-                }
+                my $predicate = Selecto::QueryEnforcement::combine(
+                    Selecto::SQL::_key_comparison( $child_key, $owner_value ),
+                    $root->_stored_child_conditions(
+                        $child_engine, relationship => $name
+                    )
+                );
                 $final = $class->rows( $child_engine, $predicate, $maximum,
                     trusted => [$predicate] );
             }

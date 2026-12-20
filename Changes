@@ -394,6 +394,22 @@ Revision history for Selecto
       tenant_field, bind the tenant to the engine or make it a limit of the host.
       How to find such guards and rows, and how to keep an exact comparison:
       docs/migration.md, "Text in the filter of a guarding query".
+    - BREAKING, SECURITY: the checks on a collection count the children that the
+      write may reach. max_items, min_items, unique_by and data rules read the
+      children which the parent has already. Where the host limits the tenant
+      without binding it to the engine (a required predicate, required_filters,
+      the scope_predicate of the command, a guarding query), they counted the
+      children of every tenant below that parent. So
+      . a refusal of unique_by told a caller that another tenant has the value
+      . max_items refused orders that were not full, and min_items accepted
+        deleting the tenant's last line
+      You are affected if rows of several tenants have one parent. Some writes
+      that were refused now pass, and the other way round. A write is refused
+      with missing_tenant_scope if the limit does not say which children it
+      admits, as for a write of those children, also where the graph sends none.
+      With a tenant on the engine, or no limit on a tenant, nothing changes. How
+      to find parents whose own children break a check: docs/migration.md,
+      "Checks on a collection count the tenant's children".
     - PostgreSQL: a bounded read inside a transaction that the host opened
       with a plain BEGIN, on a DBD::Pg without pg_transaction_status, no
       longer rolls the host's transaction back.

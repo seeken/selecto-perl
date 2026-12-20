@@ -3046,6 +3046,35 @@ sub _confine_child_tenants {
     );
 }
 
+# What a write in this graph holds an existing child row to, for the checks that
+# read the children which the parent has already.
+sub _stored_child_conditions {
+    my ( $self, $child_engine, %where ) = @_;
+    my $child   = $child_engine->{domain};
+    my $tenants = $self->_trusted_tenant_sets( $self->_graph_required_predicate );
+    if ( my $scope = $child->write_tenant_scope ) {
+        if ( defined $self->{scope}{tenant} ) {
+            $child_engine->_require_child_tenants(
+                $child_engine->_write_tenant_rules, %where );
+            return $child_engine->_write_tenant_conditions;
+        }
+        my $set = ref($tenants) eq 'HASH' ? $tenants->{any} : $tenants;
+        Selecto::Error->throw(
+            'required_data_rule_pending',
+            'stored child candidate requires trusted tenant scope'
+        ) unless $set && @$set;
+        return Selecto::Expression->in( $scope->{field}, $set );
+    }
+    my ($held) = $self->_confine_child_tenants(
+        Selecto::Write::Command->new(
+            operation => 'delete',
+            relation  => $child->table
+        ),
+        $tenants, $child, %where
+    );
+    return ( $child_engine->_write_tenant_conditions, $held->scope_predicate );
+}
+
 # The host limits the root on $column, which the root does not declare as its
 # tenant but the child does. The child is refused unless $set, what it is held
 # to on that column, is seen to lie within that limit.

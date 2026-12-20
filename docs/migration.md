@@ -716,6 +716,45 @@ SELECT o.id, o.tenant_id, c.tenant_id AS contact_tenant
  WHERE c.tenant_id <> o.tenant_id;
 ```
 
+## Checks on a collection count the tenant's children
+
+Breaking in 0.6.0. `max_items`, `min_items`, `unique_by` and data rules on a relationship
+read the children that the parent has already. They now read those that a write of the
+same graph could reach. Before, a limit of the host that was not the tenant of the engine
+did not count here: a required predicate, `required_filters`, the `scope_predicate` of the
+root's command or the limits of a guarding query.
+
+Take an order with one line of tenant 8, sku `a`, and two lines of tenant 7, `b` and `c`,
+written with `tenant_id = 8` in the `scope_predicate`:
+
+| The check | The write | Before | Now |
+| --- | --- | --- | --- |
+| `max_items` 2 | insert a line | refused | done |
+| `min_items` 1 | delete the line of tenant 8 | done | refused |
+| `unique_by` `sku` | insert sku `b` | refused, which tells that `b` exists | done |
+
+You are affected if one parent has children of several tenants. A child row of another
+tenant is not counted any more, so a parent may now have more children in all than
+`max_items`. If it has to count them all, limit nothing: run the write on an engine
+and a domain without a tenant.
+
+With a limit that does not say which children it admits, a write on such a parent is
+refused with `missing_tenant_scope`, even if it sends no children. The remedies are those
+of "Children of a write graph follow the root's tenant": bind the tenant to the engine, or
+declare the tenant column on the root.
+
+Find the parents whose own children break a check, here at least 1 and at most 2 lines,
+and no sku twice. They were accepted because of other tenants' rows, and their next write
+is refused:
+
+```sql
+SELECT o.id, COUNT(l.id) AS own_lines
+  FROM orders o LEFT JOIN lines l ON l.order_id = o.id AND l.tenant_id = o.tenant_id
+ GROUP BY o.id HAVING COUNT(l.id) NOT BETWEEN 1 AND 2;
+SELECT order_id, tenant_id, sku FROM lines
+ GROUP BY order_id, tenant_id, sku HAVING COUNT(*) > 1;
+```
+
 ## Times in the filter of a guarding query
 
 Breaking in 0.6.0. A write that `enforce_query` guards now reads the times in the
