@@ -83,7 +83,7 @@ for my $name (qw(mysql mariadb)) {
     my $scope   = $x->ne('k', 'a');
     my $command = Selecto::Write::Command->new(operation => 'update', relation => 'scoped', assignments => {note => 'n'},
         predicate => $x->eq('id', 9), scope_predicate => $scope);
-    local $adapter->{_selecto_write_scope_nodes} = Selecto::MySQLFamily::_write_scope_nodes($command);
+    local $adapter->{_selecto_write_scope_nodes} = Selecto::SQL::_write_scope_nodes($command);
     local $adapter->{_selecto_identity_columns}  = {k => 1};
     my %compiled;
     for (1 .. 50) {

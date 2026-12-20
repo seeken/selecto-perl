@@ -48,8 +48,10 @@ subtest 'SQLite typed prospective rows match real storage' => sub {
 
     $dbh->do('CREATE TABLE admission_collation(id INTEGER PRIMARY KEY, status TEXT COLLATE NOCASE)');
     my $collated = engine($dbh, 'sqlite', 'admission_collation', 'status', 'string', Selecto::Expression->eq('status', 'active'));
-    is $collated->execute_write(command('admission_collation', 1, 'status', 'ACTIVE'))->{affected_rows}, 1,
-        'actual NOCASE collation governs admission';
+    is error { $collated->execute_write(command('admission_collation', 1, 'status', 'ACTIVE')) }->code,
+        'query_rule_violation', 'another spelling of the limit is refused whatever the collation';
+    is $collated->execute_write(command('admission_collation', 1, 'status', 'active'))->{affected_rows}, 1,
+        'the limit itself is admitted';
     is $dbh->selectrow_array(q{SELECT count(*) FROM admission_collation WHERE status = 'active'}), 1,
         'stored row agrees with collated predicate';
 

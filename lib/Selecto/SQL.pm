@@ -7,6 +7,7 @@ use JSON::PP                      ();
 use Cpanel::JSON::XS              ();
 use B                             ();
 use Digest::SHA                   qw(sha1_hex);
+use Hash::Util::FieldHash         qw(fieldhash);
 use Scalar::Util                  qw(blessed refaddr);
 use Sub::Util                     ();
 use Time::HiRes                   qw(sleep);
@@ -3715,11 +3716,7 @@ sub execute_graph_unsafe {
 "graph child cannot reassign its parent binding field $field",
                         { field => $field, graph_node => $node->{id} },
                     ) if exists $assignments->{$field};
-                    push @scopes,
-                      Selecto::Expression->eq(
-                        Selecto::Expression->field($field),
-                        Selecto::Expression->literal($parent_value),
-                      );
+                    push @scopes, _key_comparison( $field, $parent_value );
                     next;
                 }
                 if ( $operation eq 'upsert' ) {
@@ -4888,7 +4885,7 @@ sub _compile_related_collection_at {
             $params,
             defined( $filter->[1] )
               && !ref( $filter->[1] )
-              && $self->_identity_field_exact(
+              && $self->_related_filter_exact(
                 $domain, "$association_name.$filter->[0]"
               )
           );
@@ -6175,6 +6172,41 @@ sub _expression_nodes {
     return @nodes;
 }
 
+# Every expression node of a write's scope: its scope predicate (engine
+# tenant, writes.scope, host scope, the required predicate), its query
+# enforcement and its post-image scope. A dialect compares these, and the
+# tenant columns, as identity; the caller's own predicate keeps the semantics
+# of the database.
+sub _write_scope_nodes {
+    my ($command) = @_;
+    return {} unless blessed($command) && $command->can('scope_predicate');
+    my $metadata = $command->can('metadata') ? $command->metadata : {};
+    return {
+        map { ( refaddr($_) => 1 ) } _expression_nodes(
+            $command->scope_predicate,
+            defined( $command->query_enforcement )
+            ? $command->query_enforcement->predicate
+            : undef,
+            ref($metadata) eq 'HASH' ? $metadata->{__selecto_post_image_scope}
+            : undef
+        )
+    };
+}
+
+# A row's key compared with a value read from the database: a graph child's
+# parent, an upsert's conflict target. It travels with a command's trusted
+# scope but limits no one, so SQLite lets it follow the collation, as the
+# database's own foreign key and unique index do.
+fieldhash my %KEY_COMPARISON;
+
+sub _key_comparison {
+    my ( $field, $value ) = @_;
+    my $comparison = Selecto::Expression->eq( $field, $value );
+    $KEY_COMPARISON{$comparison} = 1;
+    return $comparison;
+}
+sub _is_key_comparison { return $KEY_COMPARISON{ $_[0] }; }
+
 # The fields compared by those nodes (plain root fields only).
 sub _comparison_fields {
     return map {
@@ -6370,6 +6402,38 @@ sub _identity_field_exact {
     return 0
       if ref($metadata) eq 'HASH' && ref( $metadata->{computed} ) eq 'HASH';
     return _identity_text_type( $resolved->{type} );
+}
+
+# How an operand of a host limit's eq, ne or in takes part in exact comparison
+# (see _identity_text_type): a field by its declared type, another expression
+# when it yields text.
+sub _host_operand_exact {
+    my ( $self, $domain, $operand ) = @_;
+    return 0
+      unless blessed($operand)
+      && $operand->isa('Selecto::Expression')
+      && $operand->kind ne 'literal';
+    if ( $operand->kind eq 'field' ) {
+        my $resolved = eval { $domain->resolve( $operand->arguments->[0] ) };
+        return
+          ref($resolved) eq 'HASH'
+          ? _identity_text_type( $resolved->{type} )
+          : 0;
+    }
+    my $class = $self->_operand_class( $domain, $operand );
+    return $class eq 'string' ? 1 : 0 if defined $class;
+    return $operand->kind eq 'value' ? 2 : 0;
+}
+
+# Exactness of a related collection's filter: on a tenant or site column, and
+# on every column when the collection belongs to a host limit.
+sub _related_filter_exact {
+    my ( $self, $domain, $path ) = @_;
+    return $self->_identity_field_exact( $domain, $path )
+      || ( $self->{_selecto_in_host}
+        ? $self->_host_operand_exact( $domain,
+            Selecto::Expression->field($path) )
+        : 0 );
 }
 
 # Exactness of a member correlation pair (CTE, VALUES, subquery, lateral and

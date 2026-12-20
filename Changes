@@ -120,6 +120,21 @@ Revision history for Selecto
       another spelling of its value, which were left out. Rows that
       spell one tenant in several ways: docs/migration.md, "Tenants in another
       spelling on SQLite".
+    - Security: on SQLite, a limit that the host installs (required_filters,
+      with_required_predicate, the required_filters of a write context) followed
+      the collation on a column that is not a declared tenant or site: the limit
+      site = 'main' also admitted the rows of MAIN in a NOCASE column, and of
+      'main ' in an RTRIM one, in reads, updates and deletes, on joined fields,
+      in exists, related_count, related_sum, computed fields and CTEs; under ne
+      it hid them. On MySQL and MariaDB the same held for the filters of
+      related_count and related_sum in a limit, and for a comparison of trim or
+      cast. The eq, ne and in of a limit now compare text exactly on all three.
+      You notice if your rows spell one value in several ways: rows in another
+      spelling are no longer reached, and the insert of 'ACCEPTED' under the
+      limit status = 'accepted' is refused with query_rule_violation. A negated
+      limit shows MORE rows: status <> 'closed' no longer hides Closed. Your own
+      filters and the keys of graph children still follow the collation. How to
+      find such rows: docs/migration.md, "Text in a limit of the host".
     - On SQLite an association's fixed where, its through where, and its eq and
       ne conditions now compare text exactly, also on NOCASE and RTRIM columns,
       as on MySQL and MariaDB. Rows stored in another spelling drop out of

@@ -8,6 +8,7 @@ use Selecto::Domain          ();
 use Selecto::Expression      ();
 use Selecto::InsertAdmission ();
 use Selecto::Error           ();
+use Selecto::SQL             ();
 use Selecto::Write           ();
 
 sub build {
@@ -207,7 +208,8 @@ sub preview {
                 $command = $command->with_scope_predicate(
                     Selecto::QueryEnforcement::combine(
                         $command->scope_predicate,
-                        Selecto::Expression->eq( $binding->{field}, $owner )
+                        Selecto::SQL::_key_comparison( $binding->{field},
+                            $owner )
                     )
                 );
             }

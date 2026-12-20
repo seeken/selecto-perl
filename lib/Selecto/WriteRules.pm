@@ -15,6 +15,7 @@ use Selecto::Error                  ();
 use Selecto::Query                  ();
 use Selecto::Expression             ();
 use Selecto::QueryEnforcement       ();
+use Selecto::SQL                    ();
 our $HYDRATION;
 my $STORED_FAILURES;
 fieldhash my %WRITE_COMMANDS;
@@ -351,7 +352,7 @@ sub candidate {
             my $value = $command->assignments->{$field};
             $value = $value->arguments->[0] if blessed($value) && $value->isa('Selecto::Write::Expression') && $value->kind eq 'literal';
             _pending('upsert conflict identity must be literal') if !defined($value) || ref($value);
-            push @terms, Selecto::Expression->eq($field,$value);
+            push @terms, Selecto::SQL::_key_comparison($field,$value);
         }
         my $identity = Selecto::QueryEnforcement::combine(@terms);
         my $scope = _predicate($command);
@@ -1033,7 +1034,7 @@ sub _admit_graph {
             if ( defined($owner) ) {
                 my $scope = Selecto::QueryEnforcement::combine(
                     $command->scope_predicate,
-                    Selecto::Expression->eq( $binding->{field}, $owner ));
+                    Selecto::SQL::_key_comparison( $binding->{field}, $owner ));
                 if ($command->operation eq 'upsert') { $candidate_scope = $scope }
                 else { $command = $command->with_scope_predicate($scope) }
                 $command = $command->with_assignments(
@@ -1137,7 +1138,7 @@ sub _admit_graph {
                   && "$maximum" =~ /\A[1-9][0-9]*\z/
                   && $maximum <= 1000;
                 my $predicate =
-                  Selecto::Expression->eq( $child_key, $owner_value );
+                  Selecto::SQL::_key_comparison( $child_key, $owner_value );
                 if ( defined $root->scope->{tenant} ) {
 
                     # the engine value binds only the child's

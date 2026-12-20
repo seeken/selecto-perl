@@ -945,6 +945,36 @@ DuckDB has no savepoints, so a managed write cannot run in that transaction
 ([databases.md](databases.md)): there read the keys and write without it, where nothing
 else writes to the database meanwhile.
 
+## Text in a limit of the host
+
+Results change in 0.6.0. The `eq`, `ne` and `in` of a limit that the host installs
+(`required_filters`, `with_required_predicate`, the `required_filters` of a write
+context) now compare text exactly. On SQLite that is new for every `NOCASE` or
+`RTRIM` column that is not a declared tenant or site; on MySQL and MariaDB, for the
+filters of `related_count`, `related_sum` and other related collections inside a
+limit, and for a comparison of `trim` or `cast`. Rows stored in another spelling
+are no longer read, updated or deleted under `eq` and `in`; under `ne` they are
+added. With the limit `status = 'accepted'` an insert of `ACCEPTED` is refused with
+`query_rule_violation`. Your own filters still follow the collation, and so do the
+ranges of a limit on SQLite.
+
+Find the rows in another spelling for every value that a limit names. The first
+statement is for SQLite, the second for MySQL and MariaDB:
+
+```sql
+SELECT status, COUNT(*) FROM orders
+ WHERE status = 'accepted' AND CAST(status AS BLOB) <> CAST('accepted' AS BLOB)
+ GROUP BY CAST(status AS BLOB);
+SELECT MIN(status), COUNT(*) FROM orders
+ WHERE status = 'accepted'
+   AND CAST(CONVERT(status USING utf8mb4) AS BINARY) <> CAST('accepted' AS BINARY)
+ GROUP BY CAST(CONVERT(status USING utf8mb4) AS BINARY);
+```
+
+If a spelling means the same, store one (`UPDATE orders SET status = 'accepted'`
+for the rows found, outside Selecto), or name each in the limit:
+`in('status', ['accepted', 'ACCEPTED'])`.
+
 ## Text in an association's conditions on SQLite
 
 Results change in 0.6.0. On SQLite an association's fixed `where`, its `through`

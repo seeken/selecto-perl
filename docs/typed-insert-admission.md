@@ -37,7 +37,8 @@ SQLite requires a real DBD::SQLite handle with column metadata support, an ordin
 main-schema table, no same-name temporary object, no transforming triggers, and
 non-generated policy fields. Storage must have the supported integer, numeric,
 or text affinity. String comparison uses the actual BINARY, NOCASE, or RTRIM
-collation; a tenant or site column must match by its bytes too. Unsupported custom collations/types are refused. PostgreSQL requires
+collation; a tenant or site column, and the text of the host's limits, must match
+by their bytes too. Unsupported custom collations/types are refused. PostgreSQL requires
 a real DBD::Pg handle and verified column storage. Host relation topology,
 rules and concurrent DDL are outside this boundary. A transforming BEFORE
 INSERT trigger that violates the RETURNING guard remains conservatively

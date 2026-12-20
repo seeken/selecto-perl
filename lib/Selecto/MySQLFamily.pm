@@ -736,20 +736,16 @@ sub _refuse_inexact_identity {
     );
 }
 
-sub _identity_operand_field {
+sub _identity_operand_exact {
     my ( $self, $domain, $operand ) = @_;
-    return 0
-      unless blessed($operand)
+    my $exact =
+         blessed($operand)
       && $operand->isa('Selecto::Expression')
-      && $operand->kind eq 'field';
-    my $path  = $operand->arguments->[0];
-    my $exact = $self->_identity_field_exact( $domain, $path );
+      && $operand->kind eq 'field'
+      && $self->_identity_field_exact( $domain, $operand->arguments->[0] );
     return $exact if $exact;
-    return 0 unless $self->{_selecto_host_identity};
-    my $resolved = eval { $domain->resolve("$path") };
-    return
-      ref($resolved) eq 'HASH'
-      ? Selecto::SQL::_identity_text_type( $resolved->{type} )
+    return $self->{_selecto_host_identity}
+      ? $self->_host_operand_exact( $domain, $operand )
       : 0;
 }
 
@@ -893,15 +889,15 @@ sub _identity_predicate_sql {
           $left, $right;
     }
     if ( $kind eq 'in' ) {
-        my $exact = $self->_identity_operand_field( $domain, $left )
+        my $exact = $self->_identity_operand_exact( $domain, $left )
           or return undef;
         _refuse_inexact_identity() unless _identity_scalars($right);
         my ( $column, $column_params ) = $operand->($left);
         return $self->_identity_values_sql( $column, [@$right], $params,
             $exact, $column_params );
     }
-    my $left_exact  = $self->_identity_operand_field( $domain, $left );
-    my $right_exact = $self->_identity_operand_field( $domain, $right );
+    my $left_exact  = $self->_identity_operand_exact( $domain, $left );
+    my $right_exact = $self->_identity_operand_exact( $domain, $right );
     return undef unless $left_exact || $right_exact;
     my ( $field, $other ) = $left_exact ? ( $left, $right ) : ( $right, $left );
     my $is = sub {
@@ -909,7 +905,7 @@ sub _identity_predicate_sql {
           && $_[0]->isa('Selecto::Expression')
           && $_[0]->kind eq $_[1];
     };
-    if ( $is->( $other, 'field' ) ) {
+    if ( $is->( $other, 'field' ) || $host && !$is->( $other, 'literal' ) ) {
         my ( $left_sql,  $left_params )  = $operand->($left);
         my ( $right_sql, $right_params ) = $operand->($right);
         return $self->_identity_equal_sql( $left_sql, $right_sql,
@@ -1291,7 +1287,8 @@ sub _identity_text_range_sql {
     }
     _refuse_integer_text_storage()
       if $self->_integer_text_storage( $domain, $operand );
-    my $exact = $self->_identity_operand_field( $domain, $operand )
+    return undef unless $is->( $operand, 'field' );
+    my $exact = $self->_identity_operand_exact( $domain, $operand )
       or return undef;
     my $stored = $self->_stored_column_type( $domain, $operand );
     $exact = $stored =~ $TEXT_STORAGE ? 1 : return undef if defined $stored;
@@ -2097,27 +2094,6 @@ sub _write_identity_columns {
               && Selecto::SQL::_identity_text_type( $types->{$_} )
           } @$fields,
         @host
-    };
-}
-
-# Every expression node of a write's scope: its scope predicate (engine
-# tenant, writes.scope, host scope, the required predicate), its query
-# enforcement and its post-image scope. Only these get the scope-side
-# compare forms (epoch TIMESTAMP compares with their strict literals, exact
-# text ranges); the caller's own predicate keeps the server's semantics.
-sub _write_scope_nodes {
-    my ($command) = @_;
-    return {} unless blessed($command) && $command->can('scope_predicate');
-    my $metadata = $command->can('metadata') ? $command->metadata : {};
-    return {
-        map { ( refaddr($_) => 1 ) } Selecto::SQL::_expression_nodes(
-            $command->scope_predicate,
-            defined( $command->query_enforcement )
-            ? $command->query_enforcement->predicate
-            : undef,
-            ref($metadata) eq 'HASH' ? $metadata->{__selecto_post_image_scope}
-            : undef
-        )
     };
 }
 
@@ -3500,7 +3476,8 @@ sub _compile_write {
       $self->_write_identity_columns($command);
     local $self->{_selecto_write_timestamps} =
       $self->_write_timestamp_columns($command);
-    local $self->{_selecto_write_scope_nodes} = _write_scope_nodes($command);
+    local $self->{_selecto_write_scope_nodes} =
+      Selecto::SQL::_write_scope_nodes($command);
     local $self->{_selecto_write_types}       = _write_field_types($command);
     local $self->{_selecto_write_tenant_fields} =
       _write_tenant_fields($command);
@@ -3825,7 +3802,8 @@ sub _execute_compiled_write_in_transaction {
       $self->_write_identity_columns($command);
     local $self->{_selecto_write_timestamps} =
       $self->_write_timestamp_columns($command);
-    local $self->{_selecto_write_scope_nodes} = _write_scope_nodes($command);
+    local $self->{_selecto_write_scope_nodes} =
+      Selecto::SQL::_write_scope_nodes($command);
     local $self->{_selecto_write_types}       = _write_field_types($command);
     local $self->{_selecto_write_tenant_fields} =
       _write_tenant_fields($command);

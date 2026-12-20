@@ -33,6 +33,13 @@ sub render {
     return
       if $adapter->{canonical_sql}
       ;    # projection fieldhash stays on the normal path
+
+    # An entry is rendered from copies, which lose the marks of a trusted
+    # predicate, and its key does not tell one from a filter of the caller.
+    return
+      if $adapter->_exact_identity_compare
+      && ( @{ $adapter->{_selecto_trusted_predicates} // [] }
+        || @{ $domain->{_selecto_authored_predicates} // [] } );
     my $enabled = $adapter->{_selecto_compile_cache} // $adapter->compile_cache;
     Selecto::Error->throw( 'invalid_query', 'compile_cache must be 0 or 1' )
       unless defined($enabled) && !ref($enabled) && $enabled =~ /\A[01]\z/;

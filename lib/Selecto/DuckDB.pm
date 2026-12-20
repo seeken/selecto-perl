@@ -437,6 +437,9 @@ sub _identity_field_exact {
     return 2;
 }
 
+# A related collection's filter on any other column follows the collation.
+sub _related_filter_exact { return shift->_identity_field_exact(@_); }
+
 sub _member_pair_exact {
     my ( $self, @sides ) = @_;
     for my $side (@sides) {
@@ -1038,30 +1041,12 @@ sub _write_identity_columns {
     };
 }
 
-# Every expression node of a write's scope (scope predicate, query
-# enforcement, post-image scope): only these, and the tenant columns, take
-# the identity compare; the caller's own predicate keeps DuckDB's semantics.
-sub _write_scope_nodes {
-    my ($command) = @_;
-    return {} unless blessed($command) && $command->can('scope_predicate');
-    my $metadata = $command->can('metadata') ? $command->metadata : {};
-    return {
-        map { ( refaddr($_) => 1 ) } Selecto::SQL::_expression_nodes(
-            $command->scope_predicate,
-            defined( $command->query_enforcement )
-            ? $command->query_enforcement->predicate
-            : undef,
-            ref($metadata) eq 'HASH' ? $metadata->{__selecto_post_image_scope}
-            : undef
-        )
-    };
-}
-
 sub _compile_write {
     my ( $self, $command ) = @_;
     local $self->{_selecto_identity_columns} =
       $self->_write_identity_columns($command);
-    local $self->{_selecto_write_scope_nodes} = _write_scope_nodes($command);
+    local $self->{_selecto_write_scope_nodes} =
+      Selecto::SQL::_write_scope_nodes($command);
     return $self->SUPER::_compile_write($command);
 }
 
@@ -1069,7 +1054,8 @@ sub _execute_compiled_write_in_transaction {
     my ( $self, $command, @rest ) = @_;
     local $self->{_selecto_identity_columns} =
       $self->_write_identity_columns($command);
-    local $self->{_selecto_write_scope_nodes} = _write_scope_nodes($command);
+    local $self->{_selecto_write_scope_nodes} =
+      Selecto::SQL::_write_scope_nodes($command);
     return $self->SUPER::_execute_compiled_write_in_transaction( $command,
         @rest );
 }

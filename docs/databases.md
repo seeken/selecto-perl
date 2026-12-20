@@ -115,9 +115,11 @@ SQLite floating-point semantics, with no fixed-scale guarantee.
 Reads and writes compare a declared tenant or site column (`tenant_field`,
 `writes.scope.tenant`) byte for byte as well as under its collation. Limited with
 `eq`, `in` or the engine's scope, tenant `acme` never reaches the rows of `ACME`
-or `acme ` in a `NOCASE` or `RTRIM` column. A range still follows the collation,
-and so does a required `eq` on a column that the domain does not declare as its
-tenant. The condition on the collated value is still sent, so an index on the
+or `acme ` in a `NOCASE` or `RTRIM` column. The limits that the host installs
+(`required_filters`, `with_required_predicate`, the `required_filters` of a write
+context) compare the text of every column so under `eq`, `ne` and `in`, also in
+`exists`, related collections and computed fields. A range still follows the
+collation, and so do the filters of a query. The condition on the collated value is still sent, so an index on the
 column is used. An upsert that conflicts with the row of another tenant is
 refused with `cardinality_mismatch`.
 
@@ -136,6 +138,8 @@ MySQL and MariaDB compare tenant and site identity exactly, as PostgreSQL
 does: a text tenant column is compared byte for byte as well as under its
 collation, so tenant `t1` never reads or writes the rows of `T1` or `t1 `
 whatever the column's (case-insensitive or PAD SPACE) collation is.
+The limits that the host installs compare every text column so, also in `exists`
+and related collections; the filters of a query follow the collation.
 Exact comparison applies to columns declared as text (`string`, `text`,
 `char`, `varchar`) and to undeclared columns that hold text; a tenant uuid
 declared `string` and stored as `CHAR(36)` therefore compares case-sensitively
