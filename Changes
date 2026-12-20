@@ -163,6 +163,25 @@ Revision history for Selecto
       written wrongly cannot be told from the tables, only from an audit trail
       or a backup. What to write instead: docs/migration.md, "Queries that
       cannot guard a write".
+    - BREAKING, SECURITY: tenant_required holds for writes too. Without a tenant,
+      reads of such a domain were refused with tenant_scope_missing, but its
+      updates, deletes, inserts and owned sets ran on the rows of every tenant,
+      if the domain does not declare writes.scope.tenant. They are now refused
+      with missing_tenant_scope, unless the engine has the tenant, or a limit of
+      the host names one by eq: the required predicate, required_filters, or the
+      scope_predicate of the command. The filter of the command does not count.
+      What stops: every write on a tenant_required domain from an engine without
+      a tenant, as in an import or a job over all tenants, also if its filter
+      names the tenant, and one that the host limits to several tenants by in,
+      or by in with one value, in('tenant_id', [8]). preview_write refuses the
+      same writes. So do child updates and owned-set cleanups of a nested
+      domain with tenant_required that has no tenant column of its own, also
+      under an engine with a tenant.
+      Unlike reads, writes take required_filters of the write context: such an
+      engine writes, while its reads are still refused with
+      tenant_scope_missing.
+      What to do before you update: docs/migration.md, "A required tenant holds
+      for writes".
     - A window that partitions or orders by a field of an association, in a
       query that reads the association nowhere else, joins it. It failed with a
       database error.

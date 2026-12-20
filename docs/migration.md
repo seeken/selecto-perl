@@ -483,6 +483,33 @@ spells it. Write it as the rows have it, 7.
 Updates, inserts and upserts of the root alone were held to the whole limit
 before, and are unchanged unless they set a reference.
 
+## A required tenant holds for writes
+
+Breaking in 0.6.0. On a domain with `tenant_required` (or `require_tenant`), a write without
+a tenant is refused with `missing_tenant_scope`. Before, only its reads were refused: an
+update, a delete, an insert and an owned set ran on the rows of every tenant, unless the
+domain declares `writes.scope.tenant`.
+
+A write has a tenant as a read has one:
+
+- the engine has it, and the domain declares its column as `tenant_field`
+- a limit of the host names one with `eq`: `with_required_predicate`, `required_filters` in
+  the domain or the `write_context`, or the `scope_predicate` of the command
+
+The filter of the command does not count, even if it names the tenant: it is the caller's.
+A limit to several tenants with `in` does not count either, as for reads. A child in a write
+graph whose own domain has `tenant_required` takes the limits of the nodes above it.
+
+This stops imports, repairs and jobs that write such a domain from an engine without a
+tenant. Each of these works in earlier versions too, so change the code before you update:
+
+- build one engine for each tenant, `scope => { tenant => $tenant }`, and write with it
+- limit the command: `$command->with_scope_predicate(Selecto::Expression->eq('tenant_id', 8))`
+- for work over all tenants at once, use a domain without `tenant_required`
+
+To find the code, search for domains with `tenant_required` or `require_tenant`, and for the
+engines built on them without `scope`.
+
 ## Tenants in another spelling on SQLite
 
 In 0.6.0 a row whose tenant or site is stored as `ACME` or `acme ` in a `NOCASE`

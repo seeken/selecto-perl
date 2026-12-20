@@ -1835,6 +1835,8 @@ sub _govern_owned_sets {
             $self->_graph_tenant_sets($tenants), $child,
             owned_set => $set->{relationship} )
           unless $child_scope;
+        $child_engine->_require_write_tenant( $cleanup, undef,
+            owned_set => $set->{relationship} );
         push @prepared,
           {
             %$set,
@@ -2086,6 +2088,10 @@ sub _governed_write {
     my $trusted;
     ( $command, $trusted ) =
       $self->_apply_write_tenant( $command, $required, %details );
+
+    # A graph child is checked once the limits of its root are in place too.
+    $self->_require_write_tenant( $command, $required, %details )
+      unless $self->{_graph_root};
     $trusted = [
         Selecto::Write::Policy::_trusted_fields($trusted),
         keys %{ $writes->{host_bound_fields} // {} }
@@ -2826,6 +2832,29 @@ sub _graph_tenant_sets {
     my ( $self, $sets ) = @_;
     return $sets unless defined $self->{_graph_limit};
     return $self->_trusted_tenant_sets( $self->_graph_required_predicate );
+}
+
+# A domain with tenant_required takes a write only as it takes a read: with the
+# tenant of the engine, or one named by eq in a limit of the host. The filter of
+# the command and of a guarding query is the caller's and does not count.
+sub _require_write_tenant {
+    my ( $self, $command, $required, %where ) = @_;
+    my $domain = $self->{domain};
+    return unless $domain->tenant_required;
+    return
+      if defined( $self->{scope}{tenant} )
+      && defined( $self->_write_tenant_column );
+    my $scope = $domain->write_tenant_scope;
+    my $field = $domain->tenant_field // ( $scope ? $scope->{field} : 'tenant_id' );
+    return
+      if grep { $_->kind eq 'eq' && _is_tenant_comparison( $_, $field ) }
+      map { _conjuncts($_) } $required, _command_limit($command);
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        'the domain requires a tenant, and this write has none: give the engine'
+          . " its tenant, or name one $field with eq in a limit of the host",
+        { relation => $command->relation, field => $field, %where }
+    );
 }
 
 # The limit a host puts on one command: its scope, and the limits of the
@@ -5235,6 +5264,8 @@ sub _validate_graph_node {
       $self->_confine_child_tenants( $command, $tenants, $nested_domain,
         graph_node => $node->{id} )
       unless $scope;
+    $nested_engine->_require_write_tenant( $command, $required,
+        graph_node => $node->{id} );
     my %prior = map { ( Scalar::Util::refaddr($_) => 1 ) }
       Selecto::SQL::_top_conjuncts($before_confine);
     $post_image_scope = Selecto::QueryEnforcement::combine( $post_image_scope,
