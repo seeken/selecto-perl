@@ -258,6 +258,16 @@ for my $kind (qw(sqlite duckdb postgresql mysql mariadb)) {
         my $first   = $engine->preview_write( $engine->governed_write($written) )->{statement};
         is_deeply( $first, $engine->preview_write($written)->{statement}, 'governed twice' );
 
+        if ( $kind eq 'sqlite' ) {
+            my $a = $engine->adapter;
+            is( $a->_stored_instant( { type => 'utc_datetime' }, '2026-01-13T12:00:00.000Z' ),
+                '2026-01-13 12:00:00', 'sqlite drops all-zero fractional seconds' );
+            is( $a->_stored_instant( { type => 'utc_datetime' }, '2026-01-13T12:00:00.500Z' ),
+                '2026-01-13 12:00:00.5', 'sqlite trims trailing zeros on fractional seconds' );
+            is( $a->_stored_instant( { type => 'utc_datetime' }, '2026-01-13T12:00:00.050Z' ),
+                '2026-01-13 12:00:00.05', 'sqlite preserves significant fractional digits' );
+        }
+
         # A batch, and a graph with the filter on its root and on its child.
         # Root 9 is of noon, root 10 and child 900 are of 15:00 in UTC.
         my $noon  = $E->lte( 'due', '2026-01-13T21:00:00+09:00' );

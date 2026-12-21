@@ -1384,8 +1384,12 @@ sub _stored_instant {
     $self->SUPER::_compile_instant_bound( undef, $instant, $value, \my @bound );
     return undef unless defined $bound[0];
     return $bound[0] =~
-      s{\A(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d)?(?:\.0+|(\.\d+))?)?\z}
-       {"$1 " . ( $2 // '00:00' ) . ( $3 // ':00' ) . ( $4 // '' )}er;
+      s{\A(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d)?(?:\.(\d+))?)?\z}
+       {
+           my ( $date, $hm, $sec, $frac ) = ( $1, $2 // '00:00', $3 // ':00', $4 );
+           $frac =~ s/0+\z// if defined $frac;
+           "$date $hm$sec" . ( defined($frac) && length($frac) ? ".$frac" : '' );
+       }er;
 }
 
 # A write compares DATETIME(column) too, with the bound in that form.
