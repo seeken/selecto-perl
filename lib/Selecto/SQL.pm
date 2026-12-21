@@ -3667,6 +3667,8 @@ sub execute_graph_unsafe {
     local $self->{_selecto_row_revision_transaction} = grep {
         exists( ( $_->{command}->metadata->{__selecto_row_revision} // {} )
             ->{columns} )
+          || ( $_->{reference_only}
+            && $_->{command}->metadata->{__selecto_row_revision} )
     } @{ $graph->nodes };
     $self->_validate_write_cardinality( $_->{command} ) for @{ $graph->nodes };
     $self->_validate_write_cardinality( $_->{cleanup} )
@@ -3758,6 +3760,24 @@ sub execute_graph_unsafe {
                 Selecto::Error->throw( 'ungoverned_write',
                     'read anchor requires its governing domain' )
                   unless $domain;
+                if ( $command->metadata->{__selecto_row_revision} ) {
+                    local $self->{_selecto_revision_write} =
+                      $command->metadata->{__selecto_row_revision};
+                    $self->_reserve_row_revision($command);
+                    my ( $exists, $token ) =
+                      $self->_row_revision_snapshot( $command, 1 );
+                    my $expected = $command->metadata->{row_revision};
+                    my $matches  = $exists
+                      && ( ( !defined($token) && !defined($expected) )
+                        || defined($token)
+                        && defined($expected)
+                        && "$token" eq "$expected" );
+                    Selecto::Error->throw(
+                        'stale_revision',
+                        'the row revision is no longer current',
+                        { reason => $exists ? 'changed' : 'missing' }
+                    ) unless $matches;
+                }
                 my @fields =
                   @{ $command->metadata->{returning} // $domain->primary_keys };
                 @fields = @{ $domain->primary_keys } unless @fields;

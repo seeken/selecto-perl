@@ -1510,6 +1510,29 @@ sub _execute_batch {
     );
 }
 
+sub preview_graph {
+    my $self = shift;
+    return $self->_attempt_operation( '_preview_graph_operation', @_ );
+}
+
+sub _preview_graph_operation {
+    my ( $self, $graph ) = @_;
+    return Selecto::Write::FieldValidators->with_budget(
+        sub {
+            return Selecto::DataRules->_with_proof_budget(
+                sub {
+                    $self->assert_domain_identity;
+                    Selecto::Write::Capabilities->requirements($graph);
+                    require Selecto::Action::Graph;
+                    return Selecto::Action::Graph->preview( $self, $graph );
+                },
+                limits => $self->{limits}
+            );
+        },
+        limits => $self->{limits}
+    );
+}
+
 sub execute_graph {
     my $self = shift;
     return $self->_attempt_operation( '_execute_graph_operation', @_ );
