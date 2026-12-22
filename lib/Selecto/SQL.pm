@@ -3691,7 +3691,14 @@ sub execute_graph_unsafe {
         $self->_admit_graph_storage($graph)
           if $self->can('_admit_graph_storage');
         my %results;
-        for my $node ( @{ $graph->nodes } ) {
+        my @nodes = @{ $graph->nodes };
+        my $pg_merge_major = 0;
+        if ( $self->name eq 'postgresql' ) {
+            require Selecto::PostgreSQL::Merge;
+            $pg_merge_major = Selecto::PostgreSQL::Merge->server_major($self);
+        }
+        my $materialize_node = sub {
+            my ($node) = @_;
             my $operation   = $node->{command}->operation;
             my $assignments = $node->{command}->assignments;
             my @scopes = grep { defined } ( $node->{command}->scope_predicate );
@@ -3708,10 +3715,6 @@ sub execute_graph_unsafe {
                 my $field        = $binding->{field};
                 my $parent_value = $values->{ $binding->{key} };
 
-                # A bound child row belongs to exactly one parent. Update and
-                # delete children must address a row already under that
-                # parent: the binding confines the WHERE clause and never
-                # moves the row by assignment.
                 if ( $operation eq 'update' || $operation eq 'delete' ) {
                     Selecto::Error->throw(
                         'write_field_not_writable',
@@ -3722,9 +3725,6 @@ sub execute_graph_unsafe {
                     next;
                 }
                 if ( $operation eq 'upsert' ) {
-
-                    # A conflict must only resolve to a row under the same
-                    # parent, so the parent binding joins the conflict target.
                     my $metadata = $node->{command}->metadata;
                     my $conflict = $metadata->{conflict_target};
                     Selecto::Error->throw(
@@ -3755,6 +3755,53 @@ sub execute_graph_unsafe {
             $command = $command->with_scope_predicate(
                 @scopes == 1 ? $scopes[0] : Selecto::Expression->all(@scopes) )
               if @scopes;
+            return ( $command, \@upsert_owners );
+        };
+        my $idx = 0;
+        while ( $idx <= $#nodes ) {
+            my $node = $nodes[$idx];
+            if ( $pg_merge_major >= 17 && $idx > 0 && !$node->{reference_only} ) {
+                my $rel = $node->{command}->relation;
+                my $end = $idx;
+                while ( $end + 1 <= $#nodes
+                    && !$nodes[ $end + 1 ]{reference_only}
+                    && $nodes[ $end + 1 ]{command}->relation eq $rel )
+                {
+                    # Only group nodes whose bindings are already satisfied by %results.
+                    my $ready = 1;
+                    for my $b ( @{ $nodes[ $end + 1 ]{bindings} // [] } ) {
+                        if ( !exists $results{ $b->{from} } ) {
+                            $ready = 0;
+                            last;
+                        }
+                    }
+                    last unless $ready;
+                    $end++;
+                }
+                if ( $end > $idx ) {
+                    my @batch_nodes;
+                    for my $j ( $idx .. $end ) {
+                        my ($cmd) = $materialize_node->( $nodes[$j] );
+                        push @batch_nodes, {
+                            id             => $nodes[$j]{id},
+                            command        => $cmd,
+                            reference_only => 0,
+                        };
+                    }
+                    if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $self, \@batch_nodes ) ) {
+                        my ( $merged_results, $ok );
+                        $ok = eval {
+                            $merged_results = Selecto::PostgreSQL::Merge->execute_run( $self, $merged, \@batch_nodes );
+                            1;
+                        };
+                        die _graph_node_error( $self, $@, $nodes[$idx]{id} ) unless $ok;
+                        $results{$_} = $merged_results->{$_} for keys %$merged_results;
+                        $idx = $end + 1;
+                        next;
+                    }
+                }
+            }
+            my ( $command, $upsert_owners ) = $materialize_node->($node);
             if ( $node->{reference_only} ) {
                 my $domain = $graph->{_reference_domains}{ $node->{id} };
                 Selecto::Error->throw( 'ungoverned_write',
@@ -3808,9 +3855,10 @@ sub execute_graph_unsafe {
                         map { ( $fields[$_] => $rows->[0][$_] ) } 0 .. $#fields
                     }
                 );
+                $idx++;
                 next;
             }
-            local $self->{_selecto_graph_upsert_owners} = {relation => $command->relation, fields => \@upsert_owners};
+            local $self->{_selecto_graph_upsert_owners} = {relation => $command->relation, fields => $upsert_owners};
             my $compiled = $self->_compile_write($command);
             my ( $result, $ok );
             $ok = eval {
@@ -3821,6 +3869,7 @@ sub execute_graph_unsafe {
             };
             die _graph_node_error( $self, $@, $node->{id} ) unless $ok;
             $results{ $node->{id} } = $result;
+            $idx++;
         }
         my @cleanup;
         if ( @{ $graph->owned_sets } ) {

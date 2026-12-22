@@ -245,9 +245,62 @@ sub preview {
                 reference_only => 1
               };
         }
-        else { push @statements, $engine->adapter->preview_write($command) }
+        else {
+            push @statements, {
+                _node_id       => $node->{id},
+                _command       => $command,
+                _field_types   => { map { $_ => $child->domain->fields->{$_} } keys %{ $child->domain->fields } },
+                _preview       => $engine->adapter->preview_write($command),
+            };
+        }
     }
-    return { statements => \@statements, generated_bindings => \@bindings };
+    my @final_statements;
+    my $pg_merge_major = 0;
+    if ( $engine->adapter->name eq 'postgresql' ) {
+        require Selecto::PostgreSQL::Merge;
+        $pg_merge_major = Selecto::PostgreSQL::Merge->server_major( $engine->adapter );
+    }
+    my $si = 0;
+    while ( $si <= $#statements ) {
+        my $item = $statements[$si];
+        if ( !exists $item->{_command} ) {
+            push @final_statements, $item;
+            $si++;
+            next;
+        }
+        if ( $pg_merge_major >= 17 && $si > 0 ) {
+            my $rel = $item->{_command}->relation;
+            my $end = $si;
+            while ( $end + 1 <= $#statements
+                && exists $statements[ $end + 1 ]{_command}
+                && $statements[ $end + 1 ]{_command}->relation eq $rel )
+            {
+                $end++;
+            }
+            if ( $end > $si ) {
+                my @batch = map {
+                    {
+                        id             => $statements[$_]{_node_id},
+                        command        => $statements[$_]{_command},
+                        field_types    => $statements[$_]{_field_types},
+                        reference_only => 0,
+                    }
+                } ( $si .. $end );
+                if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $engine->adapter, \@batch ) ) {
+                    push @final_statements, {
+                        sql      => $merged->{sql},
+                        params   => $merged->{params},
+                        strategy => 'merge',
+                    };
+                    $si = $end + 1;
+                    next;
+                }
+            }
+        }
+        push @final_statements, $item->{_preview};
+        $si++;
+    }
+    return { statements => \@final_statements, generated_bindings => \@bindings };
 }
 
 sub result {
