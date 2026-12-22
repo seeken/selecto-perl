@@ -11,7 +11,9 @@ use constant ROW_ID_COL => '__selecto_row_id';
 use constant OP_COL     => '__selecto_op';
 use constant ACTION_COL => '__selecto_action';
 
-my %CAST_TYPES = (
+# The declared types a run may carry, by the kind of value they hold. Values are
+# bound as the column's own type, never cast to these.
+my %VALUE_KINDS = (
     integer        => 'BIGINT',
     int            => 'BIGINT',
     bigint         => 'BIGINT',
@@ -32,6 +34,24 @@ my %CAST_TYPES = (
     utc_datetime   => 'TIMESTAMPTZ',
     timestamptz    => 'TIMESTAMPTZ',
     uuid           => 'UUID',
+);
+
+# Type names of pg_catalog. It is searched first, so for a relation of one of
+# these names the name does not mean the relation's row type.
+my %CATALOG_TYPE = map { ( $_ => 1 ) } qw(
+  aclitem any anyarray anycompatible anycompatiblearray anycompatiblemultirange
+  anycompatiblenonarray anycompatiblerange anyelement anyenum anymultirange
+  anynonarray anyrange bit bool box bpchar bytea char cid cidr circle cstring
+  date datemultirange daterange event_trigger fdw_handler float4 float8
+  gtsvector index_am_handler inet int2 int2vector int4 int4multirange int4range
+  int8 int8multirange int8range internal interval json jsonb jsonpath
+  language_handler line lseg macaddr macaddr8 money name numeric nummultirange
+  numrange oid oidvector path point polygon record refcursor regclass
+  regcollation regconfig regdictionary regnamespace regoper regoperator regproc
+  regprocedure regrole regtype table_am_handler text tid time timestamp
+  timestamptz timetz trigger tsm_handler tsmultirange tsquery tsrange
+  tstzmultirange tstzrange tsvector txid_snapshot unknown uuid varbit varchar
+  void xid xid8 xml
 );
 
 sub server_major {
@@ -106,6 +126,74 @@ sub _extract_eq_preds {
     return 1;
 }
 
+# The matched values as one string, equal for two spellings of one value (1 and
+# 01, a uuid in either case). A type of many spellings adds nothing to it.
+sub _match_key {
+    my ( $values, $kinds ) = @_;
+    return join "\0", map {
+        my $value = lc( $values->{$_} // '' );
+        $value =~ s/[\s{}+-]+//g;
+        $value =~ s/\A0+(?=\d)//;
+        $value =~ s/(\.\d*?)0+\z/$1/ if $kinds->{$_} eq 'NUMERIC';
+        $value =~ s/\.\z//            if $kinds->{$_} eq 'NUMERIC';
+        $value;
+      } grep { $kinds->{$_} =~ /\A(?:BIGINT|NUMERIC|TEXT|UUID)\z/ }
+      sort keys %$values;
+}
+
+# Whether two rows of the run may name one stored row. MERGE refuses to change
+# a row twice and does not see a row that the same run inserts.
+sub _may_share_row {
+    my ( $nodes, $row_preds, $row_assigns, $match_set, $kinds ) = @_;
+    return 0 unless $match_set;
+    my %seen;
+    for my $i ( 0 .. $#$nodes ) {
+        my $command = $nodes->[$i]{command};
+        my $values  = $row_preds->[$i];
+        if ( $command->operation eq 'insert' ) {
+            my $assigned = $row_assigns->[$i];
+            my $primary  = $command->metadata->{__selecto_primary_key} // 'id';
+
+            # The database generates this row's key: no other row names it.
+            next
+              if grep { $match_set->{$_} && !exists $assigned->{$_} }
+              ref($primary) eq 'ARRAY' ? @$primary : $primary;
+            return 1 if grep { !exists $assigned->{$_} } keys %$match_set;
+            $values = { map { ( $_ => $assigned->{$_} ) } keys %$match_set };
+        }
+        return 1 if $seen{ _match_key( $values, $kinds ) }++;
+    }
+    return 0;
+}
+
+# Whether the outcome depends on the order of the rows, by what the domain
+# declares. MERGE changes them in the order of its join, so a unique value that
+# one row gives up and another takes may collide, and it checks a reference
+# between them only at the end, when a row that a sibling refers to is gone.
+sub _depends_on_order {
+    my ( $nodes, $row_assigns ) = @_;
+    my $metadata = $nodes->[0]{command}->metadata;
+    my $unique   = $metadata->{__selecto_unique_keys} // {};
+    for my $key ( values %$unique ) {
+        my ( $updated, $touched ) = ( 0, 0 );
+        for my $i ( 0 .. $#$nodes ) {
+            my $update   = $nodes->[$i]{command}->operation eq 'update';
+            my $assigned = grep { exists $row_assigns->[$i]{$_} } @$key;
+            $updated++ if $update && $assigned;
+            $touched++ if !$update || $assigned;
+        }
+        return 1 if $updated && $touched > 1;
+    }
+    my @own = @{ $metadata->{__selecto_self_references} // [] };
+    for my $i ( 0 .. $#$nodes ) {
+        last unless @own;
+        return 1
+          if $nodes->[$i]{command}->operation eq 'delete'
+          || grep { defined $row_assigns->[$i]{$_} } @own;
+    }
+    return 0;
+}
+
 sub compile_run {
     my ( $class, $adapter, $prepared_nodes ) = @_;
     return undef unless ref($prepared_nodes) eq 'ARRAY' && @$prepared_nodes >= 2;
@@ -117,6 +205,7 @@ sub compile_run {
     my ( $has_ins, $has_upd, $has_del ) = ( 0, 0, 0 );
     my ( $match_set, $insert_set );
     my ( %update_set, %returning_set, %field_types, %expected_actions );
+    my %row_returning;
     my ( @row_preds, @row_assigns );
 
     for my $i ( 0 .. $#$prepared_nodes ) {
@@ -146,6 +235,7 @@ sub compile_run {
         }
         if ( ref( $meta->{returning} ) eq 'ARRAY' ) {
             $returning_set{$_} = 1 for @{ $meta->{returning} };
+            $row_returning{ $entry->{id} } = [ @{ $meta->{returning} } ];
         }
 
         my $assigns = $cmd->assignments // {};
@@ -238,14 +328,18 @@ sub compile_run {
     my %data_seen;
     my @data_fields = sort grep { !$data_seen{$_}++ } ( @match_fields, @insert_fields, @update_fields );
 
-    my %casts;
+    my %kinds;
     for my $f (@data_fields) {
         return undef unless defined _quote_ident($f);
-        my $t    = lc( $field_types{$f} // '' );
-        my $cast = $CAST_TYPES{$t};
-        return undef unless defined $cast;
-        $casts{$f} = $cast;
+        $kinds{$f} = $VALUE_KINDS{ lc( $field_types{$f} // '' ) };
+        return undef unless defined $kinds{$f};
     }
+    return undef if $CATALOG_TYPE{$relation};
+    return undef
+      if _may_share_row( $prepared_nodes, \@row_preds, \@row_assigns,
+        $match_set, \%kinds );
+
+    return undef if _depends_on_order( $prepared_nodes, \@row_assigns );
 
     my @source_cols = ( ROW_ID_COL, OP_COL, @data_fields, map { "__set_$_" } @update_fields );
     my @params;
@@ -254,6 +348,19 @@ sub compile_run {
         my ( $val, $cast ) = @_;
         push @params, $val;
         return sprintf( 'CAST($%d AS %s)', scalar(@params), $cast );
+    };
+
+    # A NULL of the column's type in the first row gives the untyped parameters
+    # below it that type too, as "column = $1" does in a statement of its own.
+    # A cast to the declared type would fail on an enum or uuid column declared
+    # string, and change an instant or a number stored as another type.
+    my $bind_field = sub {
+        my ( $val, $field, $first ) = @_;
+        push @params, $val;
+        my $param = '$' . scalar(@params);
+        return $param unless $first;
+        return sprintf( 'COALESCE(%s, (CAST(NULL AS %s)).%s)',
+            $param, _quote_ident($relation), _quote_ident($field) );
     };
 
     for my $i ( 0 .. $#$prepared_nodes ) {
@@ -277,7 +384,7 @@ sub compile_run {
             elsif ( exists $assigns->{$f} ) {
                 $val = $assigns->{$f};
             }
-            push @cells, $bind->( $val, $casts{$f} );
+            push @cells, $bind_field->( $val, $f, $i == 0 );
         }
         for my $uf (@update_fields) {
             my $is_set = ( $op eq 'update' && exists $assigns->{$uf} ) ? 1 : 0;
@@ -341,6 +448,7 @@ sub compile_run {
         sql              => $sql,
         params           => \@params,
         returning_fields => \@returning,
+        row_returning    => \%row_returning,
         expected_actions => \%expected_actions,
         relation         => $relation,
     };
@@ -358,7 +466,6 @@ sub execute_run {
 
     my %results;
     my $expected = $compiled->{expected_actions};
-    my $ret_fields = $compiled->{returning_fields};
 
     for my $row (@$rows) {
         my $rid    = $row->{ ROW_ID_COL() };
@@ -372,7 +479,7 @@ sub execute_run {
           unless defined($want) && $action eq $want && !exists( $results{$rid} );
 
         my %vals;
-        for my $rf (@$ret_fields) {
+        for my $rf ( @{ $compiled->{row_returning}{$rid} // [] } ) {
             $vals{$rf} = $row->{$rf} if exists $row->{$rf};
         }
         $results{$rid} = Selecto::Write::Result->new(

@@ -1172,6 +1172,49 @@ Revision history for Selecto
 
     - Explorer export dimensions are admitted before dense grids are allocated,
       keeping oversized exports within declared budgets.
+    - BREAKING, SECURITY: an association with where or conditions on its
+      target's primary key is guarded on insert and update like the same
+      association without them. It was taken for a lookup and skipped, so a
+      tenant could store the key of another tenant's row through it. Such a
+      write is now refused with cardinality_mismatch, also for a row that does
+      not exist. As for any association, a write limited to a tenant is refused
+      with invalid_domain (foreign_key_tenant_scope_undeclared) where the target
+      declares no tenant. A value for an owner key whose associations name
+      different relations (customers under one condition, vendors under another)
+      is refused with invalid_domain too, which names the field: no single row
+      can be checked. Reads, writes that leave the field out or NULL, and writes
+      where no tenant is involved, are unchanged. An entry of
+      writes.constraints.foreign_keys for the field decides alone, as before.
+      The conditions themselves are not checked: a row
+      of the same tenant that they leave out is still accepted. An association
+      on another key of the target is a lookup and stays unguarded.
+
+          # before: any customer id was stored
+          customer => {queryable => 'customers', owner_key => 'customer_id',
+              related_key => 'id', where => {active => 1}}
+          # after: declare the tenant of the target
+          schemas => {customers => {tenant_field => 'tenant_id', ...}}
+          # or, for a relation that every tenant shares
+          writes => {constraints => {foreign_keys => {customer_id => {
+              source => 'input', references => {relation => 'customers',
+                  field => 'id', tenant_field => JSON::PP::false}}}}}
+
+      The last form also keeps an owner key with several targets writable,
+      without a check of the value, except in the nested child rows of an API
+      write, which need a tenant_field. To have such references checked, give
+      each target a column of its own.
+
+    - On PostgreSQL 17 and later, child rows of a write graph sent as one MERGE
+      give the results of separate statements. Rows that may be one stored row
+      (two updates, an update and a delete, an insert and a change of its key)
+      are sent separately; they failed with query_error. So are rows whose order
+      counts by what their domain declares: an update of a field of
+      writes.unique_keys beside another row that sets, inserts or deletes one,
+      and, where the relation refers to itself, a delete or a reference. Values
+      take the type of their column, not the declared type: an enum or uuid column declared
+      string failed, an instant given with its offset lost it in a timestamptz
+      column declared naive_datetime, and a number declared float was rounded in
+      a numeric column. A row returns only the fields its own command asked for.
 
 0.2.0  2026-09-30
     - First CPAN release: governed domains, queries, portable writes,

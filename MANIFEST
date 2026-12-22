@@ -72,6 +72,7 @@ lib/Selecto/MySQL.pm
 lib/Selecto/MySQLFamily.pm
 lib/Selecto/MySQLFamily/DateFormat.pm
 lib/Selecto/PostgreSQL.pm
+lib/Selecto/PostgreSQL/Merge.pm
 lib/Selecto/Query.pm
 lib/Selecto/QueryEnforcement.pm
 lib/Selecto/QueryLibrary.pm
@@ -187,6 +188,7 @@ t/api_nested_projection_live.t
 t/api_nested_fuzz_live.t
 t/api_nested_tree.t
 t/api_nested_tree_live.t
+t/api_nested_update_delta.t
 t/api_nested_cascade_live.t
 t/api_readonly_source.t
 t/api_readonly_source_live.t
@@ -220,6 +222,7 @@ t/export_scalars.integration.t
 t/field_description.t
 t/domain_synonyms.t
 t/field_policy.t
+t/conditional_reference_guard.t
 t/foreign_key_tenant_guard.t
 t/files.t
 t/fixtures/data_rules/baseline.cases.json
@@ -334,6 +337,8 @@ t/graph_unique_parent_key.t
 t/graph_child_tenant_confinement.t
 t/tenant_required_writes.t
 t/graph_child_two_tenants.t
+t/graph_reference_revision.t
+t/graph_merge_parity_live.t
 t/bounded_write.t
 t/security_sql_boundaries.t
 docs/security-boundaries.md

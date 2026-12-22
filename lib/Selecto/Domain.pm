@@ -6661,9 +6661,11 @@ C<ne> compare text as the key identity does (byte-exact on MySQL, MariaDB
 and DuckDB). A C<right> or C<full> join keeps them in ON (the target's
 C<where> and tenant bound still filter it first), and C<lateral_lookup>
 puts them in the lateral C<WHERE>. They only narrow a join: tenant pairing
-and bounds are unchanged. A conditioned association is a filtered lookup,
-so write-side foreign-key guards skip it as they skip a C<where>
-association. Domains without C<conditions> keep their fingerprints.
+and bounds are unchanged. Write-side foreign-key guards skip an association
+with C<conditions> or C<where> only when C<related_key> is not the target's
+primary key, a lookup among the rows that share the key. On the primary key it
+is guarded like any other reference; the guard does not check the conditions
+themselves. Domains without C<conditions> keep their fingerprints.
 
 Elixir's other join families are not shared. Tree joins (a level or path
 through a self-reference) are expressed portably with recursive query

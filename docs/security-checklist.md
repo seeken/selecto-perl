@@ -13,7 +13,9 @@ put it behind a web application, a job runner or an agent.
   upserts.
 - A tenant-scoped write may only reference a parent row of its own tenant.
   Foreign keys declared under `writes.constraints.foreign_keys` and the owner
-  keys of to-one associations are checked inside the write statement; a
+  keys of to-one associations, with or without a `where`, are checked inside
+  the write statement (a `where` association on a key other than the target's
+  primary key is a lookup, not a reference); a
   reference to a relation whose tenancy the domain does not record fails
   closed (`foreign_key_tenant_scope_undeclared`) until you declare
   `references.tenant_field` (`false` for a shared lookup table), the target

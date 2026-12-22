@@ -2186,6 +2186,10 @@ sub _governed_write {
                 : ()
             ),
 
+            __selecto_self_references => _self_reference_fields(
+                _domain_references( $self->{domain} )
+            ),
+
             # Command construction copies metadata, so the shared memo is
             # never handed out.
             __selecto_insert_types => _field_types( $self->{domain} ),
@@ -3293,6 +3297,8 @@ sub _build_domain_references {
                   defined( $association->queryable )
                   ? $schemas->{ $association->queryable }
                   : undef;
+                my $conditional = keys( %{ $association->where // {} } )
+                  || $association->conditions ? 1 : 0;
                 {
                     name        => $_,
                     owner_key   => $association->owner_key,
@@ -3303,8 +3309,13 @@ sub _build_domain_references {
                       || ( ref($target) eq 'HASH'
                         && defined( $target->{values} ) ) ? 1 : 0,
                     through  => defined( $association->through ) ? 1 : 0,
-                    filtered => keys( %{ $association->where // {} } )
-                      || $association->conditions ? 1 : 0,
+                    conditional => $conditional,
+                    filtered    => _filtered_lookup(
+                        $conditional,
+                        $association->related_key,
+                        $association->target_primary_key,
+                        ref($target) eq 'HASH' ? $target->{tenant_field} : undef
+                    ),
                     source_scope_key    => $association->source_scope_key,
                     target_scope_key    => $association->target_scope_key,
                     authored_scope      => defined(
@@ -3349,6 +3360,11 @@ sub _contract_references {
                   ref($spec) eq 'HASH' && defined( $spec->{queryable} )
                   ? $schemas->{ $spec->{queryable} }
                   : undef;
+                my $conditional = ref($spec) eq 'HASH'
+                  && ( ref( $spec->{where} ) eq 'HASH'
+                    && keys( %{ $spec->{where} } )
+                    || ref( $spec->{conditions} ) eq 'ARRAY'
+                    && @{ $spec->{conditions} } ) ? 1 : 0;
                 ref($spec) eq 'HASH'
                   ? {
                     name        => $_,
@@ -3361,12 +3377,14 @@ sub _contract_references {
                     static => ref($target) eq 'HASH'
                       && defined( $target->{values} ) ? 1 : 0,
                     through  => defined( $spec->{through} ) ? 1 : 0,
-                    filtered => (
-                        ref( $spec->{where} ) eq 'HASH'
-                          && keys( %{ $spec->{where} } )
-                      )
-                      || ( ref( $spec->{conditions} ) eq 'ARRAY'
-                        && @{ $spec->{conditions} } ) ? 1 : 0,
+                    conditional => $conditional,
+                    filtered    => _filtered_lookup(
+                        $conditional,
+                        $spec->{related_key},
+                        ref($target) eq 'HASH'
+                        ? @{$target}{qw(primary_key tenant_field)}
+                        : ()
+                    ),
                     source_scope_key    => $spec->{source_scope_key},
                     target_scope_key    => $spec->{target_scope_key},
                     authored_scope => defined( $spec->{target_scope_key} ) ? 1 : 0,
@@ -3378,6 +3396,22 @@ sub _contract_references {
             } sort keys %$associations
         ],
     };
+}
+
+# Whether an association is a filtered lookup: its where or conditions pick one
+# of the rows that share a related key which is not the target's primary key (a
+# customer's option in one group). On the primary key (id when undeclared) the
+# owner key names one row whatever the conditions, so it stays a reference. A
+# composite key counts when its only other column is the target's declared
+# tenant field, whose value the guard supplies.
+sub _filtered_lookup {
+    my ( $conditional, $related_key, $primary_key, $tenant_field ) = @_;
+    return 0 unless $conditional;
+    $related_key //= '';
+    my @keys = ref($primary_key) eq 'ARRAY' ? @$primary_key : $primary_key // 'id';
+    my @others = grep { $_ ne $related_key } @keys;
+    return 1 if @others == @keys;
+    return @others && "@others" ne ( $tenant_field // '' ) ? 1 : 0;
 }
 
 # The root's tenant columns: source.tenant_field and writes.scope.tenant.field.
@@ -3474,7 +3508,7 @@ sub _schema_tenancy {
 # as in the Elixir core (foreign_key_tenant_scope_undeclared).
 sub _foreign_key_guards {
     my ( $references, $command, $sets, $limit, %details ) = @_;
-    _assert_reference_agreement( $references, %details );
+    _assert_reference_agreement( $references, undef, %details );
     return [] if $command->operation eq 'delete';
 
     # One trusted set, or (on a two-column root) a set per root tenant column.
@@ -3592,7 +3626,10 @@ sub _foreign_key_guards {
                     required   => [ 'references', 'tenant_field' ]
                 },
             ) if $tenant_scoped && !$candidate->{context_owned};
-            next unless $existence;
+
+            # Without a tenant an association with conditions stays unchecked.
+            next
+              if !$existence || ( $candidate->{association} // {} )->{conditional};
         }
         if ( $kind eq 'tenant' && !$tenants ) {
             Selecto::Error->throw(
@@ -3611,6 +3648,11 @@ sub _foreign_key_guards {
               unless grep { defined $limit->( undef, $_ ) } $tenant_field,
               $columns ? keys %$columns : ();
         }
+
+        # The value is to be checked, so every association on its field must
+        # name the same relation, those with conditions too.
+        _assert_reference_agreement( $references, $candidate->{field},
+            %details );
         Selecto::Error->throw( 'invalid_write',
             'a reference on a tenant-scoped write must be a literal value',
             \%where, )
@@ -3709,11 +3751,41 @@ sub _foreign_key_guards {
     return \@guards;
 }
 
+# The fields of a relation that refer to its own rows, by a declared foreign
+# key or an association: the order of writes to such rows matters.
+sub _self_reference_fields {
+    my ($references) = @_;
+    my $table        = $references->{table} // '';
+    my $foreign_keys = $references->{foreign_keys} // {};
+    my %fields;
+    for my $field ( keys %$foreign_keys ) {
+        my $target =
+          ref( $foreign_keys->{$field} ) eq 'HASH'
+          ? $foreign_keys->{$field}{references}
+          : undef;
+        $fields{$field} = 1
+          if ref($target) eq 'HASH' && ( $target->{relation} // '' ) eq $table;
+    }
+    for my $association ( @{ $references->{associations} } ) {
+        next
+          if $association->{through}
+          || $association->{static}
+          || ( $association->{table} // '' ) ne $table;
+        my $field =
+          $association->{ $association->{cardinality} eq 'one'
+            ? 'owner_key'
+            : 'related_key' };
+        $fields{$field} = 1 if defined $field;
+    }
+    return [ sort keys %fields ];
+}
+
 # Direct to-one associations whose owner key references another row: not the
 # row's own key, a to-many or bridged association, or a static value list,
-# nor a filtered lookup (where or conditions), which picks one of the rows
-# matching the owner key (a customer's option in one group) rather than the
-# row it identifies.
+# nor a filtered lookup (_filtered_lookup), which picks one of the rows matching
+# the owner key rather than the row it identifies. The guard does not check an
+# association's own where or conditions. Where a foreign key declares the owner
+# key, only the declaration applies, not a conditional association on it.
 sub _guarded_associations {
     my ($references) = @_;
     return grep {
@@ -3724,6 +3796,8 @@ sub _guarded_associations {
           && !$_->{through}
           && !$_->{static}
           && !$_->{filtered}
+          && !( $_->{conditional}
+            && exists( ( $references->{foreign_keys} // {} )->{$field} ) )
           && defined( $_->{table} )
     } @{ $references->{associations} };
 }
@@ -4106,8 +4180,11 @@ sub _references_bounded_child {
 # contradictory domain is refused before any query or write. An explicit
 # shared foreign key (references.tenant_field false) is authoritative and
 # agrees with any tenancy the association records for the same relation.
+# Associations with conditions may share an owner key for different relations
+# (a customer or a vendor), which reads may use: they count only for the
+# $guarded field, one whose assigned value a write is about to check.
 sub _assert_reference_agreement {
-    my ( $references, %details ) = @_;
+    my ( $references, $guarded, %details ) = @_;
     my %by_key;
     my $foreign_keys = $references->{foreign_keys} // {};
     for my $field ( sort keys %$foreign_keys ) {
@@ -4129,6 +4206,9 @@ sub _assert_reference_agreement {
           };
     }
     for my $association ( _guarded_associations($references) ) {
+        next
+          if $association->{conditional}
+          && $association->{owner_key} ne ( $guarded // '' );
         my $tenancy = _association_tenancy( $references, $association );
         Selecto::Error->throw(
             'invalid_domain',
@@ -5447,9 +5527,10 @@ sub _validate_graph_node {
 
     # A bound field takes its value from the parent this graph wrote, so only
     # the child's own assignments are guarded.
+    my $references = _contract_references( $edge->{contract}, $edge->{table} );
     $command = $command->with_foreign_key_guards(
         _foreign_key_guards(
-            _contract_references( $edge->{contract}, $edge->{table} ),
+            $references,
             $command,
             $self->_reference_tenant_sets(
                 $tenants, $self->_graph_required_predicate
@@ -5487,6 +5568,7 @@ sub _validate_graph_node {
                     )
                 }
             ),
+            __selecto_self_references => _self_reference_fields($references),
             __selecto_insert_types => $edge->{field_types},
             __selecto_limits       => $self->{limits},
             __selecto_write_limit  => $self->{limits}->get('max_action_targets')
@@ -6536,8 +6618,14 @@ reference is a field declared under C<writes.constraints.foreign_keys>:
   }}}
 
 or the owner key of a direct to-one association (not the row's primary key,
-a C<through> or values-backed association). The referenced tenant column is
-C<references.tenant_field> (C<false> or C<undef>: a relation every tenant
+a C<through> or values-backed association, nor one with C<where> or
+C<conditions> whose C<related_key> is not the target's primary key: that is a
+lookup among several rows). The guard checks that the row exists and its
+tenant, never the association's own C<where> or C<conditions>. Where a
+C<foreign_keys> entry declares the field, only the entry applies, not an
+association with C<where> or C<conditions> on it. Without an entry, a value that
+would be checked, for a field whose associations name different relations, is
+refused with C<invalid_domain>. The referenced tenant column is C<references.tenant_field> (C<false> or C<undef>: a relation every tenant
 shares, left unguarded), else the association's C<target_scope_key>, else
 the C<tenant_field> of the domain relation backed by the referenced table
 (the root's for a self-reference). Every assigned, non-null reference to

@@ -15,7 +15,8 @@ use Selecto::Write ();
 # tenant columns they pair, one declaration would silently drop the other's
 # tenant guard, so the domain is refused (invalid_domain,
 # foreign_key_tenant_scope_undeclared) before any query or write. A filtered
-# lookup (an association with where) is not a reference.
+# lookup (an association with where on a key that is not the target's primary
+# key) is not a reference.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
@@ -158,11 +159,15 @@ for my $backend (@backends) {
         is_deeply($orders->(), [[1, 51]], 'the own-tenant order was written');
         $dbh->do("DELETE FROM $t{orders}");
 
-        # A filtered lookup on the same owner key (one of the rows matching it,
-        # here a site customer at site 5) is not a reference: it neither
+        # A where on the primary key does not make a reference a lookup.
+        $refused->('an association and a conditional one to different relations',
+            association => [[customer => 'customer'], [site_customer => 'site_customer', where => {site_id => 5}]]);
+
+        # A filtered lookup on the same owner key (one of the rows sharing a
+        # key that is not the primary key) is not a reference: it neither
         # contradicts the association nor drops the association's guard.
         my $lookup = $engine->(association => [[customer => 'customer'],
-            [site_lookup => 'site_customer', cardinality => 'one', where => {site_id => 5}]]);
+            [site_lookup => 'site_customer', related_key => 'site_id', cardinality => 'one', where => {name => 'site five'}]]);
         is($insert->($lookup, 1, 50, tenant_id => 1), 'cardinality_mismatch',
             "beside a filtered lookup, the association still refuses another tenant's customer");
         is($insert->($lookup, 1, 51, tenant_id => 1), 'ok', "and admits the tenant's own");
