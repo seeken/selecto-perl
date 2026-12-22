@@ -1215,6 +1215,26 @@ Revision history for Selecto
       string failed, an instant given with its offset lost it in a timestamptz
       column declared naive_datetime, and a number declared float was rounded in
       a numeric column. A row returns only the fields its own command asked for.
+    - BREAKING, SECURITY: a query built with an engine of one domain is refused
+      with mixed_query_domains on an engine of another domain; a plain query
+      without limits used to read the other domain's table. Build it with the
+      query method of the engine that runs it.
+
+          # before: read the table of $archive
+          $archive->all($orders->query->select('id'));
+          # after
+          $archive->all($archive->query->select('id'));
+
+      This covers all, execute, stream, compile, validate_query,
+      projection_sum, Selecto::BoundedQuery with its prepared reads, compile
+      on an adapter that is given another domain than the query's, and an
+      operand of another domain inside a nested query without an engine.
+      Domains are compared by definition: the same document parsed twice, or on
+      another connection, is one domain, and derived engines (with_scope,
+      with_tenant, with_limits, read contexts, without_action_prerequisites)
+      share their queries as before. A query from Selecto::Query->new has no
+      domain and runs anywhere. See docs/migration.md, "Queries stay on their
+      domain".
 
 0.2.0  2026-09-30
     - First CPAN release: governed domains, queries, portable writes,

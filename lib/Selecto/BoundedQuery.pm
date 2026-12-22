@@ -14,6 +14,7 @@ use Selecto::Limits           ();
 use Selecto::OperationBudget  ();
 use Hash::Util::FieldHash     qw(fieldhash);
 use Selecto::ConfiguredDomain ();
+use Selecto::QueryBinding     ();
 use Selecto::XS               ();
 
 fieldhash my %PREPARED_POLICY;
@@ -22,18 +23,22 @@ sub _assert_prepared_policy {
     my ( $engine, $prepared ) = @_;
     $engine->_ensure_read_scope;
     my $record = ref($prepared) eq 'HASH' && $PREPARED_POLICY{$prepared};
-    return
-      unless $engine->_has_read_tenant_policy
-      || $record && $record->{tenant_policy};
-    Selecto::Error->throw(
-        'domain_modified_after_configuration',
-        'prepared read policy is absent or changed',
-        { path => [] }
-      )
-      unless $record
-      && $record->{policy} eq $engine->_read_policy_identity
-      && $record->{statement} eq
-      Selecto::ConfiguredDomain->prepared_digest($prepared);
+    if (   $engine->_has_read_tenant_policy
+        || $record && $record->{tenant_policy} )
+    {
+        Selecto::Error->throw(
+            'domain_modified_after_configuration',
+            'prepared read policy is absent or changed',
+            { path => [] }
+          )
+          unless $record
+          && $record->{policy} eq $engine->_read_policy_identity
+          && $record->{statement} eq
+          Selecto::ConfiguredDomain->prepared_digest($prepared);
+    }
+    Selecto::QueryBinding->assert_prepared_domain( $engine, $prepared )
+      if ref($prepared) eq 'HASH';
+    return;
 }
 
 # HTTP-neutral finite result consumption. Dialects own transfer guards; a host
@@ -52,6 +57,7 @@ sub _prepare_operation {
     my ( $class, $engine, $query, %args ) = @_;
     $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
+    Selecto::QueryBinding->assert_domain( $engine, $query );
     my $limits  = _limits( $engine, $args{limits} );
     my $adapter = $engine->adapter;
     require Selecto::DBContext;
@@ -179,6 +185,7 @@ sub _prepare_operation {
         collections => \@collections,
         limits      => $limits
     };
+    Selecto::QueryBinding->mark_origin( $engine, $prepared );
     if ( $engine->_has_read_tenant_policy ) {
         $PREPARED_POLICY{$prepared} = {
             policy        => $engine->_read_policy_identity,
@@ -235,6 +242,7 @@ sub _prepare_scalar_column_operation {
             $scalar->{statement}, $alias
         )
     };
+    Selecto::QueryBinding->mark_origin( $engine, $combined );
     $PREPARED_POLICY{$combined} = {
         policy        => $engine->_read_policy_identity,
         tenant_policy => $engine->_has_read_tenant_policy ? 1 : 0,
@@ -707,6 +715,9 @@ scalar-result statement. Never accept compiled SQL or execution options from
 request data. C<validate_result> admits cached result structures using the
 same trusted result limits; cache authorization namespacing belongs to the
 host, independently of this module.
+
+A bundle runs on engines of the domain that prepared it, also over another
+connection. An engine of another domain refuses it with C<mixed_query_domains>.
 
 For engines with explicit read tenant policy, execution requires the actual
 prepared bundle and private evidence tying its statement, transfer metadata

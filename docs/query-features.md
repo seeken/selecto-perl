@@ -150,7 +150,9 @@ The outer limit applies to them as it is, whatever its form: under
 Set operands are siblings: a tenant bound to any operand holds for all of
 them, whatever their order. An ordinary filter on an operand binds nothing.
 
-A query from another engine must also have the same mode, and the same scope
+A query runs on engines of the domain that it was built for, and on no other:
+see [queries stay on their domain](migration.md#queries-stay-on-their-domain).
+A nested query from another engine must also have the same mode, and the same scope
 and required filters given to the engine, as the one around it. The required
 predicates of the two domains may differ as long as the tenant is the same.
 Under `require_tenant_filter` or a read context, a query on a shared table

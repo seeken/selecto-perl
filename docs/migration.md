@@ -39,6 +39,7 @@ These are refused with or without a tenant:
 | Refused | Error | Fix |
 | --- | --- | --- |
 | a `lateral_join` with `correlations` of a query with `union`, `intersect` or `except`; all operands but the first were dropped | `invalid_query` | one lateral join for each operand, then the set operation on the outer queries |
+| a query built with the engine of one domain that runs on an engine of another; see [queries stay on their domain](#queries-stay-on-their-domain) | `mixed_query_domains` | build it with the `query` method of the engine that runs it |
 | a `json_text` whose path has more than four segments of digits, on a database other than PostgreSQL; see [numbers in a JSON path](#numbers-in-a-json-path) | `unsupported_feature` | read the outer part with one `json_text` and the rest in your code |
 
 [Writes under a limit that names no tenant](#writes-under-a-limit-that-names-no-tenant)
@@ -55,6 +56,51 @@ organisations are limited on their `id`, the `id` of an order says nothing about
 tenant, and a domain of orders needs its limit only on its own tenant field,
 `org_id`. A relation that declares a `tenant_field` is limited on that and on no
 other column, as in a plain join.
+
+## Queries stay on their domain
+
+Breaking in 0.6.0. `$engine->query` gives a query that belongs to the domain of
+that engine. On an engine of another domain it is now refused with
+`mixed_query_domains` before any SQL is made. A plain query, one without limits
+and nested sources, used to run there, and read the other domain's table.
+
+```perl
+my $recent = $orders->query->select('id', 'total')->order_by('id');
+
+$archive->all($recent);                      # before: rows of the archive
+                                             # now: mixed_query_domains
+```
+
+Build the query with the engine that runs it. To run one list of fields and
+filters on several domains, keep them in a function that is given the engine:
+
+```perl
+my $recent = sub { $_[0]->query->select('id', 'total')->order_by('id') };
+$orders->all($recent->($orders));
+$archive->all($recent->($archive));
+```
+
+`Selecto::Query->new` gives a query without a domain, which reads the domain of
+whichever engine runs it, as before.
+
+The same definition is the same domain. These run as before:
+
+- an engine on another connection, or on a second copy of the same document;
+- engines derived from one another: `with_scope`, `with_tenant`, `with_limits`,
+  `require_tenant_filter`, a first read context and
+  `without_action_prerequisites`;
+- a nested query or operand that names its domain: `union($domain, $query)`.
+
+Two documents are one domain when they differ only in the labels and
+descriptions of columns, in `domain_version` or in `domain_fingerprint`.
+Anything else, such as a field, a type, a join, a filter or an action, makes
+them two. A process that loads a changed document builds its queries again with
+the new engine.
+
+A read prepared with `Selecto::BoundedQuery->prepare` is refused by an engine of
+another domain too, and so is `$adapter->compile($domain, $query)` where
+`$domain` is not the one of the query. There the domain that an engine reads,
+`$engine->read_domain`, counts as its own.
 
 ## Nested queries name their tenant
 

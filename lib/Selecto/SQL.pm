@@ -18,6 +18,7 @@ use Selecto::Expression           ();
 use Selecto::Identifier           ();
 use Selecto::InsertAdmission      ();
 use Selecto::OperationBudget      ();
+use Selecto::QueryBinding         ();
 use Selecto::QueryEnforcement     ();
 use Selecto::ConfiguredDomain     ();
 use Selecto::SQL::Keywords       ();
@@ -285,6 +286,10 @@ sub compile {
     # while compiling (see _note_relation and Selecto::Statement relations).
     my $top = ref( $self->{_selecto_relation_sink} ) ne 'HASH';
     local $self->{_selecto_cache_top} = $top;
+
+    # An engine has compared the query's domain with its own already.
+    Selecto::QueryBinding->assert_direct_domain( $domain, $query )
+      if $top && !$self->{_selecto_compile_engine};
 
     # Expand trusted source callbacks once before clock-dependent query copies.
     $query = $self->_expand_query( $domain, $query ) if $top;

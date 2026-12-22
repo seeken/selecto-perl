@@ -93,8 +93,8 @@ my $naive_instant = qq{($naive AT TIME ZONE 'UTC')};
 
 sub compile_pair {
     my ($engine, $build) = @_;
-    my $naive_compiled = $engine->compile($build->('naive'));
-    my $aware_compiled = $engine->compile($build->('aware'));
+    my $naive_compiled = $engine->compile($build->('naive', $engine));
+    my $aware_compiled = $engine->compile($build->('aware', $engine));
     return ($naive_compiled, $aware_compiled);
 }
 
@@ -106,22 +106,23 @@ for my $name (qw(postgresql duckdb)) {
             Selecto::Expression->gte('naive', '2024-01-01')));
         is $plain->sql, $engine->compile($engine->query->use_timezone('UTC')->select('naive')->where(Selecto::Expression->gte('naive', '2024-01-01')))->sql, 'omitted zone follows explicit UTC';
 
+        # Each case builds its query with the engine that compiles it.
         my @cases = (
-            ['field under a zone', sub { $engine->query->select($_[0])->use_timezone('Asia/Kolkata') }],
-            ['filter under a zone', sub { $engine->query->select('id')->where(
+            ['field under a zone', sub { $_[1]->query->select($_[0])->use_timezone('Asia/Kolkata') }],
+            ['filter under a zone', sub { $_[1]->query->select('id')->where(
                 Selecto::Expression->gte($_[0], '2024-01-01'))->use_timezone('Asia/Kolkata') }],
-            ['calendar format', sub { $engine->query->select(
+            ['calendar format', sub { $_[1]->query->select(
                 Selecto::Expression->datetime_format($_[0], 'day')->as('d'))->use_timezone('America/Denver') }],
-            ($name eq 'postgresql' ? (['year bucket', sub { $engine->query->select(Selecto::Expression->bucket($_[0],
+            ($name eq 'postgresql' ? (['year bucket', sub { $_[1]->query->select(Selecto::Expression->bucket($_[0],
                 {kind => 'year_increment', increment => 1})->as('b'))->use_timezone('America/Denver') }],
-            ['elapsed days', sub { $engine->query->select(Selecto::Expression->count_bucket($_[0], 0, undef, q{elapsed_days})->as('n'))->use_timezone('America/Denver') }]) : ()),
-            ['date shortcut', sub { $engine->query->select('id')->where(
+            ['elapsed days', sub { $_[1]->query->select(Selecto::Expression->count_bucket($_[0], 0, undef, q{elapsed_days})->as('n'))->use_timezone('America/Denver') }]) : ()),
+            ['date shortcut', sub { $_[1]->query->select('id')->where(
                 Selecto::DateShortcut->expression($_[0], 'this_year'))->use_timezone('America/Denver') }],
             map {
                 my $format = $_;
-                (["$format with a zone", sub { $engine->query->select(
+                (["$format with a zone", sub { $_[1]->query->select(
                     Selecto::Expression->datetime_format($_[0], $format)->as('f'))->use_timezone('America/Denver') }],
-                 ["$format without a zone", sub { $engine->query->select(
+                 ["$format without a zone", sub { $_[1]->query->select(
                     Selecto::Expression->datetime_format($_[0], $format)->as('f')) }]);
             } qw(iso8601 rfc3339_millis epoch_seconds epoch_milliseconds timezone_offset),
         );
@@ -151,8 +152,8 @@ for my $name (qw(postgresql duckdb)) {
             adapter => Selecto->adapter($name => (temporary_relations => 1,dbh => TestSelecto::DBH->new)));
         for my $case (@cases) {
             my ($label, $build) = @$case;
-            my $naive_compiled = $legacy->compile($build->('naive'));
-            my $aware_compiled = $legacy->compile($build->('aware'));
+            my $naive_compiled = $legacy->compile($build->('naive', $legacy));
+            my $aware_compiled = $legacy->compile($build->('aware', $legacy));
             (my $expected = $aware_compiled->sql) =~ s/\Q$aware\E/$naive/g;
             $expected =~ s/AS aware(?![\w"\$])/AS naive/g;
             is $naive_compiled->sql, $expected, "$label is unchanged without the hint";

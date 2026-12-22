@@ -640,6 +640,7 @@ sub without_action_prerequisites {
     $self->assert_domain_identity;
     my $domain = $self->{domain}->without_action_prerequisites(@action_ids);
     return $self if $domain == $self->{domain};
+    Selecto::QueryBinding->mark_origin( $self, $domain );
     my $copy = bless {%$self}, ref($self);
     $copy->{domain} = $domain;
     delete $copy->{_read_domain};
@@ -1048,6 +1049,8 @@ sub read_domain {
         }
         $domain;
     };
+    Selecto::QueryBinding->mark_origin( $self, $read )
+      if refaddr($read) != refaddr( $self->{domain} );
     $self->{_read_domain} = $read;
     return $read;
 }
@@ -6055,7 +6058,16 @@ L<Selecto/engine_registered>.
 
 =head2 query
 
-Returns a new empty L<Selecto::Query>.
+Returns a new empty L<Selecto::Query>, bound to this engine's domain.
+
+It runs on engines of that domain only: this one, one derived from it, or one
+on another connection. Domains are compared by definition, so the same document
+parsed twice is one domain; another table, field, type, tenant field or policy
+makes it another one. Any other engine throws C<mixed_query_domains>, or
+C<mixed_tenant_scopes> where the limits differ, before any SQL is made. A query
+from C<< Selecto::Query->new >> has no domain and reads the one of the engine
+that runs it. To read two domains in one query, name the second with its query:
+see L<Selecto::Query/SET OPERATIONS>.
 
 =head2 all
 

@@ -4,13 +4,14 @@ use 5.034;
 use strict;
 use warnings;
 no overloading;
-use B               ();
-use bytes           ();
-use Digest::SHA     ();
-use Encode          qw(encode_utf8);
-use Scalar::Util    qw(blessed refaddr reftype);
-use Selecto::Error  ();
-use Selecto::Limits ();
+use B                     ();
+use bytes                 ();
+use Digest::SHA           ();
+use Encode                qw(encode_utf8);
+use Hash::Util::FieldHash qw(fieldhash);
+use Scalar::Util          qw(blessed refaddr reftype);
+use Selecto::Error        ();
+use Selecto::Limits       ();
 
 # Internal structural identity, independent of the public cached fingerprint.
 # Never serialize blessed records or call their methods, overloads or hooks.
@@ -25,9 +26,15 @@ my %COMPILED_NUMBERS = map { $_ => 1 } qw(Selecto::Pattern Selecto::Limits
 my @RECORD_BASES   = keys %RECORD;
 my @COMPILED_BASES = keys %COMPILED_NUMBERS;
 my $LIMITS         = Selecto::Limits->new;
+fieldhash my %FINGERPRINT;
 
 sub digest {
     my ( $class, $domain, $scope ) = @_;
+    return _digest( [ $domain, $scope ] );
+}
+
+sub _digest {
+    my ( $value, %options ) = @_;
     my $state = {
         hash       => Digest::SHA->new(256),
         nodes      => 0,
@@ -35,10 +42,66 @@ sub digest {
         active     => {},
         limits     => $LIMITS,
         node_limit => 'max_response_nodes',
-        byte_limit => 'max_response_bytes'
+        byte_limit => 'max_response_bytes',
+        %options
     };
-    _walk( $state, [ $domain, $scope ], 0 );
+    _walk( $state, $value, 0 );
     return $state->{hash}->hexdigest;
+}
+
+# Whether two domain objects hold one definition. A domain is immutable once it
+# is made, so its fingerprint is computed at the first comparison with another
+# object and kept as long as the object lives.
+sub same {
+    my ( $class, $left, $right ) = @_;
+    return 1 if refaddr($left) == refaddr($right);
+    return $class->_fingerprint($left) eq $class->_fingerprint($right) ? 1 : 0;
+}
+
+# The digest without what Perl alone knows of a scalar: whether it holds a
+# number or its text, and how it stores characters. Reading a value can change
+# both, and two copies of one document must stay equal.
+sub _fingerprint {
+    my ( $class, $domain ) = @_;
+    return $FINGERPRINT{$domain} //=
+      _digest( [ ref($domain), _definition($domain) ], by_value => 1 );
+}
+
+# The record without what no query reads: the version and published fingerprint
+# of the document, and the labels and descriptions of its columns.
+sub _definition {
+    my ($domain) = @_;
+    my %record = %$domain;
+    delete $record{fingerprint};
+    $record{canonical_schemas} = _relations( $record{canonical_schemas} );
+    if ( ref( $record{contract} ) eq 'HASH' ) {
+        my %contract = %{ $record{contract} };
+        delete @contract{qw(domain_version domain_fingerprint)};
+        $contract{source}  = _relation( $contract{source} );
+        $contract{schemas} = _relations( $contract{schemas} );
+        $record{contract}  = \%contract;
+    }
+    return \%record;
+}
+
+sub _relations {
+    my ($relations) = @_;
+    return $relations unless ref($relations) eq 'HASH';
+    return { map { ( $_ => _relation( $relations->{$_} ) ) } keys %$relations };
+}
+
+sub _relation {
+    my ($relation) = @_;
+    return $relation
+      unless ref($relation) eq 'HASH' && ref( $relation->{columns} ) eq 'HASH';
+    my %columns = %{ $relation->{columns} };
+    for my $name ( keys %columns ) {
+        next unless ref( $columns{$name} ) eq 'HASH';
+        my %column = %{ $columns{$name} };
+        delete @column{qw(label description)};
+        $columns{$name} = \%column;
+    }
+    return { %$relation, columns => \%columns };
 }
 
 # A prepared read binds its actual compiler output and transfer metadata, not
@@ -114,7 +177,10 @@ sub _refuse {
 
 sub _part {
     my ( $state, $tag, $value ) = @_;
-    my $bytes = utf8::is_utf8($value) ? encode_utf8($value) : $value;
+    my $bytes =
+      $state->{by_value} || utf8::is_utf8($value)
+      ? encode_utf8($value)
+      : $value;
 
 # $bytes is an octet string here (encoded above, or never character-flagged), so
 # length() is its byte length; the limit is read once per digest, not per part.
@@ -137,6 +203,7 @@ sub _walk {
     my $type = reftype($value);
     unless ( defined $type ) {
         return _part( $state, 'U', '' ) unless defined $value;
+        return _part( $state, 'V', "$value" ) if $state->{by_value};
         my $flags = B::svref_2object( \$value )->FLAGS;
 
         # Native compiled rule indices/numbers may acquire Perl string caches

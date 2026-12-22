@@ -18,6 +18,13 @@ fieldhash my %OWNER;
 fieldhash my %BUILDERS;
 fieldhash my %INPUT_PARENT;
 
+# One token for an engine and all engines derived from it.
+fieldhash my %FAMILY;
+
+# Where a prepared read or a derived read domain comes from: the domain and the
+# family of its engine. The engine itself, and its connection, are not kept.
+fieldhash my %ORIGIN;
+
 my $SCOPED_SOURCE =
     'the engine of the outer query has a read context or required filters, which'
   . ' a nested query of no engine does not have: build the nested query with'
@@ -49,6 +56,7 @@ sub inherit_engine {
     my ( $class, $from, $to, %options ) = @_;
     $BUILDERS{$to}     = $BUILDERS{$from} // {};
     $INPUT_PARENT{$to} = $from if $options{flat_input};
+    $FAMILY{$to}       = $FAMILY{$from} //= {};
     require Selecto::Write::Session;
     Selecto::Write::Session->inherit( $from, $to );
     return $to;
@@ -65,9 +73,8 @@ sub _identity {
     my ($engine) = @_;
     $engine->assert_domain_identity;
     return {
-        mode   => $engine->query_mode,
-        domain => Selecto::ConfiguredDomain->digest( $engine->domain, {} ),
-        scope  => Selecto::ConfiguredDomain->digest(
+        mode  => $engine->query_mode,
+        scope => Selecto::ConfiguredDomain->digest(
             {},
             [
                 $engine->scope, $engine->tenant_context,
@@ -88,10 +95,29 @@ sub compatible {
     my ( $a, $b ) = map { _identity($_) } ( $left, $right );
     _refuse_policies() unless $a->{mode} eq $b->{mode};
     _refuse_scopes()   unless $a->{scope} eq $b->{scope};
+    return 1 if _same_domain( $left->domain, $right->domain );
+    _refuse_domain( $left->domain, $right->domain ) if $options{execution};
     Selecto::Error->throw( 'mixed_query_domains',
-        'set operands have different configured domains' )
-      if $a->{domain} ne $b->{domain};
-    return 1;
+        'set operands have different configured domains' );
+}
+
+sub _same_domain { return Selecto::ConfiguredDomain->same(@_) }
+
+sub _refuse_domain {
+    my ( $domain, $origin ) = @_;
+    my ( $name,   $other )  = map { $_->name } ( $domain, $origin );
+    Selecto::Error->throw(
+        'mixed_query_domains',
+        (
+            $name eq $other
+            ? "the query was built for another definition of the domain $name"
+              . ' than the one it is to run on'
+            : "the query was built for the domain $other and cannot run on the"
+              . " domain $name"
+          )
+          . ': build it with the query method of the engine that runs it, or'
+          . ' run it on an engine of its own domain'
+    );
 }
 
 sub _refuse_policies {
@@ -206,11 +232,10 @@ sub source_domain {
       $a ? $class->assert_nested_tenant( $a, $domain, $child, $label ) : 0;
     $class->compatible( $a, $b, source => 1, proved => $proved ) if $a && $b;
     if ($b) {
-        my $given = Selecto::ConfiguredDomain->digest( $domain, {} );
         Selecto::Error->throw( 'mixed_query_domains',
             'source domain differs from its configured query' )
-          unless $given eq Selecto::ConfiguredDomain->digest( $b->domain, {} )
-          || $given eq Selecto::ConfiguredDomain->digest( $b->read_domain, {} );
+          unless _same_domain( $domain, $b->domain )
+          || _same_domain( $domain, $b->read_domain );
         return $b->read_domain;
     }
     Selecto::Error->throw( 'mixed_tenant_scopes',
@@ -233,21 +258,40 @@ sub _flat_intent {
     return 1;
 }
 
+# $named is the domain that the source around $query names for it, where that
+# source has no engine of its own. Without it a query reads the engine's domain.
 sub _execution {
-    my ( $class, $engine, $owner, $query ) = @_;
+    my ( $class, $engine, $owner, $query, $named ) = @_;
+    $class->_admit_execution( $engine, $owner, $query, $named );
+    _refuse_domain( $named, $owner->domain )
+      if $named && !_is_domain_of( $named, $owner );
+    return 1;
+}
+
+sub _admit_execution {
+    my ( $class, $engine, $owner, $query, $named ) = @_;
     return $class->compatible( $engine, $owner )
       if refaddr($engine) == refaddr($owner);
     if ( _flat_intent($query) ) {
         my ( $target, $origin ) = map { _identity($_) } ( $engine, $owner );
         if ( $target->{mode} eq $origin->{mode} ) {
 
-            # Existing scalar query intent may be reused with an ungoverned
-            # target engine. Its domain remains the sole physical authority.
-            if (   $target->{scope} eq $origin->{scope}
+            # Without limits on either side, scalar query intent may move
+            # between engines of one domain, or of one family: a derived engine
+            # may hide prerequisite columns of the domain they share.
+            my $same = _same_domain( $engine->domain, $owner->domain );
+            if (
+                (
+                    $named
+                    ? _is_domain_of( $named, $owner )
+                    : $same || _one_family( @FAMILY{ $engine, $owner } )
+                )
+                && $target->{scope} eq $origin->{scope}
                 && !$owner->_has_read_tenant_policy
                 && !$engine->_has_read_tenant_policy
                 && !defined( $owner->domain->required_predicate )
-                && !@{ $owner->required_filters } )
+                && !@{ $owner->required_filters }
+              )
             {
                 return 1;
             }
@@ -256,7 +300,7 @@ sub _execution {
             # filter or budget transitions may consume ancestor flat intent.
             # Sources and set branches retain exact configured policy/scope
             # matching; no reverse transfer.
-            if ( $target->{domain} eq $origin->{domain} ) {
+            if ($same) {
                 my $ancestor = $engine;
                 while ( $ancestor = $INPUT_PARENT{$ancestor} ) {
                     $ancestor->assert_domain_identity;
@@ -272,7 +316,91 @@ sub _execution {
             }
         }
     }
-    return $class->compatible( $engine, $owner );
+    return $class->compatible( $engine, $owner, execution => 1 );
+}
+
+sub _one_family {
+    my ( $left, $right ) = @_;
+    return $left && $right && refaddr($left) == refaddr($right);
+}
+
+# Marks what $engine made, a prepared read or the domain that it reads.
+sub mark_origin {
+    my ( $class, $engine, $made ) = @_;
+    $ORIGIN{$made} =
+      { domain => $engine->domain, family => $FAMILY{$engine} //= {} };
+    return $made;
+}
+
+# Refuses a query of another domain before anything reads its fields on the
+# domain of $engine. Compiling it checks the limits too.
+sub assert_domain {
+    my ( $class, $engine, $query ) = @_;
+    my $owner = blessed($query) ? $OWNER{$query} : undef;
+    return if !$owner || _same_domain( $engine->domain, $owner->domain );
+    $class->_execution( $engine, $owner, $query );
+    return;
+}
+
+# The same for a prepared read, which holds the SQL of the engine that made it.
+# A copy of the record is known by its query alone.
+sub assert_prepared_domain {
+    my ( $class, $engine, $prepared ) = @_;
+    my $query  = $prepared->{query};
+    my $owner  = blessed($query) ? $OWNER{$query} : undef;
+    my $origin = $ORIGIN{$prepared}
+      // ( $owner && { domain => $owner->domain, family => $FAMILY{$owner} } );
+    return
+         if !$origin
+      || _same_domain( $engine->domain, $origin->{domain} )
+      || _one_family( $FAMILY{$engine}, $origin->{family} );
+    _refuse_domain( $engine->domain, $origin->{domain} );
+}
+
+# Whether $domain is the one that queries of $owner are built for: its own, or
+# as an engine of its family reads it.
+sub _is_domain_of {
+    my ( $domain, $owner ) = @_;
+    return 1 if _same_domain( $domain, $owner->domain );
+    my $origin = $ORIGIN{$domain};
+    return 1
+      if $origin
+      && ( _same_domain( $origin->{domain}, $owner->domain )
+        || _one_family( $origin->{family}, $FAMILY{$owner} ) );
+    return _same_domain( $domain, $owner->read_domain );
+}
+
+# An adapter that compiles without an engine is given the domain by its caller.
+sub assert_direct_domain {
+    my ( $class, $domain, $query ) = @_;
+    my $owner = $OWNER{$query};
+    _refuse_domain( $domain, $owner->domain )
+      if $owner && !_is_domain_of( $domain, $owner );
+    _assert_operand_domains( $domain, $query );
+    return;
+}
+
+# An operand without a domain of its own reads the domain of the query around
+# it. A query that has no engine takes any operand, so what it nests is compared
+# once its domain is known, at every depth.
+sub _assert_operand_domains {
+    my ( $domain, $query ) = @_;
+    for my $op ( @{ $query->{set_operations} // [] } ) {
+        my $owner = $OWNER{ $op->{query} };
+        _refuse_domain( $domain, $owner->domain )
+          if $owner && !$op->{domain} && !_is_domain_of( $domain, $owner );
+        _assert_operand_domains( $op->{domain} // $domain, $op->{query} );
+    }
+    for my $source ( map { @{ $query->{$_} // [] } }
+        qw(ctes lateral_joins subqueries) )
+    {
+        # Copied first: a slice in a loop would add missing keys to the plan.
+        my @nested = @{$source}{qw(query anchor recursive_query)};
+        _assert_operand_domains( $source->{domain}, $_ )
+          for grep { defined } @nested;
+    }
+    _assert_operand_domains( @{$_}[ 0, 1 ] ) for $query->_quantified_sources;
+    return;
 }
 
 sub _flat_ancestors {
@@ -307,9 +435,9 @@ sub _trusted_tenant_siblings {
 }
 
 sub validate {
-    my ( $class, $engine, $query ) = @_;
+    my ( $class, $engine, $query, $named ) = @_;
     my $owner = $OWNER{$query};
-    $class->_execution( $engine, $owner, $query ) if $owner;
+    $class->_execution( $engine, $owner, $query, $named ) if $owner;
     if ( $engine->query_mode eq 'strict' ) {
         Selecto::Error->throw( 'ad_hoc_source_forbidden',
             'strict queries require declared source activation' )
@@ -327,7 +455,7 @@ sub validate {
             next;
         }
         $class->compose( $query, $op->{query} );
-        $class->validate( $engine, $op->{query} );
+        $class->validate( $engine, $op->{query}, $named );
     }
     $class->validate_operand( $engine, @$_ )
       for $query->_quantified_sources;
@@ -367,6 +495,7 @@ sub validate {
               unless UNIVERSAL::isa( $child, 'Selecto::Query' );
             $class->_validate_source( $engine, $source->{domain}, $child,
                 "$call $source->{name}" );
+            _assert_operand_domains( $source->{domain}, $child );
         }
     }
     return 1;
@@ -423,11 +552,9 @@ sub _validate_source {
       $class->assert_nested_tenant( $engine, $domain, $child, $label );
     if ($other) {
         $class->compatible( $engine, $other, source => 1, proved => $proved );
-        my $actual = Selecto::ConfiguredDomain->digest( $domain, {} );
         Selecto::Error->throw( 'mixed_query_domains',
             'source domain differs from its configured query' )
-          unless $actual eq
-          Selecto::ConfiguredDomain->digest( $other->read_domain, {} );
+          unless _same_domain( $domain, $other->read_domain );
     }
     elsif ( $engine->_has_read_tenant_policy
         && !( $proved && _tenant_is_whole_policy($engine) ) )
@@ -447,7 +574,9 @@ sub validate_operand {
         'strict queries require declared source activation' )
       if $engine->query_mode eq 'strict';
     $class->_validate_source( $engine, $domain, $child, $label );
-    return $class->validate( $OWNER{$child} // $engine, $child );
+    my $owner = $OWNER{$child};
+    return $class->validate( $owner // $engine,
+        $child, $owner ? undef : $domain );
 }
 
 sub builder {

@@ -224,6 +224,7 @@ t/domain_synonyms.t
 t/field_policy.t
 t/conditional_reference_guard.t
 t/foreign_key_tenant_guard.t
+t/foreign_query_domain.t
 t/files.t
 t/fixtures/data_rules/baseline.cases.json
 t/fixtures/data_rules/baseline.contract.json
