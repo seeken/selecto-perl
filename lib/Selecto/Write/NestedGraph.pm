@@ -779,10 +779,16 @@ sub _compile {
     );
     _relationships( $state, $contract, $nested, $snapshot->{type}, 'root',
         $key, [], 1 );
+    return _finish( $state, $contract, $snapshot->{type}, $key,
+        $snapshot->{returning} );
+}
+
+sub _finish {
+    my ( $state, $contract, $type, $key, $returning ) = @_;
     my $metadata = {
         contract_fingerprint   => $contract->{fingerprint},
-        root_returning         => $snapshot->{returning} // 'none',
-        membership_parent_lock => $snapshot->{type} eq 'update'
+        root_returning         => $returning // 'none',
+        membership_parent_lock => $type eq 'update'
         ? { parent_key => $key }
         : undef
     };
@@ -803,6 +809,70 @@ sub _compile {
         $state->{input_sources} );
     return { command => $graph, context => _copy( $state->{context} ) };
 }
+
+# Lowers explicit {create, update, delete} deltas under one existing root row.
+# $root is a native update command of $domain's own table for exactly one row;
+# with no assignments it becomes a read anchor (reference_only), so the root
+# row is located, scoped and revision-checked but never written. $deltas is
+# {relationship => {create => [...], update => [...], delete => [...]}}. The
+# engine governs every node of the graph, the root included, when it runs.
+sub compile_delta {
+    my ( $class, $domain, $root, $deltas, %given ) = @_;
+    require Selecto::Write::PortableCommand;
+    return Selecto::Write::PortableCommand->_with_field_validator_scope(
+        sub { $class->_compile_delta( $domain, $root, $deltas, %given ) } );
+}
+
+sub _compile_delta {
+    my ( $class, $domain, $root, $deltas, %given ) = @_;
+    require Selecto::Write::Context;
+    _fail( 'invalid_graph', 'a delta root must be one single-row update', [] )
+      unless blessed($root)
+      && $root->isa('Selecto::Write::Command')
+      && $root->operation eq 'update'
+      && ( $root->expected_count // 0 ) == 1;
+    _fail( 'invalid_graph', 'nested deltas require relationships', [] )
+      unless ref($deltas) eq 'HASH' && keys %$deltas;
+    my $options  = _copy( \%given );
+    my $contract = Selecto::Domain::WriteContract->compile($domain);
+    my $key      = _primary( $domain, [] );
+    my %nested;
+    for my $name ( keys %$deltas ) {
+        my $spec = $contract->{relationships}{$name};
+        _fail( 'invalid_graph', 'nested delta names no relationship', [$name] )
+          unless ref( $deltas->{$name} ) eq 'HASH'
+          && ref($spec) eq 'HASH'
+          && _relationship_key( $contract, $name );
+        _fail( 'invalid_graph',
+            'nested deltas bind children to the root primary key', [$name] )
+          if defined( $spec->{parent_key} ) && $spec->{parent_key} ne $key;
+        $nested{$name} = { %{ $deltas->{$name} }, mode => 'delta' };
+    }
+    my $snapshot = Selecto::Write::Operation::snapshot(
+        Selecto::Write::Operation->new($domain)->update( {} ) );
+    my $state = {
+        nodes => [
+            {
+                id             => 'root',
+                command        => $root,
+                bindings       => [],
+                reference_only => keys( %{ $root->assignments } ) ? 0 : 1
+            }
+        ],
+        owned_sets => [],
+        context    => Selecto::Write::Context->resolve( $snapshot, $options ),
+        options    => $options,
+        input_sources      => {},
+        internal_returning => { root   => [$key] },
+        validation         => { limits => Selecto::Limits->new, work => 0 },
+        generated => Selecto::OperationBudget->new( code => 'invalid_graph' ),
+        budget    => Selecto::OperationBudget->new( code => 'invalid_graph' )
+    };
+    _relationships( $state, $contract, \%nested, 'update', 'root', $key, [], 1 );
+    my $compiled = _finish( $state, $contract, 'update', $key );
+    Selecto::Write::Graph::_mark_update_delta( $compiled->{command} );
+    return $compiled;
+}
 1;
 
 __END__
@@ -820,6 +890,11 @@ stable identity, collection bounds and validation are checked before dispatch.
 Full-set updates retain explicit owned-set cleanup. Each child uses its own
 complete write contract. Command metadata describes the lowering; configured
 native Engine governance remains authoritative for every row and cleanup.
+
+C<compile_delta($domain, $root_update, \%deltas, %trusted_options)> lowers
+explicit C<{create, update, delete}> child deltas under one existing root row.
+A root command without assignments becomes a read anchor: the row is located
+under its predicate, trusted scope and row revision, and is not written.
 
 No adapter, SQL or connection is used by this compiler. Stored prospective
 collection rules are enforced by the native engine's whole-graph admission.

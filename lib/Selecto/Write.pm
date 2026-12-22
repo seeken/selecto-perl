@@ -221,6 +221,12 @@ use Selecto::Error        ();
 # original intent and result projection never grants execution authority.
 fieldhash my %PUBLIC_RETURNING;
 
+# Graphs lowered from explicit child deltas (Selecto::Write::NestedGraph's
+# compile_delta). Kept outside the graph, so no caller data can claim it.
+fieldhash my %UPDATE_DELTA;
+sub _mark_update_delta { $UPDATE_DELTA{ $_[0] } = 1; return $_[0] }
+sub _is_update_delta   { return $UPDATE_DELTA{ $_[0] } ? 1 : 0 }
+
 sub new {
     my ( $class, %args ) = @_;
     require Selecto::Domain::QueryContract;

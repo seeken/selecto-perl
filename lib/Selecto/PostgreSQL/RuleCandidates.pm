@@ -42,6 +42,13 @@ sub lock_relation {
 # incoming foreign key's action is not a reason to refuse. Every other
 # condition stays: triggers, rewrite rules, generated columns and inheritance
 # act on an INSERT too.
+#
+# rechecked => 1 says that the caller writes one row of this table and checks
+# what its rules read again after the write, in the same transaction
+# (Selecto::WriteRules::recheck_delta_root). An ordinary trigger may then
+# fire; a deferrable one could still run after that check and stays refused.
+# An UPDATE fires an incoming key's action only when it changes a referenced
+# column, so only an ON UPDATE action on an assigned column is refused.
 sub storage {
     my ($class, $adapter, $command, $types, %options) = @_;
     delete $CHECKED{$types} if ref($types) eq 'HASH';
@@ -50,14 +57,26 @@ sub storage {
     my $dbh = $adapter->dbh;
     my $actions = $options{insert_only} ? '' : q{
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint f WHERE f.confrelid=c.oid AND f.contype='f' AND (f.confupdtype NOT IN ('a','r') OR f.confdeltype NOT IN ('a','r')))};
+    my $triggers = '';
+    my @assigned;
+    if ($options{rechecked} && $command->operation eq 'update') {
+        $triggers = ' AND t.tgdeferrable';
+        @assigned = sort keys %{ $command->assignments };
+        my $marks = join ', ', ('CAST(? AS pg_catalog.text)') x @assigned;
+        $actions = !@assigned ? '' : qq{
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint f
+            JOIN pg_catalog.pg_attribute k ON k.attrelid=f.confrelid AND k.attnum=ANY(f.confkey)
+            WHERE f.confrelid=c.oid AND f.contype='f' AND f.confupdtype NOT IN ('a','r')
+              AND CAST(k.attname AS pg_catalog.text) IN ($marks))};
+    }
     my ($safe) = $dbh->selectrow_array(qq{
         SELECT c.relkind = 'r'
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid)
-          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal$triggers)
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r WHERE r.ev_class=c.oid)
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated<>'')$actions
         FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass(CAST(? AS pg_catalog.text))
-    }, undef, $table);
+    }, undef, @assigned, $table);
     _pending() unless $safe;
     my $storage = $adapter->insert_admission_storage($command, $types);
     $CHECKED{$types} = { adapter => $adapter, relation => $command->relation, storage => $storage,

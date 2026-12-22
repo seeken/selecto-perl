@@ -162,7 +162,9 @@ sub write ( $self, $engine, $body, $params = {} ) {
     my $command = $self->write_command( $engine, $body, $params );
     $engine = $self->_engine_with_limits($engine);
 
-    # A nested insert answers as a scalar insert of its root row.
+    # A nested write answers as a scalar write of its root row. The root of a
+    # child-only update is located, not written, and still counts as the one
+    # row the request changed.
     my $graph = blessed($command) && $command->isa('Selecto::Write::Graph');
     my $result;
     my $ok = eval {
@@ -177,7 +179,9 @@ sub write ( $self, $engine, $body, $params = {} ) {
         $engine->domain, $graph ? $command : undef )
       unless $ok;
     return Selecto::API::ResponsePolicy->bind_limits(
-        $result->to_hash,
+        $graph && $command->nodes->[0]{command}->operation eq 'update'
+        ? { operation => 'update', affected_rows => 1 }
+        : $result->to_hash,
         $self->limits->intersect( $engine->limits )
     );
 }
@@ -224,7 +228,11 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
             my $info = $admitted->{$name} or next;
             my $source = $info->{child}{source} // {};
             push @owners, [ $table->( $source->{source_table} // $info->{child}{table} ),
-                sub ($field) { $info->{fields}{$field} || $info->{public}{$field} ? 1 : 0 } ];
+                sub ($field) {
+                    $info->{fields}{$field}
+                      || $info->{public}{$field}
+                      || $info->{identity_types}{$field} ? 1 : 0;
+                } ];
         }
     }
     my $relation = $table->( $error->details->{relation} );
@@ -280,6 +288,8 @@ sub _nested_rule_refusal ( $error, $domain, $graph ) {
     my $details = $error->details // {};
     my %public  = ( issue => 'nested_rule_storage_unsupported' );
     my $node    = $details->{graph_node};
+    my $nodes   = $graph->nodes;
+    my $kind    = $nodes->[0]{command}->operation;
     my $visible = sub ($name) {
         exists( $domain->fields->{$name} )
           && eval { $domain->field_is_public($name) } ? 1 : 0;
@@ -293,6 +303,19 @@ sub _nested_rule_refusal ( $error, $domain, $graph ) {
                 $public{field} = "$path->[1]";
                 $public{index} = 0 + $path->[2]
                   if defined( $path->[2] ) && "$path->[2]" =~ /\A[0-9]+\z/;
+
+                # A delta counts its rows within each operation.
+                if ( $kind eq 'update' ) {
+                    my %count;
+                    for my $sent (@$nodes) {
+                        my $lowered = $sent->{command}->metadata->{nested_graph} // {};
+                        next if ( $lowered->{relationship} // '' ) ne $path->[1];
+                        my $operation = $lowered->{semantic_operation};
+                        my $index     = $count{$operation}++;
+                        next if $sent->{id} ne $node;
+                        @public{qw(operation index)} = ( $operation, $index );
+                    }
+                }
                 $visible = sub ($name) { $info->{fields}{$name} || $info->{public}{$name} ? 1 : 0 };
             }
             else { $visible = sub ($name) { 0 } }
@@ -311,7 +334,7 @@ sub _nested_rule_refusal ( $error, $domain, $graph ) {
         ? "a $public{field} row cannot be governed on this storage"
         : ( defined($node) && $node eq 'root' )
         ? 'the root row cannot be governed on this storage'
-        : 'a row of this insert cannot be governed on this storage',
+        : "a row of this $kind cannot be governed on this storage",
         details => \%public,
     );
 }
@@ -375,26 +398,41 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     require Selecto::API::NestedInsert;
     my $admitted = Selecto::API::NestedInsert->admitted($domain);
     my @nested = sort grep { exists $admitted->{$_} } keys %$assignments;
-    my $nested_rows;
+    my ( $nested_rows, $nested_deltas );
     if (@nested) {
+        my @unwritable = $operation eq 'insert' ? () : grep {
+            $operation ne 'update' || !$admitted->{$_}{admits_delta}
+        } @nested;
         Selecto::Error->throw(
             'invalid_api_write',
-            'relationships can be written only by insert',
-            { issue => 'nested_operation_not_insert', fields => \@nested },
-        ) unless $operation eq 'insert';
-        $nested_rows = Selecto::API::NestedInsert->admit(
+            ( grep { $admitted->{$_}{admits_delta} } @unwritable )
+            ? "relationships cannot be written by $operation"
+            : 'relationships can be written only by insert',
+            { issue => 'nested_operation_not_insert', fields => \@unwritable },
+        ) if @unwritable;
+        my %request = (
             engine   => $engine,
             body     => $body,
             params   => $params,
             admitted => $admitted,
             keys     => \@nested,
         );
+        if ( $operation eq 'insert' ) {
+            $nested_rows = Selecto::API::NestedInsert->admit(%request);
+        }
+        else {
+            $nested_deltas = Selecto::API::NestedInsert->admit_delta(%request);
+        }
         my %nested = map { ( $_ => 1 ) } @nested;
         $assignments =
           { map { ( $_ => $assignments->{$_} ) } grep { !$nested{$_} }
               keys %$assignments };
     }
-    if ( $operation ne 'delete' ) {
+
+    # An update of child rows alone changes no root field: its root row is
+    # only located and checked.
+    my $anchored = $nested_deltas && !keys %$assignments;
+    if ( $operation ne 'delete' && !$anchored ) {
         my $write_scope = $domain->_write_tenant_scope_view;
         my $trusted_tenant = defined($engine->scope->{tenant})
             ? ($domain->tenant_field // ($write_scope ? $write_scope->{field} : undef)) : undef;
@@ -420,7 +458,7 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     }
     Selecto::Error->throw( 'invalid_api_write',
         "$operation requires at least one assignment",
-    ) if $operation ne 'delete' && !keys %$assignments;
+    ) if $operation ne 'delete' && !$anchored && !keys %$assignments;
     Selecto::Error->throw( 'invalid_api_write',
         'delete does not accept assignments',
     ) if $operation eq 'delete' && keys %$assignments;
@@ -587,6 +625,7 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     if ( $operation eq 'insert' ) {
         for my $name ( sort keys %$admitted ) {
             next if ( $nested_rows && $nested_rows->{$name} )
+              || !$admitted->{$name}{admits_insert}
               || !$admitted->{$name}{min_items};
             Selecto::API::NestedInsert::_fail( 'nested_items_below_minimum',
                 "relationship $name needs at least "
@@ -597,7 +636,41 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
 
     # Validate public construction through the same contract as direct/action
     # writes, run INPUT rules, and stamp pending stored-stage rules.
-    return $engine->_prepare_write_command($command) unless $nested_rows;
+    return $engine->_prepare_write_command($command)
+      unless $nested_rows || $nested_deltas;
+
+    if ($nested_deltas) {
+        Selecto::API::NestedInsert->check_references(
+            engine   => $engine,
+            domain   => $domain,
+            admitted => $admitted,
+            root     => \%normalized_assignments,
+            rows     => {
+                map {
+                    my $delta    = $nested_deltas->{$_};
+                    my $identity = $admitted->{$_}{identity_types};
+
+                    # An update's identity names its row; it assigns nothing.
+                    my @changes = map {
+                        my $row = $_;
+                        +{ map { ( $_ => $row->{$_} ) }
+                              grep { !exists $identity->{$_} } keys %$row };
+                    } @{ $delta->{update} };
+                    ( $_ => [ @{ $delta->{create} }, @changes ] )
+                } keys %$nested_deltas
+            },
+        );
+
+        # The root command above and every child row become one graph that
+        # the engine governs and runs in one transaction. A root without
+        # assignments is a read anchor.
+        require Selecto::Write::NestedGraph;
+        return Selecto::Write::NestedGraph->compile_delta(
+            $domain->as_contract, $command, $nested_deltas,
+            context         => $engine->write_context,
+            storage_backend => $engine->adapter->name
+        )->{command};
+    }
 
     # A nested insert: the root keeps every check above, then the core nested
     # write compiles root and children into one graph that the engine governs
@@ -2141,7 +2214,14 @@ sub describe_openapi ( $self, $api ) {
         $assignments->{description} =
             'Root fields and values permitted by writes.fields. On insert, '
           . 'each relationship below takes an array of new owned child rows, '
-          . 'written with the root row in one transaction.';
+          . 'written with the root row in one transaction.'
+          . (
+            ( grep { $_->{admits_delta} } values %$relationships )
+            ? ' On update, a relationship whose x-selecto-operations include '
+              . 'update takes an object of explicit create, update and delete '
+              . 'arrays; a request may change child rows alone.'
+            : ''
+          );
         $assignments->{properties} = {
             map {
                 ( $_ => Selecto::API::NestedInsert->schema(
@@ -4092,7 +4172,8 @@ case compares it.
 
 =item C<nested_operation_not_insert>
 
-A relationship on C<update>, C<upsert> or C<delete>.
+A relationship on C<upsert> or C<delete>, or on C<update> when it does not
+admit L<deltas|/"OWNED NESTED UPDATE DELTAS">.
 
 =item C<nested_member_unsupported>
 
@@ -4348,6 +4429,88 @@ parent key it holds (C<TEXT> for an C<INTEGER> key), or no declared type.
 The answer is C<ownership_storage_not_evaluable> (HTTP 422): the core cannot
 prove which stored rows the parent owns. Scalar inserts into either table
 are accepted.
+
+=head1 OWNED NESTED UPDATE DELTAS
+
+  $handler->write($engine, {
+      operation => 'update',
+      filters   => [{field => 'id', op => 'eq', value => 42}],
+      assignments => {
+          status => 'dispatched',                       # optional
+          steps  => {
+              create => [{position => 3}],
+              update => [{id => 101, note => 'done'}],
+              delete => [{id => 102}],
+          },
+      },
+  }, {if_match => '"3"'});
+
+An update may change a root row's owned child rows in the same transaction.
+Each relationship takes an object of explicit C<create>, C<update> and
+C<delete> arrays. Rows it does not name are never touched, so a bare array is
+always refused. The answer is C<< {operation => 'update', affected_rows => 1} >>.
+
+With no root field in C<assignments> the root row is only located: its
+filters, tenant and row revision (C<row_revision> or C<If-Match>, with the
+usual 428 and 412) are enforced, it is not written, its C<UPDATE> triggers do
+not fire, and root fields required on update are not asked for.
+
+A relationship is admitted for deltas under the conditions above, with these
+differences: the root's C<update> must be enabled; C<update> or C<delete>
+must be allowed both by the relationship (C<allowed_ops>, or C<write>) and by
+the child's C<writes.operations>; every identity field must be a public child
+column; C<parent_key> must be the root's primary key; it must not declare
+C<conflict>; and declared C<write.modes> must include C<delta>. One that
+allows only C<insert> keeps answering C<nested_operation_not_insert>.
+
+C<filters> are required. C<expected_count> other than 1, C<returning>,
+C<conflict_target> and C<upsert_update_fields> are
+C<nested_member_unsupported>. The three arrays together hold from one item to
+C<max_items> (at most 100). C<create> items follow the insert rules above. An
+C<update> item has the whole identity and at least one updatable field; a
+C<delete> item has the identity only. The refusals of the insert section
+apply, C<details.operation> naming the array and C<details.index> the item in
+it, and these are added:
+
+=over 4
+
+=item C<nested_delta_not_object>, C<nested_delta_unknown_op>, C<nested_delta_empty>
+
+The value is not an object, has another key, or names no item.
+
+=item C<nested_delta_op_not_allowed>
+
+The relationship or its child does not allow the operation
+(C<write_operation_not_enabled>, HTTP 403).
+
+=item C<nested_identity_missing>, C<nested_duplicate_identity>
+
+An item leaves out an identity field or gives null, or two items name one row.
+
+=item C<nested_update_empty>, C<nested_delete_extra_fields>
+
+An update item changes nothing, or a delete item has other fields.
+
+=back
+
+A child row of another parent or tenant, or one that does not exist, refuses
+the whole request with C<cardinality_mismatch> or
+C<ambiguous_candidate_identity> (HTTP 422), and nothing is written. The final
+collection must satisfy C<min_items>, C<max_items> and C<unique_by>.
+
+On PostgreSQL 17 and later two or more child changes of one relationship run
+as one C<MERGE> when every row has a form for it. A row that assigns a
+declared foreign key under a tenant, for one, runs in ordered statements.
+
+The storage limits described for inserts hold for every updated or deleted
+child row in full: a child table with triggers or with incoming C<CASCADE> or
+C<SET> keys, or an updated child field whose type is not integer, decimal,
+string, text, boolean or date, is refused with C<required_data_rule_pending>.
+On PostgreSQL the root table of a delta may have ordinary triggers when its
+domain has no C<rules>: after the writes, and before the transaction ends,
+the root's key and its bounded collections are checked again. A deferrable
+trigger is refused, and on SQLite so is any trigger on a root that is
+written.
 
 =head1 ERRORS
 

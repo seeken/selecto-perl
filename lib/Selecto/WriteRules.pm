@@ -247,9 +247,10 @@ sub rows {
 # through exactly these (_stored_values), never through another row's,
 # even when that row is stored in the same table.
 # $insert_only is the whole graph's answer (_insert_only_graph), never this
-# row's own.
+# row's own. $rechecked says that this row's collections are read again after
+# the write (recheck_delta_root), so its table may have ordinary triggers.
 sub _check_storage {
-    my ( $engine, $command, $bound_fields, $read, $insert_only ) = @_;
+    my ( $engine, $command, $bound_fields, $read, $insert_only, $rechecked ) = @_;
     return {} unless $engine->adapter->name eq 'sqlite' || $engine->adapter->name eq 'postgresql';
     if ($engine->adapter->name eq 'postgresql'
         && __PACKAGE__->has_stored_rules($engine->domain, $command->operation)) {
@@ -281,7 +282,8 @@ sub _check_storage {
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;
     my $ok = eval {
         $engine->adapter->rule_candidate_storage($command, \%types,
-            insert_only => $insert_only ? 1 : 0, _reuse_checked => 1)
+            insert_only => $insert_only ? 1 : 0,
+            ( $rechecked ? ( rechecked => 1 ) : ( _reuse_checked => 1 ) ))
           if $engine->adapter->can('rule_candidate_storage');
         $engine->adapter->insert_admission_storage( $command, \%types,
             for_rules => 1 );
@@ -977,8 +979,9 @@ sub admit_graph {
 }
 
 sub _admit_graph {
-    my ( $class, $root, $graph, $contexts ) = @_;
+    my ( $class, $root, $graph, $contexts, %options ) = @_;
     my $insert_only = _insert_only_graph($graph);
+    my $delta_root  = $options{delta_root};
     local $HYDRATION = $HYDRATION // { loaded => 0 };
     my @nodes = @{ $graph->nodes };
     my %nodes = map { ( $_->{id} => $_ ) } @nodes;
@@ -1057,13 +1060,24 @@ sub _admit_graph {
             edge_name     => $edge_names{$id},
             ancestors     => \@ancestors,
         );
+
+        # The written root of a child delta has no stored rules, so only its
+        # collections' owner keys are read from it.
+        my $rechecked = $delta_root && $id eq $nodes[0]{id};
+        $read = {
+            map {
+                ( ( $_->{parent_key} // $engine->domain->primary_key ) => 1 )
+            } grep { ref($_) eq 'HASH' }
+              values %{ $contexts->{$id}{relationships} // {} }
+        } if $rechecked;
         # This node's own checked types; a reference-only node projects
         # nothing through stored types.
         my $types = {};
         $types = _at_graph_node( $id, sub {
             _check_storage( $engine, $command,
                 [ map { $_->{field} } @{ $node->{bindings} } ], $read,
-                $insert_only );
+                $insert_only,
+                $rechecked && $engine->adapter->name eq 'postgresql' );
         } ) // {} unless $node->{reference_only};
         my $candidate_command = $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command;
         if ($command->operation eq 'upsert' && @{$node->{bindings}} && !defined($owner)) {
@@ -1126,24 +1140,14 @@ sub _admit_graph {
                 $domain->table,         $child_key
             ) if $root->adapter->can('ownership_storage');
             my $owner_value = $candidate->{$parent_key};
+            $delta_root->{owners}{$name} = $owner_value if $rechecked;
             my $final       = [];
 
             if ( $stored ) {
                 _pending('stored collection requires its exact parent key')
                   unless defined $owner_value;
-                my $maximum = $edge->{max_rows} // 1000;
-                _pending('candidate collection limit must be bounded')
-                  unless !ref($maximum)
-                  && "$maximum" =~ /\A[1-9][0-9]*\z/
-                  && $maximum <= 1000;
-                my $predicate = Selecto::QueryEnforcement::combine(
-                    Selecto::SQL::_key_comparison( $child_key, $owner_value ),
-                    $root->_stored_child_conditions(
-                        $child_engine, relationship => $name
-                    )
-                );
-                $final = $class->rows( $child_engine, $predicate, $maximum,
-                    trusted => [$predicate] );
+                $final = $class->_stored_collection( $root, $child_engine,
+                    $name, $edge, $owner_value );
             }
             my $identity = $edge->{identity_fields} // [ $domain->primary_key ];
             _pending('collection identity must be ordered stored fields')
@@ -1283,6 +1287,57 @@ sub _admit_graph {
         submitted_prepared => 1
     );
     return $prepared;
+}
+
+# Every stored child row of one owner, as a write of this engine reaches them.
+sub _stored_collection {
+    my ( $class, $root, $child_engine, $name, $edge, $owner_value ) = @_;
+    my $maximum = $edge->{max_rows} // 1000;
+    _pending('candidate collection limit must be bounded')
+      unless !ref($maximum)
+      && "$maximum" =~ /\A[1-9][0-9]*\z/
+      && $maximum <= 1000;
+    my $predicate = Selecto::QueryEnforcement::combine(
+        Selecto::SQL::_key_comparison( $edge->{child_key} // $edge->{foreign_key},
+            $owner_value ),
+        $root->_stored_child_conditions( $child_engine, relationship => $name )
+    );
+    return $class->rows( $child_engine, $predicate, $maximum,
+        trusted => [$predicate] );
+}
+
+# The root of a child delta may have ordinary triggers, which can do more than
+# the candidate check foresaw. Runs after the graph's writes and before its
+# transaction ends: the root must keep its owner keys, and each collection
+# with declared bounds must satisfy them as it is now stored. A failure rolls
+# everything back.
+sub recheck_delta_root {
+    my ( $class, $root, $contexts, $id, $delta_root, $result ) = @_;
+    local $HYDRATION = { loaded => 0 };
+    my $context = $contexts->{$id};
+    my $values  = $result->nodes->{$id}->values;
+    my $primary = $root->domain->primary_key;
+    for my $name ( sort keys %{ $delta_root->{owners} // {} } ) {
+        my $edge  = $context->{relationships}{$name};
+        my $owner = $delta_root->{owners}{$name};
+        my $key   = $edge->{parent_key} // $primary;
+        _pending('a trigger changed the owner key of a written collection')
+          if exists( $values->{$key} )
+          && ( !defined( $values->{$key} ) || "$values->{$key}" ne "$owner" );
+        next
+          unless Selecto::Write::Policy->has_collection_flags(
+            { $name => $edge } );
+        local $root->{_graph_limit} = $context->{limit};
+        my $domain = _relationship_domain( $edge->{domain} );
+        Selecto::Write::Policy->collection(
+            $edge,
+            $class->_stored_collection(
+                $root, $root->_graph_engine($domain), $name, $edge, $owner
+            ),
+            $domain
+        );
+    }
+    return;
 }
 {
 

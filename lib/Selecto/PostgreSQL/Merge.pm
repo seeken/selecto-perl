@@ -128,6 +128,10 @@ sub compile_run {
         return undef if $cmd->relation ne $relation;
         return undef if ( $cmd->expected_count // 0 ) != 1;
         return undef if $cmd->query_enforcement;
+
+        # A reference guard is part of the row's own statement; MERGE has no
+        # form for it here.
+        return undef if @{ $cmd->foreign_key_guards // [] };
         return undef if defined( $meta->{row_revision} ) || $meta->{__selecto_row_revision};
         return undef if ref( $meta->{__selecto_host_bound_fields} ) eq 'ARRAY' && @{ $meta->{__selecto_host_bound_fields} };
         return undef if ref( $meta->{__selecto_post_image} ) eq 'HASH' && keys %{ $meta->{__selecto_post_image} };
@@ -150,7 +154,7 @@ sub compile_run {
             my $v = $assigns->{$k};
             if ( blessed($v) && $v->isa('Selecto::Expression') ) {
                 return undef unless $v->kind eq 'literal';
-                $plain_assigns{$k} = $v->args->[0];
+                $plain_assigns{$k} = $v->arguments->[0];
             }
             elsif ( ref($v) ) {
                 return undef;
@@ -174,6 +178,16 @@ sub compile_run {
                 return undef unless scalar(@keys) == scalar( keys %$insert_set );
                 for my $k (@keys) { return undef unless $insert_set->{$k} }
             }
+
+            # An insert's own conditions must already hold for its values.
+            my %conditions;
+            return undef unless _extract_eq_preds( \%conditions, $cmd->predicate, $cmd->scope_predicate );
+            for my $k ( keys %conditions ) {
+                return undef
+                  unless defined( $conditions{$k} )
+                  && defined( $plain_assigns{$k} )
+                  && "$conditions{$k}" eq "$plain_assigns{$k}";
+            }
             $row_preds[$i] = {};
         }
         elsif ( $op eq 'update' ) {
@@ -184,6 +198,9 @@ sub compile_run {
             my %preds;
             return undef unless _extract_eq_preds( \%preds, $cmd->predicate, $cmd->scope_predicate );
             return undef unless keys %preds;
+
+            # One source column cannot hold both the matched and the new value.
+            return undef if grep { exists $preds{$_} } keys %plain_assigns;
             if ( !defined $match_set ) {
                 $match_set = { map { $_ => 1 } keys %preds };
             }

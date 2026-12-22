@@ -341,7 +341,7 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
     my $code = _error_string( $error, 'code', 'operation_rejected' );
     $code = 'operation_rejected' unless $code =~ /\A[a-z][a-z0-9_]{0,127}\z/;
     return $self->_bounded_error_response(
-        _error_integer( $error, 'status', error_status($code) ),
+        _error_integer( $error, 'status', error_status( $code, $error->{details} ) ),
         $code,
         $debug
         ? _error_string(
@@ -483,7 +483,18 @@ my %FORBIDDEN_CODES = map { $_ => 1 } qw(hidden_field missing_tenant_scope opera
 
 # A tenant-scoped upsert on MySQL or MariaDB is refused (ON DUPLICATE KEY UPDATE matches any
 # unique key): the backend cannot do it, so it is 501 in every runtime, not a 422 request error.
-sub error_status ($code) {
+#
+# A child delta operation the relationship does not allow is forbidden (403),
+# though a scalar operation the domain does not enable stays 422: the issue in
+# the error's details tells them apart.
+sub error_status ( $code, $details = undef ) {
+    return 403
+      if defined($code)
+      && !ref($code)
+      && $code eq 'write_operation_not_enabled'
+      && ref($details) eq 'HASH'
+      && !ref( $details->{issue} )
+      && ( $details->{issue} // '' ) eq 'nested_delta_op_not_allowed';
     return 412 if defined($code) && !ref($code) && $code eq 'stale_revision';
     return 428
       if defined($code) && !ref($code) && $code eq 'row_revision_required';
@@ -1038,7 +1049,7 @@ C<['error', ...]> yourself:
       my $e = $@;
       return ['ok', $data] if $ok;
       die $e unless blessed($e) && $e->isa('Selecto::Error');
-      return ['error', {status => Selecto::API::error_status($e->code), code => $e->code,
+      return ['error', {status => Selecto::API::error_status($e->code, $e->details), code => $e->code,
           message => $e->message, details => $e->details}];
   };
 
@@ -1093,7 +1104,7 @@ the domain's own synonyms.
 
 =head2 error_status
 
-  my $status = Selecto::API::error_status($code);
+  my $status = Selecto::API::error_status($code, $details);
 
 A function (not a method) that returns the HTTP status for a refusal code:
 403 for C<hidden_field> (a query names a field the domain withholds) and
@@ -1102,8 +1113,11 @@ C<tenant_field> domain) and C<operation_forbidden> (the domain forbids what
 the request asks, such as a nested child field that is not insertable), 404 for C<resource_not_found>, 412 for C<stale_revision>,
 428 for C<row_revision_required>, 500 for C<invalid_connection>, 501 for
 C<unsupported_scope_predicate>, 503 for C<database_deadlock_detected> or
-C<database_lock_timeout>, and 422 for other codes. L</request> uses it when
-a handler error has no C<status>.
+C<database_lock_timeout>, and 422 for other codes. C<$details>, the error's
+own details, is optional; with it, C<write_operation_not_enabled> is 403 when
+C<< $details->{issue} >> is C<nested_delta_op_not_allowed> (a child delta
+operation that the relationship does not allow) and 422 otherwise. L</request>
+uses this function, with the details, when a handler error has no C<status>.
 
 =head2 canonical_json
 

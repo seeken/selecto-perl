@@ -1556,13 +1556,28 @@ sub _execute_graph {
     Selecto::Write::Capabilities->requirements($graph);
     my ( $prepared, $contexts ) = $self->_prepared_graph($graph);
     $self->preflight_write($prepared);
+
+    # The root row of a child delta, when it is written and has no stored
+    # rules of its own: its collections are checked again after the write.
+    my $root = $prepared->{nodes}[0];
+    my $delta_root =
+         $prepared->{_requires_rules}
+      && Selecto::Write::Graph::_is_update_delta($graph)
+      && !$root->{reference_only}
+      && $root->{command}->operation eq 'update'
+      && !$self->{domain}->rules ? {} : undef;
     my $work = sub {
         $self->adapter->_protect_collection_candidates
             if $prepared->{_requires_collection_flags} && $self->adapter->can('_protect_collection_candidates');
         $prepared =
-          Selecto::WriteRules->admit_graph( $self, $prepared, $contexts )
+          Selecto::WriteRules->admit_graph( $self, $prepared, $contexts,
+            delta_root => $delta_root )
           if $prepared->{_requires_rules};
-        return $self->_execute_governed( execute_graph => $prepared );
+        my $result = $self->_execute_governed( execute_graph => $prepared );
+        Selecto::WriteRules->recheck_delta_root( $self, $contexts,
+            $root->{id}, $delta_root, $result )
+          if $delta_root;
+        return $result;
     };
     my @accepted = map {
         $self->_accepted_command_work( $_->{command},

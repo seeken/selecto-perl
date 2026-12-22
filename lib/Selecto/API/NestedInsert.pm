@@ -1,7 +1,8 @@
 package Selecto::API::NestedInsert;
 
-# Owned nested inserts through the generic API write handler: which declared
-# relationships a public insert may carry inside its assignments, and the
+# Owned nested writes through the generic API write handler: which declared
+# relationships a public insert (an array of new rows) or update (an explicit
+# {create, update, delete} delta) may carry inside its assignments, and the
 # request checks made before the core nested write (Selecto::Write::NestedGraph)
 # compiles them. The core still governs every row it writes.
 
@@ -48,9 +49,10 @@ sub _fail {
         { issue => $issue, %details } );
 }
 
-# {name => admission} for every relationship a public insert may carry. A
-# relationship missing any condition is not listed: the handler then treats
-# its name exactly as an unknown field.
+# {name => admission} for every relationship a public insert (admits_insert)
+# or update delta (admits_delta) may carry. A relationship missing any
+# condition for both is not listed: the handler then treats its name exactly
+# as an unknown field.
 sub admitted {
     my ( $class, $domain ) = @_;
     return $ADMITTED{$domain} if exists $ADMITTED{$domain};
@@ -66,9 +68,10 @@ sub _admitted {
     return {}
       unless ref($writes) eq 'HASH'
       && ref( $writes->{relationships} ) eq 'HASH'
-      && ref( $writes->{operations} ) eq 'HASH'
-      && ref( $writes->{operations}{insert} ) eq 'HASH'
-      && _true( $writes->{operations}{insert}{enabled} );
+      && ref( $writes->{operations} ) eq 'HASH';
+    my %root = map { ( $_ => _enabled( $writes, $_ ) ) } qw(insert update);
+    return {} unless $root{insert} || $root{update};
+    $root{primary_key} = $domain->primary_key;
 
     # The core compiles the whole root contract before any relationship; a
     # contract it refuses admits nothing.
@@ -84,14 +87,23 @@ sub _admitted {
         next if exists $fields->{$name};    # a root field is always a field
         my $info =
           eval { _relationship( $name, $writes->{relationships}{$name},
-                \%root_tenant ) };
+                \%root_tenant, \%root ) };
         $admitted{$name} = $info if $info;
     }
     return \%admitted;
 }
 
+sub _enabled {
+    my ( $writes, $operation ) = @_;
+    my $operations = $writes->{operations};
+    return
+         ref($operations) eq 'HASH'
+      && ref( $operations->{$operation} ) eq 'HASH'
+      && _true( $operations->{$operation}{enabled} ) ? 1 : 0;
+}
+
 sub _relationship {
-    my ( $name, $spec, $root_tenant ) = @_;
+    my ( $name, $spec, $root_tenant, $root ) = @_;
     return undef unless _id($name) && ref($spec) eq 'HASH';
     return undef if _true( $spec->{host_persisted} );
     my $write = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : undef;
@@ -102,21 +114,34 @@ sub _relationship {
     return undef unless $ownership eq 'owned' || $ownership eq 'composition';
     return undef unless ( $spec->{cardinality} // '' ) eq 'many';
 
-    # Create permission, as the core reads it (insert means create).
-    my $create = $write && _true( $write->{create} );
-    $create ||= grep { defined($_) && !ref($_) && ( $_ eq 'insert' || $_ eq 'create' ) }
-      @{ ref( $spec->{allowed_ops} ) eq 'ARRAY' ? $spec->{allowed_ops} : [] };
-    return undef unless $create;
+    # Permissions, as the core reads them (insert means create).
+    my %allowed = map { ( $_ => 1 ) }
+      grep { $write && _true( $write->{$_} ) } qw(create update delete);
+    for my $op ( @{ ref( $spec->{allowed_ops} ) eq 'ARRAY' ? $spec->{allowed_ops} : [] } ) {
+        next if !defined($op) || ref($op);
+        $allowed{ $op eq 'insert' ? 'create' : $op } = 1;
+    }
 
-    # A client identity token and declared modes that are not a plain list
-    # of new rows have no wire form here.
+    # A client identity token and declared modes that are neither a plain list
+    # of new rows (insert) nor a delta (update) have no wire form here. The
+    # wire form of a delta has no conflict fields either, and it binds the
+    # children to the root's primary key.
     return undef if defined $spec->{client_identity};
+    my ( $insert, $delta ) = @{$root}{qw(insert update)};
     if ( $write && defined $write->{modes} ) {
         return undef unless ref( $write->{modes} ) eq 'ARRAY';
-        return undef
-          unless grep { defined($_) && !ref($_) && /\A(?:append|append_only|full_set)\z/ }
-          @{ $write->{modes} };
+        my @modes = grep { defined($_) && !ref($_) } @{ $write->{modes} };
+        $insert = 0
+          unless grep { /\A(?:append|append_only|full_set)\z/ } @modes;
+        $delta = 0 unless grep { $_ eq 'delta' } @modes;
     }
+    $insert = 0 unless $allowed{create};
+    $delta  = 0
+      if exists( $spec->{conflict} )
+      || !_id( $root->{primary_key} )
+      || defined( $spec->{parent_key} )
+      && $spec->{parent_key} ne $root->{primary_key};
+    return undef unless $insert || $delta;
 
     my ( $min, $max ) = (
         _count( ( $write // {} )->{min_items} // $spec->{min_items}
@@ -143,11 +168,12 @@ sub _relationship {
       if exists( $source->{readonly} )
       && ( Selecto::Domain::readonly_flag( $source->{readonly} )
         || ref( $source->{readonly} ) ne 'JSON::PP::Boolean' );
-    return undef
-      unless keys %$cfields
-      && ref( $cwrites->{operations} ) eq 'HASH'
-      && ref( $cwrites->{operations}{insert} ) eq 'HASH'
-      && _true( $cwrites->{operations}{insert}{enabled} );
+    my %can = (
+        create => $allowed{create} && keys(%$cfields) && _enabled( $cwrites, 'insert' ),
+        update => $allowed{update} && keys(%$cfields) && _enabled( $cwrites, 'update' ),
+        delete => $allowed{delete} && _enabled( $cwrites, 'delete' ),
+    );
+    return undef unless grep { $_ } values %can;
     require Selecto::Domain::WriteContract;
     Selecto::Domain::WriteContract->compile($child);
 
@@ -189,7 +215,7 @@ sub _relationship {
     # Every public child column is either writable here or refused as not
     # writable (403); a column that is not public answers like an unknown key.
     require Selecto::Write::Policy;
-    my ( %writable, %server_managed, %public, @required );
+    my ( %writable, %updatable, %server_managed, %public );
     for my $field ( sort keys %$columns ) {
         my $fspec  = $cfields->{$field};
         my $column = $columns->{$field};
@@ -210,18 +236,53 @@ sub _relationship {
           || _redacted( $child, $field )
           || _redacted( $source, $field );
         $public{$field} = 1;
-        next
-          unless ref($fspec) eq 'HASH'
-          && _true( $fspec->{insertable} )
-          && !Selecto::Write::Policy->forbidden_for( $fspec, 'insert' );
-        $writable{$field} = {
-            type     => lc( $column->{type} // 'string' ),
-            required => Selecto::Write::Policy->required_for( $fspec, 'insert' )
-            ? 1
-            : 0,
-        };
+        next unless ref($fspec) eq 'HASH';
+        for my $grant (
+            [ insert => 'insertable', \%writable ],
+            [ update => 'updatable',  \%updatable ]
+          )
+        {
+            my ( $operation, $flag, $into ) = @$grant;
+            next
+              if !_true( $fspec->{$flag} )
+              || $operation eq 'update' && _true( $fspec->{immutable} )
+              || Selecto::Write::Policy->forbidden_for( $fspec, $operation );
+            $into->{$field} = {
+                type     => lc( $column->{type} // 'string' ),
+                required =>
+                  Selecto::Write::Policy->required_for( $fspec, $operation )
+                ? 1
+                : 0,
+            };
+        }
     }
-    return undef unless keys %writable;
+    $can{create} = 0 unless keys %writable;
+    $can{update} = 0 unless keys %updatable;
+
+    # An update or delete names its row by every identity field, so each must
+    # be a public column that the server does not set.
+    my %identity_types;
+    my $addressable = @$identity ? 1 : 0;
+    for my $field (@$identity) {
+        my $column = _id($field) ? $columns->{$field} : undef;
+        $addressable = 0
+          if ref($column) ne 'HASH'
+          || exists $identity_types{$field}
+          || $field eq $child_key
+          || $tenant{$field}
+          || $host_bound{$field}
+          || _true( $column->{internal} )
+          || _true( $column->{hidden} )
+          || _true( $column->{redacted} )
+          || _redacted( $child, $field )
+          || _redacted( $source, $field );
+        last unless $addressable;
+        $identity_types{$field} = lc( $column->{type} // 'string' );
+    }
+    @can{qw(update delete)} = ( 0, 0 ) unless $addressable;
+    $insert = 0 unless $can{create};
+    $delta  = 0 unless $can{update} || $can{delete};
+    return undef unless $insert || $delta;
     my %relationships =
       ref( $cwrites->{relationships} ) eq 'HASH'
       ? map { ( $_ => 1 ) } keys %{ $cwrites->{relationships} }
@@ -239,6 +300,12 @@ sub _relationship {
         host_bound       => \%host_bound,
         server_managed   => \%server_managed,
         fields           => \%writable,
+        update_fields    => \%updatable,
+        identity_fields  => $addressable ? [ map { "$_" } @$identity ] : [],
+        identity_types   => \%identity_types,
+        admits_insert    => $insert ? 1 : 0,
+        admits_delta     => $delta  ? 1 : 0,
+        delta_operations => { map { ( $_ => $delta && $can{$_} ? 1 : 0 ) } keys %can },
         min_items        => $min,
         max_items        => $max,
     };
@@ -259,24 +326,13 @@ sub admit {
     my ( $engine, $body, $params, $admitted, $keys ) =
       @args{qw(engine body params admitted keys)};
     my $assignments = $body->{assignments};
-    _fail( 'nested_api_ceiling_exceeded',
-        'a write may carry at most ' . $MAX_RELATIONSHIPS . ' relationships',
-        maximum => $MAX_RELATIONSHIPS )
-      if @$keys > $MAX_RELATIONSHIPS;
-    for my $option (
-        qw(filters returning conflict_target upsert_update_fields row_revision))
-    {
-        _fail( 'nested_member_unsupported',
-            "a nested insert does not accept $option", field => $option )
-          if exists $body->{$option};
+    for my $name (@$keys) {
+        _operation_not_allowed( $name, 'create' )
+          unless $admitted->{$name}{admits_insert};
     }
-    _fail( 'nested_member_unsupported',
-        'a nested insert expects exactly one root row',
-        field => 'expected_count' )
-      if exists( $body->{expected_count} )
-      && !( defined( $body->{expected_count} )
-        && !ref( $body->{expected_count} )
-        && "$body->{expected_count}" eq '1' );
+    _members( 'insert', $body, $keys,
+        qw(filters returning conflict_target upsert_update_fields row_revision)
+    );
     _fail( 'nested_member_unsupported',
         'a nested insert does not accept If-Match', field => 'if_match' )
       if ref($params) eq 'HASH' && exists $params->{if_match};
@@ -302,13 +358,7 @@ sub admit {
             field => $name, maximum => $info->{max_items} )
           if @$items > $info->{max_items};
 
-        # The child tenant comes only from the trusted context.
-        Selecto::Error->throw(
-            'missing_tenant_scope',
-            "relationship $name needs a tenant from the trusted context",
-            { field => $name }
-          )
-          if $info->{tenant_scoped} && !defined $context->{tenant_id};
+        _tenant( $name, $info, $context );
         my @rows;
         for my $index ( 0 .. $#$items ) {
             push @rows, _row( $name, $info, $items->[$index], $index );
@@ -318,10 +368,181 @@ sub admit {
     return \%rows;
 }
 
-sub _row {
-    my ( $name, $info, $row, $index ) = @_;
+# The members of the write body a nested request may not carry, and the
+# number of relationships it may.
+sub _members {
+    my ( $operation, $body, $keys, @refused ) = @_;
+    _fail( 'nested_api_ceiling_exceeded',
+        'a write may carry at most ' . $MAX_RELATIONSHIPS . ' relationships',
+        maximum => $MAX_RELATIONSHIPS )
+      if @$keys > $MAX_RELATIONSHIPS;
+    for my $option (@refused) {
+        _fail( 'nested_member_unsupported',
+            "a nested $operation does not accept $option", field => $option )
+          if exists $body->{$option};
+    }
+    _fail( 'nested_member_unsupported',
+        "a nested $operation expects exactly one root row",
+        field => 'expected_count' )
+      if exists( $body->{expected_count} )
+      && !( defined( $body->{expected_count} )
+        && !ref( $body->{expected_count} )
+        && "$body->{expected_count}" eq '1' );
+    return;
+}
+
+# The child tenant comes only from the trusted context.
+sub _tenant {
+    my ( $name, $info, $context ) = @_;
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        "relationship $name needs a tenant from the trusted context",
+        { field => $name }
+      )
+      if $info->{tenant_scoped} && !defined $context->{tenant_id};
+    return;
+}
+
+sub _operation_not_allowed {
+    my ( $name, $operation ) = @_;
+    Selecto::Error->throw(
+        'write_operation_not_enabled',
+        "relationship $name does not allow $operation",
+        {
+            issue     => 'nested_delta_op_not_allowed',
+            field     => $name,
+            operation => $operation
+        }
+    );
+}
+
+# Refuses a nested update the contract does not admit and returns
+# {relationship => {create => [rows], update => [rows], delete => [rows]}}
+# with every value normalized as a root value and absent operations empty.
+# Rows the request does not name are never touched, so a bare array (which
+# could be read as the whole new collection) is always refused.
+sub admit_delta {
+    my ( $class, %args ) = @_;
+    my ( $engine, $body, $admitted, $keys ) =
+      @args{qw(engine body admitted keys)};
+    my @insert_only = grep { !$admitted->{$_}{admits_delta} } @$keys;
+    _fail( 'nested_operation_not_insert',
+        'relationships can be written only by insert',
+        fields => \@insert_only )
+      if @insert_only;
+    _members( 'update', $body, $keys,
+        qw(returning conflict_target upsert_update_fields) );
+    my $context = $engine->write_context;
+    return {
+        map {
+            ( $_ => _delta( $_, $admitted->{$_}, $body->{assignments}{$_},
+                    $context ) )
+        } @$keys
+    };
+}
+
+sub _delta {
+    my ( $name, $info, $delta, $context ) = @_;
+    _fail( 'nested_delta_not_object',
+        "relationship $name must be a {create, update, delete} object",
+        field => $name )
+      unless ref($delta) eq 'HASH';
+    my @operations = qw(create update delete);
+    my %known      = map { ( $_ => 1 ) } @operations;
+    my @unknown    = sort grep { !$known{$_} } keys %$delta;
+    _fail( 'nested_delta_unknown_op',
+        "relationship $name accepts only create, update and delete",
+        field => $name, fields => \@unknown )
+      if @unknown;
+    my $total = 0;
+    my %items;
+    for my $operation (@operations) {
+        my $items = exists( $delta->{$operation} ) ? $delta->{$operation} : [];
+        _fail( 'nested_items_not_array',
+            "$name $operation must be an array of objects",
+            field => $name, operation => $operation )
+          unless ref($items) eq 'ARRAY';
+        $items{$operation} = $items;
+        $total += @$items;
+    }
+    for my $operation (@operations) {
+        _operation_not_allowed( $name, $operation )
+          if @{ $items{$operation} } && !$info->{delta_operations}{$operation};
+    }
+    _fail( 'nested_delta_empty', "relationship $name names no change",
+        field => $name )
+      unless $total;
+    _fail( 'nested_items_above_maximum',
+        "relationship $name accepts at most $info->{max_items} items",
+        field => $name, maximum => $info->{max_items} )
+      if $total > $info->{max_items};
+    _tenant( $name, $info, $context );
+    my ( %rows, %seen );
+    for my $operation (@operations) {
+        my @rows;
+        for my $index ( 0 .. $#{ $items{$operation} } ) {
+            my $item = $items{$operation}[$index];
+            push @rows,
+              $operation eq 'create'
+              ? _row( $name, $info, $item, $index, 'create' )
+              : _stored_row( $name, $info, $item, $index, $operation, \%seen );
+        }
+        $rows{$operation} = \@rows;
+    }
+    return \%rows;
+}
+
+# One item that names a stored row: its whole identity, and for an update at
+# least one field to change.
+sub _stored_row {
+    my ( $name, $info, $row, $index, $operation, $seen ) = @_;
     require Selecto::API::EngineHandler;
-    my %where = ( field => $name, index => $index );
+    my %where = ( field => $name, index => $index, operation => $operation );
+    _item( $name, $row, %where );
+    my ( %identity, @token );
+    for my $field ( @{ $info->{identity_fields} } ) {
+        my $value = $row->{$field};
+        my %at    = ( %where, fields => [$field] );
+        _fail( 'nested_identity_missing',
+            "a $name $operation item must name its row by $field", %at )
+          unless defined $value;
+        _fail( 'nested_value_not_scalar',
+            "a $name item value must be a JSON scalar", %at )
+          if ref($value) && !( blessed($value) && JSON::PP::is_bool($value) );
+        my $type = $info->{identity_types}{$field};
+        $value =
+          Selecto::API::EngineHandler::_write_assignment_value( $value,
+            "$name.$field", { type => $type } );
+        $identity{$field} = $value;
+
+        # 10, "10" and "010" name one integer key.
+        my $text = "$value";
+        $text = ( $1 eq '-' && $2 ne '0' ? '-' : '' ) . $2
+          if $type =~ /\A(?:integer|bigint|smallint)\z/
+          && $text =~ /\A([+-]?)0*([0-9]+)\z/;
+        push @token, $text;
+    }
+    _fail( 'nested_duplicate_identity',
+        "relationship $name changes one row more than once", %where )
+      if $seen->{ JSON::PP->new->encode( \@token ) }++;
+    my @other = sort grep { !exists $identity{$_} } keys %$row;
+    if ( $operation eq 'delete' ) {
+        _fail( 'nested_delete_extra_fields',
+            "a $name delete item names its row only",
+            %where, fields => \@other )
+          if @other;
+        return \%identity;
+    }
+    _fail( 'nested_update_empty', "a $name update item changes no field",
+        %where )
+      unless @other;
+    my $values = _row( $name, $info, { map { ( $_ => $row->{$_} ) } @other },
+        $index, 'update' );
+    return { %$values, %identity };
+}
+
+sub _item {
+    my ( $name, $row, %where ) = @_;
     _fail( 'nested_item_not_object', "each $name item must be an object",
         %where )
       unless ref($row) eq 'HASH';
@@ -329,6 +550,21 @@ sub _row {
         "a $name item may carry at most $MAX_CHILD_FIELDS fields",
         %where, maximum => $MAX_CHILD_FIELDS )
       if keys(%$row) > $MAX_CHILD_FIELDS;
+    return;
+}
+
+# The values of one row, checked against the fields it may insert, or for an
+# update item (without its identity) the fields it may change. $operation is
+# the delta operation; a row of a nested insert has none.
+sub _row {
+    my ( $name, $info, $row, $index, $operation ) = @_;
+    require Selecto::API::EngineHandler;
+    my %where = ( field => $name, index => $index,
+        defined($operation) ? ( operation => $operation ) : () );
+    my $update  = defined($operation) && $operation eq 'update';
+    my $allowed = $info->{ $update ? 'update_fields' : 'fields' };
+    my $write   = $update ? 'update' : 'insert';
+    _item( $name, $row, %where );
     my %values;
     for my $key ( sort keys %$row ) {
         my $value = $row->{$key};
@@ -344,11 +580,11 @@ sub _row {
           if $info->{host_bound}{$key};
         _fail( 'nested_identity_supplied',
             "a $name item creates a new row and cannot name one", %at )
-          if $info->{identity}{$key};
+          if !$update && $info->{identity}{$key};
         _fail( 'nested_server_managed_field',
             "a server-managed field cannot be assigned by a request", %at )
           if $info->{server_managed}{$key};
-        my $field = $info->{fields}{$key};
+        my $field = $allowed->{$key};
         _fail( 'nested_operation_marker',
             "a $name item carries values only", %at )
           if $key =~ /\A\$/;
@@ -362,7 +598,7 @@ sub _row {
             "a $name item names an unknown field", %at )
           unless $field || $info->{public}{$key};
         Selecto::Error->throw( 'operation_forbidden',
-            "a $name item names a field it cannot insert",
+            "a $name item names a field it cannot $write",
             { issue => 'nested_child_field_not_writable', %at } )
           unless $field;
         _fail( 'nested_value_not_scalar',
@@ -374,17 +610,17 @@ sub _row {
     }
     # As for the root row; the server fills the parent key and tenant.
     my @missing = sort grep {
-        $info->{fields}{$_}{required}
+        $allowed->{$_}{required}
           && Selecto::API::EngineHandler::_required_write_value_missing(
             \%values, $_ )
-    } keys %{ $info->{fields} };
+    } keys %$allowed;
     Selecto::Error->throw(
         'missing_required_write_fields',
         "a $name item is missing required fields: " . join( ', ', @missing ),
         {
             issue          => 'nested_missing_required_write_fields',
             %where,
-            operation      => 'insert',
+            operation      => $write,
             fields         => \@missing,
             missing_fields => \@missing
         }
@@ -448,43 +684,89 @@ sub _references {
     }
 }
 
-# The OpenAPI description of one admitted relationship's array.
+# The OpenAPI description of one admitted relationship: the array an insert
+# takes, the delta object an update takes, or either.
 sub schema {
     my ( $class, $info ) = @_;
+    my $insert = {
+        type     => 'array',
+        minItems => $info->{min_items},
+        maxItems => $info->{max_items},
+        description =>
+'Owned child rows created with the root row in one transaction. The server sets each row\'s parent key and tenant.',
+        items => _item_schema( $info->{fields} ),
+    };
+    return { %$insert, 'x-selecto-operations' => ['insert'] }
+      unless $info->{admits_delta};
+    my @operations = grep { $info->{delta_operations}{$_} } qw(create update delete);
+    my %identity   = map { ( $_ => { type => $info->{identity_types}{$_} } ) }
+      @{ $info->{identity_fields} };
+    my %items = (
+        create => sub { _item_schema( $info->{fields} ) },
+        update => sub {
+            my $item = _item_schema( $info->{update_fields}, \%identity );
+            $item->{minProperties} = 1 + keys %identity;
+            return $item;
+        },
+        delete => sub { _item_schema( {}, \%identity ) },
+    );
+    my $delta = {
+        type                 => 'object',
+        additionalProperties => JSON::PP::false,
+        minProperties        => 1,
+        description          =>
+"Explicit changes to the root row's owned child rows, in one transaction with it: at least one and at most $info->{max_items} items in all. Rows not named are left as they are.",
+        properties => {
+            map {
+                (
+                    $_ => {
+                        type     => 'array',
+                        maxItems => $info->{max_items},
+                        items    => $items{$_}->(),
+                    }
+                )
+            } @operations
+        },
+        'x-selecto-delta-operations' => \@operations,
+    };
+    return { %$delta, 'x-selecto-operations' => ['update'] }
+      unless $info->{admits_insert};
+    return {
+        oneOf                        => [ $insert, $delta ],
+        'x-selecto-operations'       => [ 'insert', 'update' ],
+        'x-selecto-delta-operations' => [@operations],
+    };
+}
+
+# An item's object schema: nullable values, and the identity fields that must
+# name its row.
+sub _item_schema {
+    my ( $fields, $identity ) = @_;
     my %types = (
         integer   => 'integer', bigint => 'integer', smallint => 'integer',
         float     => 'number',  decimal => 'number', numeric => 'number',
         double    => 'number',  boolean => 'boolean',
     );
-    my $fields = $info->{fields};
-    my @required = sort grep { $fields->{$_}{required} } keys %$fields;
+    my $value = sub {
+        my ( $declared, $nullable ) = @_;
+        my $type = $types{$declared} // 'string';
+        return {
+            type => $nullable ? [ $type, 'null' ] : $type,
+            ( $declared eq 'date' ? ( format => 'date' ) : () )
+        };
+    };
+    $identity //= {};
+    my @required = sort keys(%$identity),
+      grep { $fields->{$_}{required} } keys %$fields;
     return {
-        type     => 'array',
-        minItems => $info->{min_items},
-        maxItems => $info->{max_items},
-        'x-selecto-operations' => ['insert'],
-        description =>
-'Owned child rows created with the root row in one transaction. The server sets each row\'s parent key and tenant.',
-        items => {
-            type                 => 'object',
-            additionalProperties => JSON::PP::false,
-            maxProperties        => $MAX_CHILD_FIELDS,
-            ( @required ? ( required => \@required ) : () ),
-            properties => {
-                map {
-                    my $type = $types{ $fields->{$_}{type} } // 'string';
-                    (
-                        $_ => {
-                            type => [ $type, 'null' ],
-                            (
-                                $fields->{$_}{type} eq 'date'
-                                ? ( format => 'date' )
-                                : ()
-                            )
-                        }
-                    )
-                } sort keys %$fields
-            },
+        type                 => 'object',
+        additionalProperties => JSON::PP::false,
+        maxProperties        => $MAX_CHILD_FIELDS,
+        ( @required ? ( required => \@required ) : () ),
+        properties => {
+            ( map { ( $_ => $value->( $fields->{$_}{type}, 1 ) ) } keys %$fields ),
+            ( map { ( $_ => $value->( $identity->{$_}{type}, 0 ) ) }
+                  keys %$identity ),
         },
     };
 }
@@ -495,11 +777,12 @@ __END__
 
 =head1 NAME
 
-Selecto::API::NestedInsert - owned child rows in a public API insert
+Selecto::API::NestedInsert - owned child rows in a public API insert or update
 
 =head1 DESCRIPTION
 
 Internal to L<Selecto::API::EngineHandler>. See its "Owned nested inserts"
-section for what a request may carry and the issue codes of each refusal.
+and "Owned nested update deltas" sections for what a request may carry and
+the issue codes of each refusal.
 
 =cut
