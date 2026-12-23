@@ -319,7 +319,8 @@ sub declarations {
         );
         $error->( 'field_not_public', $at )
           if ( $spec->{updatable} || $spec->{insertable} )
-          && ( $column->{redacted} || $redacted{$id} );
+          && ( $column->{redacted} || $redacted{$id}
+            || Selecto::Domain::_own_marks( $doc, $id ) );
     }
     if (   exists $doc->{extensions}
         && ref( $doc->{extensions} ) eq 'HASH'

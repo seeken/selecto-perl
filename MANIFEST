@@ -524,6 +524,7 @@ lib/Selecto/API/NestedDetail.pm
 lib/Selecto/API/NestedInsert.pm
 t/api_nested_detail.t
 t/fixtures/canonical_nested_detail_v1.json
+t/fixtures/column_mark_cases.json
 t/pg_pipeline_available.t
 t/pg_pipeline_live.t
 t/query_composition.t
@@ -755,3 +756,4 @@ t/compound_key_association.t
 t/text_search_refusals.t
 t/sqlite_time_fractions.t
 t/collection_structured_members.t
+t/column_mark_cases.t

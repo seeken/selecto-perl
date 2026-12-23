@@ -858,6 +858,7 @@ sub _parse {
     _refuse_short_form_redaction( $raw->{redact_fields}, ['redact_fields'] );
     _refuse_short_form_redaction( $raw->{source}{redact_fields},
         [ 'source', 'redact_fields' ] );
+    _refuse_short_form_redaction( [$_], [ 'columns', $_ ] ) for _marked_columns($raw);
     _required_key( $raw,           'name',   'domain' );
     _required_key( $raw->{source}, 'table',  'source' );
     _required_key( $raw->{source}, 'fields', 'source' );
@@ -1347,26 +1348,39 @@ sub _validate_redact_fields {
             sub { _declares_column( $relation, $_[0] ) }
         );
     }
-    _redact_entries(
-        $raw,
-        ['redact_fields'],
-        sub {
-            my @path     = split /\./, $_[0], -1;
-            my $field    = pop @path;
-            my $relation = $source;
-            for my $name (@path) {
-                my $associations = $relation->{associations};
-                return 0
-                  unless ref($associations) eq 'HASH'
-                  && ref( $associations->{$name} ) eq 'HASH';
-                my $queryable = $associations->{$name}{queryable};
-                return 0 unless defined($queryable) && !ref($queryable);
-                $relation = $schemas->{$queryable};
-                return 0 unless ref($relation) eq 'HASH';
-            }
-            return _declares_column( $relation, $field );
+    my $declared = sub {
+        my @path     = split /\./, $_[0], -1;
+        my $field    = pop @path;
+        my $relation = $source;
+        for my $name (@path) {
+            my $associations = $relation->{associations};
+            return 0
+              unless ref($associations) eq 'HASH'
+              && ref( $associations->{$name} ) eq 'HASH';
+            my $queryable = $associations->{$name}{queryable};
+            return 0 unless defined($queryable) && !ref($queryable);
+            $relation = $schemas->{$queryable};
+            return 0 unless ref($relation) eq 'HASH';
         }
-    );
+        return _declares_column( $relation, $field );
+    };
+    _redact_entries( $raw, ['redact_fields'], $declared );
+
+    # So is a hidden, internal or redacted mark in the domain's own columns. One
+    # under a path alias is refused with the other declarations that use aliases.
+    my $aliases = ref( $raw->{path_aliases} ) eq 'HASH' ? $raw->{path_aliases} : {};
+    for my $name ( _marked_columns($raw) ) {
+        next if $declared->($name) || $name =~ /\A([^.]+)\./ && exists $aliases->{$1};
+        _validation(
+            sub {
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    "columns names $name, which is not a declared field path",
+                    { path => [ 'columns', $name ], entry => $name }
+                );
+            }
+        );
+    }
     return;
 }
 
@@ -1871,7 +1885,8 @@ sub _canonical_associations {
                         return 'redacted'
                           if ( ref($column) eq 'HASH' && $column->{redacted} )
                           || _redacted( $spec,     $field )
-                          || _redacted( $contract, $redacted_path );
+                          || _redacted( $contract, $redacted_path )
+                          || _own_marks( $contract, $redacted_path );
                         return;
                     };
                     $conditions = _join_conditions(
@@ -2305,7 +2320,8 @@ sub _validate_computed_owner_key {
           || exists( $dependency->{computed} )
           || $dependency->{redacted}
           || _redacted( $relation, $field )
-          || _redacted( $contract, "$prefix$field" );
+          || _redacted( $contract, "$prefix$field" )
+          || _own_marks( $contract, "$prefix$field" );
     }
     my $category = eval {
         Selecto::ValueExpression->infer( $ast,
@@ -3558,13 +3574,8 @@ sub _resolve_field_metadata_view {
 
     # The domain's own columns may withhold one path: the mark holds for this
     # path only, as in the domain's redact_fields.
-    my $own = ref( $contract->{columns} ) eq 'HASH'
-      && $contract->{columns}{"$path"};
-    if ( ref($own) eq 'HASH' ) {
-        my %marks = map { ( $_ => 1 ) }
-          grep { $own->{$_} } qw(hidden internal redacted);
-        $metadata = { %$metadata, %marks } if %marks;
-    }
+    my %marks = map { ( $_ => 1 ) } _own_marks( $contract, "$path" );
+    $metadata = { %$metadata, %marks } if %marks;
 
     # A column marked redacted is withheld exactly as one named in a
     # redact_fields list.
@@ -3576,6 +3587,22 @@ sub _resolve_field_metadata_view {
     return { %$metadata, internal => 1, redacted => 1 }
       if grep { $_ } @redacted;
     return $metadata;
+}
+
+# The marks by which the domain's own columns withhold a name.
+sub _own_marks {
+    my ( $contract, $name ) = @_;
+    my $columns = ref($contract) eq 'HASH' ? $contract->{columns} : undef;
+    my $own     = ref($columns) eq 'HASH'  ? $columns->{$name}    : undef;
+    return ref($own) eq 'HASH' ? grep { $own->{$_} } qw(hidden internal redacted) : ();
+}
+
+sub _marked_columns {
+    my ($contract) = @_;
+    return
+      ref( $contract->{columns} ) eq 'HASH'
+      ? grep { scalar _own_marks( $contract, $_ ) } sort keys %{ $contract->{columns} }
+      : ();
 }
 
 # Top-level redact_fields names root fields or dotted paths; a relation's
@@ -7384,6 +7411,10 @@ reaches: C<buyer.email>, C<assignee.manager.name>. The id of a schema
 C<invalid_domain> and names the entry, strict or not, because it would
 withhold nothing. The short C<source.table> form and C<< Domain->new >> keep
 no column metadata and refuse C<redact_fields>.
+
+A true C<hidden>, C<internal> or C<redacted> mark in the domain's own C<columns>,
+as in C<< columns => {'buyer.email' => {hidden => 1}} >>, withholds the path it is
+under in the same way, and is refused under the same names and in the same forms.
 
 =back
 

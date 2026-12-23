@@ -233,6 +233,7 @@ sub _relationship {
           if _true( $column->{internal} )
           || _true( $column->{hidden} )
           || _true( $column->{redacted} )
+          || Selecto::Domain::_own_marks( $child, $field )
           || _redacted( $child, $field )
           || _redacted( $source, $field );
         $public{$field} = 1;
@@ -274,6 +275,7 @@ sub _relationship {
           || _true( $column->{internal} )
           || _true( $column->{hidden} )
           || _true( $column->{redacted} )
+          || Selecto::Domain::_own_marks( $child, $field )
           || _redacted( $child, $field )
           || _redacted( $source, $field );
         last unless $addressable;

@@ -152,6 +152,13 @@ sub relation_domain {
             : []
           };
         $document{redact_fields} = \@redacted if @redacted;
+        for my $name ( grep { index( $_, "$path." ) == 0 }
+            keys %{ ref( $contract->{columns} ) eq 'HASH' ? $contract->{columns} : {} } )
+        {
+            my @marks = Selecto::Domain::_own_marks( $contract, $name ) or next;
+            $document{columns}{ substr( $name, length($path) + 1 ) } =
+              { map { ( $_ => 1 ) } @marks };
+        }
 
         # The target's hops pair by name in the root's tenant family.
         local $Selecto::Domain::DERIVED_TENANT_FAMILY = $domain->tenant_family;

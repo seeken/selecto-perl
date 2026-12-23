@@ -1532,6 +1532,19 @@ domain no longer loads, strict or not: `Selecto::Domain->parse` throws
 | `redact_fields => 'email'`, or an entry that is not text | a list of names |
 | `redact_fields` with the short `source.table` form or `Domain->new` | the form with `source.source_table`, `fields` and `columns` |
 
+The same names are refused in the domain's own `columns` if they carry a true `hidden`,
+`internal` or `redacted` mark, which hid nothing under such a name:
+
+| Refused | Write |
+| --- | --- |
+| `columns => {'customers.email' => {hidden => 1}}`, the id of a schema | `{'buyer.email' => {hidden => 1}}`, and one entry for each other path; or the mark on the column in the schema, for all of them |
+| `columns => {'manager.name' => {internal => 1}}`, a shortened path | `{'assignee.manager.name' => {internal => 1}}` |
+| `columns => {'nothing' => {redacted => 1}}` | the name of the column |
+| `columns => {'buyer.kind' => {hidden => 1}}`, where the `conditions` of an association or a computed owner key compare the column | no mark, or an association without that condition |
+| a mark with the short `source.table` form | the form with `source.source_table`, `fields` and `columns` |
+
+An entry without such a mark, as `{'customers.email' => {label => 'E-mail'}}`, loads as before.
+
 A top-level entry withholds only the path it names. The list of a schema withholds its
 column on every path that reaches the schema.
 

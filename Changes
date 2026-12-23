@@ -25,6 +25,20 @@ Revision history for Selecto
           # before: field_is_public('owner.pay') was true
           # after:  false; a query by it is refused with hidden_field
 
+      A query retargeted to the association follows the mark too, and so do the
+      nested rows of a write whose own domain marks one of its columns.
+
+    - Security, BREAKING: a hidden, internal or redacted mark in the domain's own
+      columns under a name that is no root column and no full path refuses the
+      domain with invalid_domain, as a redact_fields entry of that name does. The
+      mark hid nothing. So does a mark on a column that an association's
+      conditions compare. See "Redacted fields that name nothing" in
+      docs/migration.md.
+
+          columns => {'people.pay' => {hidden => JSON::PP::true}}  # people is a schema
+          # before: loaded, and owner.pay was readable
+          # after:  refused; write 'owner.pay', or mark pay in the schema
+
     - Security, BREAKING: a domain that marks a table as shared by all tenants
       and declares a tenant column for the same table in another part does not
       load (invalid_domain). The tenant limited nothing where the table was
