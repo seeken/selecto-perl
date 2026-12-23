@@ -1,0 +1,109 @@
+use 5.034;
+use strict;
+use warnings;
+use Test::More;
+use Scalar::Util qw(refaddr);
+use lib 't/lib';
+use Selecto;
+use Selecto::SQLite ();
+use TestSelecto;
+
+# An exception that the library did not raise, such as the one of a host's
+# signal handler, can arrive at any moment. It must reach the host as it is,
+# also where the library tries a piece of work and has an answer for a failure.
+BEGIN { eval { require DBI; require DBD::SQLite; 1 } or plan skip_all => 'DBD::SQLite is required' }
+
+my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', undef, undef,
+    {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+$dbh->do('CREATE TABLE records (id INTEGER PRIMARY KEY, label TEXT)');
+$dbh->do(q{INSERT INTO records VALUES (1, 'one')});
+my $domain = TestSelecto::writable_domain(
+    name => 'Records', table => 'records', fields => {id => 'integer', label => 'string'});
+sub engine {
+    return Selecto::Engine->new(domain => $domain, adapter => Selecto::SQLite->new(dbh => $dbh));
+}
+my $E = 'Selecto::Expression';
+
+my $id = 100;
+my %operation = (
+    read => sub {
+        my $engine = engine();
+        return $engine->all($engine->query->select('id', 'label')->where($E->eq('id', 1)));
+    },
+    write => sub {
+        my $values = {id => ++$id, label => 'new'};
+        return engine()->transaction(sub { $_[0]->write->insert->assignments($values)->execute });
+    },
+);
+sub stored { return $dbh->selectrow_array('SELECT COUNT(*) FROM records') }
+
+# Runs an operation while the named function, called from $caller, throws.
+# Returns the failure, and how often the function threw.
+sub failure_of {
+    my ($operation, $function, $caller, $exception) = @_;
+    no strict 'refs';
+    no warnings 'redefine';
+    my ($thrown, $original) = (0, \&{$function});
+    local *{$function} = sub {
+        for (my $level = 1; !$thrown && (my @frame = caller($level)); $level++) {
+            next unless $frame[3] eq $caller;
+            $thrown++;
+            die $exception;
+        }
+        goto &$original;
+    };
+    my $failure = eval { $operation{$operation}->(); 1 } ? undef : $@;
+    return ($failure, $thrown);
+}
+
+for my $place (
+    ['is the write nested?', 'write', 'Selecto::Domain::WriteContract::compile', 'Selecto::Write::NestedGraph::nested'],
+    ['a statement for the cache', 'read', 'Selecto::SQL::_compile_single', 'Selecto::CompileCache::render'],
+    ['the storage behind a write', 'write', 'Selecto::SQLite::Ownership::table', 'Selecto::SQLite::Ownership::plan_storage'],
+    ['what the adapter can write', 'write', 'Selecto::SQLite::write_capabilities', 'Selecto::Write::Capabilities::preflight'],
+) {
+    my ($name, $operation, $function, $caller) = @$place;
+    subtest $name => sub {
+        my $before = stored();
+        my $host = bless {}, 'Host::Timeout';
+        my ($failure, $thrown) = failure_of($operation, $function, $caller, $host);
+        is $thrown, 1, 'the exception is thrown inside the work';
+        ok ref($failure) && refaddr($failure) == refaddr($host), 'an object reaches the host as it is'
+            or diag explain $failure;
+
+        ($failure, $thrown) = failure_of($operation, $function, $caller, "host timeout\n");
+        is $thrown, 1, 'the string is thrown inside the work';
+        if ($function =~ /write_capabilities/) {
+
+            # The report is code of the adapter, so its text stays private.
+            is ref($failure) && $failure->code, 'invalid_write_capabilities',
+                'a string is a failed report of the adapter';
+        }
+        else {
+            is $failure, "host timeout\n", 'a string reaches the host as it is';
+        }
+
+        my $refusal = Selecto::Error->new(code => 'invalid_domain', message => 'refused');
+        ($failure, $thrown) = failure_of($operation, $function, $caller, $refusal);
+        is $thrown, 1, 'the refusal is thrown inside the work';
+        ok !ref($failure) || refaddr($failure) != refaddr($refusal), 'a refusal keeps the answer of the library';
+        is stored(), $before + ($operation eq 'write' && !defined($failure) ? 1 : 0),
+            'no failed write is stored';
+    };
+}
+
+subtest 'an error of the database leaves the storage unproven' => sub {
+    no warnings 'redefine';
+    my $original = \&Selecto::SQLite::Ownership::table;
+    local *Selecto::SQLite::Ownership::table = sub {
+        $dbh->selectrow_array('SELECT missing FROM records');
+        goto &$original;
+    };
+    my $failure = eval { $operation{write}->(); 1 } ? undef : $@;
+    is ref($failure) && $failure->code, 'required_data_rule_pending', 'the write is refused';
+};
+
+is_deeply $operation{read}->()->{rows}, [[1, 'one']], 'the read answers without an exception';
+ok $operation{write}->(), 'the write runs without an exception';
+
+done_testing;

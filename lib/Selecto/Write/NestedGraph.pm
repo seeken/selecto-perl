@@ -89,7 +89,14 @@ sub nested {
       || ref( $state->{values} ) eq 'ARRAY';
     my $contract =
       eval { Selecto::Domain::WriteContract->compile( $state->{domain} ) };
-    return 0 unless $contract;
+    if ( !$contract ) {
+        my $error = $@;
+
+        # Only a refusal of the domain means that the write is not nested. An
+        # exception of the host, as from its signal handler, goes on.
+        die $error unless ( blessed($error) // '' ) eq 'Selecto::Error';
+        return 0;
+    }
     my $values = _object_values( $state->{values}, [] );
     return scalar grep {
         my $rel = $contract->{relationships}{$_};

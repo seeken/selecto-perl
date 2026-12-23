@@ -4,6 +4,7 @@ use 5.034;
 use strict;
 use warnings;
 use Hash::Util::FieldHash qw(fieldhash);
+use Scalar::Util          qw(blessed);
 use Selecto::Statement    ();
 use Selecto::Error        ();
 
@@ -157,7 +158,14 @@ sub render {
             $statement = eval {
                 $adapter->_compile_single( $render_domain, $render_query );
             };
-            return unless $statement;
+            if ( !$statement ) {
+                my $error = $@;
+
+                # An exception of the host, as from its signal handler, is not
+                # a refusal to render.
+                die $error unless ( blessed($error) // '' ) eq 'Selecto::Error';
+                return;
+            }
             @relations = sort keys %{ $adapter->{_selecto_relation_sink} };
         }
         $entry = {

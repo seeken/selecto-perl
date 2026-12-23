@@ -442,15 +442,22 @@ sub preflight {
                 'write adapter intent validation failed' );
         }
     }
-    my ( $capabilities, $failed );
+    my ( $capabilities, $failed, $error );
     {
         local $@;
         my $ok = eval { $capabilities = $adapter->write_capabilities; 1 };
+        $error  = $@ unless $ok;
         $failed = !$ok
     }
-    _fail( 'invalid_write_capabilities',
-        'write adapter capability discovery failed' )
-      if $failed;
+    if ($failed) {
+
+        # An exception object of the host, as from its signal handler, goes on.
+        # A plain string can be a failure of the adapter, which stays private.
+        my $class = blessed($error) // ref($error);
+        die $error unless $class eq '' || $class eq 'Selecto::Error';
+        _fail( 'invalid_write_capabilities',
+            'write adapter capability discovery failed' );
+    }
     $class->validate($capabilities);
     return _require( $capabilities, $required );
 }

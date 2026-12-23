@@ -557,6 +557,12 @@ Revision history for Selecto
     - A set operand with a CTE of its own is valid SQL as the second operand,
       and the CTE of the first operand no longer replaces a table of the same
       name that the second one reads.
+    - Fixed: an exception of the host, such as the one of an alarm handler, was
+      lost when it arrived while Selecto compiled a read for its cache or
+      looked whether a write is nested: the operation went on as if nothing had
+      happened, and a write was committed. While Selecto looked at the storage
+      of a SQLite write or at what the adapter can write, the host got a
+      refusal in its place. All four now pass the exception on.
     - A nested query from an engine of the same tenant is accepted when its
       domain names the tenant field differently or has none. It used to be
       refused with mixed_tenant_scopes.

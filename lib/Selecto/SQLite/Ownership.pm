@@ -2,6 +2,7 @@ package Selecto::SQLite::Ownership;
 use 5.034;
 use strict;
 use warnings;
+use Scalar::Util              qw(blessed);
 use Selecto::QueryEnforcement ();
 use Selecto::Error            ();
 use Selecto::Identifier       ();
@@ -266,7 +267,17 @@ sub plan_storage {
             }
             1;
         };
-        $pending->($command) unless $ok;
+        if ( !$ok ) {
+            my $error = $@;
+
+            # A refusal or an error of the database leaves the proof open. An
+            # exception of the host, as from its signal handler, goes on.
+            my $class = blessed($error) // ref($error);
+            die $error
+              unless $class eq 'Selecto::Error'
+              || ( $class eq '' && $dbh->err );
+            $pending->($command);
+        }
         $targets{ _lower( $command->relation ) } = $physical;
     }
     my @relevant =
