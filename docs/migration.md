@@ -848,7 +848,9 @@ writes => {scope => {shared => JSON::PP::true}, ...}
 An engine with a tenant then writes it, and the tenant adds no condition: **any tenant's engine
 can change every row that the other conditions allow.** Do not mark a table that has a tenant
 column, also not one that only a row-level security policy reads; declare that column. The
-[tenant guide](tenant-scope.md#a-table-that-all-tenants-share) has the rules. An engine that has
+[tenant guide](tenant-scope.md#a-table-that-all-tenants-share) has the rules. A domain that
+declares a tenant column for the marked table in another part, a schema or a nested domain for
+example, does not load (`invalid_domain`): remove the mark or that declaration. An engine that has
 no tenant writes such a table as before, marked or not.
 
 If the table has no such column but names a parent that belongs to a tenant, such as a saved
@@ -992,6 +994,21 @@ SELECT o.id, o.tenant_id, c.tenant_id AS contact_tenant
   FROM orders o JOIN contacts c ON c.id = o.contact_id
  WHERE c.tenant_id <> o.tenant_id;
 ```
+
+## References of generated keys and bound fields
+
+Breaking in 0.6.0. Two references that a write did not check:
+
+| Write | Before | Now |
+| --- | --- | --- |
+| insert or upsert of a profile without its `id`, where `profiles.id` is also `users.id` and the database makes the id of another tenant's user | stored | `cardinality_mismatch` |
+| a graph child whose bound field, such as `lines.number` from `orders.number`, is also a reference to `dossiers.id`: no such dossier, or another tenant's | stored | `cardinality_mismatch` |
+| the same where the domain does not say which tenant a dossier has | stored | `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
+
+The first holds for an engine with a tenant, or another limit on it. If each tenant
+numbers its own profiles, say so with `source_scope_key` and `target_scope_key` on the
+association; the key is then not compared. For the last, declare the `tenant_field` of the
+relation, or `references.tenant_field => JSON::PP::false` for a table that all tenants share.
 
 ## Checks on a collection count the tenant's children
 
@@ -1142,13 +1159,32 @@ filter of a write, and a time that has one is shown with it: `2026-01-13 12:00:0
 ask from `>=` it to `<` the next one. An index on `DATETIME(due)` still serves such a
 filter.
 
-## JSON and array fields of a collection on SQLite and MariaDB
+SQLite before 3.49.0 (`DBD::SQLite` 1.76 and older bundle such a version) rounds a time from
+half a thousandth below a second on: `2026-12-31 23:59:59.9999` was in the year 2027 for
+`this_year`, `<`, `>=`, `on`, an order, a date format, a cast to `date` and a bucket, and
+`2026-06-10T06:00:00.9996-06:00` was at 12:00:01. It is the time itself now, as with later versions.
+Before 3.49.0 an index on `DATETIME(due)` serves a filter, but no longer an order. Such an
+index keeps what the version that wrote it made of these times, so run `REINDEX` after a
+move from a version before 3.49.0 to a later one.
+
+## Periods on SQLite
+
+Breaking in 0.6.0. `on` compared the stored text of a `utc_datetime` field. A time with
+an offset counted by its local date, and one with a `T` was after every time of its date
+with a space. `['on', 'due', '2026-06-10']` found `2026-06-10T22:00:00-04:00`, which is
+June 11 in UTC, and missed `2026-06-09T22:00:00-04:00`; `['on', 'due', '2026-06-10T11']`
+missed `2026-06-10T11:30:00Z`. A period holds the instants in it now, as on PostgreSQL.
+Nothing changes for times stored as `2026-06-10 11:30:00`. An index on `due` still serves
+the filter.
+
+## JSON and array fields of a collection on SQLite, MariaDB and DuckDB
 
 Breaking in 0.6.0. A child field of type `map`, `object` or `array`, or an array type such
 as `text[]`, came back from `related_collection`, `related_rows` and `related_values` as its
-JSON text on SQLite, and on MariaDB `json` and `jsonb` did too. It is the decoded value now,
+JSON text on SQLite, and on MariaDB `json` and `jsonb` did too, as did every one of them on
+DuckDB when the column is a `VARCHAR`. It is the decoded value now,
 as on PostgreSQL: `['x', 'y']`, not `'["x","y"]'`. If your code decodes the text, remove that
-step, or select the field with `stringify => 1` to keep the text. On SQLite a stored text that
+step, or select the field with `stringify => 1` to keep the text. On SQLite and DuckDB a stored text that
 is not JSON, the empty string included, fails the read with `query_error`; on MariaDB it is
 null. To find such rows: `SELECT id FROM lines WHERE NOT JSON_VALID(tags)`.
 

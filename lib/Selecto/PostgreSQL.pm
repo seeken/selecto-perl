@@ -2950,6 +2950,27 @@ sub _pg_begin_read {
 # Broad-write selection still uses physical identities while holding row locks.
 sub _write_uses_physical_ids { return $_[0]->_pg_session_checked; }
 
+# PostgreSQL sees no conflict between rows of one key in two tables. The lock is
+# taken in a statement of its own: the check that follows then sees what its
+# holder committed, as every statement of a READ COMMITTED transaction does.
+sub _lock_shared_keys {
+    my ( $self, @names ) = @_;
+    for my $name (@names) {
+        my $sth = $self->dbh->prepare(
+            $self->_statement_sql(
+                    'SELECT CAST(pg_catalog.pg_advisory_xact_lock('
+                  . 'pg_catalog.hashtextextended(CAST('
+                  . $self->placeholder(1)
+                  . ' AS pg_catalog.text), 0)) AS pg_catalog.text)'
+            )
+        ) or die Selecto::SQL::_dbi_error( $self->dbh, 'shared key lock preparation failed' );
+        defined( $self->_execute_statement( $sth, ["selecto shared key $name"] ) )
+          or die Selecto::SQL::_dbi_error( $sth, 'shared key lock failed' );
+        $sth->finish;
+    }
+    return;
+}
+
 sub _insert_scope_failure {
     my ( $self, $command ) = @_;
     my ($trigger) = $self->dbh->selectrow_array(

@@ -144,6 +144,106 @@ sub refuse_shared {
           . ' tenants share has no tenant' );
 }
 
+# A table that one part of a loaded domain marks as shared has no tenant column in
+# another. $contract is the schema 1 form with its nested domains; %at adds
+# tables whose tenant column is declared outside it, with the place. Two parts
+# mean the same table when they write its name alike: which schema a bare name
+# stands for is known only to the connection.
+sub check_shared_tables {
+    my ( $class, $contract, %at ) = @_;
+    my ( %shared, @domains );
+    my @queue = ( [ $contract, [] ] );
+    while ( my $entry = shift @queue ) {
+        my ( $domain, $path ) = @$entry;
+        my ( $source, $writes ) = map { _hash( $domain->{$_} ) } qw(source writes);
+        push @domains, $entry;
+        my $table = _name( $source->{source_table} );
+        $shared{$table} //= [ @$path, qw(writes scope shared) ]
+          if defined($table) && _hash( $writes->{scope} )->{shared};
+        my $children = _hash( $writes->{relationships} );
+        push @queue,
+          map { [ $children->{$_}{domain}, [ @$path, 'writes', 'relationships', $_, 'domain' ] ] }
+          grep { ref( _hash( $children->{$_} )->{domain} ) eq 'HASH' }
+          sort keys %$children;
+        my $associations = _hash( $source->{associations} );
+        push @queue,
+          map { [ $associations->{$_}{write}{domain}, [ @$path, 'source', 'associations', $_, 'write', 'domain' ] ] }
+          grep { ref( _hash( _hash( $associations->{$_} )->{write} )->{domain} ) eq 'HASH' }
+          sort keys %$associations;
+    }
+    return unless %shared;
+    my $declared = sub {
+        my ( $table, $field, @place ) = @_;
+        return unless defined _name($table) && defined _name($field);
+        _refuse_shared_table( $table, $shared{$table}, \@place )
+          if $shared{$table};
+    };
+    $declared->( $_, 'tenant', $at{$_} ) for sort keys %at;
+    for my $entry (@domains) {
+        my ( $domain, $path ) = @$entry;
+        my ( $source, $schemas, $writes ) =
+          map { _hash( $domain->{$_} ) } qw(source schemas writes);
+        my $tenant = _hash( _hash( $writes->{scope} )->{tenant} );
+        my $scoped = $tenant->{field} // $tenant->{tenant_field};
+        $declared->( $source->{source_table}, $scoped, @$path, qw(writes scope tenant) );
+        my $keys = _hash( _hash( $writes->{constraints} )->{foreign_keys} );
+        for my $field ( sort keys %$keys ) {
+            my $target = _hash( _hash( $keys->{$field} )->{references} );
+            $declared->( $target->{relation}, $target->{tenant_field},
+                @$path, qw(writes constraints foreign_keys), $field, qw(references tenant_field) );
+        }
+        for my $relation ( [ $source, 'source' ],
+            map { [ _hash( $schemas->{$_} ), 'schemas', $_ ] } sort keys %$schemas )
+        {
+            my ( $from, @place ) = ( $relation->[0], @$path, @{$relation}[ 1 .. $#$relation ] );
+            $declared->( $from->{source_table}, $from->{tenant_field}, @place, 'tenant_field' );
+
+            # A pair of scope keys names a tenant column where its other side does.
+            my $edges = _hash( $from->{associations} );
+            for my $name ( sort keys %$edges ) {
+                my $edge = _hash( $edges->{$name} );
+                my $to   = _hash( $schemas->{ _name( $edge->{queryable} ) // '' } );
+                my $over = _hash( $edge->{through} );
+                my @at   = ( @place, 'associations', $name );
+                my ( $owner, $target ) = (
+                    $over->{source_scope_key} // $edge->{source_scope_key},
+                    $over->{target_scope_key} // $edge->{target_scope_key}
+                );
+                next unless defined _name($owner) || defined _name($target);
+                my $paired =
+                  grep( { defined($owner) && defined($_) && $owner eq $_ }
+                    $from->{tenant_field},
+                    $relation->[1] eq 'source' ? $scoped : () )
+                  || defined($target) && $target eq ( $to->{tenant_field} // '' );
+                next unless $paired;
+                my @side = $edge->{through} && !defined $edge->{source_scope_key} ? ('through') : ();
+                $declared->( $from->{source_table}, $owner, @at, @side, 'source_scope_key' );
+                $declared->( $over->{table}, $over->{through_scope_key}, @at, 'through', 'through_scope_key' );
+                $declared->( $to->{source_table}, $target, @at, @side, 'target_scope_key' );
+            }
+        }
+    }
+    return;
+}
+
+sub _hash { return ref( $_[0] ) eq 'HASH' ? $_[0] : {} }
+
+# A name that a domain gives to a table or column; false says that there is none.
+sub _name {
+    my ($name) = @_;
+    return defined($name) && !ref($name) && $name =~ /\A[A-Za-z_]/ ? "$name" : undef;
+}
+
+sub _refuse_shared_table {
+    my ( $table, $shared, $tenant ) = @_;
+    my ( $mark, $column ) = map { join '.', @$_ } $shared, $tenant;
+    return _invalid(
+        "$mark says that all tenants share the table $table, and $column"
+          . ' declares its tenant column: remove one of them',
+        { relation => $table, path => [@$shared], tenant_path => [@$tenant] }
+    );
+}
+
 # Validate a trusted tenant value supplied by the host.
 sub trusted_tenant {
     my ( $class, $value ) = @_;

@@ -1634,6 +1634,18 @@ sub _compile_related_collection_sql {
         $spec->{where}, q{'[]'}, );
 }
 
+# A map or array may be kept as JSON text, which would nest as a string. This
+# cast parses a text and converts a list, struct or map.
+sub _related_collection_value_sql {
+    my ( $self, $field ) = @_;
+    my $sql = $self->SUPER::_related_collection_value_sql($field);
+    return $sql
+      if $field->{stringify}
+      || $field->{nested}
+      || !Selecto::SQL::_structured_type( $field->{type} );
+    return "CAST($sql AS JSON)";
+}
+
 sub _related_collection_text_sql {
     my ( $self, $sql ) = @_;
     return "CAST($sql AS VARCHAR)";
@@ -1786,13 +1798,14 @@ sub _external_transaction {
 # post-statement checks on this adapter are the cardinality check (an
 # expected count or declared cardinality, and the engine's row ceiling), the
 # foreign-key guard check and the RETURNING row check; the last two refuse
-# only when nothing was affected. A count check is harmless only when no
+# only when nothing was affected, but for the check of a generated key. A count check is harmless only when no
 # affected row count from 1 up to the most the write can reach could fail
 # it: an insert or upsert reaches one row, an update or delete the identity
 # bound of its predicate on the governing primary key (unbounded without
 # one).
 sub _post_statement_refusable {
     my ( $self, $command ) = @_;
+    return 1 if Selecto::SQL::_generated_guards($command);
     my $bounds = $self->_validate_write_cardinality($command);
     my ( $minimum, $maximum ) = ( $bounds->{minimum} // 0, $bounds->{maximum} );
     my $operation = $command->operation;

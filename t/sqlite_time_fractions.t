@@ -117,4 +117,127 @@ subtest 'an index on DATETIME(column)' => sub {
     }
 };
 
+# SQLite before 3.49.0 reads a time from half a thousandth below a second on as
+# the next second or, without an offset and just before midnight, as the same
+# time of the next day. No read shows that, nor an index with such times in it.
+subtest 'SQLite: just below a second' => sub {
+    # [the text, its instant to the second]
+    my @near = map { [$_->[0], $_->[1] // $_->[0]] }
+        ['2026-12-30 23:59:59'], ['2026-12-31 00:00:00'], ['2026-12-31 23:59:59'],
+        ['2026-12-31 23:59:59.9994', '2026-12-31 23:59:59'], ['2026-12-31 23:59:59.9995', '2026-12-31 23:59:59'],
+        ['2026-12-31 23:59:59.9999', '2026-12-31 23:59:59'], ['2026-12-31T23:59:59.999999Z', '2026-12-31 23:59:59'],
+        ['2026-12-31T17:59:59.9999-06:00', '2026-12-31 23:59:59'], ['2027-01-01 01:59:59.9999+02:00', '2026-12-31 23:59:59'],
+        ['2027-01-01 00:00:00'], ['2027-01-01T00:00:00.000Z', '2027-01-01 00:00:00'], ['2027-01-01 23:59:59'],
+        ['2026-06-10 06:00:00.9996-06:00', '2026-06-10 12:00:00'], ['2026-06-10 12:00:00.9996', '2026-06-10 12:00:00'],
+        ['2026-06-10 12:00:01'], ['9999-12-31 23:59:59'], ['9999-12-31 23:59:59.999999', '9999-12-31 23:59:59'];
+    my $near = Selecto::Domain->parse({schema_version => 1, name => 'Near', schemas => {}, joins => {},
+        source => {source_table => 'selecto_near', primary_key => 'id', fields => [qw(id at day val days)],
+            columns => {id => {type => 'integer'}, at => {type => 'utc_datetime'}, day => {type => 'date'}, val => {type => 'integer'},
+                days => {type => 'integer', computed => {kind => 'temporal_delta', from => 'day', to => 'at'}}},
+            associations => {}},
+        writes => {operations => {update => {enabled => $YES}}, fields => {val => {updatable => $YES}}}});
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+    $dbh->do('CREATE TABLE selecto_near (id INTEGER PRIMARY KEY, at TEXT, day TEXT, val INTEGER)');
+    $dbh->do('INSERT INTO selecto_near VALUES (?, ?, ?, 0)', undef, $_ + 1, $near[$_][0], '2026-12-01') for 0 .. $#near;
+    $dbh->do('INSERT INTO selecto_near VALUES (99, NULL, NULL, 0)');
+    my $engine = Selecto::Engine->new(domain => $near, adapter => Selecto::SQLite->new(dbh => $dbh));
+
+    # The instants as texts of one form, which sort as they do.
+    my $form = sub {
+        my ($row) = @_;
+        my ($fraction) = $row->[0] =~ /\.(\d*[1-9])/;
+        return $row->[1] . ($fraction ? ".$fraction" : '');
+    };
+    my @form = map { $form->($_) } @near;
+    my $column = sub { [map { $_->[0] } @{ $engine->execute($_[0])->{rows} }] };
+    my $query = $engine->query->select('id')->order_by('id');
+    my @bounds = ('2026-12-31 23:59:59', '2026-12-31 23:59:59.9994', '2026-12-31 23:59:59.9999', '2027-01-01 00:00:00',
+        '2027-01-01 23:59:59', '2026-06-10 12:00:00.9996', '2026-06-10 12:00:01', '9999-12-31 23:59:59.999999');
+    my %holds = (eq => sub { $_[0] eq $_[1] }, ne => sub { $_[0] ne $_[1] }, lt => sub { $_[0] lt $_[1] },
+        lte => sub { $_[0] le $_[1] }, gt => sub { $_[0] gt $_[1] }, gte => sub { $_[0] ge $_[1] });
+    for my $index ('', 'CREATE INDEX selecto_near_at ON selecto_near (DATETIME(at))') {
+        $dbh->do($index) if $index;
+        my $with = $index ? ', with an index' : '';
+        for my $bound (@bounds) {
+            for my $operator (sort keys %holds) {
+                my @in = grep { $holds{$operator}->($form[$_ - 1], $bound) } 1 .. @near;
+                my %in = map { $_ => 1 } @in;
+                my $filter = $E->$operator('at', "${bound}Z");
+                is_deeply $column->($query->where($filter)), \@in, "$operator $bound$with";
+                is_deeply $column->($query->where($E->not($filter))), [grep { !$in{$_} } 1 .. @near], "not $operator $bound$with";
+            }
+        }
+        my %in = map { $_ => 1 } @bounds[0, 2, 5];
+        my @in = grep { $in{ $form[$_ - 1] } } 1 .. @near;
+        is_deeply $column->($query->where($E->in('at', [map { "${_}Z" } @bounds[0, 2, 5]]))), \@in, "in$with";
+        is_deeply $column->($query->where($E->not($E->in('at', [map { "${_}Z" } @bounds[0, 2, 5]])))),
+            [grep { !$in{ $form[$_ - 1] } } 1 .. @near], "not in$with";
+        for my $case ([today => qr/\A2026-12-31/], [this_month => qr/\A2026-12/], [this_year => qr/\A2026/], [tomorrow => qr/\A2027-01-01/]) {
+            is_deeply $column->($query->as_of('2026-12-31')->where($E->date_shortcut('at', $case->[0]))),
+                [grep { $form[$_ - 1] =~ $case->[1] } 1 .. @near], "$case->[0]$with";
+        }
+        is_deeply $column->($query->where($E->on('at', '2026-12-31'))), [grep { $form[$_ - 1] =~ /\A2026-12-31/ } 1 .. @near], "on$with";
+        is_deeply $column->($engine->query->select('id')->where($E->not_null('at'))->order_by($E->field('at'), $_)->order_by('id')),
+            [sort { ($_ eq 'asc' ? $form[$a - 1] cmp $form[$b - 1] : $form[$b - 1] cmp $form[$a - 1]) || $a <=> $b } 1 .. @near], "order $_$with"
+            for qw(asc desc);
+        my @later = grep { $form[$_ - 1] gt '2026-12-31 23:59:59.9995' } 1 .. @near;
+        is $engine->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'selecto_near', assignments => {val => 1},
+            predicate => $E->gt('at', '2026-12-31T23:59:59.9995Z'), expected_count => scalar @later))->affected_rows, scalar @later, "a write$with";
+        is_deeply $column->($query->where($E->eq('val', 1))), \@later, "and its rows$with";
+        $dbh->do('UPDATE selecto_near SET val = 0');
+    }
+
+    my $all = $engine->query->order_by('id')->where($E->not_null('at'));
+    is_deeply $column->($all->select('at')), \@form, 'the times as they are shown';
+    my %format = (day => sub { substr $_[0], 0, 10 }, time => sub { substr $_[0], 11, 8 }, month => sub { substr $_[0], 0, 7 },
+        year => sub { substr $_[0], 0, 4 }, day_hour => sub { substr $_[0], 0, 13 }, iso8601 => sub { substr($_[0], 0, 19) =~ s/ /T/r . 'Z' },
+        rfc3339_millis => sub { substr($_[0] =~ s/ /T/r . (length $_[0] > 19 ? '' : '.') . '000', 0, 23) . 'Z' });
+    for my $name (sort keys %format) {
+        is_deeply $column->($all->select($E->datetime_format('at', $name))), [map { $format{$name}->($_) } @form], "the format $name";
+    }
+    is_deeply $column->($all->select($E->cast($E->field('at'), 'date'))), [map { substr $_, 0, 10 } @form], 'a cast to a date';
+    my %day = ('2026-12-30' => 29, '2026-12-31' => 30, '2027-01-01' => 31);
+    my $known = $all->where($E->between('at', '2026-12-30T00:00:00Z', '2027-01-02T00:00:00Z'));
+    is_deeply $column->($known->select('days')), [map { $day{ substr $_, 0, 10 } // () } @form], 'days between';
+    my $as_of = $all->as_of('2026-12-31');
+    for my $case ([elapsed_days_ranges => 0, 0, qr/\A2026-12-31/], [year_ranges => 2026, 2026, qr/\A2026/], [month_ranges => 0, 0, qr/\A2026-12/],
+        [date_relative_ranges => 'today', 'today', qr/\A2026-12-31/]) {
+        my ($kind, $minimum, $maximum, $in) = @$case;
+        is_deeply $column->($as_of->select($E->bucket('at', {kind => $kind, ranges => [{minimum => $minimum, maximum => $maximum, label => 'in'}]}))),
+            [map { $_ =~ $in ? 'in' : 'Other' } @form], "the bucket $kind";
+    }
+    is $column->($engine->query->as_of('2026-12-31')->select($E->count_bucket('at', 0, 0, 'elapsed_days')))->[0],
+        scalar(grep { /\A2026-12-31/ } @form), 'a count of days';
+    my $latest = $E->max($E->case([$E->gt('id', 0), $E->field('at')]));
+    is $column->($engine->query->select($latest)->where($E->lt('at', '2027-01-01T00:00:00Z')))->[0],
+        '2026-12-31 23:59:59.999999', 'the latest of a computed time';
+};
+
+subtest 'SQLite: epochs just below a second' => sub {
+    my %text = (1798761599 => '2026-12-31 23:59:59', '1798761599.9994' => '2026-12-31 23:59:59.9994',
+        '1798761599.9999' => '2026-12-31 23:59:59.9999', 1798761600 => '2027-01-01 00:00:00',
+        '1781092800.9996' => '2026-06-10 12:00:00.9996', 1781092801 => '2026-06-10 12:00:01');
+    my $near = Selecto::Domain->parse({schema_version => 1, name => 'Near epochs', schemas => {}, joins => {},
+        source => {source_table => 'selecto_near_epochs', primary_key => 'id', fields => [qw(id at)],
+            columns => {id => {type => 'integer'}, at => {type => 'epoch_datetime'}}, associations => {}}});
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+    $dbh->do('CREATE TABLE selecto_near_epochs (id INTEGER PRIMARY KEY, at NUMERIC)');
+    my @epochs = sort { $a <=> $b } keys %text;
+    $dbh->do("INSERT INTO selecto_near_epochs VALUES (?, $epochs[$_])", undef, $_ + 1) for 0 .. $#epochs;
+    my @form = @text{@epochs};
+    my $engine = Selecto::Engine->new(domain => $near, adapter => Selecto::SQLite->new(dbh => $dbh));
+    my $column = sub { [map { $_->[0] } @{ $engine->execute($_[0])->{rows} }] };
+    my $all = $engine->query->order_by('at');
+    is_deeply $column->($all->select('at')), \@form, 'the times, in order';
+    is_deeply $column->($all->select($E->datetime_format('at', 'day'))), [map { substr $_, 0, 10 } @form], 'the format day';
+    is_deeply $column->($all->select($E->datetime_format('at', 'time'))), [map { substr $_, 11, 8 } @form], 'the format time';
+    is_deeply $column->($all->select($E->datetime_format('at', 'iso8601'))), [map { substr($_, 0, 19) =~ s/ /T/r . 'Z' } @form], 'the format iso8601';
+    is_deeply $column->($all->select($E->cast($E->field('at'), 'date'))), [map { substr $_, 0, 10 } @form], 'a cast to a date';
+    is_deeply $column->($all->select('at')->where($E->lt('at', '2027-01-01T00:00:00Z'))), [grep { /\A2026/ } @form], 'before the year 2027';
+    is_deeply $column->($all->as_of('2026-12-31')->select($E->bucket('at', {kind => 'year_ranges', ranges => [{minimum => 2026, maximum => 2026, label => 'in'}]}))),
+        [map { /\A2026/ ? 'in' : 'Other' } @form], 'the bucket of a year';
+    is $column->($engine->query->as_of('2026-12-31')->select($E->count_bucket('at', 0, 0, 'elapsed_days')))->[0],
+        scalar(grep { /\A2026-12-31/ } @form), 'a count of days';
+};
+
 done_testing;

@@ -562,7 +562,9 @@ t/graph_depth_answers.t
 t/write_limits_kept.t
 t/write_safety_cases.t
 t/undeclared_tenant_refused.t
+t/shared_table_declared_tenant.t
 t/shared_table_writes.t
+t/shared_key_references.t
 t/saved_views_governance.t
 t/saved_views_timestamps.t
 t/lib/TestSavedViews.pm
@@ -671,6 +673,7 @@ t/read_clock_round2.t
 lib/Selecto/Domain/Check.pm
 lib/Selecto/Validation/Collector.pm
 t/domain_check.t
+t/domain_column_marks.t
 t/domain_check_nested.t
 bin/selecto-domain
 docs/domain-check.md

@@ -423,7 +423,11 @@ sub end_to_end {
 
 # A MERGE has no form for some rows; each must fall back to ordered statements.
 subtest 'rows that are not merged' => sub {
-    { package TestDelta::Adapter; sub new { bless { pg_server_major => $_[1] }, $_[0] } sub name { 'postgresql' } }
+    # The table, as its catalog has been read.
+    our $table = { plain => 1, stamp => 'r', unique => [ ['id'] ], own => [],
+        columns => { map { ( $_ => 1 ) } qw(id label price_cents) } };
+    { package TestDelta::Adapter; sub name { 'postgresql' }
+        sub new { bless { pg_server_major => $_[1], dbh => { private_selecto_merge_tables => { delta_choices => $table } } }, $_[0] } }
     my $E = 'Selecto::Expression';
     my $node = sub {
         my ( $id, $operation, $assign, $predicate, %more ) = @_;

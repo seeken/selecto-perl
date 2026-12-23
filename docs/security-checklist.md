@@ -19,7 +19,9 @@ put it behind a web application, a job runner or an agent.
   reference to a relation whose tenancy the domain does not record fails
   closed (`foreign_key_tenant_scope_undeclared`) until you declare
   `references.tenant_field` (`false` for a shared lookup table), the target
-  schema's `tenant_field`, or association scope keys. See
+  schema's `tenant_field`, or association scope keys. A field that a graph
+  binds is held to its references to tables other than the one its value comes
+  from. See
   `perldoc Selecto::Engine`, "References to other tenants' rows".
 - The public surfaces (`Selecto::API::EngineHandler`, `Selecto::CannedPage`,
   `Selecto::CoDomain`) fail closed with `missing_tenant_scope` when a domain

@@ -109,6 +109,12 @@ security policy reads, declares it as `tenant_field`.
 
 - Only the domain can say it, with JSON true. Beside `tenant_field`, `writes.scope.tenant` or
   `tenant_required` it is `invalid_domain`.
+- No other part of the domain may declare a tenant column for the same table: the domain does not
+  load (`invalid_domain`), and the message names both places. That counts the `tenant_field` of the
+  source or a schema, `writes.scope.tenant`, `references.tenant_field` of a foreign key, and the
+  scope keys of an association that pair the table with a tenant column, in the domain and in every
+  domain nested in `writes.relationships`. Two schemas over one table are one table. Names are
+  compared as written: a foreign key that names `app.rates` is not taken for `rates`.
 - Everything else holds as before: required conditions, the scope of a command, rules, expected
   counts and references to rows of other tables.
 - With a `tenant_binding`, the tenant of the database context is compared with that of the engine

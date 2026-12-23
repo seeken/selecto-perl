@@ -1,10 +1,59 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: a hidden, internal or redacted mark in the domain's own
+      columns withholds that path. It had no effect: the API, the Explorer, the
+      components and an ORM preload gave the field.
+
+          columns => {'owner.pay' => {hidden => JSON::PP::true}}
+          # before: field_is_public('owner.pay') was true
+          # after:  false; a query by it is refused with hidden_field
+
+    - Security, BREAKING: a domain that marks a table as shared by all tenants
+      and declares a tenant column for the same table in another part does not
+      load (invalid_domain). The tenant limited nothing where the table was
+      written by the marked part. The message names the table and both places.
+
+          source  => {source_table => 'rates', ...},
+          schemas => {rates => {source_table => 'rates', tenant_field => 'tenant_id', ...}},
+          writes  => {scope => {shared => JSON::PP::true}, ...}
+          # before: loaded, and an engine of tenant 7 wrote the rows of tenant 8
+          # after:  refused; remove the mark or the tenant column
+
+    - BREAKING: a primary key that the database generates is checked against
+      the table that shares it, after the insert and in the same transaction. A
+      new profile could get the id of another tenant's user; it is refused with
+      cardinality_mismatch now, as with an assigned id. On PostgreSQL a write
+      of a shared primary key also takes an advisory lock on it, so that
+      concurrent writes of the two rows see each other.
+
+    - BREAKING: a write graph, a nested write and an owned sync check the other
+      references of a field that they bind. A line that takes its number from
+      its order was not held to another table which that number refers to too: a
+      row that is missing there or belongs to another tenant is refused with
+      cardinality_mismatch, and a table whose tenant is not declared with
+      invalid_domain, as when the field is assigned directly.
+
+    - The child rows of a write graph are written one after the other on
+      PostgreSQL 17 and later, as on every other version, when the order counts
+      by what the table has and the domain does not declare: a unique index, an
+      exclusion constraint, or a foreign key of the table to itself. They went
+      in one MERGE, in the order of its plan: a code passed from one row to
+      another, or from a deleted row to a new one, could fail with
+      database_unique_violation, and deleting a row that a sibling refers to
+      could take the sibling along or be accepted. The catalog is read once for
+      each connection and table. The MERGE itself notices an index or reference
+      that was added later, changes nothing, and the rows are then written in
+      order. A table with partitions or children, and a view, take no MERGE.
+
+    - A new child row that a trigger moves to another tenant is refused with the
+      code of the ordered statement, also when it is part of a MERGE.
+
     - BREAKING: a map, object or array field in a related collection is the
       decoded value on SQLite, as json and jsonb are, and so are all of them on
-      MariaDB. It was the JSON text: '["x","y"]' for ['x', 'y']. PostgreSQL and
-      MySQL are as before. On SQLite a text that is not JSON fails the read.
+      MariaDB and, when the column is a VARCHAR, on DuckDB. It was the JSON
+      text: '["x","y"]' for ['x', 'y']. PostgreSQL and MySQL are as before. On
+      SQLite and DuckDB a text that is not JSON fails the read.
 
     - BREAKING: on SQLite two times within one second are two times, as on
       PostgreSQL. A utc_datetime column, and an epoch_datetime with a fraction,
@@ -14,6 +63,29 @@ Revision history for Selecto
       compared to the last digit now, and shown when there is one. Tables
       without fractions return what they did. An index on DATETIME(column)
       serves a filter as before.
+
+    - BREAKING: on SQLite the on filter compares a utc_datetime field by
+      instant, as gt and lt do and as PostgreSQL does. It compared the text, so
+      a time with an offset counted by its local date, and one with a T was
+      missing from its own hour or minute. Times stored as
+      'YYYY-MM-DD HH:MM:SS' give what they did. An index on the column still
+      serves the filter.
+
+          ['on', 'at', '2026-06-10']
+          # before: found 2026-06-10T22:00:00-04:00 (June 11 in UTC)
+          # after:  finds 2026-06-09T22:00:00-04:00 (June 10 in UTC)
+
+    - BREAKING: on SQLite before 3.49.0, which DBD::SQLite 1.76 and older have, a
+      time less than half a thousandth below a second is read as itself.
+      That SQLite rounds it up, by a day just before midnight, and filters, on,
+      date shortcuts, orders, date formats, casts to date, buckets, days between
+      and the filter of a write went by that. An index on DATETIME(column) serves
+      no order there any more, and needs a REINDEX after a move to a later
+      SQLite. See docs/migration.md, "Fractions of a second on SQLite".
+
+          2026-12-31 23:59:59.9999, the format day
+          # before: 2027-01-01
+          # after:  2026-12-31
 
     - A text search that the database does not have is refused with
       unsupported_feature: any on DuckDB, one over an expression on MySQL and

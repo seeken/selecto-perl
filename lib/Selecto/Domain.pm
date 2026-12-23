@@ -591,6 +591,9 @@ sub with_tenant_field {
     ) if grep { $_ eq $field } @{ $self->{write_may_leave} // [] };
     Selecto::Write::Scope::refuse_shared('a tenant field')
       if $self->{write_shared};
+    Selecto::Write::Scope->check_shared_tables( $self->{contract},
+        $self->{table} => 'with_tenant_field' )
+      if $self->{contract};
     my $copy = bless {%$self}, ref($self);
     $copy->{tenant_field} = $field;
     return _loaded( $copy->_refresh_fingerprint );
@@ -1112,6 +1115,8 @@ sub _parse_canonical {
         : $domain->tenant_required      ? 'tenant_required'
         :                                 undef
       );
+    _validation( sub { Selecto::Write::Scope->check_shared_tables($raw) } )
+      unless $nested_domain;
     require Selecto::QueryMember;
     _validation( sub { Selecto::QueryMember->validate($domain) } );
     _validation( sub { _validate_conditional_filter_choices($domain) } );
@@ -3549,6 +3554,16 @@ sub _resolve_field_metadata_view {
                 }
             };
         }
+    }
+
+    # The domain's own columns may withhold one path: the mark holds for this
+    # path only, as in the domain's redact_fields.
+    my $own = ref( $contract->{columns} ) eq 'HASH'
+      && $contract->{columns}{"$path"};
+    if ( ref($own) eq 'HASH' ) {
+        my %marks = map { ( $_ => 1 ) }
+          grep { $own->{$_} } qw(hidden internal redacted);
+        $metadata = { %$metadata, %marks } if %marks;
     }
 
     # A column marked redacted is withheld exactly as one named in a
@@ -6546,7 +6561,9 @@ policy reads, as C<tenant_field>.
 
 The value is JSON true. Anything else, and the mark beside C<tenant_field>,
 C<writes.scope.tenant> or C<tenant_required>, is C<invalid_domain>;
-L</with_tenant_field> refuses such a domain too. It is part of the fingerprint and
+L</with_tenant_field> refuses such a domain too. So is the mark on a table for
+which another part of the domain, or a domain nested in it, declares a tenant
+column. It is part of the fingerprint and
 the contract, and says nothing about reads.
 
 =head2 with_tenant_field
@@ -6665,7 +6682,9 @@ C<storage> column key under L</CANONICAL FORMAT>.
 
 =head2 field_is_public
 
-True unless the field is C<internal>, C<hidden> or redacted. Public surfaces (the API
+True unless the field is C<internal>, C<hidden> or redacted: on the column of its
+relation, or for one path in the domain's own columns, C<< columns => {'owner.pay' =>
+{hidden => 1}} >>. Public surfaces (the API
 handler, canned pages, catalogs) accept only public fields; trusted host code
 may still use internal ones.
 

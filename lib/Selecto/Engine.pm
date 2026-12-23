@@ -3827,8 +3827,14 @@ sub _schema_tenancy {
 # by the owner key of a direct to-one association. A tenant-scoped write that
 # assigns a reference whose tenancy the domain does not record fails closed,
 # as in the Elixir core (foreign_key_tenant_scope_undeclared).
+#
+# "sources" names, for each field that a graph binds, the table and the column
+# that its value comes from. That row is one the same graph has just held to its
+# limits; the field's references to other tables are guarded, by a guard marked
+# "bound" whose value the graph sets later (Selecto::SQL::_with_bound_guards).
 sub _foreign_key_guards {
     my ( $references, $command, $sets, $limit, %details ) = @_;
+    my $sources = delete( $details{sources} ) // {};
     _assert_reference_agreement( $references, undef, %details );
     return [] if $command->operation eq 'delete';
 
@@ -3848,7 +3854,7 @@ sub _foreign_key_guards {
         $work->consume_count( 'max_expression_nodes', 1,
             label => 'foreign-key work' );
         $declared{$field} = 1;
-        next unless exists $assignments->{$field};
+        next unless exists( $assignments->{$field} ) || $sources->{$field};
         $work->consume_count(
             'max_expression_nodes',
             scalar( @{ $references->{schemas} } ),
@@ -3903,12 +3909,15 @@ sub _foreign_key_guards {
         $work->consume_count( 'max_expression_nodes', 1,
             label => 'foreign-key work' );
         my $field = $association->{owner_key};
-        next if $declared{$field} || !exists( $assignments->{$field} );
+        next
+          if $declared{$field}
+          || !exists( $assignments->{$field} ) && !$sources->{$field};
         push @candidates,
           {
             field        => $field,
             relation     => $association->{table},
-            target_field => $association->{related_key},
+            target_field => $association->{related_key}
+              // $association->{target_primary_key} // 'id',
             tenancy      => _association_tenancy( $references, $association ),
             association  => $association,
           };
@@ -3919,7 +3928,10 @@ sub _foreign_key_guards {
         $work->consume_count( 'max_expression_nodes', 1,
             label => 'foreign-key work' );
         my $field = $association->{owner_key};
-        next if $declared{$field} || !exists( $assignments->{$field} );
+        next
+          if $declared{$field}
+          || $command->operation eq 'update'
+          && !exists( $assignments->{$field} );
         my $tenancy = _association_tenancy( $references, $association );
         next unless $tenancy->[0] eq 'tenant';
         push @candidates,
@@ -3932,22 +3944,46 @@ sub _foreign_key_guards {
             outside      => 1,
           };
     }
+
+    # A bound value names the row that it comes from. Beside a declaration of
+    # that reference, an association with conditions is another reading of the
+    # field (a customer's or a vendor's note), which this row does not have.
+    my %own_source;
+    for my $candidate (@candidates) {
+        my $source = $sources->{ $candidate->{field} } // next;
+        $candidate->{own_source} = $own_source{ $candidate->{field} } = 1
+          if $candidate->{relation} eq $source->{relation}
+          && $candidate->{target_field} eq $source->{key};
+    }
+    @candidates = grep {
+        !$_->{own_source}
+          && !( $own_source{ $_->{field} }
+            && ( $_->{association} // {} )->{conditional} )
+    } @candidates;
     my ( %seen, @guards );
     for my $candidate (@candidates) {
         $work->consume_count( 'max_expression_nodes', 1,
             label => 'foreign-key work' );
         my ( $kind, $tenant_field ) = @{ $candidate->{tenancy} };
+        my $bound = $sources->{ $candidate->{field} } ? 1 : 0;
         my $value = $assignments->{ $candidate->{field} };
         $value = $value->kind eq 'literal' ? $value->arguments->[0] : $value
           if blessed($value) && $value->isa('Selecto::Write::Expression');
-        next unless defined $value;    # a null reference names no parent
+        $value = undef if $bound;
 
-        # A new row's DEFAULT key is not known before the row is written.
-        next
-          if $candidate->{outside}
-          && ref($value)
-          && $value->kind eq 'default'
-          && $command->operation ne 'update';
+        # The database makes the key of a new row that names none: it is
+        # checked when the row is written.
+        my $generated =
+             $candidate->{outside}
+          && !$bound
+          && $command->operation ne 'update'
+          && ( !defined($value) || ref($value) && $value->kind eq 'default' )
+          ? 1
+          : 0;
+        $value = undef if $generated;
+
+        # A null reference names no parent.
+        next unless defined($value) || $bound || $generated;
         my %where =
           ( field => $candidate->{field}, relation => $relation, %details );
         Selecto::Error->throw(
@@ -4068,7 +4104,9 @@ sub _foreign_key_guards {
             relation     => $candidate->{relation},
             target_field => $candidate->{target_field},
             value        => $value,
-            ( $candidate->{outside} ? ( outside => 1 ) : () ),
+            ( $candidate->{outside} ? ( outside   => 1 ) : () ),
+            ( $generated            ? ( generated => 1 ) : () ),
+            ( $bound                ? ( bound     => 1 ) : () ),
             (
                 $first
                 ? (
@@ -5914,8 +5952,8 @@ sub _validate_graph_node {
         trusted_field => $trusted,
     );
 
-    # A bound field takes its value from the parent this graph wrote, so only
-    # the child's own assignments are guarded.
+    # A bound field takes its value from a row that this graph wrote, so it is
+    # guarded only where it refers to another table too.
     my $references = _contract_references( $edge->{contract}, $edge->{table} );
     $command = $command->with_foreign_key_guards(
         _foreign_key_guards(
@@ -5932,6 +5970,22 @@ sub _validate_graph_node {
                 $self->{domain}
             ),
             graph_node => $node->{id},
+            (
+                $command->operation =~ /\A(?:insert|upsert)\z/
+                ? (
+                    sources => {
+                        map {
+                            (
+                                $_->{field} => {
+                                    relation => $contexts->{ $_->{from} }{table},
+                                    key      => $_->{key}
+                                }
+                            )
+                        } @$bindings
+                    }
+                  )
+                : ()
+            ),
         )
     );
     require Selecto::RowRevision;
@@ -7074,8 +7128,26 @@ MySQL and MariaDB), updates add it to their C<WHERE>, and SQL Server's
 C<MERGE> adds it to both branches. A refused write affects no row and fails
 with C<cardinality_mismatch>, even without an C<expected_count>, exactly
 like one naming a parent that does not exist. A batch or graph child may
-reference a row written earlier in the same transaction; a graph child's
-bound parent key is not a caller assignment and is not guarded.
+reference a row written earlier in the same transaction. A graph child's
+bound field is not checked against the row that it takes its value from, which
+the graph has just written, but its references to other tables are. Where an
+association names that row, one with C<where> or C<conditions> on the same field
+is taken for another use of the field and is not checked.
+
+A row's primary key may also be the primary key of another table, as with a user
+and its profile, joined by a to-one association. Either row may come first, so
+the other need not exist; if it does, the write's limits must admit it, or the
+write is refused with C<cardinality_mismatch>. A key that the database makes is
+checked with one more statement after the insert, in the same transaction, which
+is undone if the key is another tenant's; a preview does not show it. On
+PostgreSQL such a write also takes an advisory lock on the key until its
+transaction ends, so that two writes of one key in the two tables see each
+other. Both have to go through Selecto, each domain needs its association, and a
+transaction of the host has to be C<READ COMMITTED>: a stricter one still reads
+its first snapshot. SQLite has one writer at a time. DuckDB, MySQL and MariaDB
+take no such lock. Where each tenant numbers its rows itself, give the
+association a C<source_scope_key> and C<target_scope_key> on the two tenant
+columns: the keys are then not compared.
 
 On a write to tenant data, a reference whose tenancy the domain does not
 record fails closed with C<invalid_domain> (details C<code>

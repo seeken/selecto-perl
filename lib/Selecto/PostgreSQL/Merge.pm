@@ -3,6 +3,7 @@ use 5.034;
 use strict;
 use warnings;
 
+use Cpanel::JSON::XS ();
 use Scalar::Util qw(blessed);
 use Selecto::Error ();
 use Selecto::Write ();
@@ -168,25 +169,116 @@ sub _may_share_row {
     return 0;
 }
 
+# What the table itself says about the order of its rows: the columns of each
+# unique index or exclusion constraint, those of its expressions and predicate
+# included, and those that refer to rows of the same table. It is read once for
+# each connection and table. "stamp" names the indexes and constraints that were
+# read; the MERGE computes it again and changes nothing if it differs (see
+# compile_run), so a table that has changed since is noticed without a statement
+# of its own. An index is never altered in place: a new one has a new oid.
+my $STAMP = <<'SQL';
+(SELECT pg_catalog.concat_ws(':', c.relkind, c.relhassubclass,
+    (SELECT pg_catalog.string_agg(CAST(i.indexrelid AS pg_catalog.text), ',' ORDER BY i.indexrelid)
+       FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND (i.indisunique OR i.indisexclusion)),
+    '/', (SELECT pg_catalog.string_agg(CAST(k.oid AS pg_catalog.text), ',' ORDER BY k.oid)
+       FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.confrelid = c.oid AND k.contype = 'f'))
+  FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass(CAST(%s AS pg_catalog.text)))
+SQL
+
+sub _table_facts {
+    my ( $adapter, $relation, $fields ) = @_;
+    my $dbh   = $adapter->{dbh};
+    my $known = $dbh->{private_selecto_merge_tables} //= {};
+    my $facts = $known->{$relation};
+
+    # A column that was not there before may be an indexed one, renamed.
+    return $facts if $facts && !grep { !$facts->{columns}{$_} } @$fields;
+    my $row;
+    my $ok = eval {
+        $row = $dbh->selectrow_arrayref(
+            'SELECT ' . sprintf( $STAMP, '$1' ) . q{,
+            CASE WHEN c.relkind = 'r' AND NOT c.relhassubclass THEN 1 ELSE 0 END,
+            CAST((SELECT pg_catalog.json_agg(a.attname) FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS pg_catalog.text),
+            CAST((SELECT pg_catalog.json_agg(a.attname) FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                  AND NOT a.atthasdef AND a.attidentity = '') AS pg_catalog.text),
+            CAST((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(
+                    CASE WHEN i.indexprs IS NULL AND NOT i.indnullsnotdistinct THEN 1 ELSE 0 END,
+                    (SELECT pg_catalog.json_agg(
+                    CASE WHEN a.attgenerated = '' THEN CAST(a.attname AS pg_catalog.text) ELSE '*' END)
+                FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0
+                 AND (a.attnum = ANY((CAST(i.indkey AS pg_catalog.int2[]))[0 : i.indnkeyatts - 1])
+                  OR EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                    WHERE d.classid = CAST('pg_catalog.pg_class' AS pg_catalog.regclass) AND d.objid = i.indexrelid
+                      AND d.refclassid = CAST('pg_catalog.pg_class' AS pg_catalog.regclass)
+                      AND d.refobjid = c.oid AND d.refobjsubid = a.attnum
+                      AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL))))))
+                FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND (i.indisunique OR i.indisexclusion)) AS pg_catalog.text),
+            CAST((SELECT pg_catalog.json_agg(DISTINCT CAST(a.attname AS pg_catalog.text))
+                FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_attribute a
+                  ON a.attrelid = k.conrelid AND a.attnum = ANY(k.conkey)
+                WHERE k.conrelid = c.oid AND k.confrelid = c.oid AND k.contype = 'f') AS pg_catalog.text)
+            FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass(CAST($1 AS pg_catalog.text))},
+            undef, _quote_ident($relation)
+        );
+        1;
+    };
+    die $adapter->normalize_error($@) unless $ok;
+    delete $known->{$relation};
+    return undef unless $row;
+    my $json = Cpanel::JSON::XS->new->utf8(0);
+    my ( $columns, $blank, $unique, $own ) =
+      map { defined($_) ? $json->decode($_) : [] } @{$row}[ 2 .. 5 ];
+    return $known->{$relation} = {
+        stamp   => $row->[0],
+        plain   => $row->[1],
+        columns => { map { ( $_ => 1 ) } @$columns },
+        blank   => { map { ( $_ => 1 ) } @$blank },
+        unique  => [ map { $_->[1] // ['*'] } @$unique ],
+        nulls   => [ map { $_->[0] } @$unique ],
+        own     => $own,
+    };
+}
+
 # Whether the outcome depends on the order of the rows, by what the domain
-# declares. MERGE changes them in the order of its join, so a unique value that
-# one row gives up and another takes may collide, and it checks a reference
-# between them only at the end, when a row that a sibling refers to is gone.
+# declares and the table has. MERGE changes them in the order of its join, so a
+# unique value that one row gives up and another takes may collide, and it checks
+# a reference between them only at the end, when a row that a sibling refers to
+# is gone.
 sub _depends_on_order {
-    my ( $nodes, $row_assigns ) = @_;
+    my ( $nodes, $row_assigns, $match_set, $facts ) = @_;
     my $metadata = $nodes->[0]{command}->metadata;
     my $unique   = $metadata->{__selecto_unique_keys} // {};
-    for my $key ( values %$unique ) {
+    for my $key ( values %$unique, @{ $facts->{unique} } ) {
+        my $any = grep { $_ eq '*' } @$key;
         my ( $updated, $touched ) = ( 0, 0 );
         for my $i ( 0 .. $#$nodes ) {
             my $update   = $nodes->[$i]{command}->operation eq 'update';
-            my $assigned = grep { exists $row_assigns->[$i]{$_} } @$key;
+            my $assigned = $any
+              || grep { exists $row_assigns->[$i]{$_} } @$key;
             $updated++ if $update && $assigned;
             $touched++ if !$update || $assigned;
         }
         return 1 if $updated && $touched > 1;
     }
-    my @own = @{ $metadata->{__selecto_self_references} // [] };
+
+    # A new row may take the unique value of a deleted one. Not if it leaves a
+    # part of it null, nor if the rows are matched by the whole key: then
+    # _may_share_row has compared the values.
+    my @deleted = grep { $nodes->[$_]{command}->operation eq 'delete' } 0 .. $#$nodes;
+    my @new     = grep { $nodes->[$_]{command}->operation eq 'insert' } 0 .. $#$nodes;
+    for my $n ( @deleted && @new ? 0 .. $#{ $facts->{unique} } : () ) {
+        my $key = $facts->{unique}[$n];
+        next unless grep { !$match_set->{$_} } @$key;
+        for my $i (@new) {
+            return 1
+              unless $facts->{nulls}[$n]
+              && grep { $facts->{blank}{$_} && !defined $row_assigns->[$i]{$_} } @$key;
+        }
+    }
+    my @own =
+      ( @{ $metadata->{__selecto_self_references} // [] }, @{ $facts->{own} } );
     for my $i ( 0 .. $#$nodes ) {
         last unless @own;
         return 1
@@ -353,7 +445,14 @@ sub compile_run {
       if _may_share_row( $prepared_nodes, \@row_preds, \@row_assigns,
         $match_set, \%kinds );
 
-    return undef if _depends_on_order( $prepared_nodes, \@row_assigns );
+    # A view, a partitioned table or one with descendants has keys that belong to
+    # another relation.
+    return undef
+      if _depends_on_order( $prepared_nodes, \@row_assigns, $match_set,
+        { unique => [], own => [] } );
+    my $facts = _table_facts( $adapter, $relation, \@data_fields );
+    return undef unless $facts && $facts->{plain};
+    return undef if _depends_on_order( $prepared_nodes, \@row_assigns, $match_set, $facts );
 
     # What the database stored, after its triggers and the types of its columns,
     # is compared with the scope that the row was written under. Rows with
@@ -476,11 +575,15 @@ sub compile_run {
         } @returning,
     );
 
+    push @params, _quote_ident($relation), $facts->{stamp};
     my $sql = sprintf(
-        'MERGE INTO %s AS target USING (VALUES %s) AS source (%s) ON %s %s RETURNING %s',
+        'MERGE INTO %s AS target USING (SELECT * FROM (VALUES %s) AS source (%s)'
+          . ' WHERE %s = CAST($%d AS pg_catalog.text)) AS source ON %s %s RETURNING %s',
         _quote_ident($relation),
         join( ', ', @tuples ),
         join( ', ', map { _quote_ident($_) } @source_cols ),
+        sprintf( $STAMP =~ s/\s+/ /gr, '$' . ( @params - 1 ) ),
+        scalar(@params),
         $on,
         join( ' ', @clauses ),
         join( ', ', @ret ),
@@ -507,7 +610,16 @@ sub execute_run {
     $sth->execute( @{ $compiled->{params} } );
     my $rows = $sth->fetchall_arrayref( {} );
 
+    # Nothing was changed: the table is no longer the one that was read, or no
+    # row is there. Ordered statements decide, and the table is read again.
+    if ( !@$rows ) {
+        delete( ( $dbh->{private_selecto_merge_tables} // {} )
+            ->{ $compiled->{relation} } );
+        return undef;
+    }
+
     my %results;
+    my %command  = map { ( $_->{id} => $_->{command} ) } @$prepared_nodes;
     my $expected = $compiled->{expected_actions};
 
     for my $row (@$rows) {
@@ -520,12 +632,17 @@ sub execute_run {
             { row_id => $rid, expected => $want, actual => $action },
           )
           unless defined($want) && $action eq $want && !exists( $results{$rid} );
-        Selecto::Error->throw(
-            'query_rule_violation',
-            'written row no longer satisfies its trusted scope',
-            { truth_value => 'false_or_unknown', graph_node => $rid }
-          )
-          if $compiled->{checks_scope} && !$row->{ SCOPE_COL() };
+        if ( $compiled->{checks_scope} && !$row->{ SCOPE_COL() } ) {
+
+            # A trigger that rewrote a new row is named, as by its own statement.
+            $adapter->_insert_scope_failure( $command{$rid} )
+              if $action eq 'INSERT';
+            Selecto::Error->throw(
+                'query_rule_violation',
+                'written row no longer satisfies its trusted scope',
+                { truth_value => 'false_or_unknown', graph_node => $rid }
+            );
+        }
 
         my %vals;
         for my $rf ( @{ $compiled->{row_returning}{$rid} // [] } ) {

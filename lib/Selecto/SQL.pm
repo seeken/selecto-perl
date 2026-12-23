@@ -4397,7 +4397,8 @@ sub execute_graph_unsafe {
                     Selecto::Expression->literal($parent_value),
                   ) if defined $binding->{scope_field};
             }
-            my $command = $node->{command}->with_assignments($assignments);
+            my $command = _with_bound_guards(
+                $node->{command}->with_assignments($assignments) );
             $command = $command->with_scope_predicate(
                 @scopes == 1 ? $scopes[0] : Selecto::Expression->all(@scopes) )
               if @scopes;
@@ -4441,9 +4442,11 @@ sub execute_graph_unsafe {
                             1;
                         };
                         die _graph_node_error( $self, $@, $nodes[$idx]{id} ) unless $ok;
-                        $results{$_} = $merged_results->{$_} for keys %$merged_results;
-                        $idx = $end + 1;
-                        next;
+                        if ($merged_results) {
+                            $results{$_} = $merged_results->{$_} for keys %$merged_results;
+                            $idx = $end + 1;
+                            next;
+                        }
                     }
                 }
             }
@@ -7686,13 +7689,113 @@ sub _compile_write_sql {
         "unsupported operation $operation" );
 }
 
+# Give the guards of the fields that a graph binds the values that it assigned.
+# A null reference names no row and needs no guard. A preview does not know every
+# value: with "preview" it leaves out the guards that have none.
+sub _with_bound_guards {
+    my ( $command, %options ) = @_;
+    my $guards = $command->foreign_key_guards;
+    return $command unless grep { $_->{bound} } @$guards;
+    my $assignments = $command->assignments;
+    my @guards;
+    for my $guard (@$guards) {
+        if ( delete $guard->{bound} ) {
+            my $field = $guard->{field};
+            Selecto::Error->throw( 'invalid_write_graph',
+                'graph binding value of a guarded field is unavailable',
+                { field => $field } )
+              unless exists( $assignments->{$field} ) || $options{preview};
+            next unless defined $assignments->{$field};
+            $guard->{value} = $assignments->{$field};
+        }
+        push @guards, $guard;
+    }
+    return $command->with_foreign_key_guards( \@guards );
+}
+
+# The guards of the statement itself; one of a key that the database generates
+# is checked when the row is written (_check_generated_key).
+sub _row_guards {
+    my ($command) = @_;
+    return grep { !( ref($_) eq 'HASH' && $_->{generated} ) }
+      @{ $command->foreign_key_guards };
+}
+
+sub _generated_guards {
+    my ($command) = @_;
+    return if $command->operation !~ /\A(?:insert|upsert)\z/;
+    return grep { ref($_) eq 'HASH' && $_->{generated} }
+      @{ $command->foreign_key_guards };
+}
+
+# Dialect hook: hold off every other write that checks one of these shared keys
+# until this transaction ends. Two rows of one key in two tables are no conflict
+# to the database, so neither write would see the other's uncommitted row.
+sub _lock_shared_keys { return; }
+
+# One name for the key that two tables share, from either of them, and one
+# spelling of a number or a uuid whichever type its column has.
+sub _shared_key_names {
+    my ( $command, @guards ) = @_;
+    my %names;
+    for my $guard ( grep { ref($_) eq 'HASH' && $_->{outside} } @guards ) {
+        my $value = lc( $guard->{value} // '' );
+        $value =~ s/\A\s+|\s+\z//g;
+        $names{ join ' ', sort( $command->relation, $guard->{relation} ), $value } = 1;
+    }
+    my @names = sort keys %names;
+    return @names;
+}
+
+sub _returns_generated_key { return $_[0]->write_capabilities->{returning} }
+
+# The key that the database generated for the row that $command has just
+# inserted, for a dialect whose insert does not return it.
+sub _generated_key {
+    Selecto::Error->throw( 'write_capability_missing',
+        'adapter cannot read the key that it generated for a new row' );
+}
+
+sub _check_generated_key {
+    my ( $self, $command, $key, @guards ) = @_;
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+        'the generated key of a new row is not known',
+        { relation => $command->relation, field => $guards[0]{field} }
+    ) if !defined($key) || ref($key);
+    @guards = map {
+        my %guard = ( %$_, value => $key );
+        delete $guard{generated};
+        \%guard;
+    } @guards;
+    my $held;
+    my $ok = eval {
+        $self->_lock_shared_keys( _shared_key_names( $command, @guards ) );
+        my @params;
+        my $sql = $self->_compile_foreign_key_guards(
+            $command->with_foreign_key_guards( \@guards ), \@params );
+        my $sth = $self->dbh->prepare(
+            $self->_statement_sql("SELECT CASE WHEN $sql THEN 1 ELSE 0 END") )
+          or die _dbi_error( $self->dbh, 'reference check preparation failed' );
+        defined( $self->_execute_statement( $sth, \@params ) )
+          or die _dbi_error( $sth, 'reference check failed' );
+        ($held) = $sth->fetchrow_array;
+        die _dbi_error( $sth, 'reference check fetch failed' ) if $sth->err;
+        $sth->finish;
+        1;
+    };
+    die $self->normalize_error($@) unless $ok;
+    _guarded_cardinality($command) unless $held;
+    return;
+}
+
 # TW-05: one EXISTS per foreign-key guard, ANDed; undef without guards. The
 # parent's columns are qualified by an alias so a column missing from it
 # fails instead of resolving to the written row, and the referenced value and
 # trusted tenants are bound.
 sub _compile_foreign_key_guards {
     my ( $self, $command, $params ) = @_;
-    my @guards = @{ $command->foreign_key_guards };
+    my @guards = _row_guards($command);
     return undef unless @guards;
     my $alias         = $self->_sql_name('selecto_fk_parent');
     my $valid_tenants = sub {
@@ -8367,6 +8470,11 @@ sub _execute_compiled_write_in_transaction {
     local $self->{_selecto_primary_key} =
       $command->metadata->{__selecto_primary_key};
     local $self->{_selecto_write_relation} = $command->relation;
+    my $row_guards = my @row_guards = _row_guards($command);
+    if ( my @names = _shared_key_names( $command, @row_guards ) ) {
+        eval { $self->_lock_shared_keys(@names); 1 }
+          or die $self->normalize_error($@);
+    }
     $self->_check_typed_insert_admission($command);
     my $post_image = _post_image_predicate($command);
     my $insert_guard =
@@ -8385,6 +8493,22 @@ sub _execute_compiled_write_in_transaction {
         $post_image && !$same_statement ? ( force => 1 ) : () );
     $compiled = $self->_compile_write($bounded) if $bounded != $command;
     $command  = $bounded;
+
+    # A generated key comes back with the row, unless the dialect returns none.
+    my $asked     = $compiled->{returning} // [];
+    my @generated = _generated_guards($command);
+    my $returns   = @generated && $self->_returns_generated_key;
+    if ( $returns && !grep { $_ eq $generated[0]{field} } @$asked ) {
+        my $column = $self->_returning_field_sql(
+            Selecto::Identifier::checked( $generated[0]{field} ) );
+        $compiled = {
+            %$compiled,
+            returning => [ @$asked, $generated[0]{field} ],
+            sql       => $compiled->{sql}
+              . ( @$asked ? ', ' : ' RETURNING ' )
+              . $column,
+        };
+    }
     $compiled =
       $self->_with_scope_returning( $compiled, $post_image // $insert_guard )
       if $same_statement;
@@ -8420,10 +8544,10 @@ sub _execute_compiled_write_in_transaction {
                 $self->_check_write_cardinality( $command, 0, $bounds )
                   unless $returned;
                 _guarded_cardinality( $command, 0 )
-                  if !$returned && @{ $command->foreign_key_guards };
+                  if !$returned && $row_guards;
                 Selecto::Error->throw( 'write_returning_missing',
                     'write did not return the requested row' )
-                  if !$returned && !$bounds->{declared};
+                  if !$returned && @$asked && !$bounds->{declared};
                 @values{@wanted} =
                   $self->_decode_returning_values( $sth, @$first )
                   if $returned;
@@ -8439,10 +8563,10 @@ sub _execute_compiled_write_in_transaction {
             # A guarded write that yields no row was refused by its guard.
             $self->_check_write_cardinality( $command, 0, $bounds ) unless @row;
             _guarded_cardinality( $command, 0 )
-              if !@row && @{ $command->foreign_key_guards };
+              if !@row && $row_guards;
             Selecto::Error->throw( 'write_returning_missing',
                 'write did not return the requested row' )
-              if !@row && !$bounds->{declared};
+              if !@row && @$asked && !$bounds->{declared};
             @values{ @{ $compiled->{returning} } } =
               $self->_decode_returning_values( $sth, @row )
               if @row;
@@ -8471,7 +8595,14 @@ sub _execute_compiled_write_in_transaction {
     # Without an expected count, a guarded write that changed nothing is still
     # refused rather than reported as an empty success.
     _guarded_cardinality( $command, $affected )
-      if !$affected && @{ $command->foreign_key_guards };
+      if !$affected && $row_guards;
+    if ( @generated && $affected ) {
+        my $field = $generated[0]{field};
+        $self->_check_generated_key( $command,
+            $returns ? $values{$field} : $self->_generated_key( $command, $field ),
+            @generated );
+        delete $values{$field} unless grep { $_ eq $field } @$asked;
+    }
     return Selecto::Write::Result->new(
         operation     => $command->operation,
         affected_rows => $affected,
@@ -9341,9 +9472,18 @@ sub _compile_period_range {
     }
     local $self->{_selecto_on_raw}        = 1;
     local $self->{_selecto_period_bounds} = 1;
+    my $stored = !$derived && $type eq 'utc_datetime';
     my @sql;
     for my $range (@$ranges) {
         my @parts;
+        if ($stored) {
+            my $text = $self->_stored_period_sql(
+                $self->_compile_expression( $domain, $operand, [] ), $range, $params );
+            if ( defined $text ) {
+                push @sql, $text;
+                next;
+            }
+        }
         for my $index ( 0, 1 ) {
 
             # Compile each occurrence separately: computed operands may bind
@@ -9370,6 +9510,10 @@ sub _compile_period_range {
     }
     return '(' . join( ' OR ', @sql ) . ')';
 }
+
+# Whether a stored utc_datetime column is in a period, for a dialect that cannot
+# compare the column with the bounds as it is.
+sub _stored_period_sql { return undef }
 
 sub _compile_date_shortcut {
     my ( $self, $domain, $expression, $params ) = @_;

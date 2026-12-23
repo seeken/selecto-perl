@@ -81,6 +81,8 @@ for my $backend (qw(postgresql mysql mariadb duckdb sqlite)) {
                 : $field eq 'wall' || $field eq 'legacy' ? ('2026-01-15 00:00:00', '2026-01-16 00:00:00')
                 : ('2026-01-15 07:00:00', '2026-01-16 07:00:00');
             @expected = map { $_ . '+00:00' } @expected if ($field eq 'instant' || $field eq 'computed') && ($backend eq 'postgresql' || $backend eq 'duckdb');
+            # A stored text may have an offset: the days around the period come first.
+            unshift @expected, '2026-01-14', '2026-01-17' if $backend eq 'sqlite' && $field =~ /\A(?:instant|naive_utc)\z/;
             is_deeply $statement->params, \@expected, "$field correct bounds independent of as_of";
         }
         for my $field (qw(instant epoch wall legacy day naive_utc computed)) {
@@ -94,6 +96,50 @@ for my $backend (qw(postgresql mysql mariadb duckdb sqlite)) {
         }
     };
 }
+subtest 'SQLite: a period holds the instants of every stored text' => sub {
+    plan skip_all => 'SQLite unavailable' unless eval 'require DBD::SQLite; 1';
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
+    $dbh->do('CREATE TABLE period_events(id INTEGER PRIMARY KEY, instant TEXT, epoch REAL, wall TEXT, legacy TEXT, day TEXT, naive_utc TEXT)');
+    my $engine = engine('sqlite', $dbh);
+    my $n = 0;
+    my $add = sub { $dbh->do('INSERT INTO period_events(id, instant, naive_utc) VALUES(?,?,?)', undef, ++$n, @_[0, 0]) };
+    # Each instant around the bounds, in many spellings; the first is plain UTC.
+    my %epoch;
+    for my $base (map { epoch($_) } '2026-06-01 00:00:00', '2026-06-10 00:00:00', '2026-06-10 11:00:00', '2026-06-11 00:00:00', '2026-07-01 00:00:00', '2027-01-01 00:00:00') {
+        for my $second (-54000, -3601, -1, 0, 1, 3599, 54000) {
+            for my $hours (0, 14, -14, 5) {
+                for my $form ('%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%dT%H:%M:%S.9996', '%Y-%m-%d %H:%M:%S.000001') {
+                    my $text = DateTime->from_epoch(epoch => $base + $second + 3600 * $hours)->strftime($form);
+                    for my $zone ($hours ? sprintf('%s%02d:00', $hours < 0 ? '-' : '+', abs $hours) : ('', 'Z', '+00:00')) {
+                        $add->($text . $zone);
+                        $epoch{$n} = $base + $second;
+                    }
+                }
+            }
+        }
+    }
+    my $rows = sub { $engine->all($engine->query->select('id')->order_by('id')->as_of('2026-06-10')->where($_[0]))->{rows} };
+    my @period = (['2026', '2026-01-01 00:00:00', '2027-01-01 00:00:00'], ['2026-06', '2026-06-01 00:00:00', '2026-07-01 00:00:00'],
+        ['2026-06-10', '2026-06-10 00:00:00', '2026-06-11 00:00:00'], ['2026-06-10T11', '2026-06-10 11:00:00', '2026-06-10 12:00:00'],
+        ['2026-06-10T10:59', '2026-06-10 10:59:00', '2026-06-10 11:00:00']);
+    for my $case (@period) {
+        my ($value, $start, $next) = ($case->[0], map { epoch($_) } @$case[1, 2]);
+        my ($in, $out) = ([], []);
+        push @{$epoch{$_} >= $start && $epoch{$_} < $next ? $in : $out}, [$_] for 1 .. $n;
+        for my $field (qw(instant naive_utc)) {
+            is_deeply $rows->($x->on($field, $value)), $in, "$field on $value";
+            is_deeply $rows->($x->not($x->on($field, $value))), $out, "$field not on $value";
+        }
+        is_deeply $rows->($x->date_shortcut('instant', $value eq '2026' ? 'this_year' : 'this_month')), $in, "the shortcut of $value"
+          if length $value < 8;
+    }
+    $dbh->do('CREATE INDEX period_instant ON period_events(instant)');
+    for my $value (map { $_->[0] } @period) {
+        my $statement = $engine->compile($engine->query->select('id')->where($x->on('instant', $value)));
+        my $plan = join ' ', map { $_->[3] } @{$dbh->selectall_arrayref('EXPLAIN QUERY PLAN ' . $statement->sql, undef, @{$statement->params})};
+        like $plan, qr/period_instant \(instant>\? AND instant<\?\)/, "$value is found by an index on the column";
+    }
+};
 for my $backend (qw(sqlite duckdb postgresql)) {
     subtest "$backend live memory" => sub {
         my $dbh;

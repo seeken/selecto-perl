@@ -1777,7 +1777,9 @@ DST days have their actual length, a missing hour matches nothing, and a
 repeated hour covers both occurrences. Repeated minutes match both occurrences
 as a union of half-open ranges.
 C<datetime>/C<naive_datetime> compare wall clocks, and C<date> compares dates.
-Stored columns remain unwrapped for index use. C<as_of> does not move the
+Stored columns remain unwrapped for index use. SQLite compares a C<utc_datetime>
+by the instant that its text names, and first by its date, for the index.
+C<as_of> does not move the
 period. The generic C<not> wrapper composes with C<on>.
 
 =head2 date_shortcut

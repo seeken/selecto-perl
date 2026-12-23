@@ -247,7 +247,8 @@ sub preview {
                 _node_id       => $node->{id},
                 _command       => $command,
                 _field_types   => { map { $_ => $child->domain->fields->{$_} } keys %{ $child->domain->fields } },
-                _preview       => $engine->adapter->preview_write($command),
+                _preview       => $engine->adapter->preview_write(
+                    Selecto::SQL::_with_bound_guards( $command, preview => 1 ) ),
             };
         }
     }

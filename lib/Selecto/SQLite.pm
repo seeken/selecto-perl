@@ -1345,15 +1345,36 @@ sub _read_date_sql {
     return 'date(' . $self->placeholder( scalar @$params ) . ')';
 }
 
-sub _epoch_instant_sql    { return _instant_text_sql( $_[1], \&_epoch_text_sql ); }
+sub _epoch_instant_sql    { return $_[0]->_instant_text_sql( $_[1], \&_epoch_text_sql ); }
 sub _duration_instant_sql { return $_[1]; }
-sub _wall_instant_sql     { return _instant_text_sql( $_[1], \&_time_text_sql ); }
-sub _stored_instant_sql   { return _instant_text_sql( $_[1], \&_time_text_sql ); }
-sub _instant_date_sql     { return "DATE($_[1])"; }
+sub _wall_instant_sql     { return $_[0]->_instant_text_sql( $_[1], \&_time_text_sql ); }
+sub _stored_instant_sql   { return $_[0]->_instant_text_sql( $_[1], \&_time_text_sql ); }
+sub _instant_date_sql     { return 'DATE(' . $_[0]->_time_argument( $_[1] ) . ')'; }
 
 sub _text_instant_sql {
     my ( $self, $text ) = @_;
-    return _instant_text_sql( $text->(), \&_time_text_sql );
+    return $self->_instant_text_sql( $text->(), \&_time_text_sql );
+}
+
+# SQLite before 3.49.0 rounds a time to a thousandth of a second as it reads it.
+# From half a thousandth below a second on, that gives the next second or, just
+# before midnight, the same time of the next day.
+sub _rounds_up {
+    my ($self) = @_;
+    return $self->{_sqlite_rounds_up} if defined $self->{_sqlite_rounds_up};
+    local $@;
+    my $version = eval { $self->dbh->{sqlite_version} } // return 0;
+    my ( $major, $minor ) = $version =~ /\A(\d+)\.(\d+)/ or return 0;
+    return $self->{_sqlite_rounds_up} =
+      $major < 3 || ( $major == 3 && $minor < 49 ) ? 1 : 0;
+}
+
+# What a date function of SQLite reads for the time $sql, where it may have a
+# fraction. Later versions read .999 for all that is above it. .998999 and what
+# follows it rounds to that, and this reads $sql once, whatever it is.
+sub _time_argument {
+    my ( $self, $sql ) = @_;
+    return $self->_rounds_up ? "REPLACE($sql, '.999', '.998999')" : $sql;
 }
 
 # An instant is UTC text like '2026-01-13 12:00:00', with its fraction of a
@@ -1386,14 +1407,14 @@ my $PLAIN_NAME   = qr/(?:"[^"]+"|\w+)/;
 # an aggregate). Such a value is repeated, or, with parameters in it, which
 # bind by occurrence, read to the second.
 sub _instant_text_sql {
-    my ( $sql, $text ) = @_;
+    my ( $self, $sql, $text ) = @_;
     return $sql         if $sql =~ $INSTANT_TEXT;
     return $text->($sql) if $sql =~ /\A$PLAIN_NAME(?:\.$PLAIN_NAME)?\z/;
     if ( $sql =~ /\bOVER\b|\b(?:MIN|MAX)\(/ ) {
         return $text->($sql) unless $sql =~ /\?/;
         return $text == \&_epoch_text_sql
           ? "DATETIME($sql, 'unixepoch')"
-          : "DATETIME($sql)";
+          : 'DATETIME(' . $self->_time_argument($sql) . ')';
     }
     return '(SELECT '
       . $text->('__selecto_instant.value')
@@ -1402,11 +1423,13 @@ sub _instant_text_sql {
 
 sub _elapsed_between_sql {
     my ( $self, $start, $end, $divisor ) = @_;
+    $_ = $self->_time_argument($_) for $start, $end;
     return "((julianday($end) - julianday($start)) * (86400.0 / $divisor))";
 }
 
 sub _days_between_sql {
     my ( $self, $start, $end ) = @_;
+    $_ = $self->_time_argument($_) for $start, $end;
     return "CAST(julianday(date($end)) - julianday(date($start)) AS INTEGER)";
 }
 
@@ -1524,12 +1547,43 @@ my %GUARD = (
 sub _seconds_guard {
     my ( $self, $column, $operator, $instant, $values, $params ) = @_;
     return undef unless $GUARD{$operator};
+    return $self->_rounded_guard(@_[ 1 .. 5 ]) if $self->_rounds_up;
     my @bounds = map {
         'DATETIME('
           . $self->_compile_instant_bound( undef, $instant, $_, $params ) . ')'
     } @$values;
     return "DATETIME($column) $GUARD{$operator} $bounds[0]" if @bounds == 1;
     return "DATETIME($column) IN (" . join( ', ', @bounds ) . ')';
+}
+
+# Where SQLite rounds up, such an index has the second of a time, the next one,
+# the same one of the next day or, at the end of the year 9999, none.
+sub _rounded_guard {
+    my ( $self, $column, $operator, $instant, $values, $params ) = @_;
+    my @bounds =
+      map { $self->_compile_instant_bound( undef, $instant, $_, $params ) }
+      @$values;
+    my $later = sub {
+        my ( $bound, $by ) = ( $self->_time_argument( $_[0] ), $_[1] );
+        return "DATETIME($bound, $by)";
+    };
+    my $guard;
+    if ( $operator eq '=' ) {
+        my $rows = join ', ', map { "($_)" } @bounds;
+        my $at   = '__selecto_bound.column1';
+        $guard = 'IN (SELECT COALESCE('
+          . $later->( $at, '__selecto_by.column1' ) . ', '
+          . $later->( $at, "'+0 days'" )
+          . ") FROM (VALUES $rows) AS __selecto_bound"
+          . " CROSS JOIN (VALUES ('+0 days'), ('+1 second'), ('+1 day')) AS __selecto_by)";
+    }
+    elsif ( $operator =~ /\A</ ) {
+        $guard = '<= COALESCE('
+          . $later->( $bounds[0], "'+1 day'" )
+          . ", '9999-12-31 23:59:59')";
+    }
+    else { $guard = '>= DATETIME(' . $self->_time_argument( $bounds[0] ) . ')' }
+    return "(DATETIME($column) $guard OR DATETIME($column) IS NULL)";
 }
 
 sub _stored_text_column {
@@ -1556,6 +1610,35 @@ sub _instant_in_guard {
     my ( $instant, $column ) = $self->_stored_text_column( $domain, $operand )
       or return undef;
     return $self->_seconds_guard( $column, '=', $instant, $values, $params );
+}
+
+# A stored time may have an offset, of less than 15 hours in SQLite, so a period
+# is compared by instant too. That is needed only near its bounds: a text of a
+# date further inside or outside is decided by the text, and an index on the
+# column serves the filter. The bounds have no fraction, so none is read.
+sub _stored_period_sql {
+    my ( $self, $column, $range, $params ) = @_;
+    return undef if $column =~ /\?/;
+    require DateTime;
+    my ( $start, $next ) = map {
+        my %at;
+        @at{qw(year month day hour minute second)} = split /\D/;
+        DateTime->new(%at);
+    } @$range;
+    my $date = sub { $_[0]->clone->add( hours => $_[1] )->ymd };
+    my $between = sub {
+        push @$params, @_[ 1, 2 ];
+        return "$_[0] >= ? AND $_[0] < ?";
+    };
+    my $near = $between->( $column, $date->( $start, -15 ), $date->( $next, 39 ) );
+    my @inside = ( $date->( $start, 39 ), $date->( $next, -15 ) );
+    my $inside = $inside[0] lt $inside[1]
+      ? '(' . $between->( $column, @inside ) . ') OR ' : '';
+    my $instant =
+        "DATETIME(CASE WHEN SUBSTR($column, 20, 1) = '.'"
+      . " THEN SUBSTR($column, 1, 19) || LTRIM(SUBSTR($column, 20), '.0123456789')"
+      . " ELSE $column END)";
+    return "($near AND ($inside(" . $between->( $instant, @$range ) . ')))';
 }
 
 sub _constant_instant_sql {
@@ -1601,7 +1684,7 @@ sub _compile_order_expression {
     my ( $self, $domain, $expression, $params, $direction ) = @_;
     my $sql = $self->SUPER::_compile_order_expression( $domain, $expression,
         $params, $direction );
-    return $sql unless defined $direction;
+    return $sql if !defined($direction) || $self->_rounds_up;
     my ( undef, $column ) = $self->_stored_text_column( $domain, $expression )
       or return $sql;
     return "DATETIME($column) $direction, $sql";
@@ -1779,6 +1862,8 @@ sub _compile_datetime_format {
       if $resolved->{type} eq 'epoch_datetime'
       && $field->kind eq 'field'
       && !defined( $self->{_timezone} );
+    $sql = $self->_time_argument($sql)
+      unless $resolved->{type} eq 'date';
     my $value   = '__selecto_calendar.value';
     my %formats = (
         day           => '%Y-%m-%d',
@@ -1896,7 +1981,8 @@ sub _compile_count_bucket {
 
         # SQL places the clock before the source expression for anonymous binds.
         push @$params, @source_params;
-        $value = "(JULIANDAY($clock, 'start of day') - JULIANDAY(DATE($value)))"
+        $value = "(JULIANDAY($clock, 'start of day') - JULIANDAY("
+          . $self->_instant_date_sql($value) . '))'
           if $mode eq 'elapsed_days';
         push @$params, 0 + $boundary->[1];
         push @predicates,
@@ -1927,6 +2013,8 @@ sub _compile_bucket {
       && $type !~ /(?:date|time)/i;
     my @source_params;
     my $source = $self->_compile_expression( $domain, $field, \@source_params );
+    $source = $self->_time_argument($source)
+      if $kind =~ /\A(?:year_|month_|elapsed_days_|date_relative_)/;
     my $value  = '__selecto_bucket.value';
     my $clock  = $self->_has_read_date ? '__selecto_bucket.clock' : "'now'";
     my $result;

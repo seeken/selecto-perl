@@ -75,6 +75,35 @@ for my $backend (@backends) {
     };
 }
 
+# DuckDB has no ordered collection. A column may be text, or have a type.
+subtest duckdb => sub {
+    plan skip_all => 'DBD::DuckDB is not installed' unless eval { require DBD::DuckDB; 1 };
+    my %own = (doc => 'JSON', docb => 'JSON', attrs => 'STRUCT(a INTEGER[], t VARCHAR)', obj => 'MAP(VARCHAR, INTEGER)', tags => 'VARCHAR[]', codes => 'JSON[]');
+    my %value = (doc => q{'{"a":[1,{"b":null}],"t":"x"}'}, docb => q{'{"a":[1,{"b":null}],"t":"x"}'}, attrs => q{{'a': [1, 2], 't': 'x'}},
+        obj => q{MAP {'k': 1}}, tags => q{['x', '["y"]']}, codes => q{['{"a":1}']});
+    my %own_want = (doc => $object, docb => $object, attrs => {a => [1, 2], t => 'x'}, obj => {k => 1}, tags => ['x', '["y"]'], codes => [{a => 1}]);
+    for my $text (1, 0) {
+        my $dbh = DBI->connect('dbi:DuckDB:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+        $dbh->do($_) for 'CREATE TABLE sm_parents (id integer)', 'INSERT INTO sm_parents VALUES (1), (2)',
+            'CREATE TABLE sm_children (id integer, parent_id integer, label text, ' . join(', ', map { "$_ " . ($text ? 'VARCHAR' : $own{$_}) } @FIELDS) . ')',
+            q{INSERT INTO sm_children VALUES (10, 1, '{"not":"read"}', } . join(', ', map { !$text ? $value{$_} : /tags|codes/ ? q{'["x","y"]'} : q{'{"a":[1,{"b":null}],"t":"x"}'} } @FIELDS) . ')',
+            q{INSERT INTO sm_children VALUES (11, 2, 'null', } . join(', ', ('NULL') x @FIELDS) . ')';
+        my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(duckdb => (dbh => $dbh)));
+        my $cell = sub { $engine->all($engine->query->select($_[0]->as('c'))->where($E->eq(id => $_[1])))->{rows}[0][0] };
+        my $kept = $text ? 'as text' : 'in its own type';
+        my %expected = $text ? %want : %own_want;
+        is_deeply $cell->($E->related_collection('children', ['label', @FIELDS]), 1), [{label => '{"not":"read"}', %expected}], "a collection of values kept $kept";
+        is_deeply $cell->($E->related_collection('children', ['label', @FIELDS]), 2), [{label => 'null', map { ($_ => undef) } @FIELDS}], "of nulls kept $kept";
+        next unless $text;
+        for my $field (@FIELDS) {
+            $dbh->do("UPDATE sm_children SET $field = 'plain words' WHERE id = 11");
+            my $error = eval { $cell->($E->related_collection('children', [$field]), 2); 1 } ? undef : $@;
+            is((blessed($error) && $error->isa('Selecto::Error') ? $error->code : $error // 'none'), 'query_error', "$field: text that is not JSON fails the read");
+            $dbh->do("UPDATE sm_children SET $field = NULL WHERE id = 11");
+        }
+    }
+};
+
 subtest 'compiled SQL' => sub {
     my $sql = sub {
         my ($name, @fields) = @_;

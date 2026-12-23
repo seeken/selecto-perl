@@ -4132,6 +4132,17 @@ sub _locked_write_keys {
     return $keys;
 }
 
+sub _returns_generated_key { return 0 }
+
+sub _generated_key {
+    my ( $self, $command, $key ) = @_;
+    my $value =
+      $self->_inserted_identity( $command, $key )->arguments->[1];
+    return blessed($value) && $value->isa('Selecto::Expression')
+      ? $value->arguments->[0]
+      : $value;
+}
+
 # The inserted row's identity. LAST_INSERT_ID is used only when the server
 # generated the key: the key column is AUTO_INCREMENT and the insert omitted
 # it or assigned NULL/DEFAULT. Any other assigned key must be a literal.

@@ -248,8 +248,9 @@ It holds for a stored or computed field, a `coalesce`, `case` or `cast`, `min` a
 times that are stored in different ways compare as instants. Stored alike they
 compare as they are, and a filter converts its value and not the column, so an
 index on the column serves. On SQLite, where a `utc_datetime` is text, that is an
-index on `DATETIME(column)`. A fraction of a second counts there as well, and is shown
-without trailing zeros.
+index on `DATETIME(column)`, which serves an order too from SQLite 3.49.0 on. Run
+`REINDEX` when SQLite moves from an older version to that or a later one. A fraction of a
+second counts there as well, and is shown without trailing zeros.
 
 A local time that comes twice in autumn is its second pass, in standard time, and
 one that spring skips goes by the offset before the change. Give an offset to say
