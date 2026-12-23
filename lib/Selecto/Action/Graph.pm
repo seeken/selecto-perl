@@ -218,12 +218,8 @@ sub preview {
                 { %{ $command->assignments }, $binding->{field} => $owner } )
               if $command->operation eq 'insert';
         }
-        my $child = ref($engine)->new(
-            domain  => $contexts->{ $node->{id} }{domain},
-            adapter => $engine->adapter,
-            scope   => $engine->scope,
-            limits  => $engine->limits
-        );
+        my $child =
+          $engine->_derive_engine( $contexts->{ $node->{id} }{domain} );
         $owners{ $node->{id} } =
           Selecto::WriteRules->candidate( $child, $command );
         if ( $node->{reference_only} ) {
@@ -237,7 +233,8 @@ sub preview {
             # The host's scope of the command compiles as host identity.
             local $engine->adapter->{_selecto_trusted_predicates} =
               [ Selecto::SQL::_host_scope($command) ];
-            my $statement = $child->compile($query);
+            my $statement = $engine->adapter->_compile_read_anchor( $query,
+                sub { $child->compile( $_[0] ) } );
             push @statements,
               {
                 sql            => $statement->sql,

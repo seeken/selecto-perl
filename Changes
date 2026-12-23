@@ -78,6 +78,42 @@ Revision history for Selecto
       unchanged. So are inserted and assigned values and plain filters with a
       declared storage. docs/migration.md, "Times beside computed values and
       joined queries", has a table and a search for affected queries.
+    - Security, BREAKING: a write keeps every limit of the host in these cases,
+      where one was lost. docs/migration.md, "Every write keeps the limits of
+      its engine", has each with a before and after.
+        - Selecto::Write::Multi->run holds each operation to what the engine's
+          domain requires. It took only the engine's tenant, and an operation
+          could leave out the tenant column by bringing a domain without it.
+        - A command compiled from an operation with with_tenant is refused
+          with missing_tenant_scope by an engine that lacks the tenant, and
+          with tenant_mismatch by one of another tenant. It ran on the rows of
+          every tenant.
+        - A command guarded by a query of an engine with a tenant, on a domain
+          without a tenant column, is refused with missing_tenant_scope
+          outside a graph too, unless the engine has that tenant.
+        - A tenant condition in required_filters, or of a guarding query, holds
+          for the row after a portable update too, not only before it.
+        - A primary key that is also the key of an association counts as a
+          reference: under a tenant it is refused with cardinality_mismatch
+          where a row of another tenant has it. That no row has it is fine.
+          For tables keyed by tenant and id, write source_scope_key and
+          target_scope_key with the tenant columns in the association.
+        - Names in a command's metadata that Selecto uses itself
+          (portable_foreign_key_guards and __selecto_...) have no effect.
+        - On PostgreSQL 17 and later, child rows that one MERGE writes are
+          checked as stored. A trigger could move them to another tenant.
+          The error for a missing row no longer counts the rows that were
+          found, and names the node.
+        - A graph parent that is only read stays locked until its children are
+          written, on PostgreSQL, MySQL and MariaDB. Another session could
+          move it to another tenant in between.
+    - Security: under rules that read the stored row, a change of a child row
+      of another parent or tenant was refused with cardinality_mismatch, and of
+      a missing one with ambiguous_candidate_identity. Both now give the
+      second, and the other tenant's row is not looked up. Below a row
+      that the graph adds, a change of a stored row is always answered as
+      one of a missing row: its key may be that of another tenant's row,
+      whose children were looked up before.
     - BREAKING: inside a query limited to a tenant, a query nested on a domain
       with a tenant_field is no longer given that tenant. It must name the
       tenant itself, or it is refused with missing_tenant_scope before any

@@ -225,18 +225,16 @@ sub _run {
     my $compiled   = $self->compile(%context_options);
     my $target     = $engine->with_write_context( $compiled->{context} );
     my $operations = $self->operations;
+    my $commands   = $compiled->{command}->commands;
     my @engines    = map {
-        my $state  = Selecto::Write::Operation::snapshot( $_->[1] );
+        my $state =
+          Selecto::Write::Operation::snapshot( $operations->[$_][1] );
         my $domain = $state->{domain};
         $domain->{name} //= $domain->{source}{source_table}
           // $domain->{source}{table};
-        Selecto::Engine->new(
-            domain        => Selecto::Domain->parse($domain),
-            adapter       => $target->adapter,
-            limits        => $target->limits,
-            write_context => $target->write_context
-        );
-    } @$operations;
+        $target->_member_engine( Selecto::Domain->parse($domain),
+            $commands->[$_] );
+    } 0 .. $#$operations;
     my $results =
       $target->execute_batch( $compiled->{command}, engines => \@engines );
     my $actual = ref($results) eq 'ARRAY' ? scalar(@$results) : 'invalid';
@@ -275,8 +273,30 @@ names, conflicting contexts and malformed adapter results are typed failures.
 No prefix of a partially compiled batch is dispatched.
 
 Nested graph members fail closed at the Command-only native batch boundary.
-Each member's complete domain is configured independently against the same
-adapter, limits and trusted context. Native engine checks remain authoritative
-for every member; compilation alone grants no execution authority.
+Each member runs under its own domain with the adapter, limits, tenant and
+trusted context of C<$engine>. Native engine checks remain authoritative for
+every member; compilation alone grants no execution authority.
+
+What the domain of C<$engine> requires holds for the members too:
+
+=over 4
+
+=item *
+
+A member on the same relation is held to the required predicate of
+C<$engine>'s domain. Its own domain must declare the same tenant column and
+C<owner> field, or it is refused (C<missing_tenant_scope>,
+C<host_bound_field>).
+
+=item *
+
+For a member on another relation, a condition on the tenant column holds for
+the column of that name, or for the C<tenant_field> of the member's domain. Any
+other required condition is refused (C<query_rule_unsupported_field>) unless the
+member's domain requires the same one.
+
+=back
+
+As on every engine, an upsert is refused under a required predicate.
 
 =cut

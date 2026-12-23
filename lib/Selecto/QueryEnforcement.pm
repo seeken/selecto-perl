@@ -246,15 +246,23 @@ sub and_also {
       if grep { ( $self->{$_} // '' ) ne ( $other->{$_} // '' ) }
       qw(domain_name root_relation primary_key domain_fingerprint);
 
+    my ( $tenant, $another ) =
+      grep { defined } map { $_->{unplaced_tenant} } $self, $other;
+    Selecto::Error->throw( 'tenant_mismatch',
+        'two queries that guard one write belong to different tenants',
+        { relation => $self->{root_relation} } )
+      if defined($another) && "$tenant" ne "$another";
+
     # One filter may be the host's in one of them, and then compares exactly.
     my ( $mine, $theirs ) =
       map { predicate_fingerprint_value( $_->host_predicate ) } $self, $other;
     return $self
       if $self->predicate_fingerprint eq $other->predicate_fingerprint
-      && $mine eq $theirs;
+      && $mine eq $theirs
+      && ( defined( $self->{unplaced_tenant} ) || !defined $tenant );
     return ref($self)->new(
         %$self,
-        unplaced_tenant => $self->{unplaced_tenant} // $other->{unplaced_tenant},
+        unplaced_tenant => $tenant,
         ( map { ( $_ => combine( $self->{$_}, $other->{$_} ) ) }
               qw(predicate query_predicate) ),
         ( map { ( $_ => [ @{ $self->{$_} }, @{ $other->{$_} } ] ) }

@@ -4493,9 +4493,10 @@ An update item changes nothing, or a delete item has other fields.
 
 =back
 
-A child row of another parent or tenant, or one that does not exist, refuses
-the whole request with C<cardinality_mismatch> or
-C<ambiguous_candidate_identity> (HTTP 422), and nothing is written. The final
+A child row of another parent or tenant refuses the whole request as one that
+does not exist does, with the same code, message and details, and nothing is
+written: C<ambiguous_candidate_identity> where the relationship or the child has
+rules that read the stored row, else C<cardinality_mismatch> (HTTP 422). The final
 collection must satisfy C<min_items>, C<max_items> and C<unique_by>.
 
 On PostgreSQL 17 and later two or more child changes of one relationship run

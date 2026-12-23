@@ -546,6 +546,10 @@ t/domain_names_guard.t
 t/lib/TestDomainGuard.pm
 lib/Selecto/RowRevision.pm
 lib/Selecto/Write/HostFields.pm
+lib/Selecto/Write/Compiled.pm
+t/graph_limits_live.t
+t/graph_depth_answers.t
+t/write_limits_kept.t
 t/saved_views_governance.t
 t/saved_views_timestamps.t
 t/lib/TestSavedViews.pm

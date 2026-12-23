@@ -296,14 +296,17 @@ sub _check_storage {
     return \%types;
 }
 
+# $added says that the row's parent in a graph counts as new. Its key may still
+# be that of a row which the host's limits hide, so nothing stored below it is
+# looked for: the answer would tell of that row. The write of the parent fails.
 sub candidate {
-    my ( $class, $engine, $command, $graph_child ) = @_;
+    my ( $class, $engine, $command, $graph_child, $added ) = @_;
     my $values = {};
     my $stored = 0;
     if ( $command->operation eq 'update' || $command->operation eq 'delete' ) {
         _pending('protected scalar candidates require exactly one row')
           unless ( $command->expected_count // 0 ) == 1;
-        my $rows = $class->rows(
+        my $rows = $added ? [] : $class->rows(
             $engine,
             _predicate($command),
             1,
@@ -311,8 +314,9 @@ sub candidate {
             trusted => [ Selecto::SQL::_host_scope($command) ]
         );
         if (!@$rows && $graph_child) {
-            # Diagnose a missing primary identity without replaying a write-once
-            # guard or hydrating another owner's candidate values.
+            # Tell a row that is not there from one that a write-once guard
+            # refuses. The row is looked for within the parent and the limits of
+            # the host only: what they leave out is not there, whoever owns it.
             my $primary=$engine->domain->primary_key;
             my @keys=ref($primary) eq 'ARRAY' ? @$primary : ($primary);
             my %keys=map { $_=>1 } @keys;
@@ -327,10 +331,11 @@ sub candidate {
                 $identity{$field->arguments->[0]}=$term;
             }
             if (@keys && keys(%identity)==@keys) {
-                my $physical=$engine->all(Selecto::Query->new->select(@keys)
-                    ->where(Selecto::Expression->all(map {$identity{$_}} @keys))->limit(2))->{rows};
+                my $limit=$command->_with(predicate=>Selecto::Expression->all(map {$identity{$_}} @keys));
+                my $within=$added ? [] : $class->rows($engine,_predicate($limit),1,raw=>1,
+                    trusted=>[Selecto::SQL::_host_scope($limit)]);
                 Selecto::Error->throw('ambiguous_candidate_identity',
-                    'child delta identity does not resolve a stored candidate') unless @$physical;
+                    'child delta identity does not resolve a stored candidate') unless @$within;
             }
         }
         Selecto::Error->throw( 'cardinality_mismatch',
@@ -353,9 +358,9 @@ sub candidate {
         }
         my $identity = Selecto::QueryEnforcement::combine(@terms);
         my $scope = _predicate($command);
-        my $all = $class->rows($engine, $identity, 1, raw=>1, trusted=>[$identity]);
+        my $all = $added ? [] : $class->rows($engine, $identity, 1, raw=>1, trusted=>[$identity]);
         my $predicate = Selecto::QueryEnforcement::combine($scope, @terms);
-        my $rows = $class->rows($engine, $predicate, 1, raw=>1, trusted=>[$predicate]);
+        my $rows = $added ? [] : $class->rows($engine, $predicate, 1, raw=>1, trusted=>[$predicate]);
         Selecto::Error->throw('cardinality_mismatch', 'upsert conflict is outside its governed scope')
             if @$all && !@$rows;
         $stored = @$rows ? 1 : 0;
@@ -1023,7 +1028,7 @@ sub _admit_graph {
       for @{ $graph->owned_sets };
     my $walk;
     $walk = sub {
-        my ( $id, $owner ) = @_;
+        my ( $id, $owner, $added ) = @_;
         my $node    = $nodes{$id};
         my $command = $node->{command};
         my $candidate_scope;
@@ -1091,7 +1096,7 @@ sub _admit_graph {
             # Only this owner-scoped conflict key establishes an insert candidate.
             $candidate_command=$command->_with(operation=>'insert');
         }
-        my ($candidate, $stored) = $class->candidate( $engine, $candidate_command, scalar @{$node->{bindings}} );
+        my ($candidate, $stored) = $class->candidate( $engine, $candidate_command, scalar @{$node->{bindings}}, $added );
         my $relationships = $contexts->{$id}{relationships} // {};
         my %names         = map { ( $_ => 1 ) } keys %{ $children{$id} // {} },
           keys %{ $sets{$id} // {} };
@@ -1160,7 +1165,7 @@ sub _admit_graph {
               } @$identity;
             my ( @kept, %touched );
             for my $child_id ( @{ $children{$id}{$name} // [] } ) {
-                my $child_values  = $walk->( $child_id, $owner_value );
+                my $child_values  = $walk->( $child_id, $owner_value, !$stored );
                 my $child_command = $nodes{$child_id}{command};
                 my $has_identity = !grep { !exists($child_values->{$_}) || !defined($child_values->{$_}) } @$identity;
                 my $key = $has_identity ? _key($domain, $identity, $child_values) : undef;

@@ -347,8 +347,14 @@ sub and_also {
     _fail( 'query_source_mismatch',
         'two queries that guard one write must read one source' )
       if $sources[0] ne $sources[1];
+    my ( $tenant, $another ) =
+      grep { defined } map { $_->{unplaced_tenant} } $first, $second;
+    _fail( 'tenant_mismatch',
+        'two queries that guard one write belong to different tenants' )
+      if defined($another) && "$tenant" ne "$another";
     return {
         %$first,
+        ( defined($tenant) ? ( unplaced_tenant => $tenant ) : () ),
         ( map { ( $_ => [ @{ $first->{$_} }, @{ $second->{$_} } ] ) }
               qw(filters host) ),
         fields   => [ map { @{ $_->{fields} // [] } } $first, $second ],
@@ -435,7 +441,15 @@ sub _capture {
                 )
             ),
             storage_backend => $engine->adapter->name,
-            source          => {
+
+            # The tenant of the engine, where no filter says it.
+            (
+                defined( $domain->tenant_field )
+                  || !defined( $engine->{scope}{tenant} )
+                ? ()
+                : ( unplaced_tenant => $engine->{scope}{tenant} )
+            ),
+            source => {
                 domain_name => $domain->name,
                 relation    => $domain->table,
                 primary_key => $domain->primary_key,

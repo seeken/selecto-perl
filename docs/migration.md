@@ -728,6 +728,106 @@ find rows that a graph changed wrongly, use the statement in the section above: 
 below a parent of another tenant. Children that an owned set deleted can only be found in
 an audit trail or a backup.
 
+## Every write keeps the limits of its engine
+
+Breaking in 0.6.0. Each of these writes lost a limit of the host. In the examples the engine
+is made for tenant 7, by its `scope` or by a required predicate, and row 2 is tenant 8's.
+
+### Operations in one run
+
+`Selecto::Write::Multi->run` took the tenant of the engine and not what its domain requires.
+
+```perl
+my $engine = Selecto::Engine->new(domain => $orders->with_required_predicate($tenant_is_7),
+    adapter => $adapter);
+Selecto::Write::Multi->new
+    ->append(close => Selecto::Write::Operation->new($contract)
+        ->update({status => 'closed'})->filter(['id', 2]))
+    ->run($engine, storage_backend => 'postgresql');
+# before: tenant 8's order is closed
+# after:  cardinality_mismatch
+```
+
+| An operation | Now |
+| --- | --- |
+| on a row that the required predicate leaves out | `cardinality_mismatch` |
+| that moves its row to another tenant | `tenant_mismatch` |
+| that inserts a row the predicate leaves out | `query_rule_violation` |
+| an upsert under a required predicate | `query_enforcement_unsupported_operation`, as on the engine |
+| whose domain leaves out the engine's tenant column or `owner` field | `missing_tenant_scope`, `host_bound_field` |
+| on another relation, which has no field for a required condition | `query_rule_unsupported_field` |
+
+For the last two, declare the same tenant column and `owner` field in the operation's domain,
+or run the operation on an engine that is made for its relation.
+
+### A compiled operation with a tenant
+
+```perl
+my $compiled = Selecto::Write::Operation->new($contract)->with_tenant(7)
+    ->delete->filter(['id', 2])->compile(storage_backend => 'postgresql');
+# before: tenant 8's order is deleted
+$engine_without_tenant->execute_write($compiled->{command});
+# after: missing_tenant_scope. Give the engine the context that belongs to the command
+$engine_without_tenant->with_write_context($compiled->{context})
+    ->execute_write($compiled->{command});
+```
+
+An engine with another tenant refuses it with `tenant_mismatch`.
+
+### A guarding query from an engine with a tenant
+
+Where the written domain declares no tenant column, the tenant of the guarding query was
+dropped. It is now `missing_tenant_scope`. Declare the `tenant_field` of the domain.
+
+### A key that two relations share
+
+A profile that has the `id` of its user names that user by its own key. Under a tenant, an
+insert, an upsert or a new key is refused with `cardinality_mismatch` where the user with
+that key belongs to another tenant. A key that no user has is accepted: the association does
+not say that there must be one.
+
+```perl
+my $profile = Selecto::Write::Command->new(operation => 'insert', relation => 'profiles',
+    assignments => {id => 2, bio => 'new'});
+$tenant7->execute_write($profile);
+# before: a profile of tenant 7 on tenant 8's user
+# after:  cardinality_mismatch
+```
+
+If two relations use the same numbers for different things, their association is wrong: remove
+it. A key that the database generates is not checked.
+
+If both tables are keyed by tenant and id, user 5 of tenant 7 and profile 5 of tenant 8 have
+nothing to do with each other. Say so with the scope keys of the association, and the check is
+not made:
+
+```perl
+associations => {user => {queryable => 'user', owner_key => 'id', related_key => 'id',
+    source_scope_key => 'tenant_id', target_scope_key => 'tenant_id'}},
+```
+
+`source_scope_key` is a tenant column of the domain and `target_scope_key` the `tenant_field` of
+the other relation. Selecto infers this pair for reads where it is left out, but not that the
+key is per tenant. Find the rows that share a key across tenants:
+
+```sql
+SELECT p.id, p.tenant_id, u.tenant_id AS user_tenant
+  FROM profiles p JOIN users u ON u.id = p.id
+ WHERE u.tenant_id <> p.tenant_id;
+```
+
+### Conditions on the tenant
+
+A tenant condition in the `required_filters` of a write context, or in the limits of a guarding
+query, chose the rows of a compiled update and said nothing of them afterwards. An update that
+takes a row out of it is now refused with `query_rule_violation`.
+
+### Rights on a parent that is only read
+
+A graph that changes only children now locks the parent row with `FOR SHARE`. PostgreSQL
+allows that to a role that may update at least one column of the parent's table. MySQL and
+MariaDB use `LOCK IN SHARE MODE`. Two graphs under one parent do not wait for each other.
+
 ## References lie within the limits of the host
 
 Breaking in 0.6.0. An order may name a contact only if the host lets this write have the

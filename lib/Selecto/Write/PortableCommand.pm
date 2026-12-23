@@ -18,7 +18,9 @@ use Selecto::Limits                  ();
 use Selecto::Domain::QueryContract   ();
 use Selecto::Domain::WriteContract   ();
 use Selecto::Expression              ();
+use Selecto::SQL                     ();
 use Selecto::Write                   ();
+use Selecto::Write::Compiled         ();
 use Selecto::Write::Operation        ();
 use Selecto::Write::Policy           ();
 use Selecto::Write::ConflictTarget   ();
@@ -934,12 +936,11 @@ sub _compile_flat {
           unless defined $predicate;
     }
     my %metadata = (
-        expected_cardinality        => $cardinality,
-        returning                   => $returning,
-        portable_foreign_key_guards => 1,
-        required_capabilities       => [$type],
-        domain_fingerprint          => $contract->{fingerprint},
-        field_types                 => {
+        expected_cardinality  => $cardinality,
+        returning             => $returning,
+        required_capabilities => [$type],
+        domain_fingerprint    => $contract->{fingerprint},
+        field_types           => {
             map { $_ => $contract->{source}{columns}{$_}{type} }
               keys %{ $contract->{source}{columns} // {} }
         },
@@ -1029,6 +1030,20 @@ sub _compile_flat {
         expected_count     => undef,
         metadata           => \%metadata,
         foreign_key_guards => $guards
+    );
+
+    # The engine that runs the command must know the tenant that it was compiled
+    # for, and which of its conditions an update may leave.
+    my $guarding = ( $state->{query_enforcement} // {} )->{unplaced_tenant};
+    _fail( 'tenant_mismatch',
+        'the guarding query belongs to another tenant than the write', {} )
+      if defined($guarding) && defined($tenant) && "$guarding" ne "$tenant";
+    Selecto::Write::Compiled->record(
+        $command,
+        tenant  => $tenant // $guarding,
+        filters => [
+            Selecto::SQL::_top_conjuncts( $command->scope_predicate )
+        ]
     );
     $command =
       Selecto::Write::HostFields->apply( $command, $contract, $context )

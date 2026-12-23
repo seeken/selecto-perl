@@ -1618,6 +1618,11 @@ sub _date_trunc_instant_sql {
       "DATE_TRUNC('$unit', $sql, " . $self->placeholder( scalar @$params ) . ')';
 }
 
+sub _compile_read_anchor {
+    my ( $self, $query, $compile ) = @_;
+    return $compile->( $query->for_share );
+}
+
 sub _compile_row_lock {
     my ( $self, $mode ) = @_;
     Selecto::Error->throw( 'invalid_query', 'unsupported row lock mode' )

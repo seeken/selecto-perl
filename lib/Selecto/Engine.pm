@@ -2014,15 +2014,95 @@ sub evaluate_host_candidate {
 # trusted tenant and the domain's required predicate, then validate against
 # the domain contract.
 # The bound scope an update's post-image must stay in (TW-09): the engine
-# tenant's conditions and a host scope predicate. A portable command's scope
-# predicate carries its context-required and captured query predicates,
-# which bound the pre-image only, so only the tenant conditions apply there.
+# tenant's conditions, a host scope predicate and what the host requires of a
+# tenant column, of the domain ($required) or of this command. The scope of a
+# compiled portable command also carries its context-required and captured
+# query predicates. These bound the pre-image only, apart from their tenant
+# conditions; what the host added to the scope after compilation ($added)
+# bounds both.
 sub _post_image_scope {
-    my ( $command, @tenant ) = @_;
-    my $portable =
-      ( $command->metadata->{portable_foreign_key_guards} // 0 ) ? 1 : 0;
+    my ( $self, $command, $required, $added ) = @_;
+    my $compiled = Selecto::Write::Compiled->of($command);
+    my @scope    = $compiled ? @$added : $command->scope_predicate;
+    my $limit =
+      $compiled
+      ? _command_limit($command)
+      : Selecto::QueryEnforcement::combine(
+        @{ ( $command->query_enforcement // {} )->{read_limits} // [] } );
+    my @bounds = (
+        @scope,
+        $self->_write_tenant_conditions,
+        _required_tenant_pins( $self->{domain}, $required )
+    );
+    my %seen =
+      map { ( refaddr($_) => 1 ) } Selecto::SQL::_top_conjuncts(@bounds);
     return Selecto::QueryEnforcement::combine(
-        ( $portable ? () : $command->scope_predicate ), @tenant );
+        @bounds,
+        grep { !$seen{ refaddr($_) } }
+          _required_tenant_pins( $self->{domain}, $limit )
+    );
+}
+
+# The conditions that the host added to the scope of a compiled command.
+sub _added_scope {
+    my ( $self, $command ) = @_;
+    my $compiled = Selecto::Write::Compiled->of($command) or return [];
+    my %own = map { ( refaddr($_) => 1 ) } @{ $compiled->{filters} };
+    return [
+        map {
+            $command->operation eq 'update'
+              ? Selecto::QueryEnforcement::filter_as_read( $self->{domain},
+                $self->{adapter}, $_ )
+              : $_
+          }
+          grep { !$own{ refaddr($_) } }
+          Selecto::SQL::_top_conjuncts( $command->scope_predicate )
+    ];
+}
+
+# $command without the metadata keys that only governance sets. A caller's copy
+# of one says nothing.
+sub _without_governed_metadata {
+    my ($command) = @_;
+    return $command unless grep { /\A__selecto_/ } keys %{ $command->{metadata} };
+    my $metadata = $command->metadata;
+    delete @{$metadata}{ grep { /\A__selecto_/ } keys %$metadata };
+    return $command->with_metadata($metadata);
+}
+
+# A command compiled for a tenant runs only where something holds it to that
+# tenant: the tenant of the engine, or a limit of the host ($required) that
+# names exactly this one. The command cannot say it alone when its domain has no
+# writes.scope.tenant.
+sub _require_compiled_tenant {
+    my ( $self, $command, $required, %where ) = @_;
+    my $compiled = Selecto::Write::Compiled->of($command) or return;
+    my $tenant   = $compiled->{tenant} // return;
+    my $domain   = $self->{domain};
+    %where = ( relation => $command->relation, %where );
+    my @held = defined( $self->{scope}{tenant} )
+      ? [ $self->{scope}{tenant} ]
+      : grep { defined } map {
+        _pin_set(
+            Selecto::QueryEnforcement::combine(
+                $required, _command_limit($command)
+            ),
+            $_
+        )
+      } $domain->tenant_field // @{
+        _root_tenant_fields( undef, $domain->_write_tenant_scope_view )
+      };
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        'the command was compiled for a tenant, and this engine has none: run'
+          . ' it on an engine with that tenant, or with the context that'
+          . ' compile returned',
+        \%where
+    ) unless @held && @{ $held[0] } == 1;
+    Selecto::Error->throw( 'tenant_mismatch',
+        'the command was compiled for another tenant', \%where )
+      if "$held[0][0]" ne "$tenant";
+    return;
 }
 
 # The tenant-pin rule (TW-09, bound tenant-like scope): a host required
@@ -2120,6 +2200,9 @@ sub _governed_write {
     ) unless $command->relation eq $self->{domain}->table;
     Selecto::Write::PortableCommand->_require_protected_upsert_host( $command,
         $self );
+    $command = _without_governed_metadata($command);
+    $self->_require_guard_tenant( $command, %details );
+    my $added = $self->_added_scope($command);
     require Selecto::Write::HostFields;
     $command = Selecto::Write::HostFields->apply(
         $command,
@@ -2138,6 +2221,7 @@ sub _governed_write {
     # A graph child is checked once the limits of its root are in place too.
     $self->_require_write_tenant( $command, $required, %details )
       unless $self->{_graph_root};
+    $self->_require_compiled_tenant( $command, $required, %details );
     $trusted = [
         Selecto::Write::Policy::_trusted_fields($trusted),
         keys %{ $writes->{host_bound_fields} // {} }
@@ -2146,12 +2230,9 @@ sub _governed_write {
     # The engine tenant, writes.scope and the host's scope predicate bound
     # the rows an update leaves behind too (TW-09: bound tenant-like scope);
     # the required predicate and query enforcement bound its pre-image only,
-    # except for its conjuncts that pin the declared tenant field.
-    my $post_image_scope = _post_image_scope(
-        $command,
-        $self->_write_tenant_conditions,
-        _required_tenant_pins( $self->{domain}, $required )
-    );
+    # except for their conjuncts that pin the declared tenant field.
+    my $post_image_scope =
+      $self->_post_image_scope( $command, $required, $added );
 
     # The required predicate is host-authored, so it joins the scope after
     # writes.scope.tenant has checked the caller's own tenant references;
@@ -2287,15 +2368,20 @@ sub required_write_guard {
 sub _host_required_predicate {
     my ($self) = @_;
 
+    # A batch member is held to the domain of the engine that runs the batch too.
+    my $required = $self->{domain}->required_predicate;
+    $required =
+      Selecto::QueryEnforcement::combine( $required, $self->{_host_limit} )
+      if $self->{_host_limit};
+
     # resolve() omits required_filters when none were supplied. The domain
     # and context are already admitted; no filter means nothing to lower.
-    return $self->{domain}->required_predicate
-      unless exists $self->{write_context}{required_filters};
+    return $required unless exists $self->{write_context}{required_filters};
     my $contract = $self->{domain}->_contract_view // {};
     my $source   = $contract->{source}
       // { fields => [ sort keys %{ $self->{domain}->fields } ] };
     return Selecto::QueryEnforcement::combine(
-        $self->{domain}->required_predicate,
+        $required,
         Selecto::Write::Context->required_predicate(
             { source => $source },
             $self->{write_context}
@@ -2655,18 +2741,176 @@ sub _literal_value {
     return $value->kind eq 'literal' ? $value->arguments->[0] : undef;
 }
 
+# An engine for another domain that keeps what the host gave this one: the
+# adapter, the trusted tenant and context, the write policy and the limits. Every
+# engine that this library makes from an engine is made here. What the host
+# requires in this engine's own domain is not part of it: _graph_engine and
+# _member_engine say how that reaches the other domain.
+sub _derive_engine {
+    my ( $self, $domain, $class ) = @_;
+    return ( $class // ref($self) )->new(
+        domain => $domain,
+        map { ( $_ => $self->{$_} ) }
+          qw(adapter scope write_context write_policy limits)
+    );
+}
+
+# An engine for one command of a batch, whose domain is not this engine's. It
+# keeps this engine's limits, and what the host requires in the domain of this
+# engine holds for the command too, or the command is refused.
+sub _member_engine {
+    my ( $self, $domain, $command ) = @_;
+    my $engine = $self->_derive_engine( $domain, __PACKAGE__ );
+    my $host   = $self->{domain};
+    my $same   = $domain->table eq $host->table;
+    $self->_refuse_readonly_source($command) if $same;
+    $self->_require_write_tenant( $command, $host->required_predicate );
+    my @limits =
+        $same
+      ? $self->_same_relation_limits($engine)
+      : $self->_other_relation_limits($engine);
+    $engine->{_host_limit} = Selecto::QueryEnforcement::combine(@limits)
+      if @limits;
+    return $engine;
+}
+
+# The required conditions of this engine's domain that $engine's own domain does
+# not have.
+sub _missing_requirements {
+    my ( $self, $engine ) = @_;
+    my $print = \&Selecto::QueryEnforcement::predicate_fingerprint_value;
+    my %own   = map { ( $print->($_) => 1 ) }
+      _conjuncts( $engine->{domain}->required_predicate );
+    return grep { !$own{ $print->($_) } }
+      _conjuncts( $self->{domain}->required_predicate );
+}
+
+# For a member on this engine's relation: the same conditions, on the same
+# columns. The member's domain must know the tenant and owner columns as such,
+# or a row could leave them.
+sub _same_relation_limits {
+    my ( $self, $engine ) = @_;
+    my ( $host, $domain ) = ( $self->{domain}, $engine->{domain} );
+    my @required = _conjuncts( $host->required_predicate );
+    my %limited  = map { ( $_ => 1 ) }
+      map { Selecto::Expression->field_references($_) } @required;
+    my %member = map { ( $_ => 1 ) } @{
+        _root_tenant_fields( $domain->tenant_field,
+            $domain->_write_tenant_scope_view )
+    };
+    my $bound = defined( $self->{scope}{tenant} ) ? $self->_write_tenant_column : undef;
+    for my $field (
+        @{
+            _root_tenant_fields( $host->tenant_field,
+                $host->_write_tenant_scope_view )
+        }
+      )
+    {
+        my $binds = defined($bound) && $field eq $bound;
+        next unless $binds || $limited{$field};
+        Selecto::Error->throw(
+            'missing_tenant_scope',
+            "the engine limits its writes to a tenant by $field, which the domain"
+              . ' of this operation does not declare as its tenant column',
+            { relation => $domain->table, field => $field }
+          )
+          unless $member{$field}
+          && ( !$binds || ( $engine->_write_tenant_column // '' ) eq $field );
+    }
+    my ( $ours, $theirs ) =
+      map { $_->_writes_view->{host_bound_fields} // {} } $host, $domain;
+    for my $field ( sort keys %$ours ) {
+        next unless ( $ours->{$field}{mode} // '' ) eq 'owner';
+        Selecto::Error->throw(
+            'host_bound_field',
+            'the engine limits its writes to an owner that the domain of this'
+              . ' operation does not declare',
+            { relation => $domain->table, field => $field }
+        ) unless _same_data( $ours->{$field}, $theirs->{$field} );
+    }
+    for my $field ( grep { !/\./ } sort keys %limited ) {
+        _refuse_requirement( $host, $domain, $field )
+          unless exists $domain->fields->{$field};
+        Selecto::QueryEnforcement::require_definition( $field,
+            map { $_->_field_metadata_view($field) } $host, $domain );
+    }
+    return $self->_missing_requirements($engine);
+}
+
+# For a member on another relation: a condition on a tenant column of this
+# engine's domain holds for the column of that name, or for the one that the
+# member's domain declares as its tenant_field, where it has none. A condition on
+# any other column says nothing of the other relation's rows.
+sub _other_relation_limits {
+    my ( $self, $engine ) = @_;
+    my ( $host, $domain ) = ( $self->{domain}, $engine->{domain} );
+    my %tenant = map { ( $_ => 1 ) } @{
+        _root_tenant_fields( $host->tenant_field,
+            $host->_write_tenant_scope_view )
+    };
+    my %member = map { ( $_ => 1 ) } @{
+        _root_tenant_fields( $domain->tenant_field,
+            $domain->_write_tenant_scope_view )
+    };
+    my $tenant = $self->{scope}{tenant};
+    my @limits;
+    for my $condition ( $self->_missing_requirements($engine) ) {
+        my @fields = Selecto::Expression->field_references($condition);
+        _refuse_requirement( $host, $domain, '' ) unless @fields;
+        for my $field (@fields) {
+            _refuse_requirement( $host, $domain, $field ) unless $tenant{$field};
+        }
+        my $field  = $fields[0];
+        my $column = $domain->tenant_field // '';
+        if ( !grep { !$member{$_} } @fields ) { $column = $field }
+        else {
+            # One list of tenants can be asked of a column of another name.
+            _refuse_requirement( $host, $domain, $field )
+              unless length($column)
+              && $field eq ( $host->tenant_field // '' )
+              && !exists $domain->fields->{$field}
+              && $condition->kind =~ /\A(?:eq|in)\z/
+              && _is_tenant_comparison( $condition, $field );
+            $condition =
+              Selecto::Expression->in( $column, _pin_set( $condition, $field ) );
+        }
+
+        # The tenant of the engine already holds the member to one of them.
+        next
+          if defined($tenant)
+          && $column eq ( $engine->_write_tenant_column // '' )
+          && grep { "$_" eq "$tenant" } @{ _pin_set( $condition, $column ) // [] };
+        push @limits, $condition;
+    }
+    return @limits;
+}
+
+sub _refuse_requirement {
+    my ( $host, $domain, $field ) = @_;
+    Selecto::Error->throw(
+        'query_rule_unsupported_field',
+        "the engine's domain requires a condition on $field that cannot be asked"
+          . ' of the relation of this operation: require it in the domain of the'
+          . ' operation too, or run the operation on an engine of its own',
+        {
+            relation => $domain->table,
+            required => $host->table,
+            field    => $field
+        }
+    );
+}
+
+sub _same_data {
+    return $_JSON_CANONICAL->encode( [ $_[0] ] ) eq
+      $_JSON_CANONICAL->encode( [ $_[1] ] );
+}
+
 # An engine for a graph child or owned-sync relation of this engine's graph,
 # carrying the root's tenant columns so the child binds only the columns
 # that pair with them.
 sub _graph_engine {
     my ( $self, $domain ) = @_;
-    my $engine = ref($self)->new(
-        domain        => $domain,
-        adapter       => $self->{adapter},
-        scope         => $self->{scope},
-        write_context => $self->{write_context},
-        limits        => $self->{limits}
-    );
+    my $engine = $self->_derive_engine($domain);
     $engine->{_graph_root} = $self->{_graph_root} // do {
         my $rules    = $self->_write_tenant_rules;
         my $required = $self->_graph_required_predicate;
@@ -2925,19 +3169,19 @@ sub _command_limit {
 }
 
 # The tenant of the engine that a guarding query came from limits no column of
-# a root without a tenant_field, so it would be lost for the children.
+# a domain without a tenant_field, so it would be lost for the write.
 sub _require_guard_tenant {
-    my ( $self, $command ) = @_;
+    my ( $self, $command, %where ) = @_;
     my $guard  = $command->query_enforcement or return;
     my $tenant = $guard->{unplaced_tenant} // return;
     return
       if defined( $self->{scope}{tenant} ) && "$self->{scope}{tenant}" eq "$tenant";
     Selecto::Error->throw(
         'missing_tenant_scope',
-        'the guarding query came from an engine with a tenant, which the root'
-          . ' of this graph does not declare: give this engine the tenant, or'
-          . ' declare the tenant_field of the root',
-        { relation => $command->relation }
+        'the guarding query came from an engine with a tenant, for which the'
+          . ' written domain declares no column: give this engine the tenant, or'
+          . ' declare the tenant_field of the domain',
+        { relation => $command->relation, %where }
     );
 }
 
@@ -3328,6 +3572,7 @@ sub _build_domain_references {
                     target_tenant_field => ref($target) eq 'HASH'
                     ? $target->{tenant_field}
                     : undef,
+                    target_primary_key => $association->target_primary_key,
                 }
             } sort keys %$associations
         ],
@@ -3393,6 +3638,9 @@ sub _contract_references {
                     authored_scope => defined( $spec->{target_scope_key} ) ? 1 : 0,
                     target_tenant_field => ref($target) eq 'HASH'
                     ? $target->{tenant_field}
+                    : undef,
+                    target_primary_key => ref($target) eq 'HASH'
+                    ? $target->{primary_key}
                     : undef,
                   }
                   : ()
@@ -3520,6 +3768,7 @@ sub _foreign_key_guards {
     my $assignments   = $command->assignments;
     my $tenant_scoped = $tenants && $references->{tenant_data};
     my $relation      = $command->relation;
+    my $compiled      = Selecto::Write::Compiled->of($command);
     my ( @candidates, %declared );
     my $work   = Selecto::OperationBudget->new( code => 'invalid_domain' );
     my $output = Selecto::OperationBudget->new( code => 'invalid_write' );
@@ -3594,6 +3843,25 @@ sub _foreign_key_guards {
             association  => $association,
           };
     }
+
+    # The key of the row itself may be the key of another tenant's row too.
+    for my $association ( _key_associations($references) ) {
+        $work->consume_count( 'max_expression_nodes', 1,
+            label => 'foreign-key work' );
+        my $field = $association->{owner_key};
+        next if $declared{$field} || !exists( $assignments->{$field} );
+        my $tenancy = _association_tenancy( $references, $association );
+        next unless $tenancy->[0] eq 'tenant';
+        push @candidates,
+          {
+            field        => $field,
+            relation     => $association->{table},
+            target_field => $association->{related_key},
+            tenancy      => $tenancy,
+            association  => $association,
+            outside      => 1,
+          };
+    }
     my ( %seen, @guards );
     for my $candidate (@candidates) {
         $work->consume_count( 'max_expression_nodes', 1,
@@ -3603,6 +3871,13 @@ sub _foreign_key_guards {
         $value = $value->kind eq 'literal' ? $value->arguments->[0] : $value
           if blessed($value) && $value->isa('Selecto::Write::Expression');
         next unless defined $value;    # a null reference names no parent
+
+        # A new row's DEFAULT key is not known before the row is written.
+        next
+          if $candidate->{outside}
+          && ref($value)
+          && $value->kind eq 'default'
+          && $command->operation ne 'update';
         my %where =
           ( field => $candidate->{field}, relation => $relation, %details );
         Selecto::Error->throw(
@@ -3615,7 +3890,7 @@ sub _foreign_key_guards {
             },
         ) if $kind eq 'error';
         my $existence = $candidate->{context_owned}
-          || $command->{metadata}{portable_foreign_key_guards};
+          || $compiled;
         next if $kind eq 'shared' && !$existence;
 
         if ( $kind eq 'undeclared' ) {
@@ -3704,7 +3979,7 @@ sub _foreign_key_guards {
             },
         ) if grep { !@{ $_->[1] } } @conditions;
         my $key = join "\0", @{$candidate}{qw(field relation target_field)},
-          map { $_->[0] } @conditions;
+          $candidate->{outside} // 0, map { $_->[0] } @conditions;
         next if $seen{$key}++;
         my ( $first, @more ) = @conditions;
 
@@ -3723,6 +3998,7 @@ sub _foreign_key_guards {
             relation     => $candidate->{relation},
             target_field => $candidate->{target_field},
             value        => $value,
+            ( $candidate->{outside} ? ( outside => 1 ) : () ),
             (
                 $first
                 ? (
@@ -3803,6 +4079,40 @@ sub _guarded_associations {
             && exists( ( $references->{foreign_keys} // {} )->{$field} ) )
           && defined( $_->{table} )
     } @{ $references->{associations} };
+}
+
+# Direct to-one associations between the row's own primary key and the primary key
+# of another relation: two rows with one key belong together. The row may exist
+# alone, so the guard asks only that no row outside the host's limit has the key.
+# A key of several columns is not one of them, nor is one that the association
+# declares per tenant: its authored scope keys pair a tenant column of the root
+# with the tenant_field of the target. A pair inferred from the two tenant
+# fields does not say so.
+sub _key_associations {
+    my ($references) = @_;
+    my $primary = $references->{primary_key};
+    return () if !defined($primary) || ref($primary);
+    return grep {
+             ( $_->{owner_key} // '' ) eq $primary
+          && $_->{cardinality} eq 'one'
+          && !$_->{through}
+          && !$_->{static}
+          && defined( $_->{table} )
+          && $_->{table} ne $references->{table}
+          && !ref( $_->{target_primary_key} )
+          && ( $_->{related_key} // '' ) eq ( $_->{target_primary_key} // 'id' )
+          && !_keyed_per_tenant( $references, $_ )
+    } @{ $references->{associations} };
+}
+
+sub _keyed_per_tenant {
+    my ( $references, $association ) = @_;
+    return
+         $association->{authored_scope}
+      && defined( $association->{target_tenant_field} )
+      && $association->{target_scope_key} eq $association->{target_tenant_field}
+      && grep { $_ eq ( $association->{source_scope_key} // '' ) }
+      @{ $references->{root_tenant_fields} // [] };
 }
 
 # The tenant column an association guards on its target, and the root tenant
@@ -5443,6 +5753,8 @@ sub _validate_graph_node {
     Selecto::Error->throw( 'host_bound_field',
         'a graph binding cannot assign a host-bound field' )
       if grep { exists( $host_fields->{ $_->{field} } ) } @$bindings;
+    $command = _without_governed_metadata($command);
+    my $added = $nested_engine->_added_scope($command);
     $command = Selecto::Write::HostFields->apply(
         $command,
         $nested_domain->_writes_view,
@@ -5485,11 +5797,8 @@ sub _validate_graph_node {
     # As for the root: tenant and host scope (and the confinement below) bound
     # the post-image of an update, the required predicate only its pre-image
     # (apart from its tenant-field pins).
-    my $post_image_scope = _post_image_scope(
-        $command,
-        $nested_engine->_write_tenant_conditions,
-        _required_tenant_pins( $nested_engine->{domain}, $required )
-    );
+    my $post_image_scope =
+      $nested_engine->_post_image_scope( $command, $required, $added );
     $command = $command->with_scope_predicate(
         Selecto::QueryEnforcement::combine(
             $command->scope_predicate, $required
@@ -5502,6 +5811,8 @@ sub _validate_graph_node {
       unless $scope;
     $nested_engine->_require_write_tenant( $command, $required,
         graph_node => $node->{id} );
+    $nested_engine->_require_compiled_tenant( $command,
+        $self->_graph_required_predicate, graph_node => $node->{id} );
     my %prior = map { ( Scalar::Util::refaddr($_) => 1 ) }
       Selecto::SQL::_top_conjuncts($before_confine);
     $post_image_scope = Selecto::QueryEnforcement::combine( $post_image_scope,

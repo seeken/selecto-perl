@@ -3539,6 +3539,13 @@ sub _guarded_insert_source {
     return 'SELECT ' . join( ', ', @$values ) . " FROM DUAL WHERE $guard";
 }
 
+# FOR SHARE is not MariaDB's.
+sub _compile_read_anchor {
+    my ( $self, $query, $compile ) = @_;
+    my $statement = $compile->($query);
+    return $statement->derive( sql => $statement->sql . ' LOCK IN SHARE MODE' );
+}
+
 sub _foreign_key_exists_sql {
     my ( $self, $select ) = @_;
     return

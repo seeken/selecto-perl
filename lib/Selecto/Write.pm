@@ -126,6 +126,8 @@ sub _with {
         foreign_key_guards => $self->{foreign_key_guards},
         %changes,
     );
+    require Selecto::Write::Compiled;
+    Selecto::Write::Compiled->inherit( $self, $copy );
     require Selecto::Write::HostFields;
     return Selecto::Write::HostFields->inherit( $self, $copy );
 }

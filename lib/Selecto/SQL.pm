@@ -4364,8 +4364,11 @@ sub execute_graph_unsafe {
                 local $self->{_selecto_trusted_predicates} =
                   [ _host_scope($command) ];
                 my $rows =
-                  $self->execute_query( $self->compile( $domain, $query ) )
-                  ->{rows};
+                  $self->execute_query(
+                    $self->_compile_read_anchor(
+                        $query, sub { $self->compile( $domain, $_[0] ) }
+                    )
+                  )->{rows};
                 Selecto::Error->throw( 'cardinality_mismatch',
                     'read anchor must resolve exactly one governed row' )
                   unless @$rows == 1;
@@ -4484,6 +4487,14 @@ sub execute_graph_unsafe {
         return $self->_savepoint_transaction($work);
     }
     return $self->_transaction($work);
+}
+
+# The read of a graph's parent that only its children change. A server that runs
+# writers side by side keeps the row locked until the graph ends, or the parent
+# could leave the host's limit before its children are written.
+sub _compile_read_anchor {
+    my ( $self, $query, $compile ) = @_;
+    return $compile->($query);
 }
 
 sub _graph_node_error {
@@ -7550,10 +7561,9 @@ sub _compile_foreign_key_guards {
 
         # On a two-column root one referenced row can be guarded on each root
         # tenant column, each with its own set, in the same EXISTS.
-        my $tenant_sql = join '', map {
+        my @tenant_sql = map {
             my $condition = $_;
-            ' AND '
-              . $self->_identity_values_sql(
+            $self->_identity_values_sql(
                 "$alias."
                   . $self->_sql_name(
                     Selecto::Identifier::checked( $condition->{tenant_field} )
@@ -7564,7 +7574,19 @@ sub _compile_foreign_key_guards {
               );
           } ( exists( $guard->{tenant_field} ) ? ($guard) : () ),
           @{ $guard->{more_tenant_fields} // [] };
-        $self->_foreign_key_exists_sql(
+
+        # An "outside" guard refuses a row that these conditions do not hold for,
+        # one without a tenant too, and asks for no row.
+        Selecto::Error->throw( 'invalid_write',
+            'foreign-key guard must name the tenants of its parent' )
+          if $guard->{outside} && !@tenant_sql;
+        my $tenant_sql =
+          !$guard->{outside} ? join( '', map { " AND $_" } @tenant_sql )
+          : ' AND CASE WHEN '
+          . join( ' AND ', @tenant_sql )
+          . ' THEN 0 ELSE 1 END = 1';
+        ( $guard->{outside} ? 'NOT ' : '' )
+          . $self->_foreign_key_exists_sql(
             'SELECT 1 FROM '
               . $self->_note_relation(
                 $self->_relation_sql(

@@ -6611,6 +6611,10 @@ takes precedence; either key alone is C<invalid_domain>. The same guard
 applies to nested direct joins, correlated collections, computed
 C<association_exists>, and C<lateral_lookup>.
 
+An authored pair of the two tenant columns also says that the keys count within
+a tenant. Between two primary keys, a write then accepts a key that only another
+tenant's row has; without the pair it refuses one (C<cardinality_mismatch>).
+
 A relation without C<tenant_field> has no inferred guard, allowing genuine
 tenantless lookup data. Through associations still require their explicit
 three-key scope contract. Legacy C<new> associations lack target relation

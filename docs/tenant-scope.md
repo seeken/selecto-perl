@@ -59,6 +59,15 @@ query limited to a tenant must be limited to the same tenant itself; see
 [migration notes](migration.md#nested-queries-name-their-tenant) for a
 before and after of each call.
 
+A write names its tenant wherever it goes: a batch member with a domain of its own, a
+guarding query, and a compiled operation are held to the tenant of the engine or refused.
+See [the cases](migration.md#every-write-keeps-the-limits-of-its-engine).
+
+A key can still tell that a row exists. If a unique key does not contain the tenant, the
+database refuses an insert whose key another tenant uses. An upsert of a child on a key
+without its parent is refused where another parent has the key, and inserts a row otherwise.
+Put the tenant, or the parent's key, into every unique key and conflict target.
+
 Domains that express the boundary as a required predicate instead are covered
 under `with_required_predicate` in `perldoc Selecto::Domain`. Such a domain
 declares its `tenant_field` too: without it, any required predicate makes a read

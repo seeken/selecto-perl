@@ -10,6 +10,8 @@ use Selecto::Write ();
 use constant ROW_ID_COL => '__selecto_row_id';
 use constant OP_COL     => '__selecto_op';
 use constant ACTION_COL => '__selecto_action';
+use constant CHECK_COL  => '__selecto_check';
+use constant SCOPE_COL  => '__selecto_in_scope';
 
 # The declared types a run may carry, by the kind of value they hold. Values are
 # bound as the column's own type, never cast to these.
@@ -206,7 +208,7 @@ sub compile_run {
     my ( $match_set, $insert_set );
     my ( %update_set, %returning_set, %field_types, %expected_actions );
     my %row_returning;
-    my ( @row_preds, @row_assigns );
+    my ( @row_preds, @row_assigns, @row_checks );
 
     for my $i ( 0 .. $#$prepared_nodes ) {
         my $entry = $prepared_nodes->[$i];
@@ -222,8 +224,6 @@ sub compile_run {
         # form for it here.
         return undef if @{ $cmd->foreign_key_guards // [] };
         return undef if defined( $meta->{row_revision} ) || $meta->{__selecto_row_revision};
-        return undef if ref( $meta->{__selecto_host_bound_fields} ) eq 'ARRAY' && @{ $meta->{__selecto_host_bound_fields} };
-        return undef if ref( $meta->{__selecto_post_image} ) eq 'HASH' && keys %{ $meta->{__selecto_post_image} };
 
         if ( ref( $meta->{__selecto_insert_types} ) eq 'HASH' ) {
             $field_types{$_} //= $meta->{__selecto_insert_types}{$_}
@@ -279,6 +279,7 @@ sub compile_run {
                   && "$conditions{$k}" eq "$plain_assigns{$k}";
             }
             $row_preds[$i] = {};
+            $row_checks[$i] = [ sort keys %conditions ];
         }
         elsif ( $op eq 'update' ) {
             $has_upd = 1;
@@ -299,6 +300,19 @@ sub compile_run {
                 for my $k ( keys %preds ) { return undef unless $match_set->{$k} }
             }
             $row_preds[$i] = \%preds;
+
+            # The stored row must still meet the scope of the update, whose
+            # values are among those that it is matched by.
+            my %scope;
+            return undef
+              unless _extract_eq_preds( \%scope, $meta->{__selecto_post_image_scope} );
+            for my $k ( keys %scope ) {
+                return undef
+                  unless defined( $scope{$k} )
+                  && defined( $preds{$k} )
+                  && "$scope{$k}" eq "$preds{$k}";
+            }
+            $row_checks[$i] = [ sort keys %scope ];
         }
         elsif ( $op eq 'delete' ) {
             $has_del = 1;
@@ -341,7 +355,21 @@ sub compile_run {
 
     return undef if _depends_on_order( $prepared_nodes, \@row_assigns );
 
-    my @source_cols = ( ROW_ID_COL, OP_COL, @data_fields, map { "__set_$_" } @update_fields );
+    # What the database stored, after its triggers and the types of its columns,
+    # is compared with the scope that the row was written under. Rows with
+    # different fields to compare say which ones are theirs.
+    my %checks;
+    push @{ $checks{ join ', ', map { _quote_ident($_) } @{ $row_checks[$_] // [] } } }, $_
+      for 0 .. $#$prepared_nodes;
+    my @checks = sort keys %checks;
+    my %check_of;
+    for my $n ( 0 .. $#checks ) { $check_of{$_} = $n for @{ $checks{ $checks[$n] } } }
+    my $chooses_check = @checks > 1;
+
+    my @source_cols = (
+        ROW_ID_COL, OP_COL, ( $chooses_check ? CHECK_COL : () ),
+        @data_fields, map { "__set_$_" } @update_fields
+    );
     my @params;
     my @tuples;
     my $bind = sub {
@@ -372,6 +400,7 @@ sub compile_run {
         my @cells = (
             $bind->( $entry->{id}, 'TEXT' ),
             $bind->( $op,          'TEXT' ),
+            ( $chooses_check ? $bind->( $check_of{$i}, 'INTEGER' ) : () ),
         );
         for my $f (@data_fields) {
             my $val;
@@ -423,11 +452,24 @@ sub compile_run {
         push @clauses, "WHEN NOT MATCHED AND source.$q_op = 'insert' THEN INSERT ($cols) VALUES ($vals)";
     }
 
+    my @conditions = map {
+        my $row = $checks{$_}[0];
+        join( ' AND ',
+            map { 'target.' . _quote_ident($_) . ' = source.' . _quote_ident($_) }
+              @{ $row_checks[$row] // [] } )
+          || 'TRUE'
+    } @checks;
+    my $in_scope =
+        $chooses_check
+      ? 'CASE source.' . _quote_ident(CHECK_COL) . join( '', map { " WHEN $_ THEN $conditions[$_]" } 0 .. $#conditions ) . ' END'
+      : $conditions[0];
+    my $checks_scope = grep { $_ ne 'TRUE' } @conditions;
     my $q_rid = _quote_ident(ROW_ID_COL);
     my $q_act = _quote_ident(ACTION_COL);
     my @ret   = (
         "source.$q_rid AS $q_rid",
         "merge_action() AS $q_act",
+        ( $checks_scope ? "$in_scope AS " . _quote_ident(SCOPE_COL) : () ),
         map {
             my $q = _quote_ident($_);
             "target.$q AS $q";
@@ -451,6 +493,7 @@ sub compile_run {
         row_returning    => \%row_returning,
         expected_actions => \%expected_actions,
         relation         => $relation,
+        checks_scope     => $checks_scope,
     };
 }
 
@@ -477,6 +520,12 @@ sub execute_run {
             { row_id => $rid, expected => $want, actual => $action },
           )
           unless defined($want) && $action eq $want && !exists( $results{$rid} );
+        Selecto::Error->throw(
+            'query_rule_violation',
+            'written row no longer satisfies its trusted scope',
+            { truth_value => 'false_or_unknown', graph_node => $rid }
+          )
+          if $compiled->{checks_scope} && !$row->{ SCOPE_COL() };
 
         my %vals;
         for my $rf ( @{ $compiled->{row_returning}{$rid} // [] } ) {
@@ -490,11 +539,13 @@ sub execute_run {
         );
     }
 
-    if ( scalar( keys %results ) != scalar(@$prepared_nodes) ) {
+    # The first row that is missing is refused as its own statement would be.
+    for my $node (@$prepared_nodes) {
+        next if exists $results{ $node->{id} };
         Selecto::Error->throw(
             'cardinality_mismatch',
-            'PostgreSQL MERGE affected fewer rows than expected',
-            { expected => scalar(@$prepared_nodes), actual => scalar( keys %results ) },
+            'write affected an unexpected number of rows',
+            { expected => 1, graph_node => $node->{id} },
         );
     }
 
