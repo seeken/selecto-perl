@@ -106,7 +106,7 @@ is(error(sub { Selecto::Write::PortableCommand->_accepted_input($bool_command) }
     'noncanonical Boolean payload cannot reuse a canonical true snapshot');
 my $different = domain('items');$different->{rules}{definitions}{raw}{test}{pattern} = '[A-Z]+';
 is(error(sub { prepared(engine($different), $command, $proof) }), 'compiled_input_mismatch', 'changed host rules cannot borrow compiler evidence');
-is(error(sub { prepared(engine($raw, write_context => {tenant_id => 'other'}), $command, $proof) }),
+is(error(sub { prepared(engine($raw, write_context => {actor_id => 'other'}), $command, $proof) }),
     'compiled_input_mismatch', 'different trusted context cannot reuse compiler evidence');
 my $scoped=domain('items');push @{$scoped->{source}{fields}},'tenant_id';
 $scoped->{source}{columns}{tenant_id}={type=>'integer'};

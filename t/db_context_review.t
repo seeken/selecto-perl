@@ -175,6 +175,7 @@ SKIP: {
         my $raw=$domain->contract;
         $raw->{rules}={schema=>'selecto.data_rules.v1',definitions=>{nonblank=>{version=>1,test=>{op=>'text.nonblank'}}},normalizers=>{},
           bindings=>{name=>{subject=>{scope=>'candidate',path=>['name']},operations=>['update'],rule=>{id=>'nonblank',version=>1}}}};
+        $raw->{source}{tenant_field}='tenant_id';
         $raw->{actions}={rename=>{type=>'action',scope=>'row',execution=>{kind=>'updato',operation=>'update',set=>{name=>'preview'}}}};
         my $pe=Selecto::Engine->new(domain=>Selecto::Domain->parse($raw,strict=>1),adapter=>$make->(db_context=>'required',tenant_binding=>{setting=>'app.tenantId'})->adapter)->with_scope(tenant=>7);
         my $command=Selecto::Write::Command->new(operation=>'update',relation=>'selecto_review_items',assignments=>{name=>'preview'},predicate=>Selecto::Expression->eq('id',1));

@@ -544,6 +544,17 @@ sub run {
                 is( Selecto::API::error_status( $nested ? $nested->code : '' ), 403, 'nested: 403' );
                 is_deeply( _snapshot($dbh), $before, 'nothing written' );
             };
+
+            # A root without a tenant column takes no write of an engine with a tenant.
+            _case "$kind: a scoped child with a trusted tenant under $label is refused" => sub {
+                my $before = _snapshot($dbh);
+                my $error  = _error( sub { $handler->write(
+                    $engine_for->( $boards->( $scoped, $pins->( scope => 1 ) ), 'A' ),
+                    { operation => 'insert', assignments => { title => 'b', pins => [ { label => 'p' } ] } } ) } );
+                is( $error && $error->code, 'missing_tenant_scope', 'missing_tenant_scope' );
+                is_deeply( _snapshot($dbh), $before, 'nothing written' );
+            } unless $scoped;
+            next unless $scoped;
             _case "$kind: a scoped child with a trusted tenant stores that tenant ($label)" => sub {
                 ok( !_error( sub { $handler->write(
                     $engine_for->( $boards->( $scoped, $pins->( scope => 1 ) ), 'A' ),

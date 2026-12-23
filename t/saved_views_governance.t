@@ -21,15 +21,15 @@ sub refuses {
 }
 sub declaration {
     my (%options) = @_;
-    my %types = (id => 'integer', owner_id => 'integer', parent_id => 'integer', name => 'string',
+    my %types = (id => 'integer', company_id => 'integer', owner_id => 'integer', parent_id => 'integer', name => 'string',
         url => 'string', created_by => 'integer', modified_by => 'integer', version => 'integer', memo => 'string');
-    return {name => 'SavedPanels', source => {source_table => 'sv_panels', primary_key => 'id',
+    return {name => 'SavedPanels', source => {source_table => 'sv_panels', primary_key => 'id', tenant_field => 'company_id',
         fields => [sort keys %types], columns => {map { $_ => {type => $types{$_}} } keys %types}, associations => {}},
         schemas => {parent => {source_table => 'sv_parents', primary_key => 'id', tenant_field => 'company_id',
             fields => [qw(id company_id)], columns => {id => {type => 'integer'}, company_id => {type => 'integer'}}, associations => {}}},
         writes => {operations => {map { $_ => {enabled => JSON::PP::true, returning => 'all'} } qw(insert update delete)},
             fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true} }
-                grep { !/\A(?:owner_id|created_by|modified_by)\z/ } keys %types},
+                grep { !/\A(?:company_id|owner_id|created_by|modified_by)\z/ } keys %types},
             row_revision => $options{revision} // {columns => [qw(name url memo version modified_by)]},
             host_bound_fields => {
                 owner_id => {mode => 'owner', source => ['context', 'user_id']},
@@ -47,7 +47,7 @@ for my $backend (@backends) {
         my $dbh = $connect->();
         $dbh->do('CREATE TABLE sv_parents (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL)');
         $dbh->do('INSERT INTO sv_parents VALUES (1, 7), (2, 8)');
-        $dbh->do('CREATE TABLE sv_panels (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, parent_id INTEGER,
+        $dbh->do('CREATE TABLE sv_panels (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, parent_id INTEGER,
             name VARCHAR(100) NOT NULL, url VARCHAR(200), created_by INTEGER, modified_by INTEGER,
             version INTEGER NOT NULL, memo VARCHAR(100), CONSTRAINT sv_owner_name UNIQUE(owner_id, name))');
         my $adapter = Selecto->adapter($name => (dbh => $dbh));

@@ -554,6 +554,7 @@ t/graph_limits_live.t
 t/graph_depth_answers.t
 t/write_limits_kept.t
 t/write_safety_cases.t
+t/undeclared_tenant_refused.t
 t/saved_views_governance.t
 t/saved_views_timestamps.t
 t/lib/TestSavedViews.pm

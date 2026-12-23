@@ -242,9 +242,14 @@ for my $backend (@backends) {
                     $engine->($domain)->execute_graph( Selecto::Write::Graph->new( nodes => [ { id => 'a', command => $delete->(2)->{command} } ] ) ) } );
                 $refused->( "an engine of another tenant, $name", 'tenant_mismatch',
                     sub { $engine->( $domain, scope => { tenant => 8 } )->execute_write( $delete->(2)->{command} ) } );
-                $accepted->( "the context that compile returned, $name", '2:8:open:us 3:7:open:us', sub {
+                my $own = sub {
                     my $c = $delete->(1);
-                    $engine->($domain)->with_write_context( $c->{context} )->execute_write( $c->{command} ) } );
+                    $engine->($domain)->with_write_context( $c->{context} )->execute_write( $c->{command} );
+                };
+                if ( defined $domain->tenant_field ) {
+                    $accepted->( 'the context that compile returned', '2:8:open:us 3:7:open:us', $own );
+                }
+                else { $refused->( 'a context for a domain without a tenant column', 'missing_tenant_scope', $own ) }
             }
             $accepted->( 'a host that requires exactly this tenant', '2:8:open:us 3:7:open:us', sub {
                 $engine->( domain( tickets() )->with_required_predicate($T7) )->execute_write(

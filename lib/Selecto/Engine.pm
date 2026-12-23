@@ -2256,6 +2256,7 @@ sub _governed_write {
     );
     $self->_validate_write_command( $command, trusted_field => $trusted,
         reference_only => $graph_node && $graph_node->{reference_only} );
+    $self->_require_tenant_column( $command, %details );
     $self->_check_required_tenant_assignment( $command, $required, %details );
 
     # Adapter bounded-write preflight must use the governing domain identity,
@@ -3186,20 +3187,42 @@ sub _command_limit {
         $guard ? @{ $guard->{read_limits} // [] } : () );
 }
 
-# The tenant of the engine that a guarding query came from limits no column of
-# a domain without a tenant_field, so it would be lost for the write.
+# An engine's tenant limits the tenant column of the written domain. Where the
+# domain declares none, the write is refused: the tenant would limit nothing. A
+# graph child is held by its key to a parent that is limited.
+sub _require_tenant_column {
+    my ( $self, $command, %where ) = @_;
+    return
+         if !defined( $self->{scope}{tenant} )
+      || $self->{_graph_root}
+      || defined( $self->{domain}->tenant_field )
+      || $self->{domain}->_write_tenant_scope_view;
+    return _refuse_unplaced_tenant( 'this engine', $command, %where );
+}
+
+# The same for the tenant of the engine that a guarding query came from. A graph
+# child may be guarded by a query of its own tenant's engine.
 sub _require_guard_tenant {
     my ( $self, $command, %where ) = @_;
     my $guard  = $command->query_enforcement or return;
     my $tenant = $guard->{unplaced_tenant} // return;
     return
       if defined( $self->{scope}{tenant} ) && "$self->{scope}{tenant}" eq "$tenant";
+    return _refuse_unplaced_tenant( 'the engine of the guarding query', $command, %where );
+}
+
+sub _refuse_unplaced_tenant {
+    my ( $whose, $command, %where ) = @_;
     Selecto::Error->throw(
         'missing_tenant_scope',
-        'the guarding query came from an engine with a tenant, for which the'
-          . ' written domain declares no column: give this engine the tenant, or'
-          . ' declare the tenant_field of the domain',
-        { relation => $command->relation, %where }
+        "$whose has a tenant, and the written domain declares no tenant column"
+          . ' for it: declare the tenant_field of the domain or, for a table that all'
+          . ' tenants share, write with an engine that has no tenant',
+        {
+            relation => $command->relation,
+            reason   => 'tenant_field_not_on_root',
+            %where
+        }
     );
 }
 
@@ -6351,7 +6374,10 @@ from a client.
 
 C<scope> accepts only a C<tenant> key. When the domain has a C<tenant_field>,
 reads are restricted to that tenant, inserts receive it, and updates and
-deletes are confined to it (see L</TENANT SCOPE>).
+deletes are confined to it (see L</TENANT SCOPE>). An engine with a tenant writes
+no root that declares neither C<tenant_field> nor C<writes.scope.tenant>
+(C<missing_tenant_scope>): write a table that all tenants share with an engine
+that has no tenant.
 
 C<write_context> supplies bounded plain trusted values independently of write
 commands. Its tenant must agree with C<scope>; context-owned foreign keys are

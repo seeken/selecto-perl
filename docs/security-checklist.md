@@ -25,6 +25,9 @@ put it behind a web application, a job runner or an agent.
   `Selecto::CoDomain`) fail closed with `missing_tenant_scope` when a domain
   declares a tenant field but the engine carries no tenant boundary.
   `$engine->all` is deliberately usable for trusted, cross-tenant host code.
+- Declare the tenant column of every domain you write. An engine with a tenant
+  refuses to write a root that has none (`missing_tenant_scope`); write a table
+  that all tenants share with an engine that has no tenant.
 - Never build SQL from client input. Field names are resolved against the
   domain, values are always bound, and there is no raw-SQL escape hatch;
   anything an adapter cannot express fails with an error.

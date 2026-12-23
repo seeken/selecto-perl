@@ -6,10 +6,9 @@ use DBI ();
 use Selecto;
 use Selecto::API::EngineHandler ();
 
-# An engine may carry a trusted tenant scope while the domain it writes has no
-# tenant field and no write tenant scope (a host scopes every engine the same
-# way). Required-field admission must then treat no field as tenant-bound and
-# carry on, instead of dereferencing the absent write tenant scope.
+# An engine may carry a trusted tenant while the domain it writes has no tenant
+# field and no write tenant scope. The tenant would limit nothing, so the write
+# is refused. A table that all tenants share is written by an engine without one.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
@@ -37,12 +36,15 @@ my $engine = Selecto::Engine->new(
     domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)), scope => {tenant => 10},
 );
 my $handler = Selecto::API::EngineHandler->new;
+my $update = {operation => 'update', assignments => {name => 'new'},
+    filters => [{field => 'id', op => 'eq', value => 1}]};
+my $refused = eval { $handler->write($engine, $update); 1 } ? undef : $@;
+isa_ok($refused, 'Selecto::Error', 'an update by a scoped engine');
+is($refused && $refused->code, 'missing_tenant_scope', 'it is refused');
+is($dbh->selectrow_array('SELECT name FROM products WHERE id = 1'), 'old', 'nothing is stored');
 
-my $updated = eval {
-    $handler->write($engine, {operation => 'update', assignments => {name => 'new'},
-        filters => [{field => 'id', op => 'eq', value => 1}]});
-};
-is($@, '', 'a scoped engine updates a domain without a tenant field');
+my $shared = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
+ok(eval { $handler->write($shared, $update); 1 }, 'an engine without a tenant updates the shared table') or diag $@;
 is($dbh->selectrow_array('SELECT name FROM products WHERE id = 1'), 'new', 'the update is stored');
 
 my $missing = eval { $handler->write($engine, {operation => 'insert', assignments => {}}); 1 } ? undef : $@;

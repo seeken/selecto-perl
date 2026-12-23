@@ -39,12 +39,10 @@ my @ABSENT = (
 );
 
 # Cases that fail until an issue is done, by the issue. One that passes fails the
-# test, so that its mark is removed. SEL-392: an engine with a tenant writes a root
-# without a column for it. SEL-385: the parts of a guarding query may
+# test, so that its mark is removed. SEL-385: the parts of a guarding query may
 # read two tenants. SEL-400: reserved names in metadata are ignored, not refused.
 my %EXPECTED_TO_FAIL = (
     'SEL-385' => qr{\Aguarded/engine_tenant/dropped_limit/mixed_query\z},
-    'SEL-392' => qr{\A(?!guarded/)[a-z_]+/engine_tenant/dropped_limit/[a-z_]+\z},
     'SEL-400' => qr{\A(?:single|batch|multi|published|sync|nested_[a-z]+)/engine_tenant/reserved_metadata/harmless\z},
 );
 

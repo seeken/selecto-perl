@@ -391,7 +391,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                 my %way = $ways->( $of, $limit->[1] );
                 $refused->( "$name, $_, $limit->[0]", $way{$_}, 't', ['t'] ) for sort keys %way;
             }
-            $limited->( "$name, the engine", [ $of, undef, 8 ], 't', ['t'] ) unless defined $root;
+            $refused->( "$name, the engine", [ $of, undef, 8 ], 't', ['t'] ) unless defined $root;
         }
 
         # Nor does the root's own tenant say it, unless it lies within that limit.
@@ -438,7 +438,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
               ->query->where( $E->eq( 'id', 1 ) );
         };
         $refused->( 'a query of a bound engine', [ $loose, undef, undef, $bound ], 't', ['t'] );
-        $limited->( 'a query of the same bound engine', [ $loose, undef, 8, $bound ], 't', ['t'] );
+        $refused->( 'a query of the same bound engine', [ $loose, undef, 8, $bound ], 't', ['t'] );
 
         # Other names: the declared tenant of the root is that of the child.
         create( $dbh, qw(org t) );

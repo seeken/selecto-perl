@@ -633,7 +633,7 @@ declare `writes.scope.tenant`, and one of these holds:
 | the root declares `org`, the child `tenant_id`, and the child has no column `org` | the same, also with the engine's tenant | the child's `tenant_id` holds the tenant of `org` |
 | the root has `tenant_id` but declares no `tenant_field`, or another one; the child declares `tenant_id`; the host limits `tenant_id` | the same | `missing_tenant_scope`: declare `tenant_field => 'tenant_id'` on the root |
 | root and child declare `tenant_id`; the limit of the command or guard is an `or` of it with another field, as `tenant_id = 8 or total > 5` | children of every tenant were reached | `missing_tenant_scope` for every write of a child, the tenant's own rows too: limit the graph to the tenant alone |
-| the root declares no `tenant_field`, the child does; the guarding query came from an engine with a tenant that the engine of the write does not have | the same | `missing_tenant_scope`: give the engine of the write the tenant |
+| the root declares no `tenant_field`, the child does; the guarding query came from an engine with a tenant that the engine of the write does not have | the same | `missing_tenant_scope`: declare the `tenant_field` of the root |
 
 Until you can update, run these graphs on an engine that has the tenant
 (`scope => { tenant => 8 }`), and look at each nested domain. What to do depends on
@@ -815,7 +815,42 @@ An engine with another tenant refuses it with `tenant_mismatch`.
 ### A guarding query from an engine with a tenant
 
 Where the written domain declares no tenant column, the tenant of the guarding query was
-dropped. It is now `missing_tenant_scope`. Declare the `tenant_field` of the domain.
+dropped. It is now `missing_tenant_scope`, as for a tenant of the engine that writes:
+
+### An engine with a tenant and a domain without a column for it
+
+The tenant limited nothing: the write reached the rows of every tenant. Every write of such
+a root is refused with `missing_tenant_scope`, alone, in a batch, as the root of a graph or
+by an action.
+
+```perl
+my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter,
+    scope => {tenant => 7});
+$engine->execute_write($rename_row_2);
+# before: the row is written, whoever owns it
+# after:  missing_tenant_scope
+```
+
+If the table has a column for the tenant, declare it:
+
+```perl
+source => {source_table => 'orders', tenant_field => 'tenant_id', ...}
+```
+
+The API handler and the editors built on it ask for `writes.scope.tenant` as well, as before.
+
+If all tenants share the table, write it with an engine that has no tenant, and only where
+your code means to change it for all of them:
+
+```perl
+my $shared = Selecto::Engine->new(domain => $tax_rates, adapter => $adapter);
+$shared->execute_write($rename_rate);
+```
+
+If the table has no such column but names a parent that belongs to a tenant, such as a saved
+view in a company's folder, add the column and declare it. The same where a row-level
+security policy limits the rows by a `tenant_binding`: the domain declares the column too. A child in a graph needs none: its
+key holds it to the parent, whose own tenant is limited. Reads are as before.
 
 ### A key that two relations share
 

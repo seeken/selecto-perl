@@ -165,6 +165,8 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
 
                         # As before: a child that stores the root's writes.scope.tenant
                         # and declares none is refused; an owned set is limited on it.
+                        # A root without a tenant column takes no write of an engine with a tenant.
+                        $sets = undef unless @$root;
                         my $refused = !$sets || @$root == 2 && @$child == 1;
                         $sets = { %$sets, $column => \@values } if $refused && $sets && $limit;
                         my %held;
