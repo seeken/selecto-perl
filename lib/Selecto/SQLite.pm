@@ -1176,7 +1176,7 @@ sub _field_sql {
       && exists( $self->{_query_sources}{$alias} )
       ? $self->{_query_sources}{$alias}{$field}
       : undef;
-    if ( ref($spec) eq 'HASH' ) {
+    if ( ref($spec) eq 'HASH' && !exists $spec->{form} ) {
         return
             '(CAST('
           . $self->_qualified( $alias, 'key' )
@@ -1301,6 +1301,14 @@ sub _read_date_sql {
 
 sub _epoch_instant_sql    { return "DATETIME($_[1], 'unixepoch')"; }
 sub _duration_instant_sql { return $_[1]; }
+sub _wall_instant_sql     { return "DATETIME($_[1])"; }
+sub _stored_instant_sql   { return "DATETIME($_[1])"; }
+sub _instant_date_sql     { return "DATE($_[1])"; }
+
+sub _text_instant_sql {
+    my ( $self, $text ) = @_;
+    return 'DATETIME(' . $text->() . ')';
+}
 
 sub _elapsed_between_sql {
     my ( $self, $start, $end, $divisor ) = @_;
@@ -1400,9 +1408,11 @@ sub _guard_instants {
     return ( $read, $instant );
 }
 
-sub _write_instant_column {
+sub _instant_column_sql {
     my ( $self, $instant, $column ) = @_;
-    return $self->_compile_timezone_sql( $column, $instant->{type}, 'UTC' );
+    return $instant->{type} eq 'epoch_datetime'
+      ? $column
+      : $self->_stored_instant_sql($column);
 }
 
 sub _governed_dialect_field {

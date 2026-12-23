@@ -102,14 +102,16 @@ sub cases {
         ['related count', $q->('id', $x->related_count('followers', 'id')->as('n'))->order_by('id'), 0],
         ['related rows with an instant', $q->('id', $x->related_collection('followers', ['id', 'instant'])->as('r'))->order_by('id'), 0],
 
-        # The database shows a stored instant, and reads text as one, in its own
-        # session's zone, which the sample reports but does not set.
-        ['related rows filtered by an instant', $q->('id', $x->related_collection('followers', ['id'], filters => [['instant', '2026-03-15 05:30:00']])->as('r'))->order_by('id'), 0],
-        ['inline values with an instant', $q->('id', 'label.name')->order_by('id'), 0],
+        # A time without a zone is an instant only in the zone of the read.
+        ['related rows filtered by an instant', $q->('id', $x->related_collection('followers', ['id'], filters => [['instant', '2026-03-15 05:30:00']])->as('r'))->order_by('id'), 1],
+        ['inline values with an instant', $q->('id', 'label.name')->order_by('id'), 1],
+
+        # The database shows a stored instant, and reads the pin of a join, in
+        # its own session's zone, which the sample reports but does not set.
         ['instant under its database type', $q->('id', 'stored.instant')->order_by('id'), 0],
         ['join pinned to an instant', $q->('id', 'pinned.id')->order_by('id'), 0],
         ['join pinned to no instant', $q->('id', 'undated.id')->order_by('id'), 0],
-        ['date cast to an instant', $q->($x->value(['cast', ['field', 'day'], 'utc_datetime'])->as('v'))->order_by('id'), 0],
+        ['date cast to an instant', $q->($x->value(['cast', ['field', 'day'], 'utc_datetime'])->as('v'))->order_by('id'), 1],
 
         ['computed value', $q->('id', 'code')->order_by('id'), 0],
         ['computed age', $q->('id', 'age')->order_by('id'), 1],

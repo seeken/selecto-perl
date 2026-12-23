@@ -518,6 +518,8 @@ sub _compile_query {
         $domain = $self->_bounded_source_domain( $root, $domain,
             'the first query of a set operation' );
     }
+    local $self->{_selecto_instant_selection} = $self->{_selecto_instant_selection}
+      // $self->_unlike_selections( $domain, $query );
     my $left    = $self->_compile_single( $domain, $query->_set_base_query );
     my $sql     = $left->sql;
     my @params  = @{ $left->params };
@@ -768,11 +770,12 @@ sub _same_operand_class {
 sub _compile_single {
     my ( $self, $domain, $query, %options ) = @_;
 
-    # Set for the subquery an instant is compared with; not for its own
-    # sources and subqueries.
-    my $instants = $self->{_selecto_instant_selection};
+    # Set for the subquery an instant is compared with, and by position for a
+    # joined query; not for its own sources and subqueries.
+    my $instants = delete( $options{instants} ) // $self->{_selecto_instant_selection};
     local $self->{_selecto_instant_selection};
-    return $self->_compile_retargeted( $domain, $query, %options )
+    return $self->_compile_retargeted( $domain, $query, %options,
+        $instants ? ( instants => $instants ) : () )
       if defined $query->retarget_spec;
     $query = $self->_expand_query( $domain, $query );
     if ( $query->grouping_mode ne 'plain' && $self->_emulates_rollup ) {
@@ -884,6 +887,7 @@ sub _compile_single {
               { $self->_group_expression_key( $domain, $group ) } = $group_sql;
         }
     }
+    local $self->{_selecto_grouped} = @$groups ? 1 : undef;
     my %compiled_selections;
     my %selection_positions;
     my $selection_position = 0;
@@ -902,7 +906,10 @@ sub _compile_single {
             local $self->{_suppress_field_timezone} =
               $self->{_suppress_field_timezone}
               || ($self->{_selecto_driver_values} && _plain_instant_field($domain, $_));
-            $instants
+            ( ref($instants)
+                ? $instants->[ $selection_position - 1 ]
+                  && defined $self->_temporal_form( $domain, $_ )
+                : $instants )
               ? $self->_compile_instant_sql( $domain, $_, \@params )
               : $self->_compile_selection_expression( $domain, $_, \@params,
                 \%compiled_selections, \%options, );
@@ -941,7 +948,8 @@ sub _compile_single {
     # SELECT placeholders precede JOIN placeholders, including nested joins.
     push @joins,
       $self->_association_joins( $domain, \@association_paths, \@params );
-    push @joins, @{ $self->_compile_cte_joins( $domain, $query ) };
+    local $self->{_selecto_grouped};
+    push @joins, @{ $self->_compile_cte_joins( $domain, $query, \@params ) };
     push @joins, @{ $self->_compile_values_joins( $domain, $query ) };
     push @joins,
       @{ $self->_compile_subquery_joins( $domain, $query, \@params ) };
@@ -951,7 +959,8 @@ sub _compile_single {
     push @joins, @{ $self->_compile_json_rowsets( $domain, $query, \@params ) };
     push @joins,
       @{ $self->_compile_array_rowsets( $domain, $query, \@params ) };
-    push @joins, @{ $options{extra_joins} // [] };
+    push @joins,
+      map { ref($_) eq 'CODE' ? $_->( \@params ) : $_ } @{ $options{extra_joins} // [] };
     my $root_sql = $self->_note_relation(
         $self->_relation_sql( $domain->{_read_prefix}, $domain->table ) );
     my $sql =
@@ -1036,6 +1045,7 @@ sub _compile_single {
         }
     }
     my $orders = $query->orders;
+    $self->{_selecto_grouped} = @$groups ? 1 : undef;
     local $self->{_selecto_order_groups} =
       { map { _expression_key($_) => 1 } @$groups };
     if ( $query->grouping_mode ne 'plain' && @$orders ) {
@@ -1112,6 +1122,7 @@ sub _compile_single {
                 my $expression_sql =
                      @$groups
                   && !$self->_instant_operand( $domain, $_->[0] )
+                  && !$self->_orders_shown_instant( $domain, $_->[0] )
                   && $self->_reuses_parameter_identity
                   && exists( $compiled_selections{$key} )
                   ? $compiled_selections{$key}
@@ -1556,6 +1567,14 @@ sub _compile_storage_operand {
 
 sub _compile_order_expression {
     my ( $self, $domain, $expression, $params, $direction ) = @_;
+    if ( $self->_orders_shown_instant( $domain, $expression ) ) {
+        my $grouped = ( $self->{_selecto_order_groups} // {} )
+          ->{ _expression_key($expression) };
+        local $self->{_selecto_grouped} = $grouped ? undef : $self->{_selecto_grouped};
+        my $sql = $self->_compile_instant_sql( $domain, $expression, $params );
+        return $sql unless $grouped;
+        return ( ( $direction // 'ASC' ) eq 'DESC' ? 'MAX' : 'MIN' ) . "($sql)";
+    }
     my $sql = $self->_compile_storage_operand( $domain, $expression, $params );
     # Only an actual local grouping key needs an endpoint representative.
     # Folds keep instant order: earliest for ASC, latest for DESC.
@@ -1565,6 +1584,16 @@ sub _compile_order_expression {
       && $self->_instant_operand( $domain, $expression )
       ? ( ( $direction // 'ASC' ) eq 'DESC' ? 'MAX' : 'MIN' ) . "($sql)"
       : $sql;
+}
+
+# A derived instant whose ordinary SQL is a wall time, where the hour that
+# repeats at the end of summer time would sort as one.
+sub _orders_shown_instant {
+    my ( $self, $domain, $expression ) = @_;
+    return
+         $self->_zoned_timestamps
+      && !$self->_bound_instant( $domain, $expression )
+      && ( $self->_temporal_form( $domain, $expression ) // '' ) eq 'local';
 }
 
 # Field comparisons use storage only for matching stored representations.
@@ -1602,16 +1631,28 @@ sub _compile_compare_operand {
         return $self->_compile_truncated_bound( $domain, $other,
             $expression->arguments->[0], $params )
           if $kind eq 'literal';
+        Selecto::Error->throw( 'invalid_query',
+            'an instant can be compared only with an instant field or literal' )
+          if ( $self->_temporal_form( $domain, $expression ) // '' ) =~ /\A(?:wall|date)\z/;
         return $self->_compile_instant_sql( $domain, $expression, $params );
     }
-    return $self->_compile_field_instant_bound( $domain, $expression, $other, $params )
-      if $kind ne 'literal' && $other_kind ne 'literal';
+    if ( $kind ne 'literal' && $other_kind ne 'literal' ) {
+        return $self->_compile_instant_sql( $domain, $expression, $params )
+          if $self->_compares_instants( $domain, $expression, $other );
+        return $self->_compile_field_instant_bound( $domain, $expression, $other, $params );
+    }
     my $instant = $self->_bound_instant( $domain, $other );
+    return $self->_compile_literal_instant( $expression, $params )
+      if $kind eq 'literal' && !$instant && $self->_holds_instant( $domain, $other );
     local $self->{_timezone} = $expression->arguments->[1]{timezone}
       if $instant && $kind eq 'literal' && $expression->arguments->[1];
     if ( $self->_instant_operand( $domain, $expression ) ) {
         return $self->_compile_storage_operand( $domain, $expression, $params );
     }
+    return $self->_compile_instant_sql( $domain, $expression, $params )
+      if $kind ne 'literal'
+      && $self->_holds_instant( $domain, $expression )
+      && !$self->_bound_instant( $domain, $expression );
     return $self->_compile_expression( $domain, $expression, $params )
       unless $instant && $kind eq 'literal';
     return $self->_compile_instant_bound( $domain, $instant,
@@ -1638,28 +1679,355 @@ sub _compile_truncated_bound {
         $value, $params );
 }
 
-# An instant as the database's own timestamp, not shown in the read's zone.
+my %TEMPORAL_FORM = (
+    utc_datetime   => 'local',
+    epoch_datetime => 'local',
+    timestamptz    => 'instant',
+    datetime       => 'wall',
+    naive_datetime => 'wall',
+    timestamp      => 'wall',
+    date           => 'date',
+);
+
+# What the ordinary SQL of an expression gives for a date or a time: 'instant'
+# is a point in time, 'local' one shown as wall time in the zone of the read,
+# 'wall' a time that never had a zone and 'date' a date. undef is anything else.
+sub _temporal_form {
+    my ( $self, $domain, $expression ) = @_;
+    my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
+    return $self->_field_form( $domain, $arguments->[0] ) if $kind eq 'field';
+    return $self->_value_form( $domain, $arguments->[0] ) if $kind eq 'value';
+    return $self->_temporal_form( $domain, $arguments->[0] )
+      if $kind eq 'min' || $kind eq 'max';
+    if ( $kind eq 'epoch_datetime' ) {
+
+        # Any other operand is refused where it is compiled.
+        my $field = $arguments->[0];
+        local $@;
+        my $type = blessed($field) && $field->isa('Selecto::Expression') && $field->kind eq 'field'
+          && eval { $domain->resolve( $field->arguments->[0] )->{type} };
+        return ( $type // '' ) eq 'epoch_datetime' ? 'local' : undef;
+    }
+    return ( $self->_operand_class( $domain, $expression ) // '' ) eq 'instant'
+      ? 'instant'
+      : 'wall'
+      if $kind eq 'date_trunc';
+    return $self->_temporal_form( $domain, $arguments->[1][0] )
+      if $kind eq 'window' && _instant_window($expression);
+    return undef;
+}
+
+# A window function that returns one of the values it reads.
+sub _instant_window {
+    my ($expression) = @_;
+    my ( $function, $arguments ) = @{ $expression->arguments };
+    return
+         defined($function)
+      && !ref($function)
+      && $function =~ /\A(?:lag|lead|first_value|last_value|nth_value|min|max)\z/
+      && ref($arguments) eq 'ARRAY'
+      && blessed( $arguments->[0] )
+      && $arguments->[0]->isa('Selecto::Expression');
+}
+
+sub _field_form {
+    my ( $self, $domain, $path ) = @_;
+    return undef if ref($path) || !defined($path);
+    my ( $source, $column, @rest ) = split /\./, "$path", -1;
+    if (   defined($column)
+        && !@rest
+        && ref( $self->{_query_sources} ) eq 'HASH'
+        && exists $self->{_query_sources}{$source} )
+    {
+        my $spec = $self->{_query_sources}{$source}{$column};
+        return ref($spec) eq 'HASH' ? $spec->{form} : undef;
+    }
+
+    # A path that does not resolve is refused where it is compiled.
+    local $@;
+    my $resolved = eval { $domain->resolve($path) } or return undef;
+    my $form     = $TEMPORAL_FORM{ lc( $resolved->{type} // '' ) } or return undef;
+    my $computed = $domain->_field_metadata_view($path)->{computed};
+    return $form unless ref($computed) eq 'HASH';
+    my $body = $self->_computed_form( $domain, $path, $resolved, $computed );
+    return
+        !defined($body)     ? undef
+      : $body eq 'instant'  ? 'instant'
+      :                       $form;
+}
+
+# The form of a computed field's body. One that refers to itself has none.
+sub _computed_form {
+    my ( $self, $domain, $path, $resolved, $computed ) = @_;
+    return undef if $self->{_selecto_form_stack}{"$path"};
+    local $self->{_selecto_form_stack} =
+      { %{ $self->{_selecto_form_stack} // {} }, "$path" => 1 };
+    my $prefix = $resolved->{association} ? "$resolved->{association_path}." : '';
+    my $kind   = $computed->{kind} // '';
+
+    return _choice_form(
+        map { $self->_field_form( $domain, $prefix . $_ ) } @{ $computed->{fields} } )
+      if $kind eq 'coalesce_fields';
+    return undef unless $kind eq 'expression';
+    local $self->{_selecto_field_prefix} = $prefix;
+    require Selecto::ValueExpression;
+    my $ast = eval { Selecto::ValueExpression->parse( $computed->{expression} ) }
+      // return undef;
+    return $self->_value_form( $domain, $ast );
+}
+
+sub _value_form {
+    my ( $self, $domain, $node ) = @_;
+    my ( $operator, @arguments ) = @$node;
+    return $self->_field_form( $domain,
+        ( $self->{_selecto_field_prefix} // '' ) . $arguments[0] )
+      if $operator eq 'field';
+    return $self->{_previous}{forms}{ $arguments[0] }
+      if $operator eq 'previous' && ref( $self->{_previous} ) eq 'HASH';
+    return 'local' if $operator eq 'current_timestamp';
+    if ( $operator eq 'literal' || $operator eq 'cast' ) {
+        my $form = $TEMPORAL_FORM{ lc( $arguments[1] // '' ) } // return undef;
+        return $form eq 'local' ? 'instant' : $form;
+    }
+    return _choice_form( map { $self->_value_form( $domain, $_ ) } @arguments )
+      if $operator eq 'coalesce' || $operator eq 'temporal_coalesce';
+    return _choice_form( map { $self->_value_form( $domain, $_->[1] ) } @arguments )
+      if $operator eq 'case';
+    return undef;
+}
+
+# One value out of several is an instant when any of them is.
+sub _choice_form {
+    my %found = map { ( $_ => 1 ) } grep { defined } @_;
+    return ( grep { $found{$_} } qw(instant local wall date) )[0];
+}
+
+sub _holds_instant {
+    my ( $self, $domain, $expression ) = @_;
+    return ( $self->_temporal_form( $domain, $expression ) // '' ) =~
+      /\A(?:instant|local)\z/;
+}
+
+# Whether operands that are no literals are compared as instants, on all sides:
+# all are dates or times, one is an instant, and they are not columns that are
+# stored alike, which compare as they are.
+sub _compares_instants {
+    my ( $self, $domain, @operands ) = @_;
+    my ( $instant, $raw );
+    for my $operand (@operands) {
+        my $form = $self->_temporal_form( $domain, $operand ) // return 0;
+        $instant ||= $form eq 'instant' || $form eq 'local';
+    }
+    return $instant
+      && !$self->_same_stored_instant_representation( $domain, @operands );
+}
+
+# The SQL of an instant that a text names: as a value of its own, typed.
+sub _compile_instant_literal {
+    my ( $self, $value, $params ) = @_;
+    my $bound = $self->_compile_instant_bound( undef, { type => 'utc_datetime' },
+        $value, $params );
+    return defined($value) && $self->_zoned_timestamps
+      ? $bound
+      : "CAST($bound AS " . $self->_value_type_sql('utc_datetime') . ')';
+}
+
+sub _compile_literal_instant {
+    my ( $self, $literal, $params ) = @_;
+    my ( $value, $read ) = @{ $literal->arguments };
+    local $self->{_timezone} = $read->{timezone} if $read;
+    return $self->_compile_instant_literal( $value, $params );
+}
+
+# Whether the database has timestamps with a zone. Without them every time is
+# stored and compared as UTC.
+sub _zoned_timestamps { return 0; }
+
+# The instant that a wall time (or the start of a date) is in the read's zone.
+sub _wall_instant_sql {
+    my ( $self, $sql, $params ) = @_;
+    return $self->_duration_instant_sql( $sql, 'date', $params );
+}
+
+# The stored instant of a zoned column, in the form that others compare with.
+sub _stored_instant_sql { return $_[1]; }
+
+# The instant that a text value names, in SQL. $text compiles one occurrence.
+sub _text_instant_sql {
+    my ( $self, $text, $params ) = @_;
+    return 'CAST(' . $text->() . ' AS ' . $self->_value_type_sql('utc_datetime') . ')';
+}
+
+# As above, on a database with zones: the zone or offset in the text, else the
+# read's zone.
+sub _zoned_text_instant_sql {
+    my ( $self, $test, $text, $params ) = @_;
+    return
+        'CASE WHEN ' . $test->( $text->(), q{'[0-9]:[0-9.]+ *([Zz]|[A-Za-z]{3,}.*|[+-][0-9]{2}(:?[0-9]{2}){0,2})$'} )
+      . ' THEN CAST(' . $text->() . ' AS TIMESTAMPTZ) ELSE '
+      . $self->_wall_instant_sql( $text->(), $params ) . ' END';
+}
+
+# An instant shown as wall time in the read's zone.
+sub _shown_instant_sql {
+    my ( $self, $sql, $params, $timezone ) = @_;
+    return $sql unless $self->_zoned_timestamps;
+    $timezone //= $self->_read_timezone;
+    return defined($timezone)
+      ? $self->_compile_timezone_sql( $sql, 'utc_datetime', $timezone, $params )
+      : $sql;
+}
+
+# An expression as the database's own timestamp of an instant, not shown in the
+# read's zone. A date or a time without a zone is read in that zone.
 sub _compile_instant_sql {
     my ( $self, $domain, $expression, $params ) = @_;
-    return uc( $expression->kind ) . '('
-      . $self->_compile_instant_sql( $domain, $expression->arguments->[0],
-        $params ) . ')'
-      if $expression->kind eq 'min' || $expression->kind eq 'max';
-    return $self->_compile_expression( $domain, $expression, $params )
-      if $self->_truncated_instant( $domain, $expression );
-    my $field =
-        $expression->kind eq 'epoch_datetime'
-      ? $expression->arguments->[0]
-      : $expression;
+    my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
+    if ( $kind eq 'min' || $kind eq 'max' ) {
+        local $self->{_selecto_grouped};
+        return uc($kind) . '('
+          . $self->_compile_instant_sql( $domain, $arguments->[0], $params ) . ')';
+    }
+    my $form = $self->_temporal_form( $domain, $expression );
     Selecto::Error->throw( 'invalid_query',
         'an instant can be compared only with an instant field or literal' )
-      unless $field->kind eq 'field'
-      && ( $self->_operand_class( $domain, $field ) // '' ) eq 'instant';
-    local $self->{_suppress_field_timezone} = 1;
+      unless defined $form;
+    my $grouped = $self->_grouped_instant_sql( $domain, $expression, $form, $params );
+    return $grouped if defined $grouped;
+    return $self->_compile_expression( $domain, $expression, $params )
+      if $self->_truncated_instant( $domain, $expression );
+    return $self->_compile_window( $domain, $expression, $params, 1 )
+      if $kind eq 'window' && $form ne 'wall' && $form ne 'date';
+    if ( $kind eq 'value' ) {
+        return '('
+          . $self->_compile_instant_value( $domain,
+            $self->_settled_value( $domain, $arguments->[0] ), $params ) . ')';
+    }
+    my $field = $kind eq 'epoch_datetime' ? $arguments->[0] : $expression;
+    return $self->_instant_field_sql( $domain, $field->arguments->[0], $params )
+      if $field->kind eq 'field';
+    return $self->_wall_instant_sql(
+        $self->_compile_expression( $domain, $expression, $params ), $params );
+}
+
+# A grouped query can use only the grouped value of its keys. One that is
+# shown in the read's zone is the wall time that its rows share.
+sub _grouped_instant_sql {
+    my ( $self, $domain, $expression, $form, $params ) = @_;
+    return undef
+      unless $self->{_selecto_grouped}
+      && defined( $self->{_group_expression_params} )
+      && $self->{_group_expression_params} == $params;
+    my $sql = $self->{_group_expression_sql}
+      { $self->_group_expression_key( $domain, $expression ) } // return undef;
+    return $form eq 'instant' ? $sql : $self->_wall_instant_sql( $sql, $params );
+}
+
+sub _instant_field_sql {
+    my ( $self, $domain, $path, $params ) = @_;
+    local $self->{_suppress_field_timezone} = 0;
+    local $self->{_instant_fields}          = 0;
     local $self->{_selecto_on_raw}          = 0;
-    my $sql = $self->_compile_expression( $domain, $field, $params );
-    return $domain->resolve( $field->arguments->[0] )->{type} eq
-      'epoch_datetime' ? $self->_epoch_instant_sql($sql) : $sql;
+    my $form    = $self->_field_form( $domain, $path ) // '';
+    my $grouped = $self->_grouped_instant_sql( $domain,
+        Selecto::Expression->field($path), $form, $params );
+    return $grouped if defined $grouped;
+    if ( $form ne 'instant' && $form ne 'local' ) {
+        return $self->_wall_instant_sql( $self->_field_sql( $domain, $path, $params ),
+            $params );
+    }
+    if ( my $source = $self->_source_column($path) ) {
+        return $self->_qualified( split /\./, $path );
+    }
+    if ( ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH' ) {
+        local $self->{_selecto_computed_instant} = 1;
+        return $self->_field_sql( $domain, $path, $params );
+    }
+
+    # The bounds of a period are instants already: they need no zone here.
+    $self->_validate_instant_timezone( $self->_read_timezone )
+      unless $self->{_selecto_period_bounds};
+    local $self->{_suppress_field_timezone} = 1;
+    my $sql = $self->_field_sql( $domain, $path, $params );
+    return $domain->resolve($path)->{type} eq 'epoch_datetime'
+      ? $self->_epoch_instant_sql($sql)
+      : $self->_stored_instant_sql($sql);
+}
+
+# What a joined query says of a column that holds an instant, or undef.
+sub _source_column {
+    my ( $self, $path ) = @_;
+    my ( $source, $column, @rest ) = split /\./, "$path", -1;
+    return undef
+      unless defined($column) && !@rest && ref( $self->{_query_sources} ) eq 'HASH';
+    my $spec = ( $self->{_query_sources}{$source} // {} )->{$column};
+    return ref($spec) eq 'HASH' && defined( $spec->{form} ) ? $spec : undef;
+}
+
+# As _compile_value_expression, for a value that is compared or stored as an
+# instant: each part that has no zone gets the read's own.
+sub _compile_instant_value {
+    my ( $self, $domain, $node, $params ) = @_;
+    $self->_require_value_expressions;
+    my ( $operator, @arguments ) = @$node;
+    return $self->_instant_field_sql( $domain,
+        ( $self->{_selecto_field_prefix} // '' ) . $arguments[0], $params )
+      if $operator eq 'field';
+    return 'COALESCE('
+      . join( ', ',
+        map { $self->_compile_instant_value( $domain, $_, $params ) } @arguments )
+      . ')'
+      if $operator eq 'coalesce' || $operator eq 'temporal_coalesce';
+    if ( $operator eq 'case' ) {
+        return $self->_compile_case( $domain, \@arguments, $params,
+            sub { $self->_compile_instant_value( $domain, $_[0], $params ) } );
+    }
+    local $self->{_suppress_field_timezone} = 0;
+    local $self->{_instant_fields}          = 0;
+    local $self->{_selecto_on_raw}          = 0;
+    if ( $operator eq 'current_timestamp' ) {
+        return $self->_as_of_timestamp_sql($params) if defined $self->{_selecto_as_of};
+        return $self->_wall_instant_sql( $self->_read_date_sql($params), $params );
+    }
+    return $self->_qualified( $self->{_previous}{alias}, $arguments[0] )
+      if $operator eq 'previous'
+      && ( $self->_value_form( $domain, $node ) // '' ) =~ /\A(?:instant|local)\z/;
+    if ( $operator eq 'literal' ) {
+        return $self->_compile_instant_literal( $arguments[0], $params )
+          if !defined( $arguments[0] )
+          || ( $self->_value_form( $domain, $node ) // '' ) eq 'instant';
+    }
+    elsif ( $operator eq 'cast' && $arguments[1] eq 'utc_datetime' ) {
+        my $form = $self->_value_form( $domain, $arguments[0] );
+        return $self->_text_instant_sql(
+            sub {
+                return $self->_compile_value_expression( $domain, $arguments[0], $params );
+            },
+            $params
+        ) if !defined($form) && $self->_value_category( $domain, $arguments[0] ) eq 'string';
+        return 'CAST('
+          . (
+            defined($form)
+            ? $self->_compile_instant_value( $domain, $arguments[0], $params )
+            : $self->_compile_value_expression( $domain, $arguments[0], $params )
+          )
+          . ' AS ' . $self->_value_type_sql('utc_datetime') . ')';
+    }
+    return $self->_wall_instant_sql(
+        $self->_compile_value_expression( $domain, $node, $params ), $params );
+}
+
+sub _value_category {
+    my ( $self, $domain, $node ) = @_;
+    require Selecto::ValueExpression;
+    my $prefix = $self->{_selecto_field_prefix} // '';
+    return Selecto::ValueExpression->infer(
+        $node,
+        resolve => sub {
+            return $self->_value_field_type( $domain,
+                ref( $_[0] ) ? $_[0] : $prefix . $_[0] );
+        }
+    );
 }
 
 # The start of a period, with the timestamp type of its operand: an instant
@@ -1747,7 +2115,10 @@ sub _compile_quantified {
       )
       if !_same_operand_class( $class, $found )
       || ( $found // '' ) eq 'instant' && ( $class // '' ) ne 'instant';
-    my $instant = ( $class // '' ) eq 'instant';
+    my $instant =
+      $self->_holds_instant( $domain, $left )
+      || $self->_holds_instant( _selection_domain( $source_domain, $query ),
+        $query->selections->[0] );
     my $left_sql =
         $instant
       ? $self->_compile_instant_sql( $domain, $left, $params )
@@ -1911,7 +2282,7 @@ sub _compile_write_instant {
     my ( $self, $expression, $params ) = @_;
     my $instant = Selecto::QueryEnforcement::instant_of($expression) // return;
     my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
-    my $column = $self->_write_instant_column( $instant,
+    my $column = $self->_instant_column_sql( $instant,
         $self->_sql_name( _write_field( $arguments->[0] ) ) );
     return "$column IS NULL"     if $kind eq 'is_null';
     return "$column IS NOT NULL" if $kind eq 'not_null';
@@ -1925,7 +2296,7 @@ sub _compile_write_instant {
     return "$column $SQL_COMPARISON{$kind} $bounds[0]";
 }
 
-sub _write_instant_column { return $_[2]; }
+sub _instant_column_sql { return $_[2]; }
 
 # PostgreSQL and DuckDB have zone-aware native storage. Only local text needs
 # the effective zone; explicit offsets already identify an instant. Cast the
@@ -1959,7 +2330,7 @@ sub _compile_zoned_instant_bound {
       if $instant->{type} eq 'epoch_datetime';
     my $naive = ( $instant->{storage} // '' ) eq 'naive_utc';
     return "($bound AT TIME ZONE 'UTC')" if $naive;
-    return $offset ? $self->placeholder( scalar(@$params) ) : $bound;
+    return $bound;
 }
 
 # Optional dialect guard: a broad integral range plus the exact fractional
@@ -2249,8 +2620,24 @@ sub _append_values_ctes {
             my $row = $rows->[$row_index];
             my @values;
             for my $field (@$fields) {
-                push @$params, $row->{$field};
-                my $value = $self->placeholder( scalar @$params );
+                my $value;
+                if ( exists( $casts{$field} )
+                    && lc( $field_types->{$field} ) eq 'utc_datetime' )
+                {
+                    $value = $self->_compile_instant_bound(
+                        $domain,
+                        {
+                            type    => 'utc_datetime',
+                            storage => $domain->field_storage("$path.$field")
+                        },
+                        $row->{$field},
+                        $params
+                    );
+                }
+                else {
+                    push @$params, $row->{$field};
+                    $value = $self->placeholder( scalar @$params );
+                }
                 $value = 'CAST(' . $value . ' AS ' . $casts{$field} . ')'
                   if exists $casts{$field};
                 $value .= ' AS ' . $self->_sql_name($field)
@@ -2503,7 +2890,7 @@ sub _query_sources {
         Selecto::Error->throw( 'invalid_query',
             "query source $spec->{name} conflicts with a domain relationship" )
           if exists $domain_associations->{ $spec->{name} };
-        $register->( $spec->{name}, { map { $_ => 1 } @{ $spec->{columns} } } );
+        $register->( $spec->{name}, $self->_source_columns($spec) );
     }
     for my $spec (
         @{ $query->lateral_joins },
@@ -2515,7 +2902,7 @@ sub _query_sources {
         Selecto::Error->throw( 'invalid_query',
             "query source $spec->{name} conflicts with a domain relationship" )
           if exists $domain_associations->{ $spec->{name} };
-        $register->( $spec->{name}, { map { $_ => 1 } @{ $spec->{columns} } } );
+        $register->( $spec->{name}, $self->_source_columns($spec) );
     }
     for my $spec ( @{ $query->json_rowsets } ) {
         Selecto::Error->throw( 'invalid_query',
@@ -2542,6 +2929,69 @@ sub _query_sources {
         );
     }
     return \%sources;
+}
+
+# The columns of a joined query. One that holds an instant holds the instant
+# itself, whatever its query shows, and says how it is shown here.
+sub _source_columns {
+    my ( $self, $spec ) = @_;
+    my $query   = $spec->{recursive} ? $spec->{anchor} : $spec->{query};
+    my @columns = @{ $spec->{columns} };
+    my %columns = map { ( $_ => 1 ) } @columns;
+    return \%columns unless blessed($query) && blessed( $spec->{domain} );
+    my $forms = $self->_selection_forms( $spec->{domain}, $query,
+        $spec->{recursive} ? $spec->{recursive_query} : () );
+    for my $index ( grep { defined $forms->[$_] } 0 .. $#columns ) {
+        $columns{ $columns[$index] } =
+          { form => $forms->[$index], zone => $query->timezone };
+    }
+    return \%columns;
+}
+
+# By position, 'local' or 'instant' where a query and the operands combined
+# with it select an instant, else undef.
+sub _selection_forms {
+    my ( $self, $domain, @queries ) = @_;
+    return [
+        map { $_->{local} ? 'local' : $_->{instant} ? 'instant' : undef }
+          @{ $self->_selected_forms( $domain, @queries ) }
+    ];
+}
+
+# By position, whether some operands of a set operation select a true instant
+# and others a time shown without its zone. The database would read those in
+# the zone of its session; they all have to be instants.
+sub _unlike_selections {
+    my ( $self, $domain, $query ) = @_;
+    my @unlike = map { $_->{instant} && keys(%$_) > 1 ? 'instant' : undef }
+      @{ $self->_selected_forms( $domain, $query ) };
+    return ( grep { defined } @unlike ) ? \@unlike : undef;
+}
+
+sub _selected_forms {
+    my ( $self, $domain, @queries ) = @_;
+    my @found;
+    my @pending = map { [ $domain, $_ ] } @queries;
+    while ( my $entry = shift @pending ) {
+        my ( $own, $query ) = @$entry;
+        push @pending,
+          map { [ $_->{domain} // $own, $_->{query} ] } @{ $query->set_operations };
+
+        # What is wrong with a query is said where it is compiled.
+        local $@;
+        my $selected = eval { _selection_domain( $own, $query ) } // next;
+        local $self->{_query_sources} =
+          eval { $self->_query_sources( $selected, $query ) } // {};
+        local $self->{_selecto_field_prefix};
+        my $selections = $query->selections;
+        for my $index ( 0 .. $#$selections ) {
+            $found[$index] //= {};
+            my $form = $self->_temporal_form( $selected, $selections->[$index] )
+              // next;
+            $found[$index]{$form} = 1;
+        }
+    }
+    return \@found;
 }
 
 # A join's authored alias (joins.*.alias) replaces its generated one. Every
@@ -2606,16 +3056,28 @@ sub _compile_cte_prefix {
                 'adapter does not support recursive CTEs' )
               unless $self->supports('recursive_cte');
             $recursive = 1;
-            my $anchor     = $self->compile( $spec->{domain}, $spec->{anchor} );
-            my $root_alias = 'r_' . $spec->{name};
+            my $forms = $self->_selection_forms( $spec->{domain}, $spec->{anchor},
+                $spec->{recursive_query} );
+            my $anchor = do {
+                local $self->{_selecto_instant_selection} = $forms;
+                $self->compile( $spec->{domain}, $spec->{anchor} );
+            };
+            my $root_alias  = 'r_' . $spec->{name};
+            my $depth_limit = '';
             my $join       = $spec->{recursive_join};
             $spec->{domain}->resolve( $join->{owner_key} );
-            my $recursive_join =
+            my $related_form = {
+                map { ( $columns->[$_] => $forms->[$_] ) } 0 .. $#$columns
+              }->{ $join->{related_key} };
+            my $recursive_join = sub {
+              my ($member_params) = @_;
+              my $sql =
                 'INNER JOIN '
               . $self->_sql_name( $spec->{name} ) . ' AS '
               . $self->_sql_name( 'p_' . $spec->{name} ) . ' ON '
               . $self->_identity_equal_sql(
-                $self->_qualified( $root_alias,          $join->{owner_key} ),
+                $self->_join_owner_sql( $spec->{domain}, $root_alias,
+                    $join->{owner_key}, $related_form, $member_params ),
                 $self->_qualified( 'p_' . $spec->{name}, $join->{related_key} ),
                 $self->_member_pair_exact(
                     [ $spec->{domain}, $join->{owner_key} ],
@@ -2629,6 +3091,8 @@ sub _compile_cte_prefix {
                     ]
                 )
               );
+              return $sql . $depth_limit;
+            };
             if ( my $sink = $self->{_selecto_recursion_sink} ) {
                 $sink->{undeclared} = 1 unless defined $spec->{max_depth};
                 $sink->{depth}      = $spec->{max_depth}
@@ -2640,7 +3104,7 @@ sub _compile_cte_prefix {
                 Selecto::Error->throw( 'invalid_query',
                     'recursive CTE max_depth must be a positive integer' )
                   unless $max_depth =~ /\A[1-9][0-9]*\z/;
-                $recursive_join .= ' AND '
+                $depth_limit = ' AND '
                   . $self->_qualified( 'p_' . $spec->{name},
                     $spec->{depth_column} )
                   . ' < '
@@ -2654,6 +3118,7 @@ sub _compile_cte_prefix {
                 types => $self->_selection_types(
                     $spec->{domain}, $spec->{anchor}, $columns
                 ),
+                forms => { map { ( $columns->[$_] => $forms->[$_] ) } 0 .. $#$columns },
             };
             local $self->{_recursion_depth} =
               defined( $spec->{max_depth} )
@@ -2666,6 +3131,7 @@ sub _compile_cte_prefix {
                 $spec->{domain}, $spec->{recursive_query},
                 root_alias  => $root_alias,
                 extra_joins => [$recursive_join],
+                instants    => $forms,
             );
             push @statements, $anchor, $member;
         }
@@ -2680,6 +3146,8 @@ sub _compile_cte_prefix {
             ) ? [ $join->{related_key} ] : [];
             local $self->{_selecto_group_bytes} =
               $self->_member_group_bytes( $spec->{query}, $columns, @$paired );
+            local $self->{_selecto_instant_selection} =
+              $self->_selection_forms( $spec->{domain}, $spec->{query} );
             push @statements, $self->compile( $spec->{domain}, $spec->{query} );
         }
         for my $statement (@statements) {
@@ -2772,8 +3240,23 @@ sub _selection_types {
     return \%types;
 }
 
+# The owner's key in a join to a query's column, as an instant if that is one.
+sub _join_owner_sql {
+    my ( $self, $domain, $alias, $key, $form, $params ) = @_;
+    return $self->_qualified( $alias, $key )
+      unless defined($form) && defined $self->_field_form( $domain, $key );
+    local $self->{_root_alias} = $alias;
+    return $self->_instant_field_sql( $domain, $key, $params );
+}
+
+sub _source_form {
+    my ( $self, $source, $column ) = @_;
+    my $spec = $self->_source_column("$source.$column");
+    return $spec ? $spec->{form} : undef;
+}
+
 sub _compile_cte_joins {
-    my ( $self, $domain, $query ) = @_;
+    my ( $self, $domain, $query, $params ) = @_;
     my @joins;
     for my $spec ( @{ $query->ctes } ) {
         my $join = $spec->{join};
@@ -2788,7 +3271,8 @@ sub _compile_cte_joins {
           . $self->_sql_name( $spec->{name} ) . ' AS '
           . $self->_sql_name( $spec->{name} ) . ' ON '
           . $self->_derived_identity_equal_sql(
-            $self->_qualified( $self->_root_alias, $join->{owner_key} ),
+            $self->_join_owner_sql( $domain, $self->_root_alias, $join->{owner_key},
+                $self->_source_form( $spec->{name}, $join->{related_key} ), $params ),
             $self->_qualified( $spec->{name},      $join->{related_key} ),
             $self->_member_pair_exact(
                 [ $domain, $join->{owner_key} ],
@@ -2920,6 +3404,8 @@ sub _compile_subquery_joins {
             local $self->{_selecto_group_bytes} =
               $self->_member_group_bytes( $spec->{query}, $spec->{columns},
                 @paired );
+            local $self->{_selecto_instant_selection} =
+              $self->_selection_forms( $spec->{domain}, $spec->{query} );
             $self->compile( $spec->{domain}, $spec->{query} );
         };
         Selecto::Error->throw( 'invalid_query',
@@ -2938,7 +3424,8 @@ sub _compile_subquery_joins {
               if $owner->{association};
             push @on,
               $self->_derived_identity_equal_sql(
-                $self->_qualified( $self->_root_alias, $condition->{left} ),
+                $self->_join_owner_sql( $domain, $self->_root_alias, $condition->{left},
+                    $self->_source_form( $spec->{name}, $condition->{right} ), $params ),
                 $self->_qualified( $spec->{name},      $condition->{right} ),
                 $self->_member_pair_exact(
                     [ $domain, $condition->{left} ],
@@ -3004,6 +3491,32 @@ sub _compile_lateral_child {
     return $self->compile( $spec->{domain}, $query );
 }
 
+# A correlation of times that are stored unlike, as instants, or undef.
+sub _lateral_instants {
+    my ( $self, $child_domain, $child, $domain, $parent ) = @_;
+    my @forms = (
+        $self->_field_form( $child_domain, $child ),
+        $self->_field_form( $domain,       $parent )
+    );
+    return undef
+      if grep( { !defined } @forms )
+      || !grep { $_ eq 'local' || $_ eq 'instant' } @forms;
+    my ( $left, $right ) = map {
+        my ( $own, $key ) = @$_;
+        join ':', $own->resolve($key)->{type}, $own->field_storage($key) // ''
+    } [ $child_domain, $child ], [ $domain, $parent ];
+    return undef if $left eq $right;
+    my ( $outer, $sources ) = ( $self->_root_alias, $self->{_query_sources} );
+    return sub {
+        my ($params) = @_;
+        my $child_sql = $self->_instant_field_sql( $child_domain, $child, $params );
+        local $self->{_root_alias}    = $outer;
+        local $self->{_query_sources} = $sources;
+        return $child_sql . ' = '
+          . $self->_instant_field_sql( $domain, $parent, $params );
+    };
+}
+
 sub _compile_lateral_joins {
     my ( $self, $domain, $query, $params ) = @_;
     my $laterals = $query->lateral_joins;
@@ -3026,7 +3539,8 @@ sub _compile_lateral_joins {
                 'lateral correlations require root fields' )
               if $child_field->{association} || $parent_field->{association};
             push @correlations,
-              $self->_identity_equal_sql(
+              $self->_lateral_instants( $spec->{domain}, $child, $domain, $parent )
+              // $self->_identity_equal_sql(
                 $self->_qualified( $child_alias,       $child ),
                 $self->_qualified( $self->_root_alias, $parent ),
                 $self->_member_pair_exact(
@@ -3043,6 +3557,8 @@ sub _compile_lateral_joins {
             local $self->{_selecto_group_bytes} =
               $self->_member_group_bytes( $spec->{query}, undef,
                 $paired ? ('lateral') : () );
+            local $self->{_selecto_instant_selection} =
+              $self->_selection_forms( $spec->{domain}, $spec->{query} );
             $self->_compile_lateral_child( $spec, $spec->{query},
                 \@correlations );
         };
@@ -4011,6 +4527,7 @@ sub _group_expression_key {
             $self->{_suppress_field_timezone} ? 1 : 0,
             $self->{_instant_fields}          ? 1 : 0,
             $self->{_selecto_on_raw}          ? 1 : 0,
+            $self->{_selecto_computed_instant} ? 1 : 0,
             _expression_digest(
                 $expression, $self->{_group_expression_digests} // {}
             ),
@@ -4187,14 +4704,10 @@ sub _compile_expression {
           ) . ' + 1)';
     }
     if ( $kind eq 'value' ) {
-        require Selecto::ValueExpression;
-        my $resolve =
-          sub { return $self->_value_field_type( $domain, $_[0] ); };
-        my $value =
-          Selecto::ValueExpression->settle( $arguments->[0], $resolve );
-        Selecto::ValueExpression->infer( $value, resolve => $resolve );
         return '('
-          . $self->_compile_value_expression( $domain, $value, $params ) . ')';
+          . $self->_compile_value_expression( $domain,
+            $self->_settled_value( $domain, $arguments->[0] ), $params )
+          . ')';
     }
     return $self->_compile_structured_compare( $domain, $expression, $params )
       if $kind eq 'structured_compare';
@@ -4245,7 +4758,6 @@ sub _compile_expression {
     }
     if ( $kind eq 'between' ) {
         # Field bounds choose one representation for the entire BETWEEN.
-        # Mixed fields/literals retain main's rendering, including the literal.
         if ( $arguments->[1]->kind ne 'literal'
             || $arguments->[2]->kind ne 'literal' ) {
             return $self->_between_sql(
@@ -4257,9 +4769,17 @@ sub _compile_expression {
                         $arguments->[0], $params )
                 } @$arguments[ 1, 2 ]
             ) if grep { $self->_truncated_instant( $domain, $_ ) } @$arguments;
-            my $raw = $self->_same_stored_instant_representation( $domain, @$arguments );
+            my @columns = grep { $_->kind ne 'literal' } @$arguments;
+            my $raw = $self->_same_stored_instant_representation( $domain, @columns );
+            my $instants = !$raw && $self->_compares_instants( $domain, @columns );
             return $self->_between_sql( map {
-                $raw
+                $instants
+                  ? $_->kind eq 'literal'
+                    ? $self->_compile_literal_instant( $_, $params )
+                    : $self->_compile_instant_sql( $domain, $_, $params )
+                  : $raw && $_->kind eq 'literal'
+                  ? $self->_compile_compare_operand( $domain, $_, $columns[0], $params )
+                  : $raw
                   ? $self->_compile_storage_operand( $domain, $_, $params )
                   : $self->_compile_expression( $domain, $_, $params )
             } @$arguments );
@@ -4352,11 +4872,16 @@ sub _compile_expression {
 
         # Anonymous markers bind by SQL occurrence, including parameters from
         # computed/association-existence operands on the left of IN.
-        my $operand =
-          $self->_compile_storage_operand( $domain, $arguments->[0], $params );
         my $instant = $self->_bound_instant( $domain, $arguments->[0] );
+        my $derived = !$instant
+          && !$self->_truncated_instant( $domain, $arguments->[0] )
+          && $self->_holds_instant( $domain, $arguments->[0] );
+        my $operand =
+          $derived
+          ? $self->_compile_instant_sql( $domain, $arguments->[0], $params )
+          : $self->_compile_storage_operand( $domain, $arguments->[0], $params );
         local $self->{_timezone} = $arguments->[2]{timezone}
-          if $instant && $arguments->[2];
+          if ( $instant || $derived ) && $arguments->[2];
         my $truncated = $self->_truncated_instant( $domain, $arguments->[0] );
         my @markers = map {
             $instant
@@ -4364,6 +4889,8 @@ sub _compile_expression {
               : $truncated
               ? $self->_compile_truncated_bound( $domain, $arguments->[0], $_,
                 $params )
+              : $derived
+              ? $self->_compile_instant_literal( $_, $params )
               : do { push @$params, $_; $self->placeholder( scalar @$params ) }
         } @$values;
         my @guards = map {
@@ -4514,7 +5041,7 @@ sub _statistical_sql {
 }
 
 sub _compile_window {
-    my ( $self, $domain, $expression, $params ) = @_;
+    my ( $self, $domain, $expression, $params, $instant ) = @_;
     Selecto::Error->throw( 'unsupported_feature',
         'adapter does not support window functions' )
       unless $self->supports('window_functions');
@@ -4535,9 +5062,25 @@ sub _compile_window {
         'window specification must be an object' )
       unless ref($over) eq 'HASH';
     _validate_window_arity( $function, scalar @$arguments );
-    my $argument_sql = join( ', ',
-        map { $self->_compile_expression( $domain, $_, $params ) }
-          @$arguments );
+    my $form = _instant_window($expression)
+      && $self->_temporal_form( $domain, $arguments->[0] );
+    my $default = @$arguments == 3 && $function =~ /\A(?:lag|lead)\z/;
+
+    # A default is a time beside those of the argument.
+    return $self->_shown_instant_sql(
+        '(' . $self->_compile_window( $domain, $expression, $params, 1 ) . ')', $params )
+      if !$instant && $default && ( $form // '' ) eq 'local';
+    $instant ||= $default && ( $form // '' ) eq 'instant';
+    my $argument_sql = join(
+        ', ',
+        map {
+            my $argument = $arguments->[$_];
+              !$instant || $_ == 1 ? $self->_compile_expression( $domain, $argument, $params )
+            : $argument->kind eq 'literal'
+            ? $self->_compile_literal_instant( $argument, $params )
+            : $self->_compile_instant_sql( $domain, $argument, $params )
+        } 0 .. $#$arguments
+    );
     $argument_sql = '*' if $function eq 'count' && !@$arguments;
     my $call =
       $STATISTICAL{$function}
@@ -4947,6 +5490,16 @@ sub _compile_related_collection_at {
         Selecto::Error->throw( 'invalid_query',
             'related collection scalar filter must be a literal' )
           if ref( $filter->[1] ) && !JSON::PP::is_bool( $filter->[1] );
+        my $instant = defined( $filter->[1] )
+          && $self->_bound_instant( $domain, Selecto::Expression->field($path) );
+        if ($instant) {
+            push @predicates,
+              $self->_instant_column_sql( $instant,
+                $self->_qualified( $alias, $filter->[0] ) )
+              . ' = '
+              . $self->_compile_instant_bound( $domain, $instant, $filter->[1], $params );
+            next;
+        }
         push @predicates,
           $self->_identity_values_sql(
             $self->_qualified( $alias, $filter->[0] ),
@@ -5409,7 +5962,14 @@ sub _field_sql {
         Selecto::Error->throw( 'unknown_field',
             "unknown query-source field $path" )
           unless $self->{_query_sources}{ $segments[0] }{ $segments[1] };
-        return $self->_qualified( $segments[0], $segments[1] );
+        my $sql  = $self->_qualified( $segments[0], $segments[1] );
+        my $spec = $self->_source_column($path);
+        return $spec
+          && $spec->{form} eq 'local'
+          && !$self->{_suppress_field_timezone}
+          && !$self->{_selecto_on_raw}
+          ? $self->_shown_instant_sql( $sql, $params, $spec->{zone} )
+          : $sql;
     }
     my $resolved = $domain->resolve($path);
     if ( !$resolved->{association} ) {
@@ -5522,6 +6082,16 @@ sub _field_sql {
         $self->_read_timezone, $params, );
 }
 
+sub _settled_value {
+    my ( $self, $domain, $ast ) = @_;
+    require Selecto::ValueExpression;
+    my $resolve =
+      sub { return $self->_value_field_type( $domain, $_[0] ); };
+    my $value = Selecto::ValueExpression->settle( $ast, $resolve );
+    Selecto::ValueExpression->infer( $value, resolve => $resolve );
+    return $value;
+}
+
 sub _value_field_type {
     my ( $self, $domain, $path ) = @_;
     if ( ref($path) eq 'ARRAY' ) {
@@ -5566,11 +6136,24 @@ sub _compile_computed_field {
       || $computed->{kind} eq 'expression'
       || $computed->{kind} eq 'coalesce_fields'
       || $computed->{kind} eq 'association_aggregate';
+    my $instant = delete local $self->{_selecto_computed_instant};
     if ( $computed->{kind} eq 'association_aggregate' ) {
         require Selecto::SQL::AssociationAggregate;
         return Selecto::SQL::AssociationAggregate->compile( $self, $domain,
             $path, $computed, $params );
     }
+    if ( $instant && $computed->{kind} eq 'coalesce_fields' ) {
+        my $prefix = $self->{_selecto_field_prefix} // '';
+        return 'COALESCE('
+          . join( ', ',
+            map { $self->_instant_field_sql( $domain, $prefix . $_, $params ) }
+              @{ $computed->{fields} } )
+          . ')';
+    }
+    return '('
+      . $self->_compile_instant_value( $domain, $computed->{expression}, $params )
+      . ')'
+      if $instant && $computed->{kind} eq 'expression';
     if ( $computed->{kind} eq 'expression' ) {
         return '('
           . $self->_compile_value_expression( $domain, $computed->{expression},
@@ -5685,13 +6268,19 @@ sub _prefix_fields {
     return $value;
 }
 
+sub _require_value_expressions {
+    my ($self) = @_;
+    Selecto::Error->throw( 'unsupported_feature',
+        'adapter does not support value expressions' )
+      unless $self->supports('value_expressions');
+    return;
+}
+
 # Compiles a governed value expression (see Selecto::ValueExpression). Every
 # literal and JSON path segment is bound; literals are cast to their type.
 sub _compile_value_expression {
     my ( $self, $domain, $node, $params ) = @_;
-    Selecto::Error->throw( 'unsupported_feature',
-        'adapter does not support value expressions' )
-      unless $self->supports('value_expressions');
+    $self->_require_value_expressions;
     my ( $operator, @arguments ) = @$node;
     return $self->_field_sql( $domain,
         ( $self->{_selecto_field_prefix} // '' ) . $arguments[0], $params )
@@ -5701,8 +6290,16 @@ sub _compile_value_expression {
             'previous is available only in a recursive member step' )
           unless ref( $self->{_previous} ) eq 'HASH'
           && exists $self->{_previous}{types}{ $arguments[0] };
-        return $self->_qualified( $self->{_previous}{alias}, $arguments[0] );
+        my $sql = $self->_qualified( $self->{_previous}{alias}, $arguments[0] );
+        return ( $self->{_previous}{forms}{ $arguments[0] } // '' ) eq 'local'
+          ? $self->_shown_instant_sql( $sql, $params )
+          : $sql;
     }
+
+    # A typed instant, and a choice that may return one, are instants whole.
+    return $self->_compile_instant_value( $domain, $node, $params )
+      if $operator =~ /\A(?:literal|cast|coalesce|case|temporal_coalesce)\z/
+      && ( $self->_value_form( $domain, $node ) // '' ) eq 'instant';
     if ( $operator eq 'literal' ) {
         push @$params, $arguments[0];
         return
@@ -5751,9 +6348,7 @@ sub _compile_value_expression {
         return 'CONCAT(' . join(
             ', ',
             map {
-                    'CAST('
-                  . $self->_compile_value_expression( $domain, $_, $params )
-                  . " AS $text)"
+                "CAST(" . $self->_shown_value_sql( $domain, $_, $params ) . " AS $text)"
             } @arguments
         ) . ')';
     }
@@ -5783,15 +6378,11 @@ sub _compile_value_expression {
           : $self->_days_between_sql( $start, $end );
     }
     if ( $operator eq 'cast' ) {
-
-        # Casting to an instant reads naive-UTC columns as instants.
-        local $self->{_instant_fields} =
-          $self->{_instant_fields} || $arguments[1] eq q{utc_datetime};
-        return
-            'CAST('
-          . $self->_compile_value_expression( $domain, $arguments[0], $params )
-          . ' AS '
-          . $self->_value_type_sql( $arguments[1] ) . ')';
+        my $sql = $self->_shown_value_sql( $domain, $arguments[0], $params );
+        return $arguments[1] eq 'date'
+          && defined $self->_value_form( $domain, $arguments[0] )
+          ? $self->_instant_date_sql($sql)
+          : "CAST($sql AS " . $self->_value_type_sql( $arguments[1] ) . ')';
     }
     if ( $operator eq 'json_text' ) {
         my $field_sql = $self->_field_sql( $domain,
@@ -5799,27 +6390,45 @@ sub _compile_value_expression {
         return $self->_compile_json_text( $field_sql, $arguments[1], $params );
     }
     if ( $operator eq 'case' ) {
-        my @parts;
-        for my $branch (@arguments) {
-            if ( $branch->[0] eq 'else' ) {
-                push @parts,
-                  'ELSE '
-                  . $self->_compile_value_expression( $domain, $branch->[1],
-                    $params );
-                next;
-            }
-            push @parts,
-              'WHEN '
-              . $self->_compile_authored_condition( $domain, $branch->[0],
-                $params )
-              . ' THEN '
-              . $self->_compile_value_expression( $domain, $branch->[1],
-                $params );
-        }
-        return 'CASE ' . join( ' ', @parts ) . ' END';
+        return $self->_compile_case( $domain, \@arguments, $params,
+            sub { $self->_compile_value_expression( $domain, $_[0], $params ) } );
     }
     Selecto::Error->throw( 'invalid_query',
         "unsupported value expression operator $operator" );
+}
+
+# A value that is read as text or as a date: an instant gives its wall time in
+# the read's zone.
+sub _shown_value_sql {
+    my ( $self, $domain, $node, $params ) = @_;
+    return ( $self->_value_form( $domain, $node ) // '' ) eq 'instant'
+      ? $self->_shown_instant_sql(
+        $self->_compile_instant_value( $domain, $node, $params ), $params )
+      : $self->_compile_value_expression( $domain, $node, $params );
+}
+
+sub _instant_date_sql {
+    my ( $self, $sql ) = @_;
+    return "CAST($sql AS " . $self->_value_type_sql('date') . ')';
+}
+
+sub _compile_case {
+    my ( $self, $domain, $branches, $params, $value ) = @_;
+    my @parts;
+    for my $branch (@$branches) {
+        if ( $branch->[0] eq 'else' ) {
+            push @parts, 'ELSE ' . $value->( $branch->[1] );
+            next;
+        }
+        my $condition = do {
+            local $self->{_suppress_field_timezone} = 0;
+            local $self->{_instant_fields}          = 0;
+            local $self->{_selecto_on_raw}          = 0;
+            $self->_compile_authored_condition( $domain, $branch->[0], $params );
+        };
+        push @parts, "WHEN $condition THEN " . $value->( $branch->[1] );
+    }
+    return 'CASE ' . join( ' ', @parts ) . ' END';
 }
 
 # Duration operands use instants for elapsed units and local dates for days.
@@ -5851,6 +6460,11 @@ sub _compile_temporal_operand {
       ? ( $self->{_selecto_field_prefix} // '' ) . $node->[1]
       : undef;
     my $type = defined($path) ? $domain->resolve($path)->{type} : undef;
+    my $form = $self->_value_form( $domain, $node );
+    if ( defined($form) && ( $form eq 'instant' || $elapsed && $self->_derived_operand( $domain, $path ) ) ) {
+        my $sql = $self->_compile_instant_value( $domain, $node, $params );
+        return $elapsed ? $sql : $self->_shown_instant_sql( $sql, $params );
+    }
     local $self->{_suppress_field_timezone} =
       $elapsed || $self->{_suppress_field_timezone};
     local $self->{_instant_fields} = $elapsed || $self->{_instant_fields};
@@ -5862,8 +6476,15 @@ sub _compile_temporal_operand {
           unless !$elapsed && defined( $self->_read_timezone );
     }
     return $elapsed
-      ? $self->_duration_instant_sql( $sql, $type, $params )
+      ? $self->_duration_instant_sql( $sql, ( $form // '' ) eq 'wall' ? 'date' : $type, $params )
       : $sql;
+}
+
+# Anything but a stored column.
+sub _derived_operand {
+    my ( $self, $domain, $path ) = @_;
+    return !defined($path)
+      || ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH';
 }
 
 # The zone and today of the read being compiled. Compilers read them only here,
@@ -8463,6 +9084,11 @@ sub _compile_period_range {
     my ( $self, $domain, $operand, $period, $fallback_timezone, $params ) = @_;
     my $path = $operand->arguments->[0];
     my $type = $domain->resolve($path)->{type};
+
+    # A computed instant is compared as itself.
+    my $derived = !$self->_bound_instant( $domain, $operand )
+      && $self->_holds_instant( $domain, $operand );
+    $type = 'utc_datetime' if $derived;
     my $cast_type = $type eq 'date' ? 'date' : 'datetime';
 
     # A period over a date or a naive time is the same in every zone.
@@ -8506,7 +9132,8 @@ sub _compile_period_range {
             ]
         ];
     }
-    local $self->{_selecto_on_raw} = 1;
+    local $self->{_selecto_on_raw}        = 1;
+    local $self->{_selecto_period_bounds} = 1;
     my @sql;
     for my $range (@$ranges) {
         my @parts;
@@ -8515,7 +9142,9 @@ sub _compile_period_range {
             # Compile each occurrence separately: computed operands may bind
             # parameters on dialects with anonymous placeholders.
             my $column =
-              $self->_compile_expression( $domain, $operand, $params );
+              $derived
+              ? $self->_compile_instant_sql( $domain, $operand, $params )
+              : $self->_compile_expression( $domain, $operand, $params );
             push @$params, $range->[$index];
             my $bound = $self->placeholder( scalar @$params );
             if ($session_bounds) {
@@ -8542,7 +9171,14 @@ sub _compile_date_shortcut {
     Selecto::Error->throw( 'invalid_query',
         'date shortcut requires a date or time field' )
       if $operand->kind =~ /\A(?:min|max)\z/;
-    if ( $self->_instant_operand( $domain, $operand ) ) {
+    if (
+        $self->_instant_operand( $domain, $operand )
+        || $operand->kind eq 'field'
+        && !$self->_bound_instant( $domain, $operand )
+        && !$self->_source_column( $operand->arguments->[0] )
+        && $self->_holds_instant( $domain, $operand )
+      )
+    {
         $self->_validate_instant_timezone( $self->_read_timezone );
         $operand = $operand->arguments->[0] if $operand->kind eq 'epoch_datetime';
         my $plan = Selecto::DateShortcut->plan( $shortcut, $self->_as_of_date );

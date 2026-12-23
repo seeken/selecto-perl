@@ -1818,11 +1818,13 @@ missing local time (the standard-time occurrence of a fold). Use an explicit
 offset to select a particular occurrence, or C<on> to match both occurrences of
 a repeated calendar period. Plain stored-field sorts use raw instant order,
 including folds. Two stored instant fields compare raw only when both have the
-same storage representation (aware, epoch, or naive-UTC). All other field
-comparisons render both operands as selections do on every dialect, including
-dates, local datetimes and computed instants. Field-bound BETWEEN uses raw
-storage only when all three operands share that representation.
-Computed instants retain their authored conversion, including naive-UTC casts.
+same storage representation (aware, epoch, or naive-UTC). All other
+comparisons with an instant compare instants: a computed field, value
+expression, min or max and a column of a joined query are not taken in the form
+that a selection shows, and a local datetime or a date (its midnight) is read
+in the effective timezone. Field-bound BETWEEN uses raw storage only when all
+its field operands share that representation. Text beside any of these follows
+the same rule as beside a stored field.
 
 Selections retain local rendering: PostgreSQL and DuckDB render an instant as
 C<(column AT TIME ZONE $zone)> and first convert numeric epoch storage to an

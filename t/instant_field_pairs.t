@@ -39,14 +39,14 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                         my $q = $base->where(InstantFieldMatrix::predicate($left, $op, $right));
                         my $st = eval { $engine->compile($q) };
                         my $error = $@;
-                        # Main refuses computed values on MySQL/MariaDB and
+                        # Refused are computed values on MySQL/MariaDB and
                         # non-UTC instant rendering on UTC-only adapters.
                         my $refused = (!$zoned && defined($zone)
                             && ($left !~ /\A(?:local_at|day_on)\z/ || $right !~ /\A(?:local_at|day_on)\z/))
                           || (!$live && "$left $right" =~ /instant/);
                         if ($refused) {
                             ok !$st && ref($error) && $error->code eq 'unsupported_feature',
-                              "$label refuses cleanly as main does";
+                              "$label refuses cleanly";
                             next;
                         }
                         ok $st, "$label compiles" or do { diag "$error"; next };
@@ -62,15 +62,14 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                               "$label uses matching raw storage";
                             is_deeply $st->params, [], "$label needs no zone parameters";
                         } else {
-                            is $sql_where, $where, "$label renders both operands like main";
-                            is_deeply $st->params, $params, "$label keeps main's parameter order";
+                            is $sql_where, $where, "$label compares instants";
+                            is_deeply $st->params, $params, "$label binds a zone only for a time without one";
                         }
                         if ($live) {
-                            my $expected = $dbh->selectall_arrayref(
-                                'SELECT "s0"."id" FROM "instant_field_pairs" AS "s0" WHERE '
-                                  . $where . ' ORDER BY "s0"."id"', undef, @$params);
+                            my $expected = InstantFieldMatrix::matching($backend, $left, $op, $right,
+                                $zoned ? ($zone // 'America/Chicago') : 'UTC');
                             my $got = eval { $engine->all($q)->{rows} };
-                            is_deeply $got, $expected, "$label returns main's rows" or diag "$@";
+                            is_deeply $got, $expected, "$label returns the matching rows" or diag "$@";
                         }
                     }
                 }
@@ -99,11 +98,9 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                     is(($st->sql =~ / WHERE (.*?) ORDER BY /)[0], $where, 'matching storage respects adapter normalization');
                     is_deeply $st->params, $params, 'matching storage keeps expected parameters';
                     if ($live) {
-                        my ($oracle_where, $oracle_params) = InstantFieldMatrix::oracle($backend, $field, $op, $peer,
+                        my $expected = InstantFieldMatrix::matching($backend, $field, $op, $peer,
                             $zoned ? ($zone // 'America/Chicago') : 'UTC');
-                        my $expected = $dbh->selectall_arrayref('SELECT "s0"."id" FROM "instant_field_pairs" AS "s0" WHERE '
-                            . $oracle_where . ' ORDER BY "s0"."id"', undef, @$oracle_params);
-                        is_deeply eval { $engine->all($q)->{rows} }, $expected, 'matching storage preserves main rows and null semantics';
+                        is_deeply eval { $engine->all($q)->{rows} }, $expected, 'matching storage returns the matching rows, without nulls';
                     }
                 }
             }
@@ -118,12 +115,12 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                 ok $st, "$label compiles" or do { diag "$@"; next };
                 my ($where, $params) = InstantFieldMatrix::oracle($backend, $value, 'between', $low,
                     $zoned ? ($zone // 'America/Chicago') : 'UTC', $high);
-                is(($st->sql =~ / WHERE (.*?) ORDER BY /)[0], $where, "$label renders every operand like main");
-                is_deeply $st->params, $params, "$label keeps main literal and zone parameters";
+                is(($st->sql =~ / WHERE (.*?) ORDER BY /)[0], $where, "$label compares instants");
+                is_deeply $st->params, $params, "$label binds the literals";
                 if ($live) {
-                    my $expected = $dbh->selectall_arrayref('SELECT "s0"."id" FROM "instant_field_pairs" AS "s0" WHERE '
-                        . $where . ' ORDER BY "s0"."id"', undef, @$params);
-                    is_deeply eval { $engine->all($q)->{rows} }, $expected, "$label returns main rows";
+                    my $expected = InstantFieldMatrix::matching($backend, $value, 'between', $low,
+                        $zoned ? ($zone // 'America/Chicago') : 'UTC', $high);
+                    is_deeply eval { $engine->all($q)->{rows} }, $expected, "$label returns the matching rows";
                 }
             }
             # Different low/high kinds must choose one representation for all
@@ -139,12 +136,12 @@ for my $backend (qw(postgresql duckdb sqlite mysql mariadb)) {
                     }
                     my ($where, $params) = InstantFieldMatrix::oracle($backend, $left, 'between', $left,
                         $zoned ? ($zone // 'America/Chicago') : 'UTC', $high);
-                    is(($st->sql =~ / WHERE (.*?) ORDER BY /)[0], $where, 'mixed BETWEEN renders all three operands');
+                    is(($st->sql =~ / WHERE (.*?) ORDER BY /)[0], $where, 'mixed BETWEEN compares three instants');
                     is_deeply $st->params, $params, 'mixed BETWEEN keeps parameter order';
                     if ($live) {
-                        my $expected = $dbh->selectall_arrayref('SELECT "s0"."id" FROM "instant_field_pairs" AS "s0" WHERE '
-                            . $where . ' ORDER BY "s0"."id"', undef, @$params);
-                        is_deeply eval { $engine->all($q)->{rows} }, $expected, 'mixed BETWEEN matches main';
+                        my $expected = InstantFieldMatrix::matching($backend, $left, 'between', $left,
+                            $zoned ? ($zone // 'America/Chicago') : 'UTC', $high);
+                        is_deeply eval { $engine->all($q)->{rows} }, $expected, 'mixed BETWEEN returns the matching rows';
                     }
                 }
             }

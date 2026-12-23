@@ -1803,6 +1803,20 @@ sub _compile_dialect_expression {
         # Read even under a zone of its own: reuse of a grouped expression
         # inside the format depends on whether the two zones are the same.
         my $read_timezone = $self->_read_timezone;
+
+        # A computed instant is read in the zone of the query, then shown.
+        my $computed =
+             blessed($field)
+          && $field->isa('Selecto::Expression')
+          && $field->kind eq 'field'
+          && !$self->_bound_instant( $domain, $field )
+          && $self->_holds_instant( $domain, $field )
+          ? sub {
+            local $self->{_timezone} = $read_timezone;
+            local $self->{_suppress_field_timezone} = 0;
+            return $self->_compile_instant_sql( $domain, $field, $params );
+          }
+          : undef;
         local $self->{_timezone} = $timezone // $read_timezone;
         Selecto::Error->throw( 'invalid_query',
             'datetime format field must be a governed temporal field' )
@@ -1840,8 +1854,9 @@ sub _compile_dialect_expression {
                 my $timezone = $self->_read_timezone;
                 local $self->{_suppress_field_timezone} = 1;
                 local $self->{_timezone};
-                my $instant_sql =
-                  $self->_compile_expression( $domain, $field, $params );
+                my $instant_sql = $computed
+                  ? $computed->()
+                  : $self->_compile_expression( $domain, $field, $params );
                 return $self->_compile_iso8601_instant_sql( $instant_sql,
                     $timezone, $params, );
             }
@@ -1857,9 +1872,11 @@ sub _compile_dialect_expression {
             my $timezone = $self->_read_timezone;
             local $self->{_suppress_field_timezone} = 1;
             local $self->{_timezone};
-            my $instant_sql =
-              $self->_compile_expression( $domain, $field, $params );
-            if (   $resolved->{type} ne 'utc_datetime'
+            my $instant_sql = $computed
+              ? $computed->()
+              : $self->_compile_expression( $domain, $field, $params );
+            if ( !$computed
+                && $resolved->{type} ne 'utc_datetime'
                 && $resolved->{type} ne 'epoch_datetime' )
             {
                 # DATE has no time or zone. PostgreSQL otherwise resolves its
@@ -1895,7 +1912,11 @@ sub _compile_dialect_expression {
         }
         return
             'TO_CHAR('
-          . $self->_compile_expression( $domain, $field, $params ) . ", '"
+          . (
+            $computed
+            ? $self->_shown_instant_sql( $computed->(), $params )
+            : $self->_compile_expression( $domain, $field, $params )
+          ) . ", '"
           . $formats{$format} . "')";
     }
     if ( $kind eq 'text_search' || $kind eq 'text_rank' ) {
@@ -2036,6 +2057,13 @@ sub _instant_range_guard {
 }
 
 sub _validate_instant_timezone { return; }
+
+sub _zoned_timestamps { return 1; }
+
+sub _text_instant_sql {
+    my ( $self, $text, $params ) = @_;
+    return $self->_zoned_text_instant_sql( sub { return "$_[0] ~ $_[1]"; }, $text, $params );
+}
 
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }
 

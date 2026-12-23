@@ -1,6 +1,67 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - BREAKING: a date-time value means the same wherever it meets a column or
+      an expression. Text with a Z or an offset names that instant. Text
+      without one is read in the zone of the query, else in the adapter's
+      default_timezone, else in the zone of the session. Until now that held
+      only for a plain utc_datetime or epoch_datetime field. Affected are
+      queries that do one of the following: 1 on every database, 2 to 4 on
+      PostgreSQL and DuckDB, 5 and 6 on the databases they name. There is no
+      option for the old behaviour.
+
+      1. Compare, list or sort by an instant that is not a plain field: a
+      computed field, coalesce, case, cast, min or max of one, or a column of a
+      CTE, subquery join or lateral join. PostgreSQL and DuckDB dropped the Z
+      or offset, and took the two passes of the hour that repeats in autumn
+      for one. MySQL and MariaDB dropped an offset. SQLite compared the text,
+      so a T, a Z or an offset in it missed every row of that day or found all
+      of them. A filter of related_collection on a time did the same.
+
+          # a session in America/Denver, rows of 12:00Z and of 18:00Z
+          $E->eq($E->coalesce($E->field('at'), $E->field('at')),
+              '2026-06-10T12:00:00Z')
+          # before: the row of 18:00Z (12:00 in Denver)
+          # after:  the row of 12:00Z
+
+      2. Use a utc_datetime literal, or cast text to utc_datetime, without a
+      zone in the text, in a query whose zone is not the session's.
+
+          # a session in UTC, use_timezone('Asia/Kolkata')
+          ['literal', '2026-06-10 12:00:00', 'utc_datetime']
+          # before: 12:00Z          after: 06:30Z
+
+      3. Mix fields with such a literal or cast in one coalesce or case, or
+      times that are stored in different ways, also in a comparison of two
+      fields, a join, a set operation, or the default of lag and lead.
+
+          # a session in UTC, use_timezone('Asia/Kolkata'), at is 12:00Z
+          ['coalesce', ['field', 'at'], ['literal', $text, 'utc_datetime']]
+          # before: 17:30Z          after: 12:00Z
+
+      4. Compare a TIMESTAMP column that is declared utc_datetime without
+      storage => 'naive_utc' with text that has an offset. The column was taken
+      for UTC there, and for a time of the session's zone beside text without
+      an offset. It is one of the session's zone in both. In a session in UTC
+      nothing changes. If the column holds UTC, declare its storage.
+
+          # a session in America/Denver, the column holds 12:00
+          $E->eq('at', '2026-06-10T12:00:00-06:00')
+          # before: no row; 06:00-06:00 found it          after: the row
+
+      5. Cast text that ends in an offset or a Z to utc_datetime on MySQL or
+      MariaDB, which ignored it, or on SQLite, which kept the text.
+
+      6. Cast an instant to date on SQLite, which gave its time as well.
+
+      Cases 1 to 3 hold in a required predicate, required_filters and saved
+      segments too: a limit such as picked >= '2026-06-10T12:00:00Z' on a
+      computed time let rows past, or hid some, by the offset of the zone.
+
+      What a plain field, or a computed one made only of fields, shows is
+      unchanged. So are inserted and assigned values and plain filters with a
+      declared storage. docs/migration.md, "Times beside computed values and
+      joined queries", has a table and a search for affected queries.
     - BREAKING: inside a query limited to a tenant, a query nested on a domain
       with a tenant_field is no longer given that tenant. It must name the
       tenant itself, or it is refused with missing_tenant_scope before any

@@ -211,6 +211,39 @@ $query->except($operand);                    # an operand on this query's domain
 - MySQL and MariaDB read in UTC only and refuse another zone. SQLite has no
   timestamp type to return; use `datetime_format` there.
 
+## Times as values
+
+A time that is compared with an instant, or stands beside one in a `coalesce`,
+`case`, `lag`, `lead` or set operation, is read by one rule on every database:
+
+- Text with a `Z` or an offset names that instant.
+- Other text, a typed `utc_datetime` literal without an offset, text in a column
+  that is cast to `utc_datetime`, a naive timestamp and a date (its midnight) are
+  read in the zone of the read: `use_timezone`, the adapter's `default_timezone`,
+  then the database session. SQLite, MySQL and MariaDB read in UTC.
+- A `utc_datetime` column declared `storage => 'naive_utc'` holds UTC. A
+  `TIMESTAMP` column without that declaration is read in the zone of the session,
+  as PostgreSQL and DuckDB do themselves.
+
+It holds for a stored or computed field, a `coalesce`, `case` or `cast`, `min` and
+`max`, a column of a CTE, subquery join or lateral join, and their order. Two
+times that are stored in different ways compare as instants. Stored alike they
+compare as they are, and a filter converts its value and not the column, so an
+index on the column serves. On SQLite, where a `utc_datetime` is text, that is an
+index on `DATETIME(column)`.
+
+A local time that comes twice in autumn is its second pass, in standard time, and
+one that spring skips goes by the offset before the change. Give an offset to say
+which is meant, or use `on` for the whole period.
+
+A computed field, `coalesce` or `case` made of fields shows the local time of the
+read, as a field does. One with a typed literal or a cast to `utc_datetime` in it
+is a true timestamp with a zone, which the driver shows as the session does. As
+text, in `concat` or a cast, and cast to a date, both give the local reading.
+
+A query that groups by such a value groups by what it shows, and sees one instant
+for each group: in the repeated hour, its second pass.
+
 ## Statistics
 
 `stddev_samp`, `stddev_pop`, `var_samp` and `var_pop`; `stddev` and `variance`
@@ -241,7 +274,8 @@ $query->where($E->compare_any('eq', 'id', sub {
 - A NULL among the rows makes ALL unknown unless some row already fails it,
   and ANY unknown unless some row already matches. Unknown does not match.
 - Instants compare as points in time, never as local text. Against an instant
-  the subquery selects an instant field, its `min` or `max`, or a `date_trunc`.
+  the subquery selects an instant field, its `min` or `max`, a value that is an
+  instant, or a `date_trunc`.
 - `field_references` reports the left field only: the subquery's fields belong
   to another domain. `validate_references(..., public => 1)` refuses the
   expression. Bounded results, `select_for_update` and a domain's required

@@ -901,6 +901,52 @@ was wrong in both cases. A time is now the instant that it names, however it is 
 A date alone is its midnight in UTC: `due = '2026-01-13'` finds a row of midnight, `>`
 leaves it out and `<=` includes it. Nothing changes for `'2026-01-13 12:00:00'`.
 
+## Times beside computed values and joined queries
+
+Breaking in 0.6.0. A time in a query follows one rule, also where it meets something
+else than a plain field: with a `Z` or an offset it is that instant, and without one it
+is read in the zone of the query, else in the adapter's `default_timezone`, else in the
+connection's. "Times as values" in docs/query-features.md has the whole rule.
+
+| Databases | What the query does | Before | Now |
+| --- | --- | --- | --- |
+| PostgreSQL, DuckDB | compares a computed field, `coalesce`, `case`, `cast`, `min` or `max` of a time, or a time column of a CTE, subquery join or lateral join, with text that has an offset or a `Z` | the offset was dropped, and the rest read in the zone of the read | the instant it names |
+| MySQL, MariaDB | the same | the offset was dropped, and the rest read as UTC | the instant it names |
+| SQLite | the same, with a `T`, `Z` or offset in the text | compared as text: no row of that day was equal, and all were before it | the instant it names |
+| every database | filters `related_collection` by a time column | compared as above, and an epoch column failed or matched nothing | as a filter of the query |
+| PostgreSQL, DuckDB | compares such a value in the hour that repeats | both passes matched | the pass that is meant |
+| the same | uses a `utc_datetime` literal, or a cast of text to `utc_datetime`, without an offset | read in the connection's zone | read in the query's |
+| the same | mixes a field with such a literal or cast in one `coalesce` or `case`, or a `naive_utc`, epoch, naive or date value with another kind of time | the field moved by the difference between the two zones | every part keeps its instant |
+| the same | compares a `TIMESTAMP` column declared `utc_datetime` without a `storage`, with text that has an offset | the column was UTC | the column is a time of the connection's zone, as beside text without an offset |
+| MySQL, MariaDB | casts text with an offset or a `Z` to `utc_datetime` | the offset was ignored | the instant it names, in UTC |
+| SQLite | casts text to `utc_datetime` | the text as it was | `YYYY-MM-DD HH:MM:SS` in UTC |
+| SQLite | casts a time to `date` | the time stayed in the result | the date |
+
+Where the query, the adapter and the connection are all in UTC, nothing changes on
+PostgreSQL and DuckDB except for text with an offset other than zero.
+
+To find the queries, search domains and code for:
+
+- computed columns with the type `utc_datetime`, and every filter or order that names one;
+- `utc_datetime` in a value expression, as the type of a `literal` or `cast`;
+- `->coalesce(`, `->case(` and `->cast(` inside `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`
+  or `between`;
+- `->related_collection(` with `filters` that name a time column;
+- `with_cte`, `with_recursive_cte`, `subquery_join` and `lateral_join` with a filter on, a
+  sort by or a join by one of their time columns;
+- columns declared `utc_datetime` without a `storage` that are `TIMESTAMP` in the
+  database. On PostgreSQL and DuckDB this lists the candidates:
+
+```sql
+SELECT table_schema, table_name, column_name FROM information_schema.columns
+ WHERE data_type IN ('timestamp without time zone', 'TIMESTAMP');
+```
+
+  Where such a column holds UTC, declare `storage => 'naive_utc'`.
+
+A caller that worked around the fault, by passing the local time of an instant without
+its offset, still gets the same rows. One that shifted the time by hand must stop.
+
 ## Times in a limit of the host on DuckDB
 
 Breaking in 0.6.0. A required predicate, or a filter in `required_filters`, on a

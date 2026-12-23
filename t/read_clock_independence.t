@@ -43,9 +43,11 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
     my %expected = map {($_ => 1)} grep {length} map {s/\A\s+//r} split /\n/, <<'LINES';
         CompileCache render: $adapter->{_selecto_read_clock}{timezone} // '',
         DuckDB _compile_dialect_expression: local $self->{_timezone} = $timezone // $read_timezone;
+        DuckDB _compile_dialect_expression: local $self->{_timezone} = $read_timezone;
         DuckDB _compile_dialect_expression: local $self->{_timezone};
         PostgreSQL _bounded_clock_scope_needed: && !(ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
         PostgreSQL _compile_dialect_expression: local $self->{_timezone} = $timezone // $read_timezone;
+        PostgreSQL _compile_dialect_expression: local $self->{_timezone} = $read_timezone;
         PostgreSQL _compile_dialect_expression: local $self->{_timezone};
         PostgreSQL _read_clock_scope_needed: || (ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
         PostgreSQL _read_clock_scope_needed: || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
@@ -55,6 +57,7 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         QueryEnforcement as_read: my $zone = $query->timezone // ( $adapter && $adapter->default_timezone );
         ReadScope host: $adapter->{_selecto_nested_budget} || defined $clock->{today};
         ReadScope host: my $clock = $adapter->{_selecto_read_clock} // {};
+        SQL _compile_literal_instant: local $self->{_timezone} = $read->{timezone} if $read;
         SQL _compile_mutation_expression: return 'CURRENT_TIMESTAMP' if $kind eq 'current_timestamp';
         SQL _compile_compare_operand: local $self->{_timezone} = $expression->arguments->[1]{timezone}
         SQL _compile_expression: local $self->{_timezone} = $arguments->[2]{timezone}
@@ -73,6 +76,7 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         SQL _read_date_sql: return 'CURRENT_DATE' unless defined $today;
         SQL _read_timezone: return $self->{_timezone};
         SQL _read_today: return $self->{_selecto_read_clock}{today};
+        SQL _source_columns: { form => $forms->[$index], zone => $query->timezone };
         SQL _server_timestamp: return Selecto::AsOf->timestamp( Selecto::AsOf->_now );
         SQL compile: %{ $self->read_clock( timezone => $query->timezone ) };
         SQL compile: %{ $self->{_selecto_read_clock} } =

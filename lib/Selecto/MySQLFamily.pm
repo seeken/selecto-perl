@@ -246,6 +246,21 @@ sub _compile_timezone_sql {
 sub _epoch_instant_sql    { return "FROM_UNIXTIME($_[1])"; }
 sub _duration_instant_sql { return "CAST($_[1] AS DATETIME(6))"; }
 
+# A cast ignores a Z, and in MariaDB an offset too. CONVERT_TZ leaves a time
+# outside the years of a TIMESTAMP as it is, so the offset is subtracted.
+sub _text_instant_sql {
+    my ( $self, $text ) = @_;
+    my $offset = q{' *[+-][0-9]{2}(:?[0-9]{2})?$'};
+    my $part   = sub {
+        return q{CAST(RPAD(REPLACE(TRIM(REGEXP_SUBSTR(} . $text->()
+          . qq{, $offset)), ':', ''), 5, '0') AS SIGNED)};
+    };
+    return q{CASE WHEN } . $text->() . q{ REGEXP '[0-9]:[0-9.]+ *[+-][0-9]{2}(:?[0-9]{2})?$'}
+      . q{ THEN TIMESTAMPADD(MINUTE, -(} . $part->() . q{ DIV 100 * 60 + } . $part->()
+      . q{ % 100), CAST(REGEXP_REPLACE(} . $text->() . qq{, $offset, '') AS DATETIME(6)))}
+      . q{ ELSE CAST(REGEXP_REPLACE(} . $text->() . q{, ' *(Z|UTC)$', '') AS DATETIME(6)) END};
+}
+
 sub _elapsed_between_sql {
     my ( $self, $start, $end, $divisor ) = @_;
     return
@@ -467,7 +482,7 @@ my %WINDOW_INTEGER_ARGUMENT =
   ( lag => 1, lead => 1, ntile => 0, nth_value => 1 );
 
 sub _compile_window {
-    my ( $self, $domain, $expression, $params ) = @_;
+    my ( $self, $domain, $expression, $params, $instant ) = @_;
     my ( $function, $arguments ) = @{ $expression->arguments };
     my %inline;
 
@@ -503,7 +518,7 @@ sub _compile_window {
         }
     }
     local $self->{_selecto_inline_integers} = \%inline;
-    return $self->SUPER::_compile_window( $domain, $expression, $params );
+    return $self->SUPER::_compile_window( $domain, $expression, $params, $instant );
 }
 
 sub _compile_expression {

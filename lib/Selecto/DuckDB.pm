@@ -836,7 +836,7 @@ sub _identity_predicate_sql {
       && $arguments->[1]->kind eq 'field';
 
     # An instant has no spelling to keep: it is compared as by any filter.
-    return undef if !$text_match && $self->_instant_operand( $domain, $subject );
+    return undef if !$text_match && $self->_holds_instant( $domain, $subject );
     my $declared = $self->_declared_type( $domain, $subject );
     local $self->{_selecto_declared_integer} =
          defined($declared)
@@ -1372,6 +1372,20 @@ sub _compile_dialect_expression {
         # Read even under a zone of its own: reuse of a grouped expression
         # inside the format depends on whether the two zones are the same.
         my $read_timezone = $self->_read_timezone;
+
+        # A computed instant is read in the zone of the query, then shown.
+        my $computed =
+             blessed($field)
+          && $field->isa('Selecto::Expression')
+          && $field->kind eq 'field'
+          && !$self->_bound_instant( $domain, $field )
+          && $self->_holds_instant( $domain, $field )
+          ? sub {
+            local $self->{_timezone} = $read_timezone;
+            local $self->{_suppress_field_timezone} = 0;
+            return $self->_compile_instant_sql( $domain, $field, $params );
+          }
+          : undef;
         local $self->{_timezone} = $timezone // $read_timezone;
         Selecto::Error->throw( 'invalid_query',
             'datetime format field must be a governed temporal field' )
@@ -1410,8 +1424,8 @@ sub _compile_dialect_expression {
                 my $timezone = $self->_read_timezone;
                 local $self->{_suppress_field_timezone} = 1;
                 local $self->{_timezone};
-                my $instant_sql =
-                  sub { $self->_compile_expression( $domain, $field, $params ) };
+                my $instant_sql = $computed
+                  // sub { $self->_compile_expression( $domain, $field, $params ) };
                 return $self->_compile_iso8601_instant_sql( $instant_sql,
                     $timezone, $params, );
             }
@@ -1431,14 +1445,16 @@ sub _compile_dialect_expression {
             # Each occurrence is compiled with its own ordered bindings.
             # Group-expression reuse is handled by the shared compiler.
             my $instant_sql = sub {
-                my $sql =
-                  $self->_compile_expression( $domain, $field, $params );
+                my $sql = $computed
+                  ? $computed->()
+                  : $self->_compile_expression( $domain, $field, $params );
 
                 # DuckDB 2.0 makes DATE AT TIME ZONE a TIMESTAMPTZ_NS, which
                 # EPOCH does not take; from TIMESTAMP it is the same instant on
                 # every version.
                 $sql = "CAST($sql AS TIMESTAMP)" if $resolved->{type} eq 'date';
-                if (   $resolved->{type} ne 'utc_datetime'
+                if ( !$computed
+                    && $resolved->{type} ne 'utc_datetime'
                     && $resolved->{type} ne 'epoch_datetime' )
                 {
                     if ( defined($timezone) && $timezone ne 'UTC' ) {
@@ -1467,10 +1483,14 @@ sub _compile_dialect_expression {
             return $self->_compile_rfc3339_instant_sql( $instant_sql,
                 $timezone, $params, 1, );
         }
-        my $field_sql = $self->_compile_expression( $domain, $field, $params );
+        my $local = sub {
+            return $computed
+              ? $self->_shown_instant_sql( $computed->(), $params )
+              : $self->_compile_expression( $domain, $field, $params );
+        };
+        my $field_sql = $local->();
         if ( $format eq 'quarter' ) {
-            my $quarter_sql =
-              $self->_compile_expression( $domain, $field, $params );
+            my $quarter_sql = $local->();
             return
               "STRFTIME($field_sql, '%Y') || '-Q' || QUARTER($quarter_sql)";
         }
@@ -1513,6 +1533,13 @@ sub _numeric_epoch_bound_sql {
 }
 
 sub _validate_instant_timezone { return; }
+
+sub _zoned_timestamps { return 1; }
+
+sub _text_instant_sql {
+    my ( $self, $text, $params ) = @_;
+    return $self->_zoned_text_instant_sql( sub { return "REGEXP_MATCHES($_[0], $_[1])"; }, $text, $params );
+}
 
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }
 

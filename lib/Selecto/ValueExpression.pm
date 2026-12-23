@@ -642,6 +642,13 @@ See L<Selecto::Domain::Synthetic> for clock and time zone semantics.
 
 =item *
 
+A C<utc_datetime> literal, and text or a naive timestamp cast to
+C<utc_datetime>, is the instant that its C<Z> or offset names, else a time of
+the read's zone. A C<coalesce> or C<case> with one of these returns instants,
+whatever else it chooses from.
+
+=item *
+
 Computed fields are read-only; write contracts cannot grant them.
 
 =item *
