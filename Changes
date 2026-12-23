@@ -1,6 +1,15 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - BREAKING: on SQLite two times within one second are two times, as on
+      PostgreSQL. A utc_datetime column, and an epoch_datetime with a fraction,
+      was read to the second in every comparison, order and group, and shown
+      so: at = '...12:00:00Z' also found 12:00:00.7, at = '...12:00:00.7Z' found
+      nothing, and at < '...12:00:00.7Z' found that very row. The fraction is
+      compared to the last digit now, and shown when there is one. Tables
+      without fractions return what they did. An index on DATETIME(column)
+      serves a filter as before.
+
     - A text search that the database does not have is refused with
       unsupported_feature: any on DuckDB, one over an expression on MySQL and
       MariaDB, and one with a stemming configuration on MySQL, MariaDB and

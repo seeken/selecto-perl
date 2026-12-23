@@ -1345,15 +1345,59 @@ sub _read_date_sql {
     return 'date(' . $self->placeholder( scalar @$params ) . ')';
 }
 
-sub _epoch_instant_sql    { return "DATETIME($_[1], 'unixepoch')"; }
+sub _epoch_instant_sql    { return _instant_text_sql( $_[1], \&_epoch_text_sql ); }
 sub _duration_instant_sql { return $_[1]; }
-sub _wall_instant_sql     { return "DATETIME($_[1])"; }
-sub _stored_instant_sql   { return "DATETIME($_[1])"; }
+sub _wall_instant_sql     { return _instant_text_sql( $_[1], \&_time_text_sql ); }
+sub _stored_instant_sql   { return _instant_text_sql( $_[1], \&_time_text_sql ); }
 sub _instant_date_sql     { return "DATE($_[1])"; }
 
 sub _text_instant_sql {
     my ( $self, $text ) = @_;
-    return 'DATETIME(' . $text->() . ')';
+    return _instant_text_sql( $text->(), \&_time_text_sql );
+}
+
+# An instant is UTC text like '2026-01-13 12:00:00', with its fraction of a
+# second, if there is one, without trailing zeros: '2026-01-13 12:00:00.25'.
+# Such texts sort as the instants do. DATETIME() leaves the fraction out (and
+# rounds it to a thousandth first), so it reads the time without it.
+sub _time_text_sql {
+    my ($value) = @_;
+    my $zone = "LTRIM(SUBSTR($value, 20), '.0123456789')";
+    return "CASE WHEN SUBSTR($value, 20, 1) = '.'"
+      . " THEN DATETIME(SUBSTR($value, 1, 19) || $zone)"
+      . " || RTRIM(SUBSTR($value, 20, LENGTH($value) - 19 - LENGTH($zone)), '.0')"
+      . " ELSE DATETIME($value) END";
+}
+
+sub _epoch_text_sql {
+    my ($value) = @_;
+    my $whole = "(CAST($value AS INTEGER) - ($value < CAST($value AS INTEGER)))";
+    return "CASE WHEN TYPEOF($value) = 'real'"
+      . " THEN DATETIME($whole, 'unixepoch')"
+      . " || RTRIM(SUBSTR(PRINTF('%.6f', $value - $whole), 2), '.0')"
+      . " ELSE DATETIME($value, 'unixepoch') END";
+}
+
+my $INSTANT_TEXT = qr/\ACASE WHEN (?:SUBSTR|TYPEOF)\(/;
+my $PLAIN_NAME   = qr/(?:"[^"]+"|\w+)/;
+
+# Both read their value more than once. A value that is more than a column is
+# named first, unless it has to be computed where it stands (a window function,
+# an aggregate). Such a value is repeated, or, with parameters in it, which
+# bind by occurrence, read to the second.
+sub _instant_text_sql {
+    my ( $sql, $text ) = @_;
+    return $sql         if $sql =~ $INSTANT_TEXT;
+    return $text->($sql) if $sql =~ /\A$PLAIN_NAME(?:\.$PLAIN_NAME)?\z/;
+    if ( $sql =~ /\bOVER\b|\b(?:MIN|MAX)\(/ ) {
+        return $text->($sql) unless $sql =~ /\?/;
+        return $text == \&_epoch_text_sql
+          ? "DATETIME($sql, 'unixepoch')"
+          : "DATETIME($sql)";
+    }
+    return '(SELECT '
+      . $text->('__selecto_instant.value')
+      . " FROM (SELECT $sql AS value) AS __selecto_instant)";
 }
 
 sub _elapsed_between_sql {
@@ -1395,8 +1439,8 @@ sub _compile_timezone_sql {
         'SQLite requires UTC for explicit query timezones' )
       unless $timezone eq 'UTC';
     return $type eq 'epoch_datetime'
-      ? "DATETIME($sql, 'unixepoch')"
-      : "DATETIME($sql)";
+      ? $self->_epoch_instant_sql($sql)
+      : $self->_stored_instant_sql($sql);
 }
 
 sub _validate_instant_timezone {
@@ -1432,21 +1476,27 @@ sub _compile_instant_bound {
     return $self->placeholder( scalar @$params );
 }
 
-# DATETIME(column) is UTC text like '2026-01-13 12:00:00', and compares as text.
+# The value in the form of _time_text_sql.
 sub _stored_instant {
     my ( $self, $instant, $value ) = @_;
+    return undef unless defined $value;
+
+    # A comparison binds its value twice (_seconds_guard).
+    my $last = $self->{_sqlite_last_bound};
+    return $last->[1] if $last && $last->[0] eq $value;
     $self->SUPER::_compile_instant_bound( undef, $instant, $value, \my @bound );
-    return undef unless defined $bound[0];
-    return $bound[0] =~
+    my $text = $bound[0] =~
       s{\A(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d)?(?:\.(\d+))?)?\z}
        {
            my ( $date, $hm, $sec, $frac ) = ( $1, $2 // '00:00', $3 // ':00', $4 );
            $frac =~ s/0+\z// if defined $frac;
            "$date $hm$sec" . ( defined($frac) && length($frac) ? ".$frac" : '' );
        }er;
+    $self->{_sqlite_last_bound} = [ "$value", $text ];
+    return $text;
 }
 
-# A write compares DATETIME(column) too, with the bound in that form.
+# A write compares a time in that form too, and its bound.
 sub _guard_instants {
     my ( $self, $instant, $values, $timezone ) = @_;
     my ($read) = $self->SUPER::_guard_instants( $instant, $values, $timezone );
@@ -1459,6 +1509,102 @@ sub _instant_column_sql {
     return $instant->{type} eq 'epoch_datetime'
       ? $column
       : $self->_stored_instant_sql($column);
+}
+
+# An index on DATETIME(column) serves a filter: each comparison is preceded by
+# the same one to the second, which holds wherever the exact one does.
+my %GUARD = (
+    '='  => '=',
+    '>'  => '>=',
+    '>=' => '>=',
+    '<'  => '<=',
+    '<=' => '<='
+);
+
+sub _seconds_guard {
+    my ( $self, $column, $operator, $instant, $values, $params ) = @_;
+    return undef unless $GUARD{$operator};
+    my @bounds = map {
+        'DATETIME('
+          . $self->_compile_instant_bound( undef, $instant, $_, $params ) . ')'
+    } @$values;
+    return "DATETIME($column) $GUARD{$operator} $bounds[0]" if @bounds == 1;
+    return "DATETIME($column) IN (" . join( ', ', @bounds ) . ')';
+}
+
+sub _stored_text_column {
+    my ( $self, $domain, $operand ) = @_;
+    return unless $operand->kind eq 'field';
+    my $instant = $self->_bound_instant( $domain, $operand );
+    return unless $instant && $instant->{type} eq 'utc_datetime';
+    local $self->{_selecto_on_raw}          = 1;
+    local $self->{_suppress_field_timezone} = 1;
+    local $self->{_selecto_grouped};
+    return ( $instant, $self->_compile_expression( $domain, $operand, [] ) );
+}
+
+sub _instant_range_guard {
+    my ( $self, $domain, $operand, $value, undef, undef, $operator, $params ) = @_;
+    return undef unless $params;
+    my ( $instant, $column ) = $self->_stored_text_column( $domain, $operand )
+      or return undef;
+    return $self->_seconds_guard( $column, $operator, $instant, [$value], $params );
+}
+
+sub _instant_in_guard {
+    my ( $self, $domain, $operand, $values, $params ) = @_;
+    my ( $instant, $column ) = $self->_stored_text_column( $domain, $operand )
+      or return undef;
+    return $self->_seconds_guard( $column, '=', $instant, $values, $params );
+}
+
+sub _constant_instant_sql {
+    my ( $self, $column, $pin, $params ) = @_;
+    my $sql = $self->SUPER::_constant_instant_sql( $column, $pin, $params );
+    local $self->{_timezone} = undef;
+    return '('
+      . $self->_seconds_guard( $column, '=', $pin->{instant}, [ $pin->{value} ],
+        $params )
+      . " AND $sql)";
+}
+
+my %WRITE_OPERATOR = (
+    eq  => '=',
+    in  => '=',
+    gt  => '>',
+    gte => '>=',
+    lt  => '<',
+    lte => '<='
+);
+
+sub _compile_write_instant {
+    my ( $self, $expression, $params ) = @_;
+    my $sql = $self->SUPER::_compile_write_instant( $expression, $params )
+      // return;
+    my $instant  = Selecto::QueryEnforcement::instant_of($expression);
+    my $operator = $WRITE_OPERATOR{ $expression->kind };
+    return $sql if !$operator || $instant->{type} ne 'utc_datetime';
+    my ( $field, $value ) = @{ $expression->arguments };
+    local $self->{_timezone} = $instant->{timezone};
+    my $guard = $self->_seconds_guard(
+        $self->_sql_name( Selecto::SQL::_write_field($field) ),
+        $operator,
+        $instant,
+        $expression->kind eq 'in' ? $value : [ Selecto::SQL::_write_literal($value) ],
+        $params
+    );
+    return defined($guard) ? "($guard AND $sql)" : $sql;
+}
+
+# The seconds come first here as well, for the index.
+sub _compile_order_expression {
+    my ( $self, $domain, $expression, $params, $direction ) = @_;
+    my $sql = $self->SUPER::_compile_order_expression( $domain, $expression,
+        $params, $direction );
+    return $sql unless defined $direction;
+    my ( undef, $column ) = $self->_stored_text_column( $domain, $expression )
+      or return $sql;
+    return "DATETIME($column) $direction, $sql";
 }
 
 sub _governed_dialect_field {
@@ -1487,10 +1633,8 @@ sub _compile_dialect_expression {
             'epoch datetime requires an epoch datetime field' )
           unless $resolved->{type} eq 'epoch_datetime';
         local $self->{_suppress_field_timezone} = 1;
-        return
-            'DATETIME('
-          . $self->_compile_expression( $domain, $arguments->[0], $params )
-          . q{, 'unixepoch')};
+        return $self->_epoch_instant_sql(
+            $self->_compile_expression( $domain, $arguments->[0], $params ) );
     }
     return $self->_compile_datetime_format( $domain, @$arguments, $params )
       if $kind eq 'datetime_format';

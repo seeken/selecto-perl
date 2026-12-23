@@ -2388,6 +2388,9 @@ sub _compile_zoned_instant_bound {
 # comparison can use an integer index without rounding the actual predicate.
 sub _instant_range_guard { return undef; }
 
+# As above, for a list of values.
+sub _instant_in_guard { return undef; }
+
 sub _epoch_bound_sql { return "EXTRACT(EPOCH FROM $_[1])"; }
 
 # A group key reusing a selection's compiled SQL (dialects with numbered
@@ -4863,13 +4866,15 @@ sub _compile_expression {
         my $guard;
         if ( $arguments->[1]->kind eq 'literal' ) {
             $guard = $self->_instant_range_guard( $domain, $arguments->[0],
-                $arguments->[1]->arguments->[0], $left, $right, $operator );
+                $arguments->[1]->arguments->[0], $left, $right, $operator,
+                $params );
         }
         elsif ( $arguments->[0]->kind eq 'literal' ) {
             my $reverse = { '=' => '=', '<>' => '<>', '>' => '<', '>=' => '<=',
                 '<' => '>', '<=' => '>=' }->{$operator};
             $guard = $self->_instant_range_guard( $domain, $arguments->[1],
-                $arguments->[0]->arguments->[0], $right, $left, $reverse );
+                $arguments->[0]->arguments->[0], $right, $left, $reverse,
+                $params );
         }
         my $comparison = "$left $operator $right";
         return defined($guard) ? "($guard AND ($comparison))" : $comparison;
@@ -4928,7 +4933,8 @@ sub _compile_expression {
             next unless $arguments->[$index]->kind eq 'literal';
             my $guard = $self->_instant_range_guard( $domain, $arguments->[0],
                 $arguments->[$index]->arguments->[0], $value,
-                $index == 1 ? $low : $high, $index == 1 ? '>=' : '<=' );
+                $index == 1 ? $low : $high, $index == 1 ? '>=' : '<=',
+                $params );
             push @guards, $guard if defined $guard;
         }
         my $comparison = $self->_between_sql( $value, $low, $high );
@@ -5034,7 +5040,10 @@ sub _compile_expression {
             my $comparison = "$operand = $markers[$_]";
             defined($guards[$_]) ? "($guards[$_] AND ($comparison))" : "($comparison)";
         } 0 .. $#$values ) . ')' if grep { defined } @guards;
-        return $self->_in_list_sql( $operand, \@markers );
+        my $guard =
+          $self->_instant_in_guard( $domain, $arguments->[0], $values, $params );
+        my $list = $self->_in_list_sql( $operand, \@markers );
+        return defined($guard) ? "($guard AND $list)" : $list;
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
         my $expressions = $arguments->[0];

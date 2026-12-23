@@ -1132,6 +1132,16 @@ was wrong in both cases. A time is now the instant that it names, however it is 
 A date alone is its midnight in UTC: `due = '2026-01-13'` finds a row of midnight, `>`
 leaves it out and `<=` includes it. Nothing changes for `'2026-01-13 12:00:00'`.
 
+## Fractions of a second on SQLite
+
+Breaking in 0.6.0. A stored time was read to the second: `due = '...12:00:00Z'` also found
+`12:00:00.7`, `due = '...12:00:00.7Z'` found nothing, and `due < '...12:00:00.7Z'` found
+that very row. The fraction counts now, in filters, orders and groups of queries and in the
+filter of a write, and a time that has one is shown with it: `2026-01-13 12:00:00.7`, not
+`2026-01-13 12:00:00`. Nothing changes for times without a fraction. For the whole second,
+ask from `>=` it to `<` the next one. An index on `DATETIME(due)` still serves such a
+filter.
+
 ## Times beside computed values and joined queries
 
 Breaking in 0.6.0. A time in a query follows one rule, also where it meets something

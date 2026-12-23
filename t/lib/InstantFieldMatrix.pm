@@ -90,7 +90,7 @@ sub rendered_operand {
     $field =~ s/_peer\z//;
     if ($WALL{$field}) {
         return $sql unless $instant;
-        return "DATETIME($sql)" if $backend eq 'sqlite';
+        return sqlite_text($sql) if $backend eq 'sqlite';
         return "CAST($sql AS DATETIME(6))" unless $numbered;
         push @$params, $zone;
         return "(CAST($sql AS TIMESTAMP) AT TIME ZONE \$" . scalar(@$params) . ')';
@@ -102,10 +102,25 @@ sub rendered_operand {
     return stored($backend, $field, $sql);
 }
 
+# SQLite: UTC text with the fraction of a second, if there is one.
+sub sqlite_text {
+    my ($sql) = @_;
+    my $zone = "LTRIM(SUBSTR($sql, 20), '.0123456789')";
+    return "CASE WHEN SUBSTR($sql, 20, 1) = '.' THEN DATETIME(SUBSTR($sql, 1, 19) || $zone)"
+      . " || RTRIM(SUBSTR($sql, 20, LENGTH($sql) - 19 - LENGTH($zone)), '.0') ELSE DATETIME($sql) END";
+}
+
+sub sqlite_epoch_text {
+    my ($sql) = @_;
+    my $whole = "(CAST($sql AS INTEGER) - ($sql < CAST($sql AS INTEGER)))";
+    return "CASE WHEN TYPEOF($sql) = 'real' THEN DATETIME($whole, 'unixepoch')"
+      . " || RTRIM(SUBSTR(PRINTF('%.6f', $sql - $whole), 2), '.0') ELSE DATETIME($sql, 'unixepoch') END";
+}
+
 sub stored {
     my ($backend, $field, $sql) = @_;
     $sql //= $backend =~ /mysql|mariadb/ ? "`s0`.`$field`" : "s0.$field";
-    return $field eq 'epoch' ? "DATETIME($sql, 'unixepoch')" : "DATETIME($sql)" if $backend eq 'sqlite';
+    return $field eq 'epoch' ? sqlite_epoch_text($sql) : sqlite_text($sql) if $backend eq 'sqlite';
     return $field eq 'epoch' ? "FROM_UNIXTIME($sql)" : $sql if $backend =~ /mysql|mariadb/;
     return "TO_TIMESTAMP($sql)" if $field eq 'epoch';
     return $field eq 'naive' ? "($sql AT TIME ZONE 'UTC')" : $sql;
