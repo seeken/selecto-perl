@@ -30,9 +30,7 @@ sub compile {
           && !exists( $metadata->{computed} );
         push @names, $name;
     }
-    _fail( 'invalid_query',
-        'SQLite text search requires the simple configuration' )
-      unless ( $options->{configuration} // '' ) eq 'simple';
+    Selecto::SQL::_text_search_configuration( $options, 'SQLite' );
     _fail( 'invalid_query',
         'SQLite text search requires a bounded literal string' )
       unless blessed($literal)

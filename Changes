@@ -1,6 +1,12 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - A text search that the database does not have is refused with
+      unsupported_feature: any on DuckDB, one over an expression on MySQL and
+      MariaDB, and one with a stemming configuration on MySQL, MariaDB and
+      SQLite. It was invalid_query, which stays the code for a search that no
+      database takes.
+
     - An association may lead to a table whose primary_key is a list of fields.
       Such a domain was refused with invalid_identifier. The association is
       joined on its related key; a collection is ordered by the whole key, and

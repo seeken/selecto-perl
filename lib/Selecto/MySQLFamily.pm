@@ -3186,8 +3186,8 @@ sub _compile_text_search {
       unless ref($options) eq 'HASH';
     my @columns;
     for my $field (@$fields) {
-        Selecto::Error->throw( 'invalid_query',
-            'text search requires governed fields' )
+        Selecto::Error->throw( 'unsupported_feature',
+            'MySQL-family text search requires plain fields, not expressions' )
           unless blessed($field)
           && $field->isa('Selecto::Expression')
           && $field->kind eq 'field';
@@ -3202,9 +3202,7 @@ sub _compile_text_search {
         push @columns,
           $self->_qualified( $self->_root_alias, $resolved->{field} );
     }
-    Selecto::Error->throw( 'invalid_query',
-        'MySQL-family text search requires the simple configuration' )
-      unless lc( $options->{configuration} // 'simple' ) eq 'simple';
+    Selecto::SQL::_text_search_configuration( $options, 'MySQL-family' );
     Selecto::Error->throw( 'invalid_query',
         'text search query must be a non-empty literal string' )
       unless blessed($literal)

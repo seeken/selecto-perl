@@ -1556,9 +1556,7 @@ sub _compile_text_search {
     }
     require Selecto::SQLite::FtsIndex;
     Selecto::SQLite::FtsIndex->prove_root( $self, $domain, \@columns );
-    Selecto::Error->throw( 'invalid_query',
-        'SQLite text search requires the simple configuration' )
-      unless ( $options->{configuration} // '' ) eq 'simple';
+    Selecto::SQL::_text_search_configuration( $options, 'SQLite' );
     Selecto::Error->throw( 'invalid_query',
         'SQLite text search query must be a non-empty literal string' )
       unless blessed($literal)

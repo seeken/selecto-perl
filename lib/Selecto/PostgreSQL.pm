@@ -1940,14 +1940,8 @@ sub _compile_dialect_expression {
           && defined( $query->arguments->[0] )
           && !ref( $query->arguments->[0] )
           && "$query->arguments->[0]" ne '';
-        my %configurations = map { $_ => 1 } qw(
-          simple english danish dutch finnish french german hungarian italian
-          norwegian portuguese romanian russian spanish swedish turkish
-        );
-        my $configuration = lc( $options->{configuration} // 'simple' );
-        Selecto::Error->throw( 'invalid_query',
-            'text search configuration is not available' )
-          unless $configurations{$configuration};
+        my $configuration =
+          Selecto::SQL::_text_search_configuration($options);
         my %modes = (
             plain     => 'PLAINTO_TSQUERY',
             phrase    => 'PHRASETO_TSQUERY',

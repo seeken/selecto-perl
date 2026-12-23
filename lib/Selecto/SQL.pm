@@ -9216,8 +9216,30 @@ sub _dbi_error {
 
 sub _compile_dialect_expression {
     my ( $self, $domain, $expression, $params ) = @_;
+    Selecto::Error->throw( 'unsupported_feature',
+        'text search is not supported by this SQL dialect' )
+      if $expression->kind eq 'text_search' || $expression->kind eq 'text_rank';
     Selecto::Error->throw( 'invalid_query',
         'expression is not supported by this SQL dialect' );
+}
+
+# The configuration a text search names, one of PostgreSQL's own. A dialect
+# without stemming has only the simple one.
+my %TEXT_SEARCH_CONFIGURATIONS = map { $_ => 1 } qw(
+  simple english danish dutch finnish french german hungarian italian
+  norwegian portuguese romanian russian spanish swedish turkish
+);
+
+sub _text_search_configuration {
+    my ( $options, $simple_only ) = @_;
+    my $configuration = lc( $options->{configuration} // 'simple' );
+    Selecto::Error->throw( 'invalid_query',
+        'text search configuration is not available' )
+      unless $TEXT_SEARCH_CONFIGURATIONS{$configuration};
+    Selecto::Error->throw( 'unsupported_feature',
+        "$simple_only text search requires the simple configuration" )
+      if $simple_only && $configuration ne 'simple';
+    return $configuration;
 }
 
 # A dialect that can name its current date compares a shortcut's period with
