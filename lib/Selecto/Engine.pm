@@ -3643,7 +3643,7 @@ sub _build_domain_references {
                         && defined( $target->{values} ) ) ? 1 : 0,
                     through  => defined( $association->through ) ? 1 : 0,
                     conditional => $conditional,
-                    filtered    => _filtered_lookup(
+                    filtered    => Selecto::Write::Context::_filtered_lookup(
                         $conditional,
                         $association->related_key,
                         $association->target_primary_key,
@@ -3712,7 +3712,7 @@ sub _contract_references {
                       && defined( $target->{values} ) ? 1 : 0,
                     through  => defined( $spec->{through} ) ? 1 : 0,
                     conditional => $conditional,
-                    filtered    => _filtered_lookup(
+                    filtered    => Selecto::Write::Context::_filtered_lookup(
                         $conditional,
                         $spec->{related_key},
                         ref($target) eq 'HASH'
@@ -3733,22 +3733,6 @@ sub _contract_references {
             } sort keys %$associations
         ],
     };
-}
-
-# Whether an association is a filtered lookup: its where or conditions pick one
-# of the rows that share a related key which is not the target's primary key (a
-# customer's option in one group). On the primary key (id when undeclared) the
-# owner key names one row whatever the conditions, so it stays a reference. A
-# composite key counts when its only other column is the target's declared
-# tenant field, whose value the guard supplies.
-sub _filtered_lookup {
-    my ( $conditional, $related_key, $primary_key, $tenant_field ) = @_;
-    return 0 unless $conditional;
-    $related_key //= '';
-    my @keys = ref($primary_key) eq 'ARRAY' ? @$primary_key : $primary_key // 'id';
-    my @others = grep { $_ ne $related_key } @keys;
-    return 1 if @others == @keys;
-    return @others && "@others" ne ( $tenant_field // '' ) ? 1 : 0;
 }
 
 # The root's tenant columns: source.tenant_field and writes.scope.tenant.field.
@@ -4147,7 +4131,7 @@ sub _self_reference_fields {
 
 # Direct to-one associations whose owner key references another row: not the
 # row's own key, a to-many or bridged association, or a static value list,
-# nor a filtered lookup (_filtered_lookup), which picks one of the rows matching
+# nor a filtered lookup (Selecto::Write::Context), which picks one of the rows matching
 # the owner key rather than the row it identifies. The guard does not check an
 # association's own where or conditions. Where a foreign key declares the owner
 # key, only the declaration applies, not a conditional association on it.

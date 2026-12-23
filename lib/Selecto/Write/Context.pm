@@ -292,6 +292,22 @@ sub materialize {
     return _copy($values);
 }
 
+# Whether an association is a filtered lookup: its where or conditions pick one
+# of the rows that share a related key which is not the target's primary key (a
+# customer's option in one group). On the primary key (id when undeclared) the
+# owner key names one row whatever the conditions, so it stays a reference. A
+# composite key counts when its only other column is the target's declared
+# tenant field, whose value the guard supplies.
+sub _filtered_lookup {
+    my ( $conditional, $related_key, $primary_key, $tenant_field ) = @_;
+    return 0 unless $conditional;
+    $related_key //= '';
+    my @keys = ref($primary_key) eq 'ARRAY' ? @$primary_key : $primary_key // 'id';
+    my @others = grep { $_ ne $related_key } @keys;
+    return 1 if @others == @keys;
+    return @others && "@others" ne ( $tenant_field // '' ) ? 1 : 0;
+}
+
 sub foreign_key_guards {
     my ( $class, $domain, $contract, $values, $operation, $context ) = @_;
     my $input = _copy(
@@ -356,6 +372,15 @@ sub foreign_key_guards {
         next unless defined($relation);
         my $related = $association->{related_key}
           // ( ref($target) eq 'HASH' ? $target->{primary_key} // 'id' : 'id' );
+        next
+          if _filtered_lookup(
+            ref( $association->{where} ) eq 'HASH'
+              && keys( %{ $association->{where} } )
+              || ref( $association->{conditions} ) eq 'ARRAY'
+              && @{ $association->{conditions} } ? 1 : 0,
+            $related,
+            ref($target) eq 'HASH' ? @{$target}{qw(primary_key tenant_field)} : ()
+          );
         $keys->{$field} = {
             source     => 'input',
             references => {

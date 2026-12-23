@@ -737,3 +737,4 @@ t/tenant_same_names.t
 t/json_text_segments.t
 t/json_nested_predicates_live.t
 docs/query-features.md
+t/pg_rule_lock_timeout.t

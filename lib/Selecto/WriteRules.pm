@@ -289,6 +289,15 @@ sub _check_storage {
             for_rules => 1 );
         1;
     };
+
+    # A database that refused to answer (a lock or statement timeout) said
+    # nothing about the storage: its error is the answer.
+    die $@
+      if !$ok
+      && blessed($@)
+      && $@->isa('Selecto::Error')
+      && $@->code eq 'query_error'
+      && defined( ( $@->details // {} )->{sqlstate} );
     _pending(
 'adapter cannot establish trigger-free ordinary storage for required rules',
         { reason => 'storage' }

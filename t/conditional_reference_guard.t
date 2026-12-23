@@ -266,7 +266,10 @@ for my $backend (@backends) {
                 is $attempt->( $operation, 999, kind => $kind, related_key => 'number', tenancy => $_ ), 'ok',
                   "$operation: a lookup is no reference" for 0, 1;
             }
-            is $attempt->( 'nested', 5, kind => $kind, related_key => 'number' ), 'ok', 'nested insert: a lookup needs no declared reference';
+            is $attempt->( 'nested', $_->[0], kind => $kind, related_key => 'number', tenancy => $_->[1] ), 'ok',
+              'nested insert: a lookup needs no declared reference' for [ 5, 1 ], [ 5, 0 ], [ 999, 1 ], [ 999, 0 ];
+            is $attempt->( 'nested', 5, kind => 'plain', related_key => 'number', tenancy => 0 ), 'foreign_key_tenant_scope_undeclared',
+              'nested insert: without conditions it is a reference';
             is $attempt->( 'insert', 90, kind => $kind, primary_key => 'number' ), 'ok', 'id is a lookup key when the primary key is another';
             is $attempt->( 'insert', 999, kind => $kind, primary_key => 'number', related_key => 'number' ), 'cardinality_mismatch',
               'and the declared primary key a reference';

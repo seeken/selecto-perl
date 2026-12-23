@@ -24,6 +24,16 @@ sub _pending {
         'PostgreSQL rules require protected ordinary scalar storage');
 }
 
+# Runs statements of the check. The database's own refusal (a lock it cannot
+# give in time, a cancelled statement) is an error of the library, typed as
+# for every other statement.
+sub _answered {
+    my ($adapter, $run) = @_;
+    my $result;
+    return $result if eval { $result = $run->(); 1 };
+    die $adapter->normalize_error($@);
+}
+
 # Conservative protection also covers membership phantoms and writers that do
 # not follow the parent-lock protocol. Locks live until the owning transaction
 # ends. READ COMMITTED gives a waiter a fresh candidate after its predecessor.
@@ -31,7 +41,11 @@ sub lock_relation {
     my ($class, $adapter, $relation) = @_;
     return unless $adapter->_transaction_open;
     my $table = $adapter->_sql_name(Selecto::Identifier::checked($relation));
-    $adapter->dbh->do("LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE");
+    my $dbh = $adapter->dbh;
+    _answered($adapter, sub {
+        defined($dbh->do("LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE"))
+          or die Selecto::SQL::_dbi_error($dbh, 'the table could not be locked');
+    });
     return $table;
 }
 
@@ -69,16 +83,21 @@ sub storage {
             WHERE f.confrelid=c.oid AND f.contype='f' AND f.confupdtype NOT IN ('a','r')
               AND CAST(k.attname AS pg_catalog.text) IN ($marks))};
     }
-    my ($safe) = $dbh->selectrow_array(qq{
+    my $check = qq{
         SELECT c.relkind = 'r'
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid)
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal$triggers)
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r WHERE r.ev_class=c.oid)
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated<>'')$actions
         FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass(CAST(? AS pg_catalog.text))
-    }, undef, @assigned, $table);
+    };
+    my $safe = _answered($adapter, sub {
+        my ($answer) = $dbh->selectrow_array($check, undef, @assigned, $table);
+        die Selecto::SQL::_dbi_error($dbh, 'the storage could not be read') if $dbh->err;
+        return $answer;
+    });
     _pending() unless $safe;
-    my $storage = $adapter->insert_admission_storage($command, $types);
+    my $storage = _answered($adapter, sub { $adapter->insert_admission_storage($command, $types) });
     $CHECKED{$types} = { adapter => $adapter, relation => $command->relation, storage => $storage,
         insert_only => $options{insert_only} ? 1 : 0 }
       if $options{_reuse_checked} && ref($types) eq 'HASH';

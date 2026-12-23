@@ -1,6 +1,19 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - On PostgreSQL a write whose data rules lock a table answers a lock or
+      statement timeout with query_error and its SQLSTATE (55P03, 57014), as
+      its other statements do. It was required_data_rule_pending, or the plain
+      error of the driver where the rules read stored rows.
+
+    - A nested insert, and any other command compiled from a portable write,
+      takes an association with where or conditions on a key that is not the
+      primary key of its target for the lookup that it is, as a direct write
+      does: the price of a product on a date. It was refused with
+      foreign_key_tenant_scope_undeclared where the target declares no tenant,
+      and with cardinality_mismatch where no row had the key. An association on
+      the primary key, or without conditions, is a reference as before.
+
     - Security, BREAKING: in Selecto::Domain->compose, the redact_fields of an
       overlay's schema add to those of the base, as the lists of the domain and
       of its source do. Before, they took their place: with ssn listed for
