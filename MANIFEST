@@ -717,6 +717,7 @@ t/nested_tenant_boundary.t
 t/nested_tenant_random.t
 t/nested_tenant_table.t
 t/statement_tenant_limits.t
+t/nested_query_origin.t
 t/undeclared_tenant_root.t
 t/tenant_limits.t
 t/migration_nested_tenants.t

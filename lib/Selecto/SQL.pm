@@ -288,6 +288,7 @@ sub compile {
     local $self->{_selecto_cache_top} = $top;
     local $self->{_selecto_statement_limits} =
       $top ? undef : $self->{_selecto_statement_limits};
+    local $self->{_selecto_kept_limits} = $top ? {} : undef;
 
     # An engine has compared the query's domain with its own already.
     Selecto::QueryBinding->assert_direct_domain( $domain, $query )
@@ -477,8 +478,13 @@ sub _compile_query {
     $self->_note_read_clock
       if $bytes + 64 > $self->{_source_budget}->limits->get('max_state_bytes');
     my $operations = $query->set_operations;
+
+    # The second pass of a read takes the limits that the first one collected,
+    # and paid for. A statement inside it does not see them here.
+    my $kept = $self->{_selecto_kept_limits} // {};
+    local $self->{_selecto_kept_limits};
     local $self->{_selecto_statement_limits} = $self->{_selecto_statement_limits}
-      // $self->_statement_limits( $domain, $query );
+      // ( $kept->{limits} //= $self->_statement_limits( $domain, $query ) );
     Selecto::Error->throw( 'invalid_query',
         'row locks cannot be combined with set operations' )
       if @$operations && defined( $query->row_lock );
@@ -1757,15 +1763,31 @@ sub _field_form {
 
     # A path that does not resolve is refused where it is compiled.
     local $@;
-    my $resolved = eval { $domain->resolve($path) } or return undef;
-    my $form     = $TEMPORAL_FORM{ lc( $resolved->{type} // '' ) } or return undef;
-    my $computed = $domain->_field_metadata_view($path)->{computed};
-    return $form unless ref($computed) eq 'HASH';
-    my $body = $self->_computed_form( $domain, $path, $resolved, $computed );
+    # Only a column of the root is kept: the domain declares those, while a path
+    # through associations that refer to each other has no end.
+    my $form_of  = sub { _declared_form( $domain, $path ) };
+    my $declared = eval {
+        defined($column)
+          ? $form_of->()
+          : $domain->_derived( "temporal_form:$path", $form_of );
+    } // return undef;
+    my ( $form, $is_computed ) = @$declared;
+    return $form unless $form && $is_computed;
+    my $body = $self->_computed_form( $domain, $path, $domain->resolve($path),
+        $domain->_field_metadata_view($path)->{computed} );
     return
         !defined($body)     ? undef
       : $body eq 'instant'  ? 'instant'
       :                       $form;
+}
+
+# The form of a field's declared type, and whether the field is computed.
+sub _declared_form {
+    my ( $domain, $path ) = @_;
+    my $form = $TEMPORAL_FORM{ lc( $domain->resolve($path)->{type} // '' ) }
+      || return [];
+    return [ $form,
+        ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH' ];
 }
 
 # The form of a computed field's body. One that refers to itself has none.
@@ -2992,10 +3014,17 @@ sub _selected_forms {
         # What is wrong with a query is said where it is compiled.
         local $@;
         my $selected = eval { _selection_domain( $own, $query ) } // next;
-        local $self->{_query_sources} =
-          eval { $self->_query_sources( $selected, $query ) } // {};
-        local $self->{_selecto_field_prefix};
         my $selections = $query->selections;
+
+        # Only another expression than a field of the domain can name a source.
+        my $sources = grep {
+                 $_->kind ne 'field'
+              || ref( $_->arguments->[0] )
+              || index( $_->arguments->[0] // '.', '.' ) >= 0
+        } @$selections;
+        local $self->{_query_sources} =
+          $sources && eval { $self->_query_sources( $selected, $query ) } || {};
+        local $self->{_selecto_field_prefix};
         for my $index ( 0 .. $#$selections ) {
             $found[$index] //= {};
             my $form = $self->_temporal_form( $selected, $selections->[$index] )
@@ -3387,7 +3416,7 @@ sub _bounded_source_domain {
 sub _statement_limits {
     my ( $self, $domain, $query ) = @_;
     return undef
-      unless @{ $query->set_operations } || _nests($query);
+      unless @{ $query->set_operations } || $query->_nests;
     my %seen;
     return [
         grep { Selecto::TenantLimits->binds($_) && !$seen{ refaddr($_) }++ }
@@ -3396,18 +3425,10 @@ sub _statement_limits {
     ];
 }
 
-sub _nests {
-    my ($query) = @_;
-    return @{ $query->ctes }
-      || @{ $query->lateral_joins }
-      || @{ $query->subqueries }
-      || $query->_quantified_sources;
-}
-
 # The domains of what a query and its operands nest, without their own.
 sub _nested_domains {
     my ( $self, $domain, $query ) = @_;
-    $query = $self->_expand_query( $domain, $query );
+    $query = $self->_expand_query( $domain, $query ) if @{ $query->members };
     my @nested = (
         ( map { [ @{$_}[ 0, 1 ] ] } $query->_quantified_sources ),
         map {

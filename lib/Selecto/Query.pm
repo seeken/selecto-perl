@@ -1333,6 +1333,13 @@ sub _quantified_sources {
     return @sources;
 }
 
+# Whether the query holds others, its operands aside.
+sub _nests {
+    my ($self) = @_;
+    return 1 if grep { @{ $self->{$_} } } qw(ctes lateral_joins subqueries);
+    return $self->_quantified_sources ? 1 : 0;
+}
+
 sub _copy {
     my ( $self, %changes ) = @_;
     my %state = (
