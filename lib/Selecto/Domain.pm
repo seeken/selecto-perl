@@ -62,6 +62,8 @@ my %TOP_LEVEL = map { $_ => 1 } qw(
   domain_data events json_schemas synonyms
 );
 my %SIMPLE_SOURCE = map { $_ => 1 } qw(table fields fts5_index);
+my $HIDDEN_FIELDS =
+  ': hidden_fields is not supported, list the fields in redact_fields';
 my %RELATION      = map { $_ => 1 } qw(
   source_table values primary_key fields columns associations tenant_field redact_fields
   source_kind readonly
@@ -261,6 +263,7 @@ sub new {
     Selecto::Error->throw( 'invalid_field_rules',
 'writes/actions authoring requires Domain->parse with canonical source.source_table'
     ) if exists( $args{writes} ) || exists( $args{actions} );
+    _reject_unknown( _hidden_fields( \%args ), {}, 'domain' );
     _refuse_short_form_redaction( $args{redact_fields}, ['redact_fields'] );
     my $self = $class->_construct(%args);
     return if _collector() && !$self;
@@ -754,7 +757,8 @@ sub _parse {
         require Selecto::ConfiguredDomain;
         Selecto::ConfiguredDomain->admit_library( $raw->{query_library} );
     }
-    _reject_unknown( $raw, \%TOP_LEVEL, 'domain' ) if $strict;
+    _reject_unknown( $strict ? $raw : _hidden_fields($raw),
+        \%TOP_LEVEL, 'domain' );
 
     # Relation source_kind/readonly and event payload schemas are checked in
     # every mode, exactly as validate_schema checks them.
@@ -822,7 +826,9 @@ sub _parse {
     Selecto::Error->throw( 'invalid_field_rules',
 'writes/actions authoring requires the canonical source.source_table form; source.table cannot enforce these declarations'
     ) if exists( $raw->{writes} ) || exists( $raw->{actions} );
-    _reject_unknown( $raw->{source}, \%SIMPLE_SOURCE, 'source' ) if $strict;
+    _reject_unknown(
+        $strict ? $raw->{source} : _hidden_fields( $raw->{source} ),
+        \%SIMPLE_SOURCE, 'source' );
     _refuse_short_form_redaction( $raw->{redact_fields}, ['redact_fields'] );
     _refuse_short_form_redaction( $raw->{source}{redact_fields},
         [ 'source', 'redact_fields' ] );
@@ -928,7 +934,8 @@ sub _parse_canonical {
             }
         }
     }
-    _reject_unknown( $source, \%ROOT_SOURCE, 'source' ) if $strict;
+    _reject_unknown( $strict ? $source : _hidden_fields($source),
+        \%ROOT_SOURCE, 'source' );
     Selecto::Error->throw( 'invalid_domain',
         'root source must use source_table rather than values',
     ) if exists $source->{values};
@@ -944,8 +951,9 @@ sub _parse_canonical {
             sub {
                 my $relation = $schemas->{$id};
                 _object( $relation, "schema $id" );
-                _reject_unknown( $relation, \%RELATION, "schema $id",
-                    [ 'schemas', $id ] ) if $strict;
+                _reject_unknown(
+                    $strict ? $relation : _hidden_fields($relation),
+                    \%RELATION, "schema $id", [ 'schemas', $id ] );
                 _canonical_fields($relation);
             }
         );
@@ -1125,7 +1133,10 @@ sub _load_nested_domains {
     my $first = $errors->[0];
     Selecto::Error->throw(
         'unknown_domain_key',
-        'unknown keys in nested relationship domain',
+        'unknown keys in nested relationship domain'
+          . (
+            $first->{path}[-1] eq 'hidden_fields' ? $HIDDEN_FIELDS : ''
+          ),
         { keys => [ $first->{path}[-1] ], path => $first->{path} }
     ) if $first->{code} eq 'unknown_domain_key';
     Selecto::Error->throw(
@@ -5030,9 +5041,22 @@ sub _reject_unknown {
     }
     Selecto::Error->throw(
         'unknown_domain_key',
-        "unknown keys in $location",
+        "unknown keys in $location"
+          . (
+            ( grep { $_ eq 'hidden_fields' } @unknown ) ? $HIDDEN_FIELDS : ''
+          ),
         { keys => \@unknown }
     ) if @unknown;
+}
+
+# hidden_fields was never a key of a domain. Ignored, it would withhold nothing
+# while its author believes it does, so it is refused also where other unknown
+# keys are let through.
+sub _hidden_fields {
+    my ($value) = @_;
+    return exists $value->{hidden_fields}
+      ? { hidden_fields => $value->{hidden_fields} }
+      : {};
 }
 
 sub _object {
@@ -6136,7 +6160,8 @@ auto-detected. All top-level parses enforce 16777216 UTF-8 text bytes,
 Strict mode, the default, rejects
 unknown keys at every level with C<unknown_domain_key>;
 C<< strict => 0 >> ignores them, except a top-level C<tenant> on a document that
-is not schema 2, which always refuses. Other problems throw C<invalid_domain> with
+is not schema 2, and C<hidden_fields> in the domain, its source or a schema (the
+key is C<redact_fields>), which always refuse. Other problems throw C<invalid_domain> with
 a message and details describing the first one found.
 
 Both domain schema versions parse. Schema 2 (certification specification 3.0)

@@ -603,6 +603,11 @@ Revision history for Selecto
       redact_fields on the short source.table form or Domain->new, were ignored
       as a whole and are refused too. The error is invalid_domain and names the
       entry. See docs/migration.md, "Redacted fields that name nothing".
+    - BREAKING, SECURITY: hidden_fields, at the top level of a domain, in source
+      or in a schema, is refused in every load with unknown_domain_key, and the
+      message names redact_fields. A load with strict => 0 and Domain->new
+      ignored it, so the fields stayed readable. Other unknown keys are still
+      ignored there.
     - A set operand with a CTE of its own is valid SQL as the second operand,
       and the CTE of the first operand no longer replaces a table of the same
       name that the second one reads.

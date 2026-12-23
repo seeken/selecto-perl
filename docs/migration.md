@@ -1403,6 +1403,11 @@ find the entries before upgrading, run `Selecto::Domain->check` of this version 
 every domain. A domain that relies on an overlay to add the relation it redacts must
 move that entry into the overlay, because the base is parsed by itself first.
 
+The key is `redact_fields`. `hidden_fields`, at the top level, in `source` or in a
+schema, was ignored by a load with `strict => 0` and by `Domain->new`. It is now refused
+in every load with `unknown_domain_key`, as a strict load did before. Move its fields to
+`redact_fields`. Other unknown keys are still ignored by a load that is not strict.
+
 ## Numbers in a JSON path
 
 Results change in 0.6.0 on MySQL, MariaDB, SQLite and DuckDB for a `json_text`
