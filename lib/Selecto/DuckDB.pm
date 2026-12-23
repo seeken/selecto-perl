@@ -466,7 +466,7 @@ sub _constant_join_predicates {
     return () unless ref($where) eq 'HASH' && keys %$where;
     return map {
         my $column = $self->_qualified( $alias, $_ );
-        ref( $where->{$_} ) eq 'ARRAY'
+        ref( $where->{$_} ) =~ /\A(?:ARRAY|HASH)\z/
           ? $self->SUPER::_constant_join_predicates( $alias,
             { $_ => $where->{$_} },
             $params, $types )

@@ -1473,9 +1473,11 @@ sub _constant_join_predicates {
         if ( defined( $where->{$field} )
             && $self->_timestamp_column( $table, $field, $declared ) )
         {
+            my $value = $where->{$field};
             push @predicates,
               $self->_epoch_compare_sql( $self->_qualified( $alias, $field ),
-                'eq', [ $where->{$field} ], $params );
+                'eq', [ ref($value) eq 'HASH' ? $value->{value} : $value ],
+                $params );
         }
         else {
             push @predicates,

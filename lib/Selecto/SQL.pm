@@ -1262,7 +1262,7 @@ sub _association_joins {
             # Accumulate anonymous parameters in that emitted SQL order.
             push @target_on,
               $self->_constant_join_predicates( $target_alias,
-                $association->where, $params, $association->fields,
+                $association->_pins, $params, $association->fields,
                 $association->table );
             push @target_on,
               $self->_tenant_bound_sql( $association, $target_alias, $params );
@@ -1357,7 +1357,7 @@ sub _association_joins {
             my @target_only;
             push @target_only,
               $self->_constant_join_predicates( $lookup_alias,
-                $association->where, $params, $association->fields,
+                $association->_pins, $params, $association->fields,
                 $association->table );
             push @target_on, @target_only unless $preserves_target;
             if ( defined $association->source_scope_key ) {
@@ -2525,7 +2525,7 @@ sub _compile_retargeted {
     # the association reaches, and the key alone does not identify them
     # either: it is applied to the target rows themselves, as on the join
     # (byte-exact on dialects whose collations fold text).
-    my $where  = $association->where;
+    my $where  = $association->_pins;
     my @policy = ref($where) eq 'HASH' && keys(%$where)
       ? (
         sub {
@@ -5567,7 +5567,7 @@ sub _compile_related_collection_at {
         # ON precedes WHERE in the emitted SQL, so bind target predicates first.
         # Do not bind the discarded direct-association predicate for this path.
         push @target_on,
-          $self->_constant_join_predicates( $alias, $association->where,
+          $self->_constant_join_predicates( $alias, $association->_pins,
             $params, $association_fields, $association->table );
         push @target_on,
           $self->_tenant_bound_sql( $association, $alias, $params );
@@ -5587,7 +5587,7 @@ sub _compile_related_collection_at {
     }
     else {
         push @predicates,
-          $self->_constant_join_predicates( $alias, $association->where,
+          $self->_constant_join_predicates( $alias, $association->_pins,
             $params, $association_fields, $association->table );
         push @predicates,
           $self->_tenant_pair_sql( $association, $parent_alias, $alias ),
@@ -6342,7 +6342,7 @@ sub _compile_computed_field {
           );
     }
     push @predicates,
-      $self->_constant_join_predicates( $alias, $association->where, $params,
+      $self->_constant_join_predicates( $alias, $association->_pins, $params,
         $association->fields, $association->table );
     push @predicates,
       $self->_tenant_pair_sql( $association, $self->_root_alias, $alias ),
@@ -7425,6 +7425,12 @@ sub _constant_join_predicates {
             push @predicates, "$column IS NULL";
             next;
         }
+        if ( ref( $where->{$field} ) eq 'HASH' ) {
+            push @predicates,
+              $self->_constant_instant_sql( $column, $where->{$field},
+                $params );
+            next;
+        }
         if ( $self->_exact_identity_compare ) {
             push @predicates,
               $self->_identity_values_sql(
@@ -7442,6 +7448,16 @@ sub _constant_join_predicates {
           $column . ' = ' . $self->placeholder( scalar @$params );
     }
     return @predicates;
+}
+
+# A pin that names its zone or offset (Association::_pins), as a filter of the
+# query compares it. The zone of the read has no part in it.
+sub _constant_instant_sql {
+    my ( $self, $column, $pin, $params ) = @_;
+    local $self->{_timezone} = undef;
+    return $self->_instant_column_sql( $pin->{instant}, $column ) . ' = '
+      . $self->_compile_instant_bound( undef, $pin->{instant}, $pin->{value},
+        $params );
 }
 
 sub _qualified {

@@ -60,6 +60,7 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         SQL _compile_literal_instant: local $self->{_timezone} = $read->{timezone} if $read;
         SQL _compile_mutation_expression: return 'CURRENT_TIMESTAMP' if $kind eq 'current_timestamp';
         SQL _compile_compare_operand: local $self->{_timezone} = $expression->arguments->[1]{timezone}
+        SQL _constant_instant_sql: local $self->{_timezone} = undef;
         SQL _compile_expression: local $self->{_timezone} = $arguments->[2]{timezone}
         SQL _compile_single: // $self->{_selecto_read_clock}{timezone};
         SQL _compile_single: local $self->{_timezone} = $query->timezone

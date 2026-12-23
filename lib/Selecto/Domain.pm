@@ -1919,7 +1919,16 @@ sub _canonical_associations {
                         ),
                         (
                             exists( $association->{where} )
-                            ? ( where => $association->{where} )
+                            ? (
+                                where     => $association->{where},
+                                naive_utc => [
+                                    grep {
+                                        ref( $target->{columns}{$_} ) eq 'HASH'
+                                          && defined(
+                                            $target->{columns}{$_}{storage} )
+                                    } sort keys %{ $association->{where} // {} }
+                                ],
+                              )
                             : ()
                         ),
                         (
@@ -5941,6 +5950,7 @@ sub new {
         ),
         ( defined($through) ? ( through => $through ) : () ),
         ( keys(%$where)     ? ( where   => $where )   : () ),
+        _naive_utc => { map { ( $_ => 1 ) } @{ $value->{naive_utc} // [] } },
         (
             $join_mode eq 'star_dimension'
             ? (
@@ -6085,6 +6095,27 @@ sub where {
       defined( $_[0]->{where} )
       ? Selecto::Domain::Loaded::snapshot( $_[0]->{where} )
       : {};
+}
+
+# As where, for a compiler: a utc_datetime field's value that names its zone or
+# offset is {instant, value}, to be compared as the instant that it names.
+sub _pins {
+    my ($self) = @_;
+    my $where = $self->where;
+    require Selecto::SQL;
+    for my $field ( keys %$where ) {
+        next
+          unless $self->{fields}{$field} eq 'utc_datetime'
+          && Selecto::SQL::_offset_instant_bound( $where->{$field} );
+        $where->{$field} = {
+            instant => {
+                type    => 'utc_datetime',
+                storage => $self->{_naive_utc}{$field} ? 'naive_utc' : undef,
+            },
+            value => $where->{$field},
+        };
+    }
+    return $where;
 }
 
 sub conditions {

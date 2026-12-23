@@ -49,7 +49,7 @@ sub compile {
         }
         push @on,
           $sql->_constant_join_predicates(
-            $alias, $edge->where, $params, $edge->fields
+            $alias, $edge->_pins, $params, $edge->fields
           ),
           $sql->_tenant_bound_sql( $edge, $alias, $params );
         $from =
@@ -113,7 +113,7 @@ sub compile {
         }
         push @on,
           $sql->_constant_join_predicates(
-            $na, $nested->where, $params, $nested->fields
+            $na, $nested->_pins, $params, $nested->fields
           ),
           $sql->_tenant_pair_sql( $nested, $pa, $na ),
           $sql->_tenant_bound_sql( $nested, $na, $params );
@@ -165,7 +165,7 @@ sub compile {
         }
         push @where,
           $sql->_constant_join_predicates(
-            $alias, $edge->where, $params, $edge->fields
+            $alias, $edge->_pins, $params, $edge->fields
           ),
           $sql->_tenant_bound_sql( $edge, $alias, $params );
     }
