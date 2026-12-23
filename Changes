@@ -1,6 +1,11 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - BREAKING: a map, object or array field in a related collection is the
+      decoded value on SQLite, as json and jsonb are, and so are all of them on
+      MariaDB. It was the JSON text: '["x","y"]' for ['x', 'y']. PostgreSQL and
+      MySQL are as before. On SQLite a text that is not JSON fails the read.
+
     - BREAKING: on SQLite two times within one second are two times, as on
       PostgreSQL. A utc_datetime column, and an epoch_datetime with a fraction,
       was read to the second in every comparison, order and group, and shown

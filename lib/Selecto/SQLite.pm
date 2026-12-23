@@ -2140,7 +2140,7 @@ sub _related_collection_value_sql {
     return
 "JSON((SELECT CASE WHEN __selecto_bool.value IS NULL THEN 'null' WHEN __selecto_bool.value THEN 'true' ELSE 'false' END FROM (SELECT $sql AS value) AS __selecto_bool))"
       if ( $field->{type} // '' ) eq 'boolean';
-    return "JSON($sql)" if ( $field->{type} // '' ) =~ /\Ajsonb?\z/;
+    return "JSON($sql)" if Selecto::SQL::_structured_type( $field->{type} );
     return $self->SUPER::_related_collection_value_sql($field);
 }
 

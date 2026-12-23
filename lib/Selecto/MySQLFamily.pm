@@ -4836,6 +4836,18 @@ sub _compile_related_collection_sql {
       . ") AS $children LIMIT 1), JSON_ARRAY())";
 }
 
+# MariaDB keeps a JSON column as text, which would nest as a string.
+sub _related_collection_value_sql {
+    my ( $self, $field ) = @_;
+    my $sql = $self->SUPER::_related_collection_value_sql($field);
+    return "JSON_EXTRACT($sql, '\$')"
+      if $self->name eq 'mariadb'
+      && !$field->{stringify}
+      && !$field->{nested}
+      && Selecto::SQL::_structured_type( $field->{type} );
+    return $sql;
+}
+
 # MariaDB cannot correlate a derived table with the parent row; its
 # aggregate applies the limit instead.
 sub _bounded_related_collection_source {

@@ -5479,6 +5479,7 @@ sub _compile_related_collection_at {
                 key  => "$field->{key}",
                 type => 'json',
                 sql  => $sql,
+                nested => 1,
                 ( defined($nested) ? ( collection => $nested ) : () ),
               };
             next;
@@ -5955,6 +5956,13 @@ sub _related_collection_value_sql {
     return $field->{stringify}
       ? $self->_related_collection_text_sql( $field->{sql} )
       : $field->{sql};
+}
+
+# Whether a declared type is a JSON document, a map or an array. A database
+# that keeps such a column as text reads it back as JSON inside a collection.
+sub _structured_type {
+    my ($type) = @_;
+    return ( $type // '' ) =~ /\A(?:jsonb?|map|object|array|array_.*|.*\[\])\z/is ? 1 : 0;
 }
 
 sub _related_collection_text_sql {

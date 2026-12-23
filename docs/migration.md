@@ -1142,6 +1142,16 @@ filter of a write, and a time that has one is shown with it: `2026-01-13 12:00:0
 ask from `>=` it to `<` the next one. An index on `DATETIME(due)` still serves such a
 filter.
 
+## JSON and array fields of a collection on SQLite and MariaDB
+
+Breaking in 0.6.0. A child field of type `map`, `object` or `array`, or an array type such
+as `text[]`, came back from `related_collection`, `related_rows` and `related_values` as its
+JSON text on SQLite, and on MariaDB `json` and `jsonb` did too. It is the decoded value now,
+as on PostgreSQL: `['x', 'y']`, not `'["x","y"]'`. If your code decodes the text, remove that
+step, or select the field with `stringify => 1` to keep the text. On SQLite a stored text that
+is not JSON, the empty string included, fails the read with `query_error`; on MariaDB it is
+null. To find such rows: `SELECT id FROM lines WHERE NOT JSON_VALID(tags)`.
+
 ## Times beside computed values and joined queries
 
 Breaking in 0.6.0. A time in a query follows one rule, also where it meets something

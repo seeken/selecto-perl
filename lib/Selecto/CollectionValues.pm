@@ -139,8 +139,11 @@ zeros are dropped as they are for top-level decimals;
 scalars;
 
 =item * strings, dates and timestamps are character strings (JSON text a
-driver returns as UTF-8 bytes is decoded as UTF-8), and JSON fields are
-decoded JSON values;
+driver returns as UTF-8 bytes is decoded as UTF-8);
+
+=item * JSON, map, object and array fields are decoded JSON values, also on
+SQLite and MariaDB, which keep them as text. On SQLite a text that is not JSON
+fails the read with C<query_error>;
 
 =item * a nested collection is decoded the same way, and an empty collection
 is an empty array reference.
