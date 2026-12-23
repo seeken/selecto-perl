@@ -18,6 +18,8 @@ sub base_contract {
                 id => {type => 'integer'},
                 status => {type => 'string'},
                 total => {type => 'decimal'},
+                internal_notes => {type => 'string'},
+                private_token => {type => 'string'},
             },
             associations => {},
             redact_fields => ['internal_notes'],
@@ -39,6 +41,8 @@ my $overlay_one = Selecto::Domain::DSL->define(sub {
     my ($dsl) = @_;
     $dsl
         ->source_column(total => {label => 'Total'})
+        ->source_column(tenant_secret => {type => 'string'})
+        ->source_column(audit_secret => {type => 'string'})
         ->source_redact_fields('tenant_secret')
         ->filter(status => {label => 'Order Status'})
         ->write_operation(update => {enabled => JSON::PP::true})
@@ -53,6 +57,7 @@ my $overlay_one = Selecto::Domain::DSL->define(sub {
 
 my $overlay_two = Selecto::Domain::DSL->new
     ->source_column(total => {format => 'currency'})
+    ->source_column(audit_token => {type => 'string'})
     ->source_redact_fields('tenant_secret')
     ->source_redact_fields(qw(tenant_secret audit_token))
     ->required_selected(qw(id status))

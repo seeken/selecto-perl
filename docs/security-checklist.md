@@ -30,6 +30,10 @@ put it behind a web application, a job runner or an agent.
   anything an adapter cannot express fails with an error.
 - Mark columns `internal` or list them in `redact_fields` to keep them out of
   API selections, filters and catalogs.
+  A field of a joined relation is listed by its complete association path,
+  `buyer.email`, and only that path is withheld: `seller.email` stays public. To
+  withhold a column on every path, list it in the `redact_fields` of its own
+  schema. An entry that names nothing stops the domain from loading.
 - Declare a `writes` contract for every domain you write. Engines refuse writes
   to a domain without `writes.operations`, or without `writes.fields` for
   anything but a delete, with `write_policy_missing`; there is no permissive

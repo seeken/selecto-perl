@@ -1377,6 +1377,32 @@ end the request. To find the places, search for `tenant =>`, `tenant_id =>` and
 be undefined. An engine without a tenant is still built by leaving the key out; declare
 `tenant_required` on a domain that must never be used so.
 
+## Redacted fields that name nothing
+
+A `redact_fields` entry that named no field was accepted and withheld nothing. Such a
+domain no longer loads, strict or not: `Selecto::Domain->parse` throws
+`invalid_domain`, with the entry in the message and in `details->{entry}`, and
+`Selecto::Domain->check` reports every such entry with its place. In these examples
+`buyer` is an association to the schema `customers`.
+
+| Refused | Write |
+| --- | --- |
+| `redact_fields => ['customers.email']`, the id of a schema | `['buyer.email']`, and one entry for each other association that reads the schema; or `redact_fields => ['email']` in the schema, for all of them |
+| `redact_fields => ['manager.name']`, a shortened path | the complete path, `['assignee.manager.name']` |
+| a synonym, or a misspelt name | the name of the column |
+| `source => {redact_fields => ['buyer.email']}` | the same entry in the top-level list |
+| a path or an unknown column in the list of a schema | the schema's own column |
+| `redact_fields => 'email'`, or an entry that is not text | a list of names |
+| `redact_fields` with the short `source.table` form or `Domain->new` | the form with `source.source_table`, `fields` and `columns` |
+
+A top-level entry withholds only the path it names. The list of a schema withholds its
+column on every path that reaches the schema.
+
+Look at what each corrected entry withholds: those fields were readable until now. To
+find the entries before upgrading, run `Selecto::Domain->check` of this version on
+every domain. A domain that relies on an overlay to add the relation it redacts must
+move that entry into the overlay, because the base is parsed by itself first.
+
 ## Numbers in a JSON path
 
 Results change in 0.6.0 on MySQL, MariaDB, SQLite and DuckDB for a `json_text`

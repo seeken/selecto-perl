@@ -592,6 +592,17 @@ Revision history for Selecto
       What stops: code that means no tenant and passes undef for it, as an admin
       page or a job over all tenants may do. Leave the key out there. How to
       find such code: docs/migration.md, "A tenant without a value".
+    - BREAKING, SECURITY: a redact_fields entry that names nothing is refused
+      when the domain is parsed, strict or not, and Domain->check reports it.
+      Such an entry withheld nothing: with "customers.email", the id of the
+      schema, in place of "buyer.email", the association, the API returned the
+      field. The top-level list takes root columns and complete paths of
+      declared associations. The list of source or of a schema takes that
+      relation's own columns, so a dotted path there is refused also where it
+      would be correct in the top-level list. A list that is not an array, and
+      redact_fields on the short source.table form or Domain->new, were ignored
+      as a whole and are refused too. The error is invalid_domain and names the
+      entry. See docs/migration.md, "Redacted fields that name nothing".
     - A set operand with a CTE of its own is valid SQL as the second operand,
       and the CTE of the first operand no longer replaces a table of the same
       name that the second one reads.

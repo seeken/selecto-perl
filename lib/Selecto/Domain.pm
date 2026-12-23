@@ -261,6 +261,7 @@ sub new {
     Selecto::Error->throw( 'invalid_field_rules',
 'writes/actions authoring requires Domain->parse with canonical source.source_table'
     ) if exists( $args{writes} ) || exists( $args{actions} );
+    _refuse_short_form_redaction( $args{redact_fields}, ['redact_fields'] );
     my $self = $class->_construct(%args);
     return if _collector() && !$self;
     $self->validate_query_library;
@@ -822,6 +823,9 @@ sub _parse {
 'writes/actions authoring requires the canonical source.source_table form; source.table cannot enforce these declarations'
     ) if exists( $raw->{writes} ) || exists( $raw->{actions} );
     _reject_unknown( $raw->{source}, \%SIMPLE_SOURCE, 'source' ) if $strict;
+    _refuse_short_form_redaction( $raw->{redact_fields}, ['redact_fields'] );
+    _refuse_short_form_redaction( $raw->{source}{redact_fields},
+        [ 'source', 'redact_fields' ] );
     _required_key( $raw,           'name',   'domain' );
     _required_key( $raw->{source}, 'table',  'source' );
     _required_key( $raw->{source}, 'fields', 'source' );
@@ -969,6 +973,7 @@ sub _parse_canonical {
     );
     _validation( sub { _validate_array_columns( $source, $schemas ) } );
     _validation( sub { _validate_storage_columns( $source, $schemas ) } );
+    _validate_redact_fields( $raw, $source, $schemas );
     _validation( sub { _validate_action_eligibility( $raw, $source ) } );
 
     _required_key( $raw,    'name',         'domain' );
@@ -1239,6 +1244,109 @@ sub _validate_array_columns {
 # A utc_datetime column may declare how the instant is stored. The default is
 # a zone-aware column (PostgreSQL timestamptz, DuckDB TIMESTAMPTZ); naive_utc
 # is a zone-less column holding UTC wall time, such as a Rails datetime.
+
+# A redact_fields entry that names nothing withholds nothing, so the domain
+# does not load. A relation's list names that relation's own columns; the
+# domain's list names root columns, or columns of a joined relation by the
+# complete path of declared associations. The path is followed through the
+# declarations one segment at a time, so associations that refer to each other
+# need no expansion.
+sub _validate_redact_fields {
+    my ( $raw, $source, $schemas ) = @_;
+    _redact_entries(
+        $source,
+        [ 'source', 'redact_fields' ],
+        sub { _declares_column( $source, $_[0] ) }
+    );
+    for my $id ( sort keys %$schemas ) {
+        my $relation = $schemas->{$id};
+        _redact_entries(
+            $relation,
+            [ 'schemas', $id, 'redact_fields' ],
+            sub { _declares_column( $relation, $_[0] ) }
+        );
+    }
+    _redact_entries(
+        $raw,
+        ['redact_fields'],
+        sub {
+            my @path     = split /\./, $_[0], -1;
+            my $field    = pop @path;
+            my $relation = $source;
+            for my $name (@path) {
+                my $associations = $relation->{associations};
+                return 0
+                  unless ref($associations) eq 'HASH'
+                  && ref( $associations->{$name} ) eq 'HASH';
+                my $queryable = $associations->{$name}{queryable};
+                return 0 unless defined($queryable) && !ref($queryable);
+                $relation = $schemas->{$queryable};
+                return 0 unless ref($relation) eq 'HASH';
+            }
+            return _declares_column( $relation, $field );
+        }
+    );
+    return;
+}
+
+sub _declares_column {
+    my ( $relation, $field ) = @_;
+    return
+         defined($field)
+      && ref( $relation->{columns} ) eq 'HASH'
+      && exists $relation->{columns}{$field};
+}
+
+sub _redact_entries {
+    my ( $holder, $path, $declared ) = @_;
+    return unless ref($holder) eq 'HASH' && defined $holder->{redact_fields};
+    my $entries = $holder->{redact_fields};
+    my $label   = join '.', @$path;
+    _validation(
+        sub {
+            Selecto::Error->throw(
+                'invalid_domain',
+                "$label must be an array of field names",
+                { path => $path }
+            ) unless ref($entries) eq 'ARRAY';
+        }
+    );
+    return unless ref($entries) eq 'ARRAY';
+    for my $index ( 0 .. $#$entries ) {
+        my $entry = $entries->[$index];
+        my $name  = defined($entry) && !ref($entry) ? "$entry" : undef;
+        next if defined($name) && $declared->($name);
+        _validation(
+            sub {
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    defined($name)
+                    ? "$label names $name, which is not a declared "
+                      . ( @$path == 1 ? 'field path' : 'column of the relation' )
+                    : "$label must be an array of field names",
+                    {
+                        path => [ @$path, $index ],
+                        ( defined($name) ? ( entry => $name ) : () )
+                    }
+                );
+            }
+        );
+    }
+    return;
+}
+
+# The short source.table form and Domain->new keep no column metadata, so a
+# redaction declared there would withhold nothing.
+sub _refuse_short_form_redaction {
+    my ( $entries, $path ) = @_;
+    return if !defined($entries) || ref($entries) eq 'ARRAY' && !@$entries;
+    Selecto::Error->throw(
+        'invalid_domain',
+        join( '.', @$path )
+          . ' requires Domain->parse with the canonical source.source_table form',
+        { path => $path }
+    );
+}
 
 sub _validate_storage_columns {
     my ( $source, $schemas ) = @_;
@@ -6572,7 +6680,10 @@ tenant data.
 
 Fields of this relation withheld from untrusted surfaces exactly like
 C<internal> columns. A column marked C<< redacted => 1 >> is withheld the
-same way.
+same way. On a schema, that holds on every association path that reaches it.
+The list names this relation's own columns only; any other entry, a
+dotted path included, throws C<invalid_domain> and names the entry, strict or
+not. A field of a joined relation belongs in the top-level C<redact_fields>.
 
 =item C<source_kind>, C<readonly>
 
@@ -7018,7 +7129,16 @@ still authorize each action before rendering it.
 
 =item Top-level C<redact_fields>
 
-Root fields or dotted paths withheld from untrusted surfaces.
+Root fields or dotted paths withheld from untrusted surfaces. An entry
+withholds only the path it names: with C<buyer.email> listed, C<seller.email>
+stays public, though both read the same column. To withhold a column on every
+path that reaches it, list it in the C<redact_fields> of its own schema. A
+dotted path names every association from the root and ends in a column of the relation it
+reaches: C<buyer.email>, C<assignee.manager.name>. The id of a schema
+(C<customers.email>), a shortened path, a synonym or a misspelling throws
+C<invalid_domain> and names the entry, strict or not, because it would
+withhold nothing. The short C<source.table> form and C<< Domain->new >> keep
+no column metadata and refuse C<redact_fields>.
 
 =back
 
