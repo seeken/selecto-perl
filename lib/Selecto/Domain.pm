@@ -496,7 +496,7 @@ sub _refresh_fingerprint {
         };
     }
     for my $key (
-        qw(write_tenant_scope write_may_leave _tenant_family _read_prefix))
+        qw(write_tenant_scope write_may_leave write_shared _tenant_family _read_prefix))
     {
         $fingerprint_value->{$key} = $self->{$key} if defined $self->{$key};
     }
@@ -568,6 +568,8 @@ sub with_tenant_field {
         'writes.scope.may_leave cannot name a tenant field: a row never leaves its tenant',
         { field => $field }
     ) if grep { $_ eq $field } @{ $self->{write_may_leave} // [] };
+    Selecto::Write::Scope::refuse_shared('a tenant field')
+      if $self->{write_shared};
     my $copy = bless {%$self}, ref($self);
     $copy->{tenant_field} = $field;
     return _loaded( $copy->_refresh_fingerprint );
@@ -1073,6 +1075,14 @@ sub _parse_canonical {
         ],
     );
     $domain->{write_may_leave} = $may_leave if $may_leave;
+    $domain->{write_shared} = 1
+      if Selecto::Write::Scope->parse_shared(
+        $raw->{writes},
+        tenant => defined( $source->{tenant_field} ) ? 'source.tenant_field'
+        : $domain->{write_tenant_scope} ? 'writes.scope.tenant'
+        : $domain->tenant_required      ? 'tenant_required'
+        :                                 undef
+      );
     require Selecto::QueryMember;
     _validation( sub { Selecto::QueryMember->validate($domain) } );
     _validation( sub { _validate_conditional_filter_choices($domain) } );
@@ -5366,6 +5376,9 @@ sub write_tenant_scope {
 # The fields of writes.scope.may_leave, none where the domain declares none.
 sub write_may_leave { return [ @{ $_[0]->{write_may_leave} // [] } ]; }
 
+# True where writes.scope.shared says that all tenants share the table.
+sub write_shared { return $_[0]->{write_shared} // 0; }
+
 # The loaded write tenant scope itself, uncopied, for library code that only
 # reads it; write_tenant_scope gives callers their own copy.
 sub _write_tenant_scope_view { return $_[0]->{write_tenant_scope}; }
@@ -6400,6 +6413,24 @@ anything else is C<invalid_domain>. It needs no C<writes.scope.tenant>, and is
 part of the fingerprint and the contract. An operation that runs in another
 engine's L<batch|Selecto::Write::Multi> may leave a condition of that engine only
 by a field that both domains list.
+
+=head2 write_shared
+
+  writes => {scope => {shared => JSON::PP::true}, ...}
+
+  my $shared = $domain->write_shared;   # 1
+
+True where the domain says that all tenants share its table. An engine with a
+tenant writes a domain without a tenant column only then; see
+L<Selecto::Engine/new>. The tenant adds no condition, so such an engine changes
+every row that the other conditions allow. Use it only for a table without a
+tenant column: declare one that exists, also one that only a row-level security
+policy reads, as C<tenant_field>.
+
+The value is JSON true. Anything else, and the mark beside C<tenant_field>,
+C<writes.scope.tenant> or C<tenant_required>, is C<invalid_domain>;
+L</with_tenant_field> refuses such a domain too. It is part of the fingerprint and
+the contract, and says nothing about reads.
 
 =head2 with_tenant_field
 

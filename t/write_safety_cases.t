@@ -26,6 +26,18 @@ my $fixture  = "$Bin/fixtures/write_safety/cases.v1.json";
 my $document = $json->decode( do { open my $file, '<:raw', $fixture or die $!; local $/; <$file> } );
 my $E        = 'Selecto::Expression';
 
+# The cases of a table that all tenants share (writes.scope.shared). They name
+# neither a limit nor an attack.
+my $shared_fixture = "$Bin/fixtures/write_safety/shared.v1.json";
+my $shared         = $json->decode( do { open my $file, '<:raw', $shared_fixture or die $!; local $/; <$file> } );
+for my $part (qw(tables rows domains)) {
+    for my $name ( sort keys %{ $shared->{$part} } ) {
+        my $known = $document->{$part}{$name} //= $shared->{$part}{$name};
+        die "$part $name differs between the fixtures" if $json->encode($known) ne $json->encode( $shared->{$part}{$name} );
+    }
+}
+push @{ $document->{cases} }, map { { limit => '', attack => '', %$_ } } @{ $shared->{cases} };
+
 # Combinations that this library does not have. '*' stands for every name.
 my @ABSENT = (
     { way => 'published', limit => '*', attack => '*',
@@ -36,6 +48,8 @@ my @ABSENT = (
     { way => 'multi', limit => 'command_scope', attack => '*',
         reason => 'a portable operation has no scope of its own; its context and guarding query limit it' },
     { way => 'multi', limit => '*', attack => 'reserved_metadata', reason => 'a portable operation has no metadata' },
+    { way => 'single', limit => '*', attack => '*', request => 'overlay',
+        reason => 'a request has no overlay; the host composes a domain with one' },
 );
 
 # Cases that fail until an issue is done, by the issue. One that passes fails the
@@ -57,6 +71,8 @@ my %CLASS = (
     invalid_write     => [qw(invalid_write invalid_write_graph invalid_api_write unknown_field)],
     mixed_tenants     => [qw(tenant_mismatch tenant_scope_mismatch)],
     conflict          => [qw(database_unique_violation)],
+    context_mismatch  => [qw(db_context_tenant_mismatch)],
+    invalid_domain    => [qw(invalid_domain)],
     reserved_metadata => [qw(reserved_metadata)],
 );
 my %RESERVED = ( portable_foreign_key_guards => 1, __selecto_graph_bound => 1, __selecto_write_limit => 1000 );
@@ -85,9 +101,10 @@ sub engine {
     my $context = $limits{context_filter};
     return Selecto::Engine->new(
         domain  => $domain,
-        adapter => $run->{adapter},
+        adapter => $run->{bound} // $run->{adapter},
         ( $limits{engine_tenant} ? ( scope => { tenant => $limits{engine_tenant}{value} } ) : () ),
         ( $context ? ( write_context => { required_filters => [ [ @$context{qw(field value)} ] ] } ) : () ),
+        ( $run->{claim}{context} ? ( write_context => $run->{claim}{context} ) : () ),
     );
 }
 
@@ -113,8 +130,8 @@ sub guarding {
 }
 
 sub command {
-    my ( $relation, $write ) = @_;
-    my %metadata;
+    my ( $relation, $write, $claim ) = @_;
+    my %metadata = %{ $claim->{metadata} // {} };
     @metadata{qw(conflict_target upsert_update_fields)} = @$write{qw(conflict update)} if $write->{conflict};
     %metadata = ( %metadata, %RESERVED ) if $write->{metadata};
     return Selecto::Write::Command->new(
@@ -125,19 +142,22 @@ sub command {
         metadata       => \%metadata,
         ( $write->{key}   ? ( predicate       => conditions( $write->{key} ) )   : () ),
         ( $write->{scope} ? ( scope_predicate => conditions( $write->{scope} ) ) : () ),
+        ( $claim->{command_scope} ? ( scope_predicate => $claim->{command_scope} ) : () ),
+        %{ $claim->{command} // {} },
     );
 }
 
 sub guarded_command {
     my ( $run, $engine, $guard, $write ) = @_;
-    my $command = command( $engine->domain->table, $write );
+    my $command = command( $engine->domain->table, $write, $run->{claim} );
     return $write->{guard} ? $engine->enforce_query( $command, guarding( $run, $guard, $write->{guard} ) ) : $command;
 }
 
 sub run_command {
     my ( $run, $case, $write ) = @_;
     my ( $engine, $guard ) = engines( $run, $case );
-    return $engine->execute_write( guarded_command( $run, $engine, $guard, $write->{command} ) );
+    return $engine->execute_write( guarded_command( $run, $engine, $guard, $write->{command} ),
+        @{ $run->{context} // [] }, %{ $run->{claim}{options} // {} } );
 }
 
 sub run_batch {
@@ -159,11 +179,13 @@ sub operation {
     return $operation;
 }
 
-# A portable operation has no scope or metadata, and takes its tenant from the
-# trusted context only.
+# A portable operation has no scope or metadata, takes its tenant from the
+# trusted context only, and needs one to name a row of a tenant.
 sub portable {
     my ($case) = @_;
-    return $case->{limit} ne 'command_scope' && $case->{attack} ne 'reserved_metadata' && $case->{domain} !~ /_open\z/;
+    return 0 if $case->{request} || $case->{attack} eq 'reserved_metadata' || $case->{domain} =~ /_open\z/;
+    return 0 if $case->{id} =~ m{\Ashared/no_tenant/(?:insert|upsert)\z};
+    return !grep { $_->{kind} eq 'command_scope' } @{ $case->{limits} };
 }
 
 # A portable operation is compiled for the engine and its command run there.
@@ -172,7 +194,7 @@ sub run_portable {
     my ( $engine, $guard ) = engines( $run, $case );
     my $compiled = operation( $run, $case->{domain}, $guard, $write->{command} )
       ->compile( storage_backend => $run->{backend}, context => $engine->write_context );
-    return $engine->execute_write( $compiled->{command} );
+    return $engine->execute_write( $compiled->{command}, @{ $run->{context} // [] } );
 }
 
 sub run_multi {
@@ -188,21 +210,22 @@ sub run_graph {
     my ( $engine, $guard ) = engines( $run, $case );
     my $read  = $write->{root}{operation} eq 'read';
     my $root  = { %{ $write->{root} }, ( $read ? ( operation => 'update' ) : () ) };
-    my @nodes = ( { id => 'root', command => guarded_command( $run, $engine, $guard, $root ), reference_only => $read } );
+    my @nodes = ( { id => 'root', command => guarded_command( $run, $engine, $guard, $root ), reference_only => $read ? 1 : 0 } );
     my $add;
     $add = sub {
-        my ( $parent, $above ) = @_;
+        my ( $parent, $above, $domain ) = @_;
+        my $relationship = $domain->{writes}{relationships}{ $above->{relationship} // '' };
         for my $child ( @{ $above->{children} // [] } ) {
             my $id = "child_@{[ scalar @nodes ]}";
             push @nodes, {
                 id       => $id,
-                command  => command( $above->{relationship}, $child ),
-                bindings => [ { field => $above->{child_key} // 'order_id', from => $parent, key => 'id' } ],
+                command  => command( $relationship->{domain}{source}{source_table}, $child ),
+                bindings => [ { field => $relationship->{child_key}, from => $parent, key => 'id' } ],
             };
-            $add->( $id, $child );
+            $add->( $id, $child, $relationship->{domain} );
         }
     };
-    $add->( root => $write );
+    $add->( root => $write, $document->{domains}{ $case->{domain} } );
     my $set = { parent => 'root', relationship => $write->{relationship},
         nodes => [ map { $_->{id} } @nodes[ 1 .. $#nodes ] ], delete_missing => 1 };
     return $engine->execute_graph(
@@ -229,6 +252,7 @@ sub run_http {
     $body{assignments}{ $write->{relationship} } =
       [ map { { %{ $_->{set} }, ( $_->{metadata} ? ( metadata => \%RESERVED ) : () ) } } @{ $write->{children} } ]
       if $write->{children};
+    %body = ( %body, %{ $run->{claim}{body} // {} } );
     return Selecto::API::EngineHandler->new->write( $engine, \%body );
 }
 
@@ -341,6 +365,7 @@ sub absence {
     my ($case) = @_;
     for my $absent (@ABSENT) {
         next if grep { $absent->{$_} ne '*' && $absent->{$_} ne $case->{$_} } qw(way limit attack);
+        next if ( $absent->{request} // '' ) ne ( ( $case->{request} // {} )->{place} // '' );
         $absent->{used} = 1;
         return $absent->{reason};
     }
@@ -367,14 +392,30 @@ sub watch {
     return;
 }
 
+# A superuser may not write with a context, so the writes have a role.
+my $ROLE = "write_safety_$$";
+
 sub run_cases {
     my ( $backend, $dbh ) = @_;
     my $run = { backend => $backend, dbh => $dbh, log => [], adapter => Selecto->adapter( $backend => ( dbh => $dbh ) ) };
     create_tables( $dbh, $backend );
     watch( $dbh, $run->{log} );
     my ( $merged, %kept );
+    my $bound = Selecto->adapter( $backend => ( dbh => $dbh, allowed_settings => ['app.'], allowed_roles => [$ROLE],
+        tenant_binding => { setting => 'app.tenant_id' } ) )
+      if $backend eq 'postgresql';
+    if ($bound) {
+        $dbh->do($_) for "CREATE ROLE $ROLE", "GRANT USAGE ON SCHEMA write_safety TO $ROLE",
+          "GRANT ALL ON ALL TABLES IN SCHEMA write_safety TO $ROLE", "GRANT ALL ON ALL SEQUENCES IN SCHEMA write_safety TO $ROLE";
+    }
     for my $case ( @{ $document->{cases} } ) {
         next if defined absence($case);
+        next if $case->{databases} && !grep { $_ eq $backend } @{ $case->{databases} };
+        my ( $binding, $request ) = @$case{qw(binding request)};
+        my %settings = $binding && defined $binding->{tenant} ? ( $binding->{setting} => "$binding->{tenant}" ) : ( 'app.other' => 'x' );
+        local $run->{bound}   = $binding ? $bound : undef;
+        local $run->{context} = $binding ? [ db_context => { role => $ROLE, settings => \%settings } ] : undef;
+        local $run->{claim}   = $request ? { $request->{place} => $request->{value} } : undef;
         my $ways = $WAY{ $case->{way} };
         ok 0, "$case->{id} is neither run nor stated absent" and next unless $ways;
         for my $name ( sort keys %$ways ) {
@@ -425,13 +466,56 @@ SKIP: {
     $dbh->do('SET search_path TO write_safety');
     check_faults( run_cases( postgresql => $dbh ), 'postgresql' );
     $dbh->do('DROP SCHEMA write_safety CASCADE');
+    $dbh->do("DROP ROLE $ROLE");
 }
-ok $_->{used}, "the absence of $_->{way}/$_->{limit}/$_->{attack} concerns a case" for @ABSENT;
+
+# What a domain may say of a table that all tenants share.
+sub changed {
+    my ( $domain, $changes ) = @_;
+    my $copy = $json->decode( $json->encode($domain) );
+    for my $change (@$changes) {
+        my ( $at, @path ) = ( $copy, @{ $change->{path} } );
+        my $last = pop @path;
+        $at = $at->{$_} //= {} for @path;
+        $at->{$last} = $change->{value};
+    }
+    return $copy;
+}
+
+sub again { return Selecto::Domain->parse( $json->decode( $json->encode( $_[0] ) ) ) }
+
+my %CHECK = (
+    load          => sub { return Selecto::Domain->parse( changed(@_) )->write_shared },
+    change_loaded => sub {
+        my ( $domain, $changes ) = @_;
+        return Selecto::Domain->compose( Selecto::Domain->parse($domain)->as_contract, changed( {}, $changes ) );
+    },
+    round_trip  => sub { return again( Selecto::Domain->parse( $_[0] )->as_contract )->write_shared },
+    fingerprint => sub {
+        my ($domain) = @_;
+        my $unmarked = $json->decode( $json->encode($domain) );
+        delete $unmarked->{writes}{scope}{shared};
+        return Selecto::Domain->parse($domain)->fingerprint ne Selecto::Domain->parse($unmarked)->fingerprint;
+    },
+    contract => sub { return Selecto::Domain->parse( $_[0] )->as_contract->{writes}{scope}{shared} },
+    export   => sub { return again( Selecto::Domain->parse( $_[0] )->schema_diagnostics->[0]{document} )->write_shared },
+);
+
+for my $case ( @{ $shared->{domain_cases} } ) {
+    my $check = $CHECK{ $case->{check} };
+    ok 0, "$case->{id} is neither run nor stated absent" and next unless $check;
+    my $value = eval { $check->( $document->{domains}{ $case->{domain} }, $case->{change} ) };
+    my $code  = blessed($@) && $@->can('code') ? $@->code : $@;
+    if ( $case->{expect}{outcome} eq 'allowed' ) { ok $value, $case->{id} or diag $code }
+    else { ok scalar( grep { $_ eq $code } map { @{ $CLASS{$_} } } @{ $case->{expect}{error} } ), $case->{id} or diag $code || 'allowed' }
+}
+
+ok $_->{used}, 'the absence of ' . join( '/', @$_{qw(way limit attack)}, $_->{request} // () ) . ' concerns a case' for @ABSENT;
 
 SKIP: {
-    my $shared = ( $ENV{SELECTO_PROTOCOL_PATH} // "$Bin/../../selecto-protocol" ) . '/conformance/write-safety/cases.v1.json';
-    skip 'protocol checkout absent; set SELECTO_PROTOCOL_PATH to check fixture bytes', 1 unless -e $shared;
-    my @bytes = map { open my $file, '<:raw', $_ or die $!; local $/; <$file> } $fixture, $shared;
+    my $protocol = ( $ENV{SELECTO_PROTOCOL_PATH} // "$Bin/../../selecto-protocol" ) . '/conformance/write-safety/cases.v1.json';
+    skip 'protocol checkout absent; set SELECTO_PROTOCOL_PATH to check fixture bytes', 1 unless -e $protocol;
+    my @bytes = map { open my $file, '<:raw', $_ or die $!; local $/; <$file> } $fixture, $protocol;
     ok $bytes[0] eq $bytes[1], 'the cases match the protocol bytes';
 }
 done_testing;

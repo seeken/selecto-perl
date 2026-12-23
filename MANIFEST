@@ -55,6 +55,7 @@ t/engine_write_admission_memo.t
 t/execute_query_recording_handle.t
 t/fixtures/domain_projection.json
 t/fixtures/write_safety/cases.v1.json
+t/fixtures/write_safety/shared.v1.json
 lib/Selecto/Domain/DSL.pm
 lib/Selecto/Domain/Overlay.pm
 lib/Selecto/Domain/Ref.pm
@@ -555,6 +556,7 @@ t/graph_depth_answers.t
 t/write_limits_kept.t
 t/write_safety_cases.t
 t/undeclared_tenant_refused.t
+t/shared_table_writes.t
 t/saved_views_governance.t
 t/saved_views_timestamps.t
 t/lib/TestSavedViews.pm

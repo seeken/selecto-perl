@@ -839,13 +839,17 @@ source => {source_table => 'orders', tenant_field => 'tenant_id', ...}
 
 The API handler and the editors built on it ask for `writes.scope.tenant` as well, as before.
 
-If all tenants share the table, write it with an engine that has no tenant, and only where
-your code means to change it for all of them:
+If all tenants share the table, say so in its domain:
 
 ```perl
-my $shared = Selecto::Engine->new(domain => $tax_rates, adapter => $adapter);
-$shared->execute_write($rename_rate);
+writes => {scope => {shared => JSON::PP::true}, ...}
 ```
+
+An engine with a tenant then writes it, and the tenant adds no condition: **any tenant's engine
+can change every row that the other conditions allow.** Do not mark a table that has a tenant
+column, also not one that only a row-level security policy reads; declare that column. The
+[tenant guide](tenant-scope.md#a-table-that-all-tenants-share) has the rules. An engine that has
+no tenant writes such a table as before, marked or not.
 
 If the table has no such column but names a parent that belongs to a tenant, such as a saved
 view in a company's folder, add the column and declare it. The same where a row-level

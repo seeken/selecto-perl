@@ -1651,6 +1651,7 @@ sub _prepare_graph {
             rule_input    => $rule_inputs{ $nodes[0]{id} },
             operation     => $nodes[0]{command}->operation,
             limit         => $root_limit,
+            tenant_held   => $self->_has_tenant_column,
         }
     );
     my $root_scope = $self->{domain}->write_tenant_scope;
@@ -1879,6 +1880,8 @@ sub _govern_owned_sets {
             owned_set => $set->{relationship} )
           unless $child_scope;
         $child_engine->_require_write_tenant( $cleanup, undef,
+            owned_set => $set->{relationship} );
+        $child_engine->_child_tenant_held( $cleanup, [$parent],
             owned_set => $set->{relationship} );
         push @prepared,
           {
@@ -3188,16 +3191,39 @@ sub _command_limit {
 }
 
 # An engine's tenant limits the tenant column of the written domain. Where the
-# domain declares none, the write is refused: the tenant would limit nothing. A
-# graph child is held by its key to a parent that is limited.
+# domain declares none, the write is refused, as the tenant would limit nothing,
+# unless the domain says that all tenants share its table. For a graph child see
+# _child_tenant_held.
 sub _require_tenant_column {
     my ( $self, $command, %where ) = @_;
     return
          if !defined( $self->{scope}{tenant} )
       || $self->{_graph_root}
-      || defined( $self->{domain}->tenant_field )
-      || $self->{domain}->_write_tenant_scope_view;
-    return _refuse_unplaced_tenant( 'this engine', $command, %where );
+      || $self->_has_tenant_column
+      || $self->{domain}->write_shared;
+    return _refuse_unplaced_tenant( 'this engine has a tenant', $command,
+        %where );
+}
+
+sub _has_tenant_column {
+    my ($self) = @_;
+    return defined( $self->{domain}->tenant_field )
+      || $self->{domain}->_write_tenant_scope_view ? 1 : 0;
+}
+
+# True if a graph child is held to the engine's tenant: by its own column or, as
+# its key holds it to them, by one of its parents ($parents, their contexts). A
+# child below a shared table that nothing holds is refused, unless its own domain
+# is shared too.
+sub _child_tenant_held {
+    my ( $self, $command, $parents, %where ) = @_;
+    return 1
+      if $self->_has_tenant_column || grep { $_->{tenant_held} } @$parents;
+    _refuse_unplaced_tenant(
+        'this engine has a tenant, the parent of this graph child is shared by all',
+        $command, %where )
+      if defined( $self->{scope}{tenant} ) && !$self->{domain}->write_shared;
+    return 0;
 }
 
 # The same for the tenant of the engine that a guarding query came from. A graph
@@ -3208,16 +3234,22 @@ sub _require_guard_tenant {
     my $tenant = $guard->{unplaced_tenant} // return;
     return
       if defined( $self->{scope}{tenant} ) && "$self->{scope}{tenant}" eq "$tenant";
-    return _refuse_unplaced_tenant( 'the engine of the guarding query', $command, %where );
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        'the engine of the guarding query has a tenant, and this engine has not:'
+          . ' write with an engine of that tenant',
+        { relation => $command->relation, %where }
+    ) if $self->{domain}->write_shared;
+    return _refuse_unplaced_tenant( 'the engine of the guarding query has a tenant',
+        $command, %where );
 }
 
 sub _refuse_unplaced_tenant {
-    my ( $whose, $command, %where ) = @_;
+    my ( $why, $command, %where ) = @_;
     Selecto::Error->throw(
         'missing_tenant_scope',
-        "$whose has a tenant, and the written domain declares no tenant column"
-          . ' for it: declare the tenant_field of the domain or, for a table that all'
-          . ' tenants share, write with an engine that has no tenant',
+        "$why, and the written domain declares no tenant column: declare its"
+          . ' tenant_field or, if all tenants share the table, writes.scope.shared',
         {
             relation => $command->relation,
             reason   => 'tenant_field_not_on_root',
@@ -5698,7 +5730,8 @@ sub _validate_graph_node {
                 relationships => $writes->{relationships},
                 tenant_scope  => $self->{domain}->write_tenant_scope,
                 domain        => $self->{domain},
-                operation     => $command->operation
+                operation     => $command->operation,
+                tenant_held   => $self->_has_tenant_column
             },
             $command
         );
@@ -5851,6 +5884,11 @@ sub _validate_graph_node {
       unless $scope;
     $nested_engine->_require_write_tenant( $command, $required,
         graph_node => $node->{id} );
+    my $tenant_held = $nested_engine->_child_tenant_held(
+        $command,
+        [ map { $contexts->{ $_->{from} } } @$bindings ],
+        graph_node => $node->{id}
+    );
     $nested_engine->_require_compiled_tenant( $command,
         $self->_graph_required_predicate, graph_node => $node->{id} );
     my %prior = map { ( Scalar::Util::refaddr($_) => 1 ) }
@@ -5939,6 +5977,7 @@ sub _validate_graph_node {
             tenant_scope  => $scope,
             domain        => $nested_domain,
             operation     => $command->operation,
+            tenant_held   => $tenant_held,
         },
         $command
     );
@@ -6376,8 +6415,10 @@ C<scope> accepts only a C<tenant> key. When the domain has a C<tenant_field>,
 reads are restricted to that tenant, inserts receive it, and updates and
 deletes are confined to it (see L</TENANT SCOPE>). An engine with a tenant writes
 no root that declares neither C<tenant_field> nor C<writes.scope.tenant>
-(C<missing_tenant_scope>): write a table that all tenants share with an engine
-that has no tenant.
+(C<missing_tenant_scope>), unless the domain says with C<writes.scope.shared> that
+all tenants share the table (L<Selecto::Domain/write_shared>). A graph child
+without such a column is written where its own domain says so too, or where a
+parent is limited to the tenant.
 
 C<write_context> supplies bounded plain trusted values independently of write
 commands. Its tenant must agree with C<scope>; context-owned foreign keys are

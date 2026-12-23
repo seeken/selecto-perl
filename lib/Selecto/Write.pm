@@ -40,6 +40,14 @@ sub new {
       unless ref($assignments) eq 'HASH';
     Selecto::Error->throw( 'invalid_write', 'metadata must be an object' )
       unless ref($metadata) eq 'HASH';
+
+    for my $name (qw(predicate scope_predicate)) {
+        Selecto::Error->throw( 'invalid_write',
+            "$name must be a Selecto::Expression" )
+          if defined( $args{$name} )
+          && !( blessed( $args{$name} )
+            && $args{$name}->isa('Selecto::Expression') );
+    }
     return bless {
         operation   => $operation,
         relation    => "$args{relation}",

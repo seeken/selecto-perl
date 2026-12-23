@@ -26,8 +26,10 @@ put it behind a web application, a job runner or an agent.
   declares a tenant field but the engine carries no tenant boundary.
   `$engine->all` is deliberately usable for trusted, cross-tenant host code.
 - Declare the tenant column of every domain you write. An engine with a tenant
-  refuses to write a root that has none (`missing_tenant_scope`); write a table
-  that all tenants share with an engine that has no tenant.
+  refuses to write a root that has none (`missing_tenant_scope`). Mark a table
+  that all tenants share with `writes.scope.shared`, and only one without a tenant
+  column: any tenant's engine can then change every row of it that the other
+  conditions allow.
 - Never build SQL from client input. Field names are resolved against the
   domain, values are always bound, and there is no raw-SQL escape hatch;
   anything an adapter cannot express fails with an error.

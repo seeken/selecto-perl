@@ -36,7 +36,7 @@ use Selecto::Expression ();
 # Perl accepts those names in a contract but satisfies scope from the trusted
 # context only; a domain that omits trusted_context cannot be written here.
 
-my %SCOPE_KEYS = map { $_ => 1 } qw(tenant may_leave);
+my %SCOPE_KEYS = map { $_ => 1 } qw(tenant may_leave shared);
 my %TENANT_KEYS =
   map { $_ => 1 } qw(required field tenant_field satisfied_by sources);
 my %SOURCES         = map { $_ => 1 } qw(trusted_context prefix filter payload);
@@ -123,6 +123,25 @@ sub parse_may_leave {
         ) if $tenant{$field};
     }
     return [ map { "$_" } @$fields ];
+}
+
+# True where writes.scope.shared says that all tenants share the table, which has
+# no tenant column then. Only the domain can say it.
+sub parse_shared {
+    my ( $class, $writes, %args ) = @_;
+    my $scope = ref($writes) eq 'HASH' ? $writes->{scope} : undef;
+    return 0 unless ref($scope) eq 'HASH' && exists $scope->{shared};
+    _invalid('writes.scope.shared must be true, or left out')
+      unless JSON::PP::is_bool( $scope->{shared} ) && $scope->{shared};
+    refuse_shared( $args{tenant} ) if defined $args{tenant};
+    return 1;
+}
+
+sub refuse_shared {
+    my ($tenant) = @_;
+    return _invalid(
+            "writes.scope.shared cannot stand beside $tenant: a table that all"
+          . ' tenants share has no tenant' );
 }
 
 # Validate a trusted tenant value supplied by the host.

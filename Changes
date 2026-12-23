@@ -149,18 +149,20 @@ Revision history for Selecto
       declares neither tenant_field nor writes.scope.tenant. The tenant limited
       nothing there, and the write reached the rows of every tenant. It is
       refused with missing_tenant_scope before any statement. Declare the
-      tenant column or, for a table that all tenants share, write with an
-      engine that has no tenant:
+      tenant column or, if all tenants share the table, say so in the domain:
 
-          # before
-          Selecto::Engine->new(domain => $tax_rates, adapter => $adapter,
-              scope => {tenant => 7})->execute_write($command);
-          # after
-          Selecto::Engine->new(domain => $tax_rates, adapter => $adapter)
-              ->execute_write($command);
+          source => {tenant_field => 'tenant_id', ...}     # it has a column
+          writes => {scope => {shared => JSON::PP::true}, ...}   # it has none
 
-      Reads, and graph children that their key holds to a limited parent, are
-      unchanged.
+      An engine with a tenant then writes the shared table, with no condition
+      for the tenant, and the tenant of a database context is compared as for
+      every write. A graph child below a shared table needs a tenant column or
+      the mark in its own domain. The mark cannot stand beside tenant_field,
+      writes.scope.tenant or tenant_required (invalid_domain). An engine that
+      has no tenant writes such a table as before. Reads, and graph children
+      that their key holds to a limited parent, are unchanged.
+    - Selecto::Write::Command->new refuses a predicate or scope_predicate that is
+      no Selecto::Expression (invalid_write). The write ended in a Perl error.
     - Security, BREAKING: an updated row must still meet every condition that
       the host requires (required_filters, with_required_predicate, the same of
       a write context, and of the engine that a guarding query came from). An

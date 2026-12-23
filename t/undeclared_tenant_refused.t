@@ -17,7 +17,8 @@ use Selecto::Write::Operation   ();
 use TestSavedViews              ();
 
 # An engine with a tenant writes no root that declares no column for it: the
-# tenant would limit nothing. Every way in refuses it, before any statement.
+# tenant would limit nothing. Every way in refuses it, before any statement. For a
+# domain that says that all tenants share its table see shared_table_writes.t.
 # Synthetic data only.
 
 my $T = JSON::PP::true;
@@ -129,7 +130,7 @@ for my $backend ( TestSavedViews->backends ) {
         }
         my $error = error_of( sub { $WAYS{update}->( $tenant{'its scope'} ) } );
         is $error->details->{reason}, 'tenant_field_not_on_root', 'the reason is named';
-        like $error->message, qr/declare the tenant_field .* engine that has no tenant/, 'and what to do';
+        like $error->message, qr/declare its tenant_field or, .* writes\.scope\.shared/, 'and what to do';
         unlike $error->message, qr/region_id/, 'no column is guessed';
 
         # An operation of a batch brings its own domain.

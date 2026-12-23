@@ -79,3 +79,41 @@ tenant-scoped domain is exposed: where the tenant comes from, references to
 other tenants' rows, and the public surfaces that refuse to run without a
 tenant boundary. SQLite, MySQL and MariaDB compare tenant identity exactly
 whatever the column's collation; see the [database notes](databases.md).
+
+## A table that all tenants share
+
+An engine with a tenant does not write a domain that declares no tenant column
+(`missing_tenant_scope`): the tenant would limit nothing. Where that is meant, for a table of tax
+rates, say, the domain says so:
+
+```perl
+my $rates = Selecto::Domain->parse({
+    schema_version => 1,
+    name   => 'Tax rates',
+    source => {
+        source_table => 'tax_rates', primary_key => 'id', fields => [qw(id name)],
+        columns => {id => {type => 'integer'}, name => {type => 'string'}},
+        associations => {},
+    },
+    writes => {
+        scope      => {shared => JSON::PP::true},
+        operations => {update => {enabled => JSON::PP::true}},
+        fields     => {name => {updatable => JSON::PP::true}},
+    },
+});
+```
+
+**Any tenant's engine can then change every row that the other conditions allow.** Use the mark
+only where the table has no tenant column. A table that has one, also one that only a row-level
+security policy reads, declares it as `tenant_field`.
+
+- Only the domain can say it, with JSON true. Beside `tenant_field`, `writes.scope.tenant` or
+  `tenant_required` it is `invalid_domain`.
+- Everything else holds as before: required conditions, the scope of a command, rules, expected
+  counts and references to rows of other tables.
+- With a `tenant_binding`, the tenant of the database context is compared with that of the engine
+  as for every write (`db_context_tenant_mismatch`).
+- In a graph, each node goes by its own domain. A child with a tenant column is limited to the
+  tenant. One without needs the mark too, unless a parent is limited to the tenant.
+- An operation in a batch goes by its own domain as well: a mark never covers another table.
+- Reads are the same with and without it.
