@@ -7,7 +7,7 @@ Revision history for Selecto
       default_timezone, else in the zone of the session. Until now that held
       only for a plain utc_datetime or epoch_datetime field. Affected are
       queries that do one of the following: 1 on every database, 2 to 4 on
-      PostgreSQL and DuckDB, 5 and 6 on the databases they name. There is no
+      PostgreSQL and DuckDB, 5 to 8 on the databases they name. There is no
       option for the old behaviour.
 
       1. Compare, list or sort by an instant that is not a plain field: a
@@ -40,19 +40,35 @@ Revision history for Selecto
           # before: 17:30Z          after: 12:00Z
 
       4. Compare a TIMESTAMP column that is declared utc_datetime without
-      storage => 'naive_utc' with text that has an offset. The column was taken
-      for UTC there, and for a time of the session's zone beside text without
-      an offset. It is one of the session's zone in both. In a session in UTC
-      nothing changes. If the column holds UTC, declare its storage.
+      storage => 'naive_utc' with text that has an offset or a Z. The column was
+      taken for UTC there, and for a time of the session's zone beside text
+      without an offset. It is one of the session's zone in both. In a session
+      in UTC nothing changes. If the column holds UTC, declare its storage.
 
           # a session in America/Denver, the column holds 12:00
           $E->eq('at', '2026-06-10T12:00:00-06:00')
           # before: no row; 06:00-06:00 found it          after: the row
 
-      5. Cast text that ends in an offset or a Z to utc_datetime on MySQL or
-      MariaDB, which ignored it, or on SQLite, which kept the text.
+          # the same session, a column that holds 12:00 and means UTC
+          $E->eq('at', '2026-06-10T12:00:00Z')
+          # before: the row         after: no row, until storage is declared
+
+      5. Cast text that ends in an offset or a Z to utc_datetime on MariaDB,
+      which ignored it, or on SQLite, which kept the text. MySQL 8.4 read it.
 
       6. Cast an instant to date on SQLite, which gave its time as well.
+
+      7. Use a utc_datetime literal, compare a cast to utc_datetime, or filter
+      related_collection by a time, on SQLite, MySQL or MariaDB in a query or
+      with a default_timezone in another zone than UTC. The zone was ignored.
+      These are refused with unsupported_feature now, as plain fields were.
+
+          $query->use_timezone('Asia/Kolkata')->select('id',
+              $E->related_collection('items', ['id'], filters => [['at', $time]]))
+          # before: ran as in UTC   after: unsupported_feature; read in UTC
+
+      8. Compare a computed instant with text that is not a time, on MySQL. It
+      failed with query_error, and now finds no row.
 
       Cases 1 to 3 hold in a required predicate, required_filters and saved
       segments too: a limit such as picked >= '2026-06-10T12:00:00Z' on a

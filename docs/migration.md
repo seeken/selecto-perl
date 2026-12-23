@@ -917,8 +917,10 @@ connection's. "Times as values" in docs/query-features.md has the whole rule.
 | PostgreSQL, DuckDB | compares such a value in the hour that repeats | both passes matched | the pass that is meant |
 | the same | uses a `utc_datetime` literal, or a cast of text to `utc_datetime`, without an offset | read in the connection's zone | read in the query's |
 | the same | mixes a field with such a literal or cast in one `coalesce` or `case`, or a `naive_utc`, epoch, naive or date value with another kind of time | the field moved by the difference between the two zones | every part keeps its instant |
-| the same | compares a `TIMESTAMP` column declared `utc_datetime` without a `storage`, with text that has an offset | the column was UTC | the column is a time of the connection's zone, as beside text without an offset |
-| MySQL, MariaDB | casts text with an offset or a `Z` to `utc_datetime` | the offset was ignored | the instant it names, in UTC |
+| the same | compares a `TIMESTAMP` column declared `utc_datetime` without a `storage`, with text that has an offset or a `Z` | the column was UTC | the column is a time of the connection's zone, as beside text without an offset |
+| MariaDB | casts text with an offset or a `Z` to `utc_datetime` | the offset was ignored | the instant it names, in UTC |
+| SQLite, MySQL, MariaDB | uses a `utc_datetime` literal, compares a cast to `utc_datetime`, or filters `related_collection` by a time, with `use_timezone` or `default_timezone` other than UTC | the zone was ignored | `unsupported_feature`, as for a plain field; read in UTC |
+| MySQL | compares a computed time with text that is not a time | `query_error` | no row |
 | SQLite | casts text to `utc_datetime` | the text as it was | `YYYY-MM-DD HH:MM:SS` in UTC |
 | SQLite | casts a time to `date` | the time stayed in the result | the date |
 
