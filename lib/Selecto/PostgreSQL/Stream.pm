@@ -116,6 +116,7 @@ sub new {
         die $error;
     }
     $OWNED{$key} = 1 if $scope eq 'own' || $scope eq 'budget';
+    Selecto::QueryBudget->admit_stream($self);
     return $self;
 }
 

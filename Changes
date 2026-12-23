@@ -644,6 +644,12 @@ Revision history for Selecto
       refusal in its place. All four now pass the exception on.
       One that arrived while a read looked up whether a value is a time was
       lost as well, and the read could compare that time as local text.
+    - Fixed: when the check of a query budget found the deadline passed, a stream
+      opened under the budget stayed open until its caller dropped it. On
+      PostgreSQL with AutoCommit on, the handle refused every other read with
+      handle_owned_by_stream until then, and inside a transaction of the host the
+      stream went on past the deadline. The check closes the stream now, as a
+      fetch past the deadline did.
     - Fixed: the first read and the first write of a process loaded modules of
       Selecto. An exception of the host that arrived during such a load reached
       it as text, and every later write of that process failed. The modules are

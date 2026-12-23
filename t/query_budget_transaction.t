@@ -269,6 +269,29 @@ subtest 'bounded streams run under a savepoint of the budget transaction' => sub
     $dbh->disconnect;
 };
 
+# The deadline can pass while the caller holds a row, so that check finds it and
+# not the next FETCH. The stream ends then too.
+subtest 'a deadline that check finds first' => sub {
+    for my $host (0, 1) {
+        my $where = $host ? 'in a host transaction' : 'in autocommit';
+        my ($dbh, $adapter) = connect_pg();
+        $dbh->begin_work if $host;
+        my $guard = $adapter->begin_query_budget(timeout_ms => 50);
+        my $stream = $adapter->stream_query(statement('SELECT n FROM generate_series(1, 3) n'),
+            bounded => 1, fetch_size => 1);
+        is_deeply $stream->next, [1], "a row arrives $where";
+        select undef, undef, undef, 0.1;
+        is code(sub { $guard->check(defer_rearm => 1) }), 'query_budget_exceeded', 'check finds the deadline';
+        ok $stream->closed, 'the stream is closed';
+        $guard->close;
+        is code(sub { $adapter->execute_query(statement('SELECT 1 AS n')) }), 'ok', 'the handle reads again';
+        is code(sub { $stream->close }), 'ok', 'closing the stream again does nothing';
+        is $dbh->selectrow_array('SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors'), 0, 'no cursor is left';
+        $dbh->rollback if $host;
+        $dbh->disconnect;
+    }
+};
+
 subtest 'Selecto::BoundedQuery in autocommit' => sub {
     my ($dbh, $adapter) = connect_pg();
     $dbh->do(q{SET statement_timeout = '3s'});

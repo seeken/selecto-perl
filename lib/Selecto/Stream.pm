@@ -23,7 +23,7 @@ sub new {
         'stream decoder and error normalizer must be callbacks' )
       unless ref( $args{decode} ) eq 'CODE'
       && ref( $args{normalize_error} ) eq 'CODE';
-    return bless {
+    my $self = bless {
         sth             => $args{sth},
         dbh             => $args{dbh} // eval { $args{sth}{Database} },
         columns         => [ @{ $args{columns} } ],
@@ -32,6 +32,9 @@ sub new {
         normalize_error => $args{normalize_error},
         closed          => 0,
     }, $class;
+    Selecto::QueryBudget->admit_stream($self)
+      if $INC{'Selecto/QueryBudget.pm'};
+    return $self;
 }
 
 sub next {
@@ -191,8 +194,8 @@ a C<RowCacheSize> hint and defaults to 500.
 
 The stream closes itself when the rows are exhausted, when a fetch or decode
 fails (a driver string is normalized to a L<Selecto::Error>, while a blessed
-host exception is preserved), and when
-it goes out of scope. Close it explicitly when you stop early.
+host exception is preserved), when the C<check> of a L<Selecto::QueryBudget> it
+was opened under finds the deadline passed, and when it goes out of scope. Close it explicitly when you stop early.
 
 =head1 METHODS
 

@@ -169,4 +169,27 @@ subtest 'savepoint budgets need PostgreSQL' => sub {
     is $ok ? 'ok' : $@->code, 'invalid_query_budget', 'refused';
     ok eval { $adapter->begin_query_budget(timeout_ms=>100)->close; 1 }, 'and the handle stays usable';
 };
+
+subtest 'a deadline that check finds ends the open streams' => sub {
+    plan skip_all => 'SQLite driver unavailable' unless eval { require DBI; require DBD::SQLite; 1 };
+    my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError=>1, PrintError=>0});
+    $dbh->do('CREATE TABLE numbers (n INTEGER)');
+    $dbh->do("INSERT INTO numbers VALUES ($_)") for 1 .. 3;
+    my $adapter = Selecto->adapter(sqlite => (dbh=>$dbh));
+    my $open = sub { $adapter->stream_query(Selecto::Statement->new(sql=>'SELECT n FROM numbers ORDER BY n',
+        params=>[], columns=>['n'], adapter_name=>'sqlite')) };
+    my $before = $open->();
+    my $guard = $adapter->begin_query_budget(timeout_ms=>20);
+    my @streams = ($open->(), $open->());
+    is_deeply $_->next, [1], 'a row arrives' for $before, @streams;
+    select undef, undef, undef, 0.05;
+    eval { $guard->check };
+    is $@->code, 'query_budget_exceeded', 'check finds the deadline';
+    ok $_->closed, 'a stream opened under the budget is closed' for @streams;
+    ok !$before->closed, 'one opened before it is not';
+    $guard->close;
+    is_deeply $before->next, [2], 'and goes on';
+    $before->close;
+    ok eval { $dbh->do('INSERT INTO numbers VALUES (4)'); 1 }, 'the handle writes again';
+};
 done_testing;

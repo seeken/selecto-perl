@@ -328,9 +328,17 @@ sub check {
     my ( $self, %options ) = @_;
     Selecto::Adapter::_assert_handle_usable( $self->{dbh} );
     my $remaining = $self->{deadline} - _now();
-    Selecto::Error->throw( 'query_budget_exceeded',
-        'query time budget exceeded' )
-      if $self->{closed} || $remaining <= 0;
+    if ( $self->{closed} || $remaining <= 0 ) {
+
+        # The caller leaves its fetch loop with this error, so no fetch is left
+        # to end the stream. An open one would keep the handle to itself, or go
+        # on past the deadline once the timeout is gone.
+        for my $stream ( @{ delete( $self->{streams} ) // [] } ) {
+            eval { $stream->close if $stream; 1 };
+        }
+        Selecto::Error->throw( 'query_budget_exceeded',
+            'query time budget exceeded' );
+    }
 
     # A server statement timeout resets for each FETCH. Shrink it before the
     # next blocking operation so later statements share the same wall budget.
@@ -361,6 +369,19 @@ sub before_blocking {
       if $self->{closed} || $remaining <= 0;
     $self->_rearm($remaining);
     return 1;
+}
+
+# Called by a stream as it opens: the budget active on its handle, if any, ends
+# it when check finds the deadline passed. The stream stays its caller's.
+sub admit_stream {
+    my ( $class, $stream ) = @_;
+    my $self = $ACTIVE{ refaddr( $stream->{dbh} ) // 0 };
+    return unless ref($self) && !$self->{closed};
+    my @open = grep { $_ && !$_->closed } @{ $self->{streams} // [] };
+    push @open, $stream;
+    weaken($_) for @open;
+    $self->{streams} = \@open;
+    return;
 }
 
 # Re-arms a transaction-scoped timeout to the stricter of the time left and the setting
@@ -590,7 +611,8 @@ leaves refreshing the server timeout to the stream, which does it right before
 its next FETCH (C<before_blocking>); buffered rows then need no round trip.
 Use it only when the stream's FETCH is the next blocking operation. Close restores
 host settings and is idempotent. A driver interruption is normalized by the
-adapter; C<check> reports C<query_budget_exceeded> after the wall deadline.
+adapter; C<check> reports C<query_budget_exceeded> after the wall deadline, and closes the
+streams that were opened under the budget and are still open.
 
 Supported drivers configure a database interruption mechanism in addition to
 the monotonic application deadline. A capability does not promise that the
