@@ -740,3 +740,4 @@ docs/query-features.md
 t/pg_rule_lock_timeout.t
 t/duckdb_identity_range_binds.t
 t/association_instant_pins.t
+t/compound_key_association.t

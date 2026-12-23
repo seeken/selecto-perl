@@ -1,6 +1,12 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - An association may lead to a table whose primary_key is a list of fields.
+      Such a domain was refused with invalid_identifier. The association is
+      joined on its related key; a collection is ordered by the whole key, and
+      target_primary_key returns the list. A retarget to such a table is
+      refused: it needs a key of one field.
+
     - BREAKING: a time with a zone or an offset in the fixed where of an
       association is compared as the instant that it names, as in a filter of a
       query, when the field is a utc_datetime. The offset was ignored on a

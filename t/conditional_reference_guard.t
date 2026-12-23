@@ -103,8 +103,8 @@ sub orders_contract {
         source => source( 'ref_orders', %o ), schemas => schemas(%o), writes => $writes };
 }
 
-# A target with a composite key. The parser takes no association to one, so the
-# rule for it is checked on the references a contract describes.
+# A target with a composite key. The rule for it is checked on the references a
+# contract describes.
 subtest 'composite keys' => sub {
     my $guarded = sub {
         my (%o) = @_;
@@ -127,9 +127,8 @@ subtest 'composite keys' => sub {
         my @undeclared = ( kind => $kind, primary_key => [qw(tenant_id id)] );
         is $guarded->( @undeclared, cardinality => undef ), 1, "$kind: guarded when it declares no cardinality";
         is $guarded->( @undeclared, cardinality => 'many' ), 0, "$kind: left out when declared to-many";
-        is code_of( sub { orders( @undeclared, cardinality => undef ) } ), 'invalid_domain', "$kind: the parser refuses that domain too";
     }
-    is code_of( sub { orders( kind => $_, primary_key => [qw(tenant_id id)] ) } ), 'invalid_domain', "$_: the parser refuses a composite key"
+    is code_of( sub { orders( kind => $_, primary_key => [qw(tenant_id id)] ) } ), 'ok', "$_: the parser takes a composite key"
       for sort keys %OPTIONS;
 };
 
@@ -193,6 +192,9 @@ for my $backend (@backends) {
                 is $holds->(70), 1, 'and stored';
                 is $attempt->( $operation, 71, kind => $kind ), 'ok', "$operation: also one its conditions leave out";
                 is $attempt->( $operation, undef, kind => $kind ), 'ok', "$operation: a null reference is free";
+                is $attempt->( $operation, 90, kind => $kind, primary_key => [qw(tenant_id id)] ), 'cardinality_mismatch',
+                  "$operation: also where the key has the tenant field beside it";
+                is $attempt->( $operation, 70, kind => $kind, primary_key => [qw(tenant_id id)] ), 'ok', "$operation: and this tenant's is accepted";
                 is $attempt->( $operation, 70, kind => $kind, tenancy => 0 ), 'foreign_key_tenant_scope_undeclared',
                   "$operation: a target of undeclared tenancy is refused";
                 is $attempt->( $operation, 90, kind => $kind, tenancy => 0, fk => { tenant_field => JSON::PP::false } ), 'ok',
@@ -202,6 +204,8 @@ for my $backend (@backends) {
               'a nested insert needs the reference declared';
             is $attempt->( 'nested', 90, kind => $kind, fk => { tenant_field => 'tenant_id' } ), 'cardinality_mismatch',
               "and then refuses another tenant's customer";
+            is $attempt->( 'nested', 90, kind => $kind, primary_key => [qw(tenant_id id)], fk => { tenant_field => 'tenant_id' } ),
+              'cardinality_mismatch', 'as it does with a composite key';
         };
     }
     subtest "$name: one owner key, several targets" => sub {

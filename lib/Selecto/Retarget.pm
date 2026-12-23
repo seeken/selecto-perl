@@ -256,9 +256,12 @@ sub _target_relation {
       // ( exists( $fields->{id} ) ? 'id' : undef );
     Selecto::Error->throw(
         $code,
-        "$label: the target relation must expose its primary key",
+        "$label: the target relation must have a primary key of one field",
         { path => "$path" },
-    ) unless defined($primary_key) && exists( $fields->{$primary_key} );
+      )
+      unless defined($primary_key)
+      && !ref($primary_key)
+      && exists( $fields->{$primary_key} );
     return {
         path        => "$path",
         association => $association,

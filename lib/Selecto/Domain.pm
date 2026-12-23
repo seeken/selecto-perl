@@ -5777,12 +5777,18 @@ sub new {
     }
     my $target_primary_key;
     if ( defined $value->{target_primary_key} ) {
-        $target_primary_key =
-          Selecto::Domain::_identifier( $value->{target_primary_key},
-            'association target primary key' );
+        my $key  = $value->{target_primary_key};
+        my @keys = map {
+            Selecto::Domain::_identifier( $_, 'association target primary key' )
+        } ref($key) eq 'ARRAY' ? @$key : $key;
+        my %seen;
+        Selecto::Error->throw( 'invalid_domain',
+            'association target primary key must contain distinct fields' )
+          if !@keys || grep { $seen{$_}++ } @keys;
         Selecto::Error->throw( 'invalid_domain',
             'association target primary key is not queryable' )
-          unless exists $fields->{$target_primary_key};
+          if grep { !exists $fields->{$_} } @keys;
+        $target_primary_key = ref($key) eq 'ARRAY' ? \@keys : $keys[0];
     }
     my $display_field;
     my $dimension_key;
@@ -6013,7 +6019,7 @@ sub fingerprint_value {
         (
             defined( $self->{target_primary_key} )
               && $self->{cardinality} eq 'many'
-            ? ( target_primary_key => $self->{target_primary_key} )
+            ? ( target_primary_key => $self->target_primary_key )
             : ()
         ),
         ( defined( $self->{through} ) ? ( through => $self->through ) : () ),
@@ -6076,7 +6082,18 @@ sub join_type          { return $_[0]->{join_type}; }
 sub alias              { return $_[0]->{alias}; }
 sub join_strategy      { return $_[0]->{join_strategy}; }
 sub cardinality        { return $_[0]->{cardinality}; }
-sub target_primary_key { return $_[0]->{target_primary_key}; }
+
+# The key as the domain gives it: a field, or a list of the fields of a
+# compound key.
+sub target_primary_key {
+    my $key = $_[0]->{target_primary_key};
+    return ref($key) eq 'ARRAY' ? [@$key] : $key;
+}
+
+sub _target_primary_keys {
+    my $key = $_[0]->{target_primary_key};
+    return ref($key) eq 'ARRAY' ? @$key : $key // ();
+}
 sub join_mode          { return $_[0]->{join_mode}; }
 sub display_field      { return $_[0]->{display_field}; }
 sub dimension_key      { return $_[0]->{dimension_key}; }
@@ -7359,7 +7376,8 @@ C<queryable>, C<owner_key>, C<related_key>, C<cardinality>, C<join_type>,
 C<join_mode>, C<join_strategy>, C<target_primary_key>, C<through>, C<where>,
 C<conditions> (a copy, or undef), C<values>, C<value_fields>, C<display_field>, C<dimension_key>,
 C<display_name>, C<display_fallback>, C<source_scope_key> and
-C<target_scope_key>.
+C<target_scope_key>. C<target_primary_key> is a list of fields when the
+target has a compound key.
 
 =head1 ERRORS
 

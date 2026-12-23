@@ -3206,13 +3206,13 @@ sub _api_selections ( $domain, $value, $maximum, $limits, $adapter,
             { column => $association },
         ) if $column_names{$association}++;
         my $related = $domain->resolve_association($association)->{association};
-        my $primary_key = $related->target_primary_key;
+        my @primary_keys = $related->_target_primary_keys;
 
         # The key only orders the bounded collection and is never returned, so
         # an internal key serves this internal use.
         Selecto::Error->throw( 'invalid_api_query',
             'bounded collection requires a target primary key' )
-          unless defined($primary_key);
+          unless @primary_keys;
         my $child_limit = $limits->get('max_collection_rows');
         push @subtables,
           {
@@ -3224,7 +3224,7 @@ sub _api_selections ( $domain, $value, $maximum, $limits, $adapter,
           Selecto::Expression->related_collection(
             $association, \@fields,
             limit    => $child_limit + 1,
-            order_by => [ [ $primary_key, 'asc' ] ],
+            order_by => [ map { [ $_, 'asc' ] } @primary_keys ],
           )->as($association);
     }
     Selecto::Error->throw( 'invalid_api_query', 'Too many select entries' )

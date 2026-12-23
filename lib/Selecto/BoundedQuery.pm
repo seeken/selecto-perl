@@ -147,16 +147,18 @@ sub _prepare_operation {
                 ) if grep { ref($_) && !_formatted_child($_) } @$fields;
                 my $association =
                   $engine->domain->resolve_association($path)->{association};
-                my $key = $association->target_primary_key;
+                my @keys = $association->_target_primary_keys;
                 Selecto::Error->throw( 'unsupported_feature',
                     'bounded child collections require a primary key' )
-                  unless defined $key;
+                  unless @keys;
                 my $cap = $limits->get('max_collection_rows');
                 $cap = $options->{limit}
                   if defined( $options->{limit} ) && $options->{limit} < $cap;
                 my @orders = @{ $options->{order_by} // [] };
-                push @orders, [ $key, 'asc' ]
-                  unless grep { $_->[0] eq $key } @orders;
+                for my $key (@keys) {
+                    push @orders, [ $key, 'asc' ]
+                      unless grep { $_->[0] eq $key } @orders;
+                }
                 my $bounded = Selecto::Expression->related_collection(
                     $path, $fields,
                     %$options,

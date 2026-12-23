@@ -5702,11 +5702,11 @@ sub _compile_related_collection_at {
         push @order_sql,
           $self->_related_collection_order_term( $alias, $field, $direction );
     }
-    my $order =
-      @order_sql                                    ? join( ', ', @order_sql )
-      : defined( $association->target_primary_key ) ? $quoted_alias . '.'
-      . $self->_sql_name( $association->target_primary_key )
-      : undef;
+    my @primary_keys = $association->_target_primary_keys;
+    my $order = join ', ', @order_sql
+      ? @order_sql
+      : map { $quoted_alias . '.' . $self->_sql_name($_) } @primary_keys;
+    $order = undef unless length $order;
     my $limit = $options->{limit};
     Selecto::Error->throw( 'invalid_query',
         'per-parent collection cursor requires a limit' )
@@ -5720,14 +5720,14 @@ sub _compile_related_collection_at {
           )
           unless $self->name eq 'postgresql'
           || $self->supports('bounded_related_collections');
-        my $primary_key = $association->target_primary_key;
         Selecto::Error->throw( 'invalid_query',
             'per-parent collection limit requires a target primary key',
           )
-          unless defined($primary_key)
-          && exists( $association_fields->{$primary_key} );
+          if !@primary_keys
+          || grep { !exists( $association_fields->{$_} ) } @primary_keys;
         my @stable_orders = map { [ $_->[0], lc( $_->[1] ) ] } @$orders;
-        if ( !grep { $_->[0] eq $primary_key } @$orders ) {
+        for my $primary_key (@primary_keys) {
+            next if grep { $_->[0] eq $primary_key } @$orders;
             push @order_sql,
               $self->_related_collection_order_term( $alias, $primary_key,
                 'asc' );
@@ -5742,7 +5742,7 @@ sub _compile_related_collection_at {
               : $domain->primary_key;
             Selecto::Error->throw( 'invalid_query',
                 'per-parent collection cursor requires a parent primary key',
-            ) unless defined $parent_primary_key;
+            ) unless defined($parent_primary_key) && !ref($parent_primary_key);
             my $parent_identity =
               $self->_qualified( $parent_alias, $parent_primary_key );
             $where .= ' AND '
