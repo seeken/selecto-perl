@@ -77,7 +77,6 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
                     return $place{with_cte}->( $query, 'around', $blocked, $place{$place}->( $Q->new->select('id'), $name, @body ) );
                 };
                 for my $nest ( [ $place => $place{$place} ], [ "$place in a CTE" => $deep ] ) {
-                    next if $place eq 'recursive step' && $nest->[0] =~ /in a CTE/;
                     my $run = sub {
                         my @body = @_;
                         my $rows = eval { $p->all( $nest->[1]->( $outer->[1]->(), 'x', @body ) )->{rows} };
@@ -86,7 +85,7 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
                     for my $case ( sort keys %foreign ) {
                         my ( $codes, @body ) = @{ $foreign{$case} };
                         next if $place =~ /recursive|compare/ && $case =~ /operand/;
-                        next if $nest->[0] =~ /in a CTE/ && ( $case =~ /strict/ || $place eq 'recursive anchor' );
+                        next if $nest->[0] =~ /in a CTE/ && $case =~ /strict/;
                         $sent = 0;
                         my $got = $run->(@body);
                         ok( ( grep { $_ eq $got } @$codes ), "$nest->[0], outer query of $outer->[0]: $case" ) or diag $got;

@@ -21,6 +21,24 @@ Revision history for Selecto
       is given the tenant of the query beside it. See "Another part of the
       statement has the tenant" in docs/migration.md.
 
+    - BREAKING, SECURITY: with_recursive_cte keeps what the engines of its two
+      queries limit them to, as with_cte does. Inside a query that was built
+      without an engine, both ran on the domain that is named, without the
+      tenant, scope and required filters of their own engine, and a query of
+      another domain was accepted. The other calls that nest a query kept them.
+
+          # $seven is an engine of $orders with scope => {tenant => 7}
+          my $tree = Selecto::Query->new->with_recursive_cte('t', $orders,
+              $seven->query->select('id'), $step, %joins)->select('id');
+          $engine->query->with_cte('c', $orders, $tree, join => $by_id)
+          # before: orders of every tenant
+          # after:  missing_tenant_scope; limit the domain of 'c' as well
+
+      A query of another domain is refused with mixed_query_domains, and two
+      queries from engines with different scopes with mixed_tenant_scopes. To
+      find affected code, look for with_recursive_cte on Selecto::Query->new
+      with a query taken from an engine.
+
     - BREAKING: a date-time value means the same wherever it meets a column or
       an expression. Text with a Z or an offset names that instant. Text
       without one is read in the zone of the query, else in the adapter's

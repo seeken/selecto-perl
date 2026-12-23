@@ -752,6 +752,9 @@ sub with_recursive_cte {
     _domain_query( $domain, $recursive, 'recursive CTE member' );
     Selecto::QueryBinding->guard_nested( $self,
         map { [ $domain, $_, "with_recursive_cte $name" ] } $anchor, $recursive );
+    $domain =
+      Selecto::QueryBinding->recursive_domain( $self, $domain, $anchor,
+        $recursive, "with_recursive_cte $name" );
     _unique_source_name( $self, $name );
     my $columns = $opts{columns} // _query_columns($anchor);
     _columns( $columns, 'recursive CTE' );

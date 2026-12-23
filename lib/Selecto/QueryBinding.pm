@@ -246,6 +246,16 @@ sub source_domain {
     return $domain;
 }
 
+# The same for the two queries of a recursive source, which read one domain.
+sub recursive_domain {
+    my ( $class, $left, $domain, $anchor, $step, $label ) = @_;
+    my ( $a, $b ) = @OWNER{ $anchor, $step };
+    $class->compatible( $a, $b ) if $a && $b;
+    my @read =
+      map { $class->source_domain( $left, $domain, $_, $label ) } $anchor, $step;
+    return $a ? $read[0] : $read[1];
+}
+
 sub _flat_intent {
     my ($query) = @_;
     return 0 if defined $query->{retarget};
