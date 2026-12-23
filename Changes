@@ -1,6 +1,12 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - DuckDB: a range (gt, gte, lt, lte, between) on a tenant or scope column
+      that the domain declares as an integer returns its rows. Before, every
+      such statement failed with query_error, as it bound a value that it did
+      not use. A prefix, substring or suffix match on such a column is refused
+      with query_rule_not_evaluable, no longer with query_error.
+
     - On PostgreSQL a write whose data rules lock a table answers a lock or
       statement timeout with query_error and its SQLSTATE (55P03, 57014), as
       its other statements do. It was required_data_rule_pending, or the plain

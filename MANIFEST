@@ -738,3 +738,4 @@ t/json_text_segments.t
 t/json_nested_predicates_live.t
 docs/query-features.md
 t/pg_rule_lock_timeout.t
+t/duckdb_identity_range_binds.t

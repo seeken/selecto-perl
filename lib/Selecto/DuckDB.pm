@@ -731,18 +731,26 @@ sub _identity_range_sql {
     my ( $text_sql, $number_sql, $other_sql ) =
       ( $REFUSED_TEXT, $REFUSED_TEXT, $REFUSED_TEXT );
     if ( defined($value) && !ref($value) ) {
-        push @$params, "$value";
-        my $marker = $self->placeholder( scalar @$params );
+
+        # Bound only when a branch reads it: DuckDB refuses a value that no
+        # placeholder of the statement uses.
+        my $by_text = !$self->{_selecto_declared_integer};
+        my $by_type = _known_cast_type($type);
+        my $marker;
+        if ( $by_text || $by_type ) {
+            push @$params, "$value";
+            $marker = $self->placeholder( scalar @$params );
+        }
         $text_sql =
             $self->_identity_bytes_sql($column)
           . " $operator "
           . $self->_identity_bytes_sql($marker)
-          unless $self->{_selecto_declared_integer};
+          if $by_text;
         my $number = _exact_decimal("$value");
         $number_sql =
 "TRY_CAST($column AS DECIMAL(38,18)) $operator CAST('$number' AS DECIMAL(38,18))"
           if defined $number;
-        $other_sql = "$column $operator $marker" if _known_cast_type($type);
+        $other_sql = "$column $operator $marker" if $by_type;
     }
     return
         "(CASE WHEN $kind = 'VARCHAR' THEN $text_sql"
@@ -947,6 +955,10 @@ sub _identity_text_match_sql {
         "$kind requires a literal string value" )
       if !defined($text) || ref($text);
     my $column = $self->_compile_expression( $domain, $operand, $params );
+
+    # Refused on every storage: no branch reads a bound text (see above).
+    return $REFUSED_TEXT
+      if $self->{_selecto_declared_integer} && !$self->{_selecto_required_only};
     $text = $self->_escape_like("$text");
     push @$params,
         $kind eq 'text_contains' ? "%$text%"
