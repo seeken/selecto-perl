@@ -24,4 +24,26 @@ for my $bad (['numerator','function','avg'],['numerator','field','mode'],['denom
  my $copy=dclone($c);$copy->{ratio_measures}{amount_per_piece}{$bad->[0]}{$bad->[1]}=$bad->[2];
  ok !eval{Selecto::Domain->parse($copy,strict=>1);1},'invalid ratio operand refused';
 }
+for my $mark (qw(hidden internal redacted related)) {
+ my $copy=dclone($c);
+ if ($mark eq 'redacted') { $copy->{redact_fields}=['quoted_amount'] }
+ elsif ($mark eq 'related') {
+  push @{$copy->{source}{fields}},'site_id';
+  $copy->{source}{columns}{site_id}={type=>'integer'};
+  $copy->{source}{associations}{site}={queryable=>'sites',owner_key=>'site_id',related_key=>'id',cardinality=>'one'};
+  $copy->{schemas}{sites}={source_table=>'sites',primary_key=>'id',fields=>[qw(id fee)],columns=>{id=>{type=>'integer'},fee=>{type=>'integer'}},associations=>{}};
+  $copy->{joins}{site}={type=>'left'};
+  $copy->{redact_fields}=['site.fee'];
+  $copy->{ratio_measures}{amount_per_piece}{numerator}{field}='site.fee';
+ }
+ else { $copy->{source}{columns}{quoted_amount}{$mark}=1 }
+ my $domain=eval{Selecto::Domain->parse($copy,strict=>1)};
+ ok $domain,"an operand may be $mark" or do { diag $@; next };
+ my $hidden=$copy->{ratio_measures}{amount_per_piece}{numerator}{field};
+ ok !$domain->field_is_public($hidden),"the $mark operand itself stays hidden";
+ next if $mark eq 'related';
+ my $engine=Selecto::Engine->new(domain=>$domain,adapter=>Selecto::SQLite->new(dbh=>$dbh));
+ my $ratio=Selecto::RatioMeasures->expression(Selecto::RatioMeasures->definitions($domain)->{amount_per_piece});
+ is_deeply $engine->all($engine->query->select('mode',$ratio->as('amount_per_piece'))->group_by(['mode'])->order_by('mode'))->{rows},[['air',20],['road',undef]],"a ratio over a $mark operand is answered";
+}
 done_testing;

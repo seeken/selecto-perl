@@ -6345,8 +6345,10 @@ Canonical domains may declare host-authored ratios at the top level:
       },
   }
 
-Both operands must be public numeric, aggregatable fields at the owner grain
-(or through to-one paths). Only C<sum> is allowed. C<unit> is optional; its
+Both operands must be numeric, aggregatable fields at the owner grain (or
+through to-one paths). An operand may be a hidden or redacted field: the
+domain's author decides what the ratio shows, and the field itself stays
+hidden. Only C<sum> is allowed. C<unit> is optional; its
 fallback is C<< {kind => 'ratio', numerator => <unit>, denominator => <unit>} >>.
 The declaration is preserved in published domains and fingerprints.
 C<< Selecto::RatioMeasures->definitions($domain) >> returns normalized copies;

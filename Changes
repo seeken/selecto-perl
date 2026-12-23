@@ -1,6 +1,10 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - An operand of ratio_measures may be a hidden, internal or redacted field,
+      as the domain's author decides what the ratio shows. Before, the domain
+      was refused with invalid_domain. The field itself stays hidden.
+
     - Security, BREAKING: a query that guards a write (enforce_query, also of
       Selecto::Write::Operation) must be one that its engine reads. The parts
       of the query, such as a CTE, were not looked at, as the write takes only

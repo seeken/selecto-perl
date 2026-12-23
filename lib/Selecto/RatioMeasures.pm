@@ -49,11 +49,10 @@ sub definitions {
               && $part->{function} eq 'sum';
             Selecto::Error->throw(
                 'invalid_domain',
-                'ratio measure operands must be public aggregatable fields',
+                'ratio measure operands must be aggregatable fields',
                 { measure => $id }
               )
-              unless $domain->field_is_public($field)
-              && ( $domain->field_metadata($field)->{aggregatable} // 1 );
+              unless $domain->field_metadata($field)->{aggregatable} // 1;
             Selecto::Error->throw(
                 'invalid_domain',
                 'ratio operands cannot fan out owner rows',
