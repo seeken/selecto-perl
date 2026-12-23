@@ -656,6 +656,11 @@ Revision history for Selecto
       something else, or that uses one in its own lists, is refused when it is
       loaded or composed. New: Domain->path_aliases, Domain->full_path and
       path_alias in Selecto::Domain::DSL. See "Associations" in Selecto::Domain.
+    - Fixed: a domain with path_aliases was refused (path_alias_in_declaration)
+      when the condition of an exists filter, or the where of an association
+      aggregate, used a name equal to an alias. These name fields from the
+      association on: with manager => 'assignee.manager', the filter
+      ['exists', 'assignee', ['eq', 'manager.name', 'Ann']] is accepted now.
     - Fixed: when the check of a query budget found the deadline passed, a stream
       opened under the budget stayed open until its caller dropped it. On
       PostgreSQL with AutoCommit on, the handle refused every other read with

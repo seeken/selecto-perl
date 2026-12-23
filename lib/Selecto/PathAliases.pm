@@ -606,10 +606,13 @@ sub declarations {
     while ( my $next = shift @open ) {
         my ( $value, @path ) = @$next;
         if ( ref($value) eq 'HASH' ) {
+            my $aggregate = ( $value->{kind} // '' ) eq 'association_aggregate';
             for my $key ( sort keys %$value ) {
                 $refuse->( $key, @path, $key ) if $key =~ $alias;
+
+                # The filter of an aggregate names fields of its association.
                 push @open, [ $value->{$key}, @path, $key ]
-                  unless $OPAQUE{$key};
+                  unless $OPAQUE{$key} || $aggregate && $key eq 'where';
             }
         }
         elsif ( ref($value) eq 'ARRAY' ) {
@@ -620,8 +623,9 @@ sub declarations {
                 && !$NAMES{ $path[-1] } )
             {
 
+                my $exists = $value->[0] =~ /\Aexists\z/i;
                 $refuse->( $value->[1], @path, 1 )
-                  if $value->[0] =~ /\Aexists\z/i
+                  if $exists
                   && defined( $value->[1] )
                   && exists $aliases->{ $value->[1] };
 
@@ -642,6 +646,9 @@ sub declarations {
                   && ref( $value->[2] ) eq 'ARRAY'
                   && @{ $value->[2] } == 2
                   && ( $value->[2][0] // '' ) eq 'field';
+
+                # The condition of exists names fields of its association.
+                $last = 1 if $exists;
             }
             push @open, map { [ $value->[$_], @path, $_ ] }
               grep { $_ <= $#$value } 0 .. $last;

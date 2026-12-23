@@ -6904,6 +6904,9 @@ composed with an overlay, with one of these as C<reason>:
                              a segment or redact_fields for example; a domain names
                              its fields by the full path
 
+The condition of an C<exists> filter and the C<where> of an association aggregate
+name fields from their association on. A name there is no alias.
+
 A CTE or another source of a query cannot have the name of an alias.
 See also L</path_aliases, full_path>.
 
