@@ -40,6 +40,7 @@ sub capture {
         'query enforcement cannot use a retargeted query' )
       if defined $query->retarget_spec;
     require_predicate_rows( $domain, $query );
+    require_readable( $query, $domain, $adapter );
     my @required = grep { defined } $domain->required_predicate;
     my @terms    = ( @required, grep { defined } $query->predicate );
     Selecto::Error->throw( 'query_enforcement_requires_filter',
@@ -68,6 +69,23 @@ sub capture {
         required           => \@required,
         unplaced_tenant    => _unplaced_tenant( $domain, $query ),
     );
+}
+
+# A write takes only the query's own filter, so nothing else would notice what the
+# parts of the query may not mix, tenants above all. The engine that would read it
+# says so, or for a query without an engine the $adapter of the write.
+sub require_readable {
+    my ( $query, $domain, $adapter ) = @_;
+    require Selecto::QueryBinding;
+    return
+      if Selecto::QueryBinding::_flat_intent($query)
+      && !$query->_quantified_sources;
+    my $owner = Selecto::QueryBinding->owner($query);
+    $query = $query->select( @{ $domain->primary_keys } )
+      unless @{ $query->selections };
+    if    ($owner)   { $owner->compile($query) }
+    elsif ($adapter) { $adapter->compile( $domain, $query ) }
+    return;
 }
 
 # @predicates with each comparison of an instant (a utc_datetime or

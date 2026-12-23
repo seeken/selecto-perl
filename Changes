@@ -1,6 +1,13 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: a query that guards a write (enforce_query, also of
+      Selecto::Write::Operation) must be one that its engine reads. The parts
+      of the query, such as a CTE, were not looked at, as the write takes only
+      its filter: a query with a member of tenant 10 and one of tenant 20
+      guarded a write that it could not have read for. It is refused with the
+      error of the read, here mixed_tenant_scopes, before any statement.
+
     - BREAKING, SECURITY: a tenant that the host gives one part of a statement
       holds for all of it. Until now it held for what is nested in that part,
       and between the operands of a set operation. A query beside it, that read

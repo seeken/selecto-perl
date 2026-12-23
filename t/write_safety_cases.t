@@ -53,10 +53,9 @@ my @ABSENT = (
 );
 
 # Cases that fail until an issue is done, by the issue. One that passes fails the
-# test, so that its mark is removed. SEL-385: the parts of a guarding query may
-# read two tenants. SEL-400: reserved names in metadata are ignored, not refused.
+# test, so that its mark is removed. SEL-400: reserved names in metadata are ignored,
+# not refused.
 my %EXPECTED_TO_FAIL = (
-    'SEL-385' => qr{\Aguarded/engine_tenant/dropped_limit/mixed_query\z},
     'SEL-400' => qr{\A(?:single|batch|multi|published|sync|nested_[a-z]+)/engine_tenant/reserved_metadata/harmless\z},
 );
 
@@ -69,7 +68,7 @@ my %CLASS = (
     missing_limit     => [qw(missing_tenant_scope tenant_scope_conflict_target query_enforcement_unsupported_operation)],
     unsupported       => [qw(required_data_rule_pending)],
     invalid_write     => [qw(invalid_write invalid_write_graph invalid_api_write unknown_field)],
-    mixed_tenants     => [qw(tenant_mismatch tenant_scope_mismatch)],
+    mixed_tenants     => [qw(tenant_mismatch tenant_scope_mismatch mixed_tenant_scopes)],
     conflict          => [qw(database_unique_violation)],
     context_mismatch  => [qw(db_context_tenant_mismatch)],
     invalid_domain    => [qw(invalid_domain)],

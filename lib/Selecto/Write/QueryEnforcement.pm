@@ -405,6 +405,7 @@ sub _capture {
     Selecto::QueryEnforcement::require_predicate_rows( $engine->domain,
         $query )
       unless $alone;
+    Selecto::QueryEnforcement::require_readable( $query, $engine->domain );
     my $domain      = $engine->domain;
     my $read_domain = $engine->read_domain;
     _fail(

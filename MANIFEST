@@ -115,6 +115,7 @@ t/write_atomicity_modes_live.t
 t/guarded_insert_trigger_refusal_live.t
 t/guarding_query_instants.t
 t/guarding_query_parts.t
+t/guarding_query_tenants.t
 t/graph_child_host_limits.t
 t/external_graph_implicit_transaction_live.t
 t/mysql_returning_insert_trigger_live.t
