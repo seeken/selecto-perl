@@ -5156,6 +5156,10 @@ sub execute_transaction {
         sub { $self->SUPER::execute_transaction(@arguments) } );
 }
 
+# Loaded here and not by the operation that needs them first: see Selecto::Engine.
+require Selecto::DateFormat;
+require Selecto::MySQLFamily::DateFormat;
+
 1;
 
 __END__

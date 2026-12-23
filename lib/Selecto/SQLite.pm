@@ -2246,6 +2246,9 @@ sub close {
     return $self;
 }
 
+# Loaded here and not by the operation that needs them first: see Selecto::Engine.
+require Selecto::SQLite::FtsIndex;
+
 1;
 
 __END__

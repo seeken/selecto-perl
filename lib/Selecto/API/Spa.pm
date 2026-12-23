@@ -1486,6 +1486,9 @@ sub _text_length ($value) {
     return length($value) + ( $value =~ tr/\x{10000}-\x{10FFFF}// );
 }
 
+# Loaded here and not by the operation that needs them first: see Selecto::Engine.
+require Selecto::API::Spa::Graph;
+
 1;
 
 __END__

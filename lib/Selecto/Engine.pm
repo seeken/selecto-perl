@@ -6253,6 +6253,40 @@ sub _relationship_policy {
     };
 }
 
+# Loaded here and not by the operation that needs them first: an exception of
+# the host, as from its signal handler, that lands in a load leaves the module
+# unusable for the rest of the process. At the end of the file, since some of
+# them use this package.
+require Selecto::Analytics::UnitRegistry;
+require Selecto::CollectionValues;
+require Selecto::CompileCache;
+require Selecto::DBContext;
+require Selecto::Domain::CapabilityPolicy;
+require Selecto::Domain::Check;
+require Selecto::Domain::ChoiceSources;
+require Selecto::Domain::Choices;
+require Selecto::Domain::Identity;
+require Selecto::Domain::Projection;
+require Selecto::Domain::QueryMembers;
+require Selecto::Domain::Schema;
+require Selecto::Domain::Synthetic;
+require Selecto::FieldRules;
+require Selecto::QueryBudget;
+require Selecto::QueryLibrary::Contract;
+require Selecto::RatioMeasures;
+require Selecto::Retarget;
+require Selecto::RowRevision;
+require Selecto::SQL::AssociationAggregate;
+require Selecto::Telemetry::Engine;
+require Selecto::Telemetry::Stream;
+require Selecto::Write::Builder;
+require Selecto::Write::Editable;
+require Selecto::Write::HostFields;
+require Selecto::Write::LockedQuery;
+require Selecto::Write::NestedGraph;
+require Selecto::Write::PlannedOperation;
+require Selecto::Write::Session;
+
 1;
 
 __END__

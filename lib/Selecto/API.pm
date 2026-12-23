@@ -926,6 +926,9 @@ sub _error_string ( $value, $key, $default ) {
       && $candidate ne '' ? "$candidate" : $default;
 }
 
+# Loaded here and not by the operation that needs them first: see Selecto::Engine.
+require Selecto::Telemetry::HTTP;
+
 1;
 
 __END__

@@ -3215,6 +3215,11 @@ for my $method (
     };
 }
 
+# Loaded here and not by the operation that needs them first: see Selecto::Engine.
+require Selecto::PostgreSQL::Merge;
+require Selecto::PostgreSQL::RuleCandidates;
+require Selecto::PostgreSQL::Stream;
+
 1;
 
 __END__

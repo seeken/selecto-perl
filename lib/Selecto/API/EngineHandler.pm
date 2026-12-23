@@ -3628,6 +3628,9 @@ sub _bounded_integer ( $value, $label, $minimum, $maximum ) {
     return $integer;
 }
 
+# Loaded here and not by the operation that needs them first: see Selecto::Engine.
+require Selecto::API::NestedInsert;
+
 1;
 
 __END__
