@@ -40,6 +40,7 @@ use Selecto::Action::Graph          ();
 use Selecto::ConfiguredDomain       ();
 use Selecto::Tenant::Context        ();
 use Selecto::QueryBinding           ();
+use Selecto::PathAliases            ();
 use Selecto::Telemetry              ();
 
 fieldhash my %ACTION_COMMAND_WORK;
@@ -744,6 +745,8 @@ sub _validate_query_unobserved {
     my ( $self, $query ) = @_;
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
+    $query = Selecto::PathAliases->request( $self->{domain}, $query,
+        $self->{limits} );
     Selecto::OperationBudget->new(
         limits => $self->{limits},
         code   => 'invalid_query'
@@ -761,6 +764,8 @@ sub _validate_query_unobserved {
 
 sub query_filters {
     my ( $self, $query ) = @_;
+    $query = Selecto::PathAliases->request( $self->{domain}, $query,
+        $self->{limits} );
     require Selecto::QueryPolicy;
     return Selecto::QueryPolicy->filters( $self->read_domain, $query,
         $self->{limits} );
@@ -843,6 +848,8 @@ sub _compile_operation {
       ? $options{driver_values} : $self->adapter->{_selecto_driver_values};
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
+    $query = Selecto::PathAliases->request( $self->{domain}, $query,
+        $self->{limits} );
 
     # read_domain below is part of this same synchronous compile. Keep scope
     # validation per call, without repeating it when obtaining that domain.
@@ -929,6 +936,8 @@ sub _with_read_compilation {
 
 sub _all_operation {
     my ( $self, $query, %options ) = @_;
+    $query = Selecto::PathAliases->request( $self->{domain}, $query,
+        $self->{limits} );
     return $self->_with_read_compilation($query,
         sub { $self->_all_operation($query, %options) })
       if $self->adapter->can('_read_clock_scope_needed')
@@ -1134,6 +1143,8 @@ sub projection_sum {
 
 sub _projection_sum_operation {
     my ( $self, $query, $column, %options ) = @_;
+    $query = Selecto::PathAliases->request( $self->{domain}, $query,
+        $self->{limits} );
     return $self->_with_read_compilation($query,
         sub { $self->_projection_sum_operation($query, $column, %options) })
       if $self->adapter->can('_read_clock_scope_needed')
@@ -1167,6 +1178,8 @@ sub stream {
 
 sub _stream_operation {
     my ( $self, $query, %options ) = @_;
+    $query = Selecto::PathAliases->request( $self->{domain}, $query,
+        $self->{limits} );
     return $self->_with_read_compilation($query,
         sub { $self->_stream_operation($query, %options) })
       if !$options{bounded} && $self->adapter->can('_read_clock_scope_needed')

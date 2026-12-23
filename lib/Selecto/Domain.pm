@@ -49,6 +49,7 @@ use Selecto::Error            ();
 use Selecto::ConfiguredDomain ();
 use Selecto::DataRules        ();
 use Selecto::Write::Scope     ();
+use Selecto::PathAliases      ();
 
 our $DERIVED_TENANT_FAMILY;
 
@@ -59,7 +60,7 @@ my %TOP_LEVEL = map { $_ => 1 } qw(
   source_relationships choice_sources writes actions imports editors extensions columns custom_columns
   jsonb_schemas subfilters window_functions pagination retarget redact_fields components
   query_library ratio_measures co_domains domain_dependencies operations experiences rules tenant_required require_tenant
-  domain_data events json_schemas synonyms
+  domain_data events json_schemas synonyms path_aliases
 );
 my %SIMPLE_SOURCE = map { $_ => 1 } qw(table fields fts5_index);
 my $HIDDEN_FIELDS =
@@ -267,7 +268,25 @@ sub new {
     _refuse_short_form_redaction( $args{redact_fields}, ['redact_fields'] );
     my $self = $class->_construct(%args);
     return if _collector() && !$self;
+    _validation(
+        sub { Selecto::PathAliases->declarations( \%args ) },
+        ['path_aliases']
+    ) if exists $args{path_aliases};
     $self->validate_query_library;
+    if ( exists $args{path_aliases} ) {
+        $self->_load_path_aliases(
+            \%args,
+            sub {
+                my ($relation) = @_;
+                my $associations = ( $relation // $self )->associations;
+                return {
+                    map { ( $_ => { to => $associations->{$_} } ) }
+                      keys %$associations
+                };
+            }
+        );
+        $self->_refresh_fingerprint;
+    }
     return _loaded($self);
 }
 
@@ -467,6 +486,8 @@ sub _refresh_fingerprint {
     };
     $fingerprint_value->{components} = $self->{components}
       if keys %{ $self->{components} };
+    $fingerprint_value->{path_aliases} = $self->{path_aliases}
+      if $self->{path_aliases};
     $fingerprint_value->{fts5_index} = $self->{fts5_index}
       if defined $self->{fts5_index};
     $fingerprint_value->{query_library} = $self->{query_library}
@@ -853,6 +874,11 @@ sub _parse {
         detail_actions      => $raw->{detail_actions},
         rules               => $raw->{rules},
         tenant_required => $raw->{tenant_required} // $raw->{require_tenant},
+        (
+            exists( $raw->{path_aliases} )
+            ? ( path_aliases => $raw->{path_aliases} )
+            : ()
+        ),
     );
     return if _collector() && !$domain;
     return _apply_required_filters( $domain, $raw->{required_filters} );
@@ -936,6 +962,9 @@ sub _parse_canonical {
             }
         }
     }
+    _validation( sub { Selecto::PathAliases->declarations($raw) },
+        ['path_aliases'] )
+      if exists $raw->{path_aliases};
     _reject_unknown( $strict ? $source : _hidden_fields($source),
         \%ROOT_SOURCE, 'source' );
     Selecto::Error->throw( 'invalid_domain',
@@ -1111,6 +1140,23 @@ sub _parse_canonical {
         Selecto::RatioMeasures->definitions($domain);
     }
     _validation( sub { _validate_synonyms( $raw, $domain ) } );
+
+    # Last, so that no declaration above can be read through an alias.
+    $domain->_load_path_aliases(
+        $raw,
+        sub {
+            my ($relation) = @_;
+            my $declared =
+              ( defined($relation) ? $schemas->{$relation} : $source )
+              ->{associations} // {};
+            return {
+                map {
+                    my $queryable = $declared->{$_}{queryable};
+                    ( $_ => { to => $queryable, reads => $queryable } )
+                } keys %$declared
+            };
+        }
+    ) if exists $raw->{path_aliases};
     unless ($nested_domain) {
         my $fingerprint_document = _clone_with_rules($raw);
         delete $fingerprint_document->{domain_fingerprint};
@@ -1122,6 +1168,15 @@ sub _parse_canonical {
         $domain->_refresh_fingerprint if $DERIVED_TENANT_FAMILY;
     }
     return $domain;
+}
+
+sub _load_path_aliases {
+    my ( $self, $raw, $associations ) = @_;
+    my $aliases = _validation(
+        sub { Selecto::PathAliases->load( $raw, $self, $associations ) },
+        ['path_aliases'] );
+    $self->{path_aliases} = $aliases if $aliases;
+    return;
 }
 
 sub _load_nested_domains {
@@ -3192,6 +3247,8 @@ sub as_contract {
       if keys %{ $self->{co_domains} };
     $contract->{domain_dependencies} = dclone( $self->{domain_dependencies} )
       if @{ $self->{domain_dependencies} };
+    $contract->{path_aliases} = $self->path_aliases
+      if $self->{path_aliases};
     $contract->{operations} = dclone( $self->{operations} )
       if keys %{ $self->{operations} };
     $contract->{experiences} = dclone( $self->{experiences} )
@@ -3633,6 +3690,15 @@ sub synonyms {
     my $contract = $self->{contract};
     return _synonym_copy(
         ref($contract) eq 'HASH' ? $contract->{synonyms} : undef );
+}
+
+# The short names declared for association paths, {alias => path}.
+sub path_aliases { return { %{ $_[0]->{path_aliases} // {} } }; }
+
+# A name in a request, with the path of its alias if it starts with one.
+sub full_path {
+    my ( $self, $name ) = @_;
+    return Selecto::PathAliases->field( $self, $name );
 }
 
 sub _synonym_copy {
@@ -6591,6 +6657,20 @@ reaches that column, so C<Trading name> can return both C<billing_customer.name>
 and C<customer.name>; the caller picks one. Internal and redacted fields never
 match, by name or synonym. The domain's own synonyms are not resolved here.
 
+=head2 path_aliases, full_path
+
+  my $aliases = $domain->path_aliases;                  # {manager => 'assignee.manager'}
+  my $path    = $domain->full_path('manager.name');     # 'assignee.manager.name'
+
+The short names that the domain declares under C<path_aliases>, as a copy, and
+the full path of a name in a request. A name that starts with no alias is
+returned as it is, whether the domain knows it or not.
+
+The other methods of the domain (C<resolve>, C<field_is_public>,
+C<field_metadata> and so on) know full paths only. A host that decides on a name
+itself, for example with a list of fields that a caller may not read, calls
+C<full_path> first and decides on what it returns.
+
 =head2 values_foreign_keys
 
 Returns, per root field, the allowed values of a one-to-one association to an
@@ -6651,6 +6731,7 @@ definition.
       query_library => {...}, query_members => {...}, co_domains => {...},
       imports => {...}, components => {...}, detail_actions => {...}, editors => {...},
       redact_fields => [...], required_selected => [...],
+      path_aliases  => {name => 'association.path'},
       domain_data => ..., json_schemas => {...}, events => {...}, ...
   }
 
@@ -6788,6 +6869,41 @@ Cardinality is inferred as C<one> when C<related_key> is the target's primary
 key and C<many> otherwise. Paths may be arbitrarily deep
 (C<customer.region.name>); nested join settings go in a C<joins> key inside
 the parent's join entry, or under the full dotted path.
+
+A field of a related relation is named by its complete path. The id of a
+schema and the end of a path name no field: C<assignee.manager.name> is neither
+C<people.name> nor C<manager.name>. For a short name, declare one:
+
+  path_aliases => {manager => 'assignee.manager'}
+
+A request may then use C<manager.name>, and C<manager.manager.name> for
+C<assignee.manager.manager.name>. An alias is one name without a dot, in its
+exact case, for an association path of two or more steps; a single field has no
+alias. It becomes the full path before anything is decided on it, so what
+C<redact_fields>, a tenant or a capability says of the path holds for the alias,
+and results have the full path as the name of the column. It works wherever a
+query takes a field or an association path: in L<Selecto::Query>,
+L<Selecto::Expression>, L<Selecto::CannedPage> and the bodies of the API. The
+field ids of L<Selecto::API::Spa> are those of its descriptor, not paths, and
+have no aliases.
+
+The domain is refused with C<invalid_domain>, when it is loaded and when it is
+composed with an overlay, with one of these as C<reason>:
+
+  invalid_path_alias         the alias is not one plain name, or its value no string
+  path_alias_not_found       the value is not a declared association path of two or
+                             more steps; another alias does not count
+  path_alias_ambiguous       the alias is also a field or an association of the root,
+                             a synonym, a query member, the id of a schema that its
+                             path does not read or that several associations read, or
+                             the end of another path (paths that go on from its own
+                             are no other paths)
+  path_alias_in_declaration  the domain uses the alias itself, in default_selected,
+                             a segment or redact_fields for example; a domain names
+                             its fields by the full path
+
+A CTE or another source of a query cannot have the name of an alias.
+See also L</path_aliases, full_path>.
 
 A to-many association can be read without multiplying root rows through
 L<Selecto::Expression/RELATED COLLECTIONS>, C<related_sum> and

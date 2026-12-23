@@ -644,6 +644,14 @@ Revision history for Selecto
       refusal in its place. All four now pass the exception on.
       One that arrived while a read looked up whether a value is a time was
       lost as well, and the read could compare that time as local text.
+    - A domain may declare short names for association paths of two or more
+      steps: path_aliases => { manager => 'assignee.manager' }. A request may
+      then use manager.name for assignee.manager.name. The name becomes the full
+      path before redaction, tenants, capabilities and duplicates are decided,
+      and results have the full path. A domain in which an alias could mean
+      something else, or that uses one in its own lists, is refused when it is
+      loaded or composed. New: Domain->path_aliases, Domain->full_path and
+      path_alias in Selecto::Domain::DSL. See "Associations" in Selecto::Domain.
     - Fixed: when the check of a query budget found the deadline passed, a stream
       opened under the budget stayed open until its caller dropped it. On
       PostgreSQL with AutoCommit on, the handle refused every other read with

@@ -11,6 +11,7 @@ use Selecto::API::EngineHandler  ();
 use Selecto::API::ResponsePolicy ();
 use Selecto::CanonicalJSON       ();
 use Selecto::Error               ();
+use Selecto::PathAliases         ();
 use Selecto::Identifier          ();
 use Selecto::Limits              ();
 use Selecto::QueryLibrary        ();
@@ -423,7 +424,11 @@ sub query ( $self, $engine, $body ) {
       if exists( $query->{ordering} ) && exists( $query->{order_by} );
 
     # Work on a request-local copy; never alter the caller's envelope.
-    $query = {%$query};
+    $query = {
+        %{
+            Selecto::PathAliases->body( $engine->domain, $query, $self->limits )
+        }
+    };
     my $name = sub ($value) {
         _reject('invalid_query')
           unless defined($value)

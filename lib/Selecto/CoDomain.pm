@@ -6,6 +6,7 @@ use warnings;
 use Scalar::Util          qw(blessed);
 use Storable              qw(dclone);
 use Selecto::Error        ();
+use Selecto::PathAliases  ();
 use Selecto::Expression   ();
 use Selecto::QueryLibrary ();
 
@@ -30,6 +31,8 @@ sub lookup {
     Selecto::Error->throw( 'invalid_co_domain',
         'co-domain lookup requires an engine' )
       unless blessed($engine) && $engine->isa('Selecto::Engine');
+    $args{predicate} =
+      Selecto::PathAliases->expression( $engine->domain, $args{predicate} );
     $engine->assert_tenant_boundary(
         access         => 'read',
         host_predicate => $args{predicate}

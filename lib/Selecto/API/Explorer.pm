@@ -21,6 +21,7 @@ use Selecto::API::ResultFormatter ();
 use Selecto::API::ResponsePolicy  ();
 use Selecto::DateShortcut         ();
 use Selecto::Error                ();
+use Selecto::PathAliases          ();
 use Selecto::ReadScope            ();
 use Selecto::Identifier           ();
 use Selecto::Limits               ();
@@ -979,6 +980,9 @@ sub _prepare ( $self, $engine, $request ) {
       qw(required_selected required_group_by required_order_by);
     my $query = $body->{query};
     _reject('invalid_query') unless ref($query) eq 'HASH';
+    $query =
+      Selecto::PathAliases->body( $engine->domain, $query, $engine->limits );
+    $body = { %$body, query => $query };
     my $context = {
         engine    => $engine,
         supports  => $self->_supports($engine),

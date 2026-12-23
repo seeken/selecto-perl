@@ -9,6 +9,7 @@ use Scalar::Util           qw(blessed refaddr);
 use Encode                 ();
 use Math::BigInt           ();
 use Selecto::Error         ();
+use Selecto::PathAliases   ();
 use Selecto::Expression    ();
 
 sub new {
@@ -33,6 +34,7 @@ sub new {
 
 sub capture {
     my ( $class, $domain, $query, $adapter ) = @_;
+    $query = Selecto::PathAliases->query( $domain, $query );
 
     # A retargeted query's predicate describes the target relation, not the
     # root rows a write would change.

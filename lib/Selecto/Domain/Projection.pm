@@ -15,11 +15,11 @@ use Selecto::Limits                ();
 my $LIMITS     = Selecto::Limits->new;
 my %PROJECTION = map { $_ => 1 } qw(query write ui api query_contract);
 my @QUERY =
-  qw(default_selected required_selected required_filters required_order_by required_group_by filters functions query_members query_library published_views);
+  qw(default_selected required_selected required_filters required_order_by required_group_by filters functions query_members query_library published_views path_aliases);
 my @QUERY_EXTRA =
   qw(custom_columns json_schemas subfilters window_functions pagination retarget);
 my @UI_QUERY =
-  qw(default_selected required_selected required_filters required_order_by required_group_by filters);
+  qw(default_selected required_selected required_filters required_order_by required_group_by filters path_aliases);
 my @UI_EXTRA = qw(columns custom_columns json_schemas pagination redact_fields);
 my @WRITE =
   qw(columns writes rules actions events capabilities source_relationships choice_sources co_domains);
@@ -28,7 +28,7 @@ my @UI =
 my @API =
   qw(writes rules actions events capabilities source_relationships choice_sources co_domains detail_actions editors);
 my %OBJECT = map { $_ => 1 }
-  qw(source schemas joins domain_data columns custom_columns json_schemas subfilters window_functions pagination retarget filters functions query_members query_library published_views writes rules actions events capabilities source_relationships choice_sources co_domains detail_actions editors components);
+  qw(source schemas joins domain_data columns custom_columns json_schemas subfilters window_functions pagination retarget filters functions query_members query_library published_views writes rules actions events capabilities source_relationships choice_sources co_domains detail_actions editors components path_aliases);
 my %LIST = map { $_ => 1 }
   qw(extensions default_selected required_selected required_filters required_order_by required_group_by redact_fields);
 my %NUMERIC  = map { $_ => 1 } qw(integer float decimal);
@@ -317,6 +317,8 @@ sub _query_contract {
     };
     $result->{source}{tenant_field} = $source->{tenant_field}
       if defined $source->{tenant_field};
+    $result->{path_aliases} = $contract->{path_aliases}
+      if defined $contract->{path_aliases};
     $result->{$_} = $contract->{$_}
       for grep { defined $contract->{$_} }
       qw(domain_version domain_fingerprint);

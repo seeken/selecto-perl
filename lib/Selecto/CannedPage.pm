@@ -7,6 +7,7 @@ use Scalar::Util          qw(blessed reftype);
 use Time::HiRes           qw(time);
 use Selecto::Domain       ();
 use Selecto::Error        ();
+use Selecto::PathAliases  ();
 use Selecto::BoundedQuery ();
 use Selecto::Expression   ();
 use Selecto::Query        ();
@@ -34,6 +35,8 @@ sub new {
     my $base = $dataset->{query};
     _fail('dataset requires a Selecto query') unless _query($base);
     _plain_query( $base, 'dataset' );
+    $base    = Selecto::PathAliases->query( $domain, $base );
+    $dataset = { %$dataset, query => $base };
     _fail('dataset query cannot select, group, order, or paginate')
       if @{ $base->selections }
       || @{ $base->groups }
@@ -55,7 +58,8 @@ sub new {
     _fail('page needs at least one view')
       unless ref($views) eq 'ARRAY' && @$views;
     my ( %view_ids, @views );
-    for my $view (@$views) {
+    for my $given (@$views) {
+        my $view = $given;
         _fail('view must be an object') unless ref($view) eq 'HASH';
         _fail('view id is invalid or duplicated')
           unless _id( $view->{id} ) && !$view_ids{ $view->{id} }++;
@@ -63,6 +67,10 @@ sub new {
           unless ( $view->{kind} // '' ) =~ /\A(?:detail|aggregate)\z/;
         _fail('view requires a Selecto query') unless _query( $view->{query} );
         _plain_query( $view->{query}, 'view' );
+        $view = {
+            %$view,
+            query => Selecto::PathAliases->query( $domain, $view->{query} )
+        };
         _fail('view query cannot carry a predicate or pagination')
           if defined( $view->{query}->predicate )
           || defined( $view->{query}->limit_value )
@@ -157,13 +165,14 @@ sub new {
                 $domain->resolve( $groups->[$index]->arguments->[0] );
             }
         }
-        push @views, {%$view};
+        push @views, $view;
     }
     my $controls = $args{controls} // [];
     _fail('controls must be an array') unless ref($controls) eq 'ARRAY';
     _fail('page supports at most 20 controls') if @$controls > 20;
     my ( %control_ids, @controls );
-    for my $control (@$controls) {
+    for my $given (@$controls) {
+        my $control = $given;
         _fail('control must be an object') unless ref($control) eq 'HASH';
         _fail('control id is invalid or duplicated')
           unless _id( $control->{id} ) && !$control_ids{ $control->{id} }++;
@@ -173,6 +182,9 @@ sub new {
           unless defined( $control->{field} )
           && !ref( $control->{field} )
           && $control->{field} =~ /\A[A-Za-z][A-Za-z0-9_.]*\z/;
+        $control = { %$control, field => $domain->full_path( $control->{field} ) };
+        $control->{label_field} = $domain->full_path( $control->{label_field} )
+          if defined $control->{label_field};
         my $resolved = $domain->resolve( $control->{field} );
         if ( $control->{kind} eq 'facet' ) {
             _fail(
@@ -545,6 +557,8 @@ sub _run_operation {
       && $engine->can('domain')
       && $engine->can('all')
       && $engine->domain->fingerprint eq $self->domain->fingerprint;
+
+    $scope = Selecto::PathAliases->expression( $self->domain, $scope );
 
     # Every engine answers for the tenant boundary, not only Selecto::Engine:
     # an engine that cannot assert it may not read a tenant_field domain.

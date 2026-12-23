@@ -7,6 +7,7 @@ use Scalar::Util              qw(blessed refaddr reftype);
 use Time::HiRes               qw(clock_gettime CLOCK_MONOTONIC);
 use Mojo::JSON                qw(decode_json);
 use Selecto::Error            ();
+use Selecto::PathAliases      ();
 use Selecto::ReadScope        ();
 use Selecto::Telemetry        ();
 use Selecto::Expression       ();
@@ -58,6 +59,8 @@ sub _prepare_operation {
     $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
     Selecto::QueryBinding->assert_domain( $engine, $query );
+    $query = Selecto::PathAliases->request( $engine->domain, $query,
+        $engine->limits );
     my $limits  = _limits( $engine, $args{limits} );
     my $adapter = $engine->adapter;
     require Selecto::DBContext;
@@ -295,7 +298,12 @@ sub _all_operation {
         );
     }
     require Selecto::RowRevision;
-    my ( $read, $plan ) = Selecto::RowRevision->prepare_read( $engine, $query );
+    my ( $read, $plan ) = Selecto::RowRevision->prepare_read(
+        $engine,
+        Selecto::PathAliases->request(
+            $engine->domain, $query, $engine->limits
+        )
+    );
     my $result = $class->execute($engine, $class->prepare($engine,$read,%args),%args);
     return $engine->_telemetry_transform(sub {Selecto::RowRevision->finish_read($result,$plan)});
 }

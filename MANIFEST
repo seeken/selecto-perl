@@ -454,6 +454,9 @@ t/write_capabilities_measured.t
 t/write_policy_bounds.t
 t/sqlite_write_policy_owned_cleanup.integration.t
 lib/Selecto/QueryBinding.pm
+lib/Selecto/PathAliases.pm
+t/path_aliases.t
+t/fixtures/path_aliases.json
 t/sqlite_query_members_composition.t
 t/fixtures/query_members.json
 t/fixtures/query_members_expected.json

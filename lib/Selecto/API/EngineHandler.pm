@@ -15,6 +15,7 @@ use Selecto::BoundedQuery         ();
 use Selecto::OperationBudget      ();
 use Selecto::Engine               ();
 use Selecto::Error                ();
+use Selecto::PathAliases          ();
 use Selecto::ReadScope            ();
 use Selecto::DateShortcut         ();
 use Selecto::AsOf                 ();
@@ -833,7 +834,7 @@ sub _resource_operation ( $self, $engine, $params ) {
             Selecto::Error->throw( 'invalid_api_query',
                 'fields contains an empty field path' )
               unless length $field;
-            push @fields, $field;
+            push @fields, $domain->full_path($field);
         }
     }
     my %seen = ( $key => 1 );
@@ -1073,6 +1074,8 @@ sub _query ( $self, $engine, $body, %options ) {
     $engine->assert_tenant_boundary( access => 'read' );
     _object( $body, 'query body' );
     $self->_admit_body( $body, 'invalid_api_query' );
+    $body =
+      Selecto::PathAliases->body( $engine->domain, $body, $self->limits );
     _reject_unknown(
         $body,
         [

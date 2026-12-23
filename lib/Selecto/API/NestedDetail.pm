@@ -8,6 +8,7 @@ use JSON::PP                     ();
 use Scalar::Util                 qw(blessed);
 use Math::BigInt                 ();
 use Selecto::ExactMath           ();
+use Selecto::PathAliases         ();
 use Selecto::API::EngineHandler  ();
 use Selecto::API::ResponsePolicy ();
 use Selecto::Limits              ();
@@ -350,6 +351,7 @@ sub _nested_query ( $self, $engine, $request, $header, $admitted ) {
       qw(required_selected required_group_by required_order_by);
     my $q = $body->{query};
     _reject('invalid_query') unless ref($q) eq 'HASH';
+    $q = Selecto::PathAliases->body( $engine->domain, $q, $self->limits );
     _reject('operation_unsupported')
       if grep { exists $q->{$_} }
       qw(where child_filters child_order_by group_by aggregates projection view segments parameters ordering);

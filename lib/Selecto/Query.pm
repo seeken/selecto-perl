@@ -13,6 +13,7 @@ use Selecto::AsOf         ();
 use Selecto::Expression   ();
 use Selecto::Identifier   ();
 use Selecto::QueryBinding ();
+use Selecto::PathAliases  ();
 
 my %BUILD_KEYS = map { $_ => 1 } qw(
   selections predicate groups grouping_mode grouping_sets orders limit_value offset_value applied_query_library
@@ -657,7 +658,7 @@ sub _operand_source {
         ( $domain, $query ) = _callback_source( $label, $left, $domain );
     }
     else { $query = shift @source }
-    _domain_query( $domain, $query, $label );
+    $query = _domain_query( $domain, $query, $label );
     Selecto::QueryBinding->guard_source( $query, 'ad_hoc_source_forbidden' );
     $domain = Selecto::QueryBinding->source_domain( $left, $domain, $query,
         $label );
@@ -693,7 +694,7 @@ sub with_cte {
       if ref($domain) eq 'CODE';
     _known_options( \%opts, [qw(columns join depends_on)], 'CTE' );
     _source_name( $name, 'CTE' );
-    _domain_query( $domain, $query, 'CTE' );
+    $query = _domain_query( $domain, $query, 'CTE' );
     $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
         "with_cte $name" );
     if ( defined( $opts{join} ) ) { _unique_source_name( $self, $name ) }
@@ -748,8 +749,9 @@ sub with_recursive_cte {
       if defined($max_depth)
       && ( ref($max_depth) || "$max_depth" !~ /\A[1-9][0-9]*\z/ );
     _source_name( $name, 'recursive CTE' );
-    _domain_query( $domain, $anchor,    'recursive CTE anchor' );
-    _domain_query( $domain, $recursive, 'recursive CTE member' );
+    $anchor = _domain_query( $domain, $anchor, 'recursive CTE anchor' );
+    $recursive =
+      _domain_query( $domain, $recursive, 'recursive CTE member' );
     Selecto::QueryBinding->guard_nested( $self,
         map { [ $domain, $_, "with_recursive_cte $name" ] } $anchor, $recursive );
     $domain =
@@ -822,7 +824,7 @@ sub lateral_join {
     Selecto::QueryBinding->guard_source( $self, 'ad_hoc_source_forbidden' );
     _known_options( \%opts, [qw(columns correlations type)], 'lateral join' );
     _source_name( $name, 'lateral alias' );
-    _domain_query( $domain, $query, 'lateral query' );
+    $query = _domain_query( $domain, $query, 'lateral query' );
     $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
         "lateral_join $name" );
     _unique_source_name( $self, $name );
@@ -1000,7 +1002,7 @@ sub subquery_join {
     _known_options( \%options, [qw(columns on type)], 'subquery join' );
     _source_name( $name, 'subquery alias' );
     _unique_source_name( $self, $name );
-    _domain_query( $domain, $query, 'subquery' );
+    $query = _domain_query( $domain, $query, 'subquery' );
     $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
         "subquery_join $name" );
     my $columns = $options{columns} // _query_columns($query);
@@ -1152,12 +1154,15 @@ sub _known_options {
     ) if @unknown;
 }
 
+# The query of a source, checked, with its names in full: the names of its
+# columns are taken from them.
 sub _domain_query {
     my ( $domain, $query, $label ) = @_;
     Selecto::Error->throw( 'invalid_query', "$label requires a Selecto domain" )
       unless blessed($domain) && $domain->isa('Selecto::Domain');
     Selecto::Error->throw( 'invalid_query', "$label requires a Selecto query" )
       unless blessed($query) && $query->isa(__PACKAGE__);
+    return Selecto::PathAliases->query( $domain, $query );
 }
 
 sub _query_columns {

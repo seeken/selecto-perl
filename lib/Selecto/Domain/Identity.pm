@@ -14,7 +14,7 @@ my @CANONICAL =
   qw(schema_version domain_version domain_fingerprint name source schemas joins
   default_selected required_selected required_filters required_order_by required_group_by filters
   functions query_members query_library rules co_domains domain_dependencies operations experiences
-  published_views detail_actions editors components imports domain_data extensions tenant);
+  published_views detail_actions editors components imports domain_data extensions tenant path_aliases);
 my @PROJECTION =
   qw(columns custom_columns json_schemas subfilters window_functions pagination retarget redact_fields);
 my @PROPOSED =
@@ -28,7 +28,7 @@ my @MAPS =
   qw(source schemas joins filters functions query_members query_library rules operations
   experiences published_views detail_actions editors components imports columns custom_columns
   json_schemas subfilters window_functions pagination retarget writes actions events capabilities
-  source_relationships choice_sources co_domains tenant);
+  source_relationships choice_sources co_domains tenant path_aliases);
 my @LISTS =
   qw(default_selected required_selected required_filters required_order_by required_group_by
   domain_dependencies redact_fields);

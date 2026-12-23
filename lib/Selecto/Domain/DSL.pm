@@ -66,6 +66,13 @@ sub detail_action {
 sub join   { my $self = shift; return $self->_named_path( ['joins'],   @_ ); }
 sub schema { my $self = shift; return $self->_named_path( ['schemas'], @_ ); }
 
+sub path_alias {
+    my ( $self, $name, $path ) = @_;
+    $name = _name( $name, 'path alias' );
+    $self->_hash_path( ['path_aliases'] )->{$name} = _clone($path);
+    return $self;
+}
+
 sub source_relationship {
     my $self = shift;
     return $self->_named_path( ['source_relationships'], @_ );
@@ -555,6 +562,8 @@ earlier entry of the same name within this overlay.
   filter, function, detail_action, source_relationship, choice_source,
 
   action, capability, jsonb_schema    the section of the same name
+
+  path_alias($name, $path)            path_aliases.NAME
 
   component($name, $value)            components.NAME
 

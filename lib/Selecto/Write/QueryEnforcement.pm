@@ -10,6 +10,7 @@ use Encode                         qw(encode_utf8);
 use JSON::PP                       ();
 use Cpanel::JSON::XS               ();
 use Selecto::Error                 ();
+use Selecto::PathAliases           ();
 use Selecto::Limits                ();
 use Selecto::Expression            ();
 use Selecto::Domain::QueryContract ();
@@ -397,6 +398,7 @@ sub _capture {
       unless ( blessed($engine) // '' ) eq 'Selecto::Engine'
       && refaddr($owner) == refaddr($engine);
     _admit_native( $query, { nodes => 0, bytes => 0, active => {} }, 0 );
+    $query = Selecto::PathAliases->query( $engine->domain, $query );
     $engine->assert_domain_identity;
     _fail( 'invalid_query_enforcement',
         'retargeted queries cannot govern root writes' )

@@ -16,6 +16,7 @@ use Selecto::ReadScope            ();
 use Selecto::Telemetry            ();
 use Selecto::Expression           ();
 use Selecto::Identifier           ();
+use Selecto::PathAliases          ();
 use Selecto::InsertAdmission      ();
 use Selecto::OperationBudget      ();
 use Selecto::QueryBinding         ();
@@ -292,6 +293,11 @@ sub compile {
 
     # An engine has compared the query's domain with its own already.
     Selecto::QueryBinding->assert_direct_domain( $domain, $query )
+      if $top && !$self->{_selecto_compile_engine};
+
+    # An engine has replaced the path aliases of its query.
+    $query = Selecto::PathAliases->request( $domain, $query,
+        $self->{_selecto_compile_limits} )
       if $top && !$self->{_selecto_compile_engine};
 
     # Expand trusted source callbacks once before clock-dependent query copies.
