@@ -1931,8 +1931,12 @@ sub _related_collection_value_sql {
     return $self->SUPER::_related_collection_value_sql($field)
       if $field->{stringify};
     my $sql = $field->{sql};
+
+    # JSON() stays outside the subquery: SQLite does not promise that a
+    # subquery's value keeps the JSON subtype, and current releases drop it, so
+    # JSON_OBJECT would store the text 'false' instead of false.
     return
-"(SELECT JSON(CASE WHEN __selecto_bool.value IS NULL THEN 'null' WHEN __selecto_bool.value THEN 'true' ELSE 'false' END) FROM (SELECT $sql AS value) AS __selecto_bool)"
+"JSON((SELECT CASE WHEN __selecto_bool.value IS NULL THEN 'null' WHEN __selecto_bool.value THEN 'true' ELSE 'false' END FROM (SELECT $sql AS value) AS __selecto_bool))"
       if ( $field->{type} // '' ) eq 'boolean';
     return "JSON($sql)" if ( $field->{type} // '' ) =~ /\Ajsonb?\z/;
     return $self->SUPER::_related_collection_value_sql($field);

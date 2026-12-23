@@ -193,6 +193,18 @@ for my $backend (@backends) {
         my $text = $engine->all( collection_query($engine), collection_json => 1 );
         ok !ref( $text->{rows}[0][1] ) && $text->{rows}[0][1] =~ /\A\s*\[/,
           'collection_json => 1 keeps the database JSON text';
+        if ( $name eq 'sqlite' ) {
+            my ( $crate, $strap, $label ) =
+              sort { $a->{id} <=> $b->{id} } @{ JSON::PP->new->decode( $text->{rows}[0][1] ) };
+            ok JSON::PP::is_bool( $crate->{active} ) && $crate->{active}, 'the JSON text has a true';
+            ok JSON::PP::is_bool( $strap->{active} ) && !$strap->{active}, 'the JSON text has a false';
+            is $label->{active}, undef, 'the JSON text has a null, not the text null';
+            my $flags = $engine->query->select( 'id',
+                $x->related_values( 'children', 'active',
+                    order_by => [ [ 'id', 'asc' ] ] )->as('flags') )->order_by('id');
+            is_deeply $engine->all($flags)->{rows}, [ [ 1, [ 1, 0, undef ] ], [ 2, [] ] ],
+              'a list of boolean values keeps false and null';
+        }
 
         if ( $name ne 'sqlite' ) {
             $dbh->do(q{UPDATE cv_children SET price = 1234567890123456.78 WHERE id = 10});
