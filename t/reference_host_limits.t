@@ -5,7 +5,6 @@ use DBI;
 use JSON::PP     ();
 use Scalar::Util qw(blessed);
 use Selecto;
-use Selecto::Certification;
 use Selecto::Domain     ();
 use Selecto::Engine     ();
 use Selecto::Expression ();
@@ -27,6 +26,7 @@ sub connect_to {
       if $kind eq 'sqlite';
     my $postgres = $kind eq 'postgresql';
     my $url = $ENV{ 'SELECTO_PERL_TEST_' . ( $postgres ? 'POSTGRES' : uc $kind ) . '_URL' } or return;
+    require Selecto::Certification;
     my $dbh = DBI->connect(
         Selecto::Certification::_connection_parts( $url, $postgres ? () : $kind ),
         { RaiseError => 1, PrintError => 0, $postgres ? () : ( mariadb_client_found_rows => 1 ) }
