@@ -17,6 +17,14 @@ my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', undef, undef,
     {RaiseError => 1, PrintError => 0, AutoCommit => 1});
 $dbh->do('CREATE TABLE records (id INTEGER PRIMARY KEY, label TEXT)');
 $dbh->do(q{INSERT INTO records VALUES (1, 'one')});
+$dbh->do('CREATE TABLE seen_records (id INTEGER PRIMARY KEY, seen TEXT)');
+$dbh->do(q{INSERT INTO seen_records VALUES (1, '2026-06-10 12:00:00')});
+my %seen = (id => {type => 'integer'}, seen => {type => 'utc_datetime'}, picked => {type => 'utc_datetime',
+    computed => {kind => 'expression', expression => ['coalesce', ['field', 'seen'], ['field', 'seen']]}});
+sub seen_domain {
+    return Selecto::Domain->parse({schema_version => 1, name => 'Seen', joins => {}, schemas => {},
+        source => {source_table => 'seen_records', primary_key => 'id', fields => [sort keys %seen], columns => \%seen, associations => {}}});
+}
 my $domain = TestSelecto::writable_domain(
     name => 'Records', table => 'records', fields => {id => 'integer', label => 'string'});
 sub engine {
@@ -29,6 +37,17 @@ my %operation = (
     read => sub {
         my $engine = engine();
         return $engine->all($engine->query->select('id', 'label')->where($E->eq('id', 1)));
+    },
+    computed => sub {
+        my $engine = Selecto::Engine->new(domain => seen_domain(), adapter => Selecto::SQLite->new(dbh => $dbh));
+        return $engine->all($engine->query->select('id')->where($E->eq('picked', '2026-06-10T12:00:00Z')));
+    },
+    joined => sub {
+        my $seen   = seen_domain();
+        my $engine = Selecto::Engine->new(domain => $seen, adapter => Selecto::SQLite->new(dbh => $dbh));
+        my $inner  = Selecto::Query->new->select('id', $E->coalesce($E->field('seen'), $E->field('seen'))->as('t'));
+        return $engine->all($engine->query->select('id')->with_cte('o', $seen, $inner, columns => ['id', 't'],
+            join => {owner_key => 'id', related_key => 'id'})->where($E->eq('o.t', '2026-06-10T12:00:00Z')));
     },
     write => sub {
         my $values = {id => ++$id, label => 'new'};
@@ -60,6 +79,10 @@ for my $place (
     ['is the write nested?', 'write', 'Selecto::Domain::WriteContract::compile', 'Selecto::Write::NestedGraph::nested'],
     ['a statement for the cache', 'read', 'Selecto::SQL::_compile_single', 'Selecto::CompileCache::render'],
     ['the storage behind a write', 'write', 'Selecto::SQLite::Ownership::table', 'Selecto::SQLite::Ownership::plan_storage'],
+    ['the type of a field', 'computed', 'Selecto::Domain::resolve', 'Selecto::SQL::_declared_form'],
+    ['a computed field', 'computed', 'Selecto::ValueExpression::parse', 'Selecto::SQL::_computed_form'],
+    ['the domain of a nested query', 'joined', 'Selecto::SQL::_selection_domain', 'Selecto::SQL::_selected_forms'],
+    ['the sources of a nested query', 'joined', 'Selecto::SQL::_query_sources', 'Selecto::SQL::_selected_forms'],
     ['what the adapter can write', 'write', 'Selecto::SQLite::write_capabilities', 'Selecto::Write::Capabilities::preflight'],
 ) {
     my ($name, $operation, $function, $caller) = @$place;
@@ -129,6 +152,7 @@ subtest 'an error of the database leaves the storage unproven' => sub {
     is ref($failure) && $failure->code, 'required_data_rule_pending', 'the write is refused';
 };
 
+is_deeply $operation{$_}->()->{rows}, [[1]], "$_ times are read without an exception" for qw(computed joined);
 is_deeply $operation{read}->()->{rows}, [[1, 'one']], 'the read answers without an exception';
 ok $operation{write}->(), 'the write runs without an exception';
 

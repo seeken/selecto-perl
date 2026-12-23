@@ -1707,6 +1707,19 @@ my %TEMPORAL_FORM = (
     date           => 'date',
 );
 
+# What $work returns, or undef where the library refuses it: the refusal is said
+# where the query is compiled. An exception of the host, as from its signal
+# handler, goes on.
+sub _unless_refused {
+    my ($work) = @_;
+    local $@;
+    my $value;
+    return $value if eval { $value = $work->(); 1 };
+    my $error = $@;
+    die $error unless ( blessed($error) // '' ) eq 'Selecto::Error';
+    return undef;
+}
+
 # What the ordinary SQL of an expression gives for a date or a time: 'instant'
 # is a point in time, 'local' one shown as wall time in the zone of the read,
 # 'wall' a time that never had a zone and 'date' a date. undef is anything else.
@@ -1721,9 +1734,8 @@ sub _temporal_form {
 
         # Any other operand is refused where it is compiled.
         my $field = $arguments->[0];
-        local $@;
         my $type = blessed($field) && $field->isa('Selecto::Expression') && $field->kind eq 'field'
-          && eval { $domain->resolve( $field->arguments->[0] )->{type} };
+          && _unless_refused( sub { $domain->resolve( $field->arguments->[0] )->{type} } );
         return ( $type // '' ) eq 'epoch_datetime' ? 'local' : undef;
     }
     return ( $self->_operand_class( $domain, $expression ) // '' ) eq 'instant'
@@ -1761,16 +1773,14 @@ sub _field_form {
         return ref($spec) eq 'HASH' ? $spec->{form} : undef;
     }
 
-    # A path that does not resolve is refused where it is compiled.
-    local $@;
     # Only a column of the root is kept: the domain declares those, while a path
     # through associations that refer to each other has no end.
     my $form_of  = sub { _declared_form( $domain, $path ) };
-    my $declared = eval {
+    my $declared = _unless_refused(
         defined($column)
-          ? $form_of->()
-          : $domain->_derived( "temporal_form:$path", $form_of );
-    } // return undef;
+        ? $form_of
+        : sub { $domain->_derived( "temporal_form:$path", $form_of ) }
+    ) // return undef;
     my ( $form, $is_computed ) = @$declared;
     return $form unless $form && $is_computed;
     my $body = $self->_computed_form( $domain, $path, $domain->resolve($path),
@@ -1805,7 +1815,8 @@ sub _computed_form {
     return undef unless $kind eq 'expression';
     local $self->{_selecto_field_prefix} = $prefix;
     require Selecto::ValueExpression;
-    my $ast = eval { Selecto::ValueExpression->parse( $computed->{expression} ) }
+    my $ast = _unless_refused(
+        sub { Selecto::ValueExpression->parse( $computed->{expression} ) } )
       // return undef;
     return $self->_value_form( $domain, $ast );
 }
@@ -3011,9 +3022,8 @@ sub _selected_forms {
         push @pending,
           map { [ $_->{domain} // $own, $_->{query} ] } @{ $query->set_operations };
 
-        # What is wrong with a query is said where it is compiled.
-        local $@;
-        my $selected = eval { _selection_domain( $own, $query ) } // next;
+        my $selected =
+          _unless_refused( sub { _selection_domain( $own, $query ) } ) // next;
         my $selections = $query->selections;
 
         # Only another expression than a field of the domain can name a source.
@@ -3023,7 +3033,9 @@ sub _selected_forms {
               || index( $_->arguments->[0] // '.', '.' ) >= 0
         } @$selections;
         local $self->{_query_sources} =
-          $sources && eval { $self->_query_sources( $selected, $query ) } || {};
+             $sources
+          && _unless_refused( sub { $self->_query_sources( $selected, $query ) } )
+          || {};
         local $self->{_selecto_field_prefix};
         for my $index ( 0 .. $#$selections ) {
             $found[$index] //= {};

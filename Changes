@@ -601,6 +601,8 @@ Revision history for Selecto
       happened, and a write was committed. While Selecto looked at the storage
       of a SQLite write or at what the adapter can write, the host got a
       refusal in its place. All four now pass the exception on.
+      One that arrived while a read looked up whether a value is a time was
+      lost as well, and the read could compare that time as local text.
     - Fixed: the first read and the first write of a process loaded modules of
       Selecto. An exception of the host that arrived during such a load reached
       it as text, and every later write of that process failed. The modules are
