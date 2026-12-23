@@ -25,9 +25,9 @@ sub caught {
     return eval { $work->(); 1 } ? undef : $@;
 }
 sub alarm_during {
-    my ($work, $error) = @_;
+    my ($work, $error, $after) = @_;
     local $SIG{ALRM} = sub { die $error };
-    alarm(0.03);
+    alarm($after // 0.03);
     my $failure = caught($work);
     alarm(0);
     return $failure;
@@ -258,8 +258,11 @@ subtest 'SQLite signals, decoding and transactions use one connection scope' => 
     my $adapter = Selecto::SQLite->new(dbh => $dbh);
     my $host = bless {}, 'Lifecycle::HostInterrupt';
     my $entered = 0;
-    $dbh->sqlite_create_function('selecto_lifecycle_pause', 1, sub { ++$entered; sleep(0.15); return $_[0] });
-    my $error = alarm_during(sub { $adapter->execute_query(statement('sqlite', 'SELECT selecto_lifecycle_pause(1)')) }, $host);
+
+    # The functions start the short alarm themselves, so that it always finds
+    # the statement running. It ends the sleep, however late it comes. The first alarm only ends a test that hangs.
+    $dbh->sqlite_create_function('selecto_lifecycle_pause', 1, sub { ++$entered; alarm(0.03); sleep(10); return $_[0] });
+    my $error = alarm_during(sub { $adapter->execute_query(statement('sqlite', 'SELECT selecto_lifecycle_pause(1)')) }, $host, 30);
     ok $entered && blessed($error), 'a signal during real SQLite execution produces a blessed refusal';
     is eval { $error->code }, 'query_error', 'a callback exception converted to text by DBD::SQLite is normalized';
     is $dbh->{ActiveKids}, 0, 'interrupted query has finished its statement before returning';
@@ -268,11 +271,11 @@ subtest 'SQLite signals, decoding and transactions use one connection scope' => 
 
     my $slow_second = 0;
     $dbh->sqlite_create_function('selecto_lifecycle_fetch', 1, sub {
-        if ($_[0] == 2) { ++$slow_second; sleep(0.15) }
+        if ($_[0] == 2) { ++$slow_second; alarm(0.03); sleep(10) }
         return $_[0];
     });
     my $stream = $adapter->stream_query(statement('sqlite', 'SELECT selecto_lifecycle_fetch(id) FROM records'), bounded => 1);
-    $error = alarm_during(sub { 1 while $stream->next }, $host);
+    $error = alarm_during(sub { 1 while $stream->next }, $host, 30);
     ok $slow_second && blessed($error), 'a signal interrupts actual SQLite streaming work';
     ok $stream->closed, 'interrupted SQLite stream is closed before returning';
     is $dbh->{ActiveKids}, 0, 'interrupted stream releases its statement';
@@ -298,7 +301,7 @@ subtest 'SQLite signals, decoding and transactions use one connection scope' => 
     $error = alarm_during(sub { $engine->transaction(sub {
         my ($tx) = @_;
         $tx->write->insert->assignments({id => 10, label => 'pending'})->execute;
-        sleep(0.15);
+        sleep(10);
     }) }, $host);
     is refaddr($error), refaddr($host), 'signal inside a transaction preserves its native object';
     ok $dbh->{AutoCommit}, 'transaction interruption completes rollback before returning';
@@ -586,13 +589,13 @@ subtest 'PostgreSQL deadlines clean query, cursor and transaction scopes' => sub
     $dbh->do('CREATE TEMP TABLE ' . $marker . ' (id INTEGER PRIMARY KEY, label TEXT)');
     my $adapter = Selecto::PostgreSQL->new(dbh => $dbh, temporary_relations => 1);
     $dbh->do(q{SET statement_timeout = '30ms'});
-    my $error = caught(sub { $adapter->execute_query(statement('postgresql', 'SELECT pg_sleep(0.15)')) });
+    my $error = caught(sub { $adapter->execute_query(statement('postgresql', 'SELECT pg_sleep(10)')) });
     is eval { $error->code }, 'query_error', 'query deadline remains a typed driver refusal';
     is eval { $error->details->{sqlstate} }, '57014', 'query deadline retains native SQLSTATE';
     ok $dbh->{AutoCommit} && $dbh->{ActiveKids} == 0, 'query timeout finishes its statement and owned transaction';
     is $adapter->execute_query(statement('postgresql', 'SELECT 7'))->{rows}[0][0], 7, 'query-timeout connection can be reused';
 
-    my $stream = $adapter->stream_query(statement('postgresql', 'SELECT pg_sleep(0.15)'), bounded => 1);
+    my $stream = $adapter->stream_query(statement('postgresql', 'SELECT pg_sleep(10)'), bounded => 1);
     $error = caught(sub { $stream->next });
     is eval { $error->details->{sqlstate} }, '57014', 'mid-stream timeout retains native SQLSTATE';
     ok $stream->closed && $dbh->{AutoCommit}, 'timed-out stream rolls back before returning ownership';
@@ -605,7 +608,7 @@ subtest 'PostgreSQL deadlines clean query, cursor and transaction scopes' => sub
     $error = caught(sub { $engine->transaction(sub {
         my ($tx) = @_;
         $tx->write->insert->assignments({id => 1, label => 'pending'})->execute;
-        $adapter->execute_query(statement('postgresql', 'SELECT pg_sleep(0.15)'));
+        $adapter->execute_query(statement('postgresql', 'SELECT pg_sleep(10)'));
     }) });
     is eval { $error->details->{sqlstate} }, '57014', 'mid-transaction query deadline remains identifiable';
     ok $dbh->{AutoCommit}, 'transaction deadline completes rollback before connection reuse';
