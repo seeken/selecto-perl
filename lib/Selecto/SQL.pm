@@ -8209,9 +8209,7 @@ sub _execute_compiled_write_in_transaction {
       ? _insert_post_image_predicate($command)
       : undef;
     my $same_statement =
-         ( $post_image || $insert_guard )
-      && $self->name =~ /\A(?:postgresql|sqlite)\z/
-      && $self->write_capabilities->{returning};
+      ( $post_image || $insert_guard ) && $self->_checks_written_rows;
 
     # Backends without UPDATE RETURNING still need locked identities and a
     # same-transaction read to evaluate the stored scope. Identity-bounded
@@ -8316,13 +8314,13 @@ sub _execute_compiled_write_in_transaction {
     );
 }
 
-# The bound part of a governed update's predicate, which its post-image must
-# still satisfy (TW-09, bound tenant-like scope): the engine tenant,
-# writes.scope and the host's scope predicate, as the engine recorded them.
-# The required predicate, query enforcement and the caller's filter bound
-# the pre-image only: an update may change the column it was found by.
-# The engine tenant's columns are immutable, but a BEFORE UPDATE trigger
-# could still rewrite them: RETURNING checks the stored tuple's scope.
+# Whether an update can return the truth of its scope on the row it stored.
+sub _checks_written_rows {
+    my ($self) = @_;
+    return $self->name =~ /\A(?:postgresql|sqlite)\z/
+      && $self->write_capabilities->{returning} ? 1 : 0;
+}
+
 # A guarded insert's full guard (its predicate, scope and query
 # enforcement: an insert has no pre-image, items 24, 65), when it has one and
 # the typed storage admission runs for it.

@@ -491,7 +491,9 @@ sub _refresh_fingerprint {
             grep { $_ ne 'domain_fingerprint' } keys %$contract
         };
     }
-    for my $key (qw(write_tenant_scope _tenant_family _read_prefix)) {
+    for my $key (
+        qw(write_tenant_scope write_may_leave _tenant_family _read_prefix))
+    {
         $fingerprint_value->{$key} = $self->{$key} if defined $self->{$key};
     }
     $fingerprint_value->{_tenant_carry} =
@@ -557,6 +559,11 @@ sub with_tenant_field {
     Selecto::Error->throw( 'invalid_domain',
         'tenant field must be a source field' )
       unless exists $self->{fields}{$field};
+    Selecto::Error->throw(
+        'invalid_domain',
+        'writes.scope.may_leave cannot name a tenant field: a row never leaves its tenant',
+        { field => $field }
+    ) if grep { $_ eq $field } @{ $self->{write_may_leave} // [] };
     my $copy = bless {%$self}, ref($self);
     $copy->{tenant_field} = $field;
     return _loaded( $copy->_refresh_fingerprint );
@@ -1044,6 +1051,15 @@ sub _parse_canonical {
         fields       => $domain->fields,
         tenant_field => $source->{tenant_field},
     );
+    my $may_leave = Selecto::Write::Scope->parse_may_leave(
+        $raw->{writes},
+        fields        => $domain->fields,
+        tenant_fields => [
+            $source->{tenant_field},
+            ( $domain->{write_tenant_scope} // {} )->{field}
+        ],
+    );
+    $domain->{write_may_leave} = $may_leave if $may_leave;
     require Selecto::QueryMember;
     _validation( sub { Selecto::QueryMember->validate($domain) } );
     _validation( sub { _validate_conditional_filter_choices($domain) } );
@@ -5215,6 +5231,9 @@ sub write_tenant_scope {
     return $scope ? dclone($scope) : undef;
 }
 
+# The fields of writes.scope.may_leave, none where the domain declares none.
+sub write_may_leave { return [ @{ $_[0]->{write_may_leave} // [] } ]; }
+
 # The loaded write tenant scope itself, uncopied, for library code that only
 # reads it; write_tenant_scope gives callers their own copy.
 sub _write_tenant_scope_view { return $_[0]->{write_tenant_scope}; }
@@ -6203,6 +6222,12 @@ conflict can resolve to a row outside the predicate.
 
 =item *
 
+An updated row must still meet it (C<query_rule_violation>, and nothing is
+written). A condition that reads only fields of C<writes.scope.may_leave>
+chooses the rows and does not hold them afterwards; see L</write_may_leave>.
+
+=item *
+
 When the predicate reads any association field (such as C<team.region>), it
 has no portable write form, so every write on the domain is refused with
 C<query_rule_unsupported_field> ("association fields are not portable write
@@ -6222,6 +6247,26 @@ their parent row and are not guarded separately.
 When the domain has a C<tenant_field>, a positive C<eq> or C<in> conjunct on
 that field in the required predicate is the tenant boundary that public
 surfaces look for. Status filters, negations and C<OR> branches never count.
+
+=head2 write_may_leave
+
+  writes => {scope => {may_leave => ['status']}, ...}
+
+  my $fields = $domain->write_may_leave;   # ['status']
+
+The root fields by which an update may take a row out of a required condition,
+or an empty list. The host requires C<status = 'open'>, say, and closing a row
+is what the update is for. Every top-level condition that reads only fields of
+this list, from the domain, C<with_required_predicate>, C<required_filters> of a
+context or the engine of a guarding query, chooses the rows of an update and says
+nothing of them afterwards. It holds for inserts as before, and for the
+C<scope_predicate> of a command.
+
+The list names each declared root field once and cannot name a tenant field;
+anything else is C<invalid_domain>. It needs no C<writes.scope.tenant>, and is
+part of the fingerprint and the contract. An operation that runs in another
+engine's L<batch|Selecto::Write::Multi> may leave a condition of that engine only
+by a field that both domains list.
 
 =head2 with_tenant_field
 

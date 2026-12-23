@@ -4241,8 +4241,8 @@ sub _tenant_conjuncts {
     my %tenant = map { ( $_ => 1 ) }
       @{ $command->metadata->{__selecto_tenant_fields} // [] };
 
-    # An update's re-read follows its bound scope (TW-09): the required
-    # predicate bounds only the rows it found, which it may move out of.
+    # An update's re-read follows the conditions that its stored row must meet,
+    # not all those that it was found by.
     my $metadata        = $command->metadata;
     my $governed_update = $command->operation eq 'update'
       && exists $metadata->{__selecto_primary_key};

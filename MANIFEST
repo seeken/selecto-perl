@@ -54,6 +54,7 @@ t/domain_writes_shared.t
 t/engine_write_admission_memo.t
 t/execute_query_recording_handle.t
 t/fixtures/domain_projection.json
+t/fixtures/write_safety/cases.v1.json
 lib/Selecto/Domain/DSL.pm
 lib/Selecto/Domain/Overlay.pm
 lib/Selecto/Domain/Ref.pm
@@ -89,6 +90,7 @@ t/mysql_session_limits_live.t
 t/scalar_admission_v2_live.t
 t/update_post_image_live.t
 t/update_post_image_tenant_pin_live.t
+t/update_stays_in_required.t
 t/update_post_image_pg_topology_live.t
 t/pg_bound_delete_lock_live.t
 t/pg_graph_bound_descendants_live.t
@@ -550,6 +552,7 @@ lib/Selecto/Write/Compiled.pm
 t/graph_limits_live.t
 t/graph_depth_answers.t
 t/write_limits_kept.t
+t/write_safety_cases.t
 t/saved_views_governance.t
 t/saved_views_timestamps.t
 t/lib/TestSavedViews.pm

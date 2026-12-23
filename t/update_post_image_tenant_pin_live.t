@@ -10,15 +10,14 @@ use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Write ();
 
-# TW-09 tenant-pin rule: a required filter that pins the domain's declared
-# tenant field (source.tenant_field or writes.scope.tenant.field) is
-# tenant-like, so it bounds the post-image of an update; a BEFORE UPDATE
-# trigger that moves the row to another tenant is refused and rolled back.
-# The pin is recognised by provenance (it comes from the host's required
-# predicate: contract required_filters, write_context required_filters or
-# with_required_predicate), never by comparing it with other conjuncts.
-# Every other required filter still bounds the pre-image only: an update
-# from status 'open' to 'closed' applies.
+# A required filter (contract required_filters, write_context required_filters
+# or with_required_predicate) holds the row after an update too. One on the
+# domain's declared tenant field (source.tenant_field or
+# writes.scope.tenant.field) is checked after every update on every database:
+# a BEFORE UPDATE trigger that moves the row to another tenant is refused and
+# rolled back. One on another field is, too, where RETURNING can check the
+# stored row; elsewhere only an update that assigns the field is checked. A
+# field in writes.scope.may_leave may be left: open -> closed applies.
 my $x = 'Selecto::Expression';
 my @backends = (['sqlite', sub {
     DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1})
@@ -58,7 +57,8 @@ sub document {
         schemas => {}, joins => {},
         writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
             fields => {status => {updatable => 1}, title => {updatable => 1}},
-            ($o{scope} ? (scope => {tenant => {field => 'org_key', satisfied_by => ['trusted_context']}}) : ())},
+            ($o{scope} || $o{may_leave} ? (scope => {($o{scope} ? (tenant => {field => 'org_key', satisfied_by => ['trusted_context']}) : ()),
+                ($o{may_leave} ? (may_leave => $o{may_leave}) : ())}) : ())},
         ($o{required} ? (required_filters => $o{required}) : ())};
 }
 
@@ -124,10 +124,10 @@ for my $backend (@backends) {
                     "$label: a trigger moving the row off the tenant pin is refused");
                 is($state->(), '1:t1:open:a 2:t2:open:a', "$label: and nothing changed");
                 # Without a declared tenant field the pin is a plain required
-                # filter: it bounds the pre-image only.
-                is($run->($pins{$source}->(), $path, {title => 'evil'}, %options), 'applied',
-                    "$label: without a declared tenant field the pin bounds the pre-image only");
-                is($state->(), '1:t2:open:evil 2:t2:open:a', "$label: so the trigger's change stands");
+                # filter: without RETURNING, a trigger's change is not seen.
+                is($run->($pins{$source}->(), $path, {title => 'evil'}, %options), $pg ? 'query_rule_violation' : 'applied',
+                    "$label: without a declared tenant field the trigger is " . ($pg ? 'refused too' : 'not seen'));
+                is($state->(), $pg ? '1:t1:open:a 2:t2:open:a' : '1:t2:open:evil 2:t2:open:a', "$label: as the answer says");
             }
             $reset->(0);
             is($run->($pins{$source}->(tenant_field => 1), $path, {title => 'ok'}, %options), 'applied',
@@ -157,35 +157,44 @@ for my $backend (@backends) {
                 is($state->(), '1:t1:open:a 2:t2:open:a', "$name tenant pin spelled as $spelling ($path): and nothing changed");
             }
         }
-        # The same spellings on a non-tenant column stay pre-image only.
+        # The same spellings on another column bind unless it may be left.
         for my $filter ($x->not($x->ne('status', 'open')), $x->any($x->eq('status', 'open')), $x->in('status', ['open'])) {
-            $reset->(0);
-            my $engine = Selecto::Engine->new(adapter => $adapter,
-                domain => Selecto::Domain->parse(document(tenant_field => 1))->with_required_predicate(
-                    $x->all($x->eq('org_key', 't1'), $filter)));
-            is($run->($engine, 'single', {status => 'closed'}), 'applied', "$name a " . $filter->kind . " status filter: open -> closed applies");
-            is($state->(), '1:t1:closed:a 2:t2:open:a', "$name a " . $filter->kind . " status filter: as written");
+            for my $may_leave (undef, ['status']) {
+                $reset->(0);
+                my $engine = Selecto::Engine->new(adapter => $adapter,
+                    domain => Selecto::Domain->parse(document(tenant_field => 1, may_leave => $may_leave))->with_required_predicate(
+                        $x->all($x->eq('org_key', 't1'), $filter)));
+                my $label = "$name a " . $filter->kind . ' status filter' . ($may_leave ? ' that may be left' : '');
+                is($run->($engine, 'single', {status => 'closed'}), $may_leave ? 'applied' : 'query_rule_violation', "$label: open -> closed");
+                is($state->(), $may_leave ? '1:t1:closed:a 2:t2:open:a' : '1:t1:open:a 2:t2:open:a', "$label: as the answer says");
+            }
         }
     }
 
-    # A required filter on another column stays pre-image only, alone or
-    # beside the tenant pin: status 'open' -> 'closed' applies.
+    # A required filter on another column, alone or beside the tenant pin:
+    # status 'open' -> 'closed' applies only when the status may be left.
     for my $case (
         ['a status filter', [['status', 'open']]],
         ['a status filter beside the tenant pin', [['org_key', 't1'], ['status', 'open']]],
     ) {
-        my ($label, $required) = @$case;
-        for my $path (qw(single batch graph)) {
+        for my $may_leave (undef, ['status']) {
+            my ($label, $required) = @$case;
+            $label .= ' that may be left' if $may_leave;
+            my $code = $may_leave ? 'applied' : 'query_rule_violation';
+            my $rows = $may_leave ? '1:t1:closed:a 2:t2:open:a' : '1:t1:open:a 2:t2:open:a';
+            for my $path (qw(single batch graph)) {
+                $reset->(0);
+                my $engine = Selecto::Engine->new(adapter => $adapter,
+                    domain => Selecto::Domain->parse(document(tenant_field => 1, required => $required, may_leave => $may_leave)));
+                is($run->($engine, $path, {status => 'closed'}), $code, "$name $label ($path): open -> closed");
+                is($state->(), $rows, "$name $label ($path): as the answer says");
+            }
             $reset->(0);
             my $engine = Selecto::Engine->new(adapter => $adapter,
-                domain => Selecto::Domain->parse(document(tenant_field => 1, required => $required)));
-            is($run->($engine, $path, {status => 'closed'}), 'applied', "$name $label ($path): open -> closed applies");
-            is($state->(), '1:t1:closed:a 2:t2:open:a', "$name $label ($path): as written");
+                domain => Selecto::Domain->parse(document(required => $required, may_leave => $may_leave)),
+                write_context => {required_filters => [['status', 'open']]});
+            is($run->($engine, 'single', {status => 'closed'}), $code, "$name $label + write_context status filter: open -> closed");
         }
-        $reset->(0);
-        my $engine = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document(required => $required)),
-            write_context => {required_filters => [['status', 'open']]});
-        is($run->($engine, 'single', {status => 'closed'}), 'applied', "$name $label + write_context status filter: applies");
     }
 
     # writes.scope.tenant on the pinned column, under the engine tenant.

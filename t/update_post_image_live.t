@@ -11,12 +11,12 @@ use Selecto::Expression;
 use Selecto::QueryEnforcement ();
 use Selecto::Write ();
 
-# TW-09 (bound tenant-like scope): a governed update's engine tenant and
-# host scope predicate hold for the rows it leaves behind, not only for the
-# rows it found; assigning the scoped column, or a trigger rewriting it, must
-# not move a row out of them. A plain required predicate and query
-# enforcement bound the pre-image only: an update may leave them. Single
-# writes, batches, graphs and RETURNING; a primary key and a plain KEY(id).
+# A governed update's engine tenant, host scope predicate and required
+# predicate hold for the rows it leaves behind, not only for the rows it
+# found; assigning the scoped column, or a trigger rewriting it, must not move
+# a row out of them. The caller's filters on a guarding query only choose the
+# rows. Single writes, batches, graphs and RETURNING; a primary key and a
+# plain KEY(id).
 my $x = 'Selecto::Expression';
 my @backends = (['sqlite', sub {
     DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1})
@@ -102,7 +102,7 @@ for my $backend (@backends) {
             next if $path eq 'returning' && $name eq 'sqlite' && !eval { $dbh->{sqlite_version} ge '3.35' };
             my %options = (returning => $path eq 'returning');
             my $label = "$name $mode ($path)";
-            my $bound = $mode eq 'host scope predicate';
+            my $bound = $mode ne 'query enforcement';
             for my $plain_key (0, 1) {
                 my $table = $plain_key ? 'KEY(id)' : 'primary key';
                 $reset->(plain_key => $plain_key);
@@ -116,7 +116,7 @@ for my $backend (@backends) {
                     is($state->(), '1:t1:n 2:t2:n', "$label, $table: and nothing changed");
                 } else {
                     is($run->($mode, $path, {org_key => 'T1'}, %options), 'applied',
-                        "$label, $table: the update may leave its pre-image predicate");
+                        "$label, $table: the update may leave its caller's filter");
                     is($state->(), '1:T1:n 2:t2:n', "$label, $table: to the found row only");
                 }
             }
@@ -171,10 +171,10 @@ for my $backend (@backends) {
             is_deeply($dbh->selectall_arrayref('SELECT id, org_key, name FROM selecto_post_rows ORDER BY name'),
                 [[1, 'T1', 'x'], [$plain_key ? 1 : 3, 'T1', 'y']], "$name $table: no row left its scope");
         }
-        # A required-only update keeps its pre-image semantics (TW-09).
+        # The row that a filter found may leave it whatever its key is.
         $reset->(plain_key => 1);
-        is($run->('required predicate', 'single', {org_key => 'T1'}), 'applied',
-            "$name: a required-only update on a non-unique key still applies");
+        is($run->('query enforcement', 'single', {org_key => 'T1'}), 'applied',
+            "$name: an update that leaves its caller's filter applies on a non-unique key");
     }
 
     # A trigger that rewrites the scoped column after a governed update of
@@ -192,13 +192,15 @@ for my $backend (@backends) {
     for my $mode (sort keys %modes) {
         $reset->();
         $trigger->();
-        if ($mode eq 'host scope predicate') {
+        if ($mode eq 'host scope predicate' || $mode eq 'required predicate' && ($name eq 'postgresql' || $name eq 'sqlite')) {
             # SQLite already refuses governed writes on tables with triggers.
             is($run->($mode, 'single', {note => 'changed'}), $name eq 'sqlite' ? 'required_data_rule_pending' : 'query_rule_violation',
                 "$name $mode: a trigger moving the row out of scope is refused");
             is($state->(), '1:t1:n 2:t2:n', "$name $mode: and nothing changed");
         } elsif ($name ne 'sqlite') {
-            is($run->($mode, 'single', {note => 'changed'}), 'applied', "$name $mode: a trigger may leave the pre-image predicate");
+            # Without RETURNING a required condition is read again only when
+            # the update assigns a field that it reads.
+            is($run->($mode, 'single', {note => 'changed'}), 'applied', "$name $mode: a trigger's change is not seen");
         }
     }
     # Under an engine tenant (an immutable tenant field) a trigger rewriting

@@ -828,6 +828,60 @@ A graph that changes only children now locks the parent row with `FOR SHARE`. Po
 allows that to a role that may update at least one column of the parent's table. MySQL and
 MariaDB use `LOCK IN SHARE MODE`. Two graphs under one parent do not wait for each other.
 
+## An update stays within what the host requires
+
+Breaking in 0.6.0. A required condition chose the rows of an update and did not hold them
+afterwards, unless it was on the tenant column. An update that takes a row out of one is now
+refused with `query_rule_violation`, and nothing is written.
+
+```perl
+my $mine = $orders->with_required_predicate(Selecto::Expression->eq('owner_id', 5));
+my $engine = Selecto::Engine->new(domain => $mine, adapter => $adapter);
+$engine->execute_write($engine->write_command(operation => 'update',
+    assignments => {owner_id => 6}, filter => ['eq', 'id', 1]));
+# before: order 1 belongs to owner 6
+# after:  query_rule_violation
+```
+
+Where the change is what you want, name the field in the domain. The host requires
+`status = 'open'`, and an update closes the order:
+
+```perl
+writes => {scope => {may_leave => ['status']}, ...}
+```
+
+A condition that reads only listed fields chooses rows, as before. One that reads another field
+too still holds. A tenant field cannot be listed.
+
+| A condition | Holds the updated row |
+| --- | --- |
+| `required_filters` of the domain, `with_required_predicate` | yes, unless its fields are listed |
+| `required_filters` of a write context or a compiled operation | the same |
+| required by the engine that a guarding query came from | the same |
+| the `where` of that query, the filter of the command | no |
+| the `scope_predicate` of a command, the tenant | yes, as before |
+
+This applies to single writes, batches, `Selecto::Write::Multi`, graphs and their children, and
+actions. An operation in a batch with a domain of its own needs the field in the lists of both
+domains.
+
+To find what is affected, look for updates and actions that assign a field which a required
+condition reads: search for `required_filters` and `with_required_predicate`, and for each field
+in them for `updatable` in the same domain. On PostgreSQL also look for triggers that change such
+a field. On MySQL and MariaDB the condition is checked only when the update assigns the field;
+the row then needs a primary or unique key that the update does not change, or it is
+`query_rule_not_evaluable`. DuckDB cannot check a stored row: `write_capability_missing`.
+
+A write context's `required_filters` are such a condition too. Do not use them to say what
+the row held when you read it: an update that changes one of those fields is now refused.
+Put values that you expect in the filters of the command, which only choose the row:
+
+```perl
+$engine->write->update->filter(['id', 2])->filter(['status', 'open'])
+    ->assignments(status => 'closed')->execute;
+# cardinality_mismatch when another session has changed the status
+```
+
 ## References lie within the limits of the host
 
 Breaking in 0.6.0. An order may name a contact only if the host lets this write have the

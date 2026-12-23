@@ -36,7 +36,7 @@ use Selecto::Expression ();
 # Perl accepts those names in a contract but satisfies scope from the trusted
 # context only; a domain that omits trusted_context cannot be written here.
 
-my %SCOPE_KEYS = map { $_ => 1 } qw(tenant);
+my %SCOPE_KEYS = map { $_ => 1 } qw(tenant may_leave);
 my %TENANT_KEYS =
   map { $_ => 1 } qw(required field tenant_field satisfied_by sources);
 my %SOURCES         = map { $_ => 1 } qw(trusted_context prefix filter payload);
@@ -94,6 +94,35 @@ sub parse_tenant {
         push @normalized, "$source" unless $seen{"$source"}++;
     }
     return { field => $field, satisfied_by => \@normalized };
+}
+
+# The fields of writes.scope.may_leave: a required condition of the host that
+# reads only these chooses the rows of an update and does not hold them
+# afterwards. Nothing where the domain has none.
+sub parse_may_leave {
+    my ( $class, $writes, %args ) = @_;
+    my $scope = ref($writes) eq 'HASH' ? $writes->{scope} : undef;
+    return unless ref($scope) eq 'HASH' && exists $scope->{may_leave};
+    my $fields = $scope->{may_leave};
+    _invalid('writes.scope.may_leave must be a non-empty list of root fields')
+      unless ref($fields) eq 'ARRAY' && @$fields;
+    my %tenant = map { ( $_ => 1 ) } grep { defined } @{ $args{tenant_fields} };
+    my %seen;
+    for my $field (@$fields) {
+        _invalid('writes.scope.may_leave must name declared root fields')
+          unless defined($field) && !ref($field) && "$field" =~ $IDENTIFIER;
+        my %where = ( field => "$field" );
+        _invalid( 'writes.scope.may_leave must name declared root fields',
+            \%where )
+          unless exists $args{fields}{$field};
+        _invalid( 'writes.scope.may_leave names a field twice', \%where )
+          if $seen{$field}++;
+        _invalid(
+'writes.scope.may_leave cannot name a tenant field: a row never leaves its tenant',
+            \%where
+        ) if $tenant{$field};
+    }
+    return [ map { "$_" } @$fields ];
 }
 
 # Validate a trusted tenant value supplied by the host.

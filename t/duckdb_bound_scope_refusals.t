@@ -14,7 +14,8 @@ use Selecto::Write ();
 # tenant, writes.scope, host scope predicate, required tenant pin) is refused
 # with write_capability_missing before any DML: a generated scope column
 # moved the row out of its scope when only a source column was assigned.
-# Updates without a bound scope keep working.
+# An update of a field that another required condition reads is refused too, unless
+# the row may leave by that field. Other updates keep working.
 plan skip_all => 'DBD::DuckDB is not installed' unless eval { require DBD::DuckDB; 1 };
 my $dbh = DBI->connect('dbi:DuckDB:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
 my $adapter = Selecto->adapter(duckdb => (dbh => $dbh));
@@ -36,7 +37,8 @@ sub document {
             associations => {}, ($o{tenant_field} ? (tenant_field => $o{tenant_field}) : ())},
         schemas => {}, joins => {},
         writes => {operations => {update => {enabled => 1}}, fields => {note => {updatable => 1}, status => {updatable => 1}},
-            ($o{scope} ? (scope => {tenant => {field => 'gen', satisfied_by => ['trusted_context']}}) : ())},
+            ($o{scope} ? (scope => {tenant => {field => 'gen', satisfied_by => ['trusted_context']}}) : ()),
+            ($o{may_leave} ? (scope => {may_leave => $o{may_leave}}) : ())},
         ($o{required} ? (required_filters => $o{required}) : ())};
 }
 my %bound = (
@@ -64,11 +66,19 @@ for my $mode (sort keys %bound) {
         is($state->(), '1:t1:n:t1 2:t2:n:t2', "$label: and the generated scope column did not move");
     }
 }
-for my $case (['no scope', document()], ['a plain required filter', document(required => [['status', 'open']])]) {
+my @open = (required => [['status', 'open']]);
+for my $case (
+    ['no scope', document(), {status => 'closed'}, 'applied', 'closed:n'],
+    ['a required filter, another field', document(@open), {note => 'x'}, 'applied', 'open:x'],
+    ['a required filter, its field', document(@open), {status => 'closed'}, 'write_capability_missing', 'open:n'],
+    ['a required filter, a field it may leave by', document(@open, may_leave => ['status']), {status => 'closed'}, 'applied', 'closed:n'],
+  )
+{
+    my ($name, $document, $assignments, $answer, $stored) = @$case;
     $reset->();
-    is($run->(Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse($case->[1])), {}, {status => 'closed'}),
-        'applied', "$case->[0]: the update applies");
-    is($dbh->selectrow_array('SELECT status FROM selecto_duck_rows WHERE id = 1'), 'closed', "$case->[0]: as written");
+    is($run->(Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse($document)), {}, $assignments),
+        $answer, "$name: $answer");
+    is(join(':', $dbh->selectrow_array('SELECT status, note FROM selecto_duck_rows WHERE id = 1')), $stored, "$name: stored");
 }
 $dbh->do('DROP TABLE IF EXISTS selecto_duck_rows');
 done_testing;

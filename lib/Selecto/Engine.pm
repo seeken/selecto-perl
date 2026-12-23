@@ -2013,15 +2013,15 @@ sub evaluate_host_candidate {
 # normalize assignments, apply the domain's tenant scope with the engine's
 # trusted tenant and the domain's required predicate, then validate against
 # the domain contract.
-# The bound scope an update's post-image must stay in (TW-09): the engine
-# tenant's conditions, a host scope predicate and what the host requires of a
-# tenant column, of the domain ($required) or of this command. The scope of a
-# compiled portable command also carries its context-required and captured
-# query predicates. These bound the pre-image only, apart from their tenant
-# conditions; what the host added to the scope after compilation ($added)
-# bounds both.
+# What an updated row must still meet, as it is stored: the tenant of the engine,
+# the command's scope, and every condition that the host requires, in the domain
+# ($required), in the context or operation that a portable command was compiled
+# with, or in the engine of a guarding query. A required condition that reads
+# only fields of the domain's writes.scope.may_leave chooses rows and no more.
+# What the host added to the scope of a compiled command ($added) is its scope,
+# and binds as such. @bound names fields that a graph sets later.
 sub _post_image_scope {
-    my ( $self, $command, $required, $added ) = @_;
+    my ( $self, $command, $required, $added, @bound ) = @_;
     my $compiled = Selecto::Write::Compiled->of($command);
     my @scope    = $compiled ? @$added : $command->scope_predicate;
     my $limit =
@@ -2029,18 +2029,45 @@ sub _post_image_scope {
       ? _command_limit($command)
       : Selecto::QueryEnforcement::combine(
         @{ ( $command->query_enforcement // {} )->{read_limits} // [] } );
-    my @bounds = (
-        @scope,
-        $self->_write_tenant_conditions,
-        _required_tenant_pins( $self->{domain}, $required )
-    );
+    my @bounds = ( @scope, $self->_write_tenant_conditions );
     my %seen =
       map { ( refaddr($_) => 1 ) } Selecto::SQL::_top_conjuncts(@bounds);
-    return Selecto::QueryEnforcement::combine(
-        @bounds,
-        grep { !$seen{ refaddr($_) } }
-          _required_tenant_pins( $self->{domain}, $limit )
-    );
+    return Selecto::QueryEnforcement::combine( @bounds,
+        grep { !$seen{ refaddr($_) }++ }
+          $self->_staying_conditions( $command, \@bound, $required, $limit ) );
+}
+
+# The required conditions that hold a row after an update too. Where the stored
+# row can only be checked by reading it again, a condition that is not on a
+# tenant column is left out while the update assigns nothing that it reads.
+sub _staying_conditions {
+    my ( $self, $command, $bound, @required ) = @_;
+    my %tenant = map { ( $_ => 1 ) } @{
+        _root_tenant_fields( $self->{domain}->tenant_field,
+            $self->{domain}->_write_tenant_scope_view )
+    };
+    my ( @staying, @other );
+    for my $condition (
+        Selecto::SQL::_top_conjuncts( grep { defined } @required ) )
+    {
+        my @fields = Selecto::Expression->field_references($condition);
+        if ( grep { $tenant{$_} } @fields ) { push @staying, $condition }
+        else { push @other, [ $condition, @fields ] }
+    }
+    return @staying unless @other && $command->operation eq 'update';
+    my $may_leave = $self->{_may_leave}
+      // { map { ( $_ => 1 ) } @{ $self->{domain}->write_may_leave } };
+    my $adapter  = $self->{adapter};
+    my %assigned = map { ( $_ => 1 ) } keys %{ $command->assignments }, @$bound;
+    my $checked  = $adapter->can('_checks_written_rows')
+      && $adapter->_checks_written_rows;
+    for (@other) {
+        my ( $condition, @fields ) = @$_;
+        next if @fields && !grep { !$may_leave->{$_} } @fields;
+        push @staying, $condition
+          if $checked || grep { $assigned{$_} } @fields;
+    }
+    return @staying;
 }
 
 # The conditions that the host added to the scope of a compiled command.
@@ -2103,30 +2130,6 @@ sub _require_compiled_tenant {
         'the command was compiled for another tenant', \%where )
       if "$held[0][0]" ne "$tenant";
     return;
-}
-
-# The tenant-pin rule (TW-09, bound tenant-like scope): a host required
-# conjunct that reads the domain's declared tenant field (source.tenant_field
-# or writes.scope.tenant.field) is tenant-like, so it bounds the post-image
-# of an update as well as its pre-image. Chosen by provenance (the conjuncts
-# of the host's own required predicate), never by comparing it with other
-# scope conjuncts. It fails closed: a conjunct that reads the tenant column
-# anywhere, whatever its spelling (an OR of one arm, NOT(<>), >= AND <=, a
-# one-value IN, nested ANDs), joins. The tenant columns are those the
-# tenant-assignment check guards. Every other required conjunct
-# (status = 'open') still bounds the pre-image only.
-sub _required_tenant_pins {
-    my ( $domain, $required ) = @_;
-    return () unless defined $required;
-    my %tenant = map { ( $_ => 1 ) } @{
-        _root_tenant_fields( $domain->tenant_field,
-            $domain->_write_tenant_scope_view )
-    };
-    return () unless %tenant;
-    return grep {
-        grep { defined($_) && !ref($_) && $tenant{$_} }
-          Selecto::Expression->field_references($_)
-    } Selecto::SQL::_top_conjuncts($required);
 }
 
 sub governed_write {
@@ -2227,10 +2230,8 @@ sub _governed_write {
         keys %{ $writes->{host_bound_fields} // {} }
     ];
 
-    # The engine tenant, writes.scope and the host's scope predicate bound
-    # the rows an update leaves behind too (TW-09: bound tenant-like scope);
-    # the required predicate and query enforcement bound its pre-image only,
-    # except for their conjuncts that pin the declared tenant field.
+    # The tenant, the command's scope and what the host requires hold the rows
+    # that an update leaves behind too; the caller's filters only choose them.
     my $post_image_scope =
       $self->_post_image_scope( $command, $required, $added );
 
@@ -2771,7 +2772,24 @@ sub _member_engine {
       : $self->_other_relation_limits($engine);
     $engine->{_host_limit} = Selecto::QueryEnforcement::combine(@limits)
       if @limits;
+    $engine->{_may_leave} = $self->_member_may_leave($engine) if $same;
     return $engine;
+}
+
+# What a member on this engine's relation may leave: the fields that its own
+# domain lists, and for one that this engine requires a condition on,
+# that this engine's domain lists too. A second domain cannot loosen a condition.
+sub _member_may_leave {
+    my ( $self, $engine ) = @_;
+    my %ours = map { ( $_ => 1 ) } @{ $self->{domain}->write_may_leave };
+    my %required = map { ( $_ => 1 ) }
+      map { Selecto::Expression->field_references($_) }
+      _conjuncts( $self->_host_required_predicate );
+    return {
+        map  { ( $_ => 1 ) }
+        grep { $ours{$_} || !$required{$_} }
+          @{ $engine->{domain}->write_may_leave }
+    };
 }
 
 # The required conditions of this engine's domain that $engine's own domain does
@@ -5794,11 +5812,10 @@ sub _validate_graph_node {
       $nested_engine->_apply_write_tenant( $command, $required,
         graph_node => $node->{id} );
 
-    # As for the root: tenant and host scope (and the confinement below) bound
-    # the post-image of an update, the required predicate only its pre-image
-    # (apart from its tenant-field pins).
+    # As for the root, and so does the confinement below.
     my $post_image_scope =
-      $nested_engine->_post_image_scope( $command, $required, $added );
+      $nested_engine->_post_image_scope( $command, $required, $added,
+        map { $_->{field} } @$bindings );
     $command = $command->with_scope_predicate(
         Selecto::QueryEnforcement::combine(
             $command->scope_predicate, $required
@@ -7023,6 +7040,19 @@ a predicate over root fields is ANDed into update and delete scope, so they
 match only rows inside it and C<expected_count> counts only those rows;
 inserted rows must satisfy it (C<query_rule_violation>, or
 C<query_rule_not_evaluable> when a value it reads is not assigned);
+
+=item *
+
+an updated row must still meet it as it is stored, or the write is refused with
+C<query_rule_violation> and rolled back; a condition whose value is unknown
+(NULL) is not met. A condition that reads only fields of the domain's
+C<writes.scope.may_leave> (L<Selecto::Domain/write_may_leave>) chooses the rows
+and no more. PostgreSQL and SQLite check every update in the statement itself.
+On MySQL and MariaDB the row is read again, and only when the update assigns a
+field that the condition reads: a trigger that changes such a field by itself is
+not seen there. A condition on the declared tenant column is always checked, so
+declare it. DuckDB cannot check a stored row and refuses such an update with
+C<write_capability_missing>;
 
 =item *
 

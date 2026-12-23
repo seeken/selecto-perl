@@ -107,6 +107,20 @@ Revision history for Selecto
         - A graph parent that is only read stays locked until its children are
           written, on PostgreSQL, MySQL and MariaDB. Another session could
           move it to another tenant in between.
+    - Security, BREAKING: an updated row must still meet every condition that
+      the host requires (required_filters, with_required_predicate, the same of
+      a write context, and of the engine that a guarding query came from). An
+      update that leaves one is refused with query_rule_violation and writes
+      nothing. Only a condition on the tenant column did this. A domain names
+      the fields that a row may leave a condition by in the new
+      writes.scope.may_leave, also as Selecto::Domain->write_may_leave:
+
+          # the domain requires status = 'open'; the update sets it to 'closed'
+          # before: closed
+          # after:  query_rule_violation, or closed with
+          writes => {scope => {may_leave => ['status']}, ...}
+
+      docs/migration.md, "An update stays within what the host requires".
     - Security: under rules that read the stored row, a change of a child row
       of another parent or tenant was refused with cardinality_mismatch, and of
       a missing one with ambiguous_candidate_identity. Both now give the

@@ -43,7 +43,14 @@ put it behind a web application, a job runner or an agent.
 A domain's required predicate (see `with_required_predicate`) guards writes
 as well as reads. Updates and deletes match only rows inside it, inserted
 rows must satisfy it (`query_rule_violation`), and upserts are refused
-(`query_enforcement_unsupported_operation`). A required predicate that reads
+(`query_enforcement_unsupported_operation`). An updated row must still meet it
+too (`query_rule_violation`), unless the domain lists the fields of a condition
+in `writes.scope.may_leave`: list only those that an update is meant to change,
+such as a status, never an owner. The filters of a caller only choose rows.
+Declare your tenant column (`tenant_field`): MySQL and MariaDB read a stored row
+again for a condition on another field only when the update assigns that field.
+See [migration.md](migration.md#an-update-stays-within-what-the-host-requires).
+A required predicate that reads
 an association field, such as `team.region`, has no portable write form, so
 every write on that domain is refused with `query_rule_unsupported_field`.
 This goes beyond the shared protocol's earlier rule that required predicates
