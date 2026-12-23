@@ -22,7 +22,8 @@ our $READ;
 # sets its own.
 my @STATE = map { "_selecto_$_" }
   qw(read_clock clock_probe clock_preflight relation_sink recursion_sink
-  as_of cache_top enclosing instant_selection admitted_query admitted_size driver_values compile_cache
+  as_of cache_top enclosing statement_limits beside instant_selection
+  admitted_query admitted_size driver_values compile_cache
   compile_cache_size);
 
 # Whatever sets the state of a read makes this frame current first:

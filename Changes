@@ -1,6 +1,26 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - BREAKING, SECURITY: a tenant that the host gives one part of a statement
+      holds for all of it. Until now it held for what is nested in that part,
+      and between the operands of a set operation. A query beside it, that read
+      a relation with a tenant field and named no tenant, returned the rows of
+      every tenant. It is refused with missing_tenant_scope, or with
+      mixed_tenant_scopes if it names another tenant. Affected are queries
+      whose outer query has no tenant, and in which a CTE, recursive CTE,
+      subquery join, lateral join or quantified subquery is limited to one,
+      beside another of these, an operand, or a joined relation, that is not.
+
+          # $orders7 is limited to tenant 7, $orders is not
+          $labels->with_cte('a', $orders7, $sums, join => $by_label)
+              ->with_cte('b', $orders, $sums, join => $by_label)
+          # before: b has the orders of every tenant
+          # after:  missing_tenant_scope; give b $orders7 as well
+
+      The root of the outer query stays open. A member that the domain declares
+      is given the tenant of the query beside it. See "Another part of the
+      statement has the tenant" in docs/migration.md.
+
     - BREAKING: a date-time value means the same wherever it meets a column or
       an expression. Text with a Z or an offset names that instant. Text
       without one is read in the zone of the query, else in the adapter's

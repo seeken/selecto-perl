@@ -36,7 +36,24 @@ show the change for each call.
 | nothing it reads declares a tenant field, or has a field with the name of the outer tenant field | accepted: a shared table |
 | a domain without a tenant field that reaches a relation with one | that relation is limited to the outer tenant, or refused |
 | a domain or a relation without a tenant field, but with a field of the outer tenant field's name | `missing_tenant_scope` |
-| outer query without a tenant | accepted |
+| only the nested query is limited to a tenant | accepted; the root of the outer query stays open |
+| no tenant, beside another nested query or operand that has one | `missing_tenant_scope` |
+| another tenant than a nested query or operand beside it | `mixed_tenant_scopes` |
+
+One tenant holds for the whole statement. The tenants that the host gave any
+nested query, at any depth, or any operand are held against every other nested
+query and operand that reads a relation with a tenant field, and against the
+relations with one that the outer query reaches past a table without. A part
+without the tenant is refused. Only a declared member is given it.
+
+```perl
+# $orders7 is limited to tenant 7, $orders is not
+$labels->with_cte('a', $orders7, $sums, join => $by_label)
+    ->with_cte('b', $orders, $sums, join => $by_label);    # missing_tenant_scope
+```
+
+The root of the outermost query is not held to what it nests, nor is that of an
+operand to what the operand itself nests: the other operands are.
 
 Bind the tenant in one of two ways:
 
@@ -137,7 +154,7 @@ outside these rules. Nothing tells that it has a tenant, so declare the one it h
 The check runs when the nested query is added, if the outer tenant is known by
 then (for a quantified subquery in `where`, and any that a callback builds), and
 always when the query
-compiles, against every query around the nested one. Members and associations
+compiles, against every query around the nested one and beside it. Members and associations
 declared by the domain inherit the tenant. So does the one-argument form
 `union($query)`, whose operand reads the same bound domain as the query it
 joins. A query that a member builder runs itself is a query of its own and is
@@ -147,8 +164,9 @@ A RIGHT or FULL join keeps rows of a tenant-scoped relation that match nothing.
 The outer limit applies to them as it is, whatever its form: under
 `tenant_id = 7 OR tenant_id IS NULL`, rows without a tenant stay.
 
-Set operands are siblings: a tenant bound to any operand holds for all of
-them, whatever their order. An ordinary filter on an operand binds nothing.
+Set operands are siblings: a tenant bound to any operand, or to a query that an
+operand nests, holds for all others, whatever their order. An ordinary filter on
+an operand or a nested query binds nothing.
 
 A query runs on engines of the domain that it was built for, and on no other:
 see [queries stay on their domain](migration.md#queries-stay-on-their-domain).

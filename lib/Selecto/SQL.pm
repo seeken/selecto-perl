@@ -286,6 +286,8 @@ sub compile {
     # while compiling (see _note_relation and Selecto::Statement relations).
     my $top = ref( $self->{_selecto_relation_sink} ) ne 'HASH';
     local $self->{_selecto_cache_top} = $top;
+    local $self->{_selecto_statement_limits} =
+      $top ? undef : $self->{_selecto_statement_limits};
 
     # An engine has compared the query's domain with its own already.
     Selecto::QueryBinding->assert_direct_domain( $domain, $query )
@@ -475,6 +477,8 @@ sub _compile_query {
     $self->_note_read_clock
       if $bytes + 64 > $self->{_source_budget}->limits->get('max_state_bytes');
     my $operations = $query->set_operations;
+    local $self->{_selecto_statement_limits} = $self->{_selecto_statement_limits}
+      // $self->_statement_limits( $domain, $query );
     Selecto::Error->throw( 'invalid_query',
         'row locks cannot be combined with set operations' )
       if @$operations && defined( $query->row_lock );
@@ -499,8 +503,9 @@ sub _compile_query {
     my @domains = _operand_domains( $domain, $query );
     local $self->{_selecto_enclosing} = $self->{_selecto_enclosing};
     local $self->{_selecto_operands};
+    my @beside = $self->_limits_beside( $domain, $query );
     my $root = $domain;
-    if ( @domains > 1 ) {
+    if ( @domains > 1 || @{ $beside[0] } ) {
         my $around = $self->{_selecto_enclosing} // [];
         $self->{_selecto_enclosing} =
           [ @$around, grep { Selecto::TenantLimits->limits($_) } @domains ];
@@ -516,8 +521,9 @@ sub _compile_query {
           && !defined( $domain->{_read_prefix} )
           && !Selecto::TenantLimits->limits($domain);
         $domain = $self->_bounded_source_domain( $root, $domain,
-            'the first query of a set operation' );
+            'the first query of a set operation', $beside[0] );
     }
+    local $self->{_selecto_beside} = $beside[0];
     local $self->{_selecto_instant_selection} = $self->{_selecto_instant_selection}
       // $self->_unlike_selections( $domain, $query );
     my $left    = $self->_compile_single( $domain, $query->_set_base_query );
@@ -539,12 +545,17 @@ sub _compile_query {
             '__selecto_set_left_' . ( $index + 1 ) )
           if $index > 0;
         my $operand_domain = $domain;
+        my $label          = "$operation->{operation} operand";
+        $self->{_selecto_beside} = $beside[ $index + 1 ];
         if ( defined $operation->{domain} ) {
-            my $label = "$operation->{operation} operand";
             $self->_validate_operand( @{$operation}{qw(domain query)}, $label );
             $operand_domain =
               $self->_bounded_source_domain( $root, $operation->{domain},
-                $label );
+                $label, $beside[ $index + 1 ] );
+        }
+        elsif ( @{ $beside[ $index + 1 ] } ) {
+            $self->_bounded_source_domain( $root, $domain, $label,
+                $beside[ $index + 1 ] );
         }
         my $right = $self->compile( $operand_domain, $operation->{query} );
         Selecto::Error->throw( 'invalid_query',
@@ -786,6 +797,7 @@ sub _compile_single {
     local $self->{_tenant_root} = $domain;
     local $self->{_selecto_enclosing} =
       [ @{ $self->{_selecto_enclosing} // [] }, $domain ];
+    local $self->{_selecto_beside} = $self->{_selecto_statement_limits};
     local $self->{_timezone}    = $query->timezone
       // $self->{_selecto_read_clock}{timezone};
     local $self->{_read_prefix} = $domain->{_read_prefix};
@@ -3333,9 +3345,12 @@ sub _compile_values_joins {
 # trusted tenant boundary is carried onto a tenant-scoped source relation, or
 # the source is refused with missing_tenant_scope. Declared members arrive
 # bounded to their own root and are bounded here to the queries around it;
-# inline sources must bring the tenant themselves.
+# inline sources must bring the tenant themselves. $beside are the domains that
+# other parts of the statement limit to a tenant: all of them, for a source.
 sub _bounded_source_domain {
-    my ( $self, $root, $source, $label ) = @_;
+    my ( $self, $root, $source, $label, $beside ) = @_;
+    $beside //= $self->{_selecto_statement_limits} // [];
+    my $given = refaddr($source);
 
     # Every query around the source counts, not only the nearest: a shared
     # table in between has no tenant of its own to pass on. One on this very
@@ -3346,10 +3361,11 @@ sub _bounded_source_domain {
             !( defined($root) && refaddr($_) == refaddr($root) )
               && ( defined( $_->tenant_field )
                 || Selecto::TenantLimits->limits($_) )
-        } @{ $self->{_selecto_enclosing} // [] }
+        } @{ $self->{_selecto_enclosing} // [] },
+        @$beside
       )
     {
-        next if refaddr($outer) == refaddr($source);
+        next if refaddr($outer) == refaddr($source) || refaddr($outer) == $given;
         my $declared = $source->{_declared_source};
         $source = Selecto::TenantLimits->bind_source(
             $outer, $source,
@@ -3363,6 +3379,73 @@ sub _bounded_source_domain {
         );
     }
     return $source;
+}
+
+# The domains that a statement limits to a tenant in anything it nests, at any
+# depth, and in its operands. One such limit holds for every part of the
+# statement but the root around them all. Undef where nothing is nested.
+sub _statement_limits {
+    my ( $self, $domain, $query ) = @_;
+    return undef
+      unless @{ $query->set_operations } || _nests($query);
+    my %seen;
+    return [
+        grep { Selecto::TenantLimits->binds($_) && !$seen{ refaddr($_) }++ }
+          @{ $query->set_operations } ? _operand_domains( $domain, $query ) : (),
+        $self->_nested_domains( $domain, $query )
+    ];
+}
+
+sub _nests {
+    my ($query) = @_;
+    return @{ $query->ctes }
+      || @{ $query->lateral_joins }
+      || @{ $query->subqueries }
+      || $query->_quantified_sources;
+}
+
+# The domains of what a query and its operands nest, without their own.
+sub _nested_domains {
+    my ( $self, $domain, $query ) = @_;
+    $query = $self->_expand_query( $domain, $query );
+    my @nested = (
+        ( map { [ @{$_}[ 0, 1 ] ] } $query->_quantified_sources ),
+        map {
+            my $source = $_;
+            map { [ $source->{domain}, $_ ] }
+              grep { defined } map { $source->{$_} } qw(query anchor recursive_query)
+        } map { @{ $query->$_ } } qw(ctes lateral_joins subqueries)
+    );
+    return (
+        (
+            map {
+                ( _operand_domains(@$_), $self->_nested_domains(@$_) )
+            } @nested
+        ),
+        map { $self->_nested_domains( $_->{domain} // $domain, $_->{query} ) }
+          @{ $query->set_operations }
+    );
+}
+
+# For each operand of a set operation, the limits in what the others nest. Its
+# own sources do not limit its root, as in a query of its own.
+sub _limits_beside {
+    my ( $self, $domain, $query ) = @_;
+    my $around   = $self->{_selecto_beside} // [];
+    my @operands = (
+        [ $domain, $query->_set_base_query ],
+        map { [ $_->{domain} // $domain, $_->{query} ] }
+          @{ $query->set_operations }
+    );
+    return map { $around } @operands
+      unless @{ $self->{_selecto_statement_limits} // [] };
+    my @nested = map {
+        [ grep { Selecto::TenantLimits->binds($_) } $self->_nested_domains(@$_) ]
+    } @operands;
+    return map {
+        my $own = $_;
+        [ @$around, map { @{ $nested[$_] } } grep { $_ != $own } 0 .. $#nested ]
+    } 0 .. $#nested;
 }
 
 # The trusted tenant of the compiling engine, for Selecto::TenantLimits. Where
@@ -7211,6 +7294,15 @@ sub _tenant_bound_sql {
       if !@around
       && !$options{preserved}
       && defined $association->source_tenant_field;
+    my @conditions = Selecto::TenantLimits->on_relation( $root, \@around,
+        $association, %options, $self->_engine_tenant );
+
+    # A relation that no pair ties to a tenant is a part of the statement too.
+    my @limits = grep { !$root || refaddr($_) != refaddr($root) }
+      @{ $self->{_selecto_statement_limits} // [] };
+    Selecto::TenantLimits->assert_admitted( $root, $association, \@conditions,
+        \@limits, $self->_engine_tenant )
+      if @limits && !defined $association->source_tenant_field;
     return map {
         my ( $field, $condition ) = @$_;
         $self->_tenant_condition_sql(
@@ -7218,8 +7310,7 @@ sub _tenant_bound_sql {
             $condition, $params,
             $self->_association_identity_exact( $association, $field )
         )
-      } Selecto::TenantLimits->on_relation( $root, \@around, $association,
-        %options, $self->_engine_tenant );
+      } @conditions;
 }
 
 # What a query that the host nested or combined reaches must tell its tenant (see
@@ -7234,6 +7325,8 @@ sub _assert_declared_relation {
       $operands && $operands->[1] == @around
       ? splice( @around, 0, $operands->[1] - $operands->[0] )
       : ();
+    push @beside, grep { refaddr($_) != refaddr($root) }
+      @{ $self->{_selecto_statement_limits} // [] };
     Selecto::TenantLimits->assert_declared( $root, $association, \@around,
         \@beside, $self->_engine_tenant );
     return;

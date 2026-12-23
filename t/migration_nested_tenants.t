@@ -45,6 +45,7 @@ my %expected = (
     "The engine's own domain"           => [ [ 1, 1 ], [ 3, 3 ] ],
     'A root without a tenant field'     => [ [ 1, 15 ] ],
     'retarget, then subquery_join'      => [ [ 1, 15 ], [ 2, 15 ] ],
+    'Another part of the statement has the tenant' => [ [ 1, 15 ] ],
 );
 
 sub relation {
@@ -85,6 +86,7 @@ for my $backend (@backends) {
     my $engine        = Selecto::Engine->new( domain => $customers, adapter => $adapter )->with_tenant($tenant);
     my $orders_engine = Selecto::Engine->new( domain => $orders,    adapter => $adapter );
     my $regions       = Selecto::Engine->new( domain => $parse->( regions => relation( mnt_regions => ['id'] ) ), adapter => $adapter, scope => { tenant => $tenant } );
+    my $directory     = Selecto::Engine->new( domain => $regions->domain, adapter => $adapter );
 
     my $sum           = Selecto::Query->new->select( Selecto::Expression->sum('total')->as('v') );
     my $sums          = Selecto::Query->new->select( 'customer_id', Selecto::Expression->sum('total')->as('v') )->group_by('customer_id');
@@ -101,7 +103,10 @@ for my $backend (@backends) {
     for my $case (@cases) {
         my ( $name, $before, $after ) = @$case;
         next if $name eq 'lateral_join' && $kind eq 'sqlite';
-        my $reader = $name eq 'A root without a tenant field' ? $regions : $engine;
+        my $reader =
+            $name eq 'A root without a tenant field'                ? $regions
+          : $name eq 'Another part of the statement has the tenant' ? $directory
+          :                                                           $engine;
         my $read   = sub {
             my ($code) = @_;
 

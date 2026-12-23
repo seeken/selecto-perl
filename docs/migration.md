@@ -115,7 +115,8 @@ Affected: `with_cte`, `with_recursive_cte`, `subquery_join` and `lateral_join`
 given a domain, at any depth. Not affected: query members and associations
 declared in the domain, which still get the tenant; nested domains without a
 `tenant_field`, but for the last three rows of the first table above; queries taken from an engine that
-has the tenant; engines without a tenant.
+has the tenant; engines without a tenant, unless
+[another part of the statement has one](#another-part-of-the-statement-has-the-tenant).
 
 To find the calls, search for those four names. In each one, change where the
 nested query comes from. The shortest fix is one derived domain for each tenant
@@ -245,6 +246,43 @@ my $query = Selecto::Query->new->with_cte('t', $orders, $sums, join => $by_custo
 # after
 my $query = Selecto::Query->new->with_cte('t', $orders7, $sums, join => $by_customer);
 ```
+
+### Another part of the statement has the tenant
+
+The tenant of one nested query holds for the nested queries beside it, for the
+other operands of a set operation, and for a tenant relation that the outer query
+joins past a table without a tenant field. Before, it held only for what was
+nested in it, so these returned the rows of every tenant. `$orders7` is limited to
+tenant 7 and `$orders` is not; `$labels` declares no tenant field.
+
+| Runs before, refused now | Write |
+| --- | --- |
+| `with_cte('a', $orders7, ...)` and `with_cte('b', $orders, ...)` in a query without a tenant, in either order; also `subquery_join`, `lateral_join`, `with_recursive_cte`, `compare_any` and `compare_all`, in any mix | `$orders7` in both |
+| the same with `$orders8` as the second (`mixed_tenant_scopes`) | two queries, one for each tenant |
+| a nested query on `$labels` that itself nests `$orders7`, beside one on `$orders` | `$orders7` in both |
+| a nested query on `$orders` that itself nests `$orders7`, in an outer query without a tenant | `$orders7` for the outer of the two |
+| `$labels` with `$orders7` nested, `union`, `intersect` or `except` `$orders`, in either order, or an operand that nests `$orders` | `$orders7` in the other operand |
+| `$labels` with `$orders7` nested, selecting or filtering `orders.total` through its own join, or `exists('orders', ...)` | the tenant for the whole query: `scope => {tenant => 7}` on the engine |
+
+`$directory` is an engine without a tenant, on such a domain.
+
+```perl
+# before
+my $query = $directory->query->with_cte('own', $orders7, $sums, join => $by_customer)
+    ->with_cte('t', $orders, $sums, join => $by_customer);
+# after
+my $query = $directory->query->with_cte('own', $orders7, $sums, join => $by_customer)
+    ->with_cte('t', $orders7, $sums, join => $by_customer);
+```
+
+A statement in which the host limits nothing to a tenant runs as before, and so
+does one limited nested query in an outer query without a tenant. Where the outer
+query has the tenant nothing changes. To find affected code, look for queries on
+an engine without a tenant that have two or more nested queries or operands, or
+one of them and a joined tenant relation.
+
+A declared member beside a nested query of tenant 7 is limited to tenant 7. It
+returned the rows of every tenant.
 
 ### A root without a tenant field
 

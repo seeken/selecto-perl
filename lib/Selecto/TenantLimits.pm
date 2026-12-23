@@ -53,7 +53,16 @@ sub _own {
     my @columns  = _columns($domain);
     my %column   = map { ( $_->[0] => 1 ) } @columns;
     my $limit    = _limit( $domain, \@columns );
-    return { %$limit, named => 1, undeclared => 1 } unless @columns;
+    return {
+        %$limit,
+        named      => 1,
+        undeclared => 1,
+        joined     => (
+            scalar grep { _joined_tenant( $domain, "$_" ) }
+              Selecto::Expression->field_references($required)
+        )
+      }
+      unless @columns;
     my @conditions = _conjuncts($required);
     for my $condition (@conditions) {
         my %fields = map { ( "$_" => 1 ) }
@@ -234,6 +243,17 @@ sub limits {
     return ( grep { $_->{named} } $class->of($domain) ) ? 1 : 0;
 }
 
+# Whether the host limited the domain to a tenant that every part of a statement
+# is held to. A predicate on a table without a tenant says nothing of one, unless
+# it names that of a joined relation.
+sub binds {
+    my ( $class, $domain ) = @_;
+    return (
+        grep { $_->{named} && ( !$_->{undeclared} || $_->{joined} ) }
+          $class->of($domain)
+    ) ? 1 : 0;
+}
+
 # The limits for the domain that a retarget of $domain compiles on. They still
 # limit what it reaches and nests.
 sub carried {
@@ -319,8 +339,8 @@ sub _refuse_untold {
     _refuse(
         'missing_tenant_scope',
         "$label has a field $name and does not declare its tenant, and the"
-          . " query on $limit->{domain} that this one is nested in or combined"
-          . ' with is limited '
+          . " query on $limit->{domain}, around this one or elsewhere in the"
+          . ' statement, is limited '
           . (
             $role eq 'site'
             ? "on its writes.scope.tenant field of that name. Leave $name out"
@@ -523,8 +543,8 @@ sub _judge {
       grep { $_ } map { $_->{entries}{$column} } __PACKAGE__->of($source);
     _refuse( 'missing_tenant_scope',
         "$label: the query on the domain $name is not limited on its tenant"
-          . " field $column, and the query it is nested in or combined with is"
-          . " limited to a tenant. Limit it on $column: "
+          . " field $column, and a query around it or elsewhere in the statement"
+          . " is limited to a tenant. Limit it on $column: "
           . (
             defined( $source->tenant_field ) && $column eq $source->tenant_field
             ? 'take it from an engine with that tenant, or pass'
@@ -552,10 +572,10 @@ sub _judge {
         'mixed_tenant_scopes',
         $column eq $limited || $limited eq $NAMELESS
         ? "$label: the query on the domain $name reads another tenant on its"
-          . " tenant field $column than the query it is nested in or combined"
-          . ' with, or more than that tenant'
+          . " tenant field $column than a query around it or elsewhere in the"
+          . ' statement, or more than that tenant'
         : "$label: the query on the domain $name is limited on $column, and the"
-          . " query on $limit->{domain} it is nested in or combined with on"
+          . " query on $limit->{domain} around it or elsewhere in the statement on"
           . " $limited, but not to the same tenants",
         $name, $column
     );
@@ -700,6 +720,41 @@ sub on_relation {
     $class->refuse_unpaired( $refused, $field, $label )
       if $refused && ( !@conditions || !$refused->{undeclared} );
     return @conditions;
+}
+
+# A relation that is joined without a pair on its tenant, against the limits of
+# @$limited, domains elsewhere in the statement. Its own @$conditions (see
+# on_relation) must keep it to those tenants. It is given none of them.
+sub assert_admitted {
+    my ( $class, $root, $association, $conditions, $limited, @engine ) = @_;
+    my $field = $association->target_tenant_field;
+    my $label = 'relation ' . $association->name . ' is tenant-scoped';
+    my $table = _related( $root, $field );
+    my @own   = grep { defined }
+      map { _ids( $_->[1], $field ) } grep { $_->[0] eq "$field" } @$conditions;
+    for my $limit ( map { $class->of( $_, @engine ) } @$limited ) {
+        next unless $limit->{named};
+        my ($held) = _held( $limit, $table );
+        $class->refuse_unpaired( $limit, $field, $label ) unless $held;
+        my $limited_on = $held->[1];
+        my $sets       = $limit->{entries}{$limited_on}{sets}
+          // _refuse_undecidable( $limit, $limited_on, $label );
+        my $type     = $limit->{types}{$limited_on};
+        my $admitted = _common( $sets, $type );
+        next
+          if @own && !grep { !$admitted->{$_} } keys %{ _common( \@own, $type ) };
+        _refuse(
+            'missing_tenant_scope',
+            "$label on $field, and is not limited to the tenants that another"
+              . " part of the statement, on $limit->{domain}, is limited to on"
+              . " $limited_on: limit the query that reads it with its engine's"
+              . ' tenant or with_required_predicate',
+            $limit->{domain},
+            $field,
+            $association
+        );
+    }
+    return;
 }
 
 # A relation that declares no tenant, in a query that the host nested in others
