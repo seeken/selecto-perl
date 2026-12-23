@@ -4338,6 +4338,9 @@ sub execute_graph_unsafe {
           if $self->can('_admit_graph_storage');
         my %results;
         my @nodes = @{ $graph->nodes };
+
+        # What the catalog says about a table's columns is read once for the graph.
+        local $self->{_selecto_insert_storage} = {};
         my $pg_merge_major = 0;
         if ( $self->name eq 'postgresql' ) {
             require Selecto::PostgreSQL::Merge;
@@ -4397,6 +4400,8 @@ sub execute_graph_unsafe {
                     Selecto::Expression->literal($parent_value),
                   ) if defined $binding->{scope_field};
             }
+            push @scopes, _graph_comparison( $_, $results{ $_->{from} }->values->{ $_->{key} } )
+              for @{ $node->{comparisons} // [] };
             my $command = _with_bound_guards(
                 $node->{command}->with_assignments($assignments) );
             $command = $command->with_scope_predicate(
@@ -4407,6 +4412,7 @@ sub execute_graph_unsafe {
         my $idx = 0;
         while ( $idx <= $#nodes ) {
             my $node = $nodes[$idx];
+            if ( exists $results{ $node->{id} } ) { $idx++; next }
             if ( $pg_merge_major >= 17 && $idx > 0 && !$node->{reference_only} ) {
                 my $rel = $node->{command}->relation;
                 my $end = $idx;
@@ -4427,7 +4433,7 @@ sub execute_graph_unsafe {
                 }
                 if ( $end > $idx ) {
                     my @batch_nodes;
-                    for my $j ( $idx .. $end ) {
+                    for my $j ( grep { !exists $results{ $nodes[$_]{id} } } $idx .. $end ) {
                         my ($cmd) = $materialize_node->( $nodes[$j] );
                         push @batch_nodes, {
                             id             => $nodes[$j]{id},
@@ -4435,16 +4441,18 @@ sub execute_graph_unsafe {
                             reference_only => 0,
                         };
                     }
-                    if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $self, \@batch_nodes ) ) {
+                    my $first = Selecto::PostgreSQL::Merge->new_rows_first( $self, \@batch_nodes );
+                    my $run   = $first // \@batch_nodes;
+                    if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $self, $run ) ) {
                         my ( $merged_results, $ok );
                         $ok = eval {
-                            $merged_results = Selecto::PostgreSQL::Merge->execute_run( $self, $merged, \@batch_nodes );
+                            $merged_results = Selecto::PostgreSQL::Merge->execute_run( $self, $merged, $run );
                             1;
                         };
-                        die _graph_node_error( $self, $@, $nodes[$idx]{id} ) unless $ok;
+                        die _graph_node_error( $self, $@, $run->[0]{id} ) unless $ok;
                         if ($merged_results) {
                             $results{$_} = $merged_results->{$_} for keys %$merged_results;
-                            $idx = $end + 1;
+                            $idx = $end + 1 unless $first;
                             next;
                         }
                     }
@@ -4585,9 +4593,11 @@ sub execute_graph_unsafe {
         # projection; graph metadata never controls result visibility.
         for my $node ( @{ $graph->nodes } ) {
             my $returning = $graph->public_returning( $node->{id} );
-            next unless defined $returning;    # Preserve legacy absent intent.
+            my $compared  = $graph->{_compared}{ $node->{id} } // {};
+            next unless defined($returning) || keys %$compared;    # Preserve legacy absent intent.
             my $result = $results{ $node->{id} };
             my $values = $result->values;
+            $returning //= [ grep { !$compared->{$_} } keys %$values ];
             $results{ $node->{id} } = Selecto::Write::Result->new(
                 operation     => $result->operation,
                 affected_rows => $result->affected_rows,
@@ -4615,6 +4625,21 @@ sub execute_graph_unsafe {
         return $self->_savepoint_transaction($work);
     }
     return $self->_transaction($work);
+}
+
+# A comparison of a graph's child (Selecto::Write::Graph) with the value that its
+# parent has. A NULL there meets none.
+sub _graph_comparison {
+    my ( $comparison, $value ) = @_;
+    my $field = $comparison->{field};
+    my $op    = $comparison->{op};
+    my $empty = Selecto::Expression->is_null($field);
+    my $met =
+        !defined($value) ? undef
+      : $op eq 'ne'      ? Selecto::Expression->not( Selecto::Expression->eq( $field, $value ) )
+      :                    Selecto::Expression->$op( $field, $value );
+    return $met ? Selecto::Expression->any( $empty, $met ) : $empty if $comparison->{open};
+    return $met // Selecto::Expression->all( $empty, Selecto::Expression->not_null($field) );
 }
 
 # The read of a graph's parent that only its children change. A server that runs
@@ -7108,24 +7133,30 @@ sub _join_condition_sql {
     my ( $self, $association, $owner_alias, $target_alias ) = @_;
     my $conditions = $association->conditions or return;
     my $fields     = $association->fields;
-    my @sql;
-    for my $condition (@$conditions) {
+    return map {
+        my $condition = $_;
         my $left  = $self->_qualified( $owner_alias,  $condition->{left} );
         my $right = $self->_qualified( $target_alias, $condition->{right} );
-        my $op    = $condition->{op};
-        if ( $op eq 'eq' || $op eq 'ne' ) {
-            my $exact = $self->_exact_identity_compare
-              && _identity_text_type( $fields->{ $condition->{right} } ) == 1;
-            my $equal =
-              $self->_identity_equal_sql( $left, $right, $exact ? 1 : 0 );
-            push @sql, $op eq 'eq' ? $equal : "NOT ($equal)";
-            next;
-        }
-        my $compare = "$left $CONDITION_OPERATOR{$op} $right";
-        push @sql,
-          $condition->{open} ? "($right IS NULL OR $compare)" : $compare;
+        $self->_condition_sql( $condition, $right,
+            $fields->{ $condition->{right} },
+            sub { $self->_identity_equal_sql( $left, $right, $_[0] ) },
+            sub { $left } );
+    } @$conditions;
+}
+
+# One of them: $right is its target column of $type; $equal gives the equality of
+# the two sides, exact or not, and $left the other side of an order.
+sub _condition_sql {
+    my ( $self, $condition, $right, $type, $equal, $left ) = @_;
+    my $op = $condition->{op};
+    if ( $op eq 'eq' || $op eq 'ne' ) {
+        my $exact =
+          $self->_exact_identity_compare && _identity_text_type($type) == 1;
+        my $sql = $equal->( $exact ? 1 : 0 );
+        return $op eq 'eq' ? $sql : "NOT ($sql)";
     }
-    return @sql;
+    my $compare = $left->() . " $CONDITION_OPERATOR{$op} $right";
+    return $condition->{open} ? "($right IS NULL OR $compare)" : $compare;
 }
 
 # A pair with a derived source's column (CTE, VALUES, subquery): such a
@@ -7635,7 +7666,8 @@ sub _compile_write_sql {
               && !( grep { ref($_) } @$updates )
               && ( @$updates || $self->_admits_empty_upsert_mask($command) );
             _refuse_unbounded_scoped_upsert( $command, $conflict );
-            $sql .= $self->_compile_upsert_clause( $conflict, $updates );
+            $sql .= $self->_guarded_upsert_clause( $command, $conflict,
+                $updates, \@params );
         }
         return $self->_append_returning( $sql, \@params, $command );
     }
@@ -7688,6 +7720,29 @@ sub _compile_write_sql {
     Selecto::Error->throw( 'invalid_write',
         "unsupported operation $operation" );
 }
+
+# The conflict clause with the guard of the row that the upsert changes. A dialect
+# whose own clause leaves that guard out cannot take the write.
+sub _guarded_upsert_clause {
+    my ( $self, $command, $conflict, $updates, $params ) = @_;
+    my $guard = $self->_conflict_guards_in_clause
+      ? $self->_compile_conflict_guards( $command,
+        $self->_sql_name( Selecto::Identifier::checked( $command->relation ) ),
+        $params )
+      : undef;
+    return $self->_compile_upsert_clause( $conflict, $updates )
+      unless defined $guard;
+    local $self->{_selecto_conflict_guard} = $guard;
+    my $sql = $self->_compile_upsert_clause( $conflict, $updates );
+    Selecto::Error->throw( 'write_capability_missing',
+        'adapter cannot check a parent that a field of the row chooses',
+        { relation => $command->relation } )
+      if defined $self->{_selecto_conflict_guard};
+    return $sql;
+}
+
+# Dialect hook: whether DO UPDATE takes a WHERE that reads another table.
+sub _conflict_guards_in_clause { return 1; }
 
 # Give the guards of the fields that a graph binds the values that it assigned.
 # A null reference names no row and needs no guard. A preview does not know every
@@ -7796,7 +7851,16 @@ sub _check_generated_key {
 sub _compile_foreign_key_guards {
     my ( $self, $command, $params ) = @_;
     my @guards = _row_guards($command);
-    return undef unless @guards;
+    my @choices = grep { ref($_) eq 'HASH' && $_->{parents} } @guards;
+    @guards = grep { !( ref($_) eq 'HASH' && $_->{parents} ) } @guards if @choices;
+    my @sql = $self->_compile_row_guards( $params, @guards );
+    push @sql, $self->_compile_parent_choice( $command, $_, $params )
+      for @choices;
+    return @sql ? join( ' AND ', @sql ) : undef;
+}
+
+sub _compile_row_guards {
+    my ( $self, $params, @guards ) = @_;
     my $alias         = $self->_sql_name('selecto_fk_parent');
     my $valid_tenants = sub {
         my ($condition) = @_;
@@ -7807,7 +7871,7 @@ sub _compile_foreign_key_guards {
           && @{ $condition->{tenants} }
           && !grep { !defined($_) || ref($_) } @{ $condition->{tenants} };
     };
-    return join ' AND ', map {
+    return map {
         my $guard = $_;
         Selecto::Error->throw( 'invalid_write',
             'foreign-key guard must name its parent and literal value' )
@@ -7873,6 +7937,111 @@ sub _compile_foreign_key_guards {
 }
 
 sub _foreign_key_exists_sql { return "EXISTS ($_[1])"; }
+
+# The guard of a key that conditions take to different tables
+# (Selecto::Engine::_parent_choice_guards) in the statement of the row. An
+# upsert's guard of the row that it changes is part of its conflict clause.
+sub _compile_parent_choice {
+    my ( $self, $command, $guard, $params ) = @_;
+    return if $guard->{conflict};
+    my $table =
+      $self->_sql_name( Selecto::Identifier::checked( $command->relation ) );
+    if ( $command->operation eq 'update' ) {
+        return $self->_parent_choice_sql( $command, $guard, $table,
+            "$table." . $self->_sql_name( $guard->{field} ), $params );
+    }
+    return $self->_parent_choice_sql( $command, $guard, $table, undef,
+        $params );
+}
+
+# Those guards of an upsert's stored row, which $row names; undef without any.
+sub _compile_conflict_guards {
+    my ( $self, $command, $row, $params ) = @_;
+    my @sql = map {
+        $self->_parent_choice_sql( $command, $_, $row,
+            "$row." . $self->_sql_name( $_->{field} ), $params )
+      }
+      grep { ref($_) eq 'HASH' && $_->{conflict} }
+      @{ $command->foreign_key_guards };
+    return @sql ? join( ' AND ', @sql ) : undef;
+}
+
+# True when one of the associations has a row with the key that meets its conditions,
+# as a read joins the two rows, with the values that the write assigns. $row names
+# the stored row and $stored_key its key, undef where the write assigns the key.
+# With $assigned an assigned value is the SQL that it gives for the field, as in a
+# MERGE, whose rows are a table. The result is never NULL.
+sub _parent_choice_sql {
+    my ( $self, $command, $guard, $row, $stored_key, $params, $assigned ) = @_;
+    my $assignments = $command->assignments;
+    my $given       = sub {
+        my $value = $assignments->{ $_[0] };
+        return blessed($value) && $value->isa('Selecto::Write::Expression')
+          ? $value->arguments->[0]
+          : $value;
+    };
+    my $bind = sub {
+        push @$params, $_[0];
+        return $self->placeholder( scalar @$params );
+    };
+
+    # A key of NULL names no parent.
+    my $new_key = defined($stored_key) ? undef : $given->( $guard->{field} );
+    return () unless defined($stored_key) || defined($new_key);
+    my $alias    = $self->_sql_name('selecto_fk_parent');
+    my $relation = $command->relation;
+    my $exists   = sub {
+        my ( $parent, $with_conditions ) = @_;
+        my $table = Selecto::Identifier::checked( $parent->{relation} );
+        my $of    = sub { "$alias." . $self->_sql_name( Selecto::Identifier::checked( $_[0] ) ) };
+        my @where = ( $of->( $parent->{key} ) . ' = ' . ( $stored_key // $bind->($new_key) ) );
+        push @where, map {
+            $self->_identity_values_sql( $of->( $_->{tenant_field} ),
+                $_->{tenants}, $params, $self->_guard_identity_exact($_) )
+          } $with_conditions || $parent->{per_tenant}
+          ? @{ $parent->{tenants} }
+          : ();
+        my $reads_row = defined $stored_key;
+        for my $condition ( $with_conditions ? @{ $parent->{conditions} } : () ) {
+            my $right = $of->( $condition->{right} );
+            if ( $assigned || $condition->{from} eq 'stored' ) {
+                $reads_row = 1;
+                my $left =
+                  $condition->{from} eq 'stored'
+                  ? "$row." . $self->_sql_name( Selecto::Identifier::checked( $condition->{left} ) )
+                  : $assigned->( $condition->{left} );
+                push @where, $self->_condition_sql( $condition, $right, $condition->{type},
+                    sub { $self->_identity_equal_sql( $left, $right, $_[0] ) }, sub { $left } );
+                next;
+            }
+            my $value = $given->( $condition->{left} );
+            if ( !defined $value ) {
+                push @where, $condition->{open} ? "$right IS NULL" : '1 = 0';
+                next;
+            }
+            push @where, $self->_condition_sql( $condition, $right, $condition->{type},
+                sub { $self->_identity_values_sql( $right, [$value], $params, $_[0] ) },
+                sub { $bind->($value) } );
+        }
+        my $select = 'SELECT 1 FROM '
+          . $self->_note_relation( $self->_relation_sql( undef, $table ) )
+          . " AS $alias WHERE "
+          . join( ' AND ', @where );
+        return $reads_row
+          ? $self->_correlated_exists_sql( $select, $table eq $relation )
+          : $self->_foreign_key_exists_sql($select);
+    };
+    my @any;
+    push @any, "$stored_key IS NULL" if defined $stored_key;
+    push @any, $exists->( $_, 1 ) for @{ $guard->{parents} };
+    push @any, 'NOT (' . join( ' OR ', map { $exists->( $_, 0 ) } @{ $guard->{parents} } ) . ')'
+      if $guard->{may_be_absent};
+    return '(' . join( ' OR ', @any ) . ')';
+}
+
+# Dialect hook: an EXISTS whose query names the row that the statement changes; with
+# $same, one that reads the table of that row too.
+sub _correlated_exists_sql { return "EXISTS ($_[1])"; }
 
 # A referenced parent's tenant column is compared with the trusted tenants by
 # the parent column's own declared type (the guard's tenant_type), exactly
@@ -8470,7 +8639,51 @@ sub _execute_compiled_write_in_transaction {
     local $self->{_selecto_primary_key} =
       $command->metadata->{__selecto_primary_key};
     local $self->{_selecto_write_relation} = $command->relation;
-    my $row_guards = my @row_guards = _row_guards($command);
+    my @row_guards = _row_guards($command);
+
+    # An update that changes what the check of its rows reads of other rows of the
+    # table is checked when it is done: before, and while it runs, the check would
+    # see old rows. The rows are named first and looked up again by their keys.
+    my ( $named, $named_keys, @after );
+    if ( _changes_parents( $command, @row_guards ) ) {
+        ( $named, $named_keys ) =
+          $self->_bounded_write_command( $command, by_key => 1 );
+        if ($named_keys) {
+            @after = grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards;
+            $command = $named = $named->with_foreign_key_guards(
+                [
+                    grep { !( ref($_) eq 'HASH' && $_->{parents} ) }
+                      @{ $named->foreign_key_guards }
+                ]
+            );
+            $compiled = $self->_compile_write($command);
+        }
+    }
+
+    # An update that leaves a row out because it would contradict its parent is
+    # refused by the count of its rows. With any other count than an exact one the
+    # statement returns for each row whether it fits, or, where RETURNING cannot
+    # tell, the rows that it will change are named and counted first.
+    my $chooses = !@after
+      && $command->operation eq 'update'
+      && grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards;
+    my $counted = $chooses
+      && !( defined( $bounds->{maximum} ) && $bounds->{minimum} == $bounds->{maximum} );
+    my $row_guards = grep { !( $chooses || @after ) || !( ref($_) eq 'HASH' && $_->{parents} ) } @row_guards;
+    my @fits = $counted && $self->_returns_parent_choice($command)
+      ? grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards
+      : ();
+    if (@fits) {
+        $counted = 0;
+        $command = $command->with_foreign_key_guards(
+            [
+                grep { !( ref($_) eq 'HASH' && $_->{parents} ) }
+                  @{ $command->foreign_key_guards }
+            ]
+        );
+        $compiled = $self->_compile_write($command);
+    }
+    $self->_check_parent_choices($command) if $counted && !$self->_locks_written_rows;
     if ( my @names = _shared_key_names( $command, @row_guards ) ) {
         eval { $self->_lock_shared_keys(@names); 1 }
           or die $self->normalize_error($@);
@@ -8489,10 +8702,15 @@ sub _execute_compiled_write_in_transaction {
     # RETURNING writes need neither that snapshot nor its budget/savepoint.
     $self->_admit_post_image_target($command)
       if $post_image && !$same_statement;
-    my ( $bounded, $identities ) = $self->_bounded_write_command( $command,
-        $post_image && !$same_statement ? ( force => 1 ) : () );
+    my ( $bounded, $identities ) = $named_keys
+      ? ( $named, $named_keys )
+      : $self->_bounded_write_command( $command,
+        $post_image && !$same_statement
+          || $counted && $self->_locks_written_rows ? ( force => 1 ) : () );
     $compiled = $self->_compile_write($bounded) if $bounded != $command;
     $command  = $bounded;
+    $self->_lock_checked_rows($command)
+      if !$identities && grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards;
 
     # A generated key comes back with the row, unless the dialect returns none.
     my $asked     = $compiled->{returning} // [];
@@ -8512,6 +8730,8 @@ sub _execute_compiled_write_in_transaction {
     $compiled =
       $self->_with_scope_returning( $compiled, $post_image // $insert_guard )
       if $same_statement;
+    $compiled = $self->_with_choice_returning( $command, $compiled, @fits )
+      if @fits;
     my ( $sth, $affected, %values );
     my $ok = eval {
         $sth =
@@ -8524,6 +8744,7 @@ sub _execute_compiled_write_in_transaction {
             my @wanted = @{ $compiled->{returning} // [] };
             my ( $first, $returned );
             while ( my @row = $sth->fetchrow_array ) {
+                _guarded_cardinality($command) if @fits && !pop @row;
                 unless ( @row == @wanted + 1
                     && defined( $row[-1] )
                     && "$row[-1]" eq '1' )
@@ -8589,8 +8810,11 @@ sub _execute_compiled_write_in_transaction {
     };
     die $self->normalize_error($@) unless $ok;
     $self->_check_write_cardinality( $command, $affected, $bounds );
+    _guarded_cardinality( $command, $affected )
+      if $counted && $identities && $affected < @$identities;
     $self->_verify_post_image( $command, $post_image, $identities, $affected )
       if $post_image && !$same_statement;
+    $self->_check_written_parents( $command, $named_keys, @after ) if @after;
 
     # Without an expected count, a guarded write that changed nothing is still
     # refused rather than reported as an empty success.
@@ -8608,6 +8832,143 @@ sub _execute_compiled_write_in_transaction {
         affected_rows => $affected,
         values        => \%values
     );
+}
+
+# Whether a write can lock and name the rows that it will change
+# (_bounded_write_command).
+sub _locks_written_rows {
+    return $_[0]->name =~ /\A(?:postgresql|sqlite|mysql|mariadb)\z/ ? 1 : 0;
+}
+
+# Refuses an update that would leave out a row because it contradicts its parent, for
+# a dialect that does not name its rows first. The write reads the same snapshot.
+sub _check_parent_choices {
+    my ( $self, $command ) = @_;
+    my @params;
+    my $where = $self->_compile_write_predicate(
+        Selecto::QueryEnforcement::combine(
+            $command->predicate,
+            $command->scope_predicate,
+            defined( $command->query_enforcement )
+            ? $command->query_enforcement->predicate
+            : undef,
+        ),
+        \@params
+    );
+    my @fits = map { $self->_compile_parent_choice( $command, $_, \@params ) }
+      grep { ref($_) eq 'HASH' && $_->{parents} } _row_guards($command);
+    my $sql = 'SELECT 1 FROM '
+      . $self->_relation_sql( undef, Selecto::Identifier::checked( $command->relation ) )
+      . " WHERE ($where) AND NOT (" . join( ' AND ', @fits ) . ') LIMIT 1';
+    my ($contradicts) = $self->_check_row( 'parent check', $sql, \@params );
+    _guarded_cardinality($command) if $contradicts;
+    return;
+}
+
+# Whether an update assigns a field that the check of its rows reads of a parent in
+# the same table.
+sub _changes_parents {
+    my ( $command, @guards ) = @_;
+    return 0 unless $command->operation eq 'update';
+    my $assigned = $command->assignments;
+    return scalar grep { exists $assigned->{$_} }
+      map {
+        $_->{key},
+          ( map { $_->{tenant_field} } @{ $_->{tenants} } ),
+          ( map { $_->{right} } @{ $_->{conditions} } )
+      }
+      grep { $_->{relation} eq $command->relation }
+      map  { @{ $_->{parents} } }
+      grep { ref($_) eq 'HASH' && $_->{parents} } @guards;
+}
+
+# Refuses such an update when one of the rows, as it is stored now, does not fit.
+sub _check_written_parents {
+    my ( $self, $command, $identities, @guards ) = @_;
+    my $primary = $command->metadata->{__selecto_primary_key};
+    my @keys    = ref($primary) eq 'ARRAY' ? @$primary : ($primary);
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+        'an update of the parents of its own rows cannot assign their key',
+        { relation => $command->relation }
+    ) if grep { exists $command->assignments->{$_} } @keys;
+    my @params;
+    my $where = $self->_compile_write_predicate(
+        _identity_predicate( \@keys, $identities ), \@params );
+    my @fits = map {
+        my $guard = {
+            %$_,
+            parents => [
+                map {
+                    { %$_, conditions => [ map { { %$_, from => 'stored' } } @{ $_->{conditions} } ] }
+                } @{ $_->{parents} }
+            ]
+        };
+        $self->_compile_parent_choice( $command, $guard, \@params )
+    } @guards;
+    my ($fitting) = $self->_check_row( 'parent check',
+        'SELECT COUNT(*) FROM '
+          . $self->_relation_sql( undef, Selecto::Identifier::checked( $command->relation ) )
+          . " WHERE ($where) AND " . join( ' AND ', @fits ),
+        \@params );
+    _guarded_cardinality($command) unless $fitting == @$identities;
+    return;
+}
+
+# Locks the rows that a write with such a check finds, in a statement of its own.
+# A PostgreSQL statement that waits for a row goes on with the other tables as they
+# were before it waited, and the check would not see what the holder of the row
+# changed in them. The write is a new statement and sees it.
+sub _lock_checked_rows {
+    my ( $self, @commands ) = @_;
+    return unless $self->name eq 'postgresql';
+    my @found = grep { defined } map { _checked_row_predicate( $self, $_ ) } @commands;
+    return unless @found;
+    my @params;
+    my $where = $self->_compile_write_predicate(
+        @found == 1 ? $found[0] : Selecto::Expression->any(@found), \@params );
+    $self->_check_row( 'row lock',
+        'SELECT COUNT(*) FROM (SELECT 1 FROM '
+          . $self->_relation_sql( undef, Selecto::Identifier::checked( $commands[0]->relation ) )
+          . " WHERE $where FOR NO KEY UPDATE) AS selecto_locked",
+        \@params );
+    return;
+}
+
+# The stored rows that an update changes or an upsert finds; undef for an insert.
+sub _checked_row_predicate {
+    my ( $self, $command ) = @_;
+    return Selecto::QueryEnforcement::combine(
+        $command->predicate,
+        $command->scope_predicate,
+        defined( $command->query_enforcement )
+        ? $command->query_enforcement->predicate
+        : undef,
+    ) if $command->operation eq 'update';
+    return undef unless $command->operation eq 'upsert';
+    my $values = $self->_insert_candidate( $command->assignments );
+    my @target = @{ $command->metadata->{conflict_target} // [] };
+    return undef if !@target || grep { !defined $values->{$_} } @target;
+    return Selecto::Expression->all(
+        map { Selecto::Expression->eq( $_, $values->{$_} ) } @target );
+}
+
+# The first row of a query that a write runs in its transaction.
+sub _check_row {
+    my ( $self, $what, $sql, $params ) = @_;
+    my @row;
+    my $ok = eval {
+        my $sth = $self->dbh->prepare( $self->_statement_sql($sql) )
+          or die _dbi_error( $self->dbh, "$what preparation failed" );
+        defined( $self->_execute_statement( $sth, $params ) )
+          or die _dbi_error( $sth, "$what failed" );
+        @row = $sth->fetchrow_array;
+        die _dbi_error( $sth, "$what fetch failed" ) if $sth->err;
+        $sth->finish;
+        1;
+    };
+    die $self->normalize_error($@) unless $ok;
+    return @row;
 }
 
 # Whether an update can return the truth of its scope on the row it stored.
@@ -8650,6 +9011,29 @@ sub _with_scope_returning {
           . ( @{ $compiled->{returning} // [] } ? ', ' : ' RETURNING ' )
           . "CASE WHEN ($condition) THEN 1 ELSE 0 END"
     };
+}
+
+# Appends whether the row fits the parents that its fields choose. It follows the
+# scope of the row, which such an update always has (_returns_parent_choice).
+sub _with_choice_returning {
+    my ( $self, $command, $compiled, @guards ) = @_;
+    my @params = @{ $compiled->{params} };
+    my $fits   = join ' AND ',
+      map { $self->_compile_parent_choice( $command, $_, \@params ) } @guards;
+    return {
+        %$compiled,
+        params => \@params,
+        sql    => "$compiled->{sql}, CASE WHEN $fits THEN 1 ELSE 0 END",
+    };
+}
+
+# Whether the statement can return for each row that it fits. In SQLite RETURNING runs
+# while the update does, so there the rows are named and counted first.
+sub _returns_parent_choice {
+    my ( $self, $command ) = @_;
+    return $self->name eq 'postgresql'
+      && $self->_checks_written_rows
+      && _post_image_predicate($command) ? 1 : 0;
 }
 
 sub _post_image_predicate {
@@ -8851,14 +9235,14 @@ sub _bounded_write_command {
     # A predicate selecting at most N distinct primary keys already bounds
     # mutation work without a second query or a check/use interval.
     my $name     = $self->name;
-    my $lockable = $name =~ /\A(?:postgresql|sqlite|mysql|mariadb)\z/;
+    my $lockable = $self->_locks_written_rows;
     if ( defined($identity_bound) && $identity_bound <= $limit ) {
-        return $command unless $options{force};
+        return $command unless $options{force} || $options{by_key};
 
         # An adapter that cannot lock and re-read the rows keeps an identity-
         # bounded update only when it assigns no column its trusted scope
         # reads (the post-image then cannot leave the scope by assignment).
-        if ( !$lockable ) {
+        if ( !$lockable && !$options{by_key} ) {
             my %scoped =
               map { ( $_ => 1 ) }
               Selecto::Expression->field_references(
@@ -8871,7 +9255,7 @@ sub _bounded_write_command {
     }
     Selecto::Error->throw( 'write_capability_missing',
         'adapter cannot safely bound a broad write' )
-      unless $lockable;
+      unless $lockable || $options{by_key} && defined $identity_bound;
     my @params;
     my $where = $self->_compile_write_predicate( $predicate, \@params );
 
@@ -8886,7 +9270,7 @@ sub _bounded_write_command {
     # whatever the key's type or the session's settings (a float or
     # timestamp key rebound as text could miss its row), and stable while
     # the row lock is held.
-    my $by_row = $self->_write_uses_physical_ids;
+    my $by_row = !$options{by_key} && $self->_write_uses_physical_ids;
     my $selected =
       $by_row
       ? 'CAST(tableoid AS pg_catalog.text), CAST(ctid AS pg_catalog.text)'
@@ -8907,14 +9291,15 @@ sub _bounded_write_command {
     }
     my ( $budget, $sth, @identities, $error );
     my $ok = eval {
-        $budget = $self->begin_query_budget( timeout_ms => 5000 );
+        $budget = $self->begin_query_budget( timeout_ms => 5000 )
+          if $lockable;
         $sth    = $self->dbh->prepare( $self->_statement_sql($sql) );
         die _dbi_error( $self->dbh, 'bounded write preparation failed' )
           unless $sth;
         defined( $self->_execute_statement( $sth, \@params ) )
           or die _dbi_error( $sth, 'bounded write selection failed' );
         while ( my @row = $sth->fetchrow_array ) {
-            $budget->check;
+            $budget->check if $budget;
             push @identities, [@row];
             last if @identities > $limit;
         }
@@ -8946,12 +9331,8 @@ sub _bounded_write_command {
     my %by_oid;
     push @{ $by_oid{ $_->[0] } }, $_->[1] for $by_row ? @identities : ();
     my $keys =
-      !@identities
-      ? Selecto::Expression->all(
-        Selecto::Expression->is_null( $keys[0] ),
-        Selecto::Expression->not_null( $keys[0] )
-      )
-      : $by_row ? Selecto::Expression->any(
+      @identities && $by_row
+      ? Selecto::Expression->any(
         map {
             Selecto::Expression->all(
                 Selecto::Expression->eq( 'tableoid', $_ ),
@@ -8959,20 +9340,31 @@ sub _bounded_write_command {
             )
         } sort keys %by_oid
       )
-      : @keys == 1
-      ? Selecto::Expression->in( $keys[0], [ map { $_->[0] } @identities ] )
-      : Selecto::Expression->any(
+      : _identity_predicate( \@keys, \@identities );
+    my $bounded = $command->with_scope_predicate(
+        Selecto::QueryEnforcement::combine( $command->scope_predicate, $keys )
+    );
+    return wantarray ? ( $bounded, \@identities ) : $bounded;
+}
+
+# Holds for the rows with these keys, and for none without any.
+sub _identity_predicate {
+    my ( $keys, $identities ) = @_;
+    my @keys = @$keys;
+    return Selecto::Expression->all(
+        Selecto::Expression->is_null( $keys[0] ),
+        Selecto::Expression->not_null( $keys[0] )
+    ) unless @$identities;
+    return Selecto::Expression->in( $keys[0], [ map { $_->[0] } @$identities ] )
+      if @keys == 1;
+    return Selecto::Expression->any(
         map {
             my $identity = $_;
             Selecto::Expression->all(
                 map { Selecto::Expression->eq( $keys[$_], $identity->[$_] ) }
                   0 .. $#keys )
-        } @identities
-      );
-    my $bounded = $command->with_scope_predicate(
-        Selecto::QueryEnforcement::combine( $command->scope_predicate, $keys )
+        } @$identities
     );
-    return wantarray ? ( $bounded, \@identities ) : $bounded;
 }
 
 sub _write_identity_bound {
@@ -9637,14 +10029,24 @@ sub _compile_upsert_clause {
               . $self->_sql_name($field)
         } @$updates
     );
-    if (my $owners = $self->{_selecto_graph_upsert_owners}) {
-        my $table = $self->_sql_name(Selecto::Identifier::checked($owners->{relation}));
-        $sql .= ' WHERE ' . join(' AND ', map {
-            my $field = $self->_sql_name(Selecto::Identifier::checked($_));
+    my @where = $self->_upsert_conditions($conflict);
+    return @where ? "$sql WHERE " . join( ' AND ', @where ) : $sql;
+}
+
+# What the stored row of a conflict has to meet for the upsert to change it.
+sub _upsert_conditions {
+    my ( $self, $conflict ) = @_;
+    my @where;
+    if ( my $owners = $self->{_selecto_graph_upsert_owners} ) {
+        my $table = $self->_sql_name( Selecto::Identifier::checked( $owners->{relation} ) );
+        push @where, map {
+            my $field = $self->_sql_name( Selecto::Identifier::checked($_) );
             "$table.$field = EXCLUDED.$field"
-        } @{$owners->{fields}}) if @{$owners->{fields}};
+        } @{ $owners->{fields} };
     }
-    return $sql;
+    my $guard = delete $self->{_selecto_conflict_guard};
+    push @where, $guard if defined $guard;
+    return @where;
 }
 
 sub _compile_pagination {

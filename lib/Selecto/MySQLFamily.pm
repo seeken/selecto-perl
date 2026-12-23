@@ -3555,6 +3555,18 @@ sub _foreign_key_exists_sql {
       . $self->quote_identifier('selecto_fk_check') . ')';
 }
 
+# MariaDB has no derived table that names a column outside it, and reads the table
+# that it updates. MySQL is the other way round.
+sub _correlated_exists_sql {
+    my ( $self, $select, $same ) = @_;
+    return $same && $self->name eq 'mysql'
+      ? $self->_foreign_key_exists_sql($select)
+      : "EXISTS ($select)";
+}
+
+# An upsert runs as an insert or an update (_execute_upsert), each with its guards.
+sub _conflict_guards_in_clause { return 0; }
+
 # Upserts never use ON DUPLICATE KEY UPDATE, which resolves on whichever
 # unique key collides first (the primary key before the declared target) and
 # has no WHERE. They are emulated with PostgreSQL ON CONFLICT semantics; see
@@ -3680,13 +3692,22 @@ sub _execute_upsert {
     my %shared = (
         relation           => $command->relation,
         expected_count     => $command->expected_count,
-        metadata           => \%branch_metadata,
-        foreign_key_guards => $command->foreign_key_guards
+        metadata           => \%branch_metadata
     );
+
+    # The parent that a field of the row chooses is that of the new row, or that of
+    # the stored one.
+    my ( @inserted, @updated );
+    for my $guard ( @{ $command->foreign_key_guards } ) {
+        my $stored = delete $guard->{conflict};
+        push @inserted, $guard unless $stored;
+        push @updated,  $guard if $stored || !$guard->{parents};
+    }
     my $insert = Selecto::Write::Command->new(
         %shared,
-        operation   => 'insert',
-        assignments => $assignments
+        operation          => 'insert',
+        assignments        => $assignments,
+        foreign_key_guards => \@inserted
     );
     my $run = sub {
         $self->SUPER::_execute_compiled_write_in_transaction( $_[0],
@@ -3713,9 +3734,10 @@ sub _execute_upsert {
         return 0                       unless @$rows;
         my $update = Selecto::Write::Command->new(
             %shared,
-            operation   => 'update',
-            predicate   => $target,
-            assignments => {
+            operation          => 'update',
+            foreign_key_guards => \@updated,
+            predicate          => $target,
+            assignments        => {
                 map { ( $_ => $assignments->{$_} ) }
                   @{ $metadata->{upsert_update_fields} }
             }

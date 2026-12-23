@@ -416,6 +416,29 @@ sub _identity_bytes_sql { return "encode(CAST($_[1] AS VARCHAR))"; }
 sub _association_identity_exact { return 2; }
 sub _guard_identity_exact       { return 2; }
 
+# DO UPDATE takes no subquery in its WHERE. The inserted row is selected only where
+# the row that it would change fits, which the same statement reads.
+sub _conflict_guards_in_clause { return 0; }
+
+sub _compile_foreign_key_guards {
+    my ( $self, $command, $params ) = @_;
+    my @sql = grep { defined } $self->SUPER::_compile_foreign_key_guards( $command, $params );
+    if ( $command->operation eq 'upsert'
+        && grep { ref($_) eq 'HASH' && $_->{conflict} } @{ $command->foreign_key_guards } )
+    {
+        my $row    = $self->_sql_name('selecto_stored');
+        my $values = $command->assignments;
+        my @found  = map {
+            "$row." . $self->_sql_name( Selecto::Identifier::checked($_) ) . ' = '
+              . $self->_compile_assignment_value( $values->{$_}, $params, 'upsert', 1 );
+        } @{ $command->metadata->{conflict_target} };
+        my $table = $self->_relation_sql( undef, Selecto::Identifier::checked( $command->relation ) );
+        push @sql, "NOT EXISTS (SELECT 1 FROM $table AS $row WHERE " . join( ' AND ', @found )
+          . ' AND NOT (' . $self->_compile_conflict_guards( $command, $row, $params ) . '))';
+    }
+    return @sql ? join( ' AND ', @sql ) : undef;
+}
+
 sub _identity_field_exact {
     my ( $self, $domain, $path ) = @_;
     return 0
@@ -2007,7 +2030,40 @@ sub _handler_unit {
     return $operation->();
 }
 
+# A write inside a transaction that this adapter began (the checks of a graph's
+# rules and its statements are one unit) has no savepoint of its own: it joins
+# that transaction, and once it fails the whole transaction can only be undone.
+sub _own_transaction {
+    my ( $self, $operation, @begun ) = @_;
+    local $self->{_selecto_duckdb_unit} = {};
+    my $unit = $self->{_selecto_duckdb_unit};
+    return $self->SUPER::_own_transaction(
+        sub {
+            my $value = $operation->();
+            die $unit->{failure} if exists $unit->{failure};
+            return $value;
+        },
+        @begun
+    );
+}
+
+sub _managed_transaction {
+    my ( $self, $operation ) = @_;
+    my $unit = $self->{_selecto_duckdb_unit}
+      or return $self->SUPER::_managed_transaction($operation);
+    my $value;
+    return $value if eval { $value = $operation->(); 1 };
+    $unit->{failure} //= $@;
+    die $@;
+}
+
 sub _savepoint_transaction {
+    my ($self) = @_;
+    Selecto::Error->throw(
+        'transaction_unavailable',
+'DuckDB has no savepoints: in external mode a write that reads and checks stored rows first cannot undo its DML',
+        { reason => 'no_savepoints' }
+    ) if ( $self->transaction_mode // '' ) eq 'external';
     Selecto::Error->throw(
         'invalid_adapter',
 'DuckDB has no savepoints; inside an open transaction use transaction_mode external',
@@ -2040,6 +2096,11 @@ rollups keep native C<GROUP BY ROLLUP>), streaming, computed value expressions a
 C<json_text>, and writes with C<RETURNING> and write graphs. Lateral joins,
 JSON and array rowsets, array predicates, full-text search and row locks fail
 closed.
+
+A write graph whose domain bounds a collection (C<min_items>, C<max_items>,
+C<unique_by>) counts the stored rows and writes in one transaction. In external
+mode it is refused before any statement (C<transaction_unavailable>), as is every
+graph of more than one node.
 
 DuckDB has no savepoints. A managed write on a handle with C<AutoCommit> off
 fails with C<invalid_adapter> instead of committing or discarding the host's

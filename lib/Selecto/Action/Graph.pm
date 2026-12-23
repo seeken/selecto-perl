@@ -218,6 +218,18 @@ sub preview {
                 { %{ $command->assignments }, $binding->{field} => $owner } )
               if $command->operation eq 'insert';
         }
+        for my $comparison ( @{ $node->{comparisons} // [] } ) {
+            my $owner = $owners{ $comparison->{from} };
+            if ( exists $owner->{ $comparison->{key} } ) {
+                $command = $command->with_scope_predicate(
+                    Selecto::QueryEnforcement::combine(
+                        $command->scope_predicate,
+                        Selecto::SQL::_graph_comparison( $comparison, $owner->{ $comparison->{key} } )
+                    )
+                );
+            }
+            else { push @bindings, { node => $node->{id}, %$comparison } }
+        }
         my $child =
           $engine->_derive_engine( $contexts->{ $node->{id} }{domain} );
         $owners{ $node->{id} } =
@@ -284,12 +296,19 @@ sub preview {
                         reference_only => 0,
                     }
                 } ( $si .. $end );
-                if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $engine->adapter, \@batch ) ) {
+                my $first = Selecto::PostgreSQL::Merge->new_rows_first( $engine->adapter, \@batch );
+                if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $engine->adapter, $first // \@batch ) ) {
                     push @final_statements, {
                         sql      => $merged->{sql},
                         params   => $merged->{params},
                         strategy => 'merge',
                     };
+                    if ($first) {
+                        my %sent = map { ( $_->{id} => 1 ) } @$first;
+                        splice @statements, $si, $end - $si + 1,
+                          grep { !$sent{ $_->{_node_id} } } @statements[ $si .. $end ];
+                        next;
+                    }
                     $si = $end + 1;
                     next;
                 }

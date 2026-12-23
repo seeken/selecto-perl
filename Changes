@@ -1,6 +1,22 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: where conditions take one key to different tables (a
+      note's parent_id to a customer or to a vendor, by its parent_type), a
+      write has to keep the two in agreement. A note could be stored below a
+      customer with the type of a vendor, and then named the vendor with the
+      same id. It is refused with cardinality_mismatch now, below a parent and
+      in an update or upsert of the type alone. An update that changes the parents
+      in its own table too is compared with the rows as it leaves them, and one
+      that waits for its row with the parents after the wait. See
+      docs/migration.md.
+
+          # note 10 has parent_id 1 and parent_type 'customer'; vendor 1 does
+          # not exist in the tenant
+          update notes set parent_type = 'vendor' where id = 10
+          # before: stored
+          # after:  refused with cardinality_mismatch
+
     - Security, BREAKING: a hidden, internal or redacted mark in the domain's own
       columns withholds that path. It had no effect: the API, the Explorer, the
       components and an ORM preload gave the field.
@@ -45,6 +61,16 @@ Revision history for Selecto
       each connection and table. The MERGE itself notices an index or reference
       that was added later, changes nothing, and the rows are then written in
       order. A table with partitions or children, and a view, take no MERGE.
+
+    - On PostgreSQL 17 and later, the new child rows of a write graph take the
+      keys that the database generates in the order of the graph, also beside
+      updates or deletes. They went in one MERGE with the other changes, in the
+      order of its plan. Two or more such rows go first now, in a MERGE of their
+      own.
+
+          # a graph: insert 'first', update card 1, insert 'second', update card 2
+          # before: 'second' could get id 26 and 'first' id 27
+          # after:  'first' gets id 26 and 'second' id 27
 
     - A new child row that a trigger moves to another tenant is refused with the
       code of the ordered statement, also when it is part of a MERGE.
@@ -108,6 +134,24 @@ Revision history for Selecto
           where => {at => '2026-06-10T12:00:00-06:00'}
           # before: joins the row of 12:00 UTC
           # after:  joins the row of 18:00 UTC
+
+    - A node of a write graph that updates or deletes a stored child takes
+      comparisons: fields of the child that must meet values of its parent beside
+      the parent key. See "WRITE GRAPHS" in Selecto::Write.
+
+          comparisons => [{field => 'parent_type', op => 'eq', from => 'customer',
+                           key => 'note_type'}]
+
+    - DuckDB: a write graph of a domain with min_items, max_items or unique_by on a
+      collection works.
+
+          # boards has max_items 3 for its cards; the board has two
+          $engine->execute_graph($graph)   # one new card
+          # before: query_error (cannot start a transaction within a transaction)
+          # after:  stored; two new cards are refused by the limit
+
+      In external transaction mode such a graph is refused before any statement with
+      transaction_unavailable, not with invalid_adapter.
 
     - DuckDB: a range (gt, gte, lt, lte, between) on a tenant or scope column
       that the domain declares as an integer returns its rows. Before, every

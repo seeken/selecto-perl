@@ -1010,6 +1010,48 @@ numbers its own profiles, say so with `source_scope_key` and `target_scope_key` 
 association; the key is then not compared. For the last, declare the `tenant_field` of the
 relation, or `references.tenant_field => JSON::PP::false` for a table that all tenants share.
 
+## A parent that another field chooses
+
+Breaking in 0.6.0. A domain may take one key to different tables by the conditions of its
+associations: `notes.parent_id` is a customer where `parent_type` is the customer's `kind`,
+and a vendor where it is the vendor's. Writes did not compare the two. Customer 1 and
+vendor 3 exist, vendor 1 does not, and note 10 belongs to customer 1:
+
+| Write | Before | Now |
+| --- | --- | --- |
+| a new note below customer 1, in a graph, a nested write or a sync, with `parent_type` `vendor` | stored | `cardinality_mismatch` |
+| the same with `parent_type` null | stored | `cardinality_mismatch` |
+| the same without a `parent_type`, which the database may fill | stored | stored, not checked |
+| the same with `parent_type` `customer` | stored | stored |
+| update of note 10 to `parent_type` `vendor` | stored | `cardinality_mismatch` |
+| the same for notes 10 and 13, where only 13 fits | both stored | `cardinality_mismatch`, none stored |
+| upsert that changes only the `parent_type` of note 10 to `vendor` | stored | `cardinality_mismatch` |
+| update of another field of a note that does not fit | stored | stored |
+| update of `parent_type` with an expression | stored | stored, not checked |
+
+To move a note to another kind of parent, write `parent_id` and `parent_type` together. That
+needs a declared foreign key for `parent_id` where the tables have tenants, as before.
+
+Where a parent may be a row of the same table, an update that changes notes together with
+their parents is checked against the notes as it leaves them. Such an update cannot change
+the primary key too (`query_rule_not_evaluable`). A graph writes such notes one after the
+other, so put the parent before its children.
+
+On PostgreSQL such an update, or an upsert, locks its rows in a statement of its own before
+it writes them. If another session holds note 10 and changes or deletes its future parent,
+the write waits and then sees that.
+
+Reads do not change. Find the rows that do not fit:
+
+```sql
+SELECT n.id FROM notes n
+ WHERE n.parent_id IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM customers c
+                    WHERE c.id = n.parent_id AND c.tenant_id = n.tenant_id AND c.kind = n.parent_type)
+   AND NOT EXISTS (SELECT 1 FROM vendors v
+                    WHERE v.id = n.parent_id AND v.tenant_id = n.tenant_id AND v.kind = n.parent_type);
+```
+
 ## Checks on a collection count the tenant's children
 
 Breaking in 0.6.0. `max_items`, `min_items`, `unique_by` and data rules on a relationship

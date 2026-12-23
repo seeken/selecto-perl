@@ -1280,7 +1280,13 @@ sub _admit_graph {
                 || "$assignments->{$binding->{field}}" ne "$owner" );
             delete $assignments->{ $binding->{field} };
         }
-        $node->{command} = $normalized->with_assignments($assignments);
+        $normalized = $normalized->with_assignments($assignments);
+
+        # The graph compares the parent's key in the child's own statement. DuckDB
+        # cannot check a row that it has written, so for it the key is no scope too.
+        $normalized = $normalized->with_scope_predicate( $node->{command}->scope_predicate )
+          if @{ $node->{bindings} } && $root->adapter->name eq 'duckdb';
+        $node->{command} = $normalized;
         return $result;
     };
     $walk->( $nodes[0]{id}, undef );

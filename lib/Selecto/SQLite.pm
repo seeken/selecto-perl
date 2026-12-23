@@ -2435,7 +2435,7 @@ sub _execute_compiled_write_in_transaction {
       unless $command->operation eq 'upsert'
       && grep { $columns->{$_} } @{ $command->metadata->{conflict_target} };
 
-    # _compile_upsert_clause compares the tenant here: an upsert that writes no
+    # _upsert_conditions compares the tenant here: an upsert that writes no
     # row met another tenant's, with returning values or without.
     my $result = eval {
         $self->SUPER::_execute_compiled_write_in_transaction( $command, @rest );
@@ -2482,20 +2482,15 @@ sub _compile_write_predicate {
 
 # A unique index on a NOCASE or RTRIM column also finds the row of another
 # tenant, which the upsert must not update.
-sub _compile_upsert_clause {
-    my ( $self, $conflict, $updates ) = @_;
-    my $sql     = $self->SUPER::_compile_upsert_clause( $conflict, $updates );
+sub _upsert_conditions {
+    my ( $self, $conflict ) = @_;
     my $columns = $self->{_selecto_identity_columns} // {};
     my @same    = map {
         my $field = $self->_sql_name($_);
         $self->_identity_equal_sql( "$self->{_selecto_upsert_table}.$field",
             "EXCLUDED.$field", $columns->{$_} )
     } grep { $columns->{$_} } @$conflict;
-    return $sql unless @same;
-    my $owners = $self->{_selecto_graph_upsert_owners};
-    return join ' ', $sql,
-      ( $owners && @{ $owners->{fields} } ? 'AND' : 'WHERE' ),
-      join( ' AND ', @same );
+    return ( $self->SUPER::_upsert_conditions($conflict), @same );
 }
 
 package Selecto::SQLite::Stream;

@@ -347,6 +347,8 @@ t/tenant_required_writes.t
 t/graph_child_two_tenants.t
 t/graph_reference_revision.t
 t/graph_merge_parity_live.t
+t/graph_merge_key_order.t
+t/graph_comparisons.t
 t/bounded_write.t
 t/security_sql_boundaries.t
 docs/security-boundaries.md
@@ -457,6 +459,11 @@ t/write_policy_bounds.t
 t/sqlite_write_policy_owned_cleanup.integration.t
 lib/Selecto/QueryBinding.pm
 lib/Selecto/PathAliases.pm
+t/parent_type_cases.t
+t/parent_type_choice.t
+t/parent_type_order.t
+t/lib/TestParentType.pm
+t/fixtures/parent_type_cases.json
 t/path_aliases.t
 t/fixtures/path_aliases.json
 t/sqlite_query_members_composition.t
@@ -742,6 +749,7 @@ t/json_nested_predicates_live.t
 docs/query-features.md
 t/pg_rule_lock_timeout.t
 t/duckdb_identity_range_binds.t
+t/duckdb_graph_bounds.t
 t/association_instant_pins.t
 t/compound_key_association.t
 t/text_search_refusals.t

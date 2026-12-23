@@ -12,6 +12,7 @@ use constant ROW_ID_COL => '__selecto_row_id';
 use constant OP_COL     => '__selecto_op';
 use constant ACTION_COL => '__selecto_action';
 use constant CHECK_COL  => '__selecto_check';
+use constant CHOICE_COL => '__selecto_choice';
 use constant SCOPE_COL  => '__selecto_in_scope';
 
 # The declared types a run may carry, by the kind of value they hold. Values are
@@ -288,8 +289,29 @@ sub _depends_on_order {
     return 0;
 }
 
+# The new rows of a run, where they go first, in a MERGE of their own. Beside
+# changes of stored rows a MERGE inserts in the order of the planner's join, and
+# the rows would take the keys that the database generates in that order. One new
+# row, and rows that bring their keys, have no order to keep.
+sub new_rows_first {
+    my ( $class, $adapter, $nodes ) = @_;
+    my @new = grep { $_->{command}->operation eq 'insert' } @$nodes;
+    return undef if @new < 2 || @new == @$nodes;
+    my @generated = grep {
+        my $command     = $_->{command};
+        my $assignments = $command->assignments;
+        my $primary     = $command->metadata->{__selecto_primary_key};
+        !defined($primary)
+          || grep { !exists $assignments->{$_} } ref($primary) eq 'ARRAY' ? @$primary : $primary;
+    } @new;
+    return undef if @generated < 2;
+    return $class->compile_run( $adapter, $nodes, independent => 1 ) ? \@new : undef;
+}
+
+# With independent it only answers whether one MERGE could take the rows, that is
+# whether none of them depends on another.
 sub compile_run {
-    my ( $class, $adapter, $prepared_nodes ) = @_;
+    my ( $class, $adapter, $prepared_nodes, %options ) = @_;
     return undef unless ref($prepared_nodes) eq 'ARRAY' && @$prepared_nodes >= 2;
     return undef unless $class->server_major($adapter) >= 17;
 
@@ -300,7 +322,7 @@ sub compile_run {
     my ( $match_set, $insert_set );
     my ( %update_set, %returning_set, %field_types, %expected_actions );
     my %row_returning;
-    my ( @row_preds, @row_assigns, @row_checks );
+    my ( @row_preds, @row_assigns, @row_checks, @row_choices );
 
     for my $i ( 0 .. $#$prepared_nodes ) {
         my $entry = $prepared_nodes->[$i];
@@ -312,9 +334,15 @@ sub compile_run {
         return undef if ( $cmd->expected_count // 0 ) != 1;
         return undef if $cmd->query_enforcement;
 
-        # A reference guard is part of the row's own statement; MERGE has no
-        # form for it here.
-        return undef if @{ $cmd->foreign_key_guards // [] };
+        # A reference guard is part of the row's own statement. MERGE has a form
+        # for the one of a parent that a field of the row chooses, unless it may
+        # be a row of the same run.
+        my @guards = @{ $cmd->foreign_key_guards // [] };
+        return undef
+          if grep { !$_->{parents} || $_->{conflict} || $_->{generated} } @guards;
+        return undef
+          if grep { $_->{relation} eq $relation } map { @{ $_->{parents} } } @guards;
+        $row_choices[$i] = \@guards if @guards;
         return undef if defined( $meta->{row_revision} ) || $meta->{__selecto_row_revision};
 
         if ( ref( $meta->{__selecto_insert_types} ) eq 'HASH' ) {
@@ -453,6 +481,7 @@ sub compile_run {
     my $facts = _table_facts( $adapter, $relation, \@data_fields );
     return undef unless $facts && $facts->{plain};
     return undef if _depends_on_order( $prepared_nodes, \@row_assigns, $match_set, $facts );
+    return 1 if $options{independent};
 
     # What the database stored, after its triggers and the types of its columns,
     # is compared with the scope that the row was written under. Rows with
@@ -465,8 +494,25 @@ sub compile_run {
     for my $n ( 0 .. $#checks ) { $check_of{$_} = $n for @{ $checks{ $checks[$n] } } }
     my $chooses_check = @checks > 1;
 
+    # The rows of one operation mostly have the same guards; if not, each says which.
+    my ( @choices, %choice_of, %same );
+    my $text = sub { Cpanel::JSON::XS->new->canonical->allow_nonref->encode( $_[0] ) };
+    for my $i ( 0 .. $#$prepared_nodes ) {
+        my $guards = $row_choices[$i] // [];
+        my $op     = $prepared_nodes->[$i]{command}->operation;
+        my $n      = $same{ $text->( [ $op, $guards ] ) } //= do {
+            push @choices, { op => $op, guards => $guards, row => $i };
+            $#choices;
+        };
+        $choice_of{$i} = $n;
+    }
+    my %choices_of_op;
+    $choices_of_op{ $_->{op} }++ for @choices;
+    my $chooses_choice = @row_choices && grep { $_ > 1 } values %choices_of_op;
+
     my @source_cols = (
         ROW_ID_COL, OP_COL, ( $chooses_check ? CHECK_COL : () ),
+        ( $chooses_choice ? CHOICE_COL : () ),
         @data_fields, map { "__set_$_" } @update_fields
     );
     my @params;
@@ -499,7 +545,8 @@ sub compile_run {
         my @cells = (
             $bind->( $entry->{id}, 'TEXT' ),
             $bind->( $op,          'TEXT' ),
-            ( $chooses_check ? $bind->( $check_of{$i}, 'INTEGER' ) : () ),
+            ( $chooses_check  ? $bind->( $check_of{$i},  'INTEGER' ) : () ),
+            ( $chooses_choice ? $bind->( $choice_of{$i}, 'INTEGER' ) : () ),
         );
         for my $f (@data_fields) {
             my $val;
@@ -533,6 +580,30 @@ sub compile_run {
       )
       : 'FALSE';
 
+    # A row that does not fit its parent gets no action, and its absence from the
+    # result refuses the run, as a guard in a statement of its own.
+    my $fits = sub {
+        my ($op) = @_;
+        return '' unless @row_choices;
+        my ( @when, $any );
+        for my $n ( grep { $choices[$_]{op} eq $op } 0 .. $#choices ) {
+            my $choice = $choices[$n];
+            my $row    = $op eq 'update' ? 'target' : 'source';
+            my @sql    = map {
+                $adapter->_parent_choice_sql(
+                    $prepared_nodes->[ $choice->{row} ]{command},
+                    $_, $row, "$row." . $adapter->_sql_name( $_->{field} ),
+                    \@params, sub { 'source.' . $adapter->_sql_name( $_[0] ) } );
+            } @{ $choice->{guards} };
+            $any = 1 if @sql;
+            push @when, [ $n, @sql ? join( ' AND ', @sql ) : 'TRUE' ];
+        }
+        return '' unless $any;
+        return " AND $when[0][1]" if @when == 1;
+        return ' AND CASE source.' . _quote_ident(CHOICE_COL)
+          . join( '', map { " WHEN $_->[0] THEN $_->[1]" } @when ) . ' END';
+    };
+
     my @clauses;
     if ($has_del) {
         push @clauses, "WHEN MATCHED AND source.$q_op = 'delete' THEN DELETE";
@@ -543,12 +614,12 @@ sub compile_run {
             my $qs = _quote_ident("__set_$_");
             "$q = CASE WHEN source.$qs THEN source.$q ELSE target.$q END";
         } @update_fields;
-        push @clauses, "WHEN MATCHED AND source.$q_op = 'update' THEN UPDATE SET " . join( ', ', @sets );
+        push @clauses, "WHEN MATCHED AND source.$q_op = 'update'" . $fits->('update') . ' THEN UPDATE SET ' . join( ', ', @sets );
     }
     if ($has_ins) {
         my $cols = join( ', ', map { _quote_ident($_) } @insert_fields );
         my $vals = join( ', ', map { 'source.' . _quote_ident($_) } @insert_fields );
-        push @clauses, "WHEN NOT MATCHED AND source.$q_op = 'insert' THEN INSERT ($cols) VALUES ($vals)";
+        push @clauses, "WHEN NOT MATCHED AND source.$q_op = 'insert'" . $fits->('insert') . " THEN INSERT ($cols) VALUES ($vals)";
     }
 
     my @conditions = map {
@@ -606,6 +677,9 @@ sub execute_run {
     Selecto::Error->throw( 'invalid_connection', 'PostgreSQL MERGE requires an active dbh' )
       unless $dbh;
 
+    # The rows that are checked against their parents are locked first.
+    $adapter->_lock_checked_rows( map { $_->{command} } @$prepared_nodes )
+      if grep { @{ $_->{command}->foreign_key_guards // [] } } @$prepared_nodes;
     my $sth = $dbh->prepare( $compiled->{sql} );
     $sth->execute( @{ $compiled->{params} } );
     my $rows = $sth->fetchall_arrayref( {} );

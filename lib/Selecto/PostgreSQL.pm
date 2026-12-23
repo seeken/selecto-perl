@@ -777,51 +777,14 @@ sub insert_admission_storage {
     my $table = $self->_sql_name(
         Selecto::Identifier::checked( $command->relation ) );
 
-    # Storage typing needs only the target oid. TA005's transforming
-    # BEFORE INSERT trigger is classified only if RETURNING fails its guard.
-    my $relation = $dbh->selectrow_hashref(
-        q{
-        SELECT CAST(pg_catalog.to_regclass(CAST(? AS pg_catalog.text)) AS pg_catalog.oid) AS oid
-    }, undef, $table
-    );
-    $fail->() unless $relation && defined( $relation->{oid} );
-
-    # Each column's type, and its base type through any domain chain (a
-    # cast to the domain enforces its CHECK constraints, as PostgreSQL does
-    # natively), with whether that base is the citext extension's own type
-    # (a member of the citext extension in the extension's own schema).
-    my $rows = $dbh->selectall_arrayref(
-        q{
-        WITH RECURSIVE b(att, oid, depth) AS (
-          SELECT a.attname, a.atttypid, 0 FROM pg_catalog.pg_attribute a
-          WHERE a.attrelid OPERATOR(pg_catalog.=) CAST(? AS pg_catalog.oid) AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
-          UNION ALL
-          SELECT b.att, t.typbasetype, b.depth OPERATOR(pg_catalog.+) 1 FROM b JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) b.oid
-          WHERE t.typtype OPERATOR(pg_catalog.=) 'd' AND b.depth OPERATOR(pg_catalog.<) 16)
-        SELECT a.attname, t.typname, n.nspname AS type_schema, CAST(t.typtype AS pg_catalog.text) AS typtype,
-          pg_catalog.format_type(a.atttypid,a.atttypmod) AS declaration,
-          a.attgenerated, col.collname, cn.nspname AS collation_schema,
-          bt.typname AS base_name, bn.nspname AS base_schema, CAST(bt.typtype AS pg_catalog.text) AS base_typtype,
-          pg_catalog.format_type(bt.oid, CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd' THEN t.typtypmod ELSE a.atttypmod END) AS base_declaration,
-          CAST(EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid OPERATOR(pg_catalog.=) d.refobjid
-            WHERE d.classid OPERATOR(pg_catalog.=) CAST('pg_catalog.pg_type' AS pg_catalog.regclass) AND d.objid OPERATOR(pg_catalog.=) bt.oid
-              AND d.deptype OPERATOR(pg_catalog.=) 'e' AND e.extname OPERATOR(pg_catalog.=) CAST('citext' AS pg_catalog.name)
-              AND e.extnamespace OPERATOR(pg_catalog.=) bt.typnamespace) AS pg_catalog.int4) AS base_citext
-        FROM pg_catalog.pg_attribute a
-        JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) a.atttypid
-        JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) t.typnamespace
-        JOIN b ON b.att OPERATOR(pg_catalog.=) a.attname
-        JOIN pg_catalog.pg_type bt ON bt.oid OPERATOR(pg_catalog.=) b.oid AND bt.typtype OPERATOR(pg_catalog.<>) 'd'
-        JOIN pg_catalog.pg_namespace bn ON bn.oid OPERATOR(pg_catalog.=) bt.typnamespace
-        LEFT JOIN pg_catalog.pg_collation col ON col.oid OPERATOR(pg_catalog.=) a.attcollation
-        LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid OPERATOR(pg_catalog.=) col.collnamespace
-        WHERE a.attrelid OPERATOR(pg_catalog.=) CAST(? AS pg_catalog.oid) AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
-    }, { Slice => {} }, $relation->{oid}, $relation->{oid}
-    );
-    my %columns = map { $_->{attname} => $_ } @$rows;
+    # A graph reads each table's columns once (Selecto::SQL::execute_graph_unsafe).
+    my $read    = $self->{_selecto_insert_storage};
+    my $columns = $read && $read->{$table};
+    $columns //= $self->_insert_admission_columns( $table, $fail );
+    $read->{$table} = $columns if $read;
     my %storage;
     for my $field ( keys %$types ) {
-        my $column = $columns{$field};
+        my $column = $columns->{$field};
         $fail->() unless $column && !$column->{attgenerated};
         my $domain = $column->{typtype} eq 'd';
 
@@ -902,6 +865,54 @@ sub insert_admission_storage {
         };
     }
     return \%storage;
+}
+
+sub _insert_admission_columns {
+    my ( $self, $table, $fail ) = @_;
+    my $dbh = $self->dbh;
+
+    # Storage typing needs only the target oid. TA005's transforming
+    # BEFORE INSERT trigger is classified only if RETURNING fails its guard.
+    my $relation = $dbh->selectrow_hashref(
+        q{
+        SELECT CAST(pg_catalog.to_regclass(CAST(? AS pg_catalog.text)) AS pg_catalog.oid) AS oid
+    }, undef, $table
+    );
+    $fail->() unless $relation && defined( $relation->{oid} );
+
+    # Each column's type, and its base type through any domain chain (a
+    # cast to the domain enforces its CHECK constraints, as PostgreSQL does
+    # natively), with whether that base is the citext extension's own type
+    # (a member of the citext extension in the extension's own schema).
+    my $rows = $dbh->selectall_arrayref(
+        q{
+        WITH RECURSIVE b(att, oid, depth) AS (
+          SELECT a.attname, a.atttypid, 0 FROM pg_catalog.pg_attribute a
+          WHERE a.attrelid OPERATOR(pg_catalog.=) CAST(? AS pg_catalog.oid) AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
+          UNION ALL
+          SELECT b.att, t.typbasetype, b.depth OPERATOR(pg_catalog.+) 1 FROM b JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) b.oid
+          WHERE t.typtype OPERATOR(pg_catalog.=) 'd' AND b.depth OPERATOR(pg_catalog.<) 16)
+        SELECT a.attname, t.typname, n.nspname AS type_schema, CAST(t.typtype AS pg_catalog.text) AS typtype,
+          pg_catalog.format_type(a.atttypid,a.atttypmod) AS declaration,
+          a.attgenerated, col.collname, cn.nspname AS collation_schema,
+          bt.typname AS base_name, bn.nspname AS base_schema, CAST(bt.typtype AS pg_catalog.text) AS base_typtype,
+          pg_catalog.format_type(bt.oid, CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd' THEN t.typtypmod ELSE a.atttypmod END) AS base_declaration,
+          CAST(EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid OPERATOR(pg_catalog.=) d.refobjid
+            WHERE d.classid OPERATOR(pg_catalog.=) CAST('pg_catalog.pg_type' AS pg_catalog.regclass) AND d.objid OPERATOR(pg_catalog.=) bt.oid
+              AND d.deptype OPERATOR(pg_catalog.=) 'e' AND e.extname OPERATOR(pg_catalog.=) CAST('citext' AS pg_catalog.name)
+              AND e.extnamespace OPERATOR(pg_catalog.=) bt.typnamespace) AS pg_catalog.int4) AS base_citext
+        FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) a.atttypid
+        JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) t.typnamespace
+        JOIN b ON b.att OPERATOR(pg_catalog.=) a.attname
+        JOIN pg_catalog.pg_type bt ON bt.oid OPERATOR(pg_catalog.=) b.oid AND bt.typtype OPERATOR(pg_catalog.<>) 'd'
+        JOIN pg_catalog.pg_namespace bn ON bn.oid OPERATOR(pg_catalog.=) bt.typnamespace
+        LEFT JOIN pg_catalog.pg_collation col ON col.oid OPERATOR(pg_catalog.=) a.attcollation
+        LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid OPERATOR(pg_catalog.=) col.collnamespace
+        WHERE a.attrelid OPERATOR(pg_catalog.=) CAST(? AS pg_catalog.oid) AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
+    }, { Slice => {} }, $relation->{oid}, $relation->{oid}
+    );
+    return { map { $_->{attname} => $_ } @$rows };
 }
 
 sub normalize_error {

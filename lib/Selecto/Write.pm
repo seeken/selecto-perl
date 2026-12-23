@@ -252,6 +252,7 @@ sub new {
 
     my ( %seen, %required_returning, %required_returning_seen,
         %public_returning );
+    my %compared;
     my @normalized;
     for my $index ( 0 .. $#$nodes ) {
         my $node_spec = $nodes->[$index];
@@ -336,6 +337,15 @@ sub new {
                 )
             };
         } @$bindings;
+        my $comparisons =
+          _comparisons( $id, $node_spec, \@normalized_bindings );
+        for (@$comparisons) {
+            my ( $from, $key ) = @{$_}{qw(from key)};
+            next if $required_returning_seen{$from}{$key}++;
+            push @{ $required_returning{$from} }, $key;
+            $compared{$from}{$key} = 1;
+        }
+        delete $compared{ $_->{from} }{ $_->{key} } for @normalized_bindings;
         my $original_returning = $node_spec->{command}->metadata;
         $public_returning{$id} =
           exists( $original_returning->{returning} )
@@ -348,6 +358,7 @@ sub new {
             command        => $node_spec->{command},
             bindings       => \@normalized_bindings,
             reference_only => $reference ? 1 : 0,
+            ( @$comparisons ? ( comparisons => $comparisons ) : () ),
           };
     }
 
@@ -422,10 +433,48 @@ sub new {
     my $self = bless {
         nodes      => \@normalized,
         owned_sets => \@sets,
-        metadata   => $metadata
+        metadata   => $metadata,
+        _compared  => \%compared
     }, $class;
     $PUBLIC_RETURNING{$self} = \%public_returning;
     return $self;
+}
+
+# What a stored child must meet beside its parent key: its field compared with a
+# value of a parent that the node binds to.
+sub _comparisons {
+    my ( $id, $node, $bindings ) = @_;
+    my $comparisons = $node->{comparisons} // [];
+    my $refuse      = sub {
+        Selecto::Error->throw( 'invalid_write_graph',
+            "graph node $id comparisons $_[0]" );
+    };
+    $refuse->('must be an array') unless ref($comparisons) eq 'ARRAY';
+    return [] unless @$comparisons;
+    $refuse->('are for a child that is updated or deleted')
+      unless $node->{command}->operation =~ /\A(?:update|delete)\z/;
+    my %parent = map { ( $_->{from} => 1 ) } @$bindings;
+    return [
+        map {
+            my $entry = $_;
+            $refuse->('take only field, op, from, key and open')
+              if ref($entry) ne 'HASH'
+              || grep { !/\A(?:field|op|from|key|open)\z/ } keys %$entry;
+            my ( $field, $op, $from, $key ) = map { $_ // '' } @{$entry}{qw(field op from key)};
+            $refuse->('require a field and a key that are identifiers')
+              if grep { ref || !/\A[A-Za-z_][A-Za-z0-9_]*\z/ } $field, $key;
+            $refuse->('require an op of eq, ne, lt, lte, gt or gte')
+              if ref($op) || $op !~ /\A(?:eq|ne|lte?|gte?)\z/;
+            $refuse->('compare with a parent that the node binds to')
+              if ref($from) || !$parent{$from};
+            my $open = $entry->{open} // 0;
+            $refuse->('take open as a boolean, with lt, lte, gt or gte')
+              if ( ref($open) && !JSON::PP::is_bool($open) )
+              || "$open" !~ /\A[01]\z/
+              || $open && $op =~ /\A(?:eq|ne)\z/;
+            { field => $field, op => $op, from => $from, key => $key, ( $open ? ( open => 1 ) : () ) };
+        } @$comparisons
+    ];
 }
 
 sub public_returning {
@@ -481,6 +530,11 @@ sub nodes {
                         { %$_ }
                     } @{ $_->{bindings} }
                 ],
+                (
+                    $_->{comparisons}
+                    ? ( comparisons => [ map { {%$_} } @{ $_->{comparisons} } ] )
+                    : ()
+                ),
             }
         } @{ $_[0]->{nodes} }
     ];
@@ -706,6 +760,23 @@ receive the parent key as a C<WHERE> condition, never as an assignment; an
 upsert child's C<conflict_target> must include the parent key. Graph
 execution requires the adapter's C<write_graph> capability (PostgreSQL,
 DuckDB, and SQLite 3.35 or newer).
+
+A stored child, one that is updated, deleted or a C<reference_only> anchor, may
+have to meet more than its parent key. C<comparisons> compares its fields with
+values of a parent that it binds to:
+
+  {id => 'note', command => $update_note,
+   bindings    => [{field => 'parent_id', from => 'customer', key => 'id'}],
+   comparisons => [{field => 'kind', op => 'eq', from => 'customer', key => 'note_kind'}]},
+
+C<op> is C<eq>, C<ne>, C<lt>, C<lte>, C<gt> or C<gte>, read from the child to the
+parent; C<< open => 1 >> lets an ordering also take a child whose field is NULL. A
+NULL of the parent meets no comparison. The comparison is part of the child's
+own statement, and the graph holds the parent's row, so what another session
+changes meanwhile counts. A child that does not meet it is refused as one that is
+not there. If the graph changes the parent's field, the new value counts. Both
+fields must be stored fields of their domains, and a value that is read from the
+parent only for this is not in the result.
 
 C<Selecto::Write::Graph::Result> has C<root> and C<nodes> (a hash of node id
 to L</Selecto::Write::Result>).

@@ -2301,18 +2301,18 @@ sub _governed_write {
     );
 
     # Set on every governed command, replacing any a caller supplied.
-    $command = $command->with_foreign_key_guards(
-        _foreign_key_guards(
-            _domain_references( $self->{domain} ),  $command,
-            $self->_reference_tenant_sets(
-                $self->_trusted_tenant_sets($required), $required
-            ),
-            $self->_reference_limit(
-                Selecto::QueryEnforcement::combine( $required, _command_limit($command) )
-            ),
-            %details,
-        )
+    my $guards = _foreign_key_guards(
+        _domain_references( $self->{domain} ),  $command,
+        $self->_reference_tenant_sets(
+            $self->_trusted_tenant_sets($required), $required
+        ),
+        $self->_reference_limit(
+            Selecto::QueryEnforcement::combine( $required, _command_limit($command) )
+        ),
+        %details,
     );
+    $self->_require_parent_choices( $guards, %details );
+    $command = $command->with_foreign_key_guards($guards);
     require Selecto::RowRevision;
     $command = Selecto::RowRevision->govern(
         $command,
@@ -3613,7 +3613,7 @@ sub _build_domain_references {
       ref( $contract->{schemas} ) eq 'HASH' ? $contract->{schemas} : {};
     my $associations = $domain->associations;
     my $scope        = $domain->write_tenant_scope;
-    return {
+    return _with_parent_choices( {
         table        => $domain->table,
         primary_key  => $domain->primary_key,
         tenant_field => $scope ? $scope->{field} : $domain->tenant_field,
@@ -3659,10 +3659,11 @@ sub _build_domain_references {
                     ? $target->{tenant_field}
                     : undef,
                     target_primary_key => $association->target_primary_key,
+                    conditions         => $association->conditions,
                 }
             } sort keys %$associations
         ],
-    };
+    } );
 }
 
 # The same description from a raw contract, for a graph child's nested domain.
@@ -3677,7 +3678,7 @@ sub _contract_references {
         tenant_field => $source->{tenant_field} );
     my $associations =
       ref( $source->{associations} ) eq 'HASH' ? $source->{associations} : {};
-    return {
+    return _with_parent_choices( {
         table        => $source->{source_table} // $table,
         primary_key  => $source->{primary_key}  // 'id',
         tenant_field => $scope ? $scope->{field} : $source->{tenant_field},
@@ -3728,11 +3729,46 @@ sub _contract_references {
                     target_primary_key => ref($target) eq 'HASH'
                     ? $target->{primary_key}
                     : undef,
+                    conditions => $spec->{conditions},
                   }
                   : ()
             } sort keys %$associations
         ],
-    };
+    } );
+}
+
+# Adds parent_choices to a references description: the keys that conditions take
+# to different tables, as with a note that belongs to a customer or to a vendor
+# by its type, each with the to-one associations between it and the primary key
+# of their target. A key that leads to one table is no choice, whatever its
+# conditions, and a where reads no field of the row.
+sub _with_parent_choices {
+    my ($references) = @_;
+    my @associations = @{ $references->{associations} };
+    my %chosen =
+      map  { ( $_->{owner_key} => 1 ) }
+      grep { defined( $_->{owner_key} ) && @{ $_->{conditions} // [] } }
+      @associations;
+    my @choices;
+    for my $field ( sort keys %chosen ) {
+        my @parents = grep {
+            ( $_->{owner_key} // '' ) eq $field
+              && $_->{cardinality} eq 'one'
+              && !$_->{through}
+              && !$_->{static}
+              && defined( $_->{table} )
+              && !Selecto::Write::Context::_filtered_lookup(
+                1,
+                $_->{related_key} // $_->{target_primary_key} // 'id',
+                @{$_}{qw(target_primary_key target_tenant_field)}
+              )
+        } @associations;
+        my %tables = map { ( $_->{table} => 1 ) } @parents;
+        push @choices, { field => $field, parents => \@parents }
+          if keys(%tables) > 1 && grep { @{ $_->{conditions} // [] } } @parents;
+    }
+    $references->{parent_choices} = \@choices;
+    return $references;
 }
 
 # The root's tenant columns: source.tenant_field and writes.scope.tenant.field.
@@ -3832,9 +3868,11 @@ sub _schema_tenancy {
 # that its value comes from. That row is one the same graph has just held to its
 # limits; the field's references to other tables are guarded, by a guard marked
 # "bound" whose value the graph sets later (Selecto::SQL::_with_bound_guards).
+# "below" names them for an update too, which finds its rows by them.
 sub _foreign_key_guards {
     my ( $references, $command, $sets, $limit, %details ) = @_;
     my $sources = delete( $details{sources} ) // {};
+    my $below   = delete( $details{below} )   // {};
     _assert_reference_agreement( $references, undef, %details );
     return [] if $command->operation eq 'delete';
 
@@ -3960,6 +3998,78 @@ sub _foreign_key_guards {
           && !( $own_source{ $_->{field} }
             && ( $_->{association} // {} )->{conditional} )
     } @candidates;
+
+    # Without a trusted tenant only a limit of the host on one of the
+    # tenant columns holds the referenced row.
+    my $bounded = sub {
+        my ($tenant_field) = @_;
+        return $tenants || grep { defined $limit->( undef, $_ ) } $tenant_field,
+          $columns ? keys %$columns : ();
+    };
+
+    # Each guarded column of the referenced row and the set it must lie
+    # in: the one trusted set, or on a two-column root the set of the root
+    # column it pairs with. A column whose root column no
+    # set bounds is left unguarded; a reference none can confine fails.
+    my $held = sub {
+        my ($candidate) = @_;
+        my ( $kind, $tenant_field ) = @{ $candidate->{tenancy} };
+        my %where =
+          ( field => $candidate->{field}, relation => $relation, %details );
+
+        # Scope keys on a tenant column of the writing domain.
+        my $association = $candidate->{association} // {};
+        my $authored    = $association->{authored_scope} && grep {
+            $_ eq ( $association->{source_scope_key} // '' )
+        } @{ $references->{root_tenant_fields} // [] };
+        my @conditions =
+            $kind ne 'tenant' ? ()
+          : !$columns ? (
+            map { defined( $_->[1] ) ? $_ : () } [
+                $tenant_field,
+                $limit->( $tenants, $tenant_field, $candidate->{tenancy}[2], $authored )
+            ]
+          )
+          : map {
+            my $set = $limit->( $columns->{ $_->[1] }, @$_, $authored );
+            $set ? ( [ $_->[0], $set ] ) : ()
+          } _tenant_pairs( $references, $candidate, [ sort keys %$columns ],
+            %where );
+        Selecto::Error->throw(
+            'missing_tenant_scope',
+'no trusted tenant set bounds the root tenant column this reference pairs with',
+            {
+                %where,
+                referenced   => $candidate->{relation},
+                tenant_field => $tenant_field
+            },
+        ) if $kind eq 'tenant' && !@conditions;
+        Selecto::Error->throw(
+            'missing_tenant_scope',
+            'the tenants that this reference may name cannot be told from the'
+              . " domain's conditions: limit its tenant column with eq or in",
+            {
+                %where,
+                referenced   => $candidate->{relation},
+                tenant_field => $tenant_field
+            },
+        ) if grep { !@{ $_->[1] } } @conditions;
+        return @conditions;
+    };
+
+    # One of them as a guard names it, with the referenced column's declared
+    # type, when every declaration of it agrees; adapters compare an undeclared
+    # or text column exactly.
+    my $within = sub {
+        my ( $candidate, $condition ) = @_;
+        my $type = _agreed_type( $references, $candidate->{relation},
+            $condition->[0] );
+        return {
+            tenant_field => $condition->[0],
+            tenants      => [ @{ $condition->[1] } ],
+            ( defined($type) ? ( tenant_type => $type ) : () )
+        };
+    };
     my ( %seen, @guards );
     for my $candidate (@candidates) {
         $work->consume_count( 'max_expression_nodes', 1,
@@ -4026,11 +4136,7 @@ sub _foreign_key_guards {
                 },
             ) if $candidate->{declared};
 
-            # Without a trusted tenant only a limit of the host on one of the
-            # tenant columns holds the referenced row.
-            next
-              unless grep { defined $limit->( undef, $_ ) } $tenant_field,
-              $columns ? keys %$columns : ();
+            next unless $bounded->($tenant_field);
         }
 
         # The value is to be checked, so every association on its field must
@@ -4042,63 +4148,12 @@ sub _foreign_key_guards {
             \%where, )
           if ref($value);
 
-        # Each guarded column of the referenced row and the set it must lie
-        # in: the one trusted set, or on a two-column root the set of the root
-        # column it pairs with. A column whose root column no
-        # set bounds is left unguarded; a reference none can confine fails.
-
-        # Scope keys on a tenant column of the writing domain.
-        my $association = $candidate->{association} // {};
-        my $authored    = $association->{authored_scope} && grep {
-            $_ eq ( $association->{source_scope_key} // '' )
-        } @{ $references->{root_tenant_fields} // [] };
-        my @conditions =
-            $kind ne 'tenant' ? ()
-          : !$columns ? (
-            map { defined( $_->[1] ) ? $_ : () } [
-                $tenant_field,
-                $limit->( $tenants, $tenant_field, $candidate->{tenancy}[2], $authored )
-            ]
-          )
-          : map {
-            my $set = $limit->( $columns->{ $_->[1] }, @$_, $authored );
-            $set ? ( [ $_->[0], $set ] ) : ()
-          } _tenant_pairs( $references, $candidate, [ sort keys %$columns ],
-            %where );
-        Selecto::Error->throw(
-            'missing_tenant_scope',
-'no trusted tenant set bounds the root tenant column this reference pairs with',
-            {
-                %where,
-                referenced   => $candidate->{relation},
-                tenant_field => $tenant_field
-            },
-        ) if $kind eq 'tenant' && !@conditions;
-        Selecto::Error->throw(
-            'missing_tenant_scope',
-            'the tenants that this reference may name cannot be told from the'
-              . " domain's conditions: limit its tenant column with eq or in",
-            {
-                %where,
-                referenced   => $candidate->{relation},
-                tenant_field => $tenant_field
-            },
-        ) if grep { !@{ $_->[1] } } @conditions;
+        my @conditions = $held->($candidate);
         my $key = join "\0", @{$candidate}{qw(field relation target_field)},
           $candidate->{outside} // 0, map { $_->[0] } @conditions;
         next if $seen{$key}++;
         my ( $first, @more ) = @conditions;
 
-        # The referenced column's declared type, when every declaration of it
-        # agrees; adapters compare an undeclared or text column exactly.
-        my $type_of = sub {
-            my %types =
-              map { ( lc($_) => 1 ) }
-              _referenced_column_types( $references, $candidate->{relation},
-                $_[0] );
-            return
-              keys(%types) == 1 ? ( tenant_type => ( keys %types )[0] ) : ();
-        };
         my $guard = {
             field        => $candidate->{field},
             relation     => $candidate->{relation},
@@ -4107,35 +4162,183 @@ sub _foreign_key_guards {
             ( $candidate->{outside} ? ( outside   => 1 ) : () ),
             ( $generated            ? ( generated => 1 ) : () ),
             ( $bound                ? ( bound     => 1 ) : () ),
-            (
-                $first
-                ? (
-                    tenant_field => $first->[0],
-                    tenants      => [ @{ $first->[1] } ],
-                    $type_of->( $first->[0] )
-                  )
-                : ()
-            ),
+            ( $first ? %{ $within->( $candidate, $first ) } : () ),
             (
                 @more
-                ? (
-                    more_tenant_fields => [
-                        map {
-                            {
-                                tenant_field => $_->[0],
-                                tenants      => [ @{ $_->[1] } ],
-                                $type_of->( $_->[0] )
-                            }
-                        } @more
-                    ]
-                  )
+                ? ( more_tenant_fields =>
+                      [ map { $within->( $candidate, $_ ) } @more ] )
                 : ()
             ),
         };
         $output->check_tree( $guard, label => 'foreign-key guards' );
         push @guards, $guard;
     }
+    for my $guard (
+        @{ $references->{parent_choices} }
+        ? _parent_choice_guards( $references, $command, $below, $bounded,
+            $held, $within )
+        : ()
+      )
+    {
+        $output->check_tree( $guard, label => 'foreign-key guards' );
+        push @guards, $guard;
+    }
     return \@guards;
+}
+
+# The declared type that every declaration of a referenced column agrees on.
+sub _agreed_type {
+    my %types =
+      map { ( lc($_) => 1 ) } _referenced_column_types(@_);
+    return keys(%types) == 1 ? ( keys %types )[0] : undef;
+}
+
+# Guards of a key that conditions take to different tables (_with_parent_choices),
+# as with a note that belongs to a customer or to a vendor by its type. The row of
+# the parent decides, so the statement compares it with the row as it will be:
+#  - Below a parent the key is that of the row that the graph names, which has
+#    to meet the conditions of an association to its table.
+#  - A write of the row alone that gives a field of the conditions and not the key
+#    needs a row of any of the tables that has the stored key and fits. A key of
+#    NULL names no parent, and a primary key that the tables share may be the key
+#    of no other row.
+# One that gives the key is held to the guards above. A write that gives no field of
+# the conditions is not checked. A value that is not known before the write (left out
+# of a new row, or an expression) leaves its condition out.
+#
+# "parents" lists the associations: any one is enough. Each of their conditions says
+# whether its value is assigned or that of the stored row. "conflict" marks the guard
+# of the row that an upsert changes.
+sub _parent_choice_guards {
+    my ( $references, $command, $below, $bounded, $held, $within ) = @_;
+    my $assignments = $command->assignments;
+    my $operation   = $command->operation;
+    my @own         = @{ $references->{root_tenant_fields} // [] };
+    my %known       = map { ( $_ => 1 ) } grep {
+        my $value = $assignments->{$_};
+        !ref($value)
+          || JSON::PP::is_bool($value)
+          || blessed($value)
+          && $value->isa('Selecto::Write::Expression')
+          && $value->kind eq 'literal'
+    } keys %$assignments;
+    my @guards;
+    for my $choice ( @{ $references->{parent_choices} } ) {
+        my $field  = $choice->{field};
+        my $source = $below->{$field};
+        my @parents = grep {
+            !$source
+              || $_->{table} eq $source->{relation}
+              && ( $_->{related_key} // $_->{target_primary_key} // 'id' ) eq $source->{key}
+        } @{ $choice->{parents} };
+        my @read =
+          map { $_->{left} } map { @{ $_->{conditions} // [] } } @parents;
+        my $add = sub {
+            my ( $stored, $given, @flags ) = @_;
+            return unless grep { $given->{$_} } @read;
+            push @guards, {
+                field   => $field,
+                @flags,
+                parents => [
+                    map {
+                        _parent_of_choice( $references, $field, $_, $stored,
+                            $given, $bounded, $held, $within )
+                    } @parents
+                ],
+                $field eq ( $references->{primary_key} // '' ) && !$source
+                ? ( may_be_absent => 1 )
+                : (),
+            };
+        };
+        if ( $operation ne 'update' ) {
+            my %given = ( %known, map { ( $_ => 1 ) } keys %$below );
+            $add->( undef, \%given ) if $source;
+            next if $operation eq 'insert';
+            my %updated = map { ( $_ => 1 ) } grep { !ref }
+              @{ $command->metadata->{upsert_update_fields} // [] };
+            $add->(
+                { map { ( $_ => 1 ) } grep { !$updated{$_} } @read, @own },
+                { map { ( $_ => 1 ) } grep { $updated{$_} } keys %known },
+                conflict => 1
+            ) unless $updated{$field};
+        }
+        elsif ( !exists $assignments->{$field} ) {
+            $add->(
+                { map { ( $_ => 1 ) } grep { !exists $assignments->{$_} } @read,
+                    @own },
+                \%known
+            );
+        }
+    }
+    return @guards;
+}
+
+# One association of such a guard: its table and key, the tenants of the row, and
+# the conditions whose value is known. Without a trusted tenant the row's own tenant
+# holds its parent, as in the join of a read.
+sub _parent_of_choice {
+    my ( $references, $field, $association, $stored, $given, $bounded, $held,
+        $within ) = @_;
+    my $candidate = {
+        field       => $field,
+        relation    => $association->{table},
+        tenancy     => _association_tenancy( $references, $association ),
+        association => $association,
+    };
+    my ( $kind, $tenant_field, $root ) = @{ $candidate->{tenancy} };
+    my @conditions = @{ $association->{conditions} // [] };
+    my @tenants;
+    if ( $kind eq 'tenant' ) {
+        if    ( $bounded->($tenant_field) ) { @tenants = $held->($candidate) }
+        elsif ( defined $root ) {
+            unshift @conditions,
+              { left => $root, op => 'eq', right => $tenant_field };
+        }
+    }
+    return {
+        relation => $association->{table},
+        key      => $association->{related_key} // $association->{target_primary_key} // 'id',
+        tenants  => [ map { $within->( $candidate, $_ ) } @tenants ],
+        (
+            _keyed_per_tenant( $references, $association )
+              || ref( $association->{target_primary_key} )
+            ? ( per_tenant => 1 )
+            : ()
+        ),
+        conditions => [
+            map {
+                my ( $left, $right ) = @{$_}{qw(left right)};
+                my $from =
+                    $stored && $stored->{$left} ? 'stored'
+                  : $given->{$left}             ? 'given'
+                  :                               undef;
+                my $type = _agreed_type( $references, $association->{table}, $right );
+                $from
+                  ? {
+                    from  => $from,
+                    left  => $left,
+                    right => $right,
+                    op    => $_->{op},
+                    open  => $_->{open} ? 1 : 0,
+                    ( defined($type) ? ( type => $type ) : () ),
+                  }
+                  : ()
+            } @conditions
+        ],
+    };
+}
+
+# An adapter of another kind than Selecto::SQL may not know these guards.
+sub _require_parent_choices {
+    my ( $self, $guards, %details ) = @_;
+    Selecto::Error->throw(
+        'write_capability_missing',
+        'adapter cannot check a parent that a field of the row chooses',
+        \%details
+      )
+      if ( grep { $_->{parents} } @$guards )
+      && !$self->{adapter}->can('_parent_choice_sql');
+    return;
 }
 
 # The fields of a relation that refer to its own rows, by a declared foreign
@@ -5854,6 +6057,18 @@ sub _validate_graph_node {
     my $scope         = $edge->{tenant_scope};
     my $nested_domain = _native_relationship_domain( $edge->{contract} );
     my $nested_engine = $self->_graph_engine($nested_domain);
+    for my $comparison ( @{ $node->{comparisons} // [] } ) {
+        for ( [ $nested_domain, $comparison->{field} ],
+            [ $contexts->{ $comparison->{from} }{domain}, $comparison->{key} ] )
+        {
+            my ( $domain, $field ) = @$_;
+            Selecto::Error->throw( 'unknown_field',
+                "graph comparison requires a stored field: $field",
+                { field => $field, graph_node => $node->{id} } )
+              if !exists $domain->fields->{$field}
+              || ref( $domain->_field_metadata_view($field)->{computed} ) eq 'HASH';
+        }
+    }
     $nested_engine->_refuse_readonly_source( $command,
         graph_node => $node->{id} );
     $nested_engine->_validate_adapter_write_domain;
@@ -5955,39 +6170,37 @@ sub _validate_graph_node {
     # A bound field takes its value from a row that this graph wrote, so it is
     # guarded only where it refers to another table too.
     my $references = _contract_references( $edge->{contract}, $edge->{table} );
-    $command = $command->with_foreign_key_guards(
-        _foreign_key_guards(
-            $references,
-            $command,
-            $self->_reference_tenant_sets(
-                $tenants, $self->_graph_required_predicate
-            ),
-            $nested_engine->_reference_limit(
-                Selecto::QueryEnforcement::combine(
-                    $self->_graph_required_predicate,
-                    _command_limit($command)
-                ),
-                $self->{domain}
-            ),
-            graph_node => $node->{id},
-            (
-                $command->operation =~ /\A(?:insert|upsert)\z/
-                ? (
-                    sources => {
-                        map {
-                            (
-                                $_->{field} => {
-                                    relation => $contexts->{ $_->{from} }{table},
-                                    key      => $_->{key}
-                                }
-                            )
-                        } @$bindings
-                    }
-                  )
-                : ()
-            ),
+    my %below      = map {
+        (
+            $_->{field} => {
+                relation => $contexts->{ $_->{from} }{table},
+                key      => $_->{key}
+            }
         )
+    } @$bindings;
+    my $guards = _foreign_key_guards(
+        $references,
+        $command,
+        $self->_reference_tenant_sets(
+            $tenants, $self->_graph_required_predicate
+        ),
+        $nested_engine->_reference_limit(
+            Selecto::QueryEnforcement::combine(
+                $self->_graph_required_predicate,
+                _command_limit($command)
+            ),
+            $self->{domain}
+        ),
+        graph_node => $node->{id},
+        below      => \%below,
+        (
+            $command->operation =~ /\A(?:insert|upsert)\z/
+            ? ( sources => \%below )
+            : ()
+        ),
     );
+    $self->_require_parent_choices( $guards, graph_node => $node->{id} );
+    $command = $command->with_foreign_key_guards($guards);
     require Selecto::RowRevision;
     $command =
       Selecto::RowRevision->govern( $command, $nested_domain->_writes_view,
@@ -7132,7 +7345,46 @@ reference a row written earlier in the same transaction. A graph child's
 bound field is not checked against the row that it takes its value from, which
 the graph has just written, but its references to other tables are. Where an
 association names that row, one with C<where> or C<conditions> on the same field
-is taken for another use of the field and is not checked.
+to another table is taken for another use of the field and is not checked.
+
+=head2 A parent that another field chooses
+
+Associations with C<conditions> may take one key to different tables, as the
+parent of a note:
+
+  customer => {queryable => 'customer', owner_key => 'parent_id', related_key => 'id',
+      cardinality => 'one', conditions => [{left => 'parent_type', op => 'eq', right => 'kind'}]},
+  vendor   => {queryable => 'vendor', owner_key => 'parent_id', related_key => 'id',
+      cardinality => 'one', conditions => [{left => 'parent_type', op => 'eq', right => 'kind'}]},
+
+A row that is written with one part of that choice has to fit the other part, in
+the tenant of the write, or the write fails with C<cardinality_mismatch>:
+
+=over 4
+
+=item *
+
+A child of a write graph, a nested write or an owned sync, whose key comes from
+the parent row: that row has to meet the conditions of an association that names
+its table, with the values that the child has after the write.
+
+=item *
+
+An update, or an upsert that changes a stored row, of a field that a condition
+reads, without the key: at least one of the associations has to find a row with
+the stored key. If one row of an update does not fit, no row is changed. A row
+without a key, and a write of other fields, is not checked. Where the key is
+the primary key of the row, its other row may still be missing.
+
+=back
+
+Conditions are compared as a read compares them; the C<where> of an association is
+not. Associations with C<conditions> to one table only, and those whose
+C<related_key> is not the primary key of the target, are not checked. A write of
+the key and the field together is checked as a reference, as described above. A
+computed value, and one that a new row leaves to the database, is not known
+before the write, so its condition is left out. An adapter that cannot make the check refuses such a write with
+C<write_capability_missing>.
 
 A row's primary key may also be the primary key of another table, as with a user
 and its profile, joined by a to-one association. Either row may come first, so

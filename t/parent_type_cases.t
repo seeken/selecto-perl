@@ -1,0 +1,48 @@
+use 5.034;
+use strict;
+use warnings;
+use Test::More;
+use lib 't/lib';
+use TestParentType ();
+
+# A note belongs to a customer or to a vendor by one key, and its type says which:
+# t/fixtures/parent_type_cases.json, on every database that is configured.
+
+my @backends = TestParentType->backends;
+plan skip_all => 'no database driver is installed' unless @backends;
+
+# What a database refuses for another reason, before any reference is checked.
+sub unavailable {
+    my ( $test, $case, $way ) = @_;
+    return undef if $test->{kind} =~ /\A(?:sqlite|postgresql)\z/;
+    return 'write_capability_missing' if $way eq 'sync';
+    return 'required_data_rule_pending' if $way =~ /\Anested/ && $test->{kind} ne 'duckdb';
+    return $test->{kind} eq 'duckdb' ? 'invalid_write_graph' : 'unsupported_scope_predicate'
+      if $case->{id} =~ /\Ab-upsert/;
+    return 'unsupported_scope_predicate' if $case->{write}{op} && $case->{write}{op} eq 'upsert' && !$test->tenantless;
+    return undef;
+}
+
+for my $kind (@backends) {
+    for my $tenantless ( $kind eq 'duckdb' ? 1 : $kind =~ /\Am/ ? ( 0, 1 ) : 0 ) {
+        subtest $kind . ( $tenantless ? ' without a tenant' : '' ) => sub {
+            my $test = TestParentType->new( $kind, tenantless => $tenantless );
+            for my $case ( TestParentType->cases ) {
+
+                # These need a tenant, or a row of another one.
+                next if $tenantless && ( $case->{point} eq 'D' || $case->{id} =~ /\Ac-(?:note-of-tenant-8|shared-8|shared-per-tenant-8|no-tenant-column-15)/ );
+                for my $way ( @{ $case->{write}{ways} // ['alone'] } ) {
+                    my $want = $case->{expect} eq 'refused' ? 'refused' : unavailable( $test, $case, $way ) // $case->{expect};
+                    my $got  = $test->attempt( $case, $way );
+                    $got = 'refused' if $want eq 'refused' && $got =~ /\A[a-z_]+\z/ && $got ne 'stored';
+                    $got = 'invalid_domain' if $got eq 'foreign_key_tenant_scope_undeclared';
+                    is $got, $want, "$case->{id}, $way";
+                    ok $test->unchanged, 'and nothing is stored' if $got ne 'stored';
+                }
+            }
+            $test->drop;
+        };
+    }
+}
+
+done_testing;
