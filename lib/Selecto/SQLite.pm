@@ -80,7 +80,7 @@ sub _rollback_transaction {
     my $dbh = $self->dbh;
     return $self->SUPER::_rollback_transaction
         unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'SQLite'
-            && $dbh->{AutoCommit} && !$dbh->sqlite_get_autocommit };
+            && $dbh->{AutoCommit} && _native_transaction_open($dbh) };
     return if eval {
         local $dbh->{PrintError} = 0;
         local $dbh->{RaiseError} = 1;
@@ -591,11 +591,22 @@ sub _sqlite_version_at_least {
     my $key =
       "_sqlite_version_${required_major}_${required_minor}_${required_patch}";
     return $self->{$key} if exists $self->{$key};
-    my $version =
-      eval { ( $self->dbh->selectrow_array('SELECT sqlite_version()') )[0] };
+    my $version;
+    if (
+        !eval {
+            ($version) = $self->dbh->selectrow_array('SELECT sqlite_version()');
+            1;
+        }
+      )
+    {
+        my $error = $@;
+        die $error if defined blessed($error);
+    }
+
+    # Without an answer the version counts as too old, but only this time.
+    return 0 unless defined $version;
     my ( $major, $minor, $patch ) =
-      defined($version)
-      && "$version" =~ /\A(\d+)\.(\d+)\.(\d+)\z/
+      "$version" =~ /\A(\d+)\.(\d+)\.(\d+)\z/
       ? ( 0 + $1, 0 + $2, 0 + $3 )
       : ( 0, 0, 0 );
     return $self->{$key} = (
@@ -618,14 +629,45 @@ sub bounded_stream_supported {
 
 sub _server_transaction_open {
     my ($self) = @_;
-    return eval { !$self->dbh->sqlite_get_autocommit } ? 1 : 0;
+    return _native_transaction_open( $self->dbh );
+}
+
+sub _transaction_open {
+    my ($self) = @_;
+    $self->_assert_connection_open;
+    return $self->SUPER::_transaction_open;
+}
+
+# DBD::SQLite ends the process when a closed connection is asked for this.
+sub _native_transaction_open {
+    my ($dbh) = @_;
+    return 0
+      unless blessed($dbh)
+      && $dbh->{Active}
+      && $dbh->can('sqlite_get_autocommit');
+    return $dbh->sqlite_get_autocommit ? 0 : 1;
+}
+
+sub _assert_connection_open {
+    my ($self) = @_;
+    $self->_assert_connection_usable;
+    my $dbh = $self->dbh;
+    Selecto::Error->throw(
+        'transaction_state_unsafe',
+        'the database connection is closed; replace it',
+        { reason => 'connection_closed' }
+      )
+      if blessed($dbh)
+      && $dbh->isa('DBI::db')
+      && !$dbh->{Active};
+    return;
 }
 
 # Preserve caller-owned transactions and query_only exactly. The guard also
 # covers SELECT functions that attempt database writes while rows are fetched.
 sub _read_only {
     my ( $self, $operation ) = @_;
-    $self->_assert_connection_usable;
+    $self->_assert_connection_open;
     my $dbh = $self->dbh;
     return $operation->()
       unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'SQLite' };
@@ -767,7 +809,7 @@ sub stream_query {
     local $self->{_selecto_db_context} = exists($context_options{db_context})
       ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
     $self->_execution_db_context;
-    $self->_assert_connection_usable;
+    $self->_assert_connection_open;
     $self->_query_transport_sql($statement);
     my $dbh       = $self->dbh;
     my $guard     = $STREAM_QUERY_ONLY{$dbh};
@@ -961,6 +1003,10 @@ sub _json_available {
         die 'SQLite JSON function registration failed' unless $registered;
         1;
     };
+    if ( !$available ) {
+        my $error = $@;
+        die $error if defined blessed($error);
+    }
     return $self->{_sqlite_json_available} = $available ? 1 : 0;
 }
 
@@ -1467,6 +1513,10 @@ sub _fts5_available {
             )
           };
     };
+    if ( !$available ) {
+        my $error = $@;
+        die $error if defined blessed($error);
+    }
     return $self->{_sqlite_fts5_available} = $available ? 1 : 0;
 }
 

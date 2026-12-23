@@ -437,7 +437,10 @@ sub preflight {
             $error = $@ unless $ok
         }
         if ( !$ok ) {
-            die $error if ( blessed($error) // '' ) eq 'Selecto::Error';
+
+            # Any object goes on: a refusal of the dialect, or an exception of
+            # the host. Only a plain string is a failure of the adapter.
+            die $error if defined( blessed($error) ) || ref($error);
             _fail( 'invalid_write_capabilities',
                 'write adapter intent validation failed' );
         }

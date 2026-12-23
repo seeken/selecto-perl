@@ -567,6 +567,12 @@ Revision history for Selecto
       Selecto. An exception of the host that arrived during such a load reached
       it as text, and every later write of that process failed. The modules are
       now loaded together with the engine, the API or the adapter.
+    - Fixed: a write or a transaction on a closed SQLite connection ended the
+      Perl process. Reads, streams, writes and transactions are now refused with
+      transaction_state_unsafe (reason connection_closed); a read used to answer
+      with the text of the driver.
+    - Fixed: when SQLite did not answer the question for its version, the adapter
+      took it for an old one until the process ended. It now asks again.
     - A nested query from an engine of the same tenant is accepted when its
       domain names the tenant field differently or has none. It used to be
       refused with mixed_tenant_scopes.

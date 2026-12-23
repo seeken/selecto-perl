@@ -585,6 +585,7 @@ xt/author-policy.t
 t/interruption_cleanup.t
 t/host_exception_passes.t
 t/modules_loaded_before_work.t
+t/sqlite_closed_connection.t
 t/postgresql_stream_cleanup.t
 t/sqlite_guard_cleanup.t
 t/transaction_admission_cleanup.t

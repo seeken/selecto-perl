@@ -92,6 +92,32 @@ for my $place (
     };
 }
 
+{
+    package Host::Dialect;
+    use Mojo::Base 'Selecto::SQLite';
+    has 'exception';
+    sub _validate_write_intent { die $_[0]->exception }
+}
+
+subtest 'what the dialect refuses' => sub {
+    my $failure = sub {
+        my $engine = Selecto::Engine->new(domain => $domain,
+            adapter => Host::Dialect->new(dbh => $dbh, exception => $_[0]));
+        return eval { $engine->write->insert->assignments({id => ++$id, label => 'new'})->execute; 1 } ? undef : $@;
+    };
+    my $before = stored();
+    my $host = bless {}, 'Host::Timeout';
+    my $refusal = Selecto::Error->new(code => 'invalid_write', message => 'refused');
+    for my $case (['an exception', $host], ['a refusal', $refusal]) {
+        my ($name, $exception) = @$case;
+        my $given = $failure->($exception);
+        ok ref($given) && refaddr($given) == refaddr($exception), "$name reaches the host as it is";
+    }
+    my $given = $failure->("host timeout\n");
+    is ref($given) && $given->code, 'invalid_write_capabilities', 'a string is a failure of the adapter';
+    is stored(), $before, 'no write is stored';
+};
+
 subtest 'an error of the database leaves the storage unproven' => sub {
     no warnings 'redefine';
     my $original = \&Selecto::SQLite::Ownership::table;
