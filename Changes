@@ -1,6 +1,14 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: in Selecto::Domain->compose, the redact_fields of an
+      overlay's schema add to those of the base, as the lists of the domain and
+      of its source do. Before, they took their place: with ssn listed for
+      people, an overlay that listed name made owner.ssn readable. It is refused
+      now, as any hidden field. compose_identity follows the same rule, and
+      source(redact_fields => [...]) of Selecto::Domain::DSL adds to the names
+      that the overlay lists already.
+
     - An operand of ratio_measures may be a hidden, internal or redacted field,
       as the domain's author decides what the ratio shows. Before, the domain
       was refused with invalid_domain. The field itself stays hidden.

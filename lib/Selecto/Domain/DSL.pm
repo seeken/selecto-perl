@@ -39,7 +39,15 @@ sub section {
 
 sub source {
     my ( $self, @config ) = @_;
-    return $self->_merge_path( ['source'], _config( 'source', @config ) );
+    my $config = _config( 'source', @config );
+
+    # Names to withhold add to those the overlay lists already.
+    my @redacted =
+      ref( $config->{redact_fields} ) eq 'ARRAY'
+      ? delete $config->{redact_fields}
+      : ();
+    $self->_merge_path( ['source'], $config );
+    return @redacted ? $self->source_redact_fields(@redacted) : $self;
 }
 
 sub source_column {
@@ -499,11 +507,13 @@ L<Selecto::Domain/compose> merges overlays deterministically: maps
 
 deep-merge (so the C<source_column> above adds a label to the existing
 
-C<total> column), C<redact_fields> and C<extensions> append uniquely, and
+C<total> column), C<extensions> and the C<redact_fields> of the domain, its
 
-other lists and scalar values are replaced by later overlays. The result is
+source and its schemas append uniquely, and other lists and scalar values are
 
-parsed strictly, and invalid shapes fail with C<invalid_domain_overlay>.
+replaced by later overlays. The result is parsed strictly, and invalid shapes
+
+fail with C<invalid_domain_overlay>.
 
 
 

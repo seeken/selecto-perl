@@ -424,13 +424,10 @@ sub _merge {
                ref($old) eq 'ARRAY'
             && ref($new) eq 'ARRAY'
             && (
-                (
-                    @next == 1
-                    && ( $key eq 'redact_fields' || $key eq 'extensions' )
-                )
-                || (   @next == 2
-                    && $next[0] eq 'source'
-                    && $key eq 'redact_fields' )
+                @next == 1 && ( $key eq 'redact_fields' || $key eq 'extensions' )
+                || $key eq 'redact_fields'
+                && (   @next == 2 && $next[0] eq 'source'
+                    || @next == 3 && $next[0] eq 'schemas' )
             )
           )
         {
@@ -615,7 +612,8 @@ Declared versions and fingerprints are opaque metadata. Schema versions are
 positive signed-64-bit integers or integer strings; missing versions infer v1,
 future versions warn, and invalid versions warn and use v1. Inspection copies
 input containers and never executes callbacks. Composition deep-merges known
-map sections, unions redaction/extension lists, and replaces other lists.
+map sections, unions C<extensions> and the C<redact_fields> of the domain, its
+source and its schemas, and replaces other lists.
 It does not invoke extension callbacks or expand executable shorthand.
 
 Domain schema 2 (the number 2) is a supported version. Normalizing one adds no

@@ -233,9 +233,7 @@ sub _deep_merge {
         if ( !defined $overlay->{$key} ) {
             delete $result->{$key};
         }
-        elsif (@next_path == 2
-            && $next_path[0] eq 'source'
-            && $next_path[1] eq 'redact_fields'
+        elsif (_withholds_fields(@next_path)
             && ref( $result->{$key} ) eq 'ARRAY'
             && ref( $overlay->{$key} ) eq 'ARRAY' )
         {
@@ -253,6 +251,15 @@ sub _deep_merge {
         }
     }
     return $result;
+}
+
+# The redact_fields of the source and of a schema: an overlay's names add to
+# them, so that naming one more field reveals none that was withheld before.
+sub _withholds_fields {
+    my (@path) = @_;
+    return 0 unless $path[-1] eq 'redact_fields';
+    return @path == 2 && $path[0] eq 'source'
+      || @path == 3 && $path[0] eq 'schemas';
 }
 
 sub _collision_warnings {
@@ -322,12 +329,12 @@ Selecto::Domain::Overlay - deterministic composition of Selecto domain contracts
 
 =head1 DESCRIPTION
 
-Implements L<Selecto::Domain/compose>. Maps deep-merge, C<redact_fields> and
-C<extensions> lists union uniquely, and other lists and scalar values are
-replaced by later overlays. Updates to existing C<actions>, C<capabilities>,
-C<source_relationships> and C<choice_sources> entries are reported as
-collision diagnostics. The complete result crosses the strict
-L<Selecto::Domain> parser before it is returned.
+Implements L<Selecto::Domain/compose>. Maps deep-merge, C<extensions> and the
+C<redact_fields> of the domain, its source and its schemas union uniquely, and
+other lists and scalar values are replaced by later overlays. Updates to
+existing C<actions>, C<capabilities>, C<source_relationships> and
+C<choice_sources> entries are reported as collision diagnostics. The complete
+result crosses the strict L<Selecto::Domain> parser before it is returned.
 
 A schema 2 base (a schema 2 document, or a domain parsed from one) composes as
 its schema 2 document, so the result is a schema 2 domain: its top-level

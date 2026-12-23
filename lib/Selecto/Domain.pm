@@ -6304,10 +6304,11 @@ and fingerprint labels remain separate from this runtime's C<fingerprint>.
   my ($domain, $diagnostics) = $base_domain->compose(@overlays);
 
 Merges overlay hashes (usually built with L<Selecto::Domain::DSL>) into a base
-contract and parses the result strictly. Maps deep-merge, C<redact_fields> and
-C<extensions> append uniquely, other lists and scalars are replaced by later
-overlays. C<$diagnostics> reports collisions with existing C<actions>,
-C<capabilities>, C<source_relationships> and C<choice_sources> entries. See
+contract and parses the result strictly. Maps deep-merge, C<extensions> and the
+C<redact_fields> of the domain, its source and its schemas append uniquely,
+other lists and scalars are replaced by later overlays. C<$diagnostics>
+reports collisions with existing C<actions>, C<capabilities>,
+C<source_relationships> and C<choice_sources> entries. See
 L<Selecto::Domain::Overlay>.
 
 Within a deep-merged map, an overlay value of C<undef> (JSON C<null>)

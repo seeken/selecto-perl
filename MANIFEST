@@ -218,6 +218,8 @@ t/document_contract.t
 t/domain.t
 t/direct_join_tenant_inference.t
 t/domain_overlay.t
+t/compose_withheld.t
+t/fixtures/compose_withheld.json
 t/domain_registry.t
 t/duckdb.integration.t
 t/duckdb_result_transport.t
