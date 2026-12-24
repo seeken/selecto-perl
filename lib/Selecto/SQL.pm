@@ -4400,14 +4400,40 @@ sub execute_graph_unsafe {
                     Selecto::Expression->literal($parent_value),
                   ) if defined $binding->{scope_field};
             }
-            push @scopes, _graph_comparison( $_, $results{ $_->{from} }->values->{ $_->{key} } )
-              for @{ $node->{comparisons} // [] };
+
+            # Only a stored child that the association takes may be changed or deleted.
+            push @scopes, _fixed_limits($node),
+              map { _graph_comparison( $_, $results{ $_->{from} }->values->{ $_->{key} } ) }
+              @{ $node->{comparisons} // [] }
+              if $operation =~ /\A(?:update|delete)\z/;
             my $command = _with_bound_guards(
                 $node->{command}->with_assignments($assignments) );
             $command = $command->with_scope_predicate(
                 @scopes == 1 ? $scopes[0] : Selecto::Expression->all(@scopes) )
               if @scopes;
             return ( $command, \@upsert_owners );
+        };
+
+        # The children written through an association that limits them, by table and
+        # association. They are read again before their table is written otherwise.
+        my %written;
+        my $check = sub {
+            for my $relation (@_) {
+                my $groups = delete $written{$relation} // next;
+                $self->_check_association( $graph, $groups->{$_}, \%results ) for sort keys %$groups;
+            }
+        };
+        my $before = sub {
+            for my $relation ( map { $_->{command}->relation } grep { !$_->{reference_only} } @_ ) {
+                my $group = @_ == 1 ? _association_group( $_[0] ) : '';
+                $check->($relation) if grep { $_ ne $group } keys %{ $written{$relation} // {} };
+            }
+        };
+        my $after = sub {
+            for my $node (@_) {
+                push @{ $written{ $node->{command}->relation }{ _association_group($node) } }, $node
+                  if _checks_association($node);
+            }
         };
         my $idx = 0;
         while ( $idx <= $#nodes ) {
@@ -4444,6 +4470,9 @@ sub execute_graph_unsafe {
                     my $first = Selecto::PostgreSQL::Merge->new_rows_first( $self, \@batch_nodes );
                     my $run   = $first // \@batch_nodes;
                     if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $self, $run ) ) {
+                        my %run = map { ( $_->{id} => 1 ) } @$run;
+                        my @run = grep { $run{ $_->{id} } } @nodes[ $idx .. $end ];
+                        $before->(@run);
                         my ( $merged_results, $ok );
                         $ok = eval {
                             $merged_results = Selecto::PostgreSQL::Merge->execute_run( $self, $merged, $run );
@@ -4452,6 +4481,7 @@ sub execute_graph_unsafe {
                         die _graph_node_error( $self, $@, $run->[0]{id} ) unless $ok;
                         if ($merged_results) {
                             $results{$_} = $merged_results->{$_} for keys %$merged_results;
+                            $after->(@run);
                             $idx = $end + 1 unless $first;
                             next;
                         }
@@ -4518,10 +4548,13 @@ sub execute_graph_unsafe {
                 $idx++;
                 next;
             }
+            $before->($node);
             local $self->{_selecto_graph_upsert_owners} = {relation => $command->relation, fields => $upsert_owners};
             my $compiled = $self->_compile_write($command);
             my ( $result, $ok );
             $ok = eval {
+                $self->_check_conflicting_child( $graph, $node, $command, \%results )
+                  if $command->operation eq 'upsert' && _checks_association($node);
                 $result =
                   $self->_execute_compiled_write_in_transaction( $command,
                     $compiled, );
@@ -4529,8 +4562,10 @@ sub execute_graph_unsafe {
             };
             die _graph_node_error( $self, $@, $node->{id} ) unless $ok;
             $results{ $node->{id} } = $result;
+            $after->($node);
             $idx++;
         }
+        $check->( sort keys %written );
         my @cleanup;
         if ( @{ $graph->owned_sets } ) {
             Selecto::Error->throw( 'invalid_write_graph',
@@ -4580,6 +4615,10 @@ sub execute_graph_unsafe {
                 $predicate = Selecto::Expression->all( $predicate,
                     Selecto::Expression->not( Selecto::Expression->any(@kept) )
                 ) if @kept;
+                my $owner = $results{ $set->{parent} }->values;
+                $predicate = Selecto::Expression->all( $predicate,
+                    map { _graph_comparison( $_, $owner->{ $_->{key} } ) } @{ $set->{limits}{comparisons} } )
+                  if $set->{limits} && @{ $set->{limits}{comparisons} };
                 my $command = $set->{cleanup}->_with( predicate => $predicate );
                 push @cleanup,
                   $self->_execute_compiled_write_in_transaction( $command,
@@ -4640,6 +4679,98 @@ sub _graph_comparison {
       :                    Selecto::Expression->$op( $field, $value );
     return $met ? Selecto::Expression->any( $empty, $met ) : $empty if $comparison->{open};
     return $met // Selecto::Expression->all( $empty, Selecto::Expression->not_null($field) );
+}
+
+# Whether the row that this node stores must be read again: a new one, and a stored
+# one where the write assigns a field that its association or the node compares.
+sub _checks_association {
+    my ($node) = @_;
+    my $command = $node->{command};
+    my $limits  = $command->metadata->{__selecto_association_limits};
+    return 0 if $node->{reference_only} || $command->operation eq 'delete';
+    return 0 unless $limits || @{ $node->{comparisons} // [] };
+    return 1 unless $command->operation eq 'update';
+    my %compared = ( %{ ( $limits // {} )->{fields} // {} }, map { ( $_->{field} => 1 ) } @{ $node->{comparisons} // [] } );
+    return ( grep { $compared{$_} } keys %{ $command->assignments } ) ? 1 : 0;
+}
+
+# What the association asks of a stored row by itself, as a condition of its write.
+sub _fixed_limits {
+    my ($node) = @_;
+    my $limits = $node->{command}->metadata->{__selecto_association_limits};
+    return $limits ? $limits->{predicate} // () : ();
+}
+
+# The nodes that one read can check.
+sub _association_group {
+    my ($node) = @_;
+    my $limits = $node->{command}->metadata->{__selecto_association_limits};
+    return join "\0", $limits ? $limits->{name} : '',
+      map { ( $_->{field} // '', $_->{op} // '', $_->{from}, $_->{key}, $_->{open} // 0 ) }
+      @{ $node->{bindings} }, @{ $node->{comparisons} // [] };
+}
+
+# What the association and the comparisons ask of a stored row of this node.
+sub _association_scope {
+    my ( $node, $results ) = @_;
+    my $limits = $node->{command}->metadata->{__selecto_association_limits};
+    return Selecto::QueryEnforcement::combine(
+        $limits ? $limits->{read} : undef,
+        map { _graph_comparison( $_, $results->{ $_->{from} }->values->{ $_->{key} } ) }
+          @{ $node->{comparisons} // [] }
+    );
+}
+
+# The rows that these nodes stored must be children that their association reads.
+sub _check_association {
+    my ( $self, $graph, $nodes, $results ) = @_;
+    my $domain = $graph->{_reference_domains}{ $nodes->[0]{id} };
+    my @keys   = @{ $domain->primary_keys };
+    my ( %rows, %node );
+    for my $node (@$nodes) {
+        my $result = $results->{ $node->{id} };
+        next unless $result->affected_rows;
+        my @key = @{ $result->values }{@keys};
+        Selecto::Error->throw( 'query_rule_not_evaluable',
+            'a child that its association limits must be one row that returns its key',
+            { graph_node => $node->{id} } )
+          if $result->affected_rows != 1 || grep { !defined || ref } @key;
+        my $row = join "\0", @key;
+        $rows{$row} = Selecto::Expression->all( map { Selecto::Expression->eq( $keys[$_], $key[$_] ) } 0 .. $#keys );
+        $node{$row} = $node;
+    }
+    return unless %rows;
+    my $limits = _association_scope( $nodes->[0], $results );
+    my $found  = $self->_children_found( $domain, Selecto::Expression->any( @rows{ sort keys %rows } ), $limits, scalar keys %rows );
+    return if @$found == keys %rows;
+    delete @node{ map { join "\0", @$_ } @$found };
+    my ($first) = grep { exists $node{ join "\0", @{ $results->{ $_->{id} }->values }{@keys} } } @$nodes;
+    my $ok = eval { _guarded_cardinality( $first->{command} ); 1 };
+    die _graph_node_error( $self, $@, $first->{id} );
+}
+
+# The keys of the stored rows that meet these conditions, compared as a read does.
+sub _children_found {
+    my ( $self, $domain, $rows, $limits, $count ) = @_;
+    my $query = Selecto::Query->new->select( @{ $domain->primary_keys } )
+      ->where( defined($limits) ? Selecto::Expression->all( $rows, $limits ) : $rows )->limit( $count + 1 );
+    local $self->{_selecto_trusted_predicates} = [ grep { defined } $limits ];
+    return $self->execute_query( $self->compile( $domain, $query ) )->{rows};
+}
+
+# The stored row that an upsert finds, where there is one, must be such a child too.
+sub _check_conflicting_child {
+    my ( $self, $graph, $node, $command, $results ) = @_;
+    my $values = $command->assignments;
+    my @target = @{ $command->metadata->{conflict_target} // [] };
+    return if !@target || grep { !defined( $values->{$_} ) || ref( $values->{$_} ) } @target;
+    $self->_lock_checked_rows($command);
+    my $domain = $graph->{_reference_domains}{ $node->{id} };
+    my $row    = Selecto::Expression->all( map { Selecto::Expression->eq( $_, $values->{$_} ) } @target );
+    _guarded_cardinality($command)
+      if @{ $self->_children_found( $domain, $row, undef, 1 ) }
+      && !@{ $self->_children_found( $domain, $row, _association_scope( $node, $results ), 1 ) };
+    return;
 }
 
 # The read of a graph's parent that only its children change. A server that runs

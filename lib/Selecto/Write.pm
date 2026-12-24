@@ -451,8 +451,11 @@ sub _comparisons {
     };
     $refuse->('must be an array') unless ref($comparisons) eq 'ARRAY';
     return [] unless @$comparisons;
+
+    # The engine compares a new child too, with the conditions of its association.
     $refuse->('are for a child that is updated or deleted')
-      unless $node->{command}->operation =~ /\A(?:update|delete)\z/;
+      unless $node->{command}->operation =~ /\A(?:update|delete)\z/
+      || $node->{command}->metadata->{__selecto_association_limits};
     my %parent = map { ( $_->{from} => 1 ) } @$bindings;
     return [
         map {
@@ -761,9 +764,14 @@ upsert child's C<conflict_target> must include the parent key. Graph
 execution requires the adapter's C<write_graph> capability (PostgreSQL,
 DuckDB, and SQLite 3.35 or newer).
 
-A stored child, one that is updated, deleted or a C<reference_only> anchor, may
-have to meet more than its parent key. C<comparisons> compares its fields with
-values of a parent that it binds to:
+A child also has to belong to the association that has the name of its relationship:
+to its C<where> and C<conditions>. A stored child that does not is refused as one that
+is not there, and a new or changed one is read again after it is stored. If several
+relationships lead to the table by the same key, the command names its own with
+C<< metadata => {nested_graph => {relationship => 'open_lines'}} >>.
+
+C<comparisons> asks more of a stored child, one that is updated, deleted or a
+C<reference_only> anchor. It compares fields of the child with values of a parent that it binds to:
 
   {id => 'note', command => $update_note,
    bindings    => [{field => 'parent_id', from => 'customer', key => 'id'}],
@@ -773,7 +781,8 @@ C<op> is C<eq>, C<ne>, C<lt>, C<lte>, C<gt> or C<gte>, read from the child to th
 parent; C<< open => 1 >> lets an ordering also take a child whose field is NULL. A
 NULL of the parent meets no comparison. The comparison is part of the child's
 own statement, and the graph holds the parent's row, so what another session
-changes meanwhile counts. A child that does not meet it is refused as one that is
+changes meanwhile counts. If the child assigns the compared field,
+its new value has to meet the comparison too. A child that does not meet it is refused as one that is
 not there. If the graph changes the parent's field, the new value counts. Both
 fields must be stored fields of their domains, and a value that is read from the
 parent only for this is not in the result.

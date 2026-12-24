@@ -464,6 +464,11 @@ t/parent_type_choice.t
 t/parent_type_order.t
 t/lib/TestParentType.pm
 t/fixtures/parent_type_cases.json
+t/child_condition_cases.t
+t/child_condition_rules.t
+t/child_condition_order.t
+t/lib/TestChildCondition.pm
+t/fixtures/child_condition_cases.json
 t/path_aliases.t
 t/fixtures/path_aliases.json
 t/sqlite_query_members_composition.t

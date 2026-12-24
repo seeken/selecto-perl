@@ -1,6 +1,23 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: a child written through a parent has to belong to the
+      association of that relationship: to its where and its conditions, as reads
+      take them. This holds for write graphs, owned syncs, nested writes and the
+      HTTP API. A stored child that the association leaves out is refused like
+      one that is not there; a new or changed child is compared as it is stored,
+      with the defaults of the database. An owned sync deleted the children that
+      the association leaves out; it keeps them now, and max_items does not
+      count them. See "A child that the association leaves out" in
+      docs/migration.md.
+
+          # orders.open_lines is the lines with where => {status => 'open'};
+          # line 11 of order 1 is closed
+          a new line with status 'closed' below open_lines
+          # before: stored;               after: cardinality_mismatch
+          an owned sync of open_lines
+          # before: line 11 was deleted;  after: line 11 stays
+
     - Security, BREAKING: where conditions take one key to different tables (a
       note's parent_id to a customer or to a vendor, by its parent_type), a
       write has to keep the two in agreement. A note could be stored below a

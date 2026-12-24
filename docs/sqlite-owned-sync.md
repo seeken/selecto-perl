@@ -22,6 +22,10 @@ grant. The child domain must independently grant deletes. Every graph row on
 that relationship must appear in its set. An empty `nodes` array represents
 an empty complete owned set.
 
+Only the children that the association of the relationship takes, by its `where` and
+`conditions`, are in the set. Cleanup leaves the others alone, and a row that lists one of them
+is refused.
+
 The engine adds internal `RETURNING` fields without changing the caller graph.
 Cleanup derives the parent key and retained complete identities from actual
 returned rows. Caller predicates and metadata cannot supply a cleanup scope.

@@ -218,7 +218,13 @@ sub preview {
                 { %{ $command->assignments }, $binding->{field} => $owner } )
               if $command->operation eq 'insert';
         }
-        for my $comparison ( @{ $node->{comparisons} // [] } ) {
+        my $stored = $command->operation =~ /\A(?:update|delete)\z/;
+        $command = $command->with_scope_predicate(
+            Selecto::QueryEnforcement::combine(
+                $command->scope_predicate, Selecto::SQL::_fixed_limits($node)
+            )
+        ) if $stored && Selecto::SQL::_fixed_limits($node);
+        for my $comparison ( $stored ? @{ $node->{comparisons} // [] } : () ) {
             my $owner = $owners{ $comparison->{from} };
             if ( exists $owner->{ $comparison->{key} } ) {
                 $command = $command->with_scope_predicate(

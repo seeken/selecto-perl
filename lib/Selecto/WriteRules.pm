@@ -1037,16 +1037,21 @@ sub _admit_graph {
       for @{ $graph->owned_sets };
     my $walk;
     $walk = sub {
-        my ( $id, $owner, $added ) = @_;
+        my ( $id, $owner, $added, $parent ) = @_;
         my $node    = $nodes{$id};
         my $command = $node->{command};
-        my $candidate_scope;
+        my ( $candidate_scope, $held );
         if ( @{ $node->{bindings} } ) {
             my $binding = $node->{bindings}[0];
             if ( defined($owner) ) {
-                my $scope = Selecto::QueryEnforcement::combine(
+                $held = Selecto::QueryEnforcement::combine(
                     $command->scope_predicate,
-                    Selecto::SQL::_key_comparison( $binding->{field}, $owner ));
+                    Selecto::SQL::_key_comparison( $binding->{field}, $owner ) );
+                my $scope = Selecto::QueryEnforcement::combine( $held,
+                    $command->operation =~ /\A(?:update|delete)\z/
+                    ? ( Selecto::SQL::_fixed_limits($node), map { Selecto::SQL::_graph_comparison( $_, $parent->{ $_->{key} } ) }
+                      @{ $node->{comparisons} // [] } )
+                    : () );
                 if ($command->operation eq 'upsert') { $candidate_scope = $scope }
                 else { $command = $command->with_scope_predicate($scope) }
                 $command = $command->with_assignments(
@@ -1160,8 +1165,11 @@ sub _admit_graph {
             if ( $stored ) {
                 _pending('stored collection requires its exact parent key')
                   unless defined $owner_value;
+                my $limits = _collection_limits( $root, $contexts->{$id}{domain},
+                    $name, $edge, $domain, $candidate );
+                $delta_root->{limits}{$name} = $limits if $rechecked;
                 $final = $class->_stored_collection( $root, $child_engine,
-                    $name, $edge, $owner_value );
+                    $name, $edge, $owner_value, $limits );
             }
             my $identity = $edge->{identity_fields} // [ $domain->primary_key ];
             _pending('collection identity must be ordered stored fields')
@@ -1174,7 +1182,7 @@ sub _admit_graph {
               } @$identity;
             my ( @kept, %touched );
             for my $child_id ( @{ $children{$id}{$name} // [] } ) {
-                my $child_values  = $walk->( $child_id, $owner_value, !$stored );
+                my $child_values  = $walk->( $child_id, $owner_value, !$stored, $candidate );
                 my $child_command = $nodes{$child_id}{command};
                 my $has_identity = !grep { !exists($child_values->{$_}) || !defined($child_values->{$_}) } @$identity;
                 my $key = $has_identity ? _key($domain, $identity, $child_values) : undef;
@@ -1282,10 +1290,13 @@ sub _admit_graph {
         }
         $normalized = $normalized->with_assignments($assignments);
 
-        # The graph compares the parent's key in the child's own statement. DuckDB
-        # cannot check a row that it has written, so for it the key is no scope too.
-        $normalized = $normalized->with_scope_predicate( $node->{command}->scope_predicate )
-          if @{ $node->{bindings} } && $root->adapter->name eq 'duckdb';
+        # The graph compares the parent's key, and what the association asks, in the
+        # child's own statement; it checks the association on the written row by itself.
+        # DuckDB cannot check a scope on a written row, so for it the key is no scope too.
+        $normalized = $normalized->with_scope_predicate(
+            $root->adapter->name eq 'duckdb' ? $node->{command}->scope_predicate : $held )
+          if @{ $node->{bindings} }
+          && ( $root->adapter->name eq 'duckdb' || $held && $command->operation =~ /\A(?:update|delete)\z/ );
         $node->{command} = $normalized;
         return $result;
     };
@@ -1309,9 +1320,22 @@ sub _admit_graph {
     return $prepared;
 }
 
+# What the association of a collection asks of its rows, for this parent. A row that
+# it leaves out is not counted.
+sub _collection_limits {
+    my ( $root, $owner, $name, $edge, $child, $parent ) = @_;
+    my $limits = $root->_association_limits( $owner, $name, $child,
+        $edge->{parent_key} // $owner->primary_key,
+        $edge->{child_key}  // $edge->{foreign_key},
+        relationship => $name ) or return undef;
+    return Selecto::QueryEnforcement::combine( $limits->{read},
+        map { Selecto::SQL::_graph_comparison( $_, $parent->{ $_->{key} } ) }
+          @{ $limits->{comparisons} } );
+}
+
 # Every stored child row of one owner, as a write of this engine reaches them.
 sub _stored_collection {
-    my ( $class, $root, $child_engine, $name, $edge, $owner_value ) = @_;
+    my ( $class, $root, $child_engine, $name, $edge, $owner_value, $limits ) = @_;
     my $maximum = $edge->{max_rows} // 1000;
     _pending('candidate collection limit must be bounded')
       unless !ref($maximum)
@@ -1320,6 +1344,7 @@ sub _stored_collection {
     my $predicate = Selecto::QueryEnforcement::combine(
         Selecto::SQL::_key_comparison( $edge->{child_key} // $edge->{foreign_key},
             $owner_value ),
+        $limits,
         $root->_stored_child_conditions( $child_engine, relationship => $name )
     );
     return $class->rows( $child_engine, $predicate, $maximum,
@@ -1352,7 +1377,8 @@ sub recheck_delta_root {
         Selecto::Write::Policy->collection(
             $edge,
             $class->_stored_collection(
-                $root, $root->_graph_engine($domain), $name, $edge, $owner
+                $root, $root->_graph_engine($domain), $name, $edge, $owner,
+                $delta_root->{limits}{$name}
             ),
             $domain
         );

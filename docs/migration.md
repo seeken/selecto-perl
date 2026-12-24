@@ -1052,6 +1052,39 @@ SELECT n.id FROM notes n
                     WHERE v.id = n.parent_id AND v.tenant_id = n.tenant_id AND v.kind = n.parent_type);
 ```
 
+## A child that the association leaves out
+
+Breaking in 0.6.0. An association may limit its children: `orders.open_lines` has
+`where => {status => 'open'}`, and `orders.kind_lines` has a condition that compares the
+`kind` of the order with that of the line. Reads leave out the other lines. Writes through the
+parent did not look. Line 10 of order 1 is open, line 11 is closed:
+
+| Write through `open_lines` of order 1 | Before | Now |
+| --- | --- | --- |
+| a new line with `status` `open` | stored | stored |
+| a new line with `status` `closed`, or null | stored | `cardinality_mismatch` |
+| a new line without a `status` | stored | stored if the default of the column is `open`, else `cardinality_mismatch` |
+| update or delete of line 11 | stored | refused like a line of another order |
+| update of line 10 to `status` `closed` | stored | `cardinality_mismatch` |
+| upsert that finds line 11, or stores a closed line | stored | `cardinality_mismatch` |
+| an owned sync that does not list line 11 | line 11 deleted | line 11 stays |
+| an owned sync, or a write with `max_items` | counts line 11 | counts open lines only |
+
+This holds for write graphs, owned syncs, nested writes and the HTTP API, at every level. For
+conditions the order counts as the same write leaves it. Nothing is filled in from the
+`where`: write the `status`. To close a line, write it through a relationship that takes it,
+such as `orders.lines`, or alone.
+
+The association is the one with the name of the relationship, to the same table by the same
+key. A graph whose child fits several relationships names its own in the metadata of the
+command, `nested_graph => {relationship => 'open_lines'}`. Without a name, one relationship
+that takes every child is enough; if all of them limit their children, the graph is refused
+with `write_relation_mismatch`.
+
+What cannot be compared is refused with `query_rule_not_evaluable`: a field that the domain of
+the child does not store, and, for stored children, a `where` that compares two fields of the
+child. Associations through a join table are not checked. Reads do not change.
+
 ## Checks on a collection count the tenant's children
 
 Breaking in 0.6.0. `max_items`, `min_items`, `unique_by` and data rules on a relationship

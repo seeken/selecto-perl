@@ -50,6 +50,8 @@ my %BACKENDS = (
     } qw(mysql mariadb),
 );
 
+sub connection { return $BACKENDS{ $_[0] }->(); }
+
 sub backends {
     return grep {
           $_ eq 'sqlite'     ? eval { require DBD::SQLite; 1 }

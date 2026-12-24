@@ -1722,6 +1722,7 @@ sub _prepare_graph {
         \%contexts, $relationship_work, $tenants );
     _mark_graph_bound( $prepared->{nodes}, $sets );
     $prepared->{_governed_owned_sets} = $sets;
+    _return_checked_keys( $prepared, \%contexts );
     $prepared->{_reference_domains} =
       { map { ( $_ => $contexts{$_}{domain} ) } keys %contexts };
     $prepared->{_requires_rules} = scalar(
@@ -1743,6 +1744,34 @@ sub _prepare_graph {
             _native_relationship_domain( $edge->{domain} ), 'delete' );
     }
     return ( $prepared, \%contexts );
+}
+
+# A child that its association limits is read again by its key once it is stored, so
+# its write returns the key; so does its parent the values that an owned set
+# compares. The result shows neither unless the caller asked for it.
+sub _return_checked_keys {
+    my ( $graph, $contexts ) = @_;
+    my %nodes = map { ( $_->{id} => $_ ) } @{ $graph->{nodes} };
+    my $add   = sub {
+        my ( $node, @fields ) = @_;
+        my $metadata = $node->{command}->metadata;
+        my %returned = map { ( $_ => 1 ) } @{ $metadata->{returning} // [] };
+        for my $field ( grep { !$returned{$_}++ } @fields ) {
+            push @{ $metadata->{returning} }, $field;
+            $graph->{_compared}{ $node->{id} }{$field} = 1;
+        }
+        $node->{command} = $node->{command}->with_metadata($metadata);
+    };
+    for my $node ( @{ $graph->{nodes} } ) {
+        next if $node->{reference_only} || $node->{command}->operation eq 'delete';
+        $add->( $node, @{ $contexts->{ $node->{id} }{domain}->primary_keys } )
+          if Selecto::SQL::_checks_association($node);
+    }
+    for my $set ( @{ $graph->{_governed_owned_sets} } ) {
+        $add->( $nodes{ $set->{parent} }, map { $_->{key} } @{ $set->{limits}{comparisons} } )
+          if $set->{limits} && @{ $set->{limits}{comparisons} };
+    }
+    return;
 }
 
 # Items 33/33a: when any node of a graph is under a bound scope (engine
@@ -1875,10 +1904,18 @@ sub _govern_owned_sets {
         # necessary ownership condition survives alongside that later binding.
         # A tenant ownership key instead receives Scope's trusted equality.
         my $child_scope = $child->write_tenant_scope;
-        my $ownership_scope =
-          $child_scope && $child_scope->{field} eq $child_key
-          ? undef
-          : Selecto::Expression->not_null($child_key);
+        # A row that the association leaves out is not in the set.
+        my $limits = $self->_association_limits( $parent->{domain},
+            $set->{relationship}, $child, $parent_key, $child_key,
+            owned_set => $set->{relationship} );
+        my $ownership_scope = Selecto::QueryEnforcement::combine(
+            (
+                $child_scope && $child_scope->{field} eq $child_key
+                ? undef
+                : Selecto::Expression->not_null($child_key)
+            ),
+            $limits ? _stored_limits( $limits, owned_set => $set->{relationship} ) : undef
+        );
         my $cleanup = $child_engine->governed_write(
             Selecto::Write::Command->new(
                 operation       => 'delete',
@@ -1902,7 +1939,8 @@ sub _govern_owned_sets {
             parent_key      => $parent_key,
             child_key       => $child_key,
             identity_fields => [@$identity],
-            cleanup         => $cleanup
+            cleanup         => $cleanup,
+            ( $limits ? ( limits => $limits ) : () )
           };
     }
     return [ sort { $position{ $a->{parent} } <=> $position{ $b->{parent} } }
@@ -6057,6 +6095,16 @@ sub _validate_graph_node {
     my $scope         = $edge->{tenant_scope};
     my $nested_domain = _native_relationship_domain( $edge->{contract} );
     my $nested_engine = $self->_graph_engine($nested_domain);
+    my $limits = $self->_node_limits( $node, $contexts->{ $bindings->[0]{from} },
+        $edge, $nested_domain, $owned_sets );
+    if ( $limits && @{ $limits->{comparisons} } ) {
+        my %seen;
+        $node->{comparisons} = [
+            grep { !$seen{ join "\0", map { $_ // '' } @{$_}{qw(field op from key open)} }++ }
+              @{ $node->{comparisons} // [] },
+            map { { %$_, from => $bindings->[0]{from} } } @{ $limits->{comparisons} }
+        ];
+    }
     for my $comparison ( @{ $node->{comparisons} // [] } ) {
         for ( [ $nested_domain, $comparison->{field} ],
             [ $contexts->{ $comparison->{from} }{domain}, $comparison->{key} ] )
@@ -6146,6 +6194,8 @@ sub _validate_graph_node {
     $post_image_scope = Selecto::QueryEnforcement::combine( $post_image_scope,
         grep { !$prior{ Scalar::Util::refaddr($_) } }
           Selecto::SQL::_top_conjuncts( $command->scope_predicate ) );
+    _stored_limits( $limits, graph_node => $node->{id} )
+      if $limits && $command->operation =~ /\A(?:update|delete)\z/;
     $trusted = [ @$trusted, @{ $filled // [] }, keys %$host_fields ];
     my %nested_fields = %{ $edge->{fields} // {} };
     my %returning_fields =
@@ -6216,6 +6266,7 @@ sub _validate_graph_node {
                 ? ( __selecto_post_image_scope => $post_image_scope )
                 : ()
             ),
+            ( $limits ? ( __selecto_association_limits => $limits ) : () ),
             $nested_engine->_tenant_fields_metadata(
                 grep { exists $edge->{fields}{$_} } @{
                     _root_tenant_fields(
@@ -6275,7 +6326,7 @@ sub _match_relationship {
     my $relationships = $parent_context->{relationships};
     return undef unless ref($relationships) eq 'HASH';
     $named = undef unless defined($named) && exists $relationships->{$named};
-    my $chosen;
+    my ( $chosen, @names );
     for my $name ( sort keys %$relationships ) {
         next if defined($named) && $name ne $named;
         my $spec = $relationships->{$name};
@@ -6335,8 +6386,108 @@ sub _match_relationship {
         else {
             $chosen = $candidate;
         }
+        push @names, $name;
     }
+    $chosen->{names} = \@names if $chosen;
     return $chosen;
+}
+
+# What the association of a relationship asks of its children beside the key, by
+# its where and its conditions, as {predicate, read, comparisons, fields}; undef
+# where it asks nothing. The association has the name of the relationship and
+# leads by the same key to the same table.
+my %FROM_CHILD =
+  ( eq => 'eq', ne => 'ne', lt => 'gt', lte => 'gte', gt => 'lt', gte => 'lte' );
+
+sub _association_limits {
+    my ( $self, $owner, $name, $child, $parent_key, $child_key, %details ) = @_;
+    my $association = $owner->{associations}{$name} // return undef;
+    return undef
+      if defined( $association->through )
+      || $association->table ne $child->table
+      || !grep { !ref && defined && $_ eq $parent_key } _key_fields( $association->owner_key );
+    return undef
+      unless grep { !ref && defined && $_ eq $child_key } _key_fields( $association->related_key );
+    my $where      = $association->where;
+    my $conditions = $association->conditions // [];
+    return undef unless keys(%$where) || @$conditions;
+    my ( %fields, @met, $unstated );
+    for my $field ( sort keys %$where ) {
+        my $value = $where->{$field};
+        my $other = ref($value) eq 'ARRAY' ? $value->[1][1] : undef;
+        $fields{$_} = 1 for $field, $other // ();
+        $unstated //= $field if defined $other;
+        push @met,
+            defined($other) ? Selecto::Expression->ne( $field, Selecto::Expression->field($other) )
+          : defined($value) ? Selecto::Expression->eq( $field, $value )
+          :                   Selecto::Expression->is_null($field);
+    }
+    my @comparisons = map {
+        $fields{ $_->{right} } = 1;
+        { field => $_->{right}, op => $FROM_CHILD{ $_->{op} }, key => $_->{left}, ( $_->{open} ? ( open => 1 ) : () ) }
+    } @$conditions;
+    for my $field ( sort keys %fields ) {
+        Selecto::Error->throw(
+            'query_rule_not_evaluable',
+            "the association $name compares $field, which the domain of its children does not store",
+            { relationship => $name, field => $field, %details }
+          )
+          if !exists $child->fields->{$field}
+          || ref( $child->_field_metadata_view($field)->{computed} ) eq 'HASH';
+    }
+    my $read = Selecto::QueryEnforcement::combine(@met);
+    return {
+        name        => $name,
+        read        => $read,
+        predicate   => defined($unstated) ? undef
+          : Selecto::QueryEnforcement::filter_as_read( $child, $self->{adapter}, $read ),
+        unstated    => $unstated,
+        comparisons => \@comparisons,
+        fields      => \%fields,
+    };
+}
+
+# These limits as the condition of a write on stored rows, which cannot compare two
+# fields of the row.
+sub _stored_limits {
+    my ( $limits, %details ) = @_;
+    Selecto::Error->throw(
+        'query_rule_not_evaluable',
+        "the association $limits->{name} compares $limits->{unstated} with another field of the same row,"
+          . ' so its stored rows cannot be written through their parent',
+        { relationship => $limits->{name}, field => $limits->{unstated}, %details }
+    ) if defined $limits->{unstated};
+    return $limits->{predicate};
+}
+
+sub _key_fields { return ref( $_[0] ) eq 'ARRAY' ? @{ $_[0] } : ( $_[0] ); }
+
+# The limits of the association that a bound graph node writes through. A node that
+# does not name its relationship may use every one that fits its key.
+sub _node_limits {
+    my ( $self, $node, $parent, $edge, $child, $owned_sets ) = @_;
+    my $binding = $node->{bindings}[0];
+    my @names   = @{ $edge->{names} };
+    if ( @names > 1 ) {
+        my ($set) = grep {
+            my $set = $_;
+            $set->{parent} eq $binding->{from} && grep { $_ eq $node->{id} } @{ $set->{nodes} }
+        } @{ $owned_sets // [] };
+        @names = ( $set->{relationship} ) if $set;
+    }
+    my @limits;
+    for my $name (@names) {
+        my $limits = $self->_association_limits( $parent->{domain}, $name, $child,
+            $binding->{key}, $binding->{field}, graph_node => $node->{id} );
+        return undef unless $limits;
+        push @limits, $limits;
+    }
+    Selecto::Error->throw(
+        'write_relation_mismatch',
+        'graph node must name its relationship: several lead to its table with different conditions',
+        { relation => $node->{command}->relation, graph_node => $node->{id}, relationships => \@names }
+    ) if @limits > 1;
+    return $limits[0];
 }
 
 sub _same_contract {
