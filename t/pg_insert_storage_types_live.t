@@ -109,7 +109,7 @@ is($run->('r52_short', 'string', 'toolong', 'own', 'insert', {id => 9, note => '
     "a tenant violating the domain's CHECK is a typed refusal");
 # uuid: an invalid or non-canonical tenant value is a typed refusal.
 $admin->do($_) for 'DROP TABLE IF EXISTS r52_t', 'CREATE TABLE r52_t (id INT PRIMARY KEY, org uuid NOT NULL, note TEXT, UNIQUE (org, id))';
-is($run->('uuid', 'string', 'not-a-uuid', 'own', 'insert', {id => 9, note => 'n'}), 'query_rule_not_evaluable', 'an invalid uuid tenant is refused, typed');
+is($run->('uuid', 'string', 'not-a-uuid', 'own', 'insert', {id => 9, note => 'n'}), 'invalid_value', 'an invalid uuid tenant is refused, typed');
 is($run->('uuid', 'string', uc $U1, 'own', 'insert', {id => 9, note => 'n'}), 'query_rule_not_evaluable', 'a non-canonical uuid tenant is refused, typed');
 is($stored->(), '', 'and nothing is stored');
 $admin->do($_) for 'DROP TABLE r52_t', map({ "DROP DOMAIN $_" } qw(r52_tdom r52_cidom r52_udom r52_short));

@@ -7671,8 +7671,9 @@ statement), and L<Selecto::API::EngineHandler> writes:
 
 a predicate over root fields is ANDed into update and delete scope, so they
 match only rows inside it and C<expected_count> counts only those rows;
-inserted rows must satisfy it (C<query_rule_violation>, or
-C<query_rule_not_evaluable> when a value it reads is not assigned);
+inserted rows must satisfy it (C<query_rule_violation>,
+C<query_rule_not_evaluable> when a value it reads is not assigned or cannot be
+compared, or C<invalid_value> when it is no value of its field's type);
 
 =item *
 

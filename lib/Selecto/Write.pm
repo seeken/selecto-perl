@@ -831,7 +831,8 @@ it is never changed and C<expected_count> counts only rows inside it.
 
 Inserted rows must satisfy the predicate before the transaction opens
 (C<query_rule_violation>; C<query_rule_not_evaluable> when an inserted value
-it reads is missing).
+it reads is missing or cannot be compared, and C<invalid_value> when it is no
+value of the type of its field).
 
 =item *
 

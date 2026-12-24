@@ -8640,12 +8640,19 @@ sub _typed_insert_admission_probe {
         1;
     };
 
-    # A candidate its storage type cannot read (invalid uuid text, say) is
-    # not a canonical typed scalar: refused, typed.
+    # Text that the storage type cannot read: no uuid for a uuid column, or else
+    # a literal of the policy.
     my $failure = $ok ? undef : $@;
     my $state   = $ok ? ''    : ( eval { $self->dbh->state } // '' );
     if ( !$ok && $state eq '22P02' ) {
         eval { $sth->finish } if $sth;
+        for my $field (@fields) {
+            my $given = $candidate->{values}{$field};
+            Selecto::InsertAdmission::_invalid_value( $field, 'uuid' )
+              if ( $storage->{$field}{profile} // '' ) eq 'uuid'
+              && defined($given)
+              && !Selecto::InsertAdmission::_uuid_text("$given");
+        }
         Selecto::InsertAdmission::_not_evaluable( $fields[0] // '' );
     }
 

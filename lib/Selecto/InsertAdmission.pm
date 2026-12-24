@@ -70,8 +70,12 @@ sub prepare {
 # A candidate is bound to the storage check exactly as given. An integer
 # candidate may carry a sign or leading zeros ('010', '+10'): it is the same
 # integer (query_enforced_scalar v2), checked for range in its plain form.
+# A value that the type cannot hold is refused as such; one that it can, in a
+# form that the check does not compare, is left to _not_evaluable.
 sub _candidate_value {
     my ( $type, $value, $field ) = @_;
+    _invalid_value( $field, $type )
+      unless !defined($value) || _holds( $type, $value );
     if (   $type eq 'integer'
         && defined($value)
         && !ref($value)
@@ -82,6 +86,44 @@ sub _candidate_value {
         return $value;
     }
     return _value( $type, $value, $field );
+}
+
+# Whether a value is one of the type, in whatever form: a number with spaces or
+# leading zeros, in another base or not finite, a boolean as a word, a uuid in
+# another spelling. No two parts of a pattern that repeat take the same characters.
+sub _holds {
+    my ( $type, $value ) = @_;
+    return $type eq 'boolean' && ( blessed($value) // '' ) =~ /::Boolean\z/
+      ? 1
+      : 0
+      if ref $value;
+    my $text  = "$value";
+    my $based = qr/0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+/i;
+    if ( $type eq 'integer' ) {
+        return 1 if $text =~ /\A\s*[+-]?$based\s*\z/;
+        return 0 unless $text =~ /\A\s*([+-]?)([0-9]+)\s*\z/;
+        my ( $sign, $digits ) = ( $1, $2 );
+        $digits =~ s/\A0+(?=[0-9])//;
+        my $maximum =
+          $sign eq '-' ? '9223372036854775808' : '9223372036854775807';
+        return length($digits) < length($maximum)
+          || length($digits) == length($maximum) && $digits le $maximum ? 1 : 0;
+    }
+    if ( $type eq 'decimal' ) {
+        my $plain = qr/(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?/i;
+        return $text =~
+          /\A\s*[+-]?(?:$plain|$based|inf(?:inity)?|nan)\s*\z/i ? 1 : 0;
+    }
+    return $text =~ /\A(?:[01]|true|false)\z/i ? 1 : 0 if $type eq 'boolean';
+    return _uuid_text($text) if $type eq 'uuid';
+    return 1;
+}
+
+# Text that PostgreSQL reads as a uuid.
+sub _uuid_text {
+    my ($text) = @_;
+    my $uuid = qr/[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}/i;
+    return $text =~ /\A(?:$uuid|\{$uuid\})\z/ ? 1 : 0;
 }
 
 sub _value {
@@ -135,6 +177,15 @@ sub _value {
 /\A[ \t\r\n\f\x0b]*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[ \t\r\n\f\x0b]*\z/;
     }
     return $value;
+}
+
+sub _invalid_value {
+    my ( $field, $type ) = @_;
+    Selecto::Error->throw(
+        'invalid_value',
+        "the assigned value is no value of type $type",
+        { field => $field, type => $type }
+    );
 }
 
 sub _not_evaluable {

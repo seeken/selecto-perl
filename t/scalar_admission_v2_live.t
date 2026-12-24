@@ -105,7 +105,7 @@ push @cases, ["N integer = 10 '010'", 'INTEGER', 'INT', 'integer', $x->eq('org_k
   ["N numeric = 10 '10.0'", 'NUMERIC', 'DECIMAL(10,2)', 'decimal', $x->eq('org_key', 10), '10.0', 'apply'],
   ["R text range >= t", @$text, $x->gte('org_key', 't'), 'tz', 'refuse_or_defer'];
 
-my %public = map { ($_ => 1) } qw(query_rule_violation query_rule_not_evaluable query_rule_unsupported_predicate);
+my %public = map { ($_ => 1) } qw(query_rule_violation invalid_value query_rule_not_evaluable query_rule_unsupported_predicate);
 for my $backend (@backends) {
     my ($name, $connect) = @$backend;
     my $pg = $name eq 'postgresql';

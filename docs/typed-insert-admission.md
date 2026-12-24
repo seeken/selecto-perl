@@ -33,6 +33,13 @@ use canonical finite decimal/exponent syntax without whitespace, leading `+`,
 hexadecimal notation, or leading zeroes. Boolean values are 0/1. SQL NULL retains
 three-valued predicate semantics. Existing non-finite scalar refusal is retained.
 
+A candidate that is no value of its field's type (`'abc'` for a decimal, `'1.5'` or more
+than 64 bits for an integer, a hash for text) is refused with `invalid_value`; `details` has
+the `field` and its `type`. One that may be a value of the type, in a form that is not
+compared (`'0x10'`, `'NaN'`, `' 5'`, `'true'`, an upper-case uuid), is refused with
+`query_rule_not_evaluable`, and so are a missing candidate and a policy literal that is not
+of the type. See [the table](migration.md#values-that-a-column-cannot-hold).
+
 SQLite requires a real DBD::SQLite handle with column metadata support, an ordinary
 main-schema table, no same-name temporary object, no transforming triggers, and
 non-generated policy fields. Storage must have the supported integer, numeric,
@@ -51,7 +58,7 @@ cast to the column's own type (a domain to itself, so its CHECK constraints
 apply as natively, and a violation is a typed `database_check_violation`). A
 citext column compares with citext's own operators, its operands cast to the
 member type. A uuid candidate must be canonical text (lower-case,
-hyphenated) and readable as a uuid, else `query_rule_not_evaluable`; a domain
+hyphenated), else `query_rule_not_evaluable`, or `invalid_value` if it is no uuid; a domain
 field may also be declared `uuid`. Other custom types, generated policy
 columns, and unsupported storage mismatches are refused.
 

@@ -258,7 +258,7 @@ sub rows {
             my $row = $_;
             my $values =
               +{ map { ( $fields->[$_] => $row->[$_] ) } 0 .. $#$fields };
-            $options{raw} ? $values : _typed_subject( $engine, $values )
+            $options{raw} ? $values : _typed_subject( $engine, $values, undef, 1 )
         } @{ $result->{rows} }
     ];
 }
@@ -607,9 +607,10 @@ sub _complete_rows {
 
 # Fields outside $read (when given) are unwrapped but not converted or
 # refused: nothing in the stored-rule path reads them, and the write itself
-# admits their values as it does for a scalar insert.
+# admits their values as it does for a scalar insert. $stored says that the values
+# were read from a row and not assigned.
 sub _typed_subject {
-    my ( $engine, $subject, $read ) = @_;
+    my ( $engine, $subject, $read, $stored ) = @_;
     my %values = %$subject;
     for my $field ( keys %values ) {
         my $value = $values{$field};
@@ -630,7 +631,11 @@ sub _typed_subject {
               $engine->limits->get('max_rule_numeric_digits') + 1;
             my $canonical = Selecto::ExactMath::run(
                 sub { Math::BigInt->new("$value")->bstr } );
-            Selecto::InsertAdmission::_value( 'integer', $canonical, $field );
+            my $check =
+              $stored
+              ? \&Selecto::InsertAdmission::_value
+              : \&Selecto::InsertAdmission::_candidate_value;
+            $check->( 'integer', $canonical, $field );
             $value = 0 + $canonical;
         }
         elsif ( $type eq 'decimal' ) {

@@ -387,6 +387,7 @@ t/bounded_result.t
 t/bounded_direct.t
 t/bounded_scalar_column.t
 t/security_insert_admission.t
+t/insert_invalid_value.t
 t/security_operation_budgets.t
 t/filter_ast_json_booleans.t
 t/security_budget_equivalence.t

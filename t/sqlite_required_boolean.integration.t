@@ -66,7 +66,7 @@ subtest 'required JSON booleans agree with actual SQLite stored candidates' => s
     for my $value ('true', 'false', 2, -1) {
         my $before = $db->selectrow_array('SELECT count(*) FROM bool_items');
         ($code) = attempt(sub { $false->execute_write(insert(++$id, $value)) });
-        is($code, 'query_rule_not_evaluable', 'noncanonical boolean candidate remains refused');
+        is($code, $value =~ /\A(?:true|false)\z/ ? 'query_rule_not_evaluable' : 'invalid_value', 'noncanonical boolean candidate remains refused');
         is($db->selectrow_array('SELECT count(*) FROM bool_items'), $before, 'refused candidate changes no business rows');
     }
     $db->begin_work;

@@ -257,6 +257,7 @@ BEGIN {
       invalid_tenant_scope
       invalid_text_pattern
       invalid_transaction
+      invalid_value
       invalid_value_expression
       invalid_write
       invalid_write_builder

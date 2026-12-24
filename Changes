@@ -26,6 +26,28 @@ Revision history for Selecto
           upsert {id => 5, price => -1}
           # before: stored;  after: data_rule_failed
 
+    - BREAKING: a value that is none of its column's type is refused with
+      invalid_value where an insert was refused with query_rule_not_evaluable,
+      because a required predicate, an enforced query or the tenant reads the
+      column. This holds for single inserts, batches, graphs, actions, compiled
+      operations and the API. The same inserts are refused as before, nothing is
+      stored, and the HTTP status stays 422. The details name the field and its
+      type. If your code looks for the old code after a write, add the new one.
+      See "Values that a column cannot hold" in docs/migration.md.
+
+          # total is a decimal; the engine requires total < 16
+          insert {id => 1, total => 'abc'}
+          # before: 422 {"code": "query_rule_not_evaluable", "details": {"field": "total"}}
+          # after:  422 {"code": "invalid_value",
+          #              "details": {"field": "total", "type": "decimal"}}
+
+      . query_rule_not_evaluable stays where the value may be right and the
+        condition cannot judge it: a number such as '0x10', 'NaN' or ' 1.5', the
+        words 'true' and 'false', a uuid in another spelling, a missing value,
+        and a literal of the condition itself.
+      . An integer outside 64 bits that a data rule reads has the new code too.
+      . Reads and the filters of updates and deletes keep their codes.
+
     - BREAKING: a write whose COMMIT got no answer, because the connection was lost
       or a timeout struck, answers with transaction_outcome_unknown, in every kind
       of write and on every database. It may have been saved, so Selecto never

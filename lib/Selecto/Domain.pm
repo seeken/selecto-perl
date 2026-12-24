@@ -6713,8 +6713,9 @@ writes), whether or not the domain has a C<tenant_field>:
 
 When the predicate reads only root fields, updates and deletes are ANDed with
 it and match only rows inside it (so C<expected_count> counts only those
-rows); inserted rows must satisfy it (C<query_rule_violation>, or
-C<query_rule_not_evaluable> when an inserted value it reads is missing); and
+rows); inserted rows must satisfy it (C<query_rule_violation>,
+C<query_rule_not_evaluable> when an inserted value it reads is missing or cannot
+be compared, or C<invalid_value> when it is no value of its field's type); and
 upserts are refused with C<query_enforcement_unsupported_operation>, because a
 conflict can resolve to a row outside the predicate.
 

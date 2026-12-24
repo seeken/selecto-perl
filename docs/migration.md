@@ -1859,6 +1859,39 @@ if ($error->code eq 'transaction_outcome_unknown') { ... }
 A host exception object that interrupts the `COMMIT` is in `$error->cause`. See
 [transactions](databases.md).
 
+## Values that a column cannot hold
+
+An insert whose required predicate, enforced query or tenant reads a column checks the
+value of that column first. If the value is none of the column's type, the code is now
+`invalid_value`; it was `query_rule_not_evaluable`. The refused inserts are the same,
+nothing is stored, and the HTTP status is still 422.
+
+| Type | `invalid_value` | still `query_rule_not_evaluable` |
+| --- | --- | --- |
+| `integer` | `'abc'`, `'1.5'`, `'5.0'`, `'1e1'`, more than 64 bits | `' 5'`, `'0x10'` |
+| `decimal` | `'abc'`, `''` | `'0x10'`, `'NaN'`, `'Infinity'`, `' 1.5'`, `'01'` |
+| `boolean` | `'maybe'`, `'yes'`, `2` | `'true'`, `'false'` |
+| `uuid` | `'not-a-uuid'` | upper case, or without hyphens |
+| `string` | see below | `'NaN'`, `'Infinity'` |
+
+A hash, a list, an object or a JSON boolean is `invalid_value` in each of them, except a
+JSON boolean for a `boolean`. The values on the right may be right for the column, but
+the condition cannot judge them: give a number without spaces, leading zeros or a sign
+`+`, a boolean as `0` or `1`, and a uuid in lower case with hyphens.
+
+```perl
+# before
+if ($error->code eq 'query_rule_not_evaluable') { ... }
+# after: the value is wrong, and $error->details has its field and type
+if ($error->code eq 'invalid_value') { ... }
+```
+
+`query_rule_not_evaluable` also stays for a value that is missing and for a literal of
+the condition that is not of the column's type. An integer outside 64 bits that a data
+rule reads is `invalid_value` too. Reads, and the filters of updates and deletes, keep
+their codes. So does a write without such a condition: the database decides on its
+values.
+
 ## Field rules replace validations
 
 Deprecated supported validators lower to rules; `writes.validations`, list
