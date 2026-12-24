@@ -175,7 +175,8 @@ sub compile {
           $sql->_tenant_bound_sql( $edge, $alias, $params );
     }
     push @where, $sql->_tenant_pair_sql( $edge, $outer, $alias );
-    push @where, $sql->_compile_expression( $domain, $condition, $params )
+    # In brackets: an OR in the condition must not lift the owner or the tenant.
+    push @where, '(' . $sql->_compile_expression( $domain, $condition, $params ) . ')'
       if $condition;
     my $value = uc( $spec->{function} ) . '('
       . $sql->_qualified( $alias, $spec->{field} ) . ')';

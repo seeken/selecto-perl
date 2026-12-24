@@ -4127,7 +4127,7 @@ sub _locked_write_keys {
         \@params );
     if ( $command->operation eq 'update' ) {
         my $guard = $self->_compile_foreign_key_guards( $command, \@params );
-        $where .= " AND $guard" if defined $guard;
+        $where = "($where) AND $guard" if defined $guard;
     }
     my $bounds = $self->_validate_write_cardinality($command);
     my $column = $self->quote_identifier($key);

@@ -7926,7 +7926,8 @@ sub _compile_write_sql {
             \@params,
         );
         my $guard = $self->_compile_foreign_key_guards( $command, \@params );
-        $predicate .= " AND $guard" if defined $guard;
+        # In brackets: an OR in the predicate must not lift the guard.
+        $predicate = "($predicate) AND $guard" if defined $guard;
         return $self->_append_returning(
             'UPDATE '
               . $target_sql . ' SET '

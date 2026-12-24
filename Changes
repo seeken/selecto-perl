@@ -1,6 +1,17 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security: the `where` of an association aggregate stays within the owner
+      and the tenant when it has an OR on top. Before, `["or", [a, b]]` there
+      also totalled the rows of other owners and of other tenants that match
+      b. An `and`, or a single condition, was right. An UPDATE of host code
+      without a tenant keeps the guard of its references on every row when its
+      predicate is an OR; before, rows that match the first branch passed it.
+
+          # lines of order 1: 1 (kind a, tenant 7); order 3 of tenant 8: 100 (kind b)
+          where => ['or', [['eq', 'kind', 'a'], ['eq', 'kind', 'b']]]
+          # total of order 1 before: 101;  after: 1
+
     - Security, BREAKING: a join table with a tenant is limited like any joined
       relation. Where an association runs through a table that a schema of the
       domain declares with a tenant_field, the tenant of the engine limits that
