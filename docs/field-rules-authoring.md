@@ -58,8 +58,9 @@ not_null rejects both; nonblank requires nonblank text.
 Write fields default to candidate stage, insert/update/upsert, required
 enforcement and version 1. Action inputs default to action_input and the
 action's execution.operation, including delete. An operation mask that can
-never apply refuses with rule_never_applies. Default IDs are field.check or
-action.input.check; repeating a check needs an explicit unique string id.
+never apply refuses with rule_never_applies. A write rule on insert or on
+update also applies to an upsert, which can do either; a rule on delete alone
+does not. Default IDs are field.check or action.input.check; repeating a check needs an explicit unique string id.
 
 Normalizers are trim, uppercase, lowercase, nfc, line_endings, empty_to_null.
 A location's pipeline runs once at its default stage before all conditions and
@@ -164,7 +165,9 @@ rows in its own transaction:
   stages, and messages as native execution, including the final candidate
   recheck after later stages normalize fields. Changes made by normalizers
   pass through write governance again, so rules cannot grant fields or change
-  protected scope values. It returns
+  protected scope values. For an upsert, a normalizer may change only fields
+  that the upsert updates, and none of its conflict target; anything else is
+  refused with `required_data_rule_pending`. It returns
   `selecto.rule_evaluation_result.v1`, throws `data_rule_failed` on required
   failures, keeps `evidence`-stage obligations pending, and refuses commands
   that were not produced by `write_command` for this domain. A passing

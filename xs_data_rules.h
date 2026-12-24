@@ -2979,6 +2979,19 @@ static SV *dr_build_obligation_sv(
     return newRV_noinc((SV *)hv);
 }
 
+/* Whether a binding applies to a request; Selecto::DataRules::_applies answers
+ * alike. An upsert can insert or update, so it also follows the write bindings
+ * that name insert or update. An action input keeps to the operation it names. */
+static int dr_applies(const dr_binding_t *b, int scope_id, int op_bit, const char *act_s, size_t act_len) {
+    if (b->scope_id != scope_id) return 0;
+    if (scope_id == DR_STAGE_ACTION_INPUT) {
+        if (b->action.len != act_len || memcmp(b->action.str, act_s, act_len) != 0) return 0;
+    } else if (op_bit == DR_OPBIT_UPSERT) {
+        op_bit |= DR_OPBIT_INSERT | DR_OPBIT_UPDATE;
+    }
+    return b->op_mask == 0 || (b->op_mask & op_bit) != 0;
+}
+
 /* Main entry: eval_data_rules_xs -> returns envelope HV ref, or &PL_sv_undef on fallback */
 static SV *dr_eval_rules_xs(
     pTHX_
@@ -3087,12 +3100,7 @@ static SV *dr_eval_rules_xs(
     }
     for (i = 0; i < pack->n_bindings; i++) {
         const dr_binding_t *b = &pack->bindings[i];
-        if (b->scope_id != scope_id) continue;
-        if (b->op_mask != 0 && (b->op_mask & op_bit) == 0) continue;
-        if (scope_id == DR_STAGE_ACTION_INPUT) {
-            if (b->action.len != act_len || memcmp(b->action.str, act_s, act_len) != 0)
-                continue;
-        }
+        if (!dr_applies(b, scope_id, op_bit, act_s, act_len)) continue;
         app[n_app++] = i;
         if (b->n_norm_steps > 0) any_normalizer = 1;
     }

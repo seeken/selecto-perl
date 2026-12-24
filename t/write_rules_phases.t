@@ -43,10 +43,15 @@ for my $stage (qw(candidate transaction evidence)) {
         ok(!Selecto::WriteRules->has_stored_rules($d, 'update'), "$enforcement $stage respects operation filtering");
     }
 }
-my $mixed = domain({input => binding('input'), stored => binding('candidate', operations => ['update'])});
+my $mixed = domain({input => binding('input'), stored => binding('candidate', operations => ['delete'])});
 ok(Selecto::WriteRules->has_rules($mixed, 'upsert'), 'mixed registry retains active submitted rules');
 ok(!Selecto::WriteRules->has_stored_rules($mixed, 'upsert'), 'inactive stored bindings do not turn INPUT into a final-state obligation');
-ok(Selecto::WriteRules->has_stored_rules($mixed, 'update'), 'the same registry still protects its active stored operation');
+ok(Selecto::WriteRules->has_stored_rules($mixed, 'delete'), 'the same registry still protects its active stored operation');
+for my $operation (qw(insert update)) {
+    my $d = domain({stored => binding('candidate', operations => [$operation])});
+    ok(Selecto::WriteRules->has_stored_rules($d, 'upsert'), "a stored rule for $operation protects an upsert");
+    is_deeply([Selecto::WriteRules->stored_stages($d, 'upsert')], ['candidate'], "and an upsert waits for its stage");
+}
 my $all_operations = domain({stored => binding('transaction', operations => [])});
 ok(Selecto::WriteRules->has_stored_rules($all_operations, $_), "unfiltered transaction binding protects $_")
     for qw(insert update upsert delete);

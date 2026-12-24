@@ -809,15 +809,22 @@ sub _evaluate_request {
         \@obligations );
 }
 
+# The one selection of bindings; dr_applies in xs_data_rules.h answers alike.
+# An upsert can insert or update, so it also follows the write bindings that
+# name insert or update. An action input keeps to the operation it names.
 sub _applies {
     my ( $binding, $request ) = @_;
-    return $binding->{subject}{scope} eq ( $request->{stage} // '' )
-      && ( !@{ $binding->{operations} }
-        || grep { $_ eq ( $request->{operation} // '' ) }
-        @{ $binding->{operations} } )
-      && ( ( $request->{stage} // '' ) ne 'action_input'
-        || ( $binding->{subject}{action} // '' ) eq
-        ( $request->{action} // '' ) );
+    my $stage = $request->{stage} // '';
+    return 0 unless $binding->{subject}{scope} eq $stage;
+    return 0
+      if $stage eq 'action_input'
+      && ( $binding->{subject}{action} // '' ) ne ( $request->{action} // '' );
+    my $named = $binding->{operations};
+    return 1 unless @$named;
+    my $operation = $request->{operation} // '';
+    return 1 if grep { $_ eq $operation } @$named;
+    return $operation eq 'upsert' && $stage ne 'action_input'
+      && ( grep { $_ eq 'insert' || $_ eq 'update' } @$named ) ? 1 : 0;
 }
 
 sub consumed_paths {
@@ -846,14 +853,11 @@ sub consumed_paths {
 
 sub applicable_paths {
     my ( $self, $stage, $operation, $action ) = @_;
+    my $request =
+      { stage => $stage, operation => $operation, action => $action };
     return [
-        map { [ @{ $_->{subject}{path} } ] } grep {
-            $_->{subject}{scope} eq $stage
-              && ( !@{ $_->{operations} }
-                || grep { $_ eq ( $operation // '' ) } @{ $_->{operations} } )
-              && ( $stage ne 'action_input'
-                || ( $_->{subject}{action} // '' ) eq ( $action // '' ) )
-        } values %{ $self->{bindings} }
+        map  { [ @{ $_->{subject}{path} } ] }
+        grep { _applies( $_, $request ) } values %{ $self->{bindings} }
     ];
 }
 

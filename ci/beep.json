@@ -12,11 +12,11 @@
     {
       "repository": "seeken/selecto-perl-certification",
       "access": "private",
-      "commit": "4a7c73155267d2eb6085aee1ce887c612fdf96cb"
+      "commit": "be5339d4d72dcadcf602519a00e71edb0bcecac2"
     },
     {
       "repository": "seeken/selecto-protocol",
-      "commit": "881fc4c83ab5dff3718e031324e7bdcb5fd560c1",
+      "commit": "91c0c8a7e3899e2dc65f3314c6a97e474b9b8afd",
       "access": "private"
     },
     {

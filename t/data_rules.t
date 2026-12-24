@@ -18,15 +18,25 @@ open my $cases_file, '<', "$fixtures/baseline.cases.json" or die $!;
 my $cases = $json->decode(do { local $/; <$cases_file> });
 open my $invalid_file, '<', "$fixtures/invalid.cases.json" or die $!;
 my $invalid = $json->decode(do { local $/; <$invalid_file> });
+open my $upsert_file, '<', "$fixtures/upsert.cases.json" or die $!;
+my $upserts = $json->decode(do { local $/; <$upsert_file> });
 
-for my $probe (@{$cases->{cases}}) {
-    my $result = Selecto::DataRules->parse($contract)->evaluate(
-        stage => $probe->{stage}, operation => $probe->{operation}, action => $probe->{action},
-        authoritative_stage => $probe->{authoritative_stage}, subject => $probe->{subject},
-    );
-    is $result->{disposition}, $probe->{expected}{state}, "$probe->{id} has the expected state";
-    is $result->{outcomes}[0]{code}, $probe->{expected}{code}, "$probe->{id} has the expected code" if exists $probe->{expected}{code};
-    is_deeply $result->{values}, $probe->{expected}{normalized}, "$probe->{id} has normalized output" if exists $probe->{expected}{normalized};
+# Each case runs with the compiled kernel, when there is one, and without it: a
+# replaced normalizer step makes the evaluator take the Perl path.
+my $normalize = \&Selecto::DataRules::_normalize;
+for my $probe (@{$cases->{cases}}, @{$upserts->{cases}}) {
+    for my $path ('', ' in Perl') {
+        no warnings 'redefine';
+        local *Selecto::DataRules::_normalize = sub { $normalize->(@_) } if $path;
+        my $result = Selecto::DataRules->parse($probe->{contract} // $contract)->evaluate(
+            stage => $probe->{stage}, operation => $probe->{operation}, action => $probe->{action},
+            authoritative_stage => $probe->{authoritative_stage}, subject => $probe->{subject},
+        );
+        my ($failed) = grep { $_->{disposition} eq 'failed' } @{$result->{outcomes}};
+        is $result->{disposition}, $probe->{expected}{state}, "$probe->{id} has the expected state$path";
+        is $failed && $failed->{code}, $probe->{expected}{code}, "$probe->{id} has the expected code$path";
+        is_deeply $result->{values}, $probe->{expected}{normalized}, "$probe->{id} has normalized output$path" if exists $probe->{expected}{normalized};
+    }
 }
 
 my $non_ascii = Selecto::DataRules->parse($contract)->evaluate(

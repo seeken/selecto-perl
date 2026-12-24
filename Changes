@@ -1,6 +1,31 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: an upsert follows the data rules that name insert or
+      update, beside those that name upsert or no operation. It skipped them, and
+      so stored rows that an insert or an update refuses. A rule about the
+      submitted input is checked, with its normalizer and its condition. A
+      candidate, transaction or evidence rule, also an advisory one, needs the
+      row that the upsert would store; Selecto does not know it and refuses the
+      upsert before it writes, as it did for rules that name upsert:
+      write_capability_missing, or required_data_rule_pending in a batch or a
+      graph. This holds for single writes, batches, graphs, nested writes,
+      actions and a parent's rules about a collection, and for the evaluator.
+      Rules for delete alone and action inputs are as before. See "Upserts follow
+      the rules for insert and update" in docs/migration.md.
+      . evaluate_host_candidate refuses an upsert with required_data_rule_pending
+        if a normalizer of a candidate or transaction rule changes a field of
+        the conflict target, or a field that the upsert does not update: another
+        row could be written, or a value checked that is never stored.
+      . A write graph whose rules or bounds read a collection is refused with
+        required_data_rule_pending if an upsert would find the row that another
+        node writes, such as an insert or a renamed row with the same key. The
+        rows were checked as they were stored before the graph.
+
+          # price has rules => [{gt => 0, on => ['insert'], stage => 'input'}]
+          upsert {id => 5, price => -1}
+          # before: stored;  after: data_rule_failed
+
     - BREAKING: a write whose COMMIT got no answer, because the connection was lost
       or a timeout struck, answers with transaction_outcome_unknown, in every kind
       of write and on every database. It may have been saved, so Selecto never

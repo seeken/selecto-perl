@@ -93,6 +93,8 @@ sub evaluate_host_candidate {
                     my ( $normalized, $outcomes, $obligations ) =
                       $class->_stored_values( $engine, $command, $values,
                         authoritative_transaction => $options{in_transaction} ? 1 : 0 );
+                    _refuse_unwritten_change( $engine, $command, $values, $normalized )
+                      if $command->operation eq 'upsert';
                     $values = $normalized;
                     $engine->governed_write(
                         $class->_normalized_command( $engine, $command,
@@ -125,6 +127,27 @@ sub evaluate_host_candidate {
             : ()
         )
     );
+}
+
+# The host looked up the row of an upsert by its conflict target, and an upsert
+# writes to a stored row only the fields that it updates. A later normalizer that
+# changes another field would make the write reach another row, or let the rules
+# pass on a value that is never stored.
+sub _refuse_unwritten_change {
+    my ( $engine, $command, $before, $after ) = @_;
+
+    # The normalized values were converted before and after the rules.
+    $before = _typed_subject( $engine, $before ) for 1 .. 2;
+    my $metadata = $command->metadata;
+    my %updated  = map { ( $_ => 1 ) } @{ $metadata->{upsert_update_fields} // [] };
+    delete @updated{ @{ $metadata->{conflict_target} // [] } };
+    for my $field ( keys %{ $engine->domain->fields } ) {
+        next if $updated{$field} || !exists $after->{$field};
+        _pending('a normalizer changed a field that the upsert does not update')
+          if !exists( $before->{$field} )
+          || _changed( $before->{$field}, $after->{$field} );
+    }
+    return;
 }
 
 sub _with_stored_failure_deferral {
@@ -915,7 +938,8 @@ sub _key {
 # the ownership binding (bindings); a parent rule that reads into the
 # collection (any consumed path of any ancestor that is not one of that
 # ancestor's own fields widens the set to every field); the collection checks of its edge
-# (identity_fields or the primary key, unique_by); and its own collections,
+# (identity_fields or the primary key, unique_by); the conflict targets of the
+# upserts of its table in the graph (met); and its own collections,
 # through each one's owner key (parent_key or the primary key). Nothing else
 # in this path reads the row: its own rule stages are empty, so no
 # normalizer, candidate, transaction or evidence rule runs on it.
@@ -926,6 +950,7 @@ sub _graph_read_set {
     return undef if $class->has_rules( $engine->domain, 'insert' );
     my $domain = $engine->domain;
     my %read   = map { ( $_->{field} => 1 ) } @{ $a{bindings} // [] };
+    $read{$_} = 1 for keys %{ $a{met} // {} };
     if ( defined $a{edge_name} ) {
         return undef unless ref( $a{ancestors} ) eq 'ARRAY' && @{ $a{ancestors} };
         for my $ancestor ( @{ $a{ancestors} } ) {
@@ -986,6 +1011,55 @@ sub _insert_only_graph {
     return 1;
 }
 
+# Every row was checked against what is stored before the graph. An upsert that
+# would find the row that another node writes or removes was checked against
+# the wrong row, whichever of the two runs first.
+sub _refuse_meeting_upserts {
+    my ( $nodes, $engines, $values ) = @_;
+    my ( %tables, %checked );
+    push @{ $tables{ $engines->{ $_->{id} }->domain->table } }, $_
+      for grep { !$_->{reference_only} } @$nodes;
+    for my $table ( sort keys %tables ) {
+        for my $upsert ( grep { $_->{command}->operation eq 'upsert' } @{ $tables{$table} } ) {
+            my $domain = $engines->{ $upsert->{id} }->domain;
+            for my $fields ( $upsert->{command}->metadata->{conflict_target} // [],
+                [ $domain->primary_key ] )
+            {
+                my $rows = $checked{$table}{ join "\0", map { ref($_) ? @$_ : $_ } @$fields } //= do {
+                    my %rows;
+                    for my $node ( @{ $tables{$table} } ) {
+                        my $key = _met_key( $domain, $fields, $node, $values );
+                        $rows{$key}++ if defined $key;
+                    }
+                    \%rows;
+                };
+                my $key = _met_key( $domain, $fields, $upsert, $values ) // next;
+                _pending('an upsert would meet the row of another node of its graph')
+                  if $rows->{$key} > 1;
+            }
+        }
+    }
+    return;
+}
+
+# The values of these fields in the row of a node, or undef if one is unknown or
+# NULL. The generated key of a new parent is known by the parent itself.
+sub _met_key {
+    my ( $domain, $fields, $node, $values ) = @_;
+    my %row = %{ $values->{ $node->{id} } // {} };
+    my @key;
+    for my $field ( map { ref($_) eq 'ARRAY' ? @$_ : $_ } @$fields ) {
+        if ( !defined( $row{$field} ) ) {
+            my ($binding) = grep { $_->{field} eq $field } @{ $node->{bindings} // [] };
+            return undef unless $binding;
+            push @key, "new $binding->{from}";
+            next;
+        }
+        push @key, 'is ' . _key( $domain, [$field], \%row );
+    }
+    return @key ? Cpanel::JSON::XS->new->allow_nonref(1)->canonical->encode( \@key ) : undef;
+}
+
 sub admit_graph {
     my ( $class, @args ) = @_;
     return $class->_with_stored_failure_deferral(
@@ -1035,6 +1109,15 @@ sub _admit_graph {
     }
     $sets{ $_->{parent} }{ $_->{relationship} } = $_
       for @{ $graph->owned_sets };
+
+    # The fields by which an upsert finds a row: its table's other rows are
+    # compared by them (_refuse_meeting_upserts).
+    my %met;
+    for my $node ( grep { $_->{command}->operation eq 'upsert' } @nodes ) {
+        my $domain = $engines{ $node->{id} }->domain;
+        $met{ $domain->table }{$_} = 1
+          for @{ $node->{command}->metadata->{conflict_target} // [] };
+    }
     my $walk;
     $walk = sub {
         my ( $id, $owner, $added, $parent ) = @_;
@@ -1075,6 +1158,7 @@ sub _admit_graph {
             command       => $command,
             bindings      => $node->{bindings},
             relationships => $contexts->{$id}{relationships},
+            met           => $met{ $engine->domain->table },
             edge          => $edges{$id},
             edge_name     => $edge_names{$id},
             ancestors     => \@ancestors,
@@ -1298,9 +1382,11 @@ sub _admit_graph {
           if @{ $node->{bindings} }
           && ( $root->adapter->name eq 'duckdb' || $held && $command->operation =~ /\A(?:update|delete)\z/ );
         $node->{command} = $normalized;
+        $values{$id}     = $result;
         return $result;
     };
     $walk->( $nodes[0]{id}, undef );
+    _refuse_meeting_upserts( \@nodes, \%engines, \%values );
 
 # Re-run domain governance after every normalizer, including trusted tenant checks.
     for my $node (@nodes) {

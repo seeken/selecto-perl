@@ -37,7 +37,12 @@ validation succeeds, ordinary writes, batches, graphs and both native SQLite
 upsert branches can proceed without a stored-rule provider. CANDIDATE,
 TRANSACTION and EVIDENCE bindings retain their stored-stage checks, including
 advisory bindings and bindings with false conditions. Operation filters apply
-to the actual command. Explicit child deletes validate their submitted INPUT;
+to the actual command. An upsert can insert or update, so it follows the write
+bindings that name `insert`, `update` or `upsert`, and those that name no
+operation; a binding for `delete` alone does not apply. Each binding runs once,
+whether or not the row exists, and the evaluator selects in the same way for
+`operation => 'upsert'`. `explain` and the compiled contract show the operations
+as declared. An action input binding keeps to the operation it names. Explicit child deletes validate their submitted INPUT;
 implicit owned-collection omission cleanup has no child INPUT submission.
 
 Portable compilation retains private evidence for INPUT evaluated before field
@@ -156,9 +161,10 @@ unknown prospective values and unavailable storage still stop admission. Protect
 stored UPDATE and DELETE batch deltas require a prospective whole-plan provider
 and remain pending here, as does a protected INSERT beside an ordinary
 non-INSERT command.
-An UPSERT under stored rules is refused before anything runs
-(`write_capability_missing`), as on every adapter: no adapter offers protected
-UPSERT candidates. An empty update mask is refused too (`invalid_write`, or
+An UPSERT under stored rules, those that name INSERT or UPDATE included, is
+refused before anything runs (`write_capability_missing`, or
+`required_data_rule_pending` in a batch or a graph), as on every adapter: no
+adapter offers protected UPSERT candidates. An empty update mask is refused too (`invalid_write`, or
 `invalid_action_plan` for actions).
 
 External evidence requires its exact
@@ -207,6 +213,10 @@ insert graph previews still evaluate their known candidate rules. Execution
 continues to hydrate and protect complete omitted collections in its transaction.
 
 Upsert requires every update-required assignment in its conflict-update mask.
+In a graph that is checked against stored rows, no other node may write the row
+that an upsert would find by its conflict target or its primary key: such a graph
+is refused with `required_data_rule_pending`, or `invalid_write_graph` where two
+deltas of one collection address the same row.
 A declared row revision refuses upsert with `row_revision_upsert_unsupported`.
 An owner-scoped child upsert under a newly generated parent can use the known
 insert branch only when the conflict identity includes the generated ownership

@@ -59,6 +59,37 @@ tenant, and a domain of orders needs its limit only on its own tenant field,
 `org_id`. A relation that declares a `tenant_field` is limited on that and on no
 other column, as in a plain join.
 
+## Upserts follow the rules for insert and update
+
+Breaking in 0.6.0. An upsert can insert or update, so it follows the data rules
+that name `insert`, `update` or `upsert`, and those that name no operation. A
+rule with `operations => ['insert']`, or a field rule with `on => ['update']`,
+did not count for an upsert, which stored rows that an insert or an update
+refuses.
+
+| Scope of the rule | An upsert under a rule for insert or update |
+| --- | --- |
+| `input` | the rule, its condition and its normalizer run on the submitted values |
+| `candidate`, `transaction`, `evidence` | refused before anything is written: `write_capability_missing`, or `required_data_rule_pending` in a batch or a graph |
+| `action_input` | as before: the rule keeps to the operation it names |
+
+The scope of a field rule is `candidate` unless it says `stage => 'input'`. Field
+rules without `on` always counted for upserts, so nothing changes for them.
+
+```perl
+price => {rules => [{gt => 0, on => ['insert']}]}                     # refuses every upsert of the domain
+price => {rules => [{gt => 0, on => ['insert'], stage => 'input'}]}   # checks the price that is submitted
+```
+
+Where an upsert is refused now, make the rule an `input` rule if the submitted
+values are enough to check it, or write with an insert or an update. A host that
+stores the rows itself passes the row to `evaluate_host_candidate`, which runs the
+rules of both operations. It refuses an upsert with `required_data_rule_pending` if
+a normalizer changes a field of the conflict target, or a field outside
+`upsert_update_fields`: the first would write another row than the one looked up, the
+second would check a value that a stored row never gets. Normalize such a field with
+an `input` rule, which runs before the lookup.
+
 ## Queries stay on their domain
 
 Breaking in 0.6.0. `$engine->query` gives a query that belongs to the domain of
