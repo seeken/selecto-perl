@@ -729,12 +729,67 @@ sub _begin_transaction_through_dbi {
 
 sub _commit_transaction {
     my ($self) = @_;
-    return $self->SUPER::_commit_transaction
-      unless $self->{_selecto_pg_own_transaction};
-    $self->_transaction_text( 'COMMIT',
-        'database transaction could not commit' );
+    my $dbh = $self->{dbh};
+    my $own = $self->{_selecto_pg_own_transaction};
+
+    # PostgreSQL answers the COMMIT of a failed transaction with ROLLBACK and no
+    # error, and DBD::Pg reports success: only the command tag tells. (DBD::Pg
+    # follows a COMMIT sent as text. A host's callback on commit still runs, and
+    # the transaction is asked first.)
+    if ( eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' } ) {
+        if ( !$own && ( $dbh->{Callbacks} // {} )->{commit} ) {
+            _refuse_rolled_back() if $self->_pg_transaction_status == 3;
+            $self->SUPER::_commit_transaction;
+        }
+        else {
+            my $sth = $dbh->prepare( 'COMMIT', { pg_server_prepare => 0 } );
+            die Selecto::SQL::_dbi_error( $sth // $dbh,
+                'database transaction could not commit' )
+              unless $sth && $sth->execute;
+            _refuse_rolled_back() if $sth->{pg_cmd_status} eq 'ROLLBACK';
+        }
+    }
+    elsif ($own) {
+        $self->_transaction_text( 'COMMIT',
+            'database transaction could not commit' );
+    }
+    else {
+        $self->SUPER::_commit_transaction;
+    }
     delete $self->{_selecto_pg_own_transaction};
     return;
+}
+
+# The answer that a statement gets in a transaction that has already failed.
+sub _refuse_rolled_back {
+    Selecto::Error->throw(
+        'query_error',
+        'the transaction had already failed: the database rolled it back',
+        {
+            cause        => 'database_error',
+            sqlstate     => '25P02',
+            category     => 'database_error',
+            commit_state => 'rolled_back'
+        }
+    );
+}
+
+sub _commit_failure {
+    my ( $self, $cause ) = @_;
+    my $error = $self->SUPER::_commit_failure($cause);
+    delete $self->{_selecto_pg_own_transaction}
+      if $error->code eq 'transaction_outcome_unknown';
+    return $error;
+}
+
+# An error with a SQLSTATE is the server's answer, unless it ended the connection or
+# tells of a disk that is full (53100) or fails (58).
+sub _commit_refused {
+    my ( $self, $error ) = @_;
+    return 1 if $self->SUPER::_commit_refused($error);
+    my $state = $error->details->{sqlstate} // '';
+    return 0 if $state eq '' || $state =~ /\A(?:08|40003|53100|57P|58)/;
+    return $self->_pg_transaction_status == 4 ? 0 : 1;
 }
 
 sub _rollback_transaction {

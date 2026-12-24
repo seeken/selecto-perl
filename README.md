@@ -378,7 +378,8 @@ tells whether a code is in the catalog; see `perldoc Selecto::Error`.
 Plain DBI driver errors are sanitized as `query_error` or a specific
 `database_*_violation` code, without the driver's message. Concrete DBI adapters
 preserve blessed host exceptions, including cancellation objects, after cleanup;
-rethrow those unchanged as in the example. See [ownership](docs/ownership.md)
+rethrow those unchanged as in the example. Only during the `COMMIT` of a write do
+they become the `cause` of `transaction_outcome_unknown`. See [ownership](docs/ownership.md)
 for driver limits and cleanup error precedence.
 
 ## Databases

@@ -20,6 +20,7 @@ sub run {
     my $tx      = $engine->with_limits( $engine->limits );
     my $session = { active => 0, adapter => $engine->adapter };
     $SESSION{$tx} = $session;
+    $session->{adapter}{_selecto_commit_refused} = 0;
     my ( $ran, $finished, $result, $error ) = ( 0, 0 );
     my $ok = eval {
         $result = $engine->_rules_transaction(
@@ -67,12 +68,14 @@ sub run {
               exists( $details{committed} )
               && defined( $details{committed} )
               ? ( $details{committed} ? 'committed' : 'rolled_back' )
-              : 'unknown';
+              : $session->{adapter}{_selecto_commit_refused} ? 'rolled_back'
+              :                                                'unknown';
             $details{retryable} //= JSON::PP::false;
             die Selecto::Error->new(
                 code    => $error->code,
                 message => $error->message,
-                details => \%details
+                details => \%details,
+                cause   => $error->cause
             );
         }
         die $error;

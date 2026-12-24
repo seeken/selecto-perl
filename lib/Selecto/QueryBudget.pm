@@ -410,6 +410,14 @@ sub owns_transaction {
       && eval { $dbh->{AutoCommit} } ? 1 : 0;
 }
 
+# A write succeeded inside the transaction that the budget on $dbh opened: the
+# budget's COMMIT now decides whether it is saved.
+sub wrote {
+    my ( $class, $dbh ) = @_;
+    $ACTIVE{ refaddr($dbh) }{wrote} = 1 if $class->owns_transaction($dbh);
+    return;
+}
+
 sub is_active {
     my ( $class, $dbh ) = @_;
     my $self = $ACTIVE{ refaddr($dbh) // 0 };
@@ -484,11 +492,15 @@ sub close {
         delete $ACTIVE{ $self->{identity} };
         return;
     }
-    my $ok = eval { $self->{restore}->(); 1 };
+    my $adapter = $self->{adapter};
+    my $writes  = $self->{wrote} && eval { $self->{dbh}{AutoCommit} };
+    my $lost    = $writes && $adapter->_pg_transaction_status == 3;
+    my $ok      = eval { $self->{restore}->(); 1 };
     delete $ACTIVE{ $self->{identity} };
+    $adapter->_refuse_rolled_back if $ok && $lost;
     if ( !$ok ) {
-        my $error   = $@;
-        my $adapter = $self->{adapter};
+        my $error = $@;
+        $error = $adapter->_commit_failure($error) if $writes;
 
         # The budget's own transaction failed to end (a deferred constraint or
         # serialization failure at COMMIT) but is over: everything it set was
@@ -578,7 +590,9 @@ backend, and no statement of the budget's changes the session, so nothing can be
 left set on a shared backend. C<AutoCommit> stays on while it is open, as for the
 adapter's own writes. A guarded write is committed at C<close>, not when it
 runs; a timeout or another error fails the transaction, and C<COMMIT> then rolls
-it all back. A C<COMMIT> the server refuses (a deferred constraint) is raised
+it all back: C<close> raises C<query_error> if a write of Selecto had already
+succeeded in it. If the C<COMMIT> of such a write gets no answer, C<close> raises
+C<transaction_outcome_unknown>. A C<COMMIT> the server refuses (a deferred constraint) is raised
 from C<close> as the adapter's error, with the handle usable and not marked for
 recovery; a transaction that could not be ended at all quarantines the handle. A
 host C<begin_work> inside the budget makes the transaction DBI's: C<close> then

@@ -9711,8 +9711,9 @@ sub _own_transaction {
     $begun
       or eval { $self->_begin_transaction; 1 }
       or die $self->_transaction_control_error($@);
-    my ( $value, $error );
+    my ( $value, $error, $committing );
     my $ok;
+    $self->{_selecto_commit_refused} = 0;
 
     # (A host's alarm can die between these steps: the outer eval still ends the
     # transaction, and its error stands.)
@@ -9721,8 +9722,9 @@ sub _own_transaction {
         # The write unit this transaction owns (see _savepoint_transaction).
         $ok = eval { $value = $operation->(); 1 };
         if ($ok) {
-            $ok    = eval { $self->_commit_transaction; 1 };
-            $error = $self->_transaction_control_error($@) unless $ok;
+            $committing = 1;
+            $ok         = eval { $self->_commit_transaction; 1 };
+            $error      = $self->_commit_failure($@) unless $ok;
         }
         else {
             $error = $@;
@@ -9730,9 +9732,17 @@ sub _own_transaction {
         1;
     };
     unless ($whole) {
-        ( $ok, $error ) = ( 0, $error // $@ );
+        my $interruption = $@;
+        $ok = 0;
+        $error //=
+            $committing
+          ? $self->_commit_failure($interruption)
+          : $interruption;
     }
     if ( !$ok ) {
+        die $error
+          if $committing
+          && eval { $error->code eq 'transaction_outcome_unknown' };
         if (eval { $self->_rollback_transaction($error); 1 }) {
             Selecto::Telemetry->write_terminal('rolled_back') if $Selecto::Telemetry::ACTIVE;
             die $error;
@@ -9741,6 +9751,46 @@ sub _own_transaction {
     }
     Selecto::Telemetry->write_terminal('committed') if $Selecto::Telemetry::ACTIVE;
     return $value;
+}
+
+# A COMMIT failed. If the database refused it, that error is the answer, as at a
+# statement; a Selecto::Error that a commit hook raises stands too. Anything else
+# leaves open whether the write was saved, and nothing more is sent on the
+# connection. The driver's error is read before anything else runs on the handle.
+sub _commit_failure {
+    my ( $self, $cause ) = @_;
+    return $cause if blessed($cause) && $cause->isa('Selecto::Error');
+    my $error = $self->_transaction_control_error($cause);
+    my $typed = blessed($error) && $error->isa('Selecto::Error');
+    return $error
+      if $typed
+      && ( $self->{_selecto_commit_refused} =
+        $self->_commit_refused( $error, $cause ) );
+    my $state = $typed ? $error->details->{sqlstate} : undef;
+    my $dbh   = $self->{dbh};
+    Selecto::Adapter::_quarantine_handle($dbh);
+    $self->_forbid_reconnect;
+    eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
+    return Selecto::Error->new(
+        code    => 'transaction_outcome_unknown',
+        message =>
+'The connection was lost while the write was being saved. It may have been saved.',
+        details => {
+            transaction_state => 'unknown',
+            connection_closed =>
+              ( eval { $dbh->{Active} } ? JSON::PP::false : JSON::PP::true ),
+            defined($state) ? ( sqlstate => $state ) : ()
+        },
+        cause => $cause
+    );
+}
+
+# Dialect hook: whether this error ($cause as the driver raised it) is the
+# database's answer that it did not commit. When in doubt it is not.
+sub _commit_refused {
+    my ( $self, $error ) = @_;
+    return $error->code ne 'query_error'
+      || ( $error->details->{sqlstate} // '' ) =~ /\A(?:23|40(?!003))/ ? 1 : 0;
 }
 
 # What failed first stands, and a host's exception passes through as it came. That
@@ -9787,6 +9837,8 @@ sub _savepoint_transaction {
         }
         die $self->_undo_failed($error);
     }
+    Selecto::QueryBudget->wrote( $self->{dbh} )
+      if $INC{'Selecto/QueryBudget.pm'};
     return $value;
 }
 
@@ -10436,7 +10488,11 @@ adapter's own C<BEGIN> fail, and nothing is rolled back.
 
 A transaction that fails to begin is never rolled back. Begin, commit and
 savepoint failures are reported as L<Selecto::Error>s (normally
-C<query_error>); the write's own failure is reported unchanged. If a
+C<query_error>); the write's own failure is reported unchanged. A C<COMMIT> that
+the database refuses fails the write with the error that the same fault gives at
+a statement. A C<COMMIT> without an answer fails with
+C<transaction_outcome_unknown>: the write may have been saved, so read it back
+before you send it again. Selecto closes that connection. If a
 savepoint cannot be rolled back (for example after a dropped connection)
 the original error is still raised and the host must roll back.
 
@@ -10516,7 +10572,7 @@ Result decoding, upsert syntax, pagination and dialect-only expressions are
 customized through methods whose names begin with an underscore (for example
 C<_decode>, C<_column_types>, C<_compile_upsert_clause>,
 C<_compile_pagination>). Transaction control uses C<_begin_transaction>,
-C<_commit_transaction>, C<_rollback_transaction>, C<_savepoint_sql>,
+C<_commit_transaction>, C<_commit_refused>, C<_rollback_transaction>, C<_savepoint_sql>,
 C<_server_transaction_open> and C<_savepoint_transaction>. Those hooks are
 not yet a stable interface; study the bundled adapters and expect changes
 between releases.

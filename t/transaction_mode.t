@@ -244,9 +244,9 @@ subtest 'standalone and failed begin' => sub {
 
     my $uncommitted = RecordingDBH->new(fail_commit => 1);
     $error = $write->(Selecto->adapter(postgresql => (dbh => $uncommitted)));
-    is($error->code, 'query_error', 'a failed commit is a Selecto error');
-    is_deeply($uncommitted->events, ['begin_work', 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED', 'write', 'commit', 'rollback'],
-        'a failed commit rolls back the write\'s own transaction');
+    is($error->code, 'transaction_outcome_unknown', 'a failed commit without a SQLSTATE leaves the outcome open');
+    is_deeply($uncommitted->events, ['begin_work', 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED', 'write', 'commit'],
+        'and nothing more is sent on that connection');
 
     my $mismatch = RecordingDBH->new(affected => [0]);
     is($write->(Selecto->adapter(postgresql => (dbh => $mismatch)))->code, 'cardinality_mismatch',

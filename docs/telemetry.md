@@ -104,7 +104,8 @@ known attribute key. Set domain/shape/database using their specific methods.
 with `duration => 0`. Retries are separate execute calls with attempt ordinals.
 Use `write_result($phase, $result)` only for a result the lifecycle owner observed;
 replay must not dispatch a write. Native owned transaction hooks establish commit
-or rollback. A successful savepoint release does not establish the host's commit
+or rollback. A `COMMIT` without an answer (`transaction_outcome_unknown`) counts as
+neither. A successful savepoint release does not establish the host's commit
 and therefore does not emit a committed lifecycle count.
 
 Streams capture their operation parent. Handle return ends stream_open without

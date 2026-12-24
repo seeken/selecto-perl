@@ -72,6 +72,15 @@ sub _begin_transaction {
     return $self->SUPER::_begin_transaction;
 }
 
+# A COMMIT that SQLite refuses (a deferred foreign key, a busy database) leaves its
+# transaction open. If none is open, an I/O failure ended it, before or after the
+# write was saved.
+sub _commit_refused {
+    my ( $self, $error ) = @_;
+    return $self->SUPER::_commit_refused($error)
+      || _native_transaction_open( $self->dbh );
+}
+
 # DBD::SQLite can restore DBI AutoCommit after a failed deferred-constraint
 # COMMIT while SQLite still has the transaction open. End only that proven
 # native transaction; the generic DBI rollback would treat AutoCommit as idle.

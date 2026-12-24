@@ -778,3 +778,7 @@ t/join_table_pair.t
 t/lib/TwoWorlds.pm
 t/two_worlds.t
 t/two_worlds_writes.t
+t/commit_outcome.t
+t/commit_outcome_live.t
+t/lib/CommitOutcomeCases.pm
+t/lib/CommitProxy.pm

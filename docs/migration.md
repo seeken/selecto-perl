@@ -1811,6 +1811,23 @@ before 0.2.2; see [PostgreSQL result values](databases.md#postgresql-result-valu
 The scalar engine call `with_tenant(8)` establishes trusted read and write
 scope; see the migration paragraph in [fluent writes](fluent-writes.md).
 
+## A write whose COMMIT got no answer
+
+A write that loses its connection at `COMMIT` may have been saved. It fails with
+`transaction_outcome_unknown` instead of `query_error`, and over HTTP with 500
+instead of 422. Do not run it again: read the row back first. Code that looked at
+`transaction_state` or `connection_closed` in the details still works.
+
+```perl
+# before
+if ($error->code eq 'query_error' && ($error->details->{transaction_state} // '') eq 'unknown') { ... }
+# after
+if ($error->code eq 'transaction_outcome_unknown') { ... }
+```
+
+A host exception object that interrupts the `COMMIT` is in `$error->cause`. See
+[transactions](databases.md).
+
 ## Field rules replace validations
 
 Deprecated supported validators lower to rules; `writes.validations`, list

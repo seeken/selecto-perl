@@ -340,6 +340,15 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
     } // {};
     my $code = _error_string( $error, 'code', 'operation_rejected' );
     $code = 'operation_rejected' unless $code =~ /\A[a-z][a-z0-9_]{0,127}\z/;
+
+    # The same answer from every host: a 422 or 503 of its own would invite the
+    # client to correct or repeat a write that may have been saved.
+    return $self->_bounded_error_response(
+        error_status($code),
+        $code,
+'The connection was lost while the write was being saved. It may have been saved.',
+        { transaction_state => 'unknown' },
+    ) if $code eq 'transaction_outcome_unknown';
     return $self->_bounded_error_response(
         _error_integer( $error, 'status', error_status( $code, $error->{details} ) ),
         $code,
@@ -478,7 +487,8 @@ sub _download_filename ( $name, $extension ) {
 # insert of a child field that is not insertable) are forbidden, as in the
 # other runtimes; a tenant-scoped MySQL/MariaDB upsert
 # (unsupported_scope_predicate) is 501; a misconfigured connection
-# (invalid_connection) is 500; every other refusal is 422.
+# (invalid_connection) is 500, and so is a write whose COMMIT got no answer
+# (transaction_outcome_unknown); every other refusal is 422.
 my %FORBIDDEN_CODES = map { $_ => 1 } qw(hidden_field missing_tenant_scope operation_forbidden);
 
 # A tenant-scoped upsert on MySQL or MariaDB is refused (ON DUPLICATE KEY UPDATE matches any
@@ -517,6 +527,12 @@ sub error_status ( $code, $details = undef ) {
     # misconfiguration, not a bad request.
     return 500
       if defined($code) && !ref($code) && $code eq 'invalid_connection';
+
+# Never 503: that status invites a retry, and the write may have been saved.
+    return 500
+      if defined($code)
+      && !ref($code)
+      && $code eq 'transaction_outcome_unknown';
     return defined($code) && !ref($code) && $FORBIDDEN_CODES{$code} ? 403 : 422;
 }
 
@@ -1039,6 +1055,9 @@ for C<hidden_field>, C<missing_tenant_scope> and C<operation_forbidden>, 404 for
 412 for C<stale_revision>, 428 for C<row_revision_required>, 501 for
 C<unsupported_scope_predicate> (a tenant-scoped MySQL/MariaDB upsert), otherwise 422), C<code>,
 C<message> and C<details>.
+C<transaction_outcome_unknown> (the connection was lost at C<COMMIT>, so the write
+may have been saved) is always a 500 with a fixed message and the details
+C<< {"transaction_state": "unknown"} >>, whatever the handler gives.
 If a handler dies, the response is a 500 C<handler_failed> without the
 exception text, so convert expected L<Selecto::Error>s into
 C<['error', ...]> yourself:
@@ -1114,7 +1133,8 @@ A function (not a method) that returns the HTTP status for a refusal code:
 C<missing_tenant_scope> (the engine has no trusted tenant boundary for a
 C<tenant_field> domain) and C<operation_forbidden> (the domain forbids what
 the request asks, such as a nested child field that is not insertable), 404 for C<resource_not_found>, 412 for C<stale_revision>,
-428 for C<row_revision_required>, 500 for C<invalid_connection>, 501 for
+428 for C<row_revision_required>, 500 for C<invalid_connection> and
+C<transaction_outcome_unknown>, 501 for
 C<unsupported_scope_predicate>, 503 for C<database_deadlock_detected> or
 C<database_lock_timeout>, and 422 for other codes. C<$details>, the error's
 own details, is optional; with it, C<write_operation_not_enabled> is 403 when

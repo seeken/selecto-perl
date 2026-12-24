@@ -34,6 +34,11 @@ sub failure ($class, $spa, $error) {
                 $error->message,
                 $error->details->{error_details},
             );
+        } elsif ($native eq 'transaction_outcome_unknown') {
+            # As the write route: never an answer that reads as "not saved".
+            ($status, $code, $message, $error_details) = (500, $native,
+                'The connection was lost while the write was being saved. It may have been saved.',
+                {transaction_state => 'unknown'});
         } elsif ($native eq 'missing_tenant_scope') {
             ($status, $code, $message) = (403, $native, 'Trusted tenant scope is required.');
         } elsif ($native eq 'hidden_field') {

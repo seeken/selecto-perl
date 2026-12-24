@@ -7722,7 +7722,9 @@ earlier commands in a transaction may already have run when a later one fails.
 
 All failures are L<Selecto::Error> exceptions. Codes you are likely to
 handle: C<unknown_field>, C<invalid_query>, C<unsupported_feature>,
-C<query_error> (database failure, message withheld), C<write_policy_missing>,
+C<query_error> (database failure, message withheld),
+C<transaction_outcome_unknown> (no answer to the C<COMMIT> of a write, which may
+have been saved: never repeat it blindly), C<write_policy_missing>,
 C<write_operation_not_enabled>, C<write_field_not_writable>,
 C<write_relation_mismatch>, C<missing_required_write_fields>,
 C<cardinality_mismatch>, C<tenant_mismatch>, C<missing_tenant_scope>,

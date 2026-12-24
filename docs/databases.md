@@ -196,6 +196,17 @@ not start. Adapters take `transaction_mode`:
   its statement ran (`transaction_unavailable`). Roll back yourself on an
   exception you cannot handle.
 
+When Selecto's own `COMMIT` fails, the write answers in one of two ways:
+
+- The database refused it (a deferred constraint, a serialization failure, a
+  transaction that had already failed). Nothing is saved, and the error is the
+  one that the same fault gives at a statement.
+- No answer came (a lost connection, a timeout). The write may have been saved:
+  the error is `transaction_outcome_unknown`, HTTP 500, with
+  `{"transaction_state": "unknown"}` as its public details. Selecto never repeats
+  such a write and closes the connection. `$error->cause` holds what the driver
+  raised, for your own log.
+
 `transaction_handler` (managed mode) hands transaction control to your own
 code, which must run the given code reference once, atomically.
 

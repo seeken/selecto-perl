@@ -1678,8 +1678,38 @@ sub _related_collection_text_sql {
 # write. A BEGIN that fails (the host opened a transaction with raw SQL) is
 # not rolled back.
 sub _begin_transaction    { return $_[0]->_transaction_statement('BEGIN'); }
-sub _commit_transaction   { return $_[0]->_transaction_statement('COMMIT'); }
-sub _rollback_transaction { return $_[0]->_transaction_statement('ROLLBACK'); }
+
+# DuckDB turns the COMMIT of a failed transaction into a ROLLBACK and reports
+# success, so the transaction is asked first.
+sub _commit_transaction {
+    my ($self) = @_;
+    my $dbh = $self->dbh;
+    Selecto::Error->throw(
+        'query_error',
+        'the transaction had already failed: the database rolled it back',
+        { cause => 'database_error', commit_state => 'rolled_back' }
+      )
+      if eval { $dbh->isa('DBI::db') }
+      && !eval { defined( $dbh->do('SELECT 1') ) };
+    return $self->_transaction_statement('COMMIT');
+}
+
+# (A COMMIT that DuckDB refused has ended the transaction.)
+sub _rollback_transaction {
+    my ($self) = @_;
+    my $refused = $self->{_selecto_commit_refused};
+    return if eval { $self->_transaction_statement('ROLLBACK'); 1 } || $refused;
+    die $@;
+}
+
+# A conflict or a constraint found at COMMIT, not a failure to write the file.
+sub _commit_refused {
+    my ( $self, $error, $cause ) = @_;
+    return 1 if $self->SUPER::_commit_refused($error);
+    my ( $type, $message ) = _error_parts($cause);
+    return $type =~ /\A(?:Constraint|TransactionContext)\z/
+      && $message !~ /\b(?:IO|Fatal|Internal) Error\b|\bCould not\b/i ? 1 : 0;
+}
 
 sub _transaction_statement {
     my ( $self, $sql ) = @_;

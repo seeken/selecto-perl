@@ -25,7 +25,7 @@ my $guard = sub {
     return ['ok', $data] if $ok;
     my $e = $@;
     die $e unless blessed($e) && $e->isa('Selecto::Error');
-    return ['error', {status => 422, code => $e->code,
+    return ['error', {status => Selecto::API::error_status($e->code, $e->details), code => $e->code,
         message => $e->message, details => $e->details}];
 };
 
@@ -70,6 +70,9 @@ contract bytes; there is no silently redacted replacement contract.
 
 SQL and parameter diagnostics are omitted from ordinary API responses. Supplied
 handler errors use a generic public message and structured validation details.
+One code has a message of its own: `transaction_outcome_unknown` (HTTP 500), when
+the connection was lost at `COMMIT` and the write may have been saved. It is never
+503 and never retryable; a client reads the row back before it writes again.
 To deliberately expose diagnostics, set `debug_sql => 1` in trusted host
 configuration, or provide an authorization callback returning exactly `1`.
 Both settings default off; body fields and query parameters cannot enable them.

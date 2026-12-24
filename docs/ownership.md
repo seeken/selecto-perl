@@ -42,7 +42,8 @@ known aborted PostgreSQL `SET LOCAL` scope remains recoverable by its host after
 rollback, as documented by `Selecto::QueryBudget`.
 
 Blessed host exceptions, including cancellation objects, retain their identity
-through error normalization. DBI string errors are sanitized as code-bearing
+through error normalization. One that interrupts Selecto's own `COMMIT` becomes the
+`cause` of `transaction_outcome_unknown` instead. DBI string errors are sanitized as code-bearing
 `Selecto::Error` objects. DBD::SQLite converts exceptions thrown inside its
 `sqlite_create_function` callbacks into strings before returning to Perl;
 Selecto can report a typed `query_error` there, but cannot recover the original
@@ -69,7 +70,8 @@ and stream ownership rules and expire with the callback's engine. A transaction
 already opened by the host remains host-owned; follow the adapter's savepoint
 contract. Preserve blessed
 `Selecto::Error` objects and host exceptions when adding application cleanup.
-An error while COMMIT is in progress can leave the outcome unknown; never retry
+If COMMIT gets no answer, the error is `transaction_outcome_unknown` and Selecto
+closes the connection: the write may have been saved. Never retry
 the callback or replay its writes automatically. Reconcile the outcome using an
 application operation identity before deciding whether another attempt is safe.
 

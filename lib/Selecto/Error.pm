@@ -345,6 +345,7 @@ BEGIN {
       tenant_scope_conflict_target
       tenant_scope_mismatch
       tenant_scope_missing
+      transaction_outcome_unknown
       transaction_state_unsafe
       transaction_unavailable
       undeclared_write_identifier
@@ -410,6 +411,7 @@ sub new {
         message => "$args{message}",
         details => $args{details}
           && ref( $args{details} ) eq 'HASH' ? { %{ $args{details} } } : {},
+        exists( $args{cause} ) ? ( cause => $args{cause} ) : (),
     }, $class;
 }
 
@@ -425,6 +427,7 @@ sub throw {
 sub code    { return $_[0]->{code}; }
 sub message { return $_[0]->{message}; }
 sub details { return { %{ $_[0]->{details} } }; }
+sub cause   { return $_[0]->{cause}; }
 
 sub to_hash {
     my ($self) = @_;
@@ -476,7 +479,9 @@ Concrete DBI adapters preserve blessed host exceptions, including cancellation
 objects, after cleanup. Those exceptions need not implement C<code>; check the
 exception class before handling a Selecto refusal and rethrow other objects
 unchanged, as in the synopsis. An earlier operation exception takes precedence
-over a later cleanup failure.
+over a later cleanup failure. An exception that interrupts a C<COMMIT> of Selecto
+does not say whether the write was saved: it becomes the L</cause> of
+C<transaction_outcome_unknown>.
 
 The object stringifies to its message and is always true in boolean context.
 Constants use uppercase code names and can be imported individually or together:
@@ -519,6 +524,12 @@ Constructs an error and C<die>s with it.
 =head2 code, message, details
 
 Accessors. C<details> returns a shallow copy.
+
+=head2 cause
+
+What the driver or the host raised, where Selecto keeps it: today only with
+C<transaction_outcome_unknown>. Otherwise C<undef>. It may hold SQL or values,
+so it is for the host's own log; C<to_hash> and C<as_string> leave it out.
 
 =head2 to_hash
 

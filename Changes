@@ -1,6 +1,27 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - BREAKING: a write whose COMMIT got no answer, because the connection was lost
+      or a timeout struck, answers with transaction_outcome_unknown, in every kind
+      of write and on every database. It may have been saved, so Selecto never
+      repeats it, and closes the connection. The driver's error is in the new
+      $error->cause; transaction_state and connection_closed stay in details.
+
+          # before: 422 {"code": "query_error", "details": {}}
+          # after:  500 {"code": "transaction_outcome_unknown",
+          #              "details": {"transaction_state": "unknown"}}
+
+      . A host's exception (an alarm) that interrupts COMMIT is now the cause of
+        that error. Before, an exception object passed through as it came.
+      . A COMMIT that the database refuses keeps the answer of the same fault at a
+        statement, and commit_state is rolled_back instead of unknown.
+      . $engine->transaction fails with query_error (SQLSTATE 25P02 on PostgreSQL)
+        if its transaction had already failed when it was committed. PostgreSQL
+        and DuckDB roll back then, and the call reported success.
+      . The SPA wire answers with the same code, 500 and details.
+      . The same holds for a write under a PostgreSQL query budget, which its
+        close commits. Reads answer as before.
+
     - Fixed: a public read counts a trusted filter on the tenant column as the
       tenant of the read. An engine limited with require_tenant_filter, or with
       a read context and apply_tenant_scope, limited every read, and yet the
