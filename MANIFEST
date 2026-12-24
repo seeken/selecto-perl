@@ -40,6 +40,8 @@ lib/Selecto/Document/ShapeRelease.pm
 lib/Selecto/Domain.pm
 lib/Selecto/Domain/Projection.pm
 t/api_query_boolean_columns.t
+t/association_named_like_the_root.t
+t/recursive_source_tenant.t
 t/api_spa_review.t
 t/api_write_scope_without_tenant_field.t
 t/column_redacted.t
@@ -607,6 +609,7 @@ t/domain_loaded_ownership.t
 t/error_codes.t
 t/optional_xlsx.t
 t/or_keeps_limits.t
+t/or_keeps_limits_each_place.t
 t/tenant_declared_by_table.t
 xt/author-policy.t
 t/interruption_cleanup.t
@@ -764,8 +767,14 @@ t/pg_rule_lock_timeout.t
 t/duckdb_identity_range_binds.t
 t/duckdb_graph_bounds.t
 t/association_instant_pins.t
+t/association_ownership.t
+t/trusted_filter_public_reads.t
 t/compound_key_association.t
 t/text_search_refusals.t
 t/sqlite_time_fractions.t
 t/collection_structured_members.t
 t/column_mark_cases.t
+t/join_table_pair.t
+t/lib/TwoWorlds.pm
+t/two_worlds.t
+t/two_worlds_writes.t

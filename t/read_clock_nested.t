@@ -110,6 +110,7 @@ for my $backend (qw(postgresql duckdb)) {
                 my @wrong = grep {$_ ne $expected_reads->{$name}} @{$got{$name} // ['never ran']};
                 $wrong{$name} = [$expected_reads->{$name}, @wrong] if @wrong;
             }
+            diag "$label: ", $json->encode(\%wrong) if %wrong;
             is_deeply \%wrong, {}, "$label: reads in the $here answer as on their own";
             is $result, $expected, "$label: and leave the read around them alone";
         };

@@ -1,6 +1,25 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Fixed: a public read counts a trusted filter on the tenant column as the
+      tenant of the read. An engine limited with require_tenant_filter, or with
+      a read context and apply_tenant_scope, limited every read, and yet the
+      query and Explorer routes, canned pages, lookups and bounded queries
+      refused it with missing_tenant_scope (403). Such a filter still says
+      nothing about writes.
+
+          my $of_7 = $engine->require_tenant_filter(tenant_id => 7);
+          $handler->query($of_7, {select => ['id']});
+          # before: missing_tenant_scope;  after: the rows of tenant 7
+
+    - New: an association may say ownership => 'owned' (or 'composition'): each
+      child row belongs to the row of its parent. The join must then match the
+      whole primary key of the parent, with the scope keys or the tenant if it
+      has several columns, and there is no join table. It changes no query
+      and permits no write. A domain without the key keeps its fingerprint. A
+      domain built with Selecto::Domain->new or loaded with strict => 0 ignored
+      the key until now; a wrong value is refused there too.
+
     - Security: the `where` of an association aggregate stays within the owner
       and the tenant when it has an OR on top. Before, `["or", [a, b]]` there
       also totalled the rows of other owners and of other tenants that match
@@ -19,8 +38,9 @@ Revision history for Selecto
       agrees with the tenant of the rows it joins. Before, tenant 7 also read
       what only the orders of tenant 8 connect. Under a limit that names no
       tenant such a read is refused with missing_tenant_scope, like a read of
-      the table itself. Without a limit the SQL is as before. See "Join tables
-      keep to the tenant" in docs/migration.md.
+      the table itself. An engine without a tenant compares the tenant columns
+      too: a row of the join table connects no rows of another tenant. See "Join
+      tables keep to the tenant" in docs/migration.md.
 
           # products and buyers are shared, orders between them has a tenant
           $engine_of_7->all($engine_of_7->query->select('id', 'buyers.name'))
@@ -30,9 +50,9 @@ Revision history for Selecto
       counts for the table orders: in reads through a join table, in the check
       of public reads, in references of writes, and beside
       writes.scope.shared, where the domain no longer loads. Where
-      sales.orders and archive.orders disagree about the tenant, a limited
-      read through orders is refused. See "Names of a table" in
-      docs/tenant-scope.md.
+      sales.orders and archive.orders disagree about the tenant, a read
+      through orders is refused if it is limited or joins rows with a tenant.
+      See "Names of a table" in docs/tenant-scope.md.
 
     - Security, BREAKING: a domain that names a tenant column in its settings
       for writes, but not in the definition of the table, does not load

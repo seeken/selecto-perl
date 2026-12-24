@@ -562,12 +562,15 @@ $engine->all($engine->query->select('id', 'buyers.name'));
 - This holds in every clause: selected fields, filters, `exists` and its negation, order, groups,
   aggregates, collections, computed columns, retargets and nested queries. So `not exists` finds more
   rows, and counts and sums are smaller.
-- If the rows on either side have a tenant, the join table has to have the same one. That matters
-  under a limit to several tenants, `in (7, 8)`.
+- If the rows on either side have a tenant, the join table has to have the same one, also under a
+  limit to several tenants, `in (7, 8)`, and without any limit. In a report over all tenants, a row
+  of `order_labels` with the tenant 8 and an order of tenant 7 gave that order a label before. Now it
+  gives none: a left join keeps the order with `NULL`, and `not exists` finds it.
 - A limit that names no tenant, `status = 'open'` on a domain without a `tenant_field`, cannot limit
   the join table. Such a read is refused with `missing_tenant_scope`, as one that joins `orders`
   itself is. Give the engine the tenant.
-- An engine without any limit sends the same SQL as before.
+- An engine without any limit sends the same SQL as before where the rows on both sides have no
+  tenant.
 - A join table that no schema declares is not limited, for nothing tells that it has a tenant. Add a
   schema with its `tenant_field`. The schema may write the table as `public.orders`, and
   [other names of it](tenant-scope.md#names-of-a-table) count as well.

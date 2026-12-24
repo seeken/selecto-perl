@@ -7578,8 +7578,8 @@ sub _tenant_bound_sql {
 # The conditions that a join table with a tenant needs, as two lists: those that
 # only read that table and its target, for the ON of the inner join, and those
 # that pair it with the row before it. It is held to the tenant like any joined
-# relation (see _tenant_bound_sql). Without a limit on a tenant there are none,
-# and the SQL is the authored join.
+# relation (see _tenant_bound_sql). The pairs, of the three tenant columns, need
+# no limit, just like the pair of a direct join (see _tenant_pair_sql).
 sub _bridge_bound_sql {
     my ( $self, $domain, $path, $bridge_alias, $parent_alias, $target_alias,
         $params )
@@ -7594,9 +7594,8 @@ sub _bridge_bound_sql {
         : undef )
       or return ( [], [] );
     my @engine = $self->_engine_tenant;
-    return ( [], [] )
-      unless grep { Selecto::TenantLimits->limited( $_, @engine ) }
-      @{ $self->{_selecto_enclosing} },    # $root is the last of these
+    my $limited = grep { Selecto::TenantLimits->limited( $_, @engine ) }
+      @{ $self->{_selecto_enclosing} // [] },    # $root is the last of these
       @{ $self->{_selecto_statement_limits} // [] };
     my ( @inner, @outer );
     for my $bridge (@bridges) {
@@ -7610,11 +7609,16 @@ sub _bridge_bound_sql {
                 relation    => $through->{table},
                 relations   => $bridge->{differ}
             }
-        ) if $bridge->{differ};
+          )
+          if $bridge->{differ}
+          && ( $limited
+            || defined( $bridge->source_tenant_field )
+            || defined( $bridge->{after} ) );
         my $column = $self->_qualified( $bridge_alias, $field );
         my $scoped = ( $through->{through_scope_key} // '' ) eq $field;
         push @inner,
-          $self->_tenant_bound_sql( $bridge, $bridge_alias, $params );
+          $self->_tenant_bound_sql( $bridge, $bridge_alias, $params )
+          if $limited;
         my $pair = sub {
             my ( $alias, $other, $authored, $types ) = @_;
             return ()

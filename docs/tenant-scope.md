@@ -69,6 +69,7 @@ Its reads go by the `tenant_field` alone, and its writes keep to both.
 
 A join table (`through`) between two relations is limited to the tenant as well, if a schema of the
 domain declares its `tenant_field`. Declare one for every join table that has a tenant column.
+Its tenant must be that of the rows it joins, also where the engine has no tenant.
 
 A CTE, lateral or subquery join, set operand or quantified subquery added to a
 query limited to a tenant must be limited to the same tenant itself; see
@@ -147,9 +148,9 @@ The tables that a domain reads and writes have bare names, and the connection fi
 schema. A schema that no association reaches, and the `references.relation` of a foreign key, may
 write it out: `public.orders`. Such a declaration counts for `orders`, and so does one in another
 letter case, which SQLite, DuckDB and some MySQL servers read as the same table. `sales.orders` and
-`archive.orders` are two tables. If both are declared, but not with the same tenant column, a limited
-read through the join table `orders` is refused: `invalid_domain`, with the code
-`ambiguous_join_table_tenant` in its details. Declare the one that is meant.
+`archive.orders` are two tables. If both are declared, but not with the same tenant column, a read
+through the join table `orders` is refused if it is limited or joins rows that have a tenant:
+`invalid_domain`, with the code `ambiguous_join_table_tenant` in its details. Declare the one that is meant.
 
 ### Reading from a shared table
 

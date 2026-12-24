@@ -75,7 +75,7 @@ my %RELATION      = map { $_ => 1 } qw(
 my %ROOT_SOURCE = ( %RELATION, fts5_index => 1 );
 my %ASSOCIATION = map { $_ => 1 } qw(
   queryable field owner_key related_key cardinality through source_scope_key target_scope_key where
-  join_strategy conditions synonyms
+  join_strategy conditions synonyms ownership
 );
 
 # Join conditions: each compares an owner field with a target field after the
@@ -400,6 +400,15 @@ sub _construct {
           unless exists $fields->{ $self->{tenant_field} };
     }
     for my $association ( values %associations ) {
+        Selecto::Error->throw(
+            'invalid_domain',
+            'an owned association must match the whole primary key of its parent',
+            { association => $association->name }
+          )
+          if defined( $association->ownership )
+          && !_whole_key( \@primary, $association->owner_key,
+            $association->source_scope_key,
+            $association->source_tenant_field );
         Selecto::Error->throw(
             'invalid_domain',
             'association tenant fields must be relation fields',
@@ -993,6 +1002,7 @@ sub _parse_canonical {
             }
         );
     }
+    _validate_ownership( $source, $schemas, $raw->{writes} );
     my $scope_tenant =
          ref( $raw->{writes} ) eq 'HASH'
       && ref( $raw->{writes}{scope} ) eq 'HASH'
@@ -1218,6 +1228,162 @@ sub _load_nested_domains {
         "nested domain: $first->{code}",
         { reason => $first->{code}, path => $first->{path}, errors => $errors }
     );
+}
+
+# What the ownership of an association or of a write relationship means.
+my %OWNERSHIP = (
+    owned            => 'composition',
+    composition      => 'composition',
+    shared_reference => 'shared_association',
+    join_only        => 'join_association',
+);
+
+sub _ownership {
+    my ($word) = @_;
+    return undef unless defined($word) && !ref($word);
+    return $OWNERSHIP{$word} // $word;
+}
+
+# Whether these columns of the parent, the owner key and those that a join
+# compares besides it, name one row.
+sub _whole_key {
+    my ( $primary_key, $owner_key, @besides ) = @_;
+    my @key = ref($primary_key) eq 'ARRAY' ? @$primary_key : $primary_key;
+    my %matched = map { ( $_ => 1 ) } grep { defined && !ref } $owner_key, @besides;
+    return !( grep { !$matched{$_} } @key )
+      && scalar grep { $_ eq ( $owner_key // '' ) } @key;
+}
+
+# Why an association may not carry this ownership, if it may not. $tenant is the
+# tenant column of the parent that the join compares, if it does.
+sub _association_ownership {
+    my ( $association, $primary_key, $tenant ) = @_;
+    my $word = $association->{ownership};
+    my $why =
+      ( _ownership($word) // '' ) ne 'composition'
+      ? 'association ownership must be owned or composition'
+      : exists( $association->{through} )
+      ? 'an owned association has no join table'
+      : !_whole_key( $primary_key, $association->{owner_key},
+        $association->{source_scope_key}, $tenant )
+      ? 'an owned association must match the whole primary key of its parent'
+      : return;
+    return $why;
+}
+
+# Every association that has the word, used by a join or not, and then every write
+# relationship beside such an association.
+sub _validate_ownership {
+    my ( $source, $schemas, $writes ) = @_;
+    my $refuse = sub {
+        my ( $why, $path ) = @_;
+        _validation(
+            sub {
+                Selecto::Error->throw( 'invalid_domain', $why,
+                    { path => $path } );
+            },
+            $path
+        );
+    };
+    my %at = map { ( refaddr( $schemas->{$_} ) => [ 'schemas', $_ ] ) }
+      keys %$schemas;
+    my $associations = sub {
+        my ($relation) = @_;
+        my $all = ref($relation) eq 'HASH' ? $relation->{associations} : undef;
+        return ref($all) eq 'HASH' ? $all : {};
+    };
+
+    # The tenant column that both relations declare, as _canonical_associations
+    # pairs it.
+    my $scope  = ref($writes) eq 'HASH' ? $writes->{scope} : undef;
+    my $tenant = ref($scope) eq 'HASH'  ? $scope->{tenant} : undef;
+    my ( $family, $anchors ) = _tenant_family( $source,
+        ref($tenant) eq 'HASH'
+        ? $tenant->{field} // $tenant->{tenant_field}
+        : undef );
+    my $paired = sub {
+        my ( $relation, $association ) = @_;
+        my $target = $association->{queryable};
+        $target = defined($target) && !ref($target) ? $schemas->{$target} : undef;
+        my $own = $relation->{tenant_field};
+        my $other = ref($target) eq 'HASH' ? $target->{tenant_field} : undef;
+        return undef unless defined($own) && defined($other);
+        return $own unless $family;
+        my @columns =
+          refaddr($relation) == refaddr($source) ? @$anchors : ($own);
+        return ( grep { $_ eq $other } @columns )[0];
+    };
+    for my $relation ( $source, map { $schemas->{$_} } sort keys %$schemas ) {
+        my $all = $associations->($relation);
+        for my $name ( sort keys %$all ) {
+            my $association = $all->{$name};
+            next
+              unless ref($association) eq 'HASH'
+              && exists $association->{ownership};
+            my $why = _association_ownership( $association,
+                $relation->{primary_key} // 'id',
+                $paired->( $relation, $association ) ) // next;
+            $refuse->(
+                $why,
+                [
+                    @{ $at{ refaddr($relation) } // ['source'] },
+                    'associations', $name, 'ownership'
+                ]
+            );
+        }
+    }
+    my $compare;
+    $compare = sub {
+        my ( $relation, $declared, $depth ) = @_;
+        return
+          unless $depth < 32
+          && ref($declared) eq 'HASH'
+          && ref( $declared->{relationships} ) eq 'HASH';
+        my $all = $associations->($relation);
+        for my $name ( sort keys %{ $declared->{relationships} } ) {
+            my $spec        = $declared->{relationships}{$name};
+            my $association = $all->{$name};
+            next unless ref($spec) eq 'HASH' && ref($association) eq 'HASH';
+            $refuse->(
+                'an association and its write relationship disagree about ownership',
+                [
+                    @{ $at{ refaddr($relation) } // ['source'] },
+                    'associations', $name, 'ownership'
+                ]
+              )
+              if exists( $association->{ownership} )
+              && defined( $spec->{ownership} )
+              && ( _ownership( $spec->{ownership} ) // '' ) ne 'composition';
+            my $queryable = $association->{queryable};
+            $compare->( $schemas->{$queryable}, $spec->{domain}{writes},
+                $depth + 1 )
+              if defined($queryable)
+              && !ref($queryable)
+              && ref( $spec->{domain} ) eq 'HASH';
+        }
+    };
+    $compare->( $source, $writes, 0 );
+    undef $compare;
+    return;
+}
+
+# Whether the rows at an association path belong to the row before them: the
+# association says so, or the write relationship of that name does. One that only
+# may be written says nothing.
+sub _owns_child {
+    my ( $self, $path ) = @_;
+    my $association = $self->resolve_association($path)->{association};
+    return 1 if defined $association->ownership;
+    my $domain = $self->{contract};
+    my $spec;
+    for my $name ( split /\./, $path ) {
+        my $writes = ref($domain) eq 'HASH' ? $domain->{writes} : undef;
+        my $all    = ref($writes) eq 'HASH' ? $writes->{relationships} : undef;
+        $spec = ref($all) eq 'HASH' ? $all->{$name} : undef;
+        return 0 unless ref($spec) eq 'HASH';
+        $domain = $spec->{domain};
+    }
+    return ( _ownership( $spec->{ownership} ) // '' ) eq 'composition' ? 1 : 0;
 }
 
 sub _apply_required_filters {
@@ -1927,6 +2093,11 @@ sub _canonical_associations {
                         ? 'left'
                         : $join_mode,
                         join_mode => $join_mode,
+                        (
+                            exists( $association->{ownership} )
+                            ? ( ownership => $association->{ownership} )
+                            : ()
+                        ),
                         (
                             exists( $join->{alias} )
                             ? ( alias => $join->{alias} )
@@ -3329,6 +3500,11 @@ sub _portable_associations {
             owner_key   => $association->owner_key,
             related_key => $association->related_key,
             cardinality => $association->cardinality,
+            (
+                defined( $association->ownership )
+                ? ( ownership => $association->ownership )
+                : ()
+            ),
             (
                 defined( $association->join_strategy )
                 ? ( join_strategy => $association->join_strategy, )
@@ -5820,6 +5996,16 @@ sub new {
             'lateral lookup requires a direct table association' )
           if exists( $value->{through} ) || defined( $value->{values} );
     }
+    if ( exists $value->{ownership} ) {
+
+        # The parent is known where the association is built into a domain.
+        my $why =
+          Selecto::Domain::_association_ownership( $value,
+            $value->{owner_key} );
+        Selecto::Error->throw( 'invalid_domain', $why,
+            { association => $args{name} } )
+          if defined $why;
+    }
     my $target_primary_key;
     if ( defined $value->{target_primary_key} ) {
         my $key  = $value->{target_primary_key};
@@ -5979,6 +6165,7 @@ sub new {
         join_mode          => $join_mode,
         ( defined($alias)         ? ( alias         => $alias )         : () ),
         ( defined($join_strategy) ? ( join_strategy => $join_strategy ) : () ),
+        ( exists( $value->{ownership} ) ? ( ownership => 'composition' ) : () ),
         ( defined($conditions)    ? ( conditions    => $conditions )    : () ),
         (
             map {
@@ -6062,6 +6249,11 @@ sub fingerprint_value {
         ),
         ( $self->{cardinality} eq 'many' ? ( cardinality => 'many' ) : () ),
         (
+            defined( $self->{ownership} )
+            ? ( ownership => $self->{ownership} )
+            : ()
+        ),
+        (
             defined( $self->{target_primary_key} )
               && $self->{cardinality} eq 'many'
             ? ( target_primary_key => $self->target_primary_key )
@@ -6127,6 +6319,7 @@ sub join_type          { return $_[0]->{join_type}; }
 sub alias              { return $_[0]->{alias}; }
 sub join_strategy      { return $_[0]->{join_strategy}; }
 sub cardinality        { return $_[0]->{cardinality}; }
+sub ownership          { return $_[0]->{ownership}; }
 
 # The key as the domain gives it: a field, or a list of the fields of a
 # compound key.
@@ -7026,6 +7219,16 @@ A keyless bridge table for many-to-many relationships:
 The three scope keys are all-or-nothing; when present, both scope equalities
 are enforced in joins and correlated collections.
 
+=item C<ownership>
+
+C<owned>, or C<composition>, which means the same: each child row belongs to the
+row of its parent, as order lines belong to an order. The join must match the whole
+primary key of the parent, by the C<owner_key> and, for a key of several columns, by
+the scope keys or the C<tenant_field> that both relations declare. There can be no
+C<through>. The word is a part of the fingerprint as written. It changes no query
+and permits no write: C<writes.relationships> does that. Where the relationship of
+the same name has another C<ownership>, the domain is refused.
+
 =item C<source_scope_key>, C<target_scope_key>
 
 For direct associations whose child rows repeat the tenant key. Both are
@@ -7422,7 +7625,7 @@ under in the same way, and is refused under the same names and in the same forms
 
 Association objects are returned by L</associations> and L</resolve>. Their
 read-only accessors are C<name>, C<table>, C<fields>, C<associations>,
-C<queryable>, C<owner_key>, C<related_key>, C<cardinality>, C<join_type>,
+C<queryable>, C<owner_key>, C<related_key>, C<cardinality>, C<ownership>, C<join_type>,
 C<join_mode>, C<join_strategy>, C<target_primary_key>, C<through>, C<where>,
 C<conditions> (a copy, or undef), C<values>, C<value_fields>, C<display_field>, C<dimension_key>,
 C<display_name>, C<display_fallback>, C<source_scope_key> and

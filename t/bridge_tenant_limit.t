@@ -14,7 +14,8 @@ use Selecto::Query ();
 
 # Products and buyers belong to no tenant and are joined through orders, which
 # does. The engine's tenant limits that join table like a joined relation, in
-# every clause; an engine without a tenant sends the authored join alone.
+# every clause. Without a tenant nothing limits it, and between two shared tables
+# there is no tenant to compare: the SQL is the authored join.
 
 my $E    = 'Selecto::Expression';
 my $json = JSON::PP->new->utf8->canonical->allow_nonref;

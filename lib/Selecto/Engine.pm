@@ -1088,10 +1088,7 @@ sub assert_tenant_boundary {
     Selecto::Error->throw( 'invalid_tenant_scope',
         'tenant boundary access must be read or write' )
       unless $access eq 'read' || $access eq 'write';
-    my $field =
-      $access eq 'read'
-      ? $self->{domain}->tenant_field
-      : $self->{domain}->tenant_field;
+    my $field = $self->{domain}->tenant_field;
 
     # A root that all tenants share asks nothing by itself. What the read joins
     # or nests may have a tenant: only its plan tells (_unbounded_public_read).
@@ -1119,9 +1116,16 @@ sub assert_tenant_boundary {
       if $access eq 'write'
       ? $self->_scopes_tenant_field($field)
       : defined( $self->{scope}{tenant} );
+
+    # The trusted filters of the engine limit its reads and no write.
+    my @filters =
+      $access eq 'read'
+      ? map { Selecto::Expression->eq(@$_) }
+      @{ $self->{tenant_required_filters} // [] }
+      : ();
     return $self
       if grep { _has_tenant_conjunct( $_, $field ) }
-      grep    { defined } $self->{domain}->required_predicate,
+      grep    { defined } $self->{domain}->required_predicate, @filters,
       $args{host_predicate};
     return _refuse_missing_tenant($field);
 }
