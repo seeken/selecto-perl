@@ -58,8 +58,10 @@ sub _ddl {
 
 sub _relation {
     my ( $table, %columns ) = @_;
+    my $tenant_field = delete $columns{tenant_field};
     return {
         source_table => $table,
+        ( $tenant_field ? ( tenant_field => $tenant_field ) : () ),
         primary_key  => 'id',
         fields       => [ sort keys %columns ],
         columns      => {
@@ -78,7 +80,7 @@ my $SCOPE = { tenant => { required => $T, field => 'tenant_id',
 sub steps_domain {
     return {
         schema_version => 1, domain_version => '1.0.0', name => 'Steps',
-        source => _relation( 'ni_steps',
+        source => _relation( 'ni_steps', tenant_field => 'tenant_id',
             id => 'integer', tenant_id => 'string', work_order_id => 'integer',
             position => 'integer', note => 'string', due_on => 'date',
             tool_id => 'integer', secret => { type => 'string', internal => $T },
@@ -110,7 +112,7 @@ sub side_domain {
     my ($name) = @_;
     return {
         schema_version => 1, domain_version => '1.0.0', name => "Side $name",
-        source => _relation( "ni_$name", id => 'integer', tenant_id => 'string',
+        source => _relation( "ni_$name", tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
             work_order_id => 'integer', position => 'integer' ),
         schemas => {}, joins => {},
         writes => {
@@ -125,7 +127,7 @@ sub readings_domain {
     my %columns = map { ( sprintf( 'f%02d', $_ ) => 'integer' ) } 1 .. 21;
     return {
         schema_version => 1, domain_version => '1.0.0', name => 'Readings',
-        source => _relation( 'ni_readings', id => 'integer', tenant_id => 'string',
+        source => _relation( 'ni_readings', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
             work_order_id => 'integer', %columns ),
         schemas => {}, joins => {},
         writes => {
@@ -148,7 +150,7 @@ sub orders_domain {
     return {
         schema_version => 1, domain_version => '1.0.0', name => 'Work Orders',
         domain_fingerprint => 'sha256:nested-insert-cases',
-        source => _relation( 'ni_work_orders', id => 'integer', tenant_id => 'string',
+        source => _relation( 'ni_work_orders', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
             reference => 'string', equipment_id => 'integer', priority => 'integer' ),
         schemas => {}, joins => {},
         writes => {
@@ -928,7 +930,7 @@ sub run {
                 ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id', max_items => 3,
                 domain => {
                     schema_version => 1, domain_version => '1.0.0', name => 'Slips',
-                    source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
+                    source => _relation( 'ni_slips', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
                         work_order_id => 'integer', position => 'integer', %columns ),
                     schemas => {}, joins => {},
                     writes => { operations => { insert => { enabled => $T } },
@@ -980,7 +982,7 @@ sub run {
                 ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id', max_items => 3,
                 domain => {
                     schema_version => 1, domain_version => '1.0.0', name => 'Slips',
-                    source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
+                    source => _relation( 'ni_slips', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
                         work_order_id => 'integer', position => 'integer', label => { %label } ),
                     schemas => {}, joins => {},
                     writes => { operations => { insert => { enabled => $T } },
@@ -1062,7 +1064,7 @@ sub run {
         if ( $kind eq 'postgresql' ) {
             my $loose = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse( {
                 schema_version => 1, domain_version => '1.0.0', name => 'Loose slips',
-                source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
+                source => _relation( 'ni_slips', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
                     work_order_id => 'integer', position => 'string', label => 'string' ),
                 schemas => {}, joins => {},
                 writes => { operations => { insert => { enabled => $T } },
@@ -1097,7 +1099,7 @@ sub run {
                 ownership => 'owned', allowed_ops => ['insert'], child_key => 'work_order_id', max_items => 3,
                 domain => {
                     schema_version => 1, domain_version => '1.0.0', name => 'Echo slips',
-                    source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
+                    source => _relation( 'ni_slips', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
                         work_order_id => 'integer', position => 'integer', label => 'string' ),
                     schemas => {}, joins => {},
                     writes => { operations => { insert => { enabled => $T } },

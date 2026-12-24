@@ -90,13 +90,13 @@ sub writes {
     );
 }
 
-# $limited is the column the limit is on: the tenant_field, the only declared
-# writes.scope.tenant column, or the site of a two-column domain.
+# $limited is the column the limit is on: the tenant_field, the same one with
+# writes.scope.tenant, or the site of a two-column domain.
 sub domain {
     my ( $tables, $kind, $limit, %options ) = @_;
     my %declared = (
         tenant_field => { tenant_field => 't' },
-        scope        => {},
+        scope        => { tenant_field => 't' },
         site         => { tenant_field => 't' },
     );
     my %scope = (
@@ -111,7 +111,7 @@ sub domain {
         joins          => {},
         source         => {
             %{ relation( $tables->{lines}, qw(id order_id t s qty) ) },
-            ( $kind eq 'scope' ? () : ( tenant_field => 't' ) )
+            tenant_field => 't'
         },
         writes => { writes(qw(id order_id t s qty)), %{ $scope{$kind} } },
     };

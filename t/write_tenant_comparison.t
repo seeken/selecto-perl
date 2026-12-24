@@ -20,13 +20,13 @@ $dbh->do('CREATE TABLE items (id INTEGER PRIMARY KEY, tenant_id INTEGER, name TE
 my $reset = sub { $dbh->do('DELETE FROM items'); $dbh->do(q{INSERT INTO items VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 1, 'c')}) };
 my $names = sub { join ',', map { $_->[0] } @{$dbh->selectall_arrayref('SELECT name FROM items ORDER BY id')} };
 
-# legacy: writes.scope.tenant names the column; bound: source.tenant_field.
+# Both declare the tenant_field; legacy names it in writes.scope.tenant as well.
 sub raw {
     my ($kind) = @_;
     return {schema_version => 1, name => 'Items',
         source => {source_table => 'items', primary_key => 'id', fields => [qw(id tenant_id name)],
             columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'}, name => {type => 'string'}},
-            associations => {}, ($kind eq 'bound' ? (tenant_field => 'tenant_id') : ())},
+            associations => {}, tenant_field => 'tenant_id'},
         schemas => {}, joins => {},
         writes => {operations => {update => {enabled => 1}, delete => {enabled => 1}}, fields => {name => {updatable => 1}},
             ($kind eq 'legacy' ? (scope => {tenant => {field => 'tenant_id', required => 1, satisfied_by => ['trusted_context']}}) : ())}};

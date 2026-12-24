@@ -39,7 +39,7 @@ refusal('native UDF execution remains a concrete unsupported boundary','invalid_
 my$full=do{open my$fh,'<:raw','t/fixtures/query_policy.json'or die$!;local$/;JSON::PP->new->utf8->decode(<$fh>)};
 # domain_data and json_schemas are admitted metadata now; the rich query
 # member is what the native strict parser refuses.
-refusal('complete rich declaration does not bypass native strict parser','invalid_query_member',sub{Selecto::Domain->parse($full->{D019}{governed_domain})});
+refusal('complete rich declaration does not bypass native strict parser','invalid_query_member',sub{my$rich=$full->{D019}{governed_domain};$rich->{source}{tenant_field}='tenant_id';Selecto::Domain->parse($rich)});
 is($db->selectrow_array('PRAGMA temp_store'),2,'TEMP storage is memory');
 is($db->selectall_arrayref('PRAGMA database_list')->[0][2],'','main database is memory');
 $db->disconnect;done_testing;

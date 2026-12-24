@@ -53,7 +53,7 @@ sub document {
     my (%o) = @_;
     return {schema_version => 1, name => 'TenantPin',
         source => {%{relation('selecto_pin_rows', id => 'integer', org_key => 'string', status => 'string', title => 'string')},
-            ($o{tenant_field} ? (tenant_field => 'org_key') : ())},
+            ($o{tenant_field} || $o{scope} ? (tenant_field => 'org_key') : ())},
         schemas => {}, joins => {},
         writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
             fields => {status => {updatable => 1}, title => {updatable => 1}},

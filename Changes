@@ -34,20 +34,19 @@ Revision history for Selecto
       read through orders is refused. See "Names of a table" in
       docs/tenant-scope.md.
 
-    - Security, BREAKING: a domain that names its tenant column only in
-      writes.scope.tenant is read like one that declares it as
-      source.tenant_field. The tenant of the engine limits every read of it, and
-      a public read without a tenant is refused with missing_tenant_scope (403).
-      Before, that column limited writes alone, and an engine of tenant 7 read
-      the rows of every tenant. Reads through an engine without a tenant in
-      host code are as before. with_tenant takes such a domain now. See "Reads
-      keep to the tenant of the write scope" in docs/migration.md.
+    - Security, BREAKING: a domain that names a tenant column in its settings
+      for writes, but not in the definition of the table, does not load
+      (invalid_tenant_field). Such a column limited writes alone, and an engine
+      of tenant 7 read the rows of every tenant. This holds for
+      writes.scope.tenant, for the tenant_field of a relationship, and for the
+      source.tenant_field and writes.scope.tenant of its domain, at any depth.
+      The message names every line to add. A source with a tenant_field may
+      still name a second column of its table in writes.scope.tenant. See "The
+      table declares its tenant column" in docs/migration.md.
 
           # notes has writes => {scope => {tenant => {field => 'shop_id'}}}
-          # and no tenant_field; the engine has scope => {tenant => 7}
-          $engine->all($engine->query->select('id'))
-          # before: the notes of every shop
-          # after:  the notes of shop 7
+          # before: loads, and tenant 7 reads the notes of every shop
+          # after:  Add "tenant_field": "shop_id" to source
 
     - Security, BREAKING: a public read that starts at a table shared by all
       tenants and reaches a table with a tenant_field needs a tenant on the

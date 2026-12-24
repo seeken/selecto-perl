@@ -89,7 +89,7 @@ sub source {
             fields       => \@fields,
             columns      => { map { ( $_ => { type => 'integer' } ) } @fields },
             associations => {},
-            defined $tenants->[0] ? ( tenant_field => $tenants->[0] ) : (),
+            defined( $tenants->[0] // $tenants->[1] ) ? ( tenant_field => $tenants->[0] // $tenants->[1] ) : (),
         }
     );
 }

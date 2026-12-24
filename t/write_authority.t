@@ -44,7 +44,7 @@ sub step_contract {
                 work_order_id => {type => 'integer'}, position => {type => 'integer'},
                 instruction => {type => 'string'},
             },
-            associations => {},
+            associations => {}, ($options{unscoped} ? () : (tenant_field => 'site_id')),
         },
         schemas => {}, joins => {},
         writes => {
@@ -151,7 +151,8 @@ my %bad_scope = (
 for my $label (sort keys %bad_scope) {
     my $contract = work_order_contract();
     $contract->{writes}{scope} = $bad_scope{$label};
-    is(code_of(sub { Selecto::Domain->parse($contract) }), 'invalid_domain',
+    is(code_of(sub { Selecto::Domain->parse($contract) }),
+        $label eq 'unknown field' ? 'invalid_tenant_field' : 'invalid_domain',
         "writes.scope.tenant rejects $label");
 }
 {

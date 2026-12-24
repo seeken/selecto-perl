@@ -72,7 +72,7 @@ subtest 'native issued grant retains actual context and single use'=>sub{
  ok(!grep(defined($_->[2])&&length($_->[2]),@{$dbh->selectall_arrayref('PRAGMA database_list')}),'all database files empty');
  $dbh->do('CREATE TABLE work_items(id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, state TEXT NOT NULL)');
  $dbh->do(q{INSERT INTO work_items VALUES(7,'tenant-a','done'),(8,'tenant-b','done')});
- my$raw={name=>'Native planned grant',source=>{source_table=>'work_items',primary_key=>'id',fields=>[qw(id tenant_id state)],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'string'},state=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},
+ my$raw={name=>'Native planned grant',source=>{source_table=>'work_items',primary_key=>'id',tenant_field=>'tenant_id',fields=>[qw(id tenant_id state)],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'string'},state=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},
   writes=>{operations=>{update=>{enabled=>1,require_filter=>1}},fields=>{state=>{updatable=>1}},scope=>{tenant=>{required=>1,field=>'tenant_id',satisfied_by=>['trusted_context']}},transitions=>{state=>{done=>['archived']}}},
   actions=>{archive=>{type=>'transition',scope=>'row',capability=>'work_items.archive',transition=>{field=>'state',from=>'done',to=>'archived'},execution=>{kind=>'updato',operation=>'update',set=>{state=>'archived'}}}},capabilities=>{'work_items.archive'=>{operations=>['action','update'],action=>'archive'}}};
  my$domain=Selecto::Domain->parse($raw);my$engine=Selecto::Engine->new(domain=>$domain,adapter=>Selecto->adapter(sqlite=>dbh=>$dbh),scope=>{tenant=>'tenant-a'});

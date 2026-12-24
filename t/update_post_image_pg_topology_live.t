@@ -38,7 +38,7 @@ my %modes = (
     },
     'writes.scope' => sub {
         (Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'}, domain => Selecto::Domain->parse({schema_version => 1,
-            name => 'Topo', source => $source, schemas => {}, joins => {},
+            name => 'Topo', source => {%$source, tenant_field => 'org_key'}, schemas => {}, joins => {},
             writes => {operations => $ops, fields => $fields,
                 scope => {tenant => {field => 'org_key', satisfied_by => ['trusted_context']}}}})), {})
     },

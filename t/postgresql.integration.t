@@ -471,7 +471,7 @@ my $scoped_contract = sub {
     my ($table, $fields, $writable, %extra) = @_;
     return {
         schema_version => 1, name => $table,
-        source => {source_table => $table, primary_key => 'id', fields => $fields,
+        source => {source_table => $table, primary_key => 'id', tenant_field => 'site_id', fields => $fields,
             columns => {map { ($_ => {type => /id\z/ ? 'integer' : 'string'}) } @$fields},
             associations => {}},
         schemas => {}, joins => {},

@@ -61,6 +61,7 @@ sub jobs {
 # The same with the tenant column in writes.scope, for an engine with a tenant.
 sub scoped {
     my $raw = jobs(@_);
+    $raw->{source}{tenant_field} = 'tenant_id';
     $raw->{writes}{scope}{tenant} = { required => $T, field => 'tenant_id', satisfied_by => ['trusted_context'] };
     return $raw;
 }

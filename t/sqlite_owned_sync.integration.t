@@ -17,7 +17,7 @@ BEGIN {
 sub contract {
     my $child = {
         schema_version => 1, name => 'Children',
-        source => {source_table => 'children', primary_key => 'id',
+        source => {source_table => 'children', primary_key => 'id', tenant_field => 'tenant_id',
             fields => [qw(id parent_id tenant_id active note)],
             columns => {map { ($_ => {type => $_ eq 'note' ? 'string' : 'integer'}) }
                 qw(id parent_id tenant_id active note)}, associations => {}},
@@ -31,7 +31,7 @@ sub contract {
     };
     return {
         schema_version => 1, name => 'Parents',
-        source => {source_table => 'parents', primary_key => 'id',
+        source => {source_table => 'parents', primary_key => 'id', tenant_field => 'tenant_id',
             fields => [qw(id tenant_id label)],
             columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'},
                 label => {type => 'string'}}, associations => {}},

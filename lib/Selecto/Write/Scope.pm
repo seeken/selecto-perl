@@ -78,9 +78,14 @@ sub parse_tenant {
     _invalid('writes.scope.tenant.field must name a root field')
       unless defined($field) && !ref($field) && "$field" =~ $IDENTIFIER;
     $field = "$field";
-    _invalid( 'writes.scope.tenant.field must name a root field',
-        { field => $field } )
-      if ref( $args{fields} ) eq 'HASH' && !exists( $args{fields}{$field} );
+    Selecto::Error->throw(
+        'invalid_tenant_field',
+        "writes.scope.tenant.field names the tenant column $field, which the table does not list."
+          . ' Add '
+          . ( defined $args{tenant_field} ? '' : "\"tenant_field\": \"$field\" to source and " )
+          . "the column \"$field\" to source.columns",
+        { field => $field, path => [qw(writes scope tenant field)] }
+    ) if ref( $args{fields} ) eq 'HASH' && !exists( $args{fields}{$field} );
 
     my $sources = $tenant->{satisfied_by} // $tenant->{sources}
       // [@DEFAULT_SOURCES];
@@ -152,26 +157,15 @@ sub refuse_shared {
 # Selecto::Identifier::same_table).
 sub check_shared_tables {
     my ( $class, $contract, %at ) = @_;
-    my ( %shared, @domains );
-    my @queue = ( [ $contract, [] ] );
-    while ( my $entry = shift @queue ) {
+    my %shared;
+    my @domains = _domains($contract);
+    for my $entry (@domains) {
         my ( $domain, $path ) = @$entry;
         my ( $source, $writes ) = map { _hash( $domain->{$_} ) } qw(source writes);
-        push @domains, $entry;
         my $table = _name( $source->{source_table} );
         $shared{ Selecto::Identifier::bare_table($table) } //=
           [ @$path, qw(writes scope shared) ]
           if defined($table) && _hash( $writes->{scope} )->{shared};
-        my $children = _hash( $writes->{relationships} );
-        push @queue,
-          map { [ $children->{$_}{domain}, [ @$path, 'writes', 'relationships', $_, 'domain' ] ] }
-          grep { ref( _hash( $children->{$_} )->{domain} ) eq 'HASH' }
-          sort keys %$children;
-        my $associations = _hash( $source->{associations} );
-        push @queue,
-          map { [ $associations->{$_}{write}{domain}, [ @$path, 'source', 'associations', $_, 'write', 'domain' ] ] }
-          grep { ref( _hash( _hash( $associations->{$_} )->{write} )->{domain} ) eq 'HASH' }
-          sort keys %$associations;
     }
     return unless %shared;
     my $declared = sub {
@@ -226,6 +220,137 @@ sub check_shared_tables {
         }
     }
     return;
+}
+
+# A table whose tenant column the settings for writes name declares that column itself,
+# in every definition that the loaded domain has of it: reads go by the definition.
+# Named by $contract, the schema 1 form with its nested domains, are writes.scope.tenant
+# and, of each relationship and each write block of an association, tenant_field and the
+# source.tenant_field of its domain. One for a table that nothing describes is refused. A
+# source with a tenant_field may name a second column that it lists for its own writes.
+sub check_declared_tenants {
+    my ( $class, $contract ) = @_;
+    my ( @named, @defined, @bridges, @missing, %seen );
+    for my $entry ( _domains($contract) ) {
+        my ( $domain, $path ) = @$entry;
+        my ( $source, $schemas, $writes ) =
+          map { _hash( $domain->{$_} ) } qw(source schemas writes);
+        for my $definition ( [ $source, @$path, 'source' ],
+            map { [ $schemas->{$_}, @$path, 'schemas', $_ ] } sort keys %$schemas )
+        {
+            my ( $relation, @place ) = @$definition;
+            next unless ref($relation) eq 'HASH';
+            push @defined, { relation => $relation, place => \@place, table => _name( $relation->{source_table} ) };
+            my $edges = _hash( $relation->{associations} );
+            push @bridges,
+              map { [ _name( _hash( _hash( $edges->{$_} )->{through} )->{table} ), $path, [ @place, 'associations', $_, 'through', 'table' ] ] }
+              sort keys %$edges;
+        }
+        for my $scope (qw(scope scopes)) {
+            my $tenant = _hash( _hash( $writes->{$scope} )->{tenant} );
+            my ($key)  = grep { defined $tenant->{$_} } qw(field tenant_field) or next;
+            push @named, { column => $tenant->{$key}, tables => [ $source->{source_table} ],
+                path => [ @$path, 'writes', $scope, 'tenant', $key ], own => $source, root => !@$path };
+        }
+        my $children = _hash( $writes->{relationships} );
+        my $edges    = _hash( $source->{associations} );
+        for my $setting (
+            ( map { [ $_, $children->{$_}, qw(writes relationships), $_ ] } sort keys %$children ),
+            ( map { [ $_, _hash( $edges->{$_} )->{write}, qw(source associations), $_, 'write' ] } sort keys %$edges ) )
+        {
+            my ( $name, $given, @place ) = @$setting;
+            my $child  = _hash($given);
+            my $nested = _hash( _hash( $child->{domain} )->{source} );
+            my $edge   = _hash( $edges->{$name} );
+            my $tables = [ $nested->{source_table},
+                _hash( $schemas->{ _name( $edge->{queryable} ) // '' } )->{source_table} ];
+            my @at = ( @$path, @place );
+            push @named, { column => $child->{tenant_field}, tables => $tables, path => [ @at, 'tenant_field' ] },
+              { column => $nested->{tenant_field}, tables => $tables, path => [ @at, qw(domain source tenant_field) ] };
+        }
+    }
+    for my $name (@named) {
+        my $column = _name( $name->{column} ) // next;
+        my %tables = map { ( $_ => 1 ) } grep { defined _name($_) } @{ $name->{tables} };
+        my $of     = sub {
+            my ($table) = @_;
+            return defined($table) && grep { Selecto::Identifier::same_table( $table, $_ ) } keys %tables;
+        };
+        push @missing, { path => $name->{path}, tenant_field => $column,
+            add => join( '.', @{ $name->{path} }[ 0 .. $#{ $name->{path} } - 1 ] ) . '.domain with its source, or remove the setting' }
+          unless %tables;
+        for my $definition ( grep { $of->( $_->{table} ) } @defined ) {
+            my $relation = $definition->{relation};
+            my $declared = _name( $relation->{tenant_field} );
+            my $second   = defined($declared)
+              && $name->{own}
+              && ( $relation == $name->{own}
+                || $name->{root} && $declared eq ( _name( $name->{own}{tenant_field} ) // '' ) );
+            push @missing, _undeclared_tenant( $name, $definition, $column, $declared, $second );
+        }
+
+        # A join table is limited by the schema that describes it.
+        for my $bridge ( grep { $of->( $_->[0] ) } @bridges ) {
+            my ( $table, $path, $at ) = @$bridge;
+            next if grep { my $place = $_->{place};
+                @$place == @$path + 2 && $place->[-2] eq 'schemas' && "@$place[ 0 .. $#$path ]" eq "@$path"
+                  && Selecto::Identifier::same_table( $table, $_->{table} ) } @defined;
+            push @missing, { path => $name->{path}, relation => $table, tenant_field => $column, definition => $at,
+                add => "a schema for the join table $table with \"tenant_field\": \"$column\"" . ( @$path ? ' to ' . join( '.', @$path, 'schemas' ) : ' to schemas' ) };
+        }
+    }
+    @missing = grep { !$seen{ $_->{add} }++ } @missing or return;
+    Selecto::Error->throw(
+        'invalid_tenant_field',
+        join( '.', @{ $missing[0]{path} } )
+          . " names the tenant column $missing[0]{tenant_field}, which the domain does not declare for the table."
+          . ' Add ' . join( '; add ', map { $_->{add} } @missing ),
+        { %{ $missing[0] }, errors => [ map { { code => 'invalid_tenant_field', %$_ } } @missing ] }
+    );
+}
+
+# What a definition lacks for the column that a write setting names; nothing where it
+# declares it. $second: it may keep a tenant_field of its own beside the column.
+sub _undeclared_tenant {
+    my ( $name, $definition, $column, $declared, $second ) = @_;
+    my ( $relation, $place ) = @{$definition}{qw(relation place)};
+    my ( $columns, $fields ) = @{$relation}{qw(columns fields)};
+    my $at     = join '.', @$place;
+    my $listed = ref($columns) eq 'HASH' ? exists $columns->{$column}
+      : ref($fields) eq 'ARRAY' ? scalar( grep { defined && !ref && $_ eq $column } @$fields )
+      :                           1;
+    my @add;
+    push @add, "\"tenant_field\": \"$column\" to $at"
+      . ( defined $declared ? ", which has \"$declared\"" : '' )
+      unless $second || defined($declared) && $declared eq $column;
+    # Beside a second column of the root, another definition of its table may leave it out.
+    push @add, "the column \"$column\" to $at.columns"
+      unless $listed || $second && $relation != $name->{own};
+    return unless @add;
+    return { path => $name->{path}, relation => $definition->{table}, tenant_field => $column,
+        definition => $place, add => join( ' and ', @add ) };
+}
+
+# The domain and those nested in it, each with its path.
+sub _domains {
+    my ($contract) = @_;
+    my @domains;
+    my @queue = ( [ $contract, [] ] );
+    while ( my $entry = shift @queue ) {
+        push @domains, $entry;
+        my ( $domain, $path ) = @$entry;
+        my $children     = _hash( _hash( $domain->{writes} )->{relationships} );
+        my $associations = _hash( _hash( $domain->{source} )->{associations} );
+        push @queue,
+          map { [ $children->{$_}{domain}, [ @$path, 'writes', 'relationships', $_, 'domain' ] ] }
+          grep { ref( _hash( $children->{$_} )->{domain} ) eq 'HASH' }
+          sort keys %$children;
+        push @queue,
+          map { [ $associations->{$_}{write}{domain}, [ @$path, 'source', 'associations', $_, 'write', 'domain' ] ] }
+          grep { ref( _hash( _hash( $associations->{$_} )->{write} )->{domain} ) eq 'HASH' }
+          sort keys %$associations;
+    }
+    return @domains;
 }
 
 sub _hash { return ref( $_[0] ) eq 'HASH' ? $_[0] : {} }

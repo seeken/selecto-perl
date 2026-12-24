@@ -809,7 +809,7 @@ sub _compile_single {
     local $self->{_tenant_root} = $domain;
     local $self->{_selecto_enclosing} =
       [ @{ $self->{_selecto_enclosing} // [] }, $domain ];
-    $self->_assert_public_field( $domain->_row_tenant_field );
+    $self->_assert_public_field( $domain->tenant_field );
     local $self->{_selecto_beside} = $self->{_selecto_statement_limits};
     local $self->{_timezone}    = $query->timezone
       // $self->{_selecto_read_clock}{timezone};
@@ -2630,7 +2630,7 @@ sub _unbounded_public_read {
     my $engine = $self->{_selecto_compile_engine};
     return 0 unless $engine && $engine->_unbounded_public_read;
     for my $domain ( @{ $self->{_selecto_enclosing} // [] } ) {
-        my $field    = $domain->_row_tenant_field  // next;
+        my $field    = $domain->tenant_field  // next;
         my $required = $domain->required_predicate // next;
         return 0 if Selecto::Engine::_has_tenant_conjunct( $required, $field );
     }
@@ -3536,7 +3536,7 @@ sub _engine_tenant {
     return (
         bound => 1,
         (
-            defined( $engine->_read_tenant_field )
+            defined( $engine->domain->tenant_field )
             ? ()
             : ( tenant => $tenant )
         )

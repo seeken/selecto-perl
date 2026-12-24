@@ -367,7 +367,7 @@ sub with_tenant {
       unless defined($value) && !ref($value) && $value =~ /\S/;
     Selecto::Error->throw( 'tenant_not_declared',
         'with_tenant requires a domain-declared tenant field' )
-      unless defined $self->{domain}->_row_tenant_field;
+      unless defined $self->{domain}->tenant_field;
     $self->_ensure_write_context;
     my $copy = $self->with_write_context( { tenant_id => $value } );
     $copy->_assert_engine_tenant_agrees;
@@ -457,7 +457,7 @@ sub required_filters {
     my $filters =
       defined($required) ? Selecto::QueryPolicy::_top_filters($required) : [];
     push @$filters, @{ $self->{tenant_required_filters} // [] };
-    my $read_field = $self->_read_tenant_field;
+    my $read_field = $self->{domain}->tenant_field;
     push @$filters, [ $read_field, $self->{scope}{tenant} ]
       if defined($read_field) && defined( $self->{scope}{tenant} );
     require Selecto::Domain::QueryContract;
@@ -550,7 +550,7 @@ sub _ensure_read_scope {
 sub _assert_engine_tenant_agrees {
     my ($self) = @_;
     my $tenant = $self->{scope}{tenant};
-    my $field  = $self->_read_tenant_field;
+    my $field  = $self->{domain}->tenant_field;
     return unless defined($tenant) && defined($field);
     my $domain = $self->{domain};
     Selecto::Error->throw(
@@ -1013,17 +1013,6 @@ sub _decode_collections {
     return $result;
 }
 
-# The column that the engine's tenant limits in reads. A domain that names its
-# tenant only in writes.scope.tenant is read by that column, except in the
-# engine of a graph child, where the root holds that column to another value.
-sub _read_tenant_field {
-    my ($self) = @_;
-    return $self->{domain}->tenant_field
-      // ( $self->{_graph_root}
-        ? $self->_write_tenant_column
-        : $self->{domain}->_row_tenant_field );
-}
-
 # The domain reads compile against. An engine holding a trusted tenant scopes
 # every read of a domain with a tenant column to that tenant, as it already scopes
 # writes, so a read path that forgets with_required_predicate cannot see other
@@ -1042,7 +1031,7 @@ sub read_domain {
     my $read = do {
         my $domain = $self->{domain};
         my $tenant = $self->{scope}{tenant};
-        my $field  = $self->_read_tenant_field;
+        my $field  = $self->{domain}->tenant_field;
         if ( defined($tenant) && defined($field) ) {
             my $required = $domain->required_predicate;
             Selecto::Error->throw(
@@ -1101,7 +1090,7 @@ sub assert_tenant_boundary {
       unless $access eq 'read' || $access eq 'write';
     my $field =
       $access eq 'read'
-      ? $self->_read_tenant_field
+      ? $self->{domain}->tenant_field
       : $self->{domain}->tenant_field;
 
     # A root that all tenants share asks nothing by itself. What the read joins
@@ -6888,7 +6877,7 @@ from a client.
 C<scope> accepts only a C<tenant> key. When the domain has a C<tenant_field>,
 reads are restricted to that tenant, inserts receive it, and updates and
 deletes are confined to it (see L</TENANT SCOPE>). An engine with a tenant writes
-no root that declares neither C<tenant_field> nor C<writes.scope.tenant>
+no root that declares no C<tenant_field>
 (C<missing_tenant_scope>), unless the domain says with C<writes.scope.shared> that
 all tenants share the table (L<Selecto::Domain/write_shared>). A graph child
 without such a column is written where its own domain says so too, or where a
@@ -7020,9 +7009,9 @@ cross-tenant reads. Public surfaces also call L</assert_tenant_boundary>.
   my $action = $bound->action('archive')->target(42)->inputs(reason => 'Closed');
 
 The scalar tenant call returns a trusted engine copy. The domain must declare
-C<source.tenant_field> or C<writes.scope.tenant>; no field name or matching
-required predicate is needed. A domain without either, such as one on a table
-that all tenants share, refuses with C<tenant_not_declared>.
+C<source.tenant_field>; no field name or matching required predicate is needed.
+A domain without one, such as one on a table that all tenants share, refuses with
+C<tenant_not_declared>.
 Reads, writes, actions and transaction callback engines inherit the binding.
 Missing insert tenant assignments are supplied before validation. Conflicting
 identities or required predicates refuse; the original engine is unchanged.
@@ -7143,8 +7132,8 @@ domain's own required predicate excludes the engine's tenant.
 
   $engine->assert_tenant_boundary(access => 'read', host_predicate => $predicate);
 
-Throws C<missing_tenant_scope> unless a domain with a C<tenant_field>, or for
-reads with a C<writes.scope.tenant> column in its place, has a tenant boundary: a trusted engine tenant, or a positive C<eq>/C<in> conjunct
+Throws C<missing_tenant_scope> unless a domain with a C<tenant_field> has a
+tenant boundary: a trusted engine tenant, or a positive C<eq>/C<in> conjunct
 on the tenant field in the required predicate or in C<host_predicate>. With
 C<< access => 'write' >> a trusted tenant counts when every write binds it
 to the tenant field, and a required predicate, trusted
@@ -7523,8 +7512,7 @@ and refused otherwise. Updates and deletes of a graph child match only
 rows inside a pin. Writes that do not set C<site_id> are unaffected.
 
 Reads of a domain with a C<tenant_field> are always restricted to the
-engine's tenant. Those of a domain that names its tenant column only in
-C<writes.scope.tenant> are restricted by that column. Domains that rely on a required predicate as their tenant
+engine's tenant. Domains that rely on a required predicate as their tenant
 boundary are described under L<Selecto::Domain/with_required_predicate>.
 
 =head2 References to other tenants' rows

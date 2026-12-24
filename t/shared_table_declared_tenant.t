@@ -110,14 +110,20 @@ for my $name ( sort keys %CASE ) {
     is refusal( sub { Selecto::Domain->parse($valid) } ), undef, "$name: loads without the contradiction" if $valid;
 }
 
-# Without the mark, each of them loads as before.
+# Without the mark each of them loads as before, unless the settings for writes name a
+# tenant column that a definition of the table does not declare.
+my %undeclared = map { ( $_ => 1 ) } 'a child domain', 'a grandchild', 'two child domains',
+  'the write scope of a child domain', 'the write scope, for the mark of a child domain';
 my $unmark = sub {
     my ( $self, $node ) = @_;
     return [ map { $self->( $self, $_ ) } @$node ] if ref($node) eq 'ARRAY';
     return $node unless ref($node) eq 'HASH';
     return { map { $_ eq 'shared' ? () : ( $_ => $self->( $self, $node->{$_} ) ) } keys %$node };
 };
-is refusal( sub { Selecto::Domain->parse( $unmark->( $unmark, $CASE{$_}[0] ) ) } ), undef, "$_: loads without the mark" for sort keys %CASE;
+for my $name ( sort keys %CASE ) {
+    my $error = refusal( sub { Selecto::Domain->parse( $unmark->( $unmark, $CASE{$name}[0] ) ) } );
+    is $error && $error->code, $undeclared{$name} ? 'invalid_tenant_field' : undef, "$name: without the mark";
+}
 
 # The written table has a plain name, never one with a schema. It may be the table
 # of any schema that another part names, and on some servers in any case.

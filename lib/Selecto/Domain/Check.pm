@@ -481,7 +481,8 @@ sub diagnostic {
         message  => $severity eq 'error'
         ? "Domain validation failed: $code."
         : "Domain authoring advice: $code.",
-        suggestion => $SUGGESTION{$code}
+        suggestion => ( defined $finding->{add} ? "Add $finding->{add}." : undef )
+          // $SUGGESTION{$code}
           // 'Correct this declaration using the domain schema and the diagnostic code.'
     };
 }

@@ -53,9 +53,19 @@ domain declares its tenant field, and trusted `with_tenant` fills omitted
 tenant assignments. [Fluent writes](fluent-writes.md) shows the same binding
 with the fluent write builder and named actions.
 
-A domain may name the tenant column in `writes.scope.tenant` alone. The engine's tenant then
-limits its reads by that column too, and a public read without a tenant is refused.
-If both are declared and name different columns, reads go by the `tenant_field`.
+The table itself declares its tenant column. A domain does not load (`invalid_tenant_field`)
+if its settings for writes name one that the table does not declare:
+
+| The settings for writes | Must declare the same column as `tenant_field` |
+| --- | --- |
+| `writes.scope.tenant` | `source`, and every schema over the same table |
+| `writes.relationships.<name>.tenant_field` | the `source` of the relationship's domain, and every schema over that table |
+| `source.tenant_field` or `writes.scope.tenant` of the relationship's domain | the same |
+
+This holds at any depth. The message names the setting and each line to add, such as
+`"tenant_field": "tenant_id" to schemas.line`. One table may have two columns: a `source`
+with a `tenant_field` may name another of its columns in its own `writes.scope.tenant`.
+Its reads go by the `tenant_field` alone, and its writes keep to both.
 
 A join table (`through`) between two relations is limited to the tenant as well, if a schema of the
 domain declares its `tenant_field`. Declare one for every join table that has a tenant column.

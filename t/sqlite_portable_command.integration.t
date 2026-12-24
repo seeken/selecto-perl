@@ -8,7 +8,7 @@ use Selecto::Write::Operation;
 plan skip_all => 'DBD::SQLite is not installed' unless eval {require DBI;require DBD::SQLite;1};
 
 sub domain {
-    return {name => 'items', source => {source_table => 'items', primary_key => 'id',
+    return {name => 'items', source => {source_table => 'items', primary_key => 'id', tenant_field => 'tenant_id',
         fields => [qw(id tenant_id account_id name quantity)],
         columns => {map {$_=>{type=>$_ eq 'name'||$_ eq 'tenant_id'?'string':'integer'}} qw(id tenant_id account_id name quantity)},
         associations => {}}, schemas => {}, writes => {
@@ -104,7 +104,9 @@ my $other_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($other_raw)
 eval {compile(op()->update({name=>'bad-source'})->filter(['id',1])->enforce_query($other_engine->query->where(Selecto::Expression->eq('id',1))))};
 isa_ok $@,'Selecto::Error','captured query from another source refuses';
 is $@->code,'query_source_mismatch','source refusal has precise code';
-eval {op()->insert({name=>'empty'})->enforce_query($engine->query)};
+my $open_raw=domain();delete $open_raw->{source}{tenant_field};delete $open_raw->{writes}{scope};
+my $open_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($open_raw),adapter=>$adapter);
+eval {Selecto::Write::Operation->new($open_raw)->insert({name=>'empty'})->enforce_query($open_engine->query)};
 is $@->code,'query_enforcement_requires_filter','empty query cannot produce enforcement evidence';
 eval {op()->insert({name=>'forged'})->enforce_query(bless({},'Selecto::Query'))};
 is $@->code,'invalid_query_enforcement','unbound forged query cannot assert a configured source';

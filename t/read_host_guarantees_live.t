@@ -24,7 +24,7 @@ my $domain = sub {
     Selecto::Domain->parse({schema_version => 1, name => "D$table", source => {source_table => $table, primary_key => 'id',
         ($options{untenanted} ? () : (tenant_field => 'org')), fields => [qw(id org oncall)],
         columns => {id => {type => 'integer'}, org => {type => 'string'}, oncall => {type => 'integer'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {scope => {tenant => {field => 'org'}}, operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {org => {updatable => 1}}}});
+        writes => {($options{untenanted} ? () : (scope => {tenant => {field => 'org'}})), operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {org => {updatable => 1}}}});
 };
 my $state = sub { my ($error) = @_; return blessed($error) && ref($error->details) eq 'HASH' ? ($error->details->{sqlstate} // '') : '' };
 my $category = sub { my ($error) = @_; return blessed($error) && ref($error->details) eq 'HASH' ? ($error->details->{category} // '') : '' };

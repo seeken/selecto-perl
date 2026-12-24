@@ -14,7 +14,7 @@ sub error_code {
 }
 sub raw_domain {
     my ($table,%options)=@_;
-    return {name=>'Context authority',source=>{source_table=>$table,primary_key=>'id',
+    return {name=>'Context authority',source=>{source_table=>$table,primary_key=>'id',tenant_field=>'tenant_id',
         fields=>[qw(id tenant_id account_id name)],columns=>{
             id=>{type=>'integer'},tenant_id=>{type=>'string'},account_id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},schemas=>{},
         writes=>{operations=>{map{$_=>{enabled=>JSON::PP::true,($_ eq 'update' ? (bulk=>JSON::PP::true) : ())}}qw(insert update delete)},

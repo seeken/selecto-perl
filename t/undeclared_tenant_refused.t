@@ -42,7 +42,7 @@ sub writes {
 sub rates {
     my (%o) = @_;
     return { schema_version => 1, name => 'rates', schemas => {}, joins => {},
-        source => relation( 'ut_rates', $o{tenant}, id => 'integer', region_id => 'integer', name => 'string' ),
+        source => relation( 'ut_rates', $o{tenant} // $o{scope}, id => 'integer', region_id => 'integer', name => 'string' ),
         actions => { rename => { type => 'transition', scope => 'row', transition => { field => 'name', from => 'old', to => 'new' },
             execution => { kind => 'updato', operation => 'update', set => { name => 'new' } } } },
         writes => { writes(qw(id region_id name)), transitions => { name => { old => ['new'] } },

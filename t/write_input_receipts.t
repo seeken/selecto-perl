@@ -109,7 +109,7 @@ is(error(sub { prepared(engine($different), $command, $proof) }), 'compiled_inpu
 is(error(sub { prepared(engine($raw, write_context => {actor_id => 'other'}), $command, $proof) }),
     'compiled_input_mismatch', 'different trusted context cannot reuse compiler evidence');
 my $scoped=domain('items');push @{$scoped->{source}{fields}},'tenant_id';
-$scoped->{source}{columns}{tenant_id}={type=>'integer'};
+$scoped->{source}{columns}{tenant_id}={type=>'integer'};$scoped->{source}{tenant_field}='tenant_id';
 $scoped->{writes}{scope}{tenant}={required=>JSON::PP::true,field=>'tenant_id',satisfied_by=>['trusted_context']};
 my $scoped_command=Selecto::Write::Operation->new($scoped)->insert({id=>1,name=>'mixed'})->compile(context=>{tenant_id=>7})->{command};
 my $scoped_proof=Selecto::Write::PortableCommand->_accepted_input($scoped_command);

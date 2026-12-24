@@ -352,7 +352,7 @@ my %declared = (
     branches    => [ 'branches', 'org',    'loc', [ 'org', 7, 8 ], [ 'loc', 5, 6 ] ],
     by_org      => [ 'branches', 'org',    undef, [ 'org', 7, 8 ] ],
     notes       => [ 'notes',    'tenant', undef, $tenant[0] ],
-    write_notes => [ 'notes',    undef, 'tenant', $tenant[0] ],
+    write_notes => [ 'notes',    'tenant', 'tenant', $tenant[0] ],
     machines    => [ 'machines', 'site',   undef, $tenant[1] ],
     places      => [ 'places' ],
 );

@@ -1096,7 +1096,8 @@ sub _parse_canonical {
     # root a member's tenant column pairs with the root column of its name.
     $domain->{write_tenant_scope} = Selecto::Write::Scope->parse_tenant(
         $raw->{writes},
-        fields       => $domain->fields,
+        # That of a nested domain is checked with its root, which says what to add.
+        ( $nested_domain ? () : ( fields => $domain->fields ) ),
         tenant_field => $source->{tenant_field},
     );
     my $may_leave = Selecto::Write::Scope->parse_may_leave(
@@ -1116,8 +1117,10 @@ sub _parse_canonical {
         : $domain->tenant_required      ? 'tenant_required'
         :                                 undef
       );
-    _validation( sub { Selecto::Write::Scope->check_shared_tables($raw) } )
-      unless $nested_domain;
+    unless ($nested_domain) {
+        _validation( sub { Selecto::Write::Scope->check_shared_tables($raw) } );
+        _validation( sub { Selecto::Write::Scope->check_declared_tenants($raw) } );
+    }
     require Selecto::QueryMember;
     _validation( sub { Selecto::QueryMember->validate($domain) } );
     _validation( sub { _validate_conditional_filter_choices($domain) } );
@@ -5499,14 +5502,6 @@ sub write_shared { return $_[0]->{write_shared} // 0; }
 # The loaded write tenant scope itself, uncopied, for library code that only
 # reads it; write_tenant_scope gives callers their own copy.
 sub _write_tenant_scope_view { return $_[0]->{write_tenant_scope}; }
-
-# The column that holds the tenant of the domain's own rows: its tenant_field,
-# or the one that only writes.scope.tenant names. Where the two differ, reads
-# go by the tenant_field.
-sub _row_tenant_field {
-    my ($self) = @_;
-    return $self->tenant_field // ( $self->{write_tenant_scope} // {} )->{field};
-}
 
 # Each section is deep-copied straight from the contract, rather than from a
 # deep copy of the whole contract; the caller receives the same fresh copy.

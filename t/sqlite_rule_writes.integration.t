@@ -106,7 +106,7 @@ subtest 'collection snapshots retain child write tenants and required guards and
     my($db,$a)=@_;seed($db);$db->do('ALTER TABLE rule_write_orders ADD COLUMN tenant_id INTEGER DEFAULT 7');$db->do('ALTER TABLE rule_write_items ADD COLUMN tenant_id INTEGER DEFAULT 7');$db->do('ALTER TABLE rule_write_items ADD COLUMN active INTEGER DEFAULT 1');
     $db->do('INSERT INTO rule_write_items VALUES(14,42,5,1,8,1)');$db->do('INSERT INTO rule_write_items VALUES(15,42,5,1,7,0)');
     my$d=dclone($f->{nested_domain});my$c=$d->{writes}{relationships}{items}{domain};
-    for my$raw($d,$c){push@{$raw->{source}{fields}},'tenant_id';$raw->{source}{columns}{tenant_id}={type=>'integer'};$raw->{writes}{scope}{tenant}={field=>'tenant_id'}}
+    for my$raw($d,$c){push@{$raw->{source}{fields}},'tenant_id';$raw->{source}{columns}{tenant_id}={type=>'integer'};$raw->{source}{tenant_field}='tenant_id';$raw->{writes}{scope}{tenant}={field=>'tenant_id'}}
     push@{$c->{source}{fields}},'active';$c->{source}{columns}{active}={type=>'integer'};$c->{required_filters}=[['eq','active',1]];
     my$e=Selecto::Engine->new(domain=>Selecto::Domain->parse($d),adapter=>$a,scope=>{tenant=>7});
     $e->execute_graph(graph('nested_delta_valid'));
@@ -148,7 +148,7 @@ subtest 'required SQLite rule candidates refuse transforming storage and use act
 })};
 subtest 'normalizers cannot replace trusted tenant assignments and transaction-stage rules are enforced' => sub {memory(sub {
     my($db,$a)=@_;$db->do("ALTER TABLE line_items ADD COLUMN tenant TEXT DEFAULT 'north'");my$d=dclone($f->{flat_domain});
-    push@{$d->{source}{fields}},'tenant';$d->{source}{columns}{tenant}={type=>'string'};$d->{writes}{scope}{tenant}={field=>'tenant'};
+    push@{$d->{source}{fields}},'tenant';$d->{source}{columns}{tenant}={type=>'string'};$d->{source}{tenant_field}='tenant';$d->{writes}{scope}{tenant}={field=>'tenant'};
     $d->{rules}{definitions}{tenant}={version=>1,test=>{op=>'value.eq',value=>'NORTH'}};
     $d->{rules}{normalizers}{tenant}={version=>1,steps=>[{op=>'text.uppercase',profile=>'ascii_v1'}]};
     $d->{rules}{bindings}{tenant}={subject=>{scope=>'candidate',path=>['tenant']},operations=>['insert'],rule=>{id=>'tenant',version=>1},normalizer=>{id=>'tenant',version=>1}};

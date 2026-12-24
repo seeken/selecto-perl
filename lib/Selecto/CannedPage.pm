@@ -570,7 +570,7 @@ sub _run_operation {
         $engine = $bounded
           if blessed($bounded) && $bounded->isa('Selecto::Engine');
     }
-    elsif ( defined( my $field = $self->domain->_row_tenant_field ) ) {
+    elsif ( defined( my $field = $self->domain->tenant_field ) ) {
         Selecto::Error->throw(
             'missing_tenant_scope',
             'trusted tenant scope is required',

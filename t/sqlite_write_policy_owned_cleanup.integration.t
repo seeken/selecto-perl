@@ -29,6 +29,7 @@ for my $tenant_owner (0, 1) {
             relationships => {children => {writable => 1, cardinality => 'many', ownership => 'owned', allowed_ops => ['update','delete'],
                 domain => $child, child_key => 'parent_id', identity_fields => ['id'], strategy => 'sync', delete_missing => 1}}};
         if ($tenant_owner) {
+            ($parent->{source}{tenant_field}, $child->{source}{tenant_field}) = ('id', 'parent_id');
             $parent->{writes}{scope}{tenant} = {field => 'id', satisfied_by => ['trusted_context']};
             $child->{writes}{scope}{tenant} = {field => 'parent_id', satisfied_by => ['trusted_context']};
         }

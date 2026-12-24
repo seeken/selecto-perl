@@ -53,8 +53,10 @@ sub _ddl {
 
 sub _relation {
     my ( $table, %columns ) = @_;
+    my $tenant_field = delete $columns{tenant_field};
     return {
         source_table => $table,
+        ( $tenant_field ? ( tenant_field => $tenant_field ) : () ),
         primary_key  => 'id',
         fields       => [ sort keys %columns ],
         columns      => { map { ( $_ => ref( $columns{$_} ) ? $columns{$_} : { type => $columns{$_} } ) } keys %columns },
@@ -89,7 +91,7 @@ sub items_domain {
     return {
         schema_version => 1, domain_version => '1.0.0',
         name   => $o{root} ? 'Lift items (scalar)' : 'Lift items',
-        source => _relation( 'lf_items', id => 'integer', tenant_id => 'string',
+        source => _relation( 'lf_items', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
             order_id => 'integer', %ITEM_TYPES, stamped_at => $HIDDEN, touched_at => $HIDDEN ),
         schemas => {}, joins => {}, writes => \%writes,
         ( $o{rule} ? ( rules => _reads( [ $o{rule} ], { op => 'presence.required' } ) ) : () ),
@@ -119,7 +121,7 @@ sub marks_domain {
     my (%o) = @_;
     return {
         schema_version => 1, domain_version => '1.0.0', name => 'Lift marks',
-        source => _relation( 'lf_marks', id => 'integer', tenant_id => 'string',
+        source => _relation( 'lf_marks', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
             item_id => 'integer', at_utc => 'utc_datetime' ),
         schemas => {}, joins => {},
         writes => { operations => { insert => { enabled => $T } },
@@ -134,7 +136,7 @@ sub orders_domain {
     my (%o) = @_;
     my $raw = {
         schema_version => 1, domain_version => '1.0.0', name => 'Lift orders',
-        source => _relation( 'lf_orders', id => 'integer', tenant_id => 'string',
+        source => _relation( 'lf_orders', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
             reference => 'string', due_at => 'utc_datetime',
             stamped_at => $HIDDEN, touched_at => $HIDDEN ),
         schemas => {}, joins => {},

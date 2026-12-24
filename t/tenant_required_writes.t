@@ -41,7 +41,7 @@ sub domain {
         source => {
             source_table => "trw_$table", primary_key => 'id', fields => \@fields, associations => {},
             columns => { map { ( $_ => { type => 'integer' } ) } @fields },
-            $is{tenant} ? ( tenant_field => 't' ) : (),
+            $is{tenant} || $is{scope} ? ( tenant_field => 't' ) : (),
         },
         writes => {
             operations => { map { ( $_ => { enabled => $yes } ) } qw(insert update delete) },
@@ -149,7 +149,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
         # takes only the tenant of the engine.
         is( $code->( sub { $engine->( $domains{optional} )->execute_write( command( 'orders', 'update', { val => 1 }, 1 ) ) } ), 'done', 'not required: an update' );
         my $scoped = Selecto::Domain->parse( domain( 'orders', undef, required => 1, tenant => 0, scope => 1 ) );
-        is( $code->( sub { $engine->( $scoped, scope => { tenant => 8 } )->execute_write( command( 'orders', 'update', { val => 1 }, 1 ) ) } ), 'done', 'writes.scope.tenant without a tenant_field: an update' );
+        is( $code->( sub { $engine->( $scoped, scope => { tenant => 8 } )->execute_write( command( 'orders', 'update', { val => 1 }, 1 ) ) } ), 'done', 'writes.scope.tenant: an update' );
 
         # A tenant of the engine that no declared column takes limits nothing.
         my $loose = Selecto::Domain->parse( domain( 'orders', undef, required => 1 ) );

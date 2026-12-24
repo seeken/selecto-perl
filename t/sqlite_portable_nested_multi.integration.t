@@ -17,7 +17,7 @@ sub error {
 }
 sub domain {
     my ($table,$fields)=@_;
-    return {name=>$table,source=>{source_table=>$table,primary_key=>'id',fields=>$fields,
+    return {name=>$table,source=>{source_table=>$table,primary_key=>'id',fields=>$fields,tenant_field=>'tenant_id',
         columns=>{map {$_=>{type=>($_ eq 'name' || $_ eq 'tenant_id')?'string':'integer'}} @$fields},associations=>{}},schemas=>{},joins=>{},
         writes=>{operations=>{map {$_=>{enabled=>JSON::PP::true,($_ ne 'insert'?(require_filter=>JSON::PP::true):())}} qw(insert update delete)},
             fields=>{name=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true},tenant_id=>{insertable=>JSON::PP::true,immutable=>JSON::PP::true}},

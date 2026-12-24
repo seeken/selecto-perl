@@ -129,7 +129,8 @@ tenant, or leave the field out where every tenant may read all rows. A primary k
 does not count, unless the table is the limited one itself. A nested domain that
 the host limited on the field all the same, to the outer tenant, is accepted.
 Where the field has the name of the outer `writes.scope.tenant` field, a site, leave
-it out, or declare it as `writes.scope.tenant` of the nested domain and limit that. The
+it out, or declare it as `writes.scope.tenant` of the nested domain, beside its
+`tenant_field`, and limit both. The
 relations of the outermost query and its declared members are read as its domain
 declares them. So are the relations of a set operand that is limited on that
 column itself.
@@ -143,10 +144,6 @@ Do not declare a site column as the `tenant_field` of another domain, under any
 name. A single declared column is read as the tenant, so a query of tenant 7
 accepts and limits that domain by site 7. Declare the table's tenant as
 `tenant_field` and the site as `writes.scope.tenant`, as in the other domains.
-
-A domain that declares only `writes.scope.tenant` has a tenant column here, and
-needs its limit when it is nested or an operand. The engine's tenant limits its
-own reads by that column.
 
 A shared table whose columns have other names than the tenant field around it is
 outside these rules. Nothing tells that it has a tenant, so declare the one it has.

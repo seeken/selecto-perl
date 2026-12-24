@@ -23,7 +23,7 @@ sub code_of {
 my $contract = {
     schema_version => 1, name => 'Orders',
     source => {
-        source_table => 'orders', primary_key => 'id',
+        source_table => 'orders', primary_key => 'id', tenant_field => 'site_id',
         fields => [qw(id site_id title)],
         columns => {id => {type => 'integer'}, site_id => {type => 'integer'}, title => {type => 'string'}},
         associations => {},

@@ -607,6 +607,7 @@ t/domain_loaded_ownership.t
 t/error_codes.t
 t/optional_xlsx.t
 t/or_keeps_limits.t
+t/tenant_declared_by_table.t
 xt/author-policy.t
 t/interruption_cleanup.t
 t/hidden_fields_refused.t

@@ -34,7 +34,7 @@ sub document {
         source => {source_table => 'selecto_duck_rows', primary_key => 'id', fields => [qw(gen id note org_key status)],
             columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'},
                 status => {type => 'string'}, gen => {type => 'string'}},
-            associations => {}, ($o{tenant_field} ? (tenant_field => $o{tenant_field}) : ())},
+            associations => {}, ($o{tenant_field} || $o{scope} ? (tenant_field => $o{tenant_field} // 'gen') : ())},
         schemas => {}, joins => {},
         writes => {operations => {update => {enabled => 1}}, fields => {note => {updatable => 1}, status => {updatable => 1}},
             ($o{scope} ? (scope => {tenant => {field => 'gen', satisfied_by => ['trusted_context']}}) : ()),

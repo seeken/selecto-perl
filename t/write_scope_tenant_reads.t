@@ -14,8 +14,8 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Query ();
 
-# A domain that names its tenant column only in writes.scope.tenant is read
-# like one that declares it as source.tenant_field: the engine's tenant limits
+# A domain whose table declares the tenant column that writes.scope.tenant names
+# is read like one without writes.scope.tenant: the engine's tenant limits
 # every read, and a public read needs a tenant. An engine that the host's own
 # code opens without a tenant reads every row.
 
@@ -53,7 +53,7 @@ sub contract {
             source_table => 'wst_notes', primary_key => 'id', fields => [qw(id tenant_id site_id author_id v)],
             columns => {map { ($_ => {type => 'integer'}) } qw(id tenant_id site_id author_id v)},
             associations => {author => {queryable => 'authors', owner_key => 'author_id', related_key => 'id', cardinality => 'one'}},
-            ($declared ? (tenant_field => $declared) : ()), %$source,
+            tenant_field => $declared // 'tenant_id', %$source,
         },
         schemas => {authors => {source_table => 'wst_authors', primary_key => 'id', fields => [qw(id name)],
             columns => {id => {type => 'integer'}, name => {type => 'string'}}, associations => {}}},
@@ -108,7 +108,9 @@ for my $backend (@backends) {
     $dbh->do($name eq 'sqlite' ? s/TEMP //r : $_) for @tables;
     my $adapter = Selecto->adapter($name => (dbh => $dbh, temporary_relations => 1));
     my $domain  = Selecto::Domain->parse(contract());
-    my $twin    = Selecto::Domain->parse(contract('tenant_id'));
+    my $plain   = contract();
+    delete $plain->{writes}{scope};
+    my $twin    = Selecto::Domain->parse($plain);
     my $open    = sub { my ($d, %o) = @_; return Selecto::Engine->new(domain => $d, adapter => $adapter, %o) };
     my ($native, $seven, $like) = ($open->($domain), $open->($domain, scope => {tenant => 7}), $open->($twin, scope => {tenant => 7}));
 
@@ -130,7 +132,7 @@ for my $backend (@backends) {
             is_deeply $got, $rows, "$label: its own rows" if $rows;
             unlike $json->encode($got), qr/9999|\[2\]/, "$label: no row of another tenant" unless $label =~ /retarget|count|group/;
             my ($sql, $twins) = map { $_->compile($build->($_)) } $seven, $like;
-            is $sql->sql, $twins->sql, "$label: the SQL of a domain with a tenant_field";
+            is $sql->sql, $twins->sql, "$label: the SQL of a domain without writes.scope.tenant";
             is_deeply $sql->params, $twins->params, "$label: and its values";
             $refused->($label, sub { code_of(sub { $native->assert_tenant_boundary(access => 'read')->all($build->($native)) }) });
         }
@@ -203,6 +205,7 @@ for my $backend (@backends) {
             $open->($joined)->assert_tenant_boundary(access => 'read')->all($q->('id', 'twins.id')) }) });
         my $shared = contract();
         delete $shared->{writes}{scope};
+        delete $shared->{source}{tenant_field};
         is_deeply $open->(Selecto::Domain->parse($shared), scope => {tenant => 7})->all($q->('id')->order_by('id'))->{rows},
             [[1], [2], [3]], 'no tenant column: every row, as before';
         is code_of(sub { Selecto::Domain->parse(contract(undef, undef, writes => {scope => {shared => $t, tenant => {field => 'tenant_id'}},
@@ -228,9 +231,10 @@ for my $backend (@backends) {
         is_deeply $native->all($q->('id', 'tenant_id')->where($E->eq('v', 40)))->{rows}, [[4, 8]], 'and fills the tenant of an insert';
         isnt code_of(sub { $bound->write->insert->assignments(id => 5, tenant_id => 7, v => 50)->execute }), 'ok', 'another tenant is refused';
         is code_of(sub { $native->with_tenant(7)->with_tenant(8) }), code_of(sub { $open->($twin)->with_tenant(7)->with_tenant(8) }),
-            'a second tenant as with a tenant_field';
+            'a second tenant as without writes.scope.tenant';
         my $shared = contract();
         $shared->{writes}{scope} = {shared => $t};
+        delete $shared->{source}{tenant_field};
         is code_of(sub { $open->(Selecto::Domain->parse($shared))->with_tenant(7) }), 'tenant_not_declared', 'a shared table takes none';
     };
 

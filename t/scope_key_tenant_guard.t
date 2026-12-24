@@ -46,7 +46,7 @@ sub relation {
         columns => {map { ($_ => {type => 'integer'}) } @fields}, associations => {}};
 }
 
-# $o{root}: tenant (source.tenant_field), scope (writes.scope.tenant only) or
+# $o{root}: tenant (source.tenant_field), scope (writes.scope.tenant on the same column) or
 # two_column (both, on different columns). $o{target_tenant} declares the
 # customers schema's tenant_field.
 sub contract {
@@ -55,7 +55,7 @@ sub contract {
     return {
         schema_version => 1, name => 'Orders', domain_version => '1',
         source => {%{relation($t->{orders}, qw(id tenant_id site_id region_id customer_id))},
-            ($root ne 'scope' ? (tenant_field => 'tenant_id') : ()),
+            tenant_field => 'tenant_id',
             associations => {customer => {queryable => 'customer', owner_key => 'customer_id', related_key => 'id',
                 source_scope_key => 'region_id', target_scope_key => 'region_id'}}},
         schemas => {customer => {%{relation($t->{customers}, qw(id tenant_id region_id))},

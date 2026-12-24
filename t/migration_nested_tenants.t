@@ -174,14 +174,14 @@ for my $backend (@backends) {
         schemas => { region => relation( mnt_regions => ['id'], $link->( orders => 'order', 'id' ) ), order => $order } );
     my $member  = $region->( member => [], schemas => { order => $order }, query_members => { ctes => { sums => { source => 'order',
         query => { select => ['id'] }, join => { owner_key => 'id', related_key => 'id', type => 'left' } } } } );
-    my $written = $parse->( written => relation( mnt_orders => \@order_fields, $link->( customers => 'customer', 'id' ) ),
+    my $written = $parse->( written => relation( mnt_orders => \@order_fields, $link->( customers => 'customer', 'id' ), tenant_field => 'tenant_id' ),
         schemas => { customer => relation( mnt_customers => [qw(id v tenant_id)], tenant_field => 'tenant_id' ) },
         writes => { operations => { update => { enabled => 1 } }, fields => { total => { updatable => 1 } }, scope => { tenant => { field => 'tenant_id' } } } );
     for my $case (
         [ 'a joined relation', $people, 'orders', "people: orders\n" ], [ 'one that is not joined', $near, 'orders', "near: orders\n" ],
         [ 'one past a shared relation', $beyond, 'home.orders', "beyond: home.orders\n" ], [ 'a member', $member, undef, "member: member sums\n" ],
         [ 'no tenant-scoped relation', $bare, undef, '' ], [ 'a declared tenant field', $customers, 'orders', '' ],
-        [ 'the write scope as the only tenant', $written, 'customers', '' ],
+        [ 'the write scope as well', $written, 'customers', '' ],
       )
     {
         my ( $label, $domain, $path, $want ) = @$case;
@@ -202,8 +202,7 @@ for my $backend (@backends) {
             my $query = $domain == $member ? eval { $engine->query->with_member('sums')->select( 'id', 'sums.id' ) } : $engine->query->select('id');
             $query = $query->where( Selecto::Expression->exists($path) ) if $query && defined $path;
             my $read = eval { $engine->all($query); 1 };
-            my $exception = $domain == $written && $by eq 'a filter';
-            is( $read ? 'ok' : $@->code, $prints || $exception ? 'missing_tenant_scope' : 'ok', "$kind: and the read is as it says" );
+            is( $read ? 'ok' : $@->code, $prints ? 'missing_tenant_scope' : 'ok', "$kind: and the read is as it says" );
         }
     }
 

@@ -13,9 +13,7 @@ use Selecto::ValueExpression ();
 # or reached from it. Nothing else reads a tenant out of a predicate.
 #
 # A domain has a tenant column per role: 'tenant' (source.tenant_field) and, on
-# a two-column domain, 'site' (a different writes.scope.tenant column). One that
-# declares only writes.scope.tenant has that as its only tenant column, here as
-# in its own reads (see Engine::read_domain).
+# a two-column domain, 'site' (a different writes.scope.tenant column).
 #
 # A limit is in normal form: one entry per tenant column that a condition names,
 #
@@ -44,7 +42,7 @@ sub of {
     my @limits = ( @{ $domain->{_tenant_carry} // [] }, @$own );
     @limits = grep { !$_->{undeclared} } @limits if $bound || defined $tenant;
     push @limits, _engine_limit( $domain, $tenant )
-      if defined($tenant) && !defined( $domain->_row_tenant_field );
+      if defined($tenant) && !defined( $domain->tenant_field );
     return @limits;
 }
 
@@ -68,8 +66,8 @@ sub tenant_tables {
                   if defined($table) && defined($field);
             }
             $tables{ Selecto::Identifier::bare_table( $domain->table ) } =
-              $domain->_row_tenant_field
-              if defined $domain->_row_tenant_field;
+              $domain->tenant_field
+              if defined $domain->tenant_field;
             return \%tables;
         }
     );
@@ -453,8 +451,8 @@ sub _refuse_untold {
             ? "on its writes.scope.tenant field of that name. Leave $name out"
               . (
                 $source
-                ? ', or declare it as writes.scope.tenant of the domain, and'
-                  . ' limit the domain on it with with_required_predicate'
+                ? ', or declare it as writes.scope.tenant of the domain,'
+                  . ' beside its tenant_field, and limit the domain on it with with_required_predicate'
                   . _replaced($source)
                 : ''
               )

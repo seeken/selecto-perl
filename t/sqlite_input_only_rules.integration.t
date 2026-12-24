@@ -237,6 +237,7 @@ subtest 'trusted tenant conflict identity and required predicate refusals stay e
     my ($db, $a, $engine, $snapshot, $observe, $zero) = @_;
     $db->do(q{INSERT INTO items VALUES(1,8,'same id other tenant','other private',1,NULL)});
     my $raw = document();
+    $raw->{source}{tenant_field} = 'tenant_id';
     $raw->{writes}{scope}{tenant} = {required => JSON::PP::true, field => 'tenant_id', satisfied_by => ['trusted_context']};
     my $e = $engine->($raw, {tenant_id => 7});
     $zero->('tenant-scoped upsert refuses incomplete conflict identity', 'tenant_scope_conflict_target', sub { $e->execute_write(upsert(1, 'mixed')) });
@@ -371,7 +372,8 @@ subtest 'INPUT-only generated owned cleanup preserves every independent scope' =
     my $child = strict_order(document('children')); $child->{required_filters} = [['allowed', 1]];
     my $parent = strict_order(document());
     for my $raw ($parent, $child) {
-        $raw->{writes}{scope}{tenant} = {required => JSON::PP::true, field => 'tenant_id', satisfied_by => ['trusted_context']};
+        $raw->{source}{tenant_field} = 'tenant_id';
+    $raw->{writes}{scope}{tenant} = {required => JSON::PP::true, field => 'tenant_id', satisfied_by => ['trusted_context']};
     }
     $parent->{writes}{relationships}{children} = {writable => JSON::PP::true, ownership => 'owned', strategy => 'sync',
         parent_key => 'id', child_key => 'parent_id', identity_fields => ['id'], allowed_ops => [qw(insert update delete)],

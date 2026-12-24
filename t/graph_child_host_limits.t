@@ -143,8 +143,10 @@ sub scoped {
     my ( $domain, $column ) = @_;
     my $contract = $domain->as_contract;
     my $lines    = $contract->{writes}{relationships}{lines}{domain};
-    $_->{writes}{scope} = { tenant => { field => $column } }
-      for $lines, $lines->{writes}{relationships}{parts}{domain};
+    for my $child ( $lines, $lines->{writes}{relationships}{parts}{domain} ) {
+        $child->{source}{tenant_field} //= $column;
+        $child->{writes}{scope} = { tenant => { field => $column } };
+    }
     return Selecto::Domain->parse($contract);
 }
 
@@ -487,6 +489,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             push @{ $contract->{source}{fields} }, 's';
             $contract->{source}{columns}{s} = { type => 'integer' };
             my $lines = $contract->{writes}{relationships}{lines}{domain};
+            $lines->{source}{tenant_field} //= 's';
             $_->{writes}{scope} = { tenant => { field => 's' } } for $contract, $lines;
             my $pinned = Selecto::Domain->parse($contract);
             my $s      = $E->eq( 's', 5 );

@@ -233,8 +233,12 @@ for my $backend (@backends) {
             is( $of->( domain('notes'), $reach ), 'missing_tenant_scope', 'and of a relation' );
             my $message = $refused->( $two, domain('sites') );
             like( $message, qr/Leave site_id out, or declare it as writes\.scope\.tenant of the domain/, 'the message says to leave it out or declare the site' );
-            unlike( $message, qr/tenant_field/, 'and not to declare it as a tenant_field' );
-            is( $of->( domain( 'sites', $E->eq( 'site_id', 5 ), $scope->('site_id') ), $values ), '1,1 1,3 2,NULL', 'declared so, it is limited' );
+            like( $message, qr/beside its tenant_field/, 'and not as the tenant_field' );
+            {
+                local $declare{sites} = 'company_id';
+                local $fields{sites}  = [qw(id customer_id company_id site_id)];
+                is( $of->( domain( 'sites', $both, $scope->('site_id') ), $values ), '1,1 2,NULL', 'declared so, it is limited' );
+            }
             local $fields{sites} = [qw(id customer_id)];
             is( $of->( domain('sites'), $values ), '1,1 1,2 1,3 2,NULL', 'left out, the domain is read' );
             is( $of->( domain('notes'), $reach ), '1,1 1,2 1,3 2,NULL', 'and the relation' );

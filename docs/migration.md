@@ -22,7 +22,6 @@ the predicate, or pass both: `$domain->with_required_predicate(Selecto::Expressi
 | a nested query on more tenants than the query around it | the same |
 | a limited domain without a `tenant_field` that joins, counts or checks a tenant relation; API, Explorer and SPA handlers answer 403 | `->with_tenant_field('tenant_id')`, or `scope => {tenant => 7}` on its engine |
 | such a domain that nests an unlimited shared domain which reads a tenant relation | `scope => {tenant => 7}` on its engine |
-| a domain whose only tenant is `writes.scope.tenant`, under a tenant filter or read context on another field, that reads a tenant relation | `scope => {tenant => 7}` on its engine |
 | a tenant limit that is a range, `<>`, `NOT`, an `OR` or a test for NULL, on the nested query or on the one around it | write it as `eq` or `in` |
 | two or more tenants and another condition on the field, `in (7, 8)` and `<> 9`, where a query is nested or a shared table lies in between | keep only the `eq` or `in` |
 | a limit that leaves no tenant, `eq 7` and `eq 8`, in the same places; it gave no rows | limit the query to the tenant it should read |
@@ -32,7 +31,7 @@ the predicate, or pass both: `$domain->with_required_predicate(Selecto::Expressi
 | a nested query that joins a site relation from the tenant column, or reads a tenant relation where the outer query limits only the site | limit both columns of the outer query, or read that relation in a query of its own |
 | a nested domain, or an operand of a set operation, that declares no tenant and has a field with the name of the outer tenant field | declare its `tenant_field` and limit the domain on that; if the field means something else, declare the one that is the tenant, or leave the field out of a table shared by all tenants |
 | a relation of that kind, reached by a nested query or an operand | declare the `tenant_field` of the relation; if the field means something else, the same |
-| a domain, operand or relation that declares nothing and has a field with the name of the outer `writes.scope.tenant` field, a site | leave the field out; or, for a domain or operand, declare it as `writes.scope.tenant` and limit the domain on it. Do not declare a site as `tenant_field` |
+| a domain, operand or relation that declares nothing and has a field with the name of the outer `writes.scope.tenant` field, a site | leave the field out; or, for a domain or operand, declare it as `writes.scope.tenant` beside the `tenant_field` and limit the domain on both. Do not declare a site as `tenant_field` |
 
 These are refused with or without a tenant:
 
@@ -452,9 +451,8 @@ report($engine);
 ```
 
 An engine with a pinned schema may be printed, and is not affected. A domain
-whose only tenant is its `writes.scope.tenant` field is not printed: such reads
-are refused only if the engine has a tenant filter or read context on another
-field.
+whose only tenant is its `writes.scope.tenant` field is not printed: it does not
+load (see [the table declares its tenant column](#the-table-declares-its-tenant-column)).
 
 The search reads one domain at a time, so it prints nothing for a limited domain
 without a tenant relation of its own that nests a domain without a limit, when
@@ -590,35 +588,52 @@ declares a tenant column for `app.rates` loaded before and is `invalid_domain` n
 `people` is held to the tenant that a schema of `public.people` declares; before, one with a value
 from the write context accepted the row of another tenant.
 
-## Reads keep to the tenant of the write scope
+## The table declares its tenant column
 
-Breaking in 0.6.0. `writes.scope.tenant` limited writes alone. Where a domain names its tenant column
-only there, without a `source.tenant_field`, every read now goes by it as well:
-
-```perl
-# notes has writes => {scope => {tenant => {field => 'shop_id'}}} and no tenant_field
-my $engine = Selecto::Engine->new(domain => $notes, adapter => $adapter, scope => {tenant => 7});
-$engine->all($engine->query->select('id'));
-# before: the notes of shops 7 and 8;  after: the notes of shop 7
-```
-
-- An engine with a tenant reads the rows of that tenant, in host code and on every public route, with
-  the SQL that a `tenant_field` gives.
-- A public route on an engine without a tenant is refused with `missing_tenant_scope` (403). Before, it
-  read every tenant. Open the engine with the tenant of the session, or limit the domain with
-  `with_required_predicate` on the column.
-- `$engine->with_tenant(7)` takes such a domain. Before, it was `tenant_not_declared`.
-- A required predicate on another tenant than the engine's is `tenant_mismatch`. Before, reads
-  followed the predicate alone.
-- Host code that reads through an engine without a tenant reads every row, as before. For a report
-  across tenants, open such an engine.
-
-Nothing changes for a domain with a `tenant_field`. If `writes.scope.tenant` names a different column
-beside it, a site for example, reads go by the `tenant_field` alone. This finds the domains that change:
+Breaking in 0.6.0. A domain that names a tenant column in its settings for writes, but not in the
+definition of the table, does not load. It is refused with `invalid_tenant_field`. Before, that column
+limited writes alone, and an engine of tenant 7 read the rows of every tenant:
 
 ```perl
-print $domain->name, "\n" if $domain->write_tenant_scope && !defined $domain->tenant_field;
+my $notes = {
+    schema_version => 1, name => 'Notes', schemas => {}, joins => {},
+    source => {source_table => 'notes', primary_key => 'id', fields => [qw(id shop_id)],
+        columns => {id => {type => 'integer'}, shop_id => {type => 'integer'}}, associations => {}},
+    writes => {scope => {tenant => {field => 'shop_id'}}},
+};
+Selecto::Domain->parse($notes);
+# before: loads, and its reads return the notes of every shop
+# after:  writes.scope.tenant.field names the tenant column shop_id, which the domain does not
+#         declare for the table. Add "tenant_field": "shop_id" to source
+
+$notes->{source}{tenant_field} = 'shop_id';
+Selecto::Domain->parse($notes);    # loads; the tenant of the engine limits reads and writes
 ```
+
+| What names the column | Where the domain needs `"tenant_field"` |
+| --- | --- |
+| `writes.scope.tenant` | `source`, and every schema over the same table |
+| `writes.relationships.lines.tenant_field` | `source` of the domain of `lines`, and every schema over its table |
+| `source.tenant_field` or `writes.scope.tenant` in the domain of `lines` | the same |
+
+- All of this holds at any depth, for every way to load a domain, and with `strict => 0`.
+- A schema of the table that declares another column, or does not list the one that is named, is
+  refused as well. If a join table (`through`) is such a table, it needs a schema.
+- A setting for a table that nothing in the domain describes is refused. Add the domain of the
+  relationship, or remove the setting.
+- The message names every line to add. `Selecto::Domain->check($document)` reports the same without
+  loading the domain.
+- After the line is added, an engine with a tenant reads the rows of that tenant only. A public route on
+  an engine without one answers `missing_tenant_scope` (403). Host code that reads through an engine
+  without a tenant reads every row, as before.
+
+A `source` that has a `tenant_field` may name a second column of its table in its own
+`writes.scope.tenant`, a site for example. Such a domain loads as before: reads go by the
+`tenant_field` alone, and writes keep to both. A schema over the table of the root declares the
+same `tenant_field`, or the second column; it need not list the other one.
+
+To find the domains that change, call `check` of this version on each document. It loads nothing and
+names the lines to add.
 
 ## Fields that a caller may not select
 
@@ -761,7 +776,7 @@ whether the child's table has the column that the root declares, here `tenant_id
 
 | The nested domain | Until you update |
 | --- | --- |
-| has `tenant_id`, and declares it as its `tenant_field` or declares none | nothing more; `writes.scope.tenant` on `tenant_id` is safe |
+| has `tenant_id`, and declares it as its `tenant_field` or declares none | nothing more; `writes.scope.tenant` on `tenant_id` is safe, and needs the `tenant_field` in this version |
 | has `tenant_id`, but its `tenant_field` is another column, `site_id` | nothing more. **Do not add `writes.scope.tenant`**, on either column |
 | has no `tenant_id`; its own `tenant_field`, `site_id`, holds the tenant | add `writes.scope.tenant` on `site_id`, its own `tenant_field` |
 
@@ -830,8 +845,8 @@ the child in the `scope_predicate` of its own command.
 
 ## Children that declare another tenant column
 
-Breaking in 0.6.0. The tenant of the engine belongs to one column of the root: its
-`tenant_field`, or the `field` of its `writes.scope.tenant` if it has no `tenant_field`.
+Breaking in 0.6.0. The tenant of the engine belongs to one column of the root, its
+`tenant_field`.
 Take an engine with tenant 8, and tables with a `tenant_id` and a `site_id`:
 
 | The root declares | The child declares | Before | Now |

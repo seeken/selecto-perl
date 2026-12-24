@@ -118,14 +118,14 @@ sub joins {
 }
 
 # domain($table, {tenant =>, site =>, join =>}, conditions): tenant is the
-# tenant_field and site the writes.scope.tenant column.
+# tenant_field and site the writes.scope.tenant column, alone it is both.
 sub domain {
     my ( $name, $declared, @conditions ) = @_;
     my $domain = Selecto::Domain->parse(
         {
             schema_version => 1,
             name           => $name,
-            source         => relation( $name, $declared->{tenant} ),
+            source         => relation( $name, $declared->{tenant} // $declared->{site} ),
             schemas => { map { ( $_ => relation( $_, $tenant{$_} ) ) } keys %fields },
             joins => joins( $name, $declared->{join} // 'left', 2 ),
             (
@@ -237,7 +237,7 @@ for my $backend (@backends) {
                 '1', 'a site that the nested domain itself limits, under a tenant alone' );
         };
 
-        subtest 'a domain that declares only writes.scope.tenant' => sub {
+        subtest 'a domain that names one column in both places' => sub {
             my $written = domain( 'notes', { site => 'tenant' } );
             my $limited = domain( 'notes', { site => 'tenant' }, $E->eq( 'tenant', 7 ) );
             my $notes   = domain( 'notes', { tenant => 'tenant' }, $E->eq( 'tenant', 7 ) );

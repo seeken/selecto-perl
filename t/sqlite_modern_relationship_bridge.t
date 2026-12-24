@@ -14,7 +14,7 @@ sub code {
 }
 sub domain {
     my ($table,$fields)=@_;
-    return {name=>$table,source=>{source_table=>$table,primary_key=>'id',fields=>$fields,
+    return {name=>$table,source=>{source_table=>$table,primary_key=>'id',fields=>$fields,tenant_field=>'tenant_id',
         columns=>{map{$_=>{type=>$_ eq 'name'||$_ eq 'tenant_id'?'string':'integer'}}@$fields},associations=>{}},schemas=>{},
         writes=>{operations=>{map{$_=>{enabled=>JSON::PP::true}}qw(insert update delete)},
             fields=>{map{$_=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true}}grep{$_ ne 'parent_id'}@$fields},
