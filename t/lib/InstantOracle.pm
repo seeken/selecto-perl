@@ -5,7 +5,6 @@ use warnings;
 use DateTime;
 use DateTime::TimeZone;
 use DBI;
-use Selecto::Certification;
 
 # The rows and the meaning of times for t/instant_comparisons.t, worked out
 # with DateTime and never by a database.
@@ -63,6 +62,7 @@ sub connect_to {
     }
     my $postgres = $kind eq 'postgresql';
     my $url = $ENV{ 'SELECTO_PERL_TEST_' . ( $postgres ? 'POSTGRES' : uc $kind ) . '_URL' } or return;
+    require Selecto::Certification;
     my $dbh = DBI->connect(
         Selecto::Certification::_connection_parts( $url, $postgres ? () : $kind ),
         { RaiseError => 1, PrintError => 0, $postgres ? () : ( mariadb_client_found_rows => 1 ) }

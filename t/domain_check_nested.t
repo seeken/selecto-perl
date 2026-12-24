@@ -3,9 +3,11 @@ use strict;
 use warnings;
 use Test::More;
 use JSON::PP    ();
-use Time::HiRes qw(time);
 use Selecto::Domain;
 use Selecto::Domain::WriteContract;
+
+# Of this process, so that a busy machine does not count.
+sub cpu_time { my ( $user, $system ) = times; return $user + $system }
 
 sub base_domain {
     my ( $name, $table, $with_desc ) = @_;
@@ -383,9 +385,9 @@ for my $bad_domain ( 5, undef ) {
         $cur = $next;
     }
 
-    my $t0  = time;
+    my $t0  = cpu_time();
     my $res = Selecto::Domain->check($root);
-    my $dt  = time - $t0;
+    my $dt  = cpu_time() - $t0;
     ok( $res->{valid}, '15-level valid chain passes check' );
     is( scalar @{ $res->{warnings} },
         48, '15-level chain reports all 48 nested missing_field_description warnings' );
@@ -396,9 +398,9 @@ for my $bad_domain ( 5, undef ) {
     $cur->{unexpected_deep_key} = 1;
     my @expected_path = ( ( qw(writes relationships child domain) ) x 15, 'unexpected_deep_key' );
     my $expected_ptr  = '/' . join( '/', @expected_path );
-    my $t1            = time;
+    my $t1            = cpu_time();
     my $bad_res       = Selecto::Domain->check($root);
-    my $dt1           = time - $t1;
+    my $dt1           = cpu_time() - $t1;
     ok( !$bad_res->{valid}, '15-level chain with deep error is invalid' );
     ok(
         has_finding(
@@ -429,9 +431,9 @@ for my $bad_domain ( 5, undef ) {
     };
 
     my $tree = $build_tree->( 4, 'r' );
-    my $t0   = time;
+    my $t0   = cpu_time();
     my $res  = Selecto::Domain->check($tree);
-    my $dt   = time - $t0;
+    my $dt   = cpu_time() - $t0;
     ok( $res->{valid}, 'branching tree (121 domains) passes check' );
     is_deeply( $res->{warnings}, [], 'branching tree has no warnings' );
     cmp_ok( $dt, '<', 5,
@@ -672,12 +674,12 @@ for my $bad ([], 5, 'bad', JSON::PP::true) {
     my $doc = nested_doc(sub {
         $_[0]{schemas}{"s$_"} = [] for 1 .. 20_000;
     });
-    my $start = time;
+    my $start = cpu_time();
     my $result = Selecto::Domain->check($doc);
     is_deeply( signatures($result),
         [{ code => 'invalid_domain', path => [qw(writes relationships child domain)] }],
         '20k malformed nested registry entries refuse at the domain root' );
-    cmp_ok(time - $start, '<', 10, '20k invalid shapes stay bounded');
+    cmp_ok(cpu_time() - $start, '<', 10, '20k invalid shapes stay bounded');
 }
 
 {
@@ -691,11 +693,11 @@ for my $bad ([], 5, 'bad', JSON::PP::true) {
     };
     my $doc = $build->(6, 'Root');
     undef $build;
-    my $started = time;
+    my $started = cpu_time();
     ok(Selecto::Domain->check($doc)->{valid},
         '1093 valid nested domains do not consume one expression-sized copy budget');
     ok(eval { Selecto::Domain->parse($doc); 1 }, 'load admits the same 1093-domain tree');
-    cmp_ok(time - $started, '<', 15, 'large branching check and load remain bounded');
+    cmp_ok(cpu_time() - $started, '<', 15, 'large branching check and load remain bounded');
 }
 
 done_testing;
