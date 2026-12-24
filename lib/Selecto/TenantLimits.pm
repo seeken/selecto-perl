@@ -5,6 +5,7 @@ use strict;
 use warnings;
 use Scalar::Util          qw(blessed);
 use Selecto::Error        ();
+use Selecto::Identifier ();
 use Selecto::Expression   ();
 use Selecto::ValueExpression ();
 
@@ -13,8 +14,8 @@ use Selecto::ValueExpression ();
 #
 # A domain has a tenant column per role: 'tenant' (source.tenant_field) and, on
 # a two-column domain, 'site' (a different writes.scope.tenant column). One that
-# declares only writes.scope.tenant has that as its only tenant column here; its
-# own reads are not limited by an engine's tenant (see Engine::read_domain).
+# declares only writes.scope.tenant has that as its only tenant column, here as
+# in its own reads (see Engine::read_domain).
 #
 # A limit is in normal form: one entry per tenant column that a condition names,
 #
@@ -35,7 +36,7 @@ my $NAMELESS = '';
 
 # The limits on a domain: those a retarget carried over from the domain it
 # started in, then its own. $tenant is a trusted engine tenant to count when the
-# domain declares no tenant_field; $bound says that there is one, which then
+# domain has no tenant column; $bound says that there is one, which then
 # stands in for the tenant that an undeclared limit does not name.
 sub of {
     my ( $class, $domain, $tenant, $bound ) = @_;
@@ -43,8 +44,108 @@ sub of {
     my @limits = ( @{ $domain->{_tenant_carry} // [] }, @$own );
     @limits = grep { !$_->{undeclared} } @limits if $bound || defined $tenant;
     push @limits, _engine_limit( $domain, $tenant )
-      if defined($tenant) && !defined( $domain->tenant_field );
+      if defined($tenant) && !defined( $domain->_row_tenant_field );
     return @limits;
+}
+
+# The tables with a tenant that a domain declares, each with its tenant field:
+# its own, those of its associations, and those of its schemas, which also tell
+# about a bridge. The keys are bare names: see Selecto::Identifier::same_table.
+sub tenant_tables {
+    my ( $class, $domain ) = @_;
+    return $domain->_derived(
+        tenant_tables => sub {
+            my %tables;
+            my $contract = $domain->{contract};
+            $contract = {} unless ref($contract) eq 'HASH';
+            my $schemas = $contract->{schemas};
+            for my $relation ( $contract->{source},
+                ref($schemas) eq 'HASH' ? values(%$schemas) : () )
+            {
+                next unless ref($relation) eq 'HASH';
+                my ( $table, $field ) = @{$relation}{qw(source_table tenant_field)};
+                $tables{ Selecto::Identifier::bare_table($table) } = $field
+                  if defined($table) && defined($field);
+            }
+            $tables{ Selecto::Identifier::bare_table( $domain->table ) } =
+              $domain->_row_tenant_field
+              if defined $domain->_row_tenant_field;
+            return \%tables;
+        }
+    );
+}
+
+# The tenant columns of the join table of $association, which $root reaches from
+# $parent (undef: from its own rows), as relations that on_relation takes. Only a
+# declaration for that table tells them: a schema with a tenant_field, the domain
+# itself, or the one that a retarget started in. Each names the tenant column of
+# the same role in the relation before the table and in the one after it, if they
+# have one: the three have to agree.
+sub bridges {
+    my ( $class, $root, $association, $parent ) = @_;
+    my $table  = $association->through->{table};
+    my $tables = $root->_derived( bridge_tenants => sub { _bridge_tenants($root) } );
+    my ( $found, $differ ) =
+      @{ $tables->{ Selecto::Identifier::bare_table($table) } // return };
+    my $family = $root->{_tenant_family};
+    my $role   = sub { $family && $_[0] eq $family->{site} ? 'site' : 'tenant' };
+    my @before =
+      $parent
+      ? map { [ $_, $role->($_) ] } grep { defined } $parent->target_tenant_field
+      : _columns($root);
+    my @after =
+      map { [ $_, $role->($_) ] } grep { defined } $association->target_tenant_field;
+    return map {
+        my $field = $_;
+        my ( $source, $target ) = map {
+            my ($same) = grep { $_->[1] eq $role->($field) } @$_;
+            $same ? $same->[0] : undef;
+        } \@before, \@after;
+        bless {
+            name                => $table,
+            fields              => { $field => $found->{$field} },
+            source_tenant_field => $source,
+            target_tenant_field => $field,
+            after               => $target,
+            differ              => $differ
+          },
+          'Selecto::TenantLimits::Bridge';
+    } sort keys %$found;
+}
+
+# Every table with a tenant, as {bare name => [{tenant field => its type}, names]}.
+# The names are there where schemas write the table in more than one way, such as
+# sales.orders and archive.orders, and do not declare the same tenant for it: then
+# nothing tells which of them a bare name means.
+sub _bridge_tenants {
+    my ($domain) = @_;
+    my ( %tables, %names );
+    my $schemas = ( $domain->{contract} // {} )->{schemas};
+    for my $relation ( ref($schemas) eq 'HASH' ? values(%$schemas) : () ) {
+        next unless ref($relation) eq 'HASH';
+        my ( $table, $field ) = @{$relation}{qw(source_table tenant_field)};
+        next unless defined $table;
+        my $bare = Selecto::Identifier::bare_table($table);
+        $names{$bare}{$table}{ $field // '' } = 1;
+        next unless defined $field;
+        my $column = ( $relation->{columns} // {} )->{$field};
+        $tables{$bare}{$field} = ref($column) eq 'HASH' ? $column->{type} : undef;
+    }
+    for my $limit ( @{ $domain->{_tenant_carry} // [] },
+        _limit( $domain, [ _columns($domain) ] ) )
+    {
+        my $field = ( $limit->{columns}[0] // next )->[0];
+        $tables{ Selecto::Identifier::bare_table( $limit->{table} ) }{$field} //=
+          $limit->{types}{$field}
+          unless $field eq $NAMELESS;
+    }
+    return {
+        map {
+            my $name = $_;
+            my %said = map { ( join( "\0", sort keys %$_ ) => 1 ) } values %{ $names{$name} };
+            ( $name => [ $tables{$name}, keys(%said) > 1 ? [ sort keys %{ $names{$name} } ] : undef ] );
+        } keys %tables
+    };
 }
 
 sub _own {
@@ -243,6 +344,12 @@ sub limits {
     return ( grep { $_->{named} } $class->of($domain) ) ? 1 : 0;
 }
 
+# The same, counting a trusted engine tenant (see of), which is always a limit.
+sub limited {
+    my ( $class, $domain, %engine ) = @_;
+    return $engine{bound} || $class->limits($domain) ? 1 : 0;
+}
+
 # Whether the host limited the domain to a tenant that every part of a statement
 # is held to. A predicate on a table without a tenant says nothing of one, unless
 # it names that of a joined relation.
@@ -324,7 +431,7 @@ sub _untold {
           && !$paired{$_}
           && !( @$keys == 1
             && $keys->[0] eq $_
-            && ( %declared || $limit->{table} ne $table->{table} ) )
+            && ( %declared || !Selecto::Identifier::same_table( $limit->{table}, $table->{table} ) ) )
       } map { $_->[0] }
       grep { !%declared || $_->[1] eq 'tenant' } @{ $limit->{columns} };
     return $name;
@@ -896,6 +1003,14 @@ sub same_tenant {
     return $class->tenant_key( $left, $type ) eq
       $class->tenant_key( $right, $type ) ? 1 : 0;
 }
+
+# A join table with a tenant, as the relation that it is.
+package Selecto::TenantLimits::Bridge;
+
+sub name                { return $_[0]{name} }
+sub fields              { return $_[0]{fields} }
+sub source_tenant_field { return $_[0]{source_tenant_field} }
+sub target_tenant_field { return $_[0]{target_tenant_field} }
 
 1;
 

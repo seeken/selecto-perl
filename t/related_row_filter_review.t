@@ -459,11 +459,16 @@ subtest 'other compilation contexts keep independent bases' => sub {
         controls      => [],
         initial_state => { view => 'list', filters => {} }
     );
+
+    # People are shared by all tenants and order 104, the large one, is tenant
+    # 2's: a public surface reads it for that tenant alone.
     is_deeply(
-        $page->run( $eng, {} )->{rows},
+        $page->run( $eng->with_scope( tenant => 2 ), {} )->{rows},
         [ [ 1, 'Ada' ] ],
         'canned-page dataset retains its root'
     );
+    is( code_of( sub { $page->run( $eng, {} ) } ),
+        'missing_tenant_scope', 'and needs a tenant for its orders' );
     require Selecto::CoDomain;
 
     if ( $backend eq 'sqlite' ) {
@@ -475,7 +480,7 @@ subtest 'other compilation contexts keep independent bases' => sub {
         $doc->{source}{fts5_index} =
           { table => 'rr_people_search', key => 'id' };
     }
-    $eng = engine($doc);
+    $eng = engine( $doc, scope => { tenant => 2 } );
     my $source = document();
     $source->{co_domains} = {
         people => {
@@ -489,14 +494,19 @@ subtest 'other compilation contexts keep independent bases' => sub {
             result => { value_field => 'id', label_field => 'name' }
         }
     };
-    my $result = Selecto::CoDomain->lookup(
-        source_domain => Selecto::Domain->parse($source),
-        co_domain     => 'people',
-        engine        => $eng,
-        query         => 'Ada'
-    );
+    my $lookup = sub {
+        return Selecto::CoDomain->lookup(
+            source_domain => Selecto::Domain->parse($source),
+            co_domain     => 'people',
+            engine        => $_[0],
+            query         => 'Ada'
+        );
+    };
+    my $result = $lookup->($eng);
     is_deeply( [ map { $_->{value} } @{ $result->{results} } ],
         ['1'], 'co-domain composed segment retains its root' );
+    is( code_of( sub { $lookup->( engine($doc) ) } ),
+        'missing_tenant_scope', 'and needs a tenant for its orders' );
 };
 
 subtest 'aggregate admission validates relationship-only EXISTS' => sub {

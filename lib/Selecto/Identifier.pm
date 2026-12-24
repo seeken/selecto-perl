@@ -21,6 +21,29 @@ sub checked {
     return $string;
 }
 
+# The words of a table name that may carry its schema, as (schema, table). They are
+# folded to lower case: SQLite, DuckDB and some MySQL servers read Orders and
+# orders as one table.
+sub _table_words {
+    my ($name) = @_;
+    my @words = map { lc( s/\A["`]|["`]\z//gr ) } split /\./, $name // '';
+    return ( join( '.', @words[ 0 .. $#words - 1 ] ), $words[-1] // '' );
+}
+
+# The table a name stands for, without its schema.
+sub bare_table { return ( _table_words( $_[0] ) )[1] }
+
+# Whether two names may mean one table. Only the connection knows the schema of a
+# bare name, so orders may be public.orders; sales.orders is not.
+sub same_table {
+    my ( $left, $right ) = @_;
+    return 0 unless defined($left) && defined($right) && !ref($left) && !ref($right);
+    return 1 if $left eq $right;
+    my ( $of, $one ) = _table_words($left);
+    my ( $in, $two ) = _table_words($right);
+    return $one eq $two && ( $of eq $in || $of eq '' || $in eq '' ) ? 1 : 0;
+}
+
 sub result_name {
     my ($path)   = @_;
     my $name     = defined($path) ? "$path" : '';

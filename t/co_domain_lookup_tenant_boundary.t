@@ -106,6 +106,28 @@ for my $backend (@backends) {
         is(code_of(sub { $look->(Selecto::Engine->new(domain => $parse->(required => [['id', 1]]), adapter => $adapter)) }),
             'missing_tenant_scope', 'a required predicate without a tenant condition is refused');
 
+        # The items without a tenant field, beside prices that have one.
+        $dbh->do("CREATE TABLE ${table}_prices (id integer primary key, item_id integer, tenant_id integer, price integer)");
+        $dbh->do("INSERT INTO ${table}_prices VALUES (1, 1, 7, 10), (2, 1, 8, 9999)");
+        my $shared = sub {
+            my $contract = contract($table, $sqlite);
+            delete $contract->{source}{tenant_field};
+            $contract->{source}{associations} = {price => {queryable => 'prices', owner_key => 'id', related_key => 'item_id'}};
+            $contract->{schemas} = {prices => {source_table => "${table}_prices", primary_key => 'id', tenant_field => 'tenant_id',
+                fields => [qw(id item_id tenant_id price)], associations => {},
+                columns => {map { ($_ => {type => 'integer'}) } qw(id item_id tenant_id price)}}};
+            $contract->{joins} = {price => {type => 'left'}};
+            $contract->{query_library}{projections}{lookup}{fields} = ['id', 'title', @_];
+            return Selecto::Domain->parse($contract);
+        };
+        is_deeply($look->(Selecto::Engine->new(domain => $shared->(), adapter => $adapter)), ['1', '2', '3'],
+            'a target that all tenants share is searched without a tenant');
+        is(code_of(sub { $look->(Selecto::Engine->new(domain => $shared->('price.price'), adapter => $adapter)) }),
+            'missing_tenant_scope', 'and refused where its projection reaches a relation with a tenant');
+        is(code_of(sub { $look->(Selecto::Engine->new(domain => $shared->('price.price'), adapter => $adapter, scope => {tenant => 7})) }),
+            'ok', 'which a tenant may read');
+        $dbh->do("DROP TABLE ${table}_prices");
+
         $dbh->do("DROP TABLE ${table}_search") if $sqlite;
         $dbh->do("DROP TABLE $table");
     };

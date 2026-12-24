@@ -6,6 +6,7 @@ use warnings;
 use JSON::PP            ();
 use Scalar::Util        qw(blessed);
 use Selecto::Error      ();
+use Selecto::Identifier ();
 use Selecto::Expression ();
 
 # Canonical write scope: writes.scope.tenant.
@@ -146,9 +147,9 @@ sub refuse_shared {
 
 # A table that one part of a loaded domain marks as shared has no tenant column in
 # another. $contract is the schema 1 form with its nested domains; %at adds
-# tables whose tenant column is declared outside it, with the place. Two parts
-# mean the same table when they write its name alike: which schema a bare name
-# stands for is known only to the connection.
+# tables whose tenant column is declared outside it, with the place. The marked
+# table has a bare name, which may mean the table of any schema (see
+# Selecto::Identifier::same_table).
 sub check_shared_tables {
     my ( $class, $contract, %at ) = @_;
     my ( %shared, @domains );
@@ -158,7 +159,8 @@ sub check_shared_tables {
         my ( $source, $writes ) = map { _hash( $domain->{$_} ) } qw(source writes);
         push @domains, $entry;
         my $table = _name( $source->{source_table} );
-        $shared{$table} //= [ @$path, qw(writes scope shared) ]
+        $shared{ Selecto::Identifier::bare_table($table) } //=
+          [ @$path, qw(writes scope shared) ]
           if defined($table) && _hash( $writes->{scope} )->{shared};
         my $children = _hash( $writes->{relationships} );
         push @queue,
@@ -175,8 +177,8 @@ sub check_shared_tables {
     my $declared = sub {
         my ( $table, $field, @place ) = @_;
         return unless defined _name($table) && defined _name($field);
-        _refuse_shared_table( $table, $shared{$table}, \@place )
-          if $shared{$table};
+        my $mark = $shared{ Selecto::Identifier::bare_table($table) } // return;
+        _refuse_shared_table( $table, $mark, \@place );
     };
     $declared->( $_, 'tenant', $at{$_} ) for sort keys %at;
     for my $entry (@domains) {

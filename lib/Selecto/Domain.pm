@@ -5500,6 +5500,14 @@ sub write_shared { return $_[0]->{write_shared} // 0; }
 # reads it; write_tenant_scope gives callers their own copy.
 sub _write_tenant_scope_view { return $_[0]->{write_tenant_scope}; }
 
+# The column that holds the tenant of the domain's own rows: its tenant_field,
+# or the one that only writes.scope.tenant names. Where the two differ, reads
+# go by the tenant_field.
+sub _row_tenant_field {
+    my ($self) = @_;
+    return $self->tenant_field // ( $self->{write_tenant_scope} // {} )->{field};
+}
+
 # Each section is deep-copied straight from the contract, rather than from a
 # deep copy of the whole contract; the caller receives the same fresh copy.
 sub writes {
@@ -6340,10 +6348,7 @@ in an optional C<field_order>, implies a capability entry that only restates
 its action, and computes the fingerprint (RFC 8785 + SHA-256); a document
 breaking its rules throws C<invalid_domain> with C<reason> naming the rule. A
 schema 1 domain is deprecated: it parses as before, and C<schema_diagnostics>
-reports C<domain_schema_deprecated> with the schema 2 document to store. One
-difference to know before storing it: a schema 1 domain that declared tenancy
-only in C<writes.scope.tenant> did not scope reads by the engine tenant; its
-schema 2 form does. See L<Selecto::Domain::SchemaV2>.
+reports C<domain_schema_deprecated> with the schema 2 document to store. See L<Selecto::Domain::SchemaV2>.
 
 A domain nested in a write relationship (C<writes.relationships.*.domain>, at
 any depth, under a schema 1 or schema 2 parent) may be schema 2 too. It loads

@@ -809,6 +809,7 @@ sub _compile_single {
     local $self->{_tenant_root} = $domain;
     local $self->{_selecto_enclosing} =
       [ @{ $self->{_selecto_enclosing} // [] }, $domain ];
+    $self->_assert_public_field( $domain->_row_tenant_field );
     local $self->{_selecto_beside} = $self->{_selecto_statement_limits};
     local $self->{_timezone}    = $query->timezone
       // $self->{_selecto_read_clock}{timezone};
@@ -1266,6 +1267,10 @@ sub _association_joins {
                 $association->table );
             push @target_on,
               $self->_tenant_bound_sql( $association, $target_alias, $params );
+            my ( $bridge_bound, $bridge_pair ) =
+              $self->_bridge_bound_sql( $domain, $path, $bridge_alias,
+                $parent_alias, $target_alias, $params );
+            push @target_on, @$bridge_bound;
             push @bridge_on,
               $self->_association_owner_sql( $domain, $path, $params ) . ' = '
               . $self->_qualified( $bridge_alias, $through->{owner_key} );
@@ -1296,7 +1301,7 @@ sub _association_joins {
                     $exact
                   );
             }
-            push @bridge_on,
+            push @bridge_on, @$bridge_pair,
               $self->_tenant_pair_sql( $association, $parent_alias,
                 $target_alias );
             push @joins,
@@ -2615,8 +2620,39 @@ sub _note_relation {
     return $sql;
 }
 
+# A public read without a trusted tenant (see
+# Selecto::Engine::assert_tenant_boundary) names no table with a tenant. The
+# compiler asks here for each query it compiles and for each table it puts in
+# the SQL, so a clause cannot reach a relation past this check. A nested query
+# on a domain that the host limited to a tenant is bounded, as a root is.
+sub _unbounded_public_read {
+    my ($self) = @_;
+    my $engine = $self->{_selecto_compile_engine};
+    return 0 unless $engine && $engine->_unbounded_public_read;
+    for my $domain ( @{ $self->{_selecto_enclosing} // [] } ) {
+        my $field    = $domain->_row_tenant_field  // next;
+        my $required = $domain->required_predicate // next;
+        return 0 if Selecto::Engine::_has_tenant_conjunct( $required, $field );
+    }
+    return 1;
+}
+
+sub _assert_public_field {
+    my ( $self, $field ) = @_;
+    Selecto::Engine::_refuse_missing_tenant($field)
+      if defined($field) && $self->_unbounded_public_read;
+    return;
+}
+
 sub _physical_source_sql {
     my ( $self, $table ) = @_;
+    if ( ( $self->{_selecto_compile_engine} // {} )->{_public_reads} ) {
+        my $root = $self->{_tenant_root};
+        $self->_assert_public_field(
+            Selecto::TenantLimits->tenant_tables($root)
+              ->{ Selecto::Identifier::bare_table($table) } )
+          if $root;
+    }
     return $self->_note_relation(
         $self->_relation_sql( $self->{_read_prefix}, $table ) );
 }
@@ -3500,7 +3536,7 @@ sub _engine_tenant {
     return (
         bound => 1,
         (
-            defined( $engine->domain->tenant_field )
+            defined( $engine->_read_tenant_field )
             ? ()
             : ( tenant => $tenant )
         )
@@ -5740,6 +5776,10 @@ sub _compile_related_collection_at {
             $params, $association_fields, $association->table );
         push @target_on,
           $self->_tenant_bound_sql( $association, $alias, $params );
+        my ( $bridge_bound, $bridge_pair ) =
+          $self->_bridge_bound_sql( $domain, $association_name, $bridge_alias,
+            $parent_alias, $alias, $params );
+        push @target_on, @$bridge_bound;
         unshift @predicates,
             $quoted_bridge_alias . '.'
           . $self->_sql_name( $through->{owner_key} ) . ' = '
@@ -5748,7 +5788,7 @@ sub _compile_related_collection_at {
         push @predicates,
           $self->_constant_join_predicates( $bridge_alias, $through->{where},
             $params, undef, $through->{table} );
-        push @predicates,
+        push @predicates, @$bridge_pair,
           $self->_tenant_pair_sql( $association, $parent_alias, $alias );
         $from =
 "$bridge_table AS $quoted_bridge_alias INNER JOIN $table AS $quoted_alias ON "
@@ -7509,6 +7549,7 @@ sub _tenant_bound_sql {
         $self->_assert_declared_relation($association);
         return ();
     }
+    $self->_assert_public_field( $association->target_tenant_field );
     my @around = grep { !$root || refaddr($_) != refaddr($root) }
       @{ $self->{_selecto_enclosing} // [] };
     return ()
@@ -7532,6 +7573,68 @@ sub _tenant_bound_sql {
             $self->_association_identity_exact( $association, $field )
         )
       } @conditions;
+}
+
+# The conditions that a join table with a tenant needs, as two lists: those that
+# only read that table and its target, for the ON of the inner join, and those
+# that pair it with the row before it. It is held to the tenant like any joined
+# relation (see _tenant_bound_sql). Without a limit on a tenant there are none,
+# and the SQL is the authored join.
+sub _bridge_bound_sql {
+    my ( $self, $domain, $path, $bridge_alias, $parent_alias, $target_alias,
+        $params )
+      = @_;
+    my $root = $self->{_tenant_root} // return ( [], [] );
+    my $association = $domain->resolve_association($path)->{association};
+    my $through     = $association->through;
+    my ($before)    = $path =~ /\A(.+)\.[^.]+\z/;
+    my @bridges     = Selecto::TenantLimits->bridges( $root, $association,
+        defined($before)
+        ? $domain->resolve_association($before)->{association}
+        : undef )
+      or return ( [], [] );
+    my @engine = $self->_engine_tenant;
+    return ( [], [] )
+      unless grep { Selecto::TenantLimits->limited( $_, @engine ) }
+      @{ $self->{_selecto_enclosing} },    # $root is the last of these
+      @{ $self->{_selecto_statement_limits} // [] };
+    my ( @inner, @outer );
+    for my $bridge (@bridges) {
+        my $field  = $bridge->target_tenant_field;
+        Selecto::Error->throw(
+            'invalid_domain',
+            'schemas of the domain disagree about the tenant column of a join table',
+            {
+                code        => 'ambiguous_join_table_tenant',
+                association => $path,
+                relation    => $through->{table},
+                relations   => $bridge->{differ}
+            }
+        ) if $bridge->{differ};
+        my $column = $self->_qualified( $bridge_alias, $field );
+        my $scoped = ( $through->{through_scope_key} // '' ) eq $field;
+        push @inner,
+          $self->_tenant_bound_sql( $bridge, $bridge_alias, $params );
+        my $pair = sub {
+            my ( $alias, $other, $authored, $types ) = @_;
+            return ()
+              if !defined($other) || $scoped && $authored eq $other;
+            local $self->{_selecto_pair_parent_types} = $types;
+            return $self->_identity_equal_sql(
+                $self->_qualified( $alias, $other ),
+                $column,
+                $self->_association_identity_exact( $bridge, $field, $other )
+            );
+        };
+        push @inner,
+          $pair->( $target_alias, $bridge->{after},
+            $through->{target_scope_key}, $association->fields );
+        push @outer,
+          $pair->( $parent_alias, $bridge->source_tenant_field,
+            $through->{source_scope_key},
+            $self->_association_parent_types( $domain, $path ) );
+    }
+    return ( \@inner, \@outer );
 }
 
 # What a query that the host nested or combined reaches must tell its tenant (see

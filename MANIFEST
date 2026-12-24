@@ -745,6 +745,11 @@ t/nested_tenant_random.t
 t/nested_tenant_table.t
 t/statement_tenant_limits.t
 t/nested_query_origin.t
+t/bridge_tenant_limit.t
+t/public_field_flags.t
+t/public_shared_root_tenant.t
+t/public_write_shared_root.t
+t/write_scope_tenant_reads.t
 t/undeclared_tenant_root.t
 t/tenant_limits.t
 t/migration_nested_tenants.t

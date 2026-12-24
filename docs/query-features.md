@@ -145,8 +145,8 @@ accepts and limits that domain by site 7. Declare the table's tenant as
 `tenant_field` and the site as `writes.scope.tenant`, as in the other domains.
 
 A domain that declares only `writes.scope.tenant` has a tenant column here, and
-needs its limit when it is nested or an operand. Its own reads are as before:
-the engine's tenant does not limit them.
+needs its limit when it is nested or an operand. The engine's tenant limits its
+own reads by that column.
 
 A shared table whose columns have other names than the tenant field around it is
 outside these rules. Nothing tells that it has a tenant, so declare the one it has.

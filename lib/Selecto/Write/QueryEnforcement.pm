@@ -422,9 +422,17 @@ sub _capture {
       unless $alone;
     my $filters  = [ map { _native_filter($_) } @predicates ];
     my @instants = map { _instants($_) } @predicates;
+
+    # The engine's tenant is in the read by the column of writes.scope.tenant,
+    # which limits the write already: alone it is no filter.
     _fail( 'query_enforcement_requires_filter',
         'an enforced query must contain an effective predicate' )
-      unless @$filters;
+      unless @$filters
+      && ( defined( $domain->tenant_field )
+        || !defined( $engine->_read_tenant_field )
+        || defined( $domain->required_predicate )
+        || defined( $query->predicate )
+        || @{ $engine->{tenant_required_filters} // [] } );
     return _copy(
         {
             filters         => $filters,

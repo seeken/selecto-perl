@@ -426,7 +426,8 @@ sub foreign_key_guards {
             : $root->{tenant_field}
           ]
           if ref($root) eq 'HASH'
-          && ( $root->{source_table} // $root->{table} // '' ) eq $relation;
+          && Selecto::Identifier::same_table(
+            $root->{source_table} // $root->{table}, $relation );
 
         for my $key ( sort keys %$schemas ) {
             $work->consume_count( 'max_expression_nodes', 1,
@@ -434,8 +435,8 @@ sub foreign_key_guards {
             my $schema = $schemas->{$key};
             next unless ref($schema) eq 'HASH';
             push @candidates, [ $schema, $schema->{tenant_field} ]
-              if ( $schema->{source_table} // $schema->{table} // $key ) eq
-              $relation;
+              if Selecto::Identifier::same_table(
+                $schema->{source_table} // $schema->{table} // $key, $relation );
         }
         my ( $tenant_field, $shared );
         if ( exists $target->{tenant_field} ) {

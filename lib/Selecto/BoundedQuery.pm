@@ -56,7 +56,7 @@ sub prepare {
 
 sub _prepare_operation {
     my ( $class, $engine, $query, %args ) = @_;
-    $engine->assert_tenant_boundary( access => 'read' );
+    my $reader = $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
     Selecto::QueryBinding->assert_domain( $engine, $query );
     $query = Selecto::PathAliases->request( $engine->domain, $query,
@@ -125,7 +125,7 @@ sub _prepare_operation {
     require Selecto::AsOf;
 
     # Compiler admission precedes clock sampling and cloning public arguments.
-    my $compiled = $engine->compile($query);
+    my $compiled = $reader->compile($query);
     my $resolved =
       $engine->adapter->can('resolve_read_query')
       ? $engine->adapter->resolve_read_query($query)
@@ -183,7 +183,7 @@ sub _prepare_operation {
     }
     my $bounded = @collections ? $query->_copy( selections => \@select ) : $query;
     my $statement =
-      !@collections && $same_query ? $compiled : $engine->compile($bounded);
+      !@collections && $same_query ? $compiled : $reader->compile($bounded);
     my $prepared = {
         statement   => $statement,
         query       => $bounded,

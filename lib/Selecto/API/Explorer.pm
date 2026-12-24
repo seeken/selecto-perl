@@ -28,6 +28,7 @@ use Selecto::Limits               ();
 use Selecto::QueryLibrary         ();
 use Selecto::AsOf                 ();
 use Selecto::Retarget             ();
+use Selecto::TenantLimits         ();
 
 # remote_query.explorer.v1 and selecto.explorer-features v1: an HTTP-neutral
 # host for explorer queries. Every query runs through
@@ -973,7 +974,7 @@ sub _prepare ( $self, $engine, $request ) {
       && $body->{features}{revision} ne $features->{revision};
 
     # 5. Tenant scope.
-    $engine->assert_tenant_boundary( access => 'read' );
+    $engine = $engine->assert_tenant_boundary( access => 'read' );
     my $contract = $engine->domain->contract // {};
     _reject('operation_unsupported')
       if grep { @{ $contract->{$_} // [] } }
@@ -1025,6 +1026,7 @@ sub _prepare ( $self, $engine, $request ) {
     # parameter errors. Applying a segment constructs intent and performs no IO.
     my $segmented = Selecto::QueryLibrary->apply_segments($engine->domain,
         $engine->query, $plan->{segments}, $plan->{parameters});
+    $self->_assert_reach( $engine, $plan );
     my $normalized = $JSON->decode($JSON->encode($body));
     my $q = $normalized->{query};
     $q->{$_} = $plan->{$_} for qw(limit offset row_format count);
@@ -1039,6 +1041,30 @@ sub _prepare ( $self, $engine, $request ) {
     $normalized->{features} = {revision => $features->{revision}};
     return {context => $context, plan => $plan, format => $format,
         request => $request, normalized_request => $normalized};
+}
+
+# The compiler refuses what a public read may not reach without a tenant. A plan
+# can take several statements, and an adapter can open its read before it
+# compiles one, so the plan's own queries are compiled here, before any of them
+# is sent. Any other refusal keeps its place in the execution.
+sub _assert_reach ( $self, $engine, $plan ) {
+    return
+      unless $engine->_unbounded_public_read
+      && %{ Selecto::TenantLimits->tenant_tables( $engine->domain ) };
+    my $handler = bless { %{ $self->_handler($plan) } },
+      'Selecto::API::Explorer::Admission';
+    my %whole = ( %$plan, pivot => undef );
+    my $run =
+        $plan->{mode} eq 'grouped' ? '_execute_grouped'
+      : $plan->{mode} eq 'summary' ? '_execute_summary'
+      :                              '_execute_detail';
+    return if eval { $self->$run( $handler, $engine, \%whole ); 1 };
+    my $error = $@;
+    die $error
+      if blessed($error)
+      && $error->isa('Selecto::Error')
+      && $error->code eq 'missing_tenant_scope';
+    return;
 }
 
 # Rebind a deferred clock inside execution; response bytes match HTTP. The
@@ -3503,6 +3529,15 @@ sub _invalid () { _reject('invalid_query') }
 
 sub _host_error ($message) {
     Selecto::Error->throw( 'invalid_api_host', $message );
+}
+
+# Compiles each query of a plan and answers none.
+package Selecto::API::Explorer::Admission;
+use Mojo::Base 'Selecto::API::EngineHandler', -signatures;
+
+sub query ( $self, $engine, $body, %options ) {
+    $self->_query( $engine, $body, %options, clock_preflight => 1 );
+    return { columns => [], rows => [] };
 }
 
 1;

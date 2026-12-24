@@ -772,7 +772,9 @@ sub _query_operation ( $self, $engine, $body, %options ) {
         push @versions, { output => $output, alias => $alias };
     }
     my $result =
-      $self->_query( $engine, { %$body, select => \@select }, %options );
+      $self->_query( $engine, { %$body, select => \@select }, %options,
+        _host_columns =>
+          { %{ $options{_host_columns} // {} }, map { ( $_->{alias} => 1 ) } @versions } );
     $self->_inject_versions( $engine, $result, \@versions );
     return $result;
 }
@@ -863,7 +865,7 @@ sub _resource_operation ( $self, $engine, $params ) {
           /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
 
    # As in queries: an unknown field fails to resolve, a withheld one is hidden.
-        my $definition = _visible_field_definition( $domain, $field );
+        my $definition = _visible_field_definition( $domain, $field, 'select' );
         Selecto::Error->throw(
             'invalid_api_query',
             'fields cannot include to-many relationships; use the query route',
@@ -889,7 +891,8 @@ sub _resource_operation ( $self, $engine, $params ) {
             filters    => [ { field => $key, op => 'eq', value => $id } ],
             row_format => 'objects',
             limit      => 2,
-        }
+        },
+        _host_columns => { $key => 1 }
     );
     my $rows = $result->{rows} // [];
     Selecto::Error->throw( 'invalid_api_host',
@@ -1071,7 +1074,7 @@ sub _query ( $self, $engine, $body, %options ) {
     ) unless blessed($engine) && $engine->isa('Selecto::Engine');
     $self   = $self->_for_engine($engine);
     $engine = $self->_engine_with_limits($engine);
-    $engine->assert_tenant_boundary( access => 'read' );
+    $engine = $engine->assert_tenant_boundary( access => 'read' );
     _object( $body, 'query body' );
     $self->_admit_body( $body, 'invalid_api_query' );
     $body =
@@ -1203,6 +1206,10 @@ sub _query ( $self, $engine, $body, %options ) {
       ? $options{allow_internal_select}
       : undef;
 
+    # Columns of the output that this host chose, not its caller: by name, or
+    # all of them on a handler that is not given a caller's selection.
+    local $self->{_host_columns} = $options{_host_columns} // {};
+
     if ($has_select) {
 
         # Validate caller intent before composing host-mandated output fields.
@@ -1213,6 +1220,7 @@ sub _query ( $self, $engine, $body, %options ) {
           @{ ( $domain->_contract_view // {} )->{required_selected} // [] };
         if (@required) {
             my %required       = map { $_ => 1 } @required;
+            $self->{_host_columns} = { %{ $self->{_host_columns} }, %required };
             my $field_identity = sub {
                 my ($entry) = @_;
                 return $entry unless ref($entry);
@@ -1288,7 +1296,7 @@ sub _query ( $self, $engine, $body, %options ) {
         my @fields = map { $_->arguments->[0] } @{ $query->selections };
         my $selection_plan =
           _api_selections( $domain, \@fields, $self->max_fields, $self->limits,
-            $engine->adapter );
+            $engine->adapter, { any_field => $self->_selects_any_field } );
         $query = $query->replace_selections( $selection_plan->{expressions} );
     }
 
@@ -2427,6 +2435,8 @@ sub _write_filters ( $self, $domain, $filters ) {
             { field => $field },
         ) if $field =~ /\./;
         _public_field_definition( $domain, $field );
+        _visible_field_definition( $domain, $field, 'filter' )
+          unless $self->{_host_fields};
         my $operator =
           lc _write_required_string( $filter->{op}, 'write filter operator' );
         my $operand = Selecto::Expression->field($field);
@@ -3051,6 +3061,7 @@ sub _visible_field_definition ( $domain, $field, $role = undef ) {
     _throw_hidden_field($field) unless $domain->field_is_public($field);
     if ( defined $role ) {
         my %flags = (
+            select => [qw(selectable selectable?)],
             filter =>
               [qw(filterable filterable? query_filterable query_filterable?)],
             sort  => [qw(sortable sortable?)],
@@ -3102,7 +3113,22 @@ sub _selection_options ($self) {
         handler               => $self,
         groups                => $self->{_group_aliases},
         allow_internal_select => $self->{_allow_internal_select},
+        any_field             => $self->_selects_any_field,
+        host_columns          => $self->{_host_columns},
     };
+}
+
+# The Explorer and the SPA ask their own catalogue what a caller may select,
+# and select keys of their own. A host sets _host_fields on a handler that is
+# given fields of the host's choice alone.
+sub _selects_any_field ($self) {
+    return $self->explorer_extensions || $self->{_host_fields} ? 1 : 0;
+}
+
+sub _assert_selectable ( $domain, $field, $result_name, $options ) {
+    return if $options->{any_field} || ( $options->{host_columns} // {} )->{$result_name};
+    _visible_field_definition( $domain, $field, 'select' );
+    return;
 }
 
 my %AGGREGATE_KIND = map { ( $_ => 1 ) }
@@ -3452,6 +3478,7 @@ sub _api_selection_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
     ) if defined($format) && $definition->{type} !~ /(?:date|time)/i;
     my $result_name =
       defined($alias) ? $alias : Selecto::Identifier::result_name($field);
+    _assert_selectable( $domain, $field, $result_name, $options );
     my $expression = Selecto::Expression->field($field);
     if ( defined($format) && $options->{explorer} && $options->{handler} ) {
 
@@ -3698,7 +3725,8 @@ host code, the domain's required predicate and C<required_order_by> can
 still use withheld fields directly through the engine.
 
 Both entry points fail with C<missing_tenant_scope> when the domain has a
-tenant field but the engine has no tenant boundary; see
+tenant field but the engine has no tenant boundary, and C<query> also when a
+domain without one reaches a relation that has a tenant field; see
 L<Selecto::Engine/assert_tenant_boundary>. Through L<Selecto::API> it
 answers 403, as in the other runtimes.
 
@@ -3859,6 +3887,11 @@ A query-library ordering name, or an array of C<< {field, direction} >>.
 Filtering and ordering respect explicit C<filterable: false> and
 C<sortable: false> metadata, including fields reached through named
 segments, orderings and views. Such uses fail with C<invalid_field> (422).
+So does an output that names a field with C<selectable: false>: in C<select>, a
+projection or a view, or in the C<fields> of a resource. An aggregate of the
+field (C<count>, C<min>, C<max>, C<sum> or C<avg>) is allowed, and so is a
+column that the domain adds with C<required_selected>. The filters of a write
+respect C<filterable: false> in the same way.
 
 =item C<group_by>
 

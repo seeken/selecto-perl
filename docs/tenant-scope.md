@@ -53,6 +53,13 @@ domain declares its tenant field, and trusted `with_tenant` fills omitted
 tenant assignments. [Fluent writes](fluent-writes.md) shows the same binding
 with the fluent write builder and named actions.
 
+A domain may name the tenant column in `writes.scope.tenant` alone. The engine's tenant then
+limits its reads by that column too, and a public read without a tenant is refused.
+If both are declared and name different columns, reads go by the `tenant_field`.
+
+A join table (`through`) between two relations is limited to the tenant as well, if a schema of the
+domain declares its `tenant_field`. Declare one for every join table that has a tenant column.
+
 A CTE, lateral or subquery join, set operand or quantified subquery added to a
 query limited to a tenant must be limited to the same tenant itself; see
 [nested queries and tenants](query-features.md#nested-queries-and-tenants), and
@@ -113,8 +120,8 @@ security policy reads, declares it as `tenant_field`.
   load (`invalid_domain`), and the message names both places. That counts the `tenant_field` of the
   source or a schema, `writes.scope.tenant`, `references.tenant_field` of a foreign key, and the
   scope keys of an association that pair the table with a tenant column, in the domain and in every
-  domain nested in `writes.relationships`. Two schemas over one table are one table. Names are
-  compared as written: a foreign key that names `app.rates` is not taken for `rates`.
+  domain nested in `writes.relationships`. Two schemas over one table are one table, and so
+  are names that [may mean one table](#names-of-a-table): `app.rates` and `rates`.
 - Everything else holds as before: required conditions, the scope of a command, rules, expected
   counts and references to rows of other tables.
 - With a `tenant_binding`, the tenant of the database context is compared with that of the engine
@@ -123,3 +130,33 @@ security policy reads, declares it as `tenant_field`.
   tenant. One without needs the mark too, unless a parent is limited to the tenant.
 - An operation in a batch goes by its own domain as well: a mark never covers another table.
 - Reads are the same with and without it.
+
+### Names of a table
+
+The tables that a domain reads and writes have bare names, and the connection finds their database
+schema. A schema that no association reaches, and the `references.relation` of a foreign key, may
+write it out: `public.orders`. Such a declaration counts for `orders`, and so does one in another
+letter case, which SQLite, DuckDB and some MySQL servers read as the same table. `sales.orders` and
+`archive.orders` are two tables. If both are declared, but not with the same tenant column, a limited
+read through the join table `orders` is refused: `invalid_domain`, with the code
+`ambiguous_join_table_tenant` in its details. Declare the one that is meant.
+
+### Reading from a shared table
+
+A shared table may join tables that have a tenant. A public surface (the HTTP API, the Explorer, the
+SPA, canned pages, co-domain lookups) needs the tenant on the engine for a read that reaches one:
+
+```perl
+# products has no tenant_field, orders has one
+my $open = Selecto::Engine->new(domain => $products, adapter => $adapter);
+$handler->query($open, {select => ['id', 'name']});            # every product
+$handler->query($open, {select => ['id', 'orders.total']});    # missing_tenant_scope (403)
+
+my $engine = $open->with_scope(tenant => 7);
+$handler->query($engine, {select => ['id', 'orders.total']});  # the orders of tenant 7
+```
+
+The read is refused before any SQL is sent, wherever the statement names the table: in a selected
+field, a filter, an order, a group, an aggregate, a collection, a segment, a required condition of
+the domain, or as the bridge between two shared tables. A request for no rows is refused too. An
+engine that your own code reads through directly (`$open->all(...)`) reads every tenant, as before.

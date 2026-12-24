@@ -344,7 +344,7 @@ sub _nested_query ( $self, $engine, $request, $header, $admitted ) {
     _reject('stale_nested_detail_context')
       if grep { $ctx->{$_} ne $current->{$_} } keys %$current;
     $$admitted = $current;
-    $engine->assert_tenant_boundary( access => 'read' );
+    $engine = $engine->assert_tenant_boundary( access => 'read' );
     my $contract = $engine->domain->contract // {};
     _reject('operation_unsupported')
       if grep { @{ $contract->{$_} // [] } }

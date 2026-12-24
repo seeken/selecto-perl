@@ -26,7 +26,7 @@ sub compile {
       : undef;
     my $from = $sql->_association_source_sql($edge) . ' AS '
       . $sql->_sql_name($alias);
-    my ( @where, @joins );
+    my ( @where, @joins, $bridge_pair );
     my $bridge = $edge->through;
 
     if ($bridge) {
@@ -52,6 +52,10 @@ sub compile {
             $alias, $edge->_pins, $params, $edge->fields
           ),
           $sql->_tenant_bound_sql( $edge, $alias, $params );
+        ( my $bridge_bound, $bridge_pair ) =
+          $sql->_bridge_bound_sql( $domain, $name, $ba, $outer, $alias,
+            $params );
+        push @on, @$bridge_bound;
         $from =
             $sql->_physical_source_sql( $bridge->{table} ) . ' AS '
           . $sql->_sql_name($ba)
@@ -146,7 +150,8 @@ sub compile {
               );
         }
         push @where,
-          $sql->_constant_join_predicates( $ba, $bridge->{where}, $params );
+          $sql->_constant_join_predicates( $ba, $bridge->{where}, $params ),
+          @$bridge_pair;
     }
     else {
         push @where,

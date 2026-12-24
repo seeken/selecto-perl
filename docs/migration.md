@@ -45,6 +45,9 @@ These are refused with or without a tenant:
 [Writes under a limit that names no tenant](#writes-under-a-limit-that-names-no-tenant)
 has the table for writes.
 
+A public read without any tenant, from a shared table to a table that has one, is refused as well:
+see [public reads from a shared table](#public-reads-from-a-shared-table).
+
 The last three rows of the first table are not about a primary key of that name,
 unless it is that of the limited table itself, nor about a table that declares its
 tenant. So a table `org_settings` whose primary key is `org_id`, and that declares no
@@ -516,6 +519,123 @@ my $engine = $engine_for->($depots->with_required_predicate(
     Selecto::Expression->eq('id', 1)), scope => {tenant => 7});
 my $query = $engine->query->with_cte('t', $routes, $totals, join => $by_id);
 ```
+
+## Public reads from a shared table
+
+Breaking in 0.6.0. A public read that starts at a table without a `tenant_field` and reaches a table
+with one is refused with `missing_tenant_scope` (403) if the engine has no tenant. It used to answer
+with the rows of every tenant:
+
+```perl
+# products has no tenant_field, orders has one; the engine has no scope
+{select => ['id', 'orders.total']}
+# before: the orders of tenants 7 and 8;  after: missing_tenant_scope
+```
+
+This holds for the query and resource routes, the Explorer, the SPA, nested detail, canned pages and
+co-domain lookups. Open the engine of a request with the tenant of its session, for the shared
+domains too:
+
+```perl
+my $engine = Selecto::Engine->new(
+    domain => $products, adapter => $adapter, scope => {tenant => $session->{tenant_id}});
+```
+
+If the related table is meant for every tenant, remove its `tenant_field`. For a report across
+tenants, read through the engine in your own code. Reads that stay on shared tables, reads with a
+tenant and reads of your own code do not change. A custom adapter that is no `Selecto::SQL` cannot
+say which tables a statement reads: without a tenant it is refused for every public read of a domain
+that has such a table.
+
+## Join tables keep to the tenant
+
+Breaking in 0.6.0. An association may run through a join table, as `products` to `buyers` through
+`orders`. If a schema of the domain declares a `tenant_field` for that table, the tenant of the engine
+limits it now like any joined relation:
+
+```perl
+# buyers => {..., through => {table => 'orders', owner_key => 'product_id', related_key => 'buyer_id'}}
+# schemas => {orders => {source_table => 'orders', tenant_field => 'tenant_id', ...}, ...}
+my $engine = Selecto::Engine->new(domain => $products, adapter => $adapter, scope => {tenant => 7});
+$engine->all($engine->query->select('id', 'buyers.name'));
+# before: the buyers of every order;  after: the buyers of the orders of tenant 7
+```
+
+- This holds in every clause: selected fields, filters, `exists` and its negation, order, groups,
+  aggregates, collections, computed columns, retargets and nested queries. So `not exists` finds more
+  rows, and counts and sums are smaller.
+- If the rows on either side have a tenant, the join table has to have the same one. That matters
+  under a limit to several tenants, `in (7, 8)`.
+- A limit that names no tenant, `status = 'open'` on a domain without a `tenant_field`, cannot limit
+  the join table. Such a read is refused with `missing_tenant_scope`, as one that joins `orders`
+  itself is. Give the engine the tenant.
+- An engine without any limit sends the same SQL as before.
+- A join table that no schema declares is not limited, for nothing tells that it has a tenant. Add a
+  schema with its `tenant_field`. The schema may write the table as `public.orders`, and
+  [other names of it](tenant-scope.md#names-of-a-table) count as well.
+
+This lists the associations of a domain's root that change:
+
+```perl
+my $contract = $domain->contract;
+my $bare = sub { lc($_[0] =~ s/.*\.//r =~ s/["`]//gr) };    # public.orders is orders
+my %tenant = map { ($bare->($_->{source_table}) => 1) } grep { defined $_->{tenant_field} } values %{$contract->{schemas}};
+my $edges = $contract->{source}{associations};
+print "$_\n" for grep { $edges->{$_}{through} && $tenant{$bare->($edges->{$_}{through}{table})} } sort keys %$edges;
+```
+
+The same names count for the mark `writes.scope.shared`, for the tenant of a referenced table, and
+for a choice source over fields that a schema withholds. A domain that marks `rates` as shared and
+declares a tenant column for `app.rates` loaded before and is `invalid_domain` now. A foreign key to
+`people` is held to the tenant that a schema of `public.people` declares; before, one with a value
+from the write context accepted the row of another tenant.
+
+## Reads keep to the tenant of the write scope
+
+Breaking in 0.6.0. `writes.scope.tenant` limited writes alone. Where a domain names its tenant column
+only there, without a `source.tenant_field`, every read now goes by it as well:
+
+```perl
+# notes has writes => {scope => {tenant => {field => 'shop_id'}}} and no tenant_field
+my $engine = Selecto::Engine->new(domain => $notes, adapter => $adapter, scope => {tenant => 7});
+$engine->all($engine->query->select('id'));
+# before: the notes of shops 7 and 8;  after: the notes of shop 7
+```
+
+- An engine with a tenant reads the rows of that tenant, in host code and on every public route, with
+  the SQL that a `tenant_field` gives.
+- A public route on an engine without a tenant is refused with `missing_tenant_scope` (403). Before, it
+  read every tenant. Open the engine with the tenant of the session, or limit the domain with
+  `with_required_predicate` on the column.
+- `$engine->with_tenant(7)` takes such a domain. Before, it was `tenant_not_declared`.
+- A required predicate on another tenant than the engine's is `tenant_mismatch`. Before, reads
+  followed the predicate alone.
+- Host code that reads through an engine without a tenant reads every row, as before. For a report
+  across tenants, open such an engine.
+
+Nothing changes for a domain with a `tenant_field`. If `writes.scope.tenant` names a different column
+beside it, a site for example, reads go by the `tenant_field` alone. This finds the domains that change:
+
+```perl
+print $domain->name, "\n" if $domain->write_tenant_scope && !defined $domain->tenant_field;
+```
+
+## Fields that a caller may not select
+
+Breaking in 0.6.0. A column with `selectable: false` could be read through the query and resource
+routes; the flag held in the Explorer only. It is refused there with `invalid_field` (422) now, in
+`select`, in a projection or view of the query library, and in the `fields` of a resource.
+Aggregates of such a column (`count`, `min`, `max`, `sum`, `avg`) stay allowed, as in the Explorer:
+
+```perl
+columns => {pay => {type => 'integer', selectable => JSON::PP::false}}
+{select => ['id', 'pay']}
+# before: the values of pay;  after: invalid_field
+```
+
+The filters of a public write ignored `filterable: false`, so a caller could probe the values of
+such a column with the count of affected rows. They are refused in the same way. If callers are to
+use the column, remove the flag. Host code that reads and writes through the engine is not affected.
 
 ## Writes under a limit that names no tenant
 

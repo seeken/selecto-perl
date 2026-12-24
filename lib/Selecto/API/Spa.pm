@@ -457,7 +457,7 @@ sub _query ($self, $body, $context, $options) {
     _host_error('engine factory returned a different domain')
       unless blessed($engine) && $engine->isa('Selecto::Engine')
       && $engine->domain->fingerprint eq $domain->{domain}->fingerprint;
-    $engine->assert_tenant_boundary(access => 'read');
+    $engine = $engine->assert_tenant_boundary(access => 'read');
     if (!$options->{validate_only} && $engine->adapter->can('_bounded_clock_scope_needed')
         && $engine->adapter->_bounded_clock_scope_needed) {
         {

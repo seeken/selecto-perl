@@ -245,9 +245,10 @@ for my $backend (@backends) {
             is( $nested->( $notes, $limited ), '1', 'and has one' );
             is( $nested->( $limited, domain( 'notes', { tenant => 'tenant' } ) ),
                 'missing_tenant_scope', 'its limit holds what is nested in it' );
-            for my $read ( [ 'without a tenant', $engine->($written) ], [ 'with one', $engine->( $written, scope => { tenant => 7 } ) ] ) {
+            for my $read ( [ 'without a tenant reads all of it', $engine->($written), '1,2,3' ],
+                [ 'with one reads its rows', $engine->( $written, scope => { tenant => 7 } ), '1' ] ) {
                 is( $ids->( sub { $read->[1]->all( $read->[1]->query->select('id') ) } ),
-                    '1,2,3', "an engine $read->[0] reads all of it, as before" );
+                    $read->[2], "an engine $read->[0]" );
             }
             my $on = $engine->( domain( 'notes', { site => 'tenant' }, $E->gt( 'id', 0 ) ) );
             isnt( $ids->( sub { $on->all( $on->query->select( 'id', 'accounts.id' ) ) } ),

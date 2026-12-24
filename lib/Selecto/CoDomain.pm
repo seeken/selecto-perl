@@ -33,7 +33,7 @@ sub lookup {
       unless blessed($engine) && $engine->isa('Selecto::Engine');
     $args{predicate} =
       Selecto::PathAliases->expression( $engine->domain, $args{predicate} );
-    $engine->assert_tenant_boundary(
+    $engine = $engine->assert_tenant_boundary(
         access         => 'read',
         host_predicate => $args{predicate}
     );

@@ -563,12 +563,14 @@ sub _run_operation {
     # Every engine answers for the tenant boundary, not only Selecto::Engine:
     # an engine that cannot assert it may not read a tenant_field domain.
     if ( $engine->can('assert_tenant_boundary') ) {
-        $engine->assert_tenant_boundary(
+        my $bounded = $engine->assert_tenant_boundary(
             access         => 'read',
             host_predicate => $scope
         );
+        $engine = $bounded
+          if blessed($bounded) && $bounded->isa('Selecto::Engine');
     }
-    elsif ( defined( my $field = $self->domain->tenant_field ) ) {
+    elsif ( defined( my $field = $self->domain->_row_tenant_field ) ) {
         Selecto::Error->throw(
             'missing_tenant_scope',
             'trusted tenant scope is required',
@@ -1019,7 +1021,8 @@ must use the page's domain. C<$scope_predicate> is an optional
 L<Selecto::Expression> added to every query; on a tenant-field domain the
 page requires a tenant boundary (C<missing_tenant_scope>), which an engine
 other than L<Selecto::Engine> must assert through its own
-C<assert_tenant_boundary>.
+C<assert_tenant_boundary>. A page of another domain that reaches a relation with
+a tenant field needs a trusted tenant on the engine.
 
 State keys: C<view>, C<filters> (by control id), C<page> (1 to 100000),
 C<limit> (1 to 100, default 25), C<facet_search> (prefix search for

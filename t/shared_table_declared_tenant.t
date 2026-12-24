@@ -119,10 +119,12 @@ my $unmark = sub {
 };
 is refusal( sub { Selecto::Domain->parse( $unmark->( $unmark, $CASE{$_}[0] ) ) } ), undef, "$_: loads without the mark" for sort keys %CASE;
 
-# The written table has a plain name, never one with a schema. Another part that
-# writes a schema with it may mean another table; only the connection knows.
+# The written table has a plain name, never one with a schema. It may be the table
+# of any schema that another part names, and on some servers in any case.
 is refusal( sub { Selecto::Domain->parse( domain( table => 'app.rates', shared => 1 ) ) } )->code, 'invalid_identifier', 'a marked table with a schema in its name does not load at all';
-is refusal( sub { Selecto::Domain->parse( domain( shared => 1, constraints => keyed( 'app.rates', 'tenant_id' ) ) ) } ), undef, 'names that are written differently are two tables';
+is refusal( sub { Selecto::Domain->parse( domain( shared => 1, constraints => keyed( $_, 'tenant_id' ) ) ) } )->code, 'invalid_domain', "$_ may be the marked table" for 'app.rates', 'Rates';
+is refusal( sub { Selecto::Domain->parse( domain( shared => 1, schemas => { rates => relation( 'app.rates', tenant => 1 ) } ) ) } )->code, 'invalid_domain', 'so may the one of a schema';
+is refusal( sub { Selecto::Domain->parse( domain( shared => 1, constraints => keyed( 'app.old_rates', 'tenant_id' ) ) ) } ), undef, 'another table loads';
 
 my $valid = domain( shared => 1, schemas => {%plain} );
 my $overlay = { schemas => { rates => { tenant_field => 'tenant_id' } } };

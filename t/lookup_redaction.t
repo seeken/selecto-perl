@@ -108,4 +108,15 @@ for my $backend (@backends) {
     };
 }
 
+# The table of a schema that no association reaches may carry its database schema.
+{
+    my $contract = contract( source => { label_field => 'ssn' } );
+    $contract->{source}{associations} = {};
+    $contract->{joins} = {};
+    $contract->{schemas} = { people => { %{ $contract->{schemas}{owners} }, source_table => 'public.users' } };
+    my $error = error_of(sub { Selecto::Engine->new( domain => Selecto::Domain->parse($contract),
+        adapter => Selecto->adapter( sqlite => ( dbh => $backends[0][1]->() ) ) ) });
+    is( blessed($error) && $error->details->{code}, 'choice_source_redacted_field', 'public.users is the relation users' );
+}
+
 done_testing;

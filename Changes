@@ -1,6 +1,68 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: a join table with a tenant is limited like any joined
+      relation. Where an association runs through a table that a schema of the
+      domain declares with a tenant_field, the tenant of the engine limits that
+      table too, in every clause, collection, retarget and nested query, and it
+      agrees with the tenant of the rows it joins. Before, tenant 7 also read
+      what only the orders of tenant 8 connect. Under a limit that names no
+      tenant such a read is refused with missing_tenant_scope, like a read of
+      the table itself. Without a limit the SQL is as before. See "Join tables
+      keep to the tenant" in docs/migration.md.
+
+          # products and buyers are shared, orders between them has a tenant
+          $engine_of_7->all($engine_of_7->query->select('id', 'buyers.name'))
+          # before: the buyers of all orders;  after: those of the orders of 7
+
+    - Security, BREAKING: a tenant declared for public.orders, or for Orders,
+      counts for the table orders: in reads through a join table, in the check
+      of public reads, in references of writes, and beside
+      writes.scope.shared, where the domain no longer loads. Where
+      sales.orders and archive.orders disagree about the tenant, a limited
+      read through orders is refused. See "Names of a table" in
+      docs/tenant-scope.md.
+
+    - Security, BREAKING: a domain that names its tenant column only in
+      writes.scope.tenant is read like one that declares it as
+      source.tenant_field. The tenant of the engine limits every read of it, and
+      a public read without a tenant is refused with missing_tenant_scope (403).
+      Before, that column limited writes alone, and an engine of tenant 7 read
+      the rows of every tenant. Reads through an engine without a tenant in
+      host code are as before. with_tenant takes such a domain now. See "Reads
+      keep to the tenant of the write scope" in docs/migration.md.
+
+          # notes has writes => {scope => {tenant => {field => 'shop_id'}}}
+          # and no tenant_field; the engine has scope => {tenant => 7}
+          $engine->all($engine->query->select('id'))
+          # before: the notes of every shop
+          # after:  the notes of shop 7
+
+    - Security, BREAKING: a public read that starts at a table shared by all
+      tenants and reaches a table with a tenant_field needs a tenant on the
+      engine. It answered with the rows of every tenant; it is refused with
+      missing_tenant_scope (403) now, before any SQL is sent. This holds for the
+      query and resource routes, the Explorer, the SPA, nested detail, canned
+      pages and co-domain lookups. Reads of shared tables alone, reads with a
+      tenant and reads through the engine in host code are as before. See
+      "Public reads from a shared table" in docs/migration.md.
+
+          # products has no tenant_field, orders has one; no tenant on the engine
+          {select => ['id', 'orders.total']}
+          # before: the orders of all tenants
+          # after:  missing_tenant_scope
+
+    - Security, BREAKING: the query and resource routes respect selectable:
+      false, as the Explorer does, and the filters of a public write respect
+      filterable: false, as those of a query do. Both flags were ignored there.
+      Such a request is refused with invalid_field (422). Aggregates of the
+      field stay allowed. See "Fields that a caller may not select" in
+      docs/migration.md.
+
+          columns => {pay => {type => 'integer', selectable => JSON::PP::false}}
+          {select => ['id', 'pay']}
+          # before: the values of pay;  after: invalid_field
+
     - Security, BREAKING: a child written through a parent has to belong to the
       association of that relationship: to its where and its conditions, as reads
       take them. This holds for write graphs, owned syncs, nested writes and the

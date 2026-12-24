@@ -374,8 +374,7 @@ sub engine ($class, $entry, $context) {
     Selecto::Error->throw('invalid_spa_host', 'Engine factory returned a different domain')
         unless blessed($engine) && $engine->isa('Selecto::Engine')
             && $engine->domain->fingerprint eq $entry->{domain}->fingerprint;
-    $engine->assert_tenant_boundary(access => 'read');
-    return $engine;
+    return $engine->assert_tenant_boundary(access => 'read');
 }
 
 sub entry ($class, $spa, $id, $context = undef) {

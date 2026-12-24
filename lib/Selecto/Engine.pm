@@ -15,6 +15,7 @@ use Selecto::Domain                 ();
 use Selecto::Domain::Ref            ();
 use Selecto::Domain::Registry       ();
 use Selecto::Error                  ();
+use Selecto::Identifier ();
 use Selecto::Query                  ();
 use Selecto::QueryEnforcement       ();
 use Selecto::TenantLimits           ();
@@ -366,7 +367,7 @@ sub with_tenant {
       unless defined($value) && !ref($value) && $value =~ /\S/;
     Selecto::Error->throw( 'tenant_not_declared',
         'with_tenant requires a domain-declared tenant field' )
-      unless defined $self->{domain}->tenant_field;
+      unless defined $self->{domain}->_row_tenant_field;
     $self->_ensure_write_context;
     my $copy = $self->with_write_context( { tenant_id => $value } );
     $copy->_assert_engine_tenant_agrees;
@@ -456,7 +457,7 @@ sub required_filters {
     my $filters =
       defined($required) ? Selecto::QueryPolicy::_top_filters($required) : [];
     push @$filters, @{ $self->{tenant_required_filters} // [] };
-    my $read_field = $self->{domain}->tenant_field;
+    my $read_field = $self->_read_tenant_field;
     push @$filters, [ $read_field, $self->{scope}{tenant} ]
       if defined($read_field) && defined( $self->{scope}{tenant} );
     require Selecto::Domain::QueryContract;
@@ -549,7 +550,7 @@ sub _ensure_read_scope {
 sub _assert_engine_tenant_agrees {
     my ($self) = @_;
     my $tenant = $self->{scope}{tenant};
-    my $field  = $self->{domain}->tenant_field;
+    my $field  = $self->_read_tenant_field;
     return unless defined($tenant) && defined($field);
     my $domain = $self->{domain};
     Selecto::Error->throw(
@@ -901,6 +902,16 @@ sub _compile_admitted_query {
     # identical checks for this exact query (nested queries are still checked).
     local $self->{adapter}{_selecto_admitted_query} = $query;
     local $self->{adapter}{_selecto_admitted_size} = [ $bytes, $host_calls ];
+
+    # Selecto::SQL checks what a public read reaches while it compiles. Of the
+    # plan of another adapter nothing is known, so what the domain can reach
+    # counts.
+    if ( $self->_unbounded_public_read && !$self->{adapter}->isa('Selecto::SQL') )
+    {
+        my $tables = Selecto::TenantLimits->tenant_tables( $self->{domain} );
+        my ($table) = sort keys %$tables;
+        _refuse_missing_tenant( $tables->{$table} ) if defined $table;
+    }
     my $statement = $self->{adapter}->compile( $self->read_domain, $query );
     $self->{adapter}->admit_parameters(
         Selecto::OperationBudget->new(
@@ -1002,8 +1013,19 @@ sub _decode_collections {
     return $result;
 }
 
+# The column that the engine's tenant limits in reads. A domain that names its
+# tenant only in writes.scope.tenant is read by that column, except in the
+# engine of a graph child, where the root holds that column to another value.
+sub _read_tenant_field {
+    my ($self) = @_;
+    return $self->{domain}->tenant_field
+      // ( $self->{_graph_root}
+        ? $self->_write_tenant_column
+        : $self->{domain}->_row_tenant_field );
+}
+
 # The domain reads compile against. An engine holding a trusted tenant scopes
-# every read of a tenant_field domain to that tenant, as it already scopes
+# every read of a domain with a tenant column to that tenant, as it already scopes
 # writes, so a read path that forgets with_required_predicate cannot see other
 # tenants' rows. Query members inherit the added condition through the
 # required predicate. A required predicate whose tenant condition excludes the
@@ -1020,7 +1042,7 @@ sub read_domain {
     my $read = do {
         my $domain = $self->{domain};
         my $tenant = $self->{scope}{tenant};
-        my $field  = $domain->tenant_field;
+        my $field  = $self->_read_tenant_field;
         if ( defined($tenant) && defined($field) ) {
             my $required = $domain->required_predicate;
             Selecto::Error->throw(
@@ -1050,7 +1072,7 @@ sub read_domain {
             # tenant-scoped relation the read reaches is refused.
             $domain = $domain->_derive_metadata(
                 _tenant_carry => [ Selecto::TenantLimits->undeclared($domain) ] )
-              unless defined $field;
+              unless defined $domain->tenant_field;
         }
         my $prefix = ( $self->{tenant_context} // {} )->{prefix};
         if ( defined $prefix ) {
@@ -1065,7 +1087,7 @@ sub read_domain {
 }
 
 # The tenant boundary public surfaces (the API write and query handlers,
-# canned pages, co-domain lookups) require on a tenant_field domain. Either the
+# canned pages, co-domain lookups) require on a domain with a tenant column. Either the
 # engine holds a trusted tenant (which every write binds on tenant_field), or the trusted host scope has a positive tenant conjunct: the required predicate ANDed with any host
 # predicate the surface accepts. Any other host predicate, such as a status
 # filter, is not a boundary. Engine::all itself stays available for trusted
@@ -1077,8 +1099,17 @@ sub assert_tenant_boundary {
     Selecto::Error->throw( 'invalid_tenant_scope',
         'tenant boundary access must be read or write' )
       unless $access eq 'read' || $access eq 'write';
-    my $field = $self->{domain}->tenant_field;
-    return $self unless defined $field;
+    my $field =
+      $access eq 'read'
+      ? $self->_read_tenant_field
+      : $self->{domain}->tenant_field;
+
+    # A root that all tenants share asks nothing by itself. What the read joins
+    # or nests may have a tenant: only its plan tells (_unbounded_public_read).
+    return $access eq 'write' || defined( $self->{scope}{tenant} )
+      ? $self
+      : $self->_for_public_reads
+      unless defined $field;
     my $column = $self->_write_tenant_column;
     if (   $access eq 'write'
         && defined( $self->{scope}{tenant} )
@@ -1103,7 +1134,28 @@ sub assert_tenant_boundary {
       if grep { _has_tenant_conjunct( $_, $field ) }
       grep    { defined } $self->{domain}->required_predicate,
       $args{host_predicate};
-    Selecto::Error->throw(
+    return _refuse_missing_tenant($field);
+}
+
+# A copy whose reads answer a public route: without a trusted tenant it refuses
+# a statement that reaches a relation with a tenant field.
+sub _for_public_reads {
+    my ($self) = @_;
+    return $self if $self->{_public_reads};
+    my $copy = bless { %$self, _public_reads => 1 }, ref($self);
+    $CONFIGURED_DOMAIN{$copy} = { %{ $CONFIGURED_DOMAIN{$self} } };
+    return Selecto::QueryBinding->inherit_engine( $self, $copy,
+        flat_input => 1 );
+}
+
+sub _unbounded_public_read {
+    my ($self) = @_;
+    return $self->{_public_reads} && !defined( $self->{scope}{tenant} );
+}
+
+sub _refuse_missing_tenant {
+    my ($field) = @_;
+    return Selecto::Error->throw(
         'missing_tenant_scope',
         'trusted tenant scope is required',
         { tenant_field => "$field" }
@@ -3856,9 +3908,10 @@ sub _referenced_column_types {
     my ( $references, $relation, $column ) = @_;
     my @types =
       map { defined( $_->{types}{$column} ) ? ( $_->{types}{$column} ) : () }
-      grep { $_->{table} eq $relation } @{ $references->{schemas} // [] };
+      grep { Selecto::Identifier::same_table( $_->{table}, $relation ) }
+      @{ $references->{schemas} // [] };
     push @types, $references->{types}{$column}
-      if $relation eq ( $references->{table} // '' )
+      if Selecto::Identifier::same_table( $relation, $references->{table} )
       && defined( ( $references->{types} // {} )->{$column} );
     return @types;
 }
@@ -3970,7 +4023,8 @@ sub _foreign_key_guards {
         if ( $candidate->{tenancy}[0] eq 'undeclared' ) {
             my ($association) = grep {
                      $_->{owner_key} eq $field
-                  && $_->{table} eq $candidate->{relation}
+                  && Selecto::Identifier::same_table( $_->{table},
+                    $candidate->{relation} )
             } _guarded_associations($references);
             my $tenancy =
               $association
@@ -4534,9 +4588,11 @@ sub _tenant_pairs {
     };
     my %root  = map { ( $_ => 1 ) } @$roots;
     my $guard = $candidate->{tenancy}[1];
-    my $both  = $candidate->{relation} eq $references->{table}
+    my $both  = Selecto::Identifier::same_table( $candidate->{relation},
+        $references->{table} )
       || grep {
-        $_->{table} eq $candidate->{relation} && !grep { !$_ }
+        Selecto::Identifier::same_table( $_->{table}, $candidate->{relation} )
+          && !grep { !$_ }
           @{ $_->{stores} }{@$roots}
       } @{ $references->{schemas} };
     my ( %pairs, @pairs );
@@ -4617,7 +4673,8 @@ sub _assert_lookups_public {
     };
 
     # The relations this contract describes as another domain: this domain
-    # itself, or schemas keyed or backed by that name.
+    # itself, or schemas keyed or backed by that name, whose table may be written
+    # with its database schema.
     my $targets = sub {
         my ($name) = @_;
         return () unless defined($name) && !ref($name);
@@ -4626,7 +4683,8 @@ sub _assert_lookups_public {
         return map { "$_." } grep {
             ref( $schemas->{$_} ) eq 'HASH'
               && ( $_ eq "$name"
-                || ( $schemas->{$_}{source_table} // '' ) eq "$name" )
+                || ( $schemas->{$_}{source_table} // '' ) =~
+                /(?:\A|\.)["`]?\Q$name\E["`]?\z/ )
         } sort keys %$schemas;
     };
     my $refuse = sub {
@@ -4960,7 +5018,7 @@ sub _declared_tenancy {
     my $relation   = "$target->{relation}";
     my @candidates = (
         (
-            $relation eq $references->{table}
+            Selecto::Identifier::same_table( $relation, $references->{table} )
             ? (
                 {
                     table        => $relation,
@@ -4969,7 +5027,8 @@ sub _declared_tenancy {
               )
             : ()
         ),
-        grep { $_->{table} eq $relation } @{ $references->{schemas} },
+        grep { Selecto::Identifier::same_table( $_->{table}, $relation ) }
+          @{ $references->{schemas} },
     );
     if ( exists $target->{tenant_field} ) {
         my $field = $target->{tenant_field};
@@ -6961,7 +7020,9 @@ cross-tenant reads. Public surfaces also call L</assert_tenant_boundary>.
   my $action = $bound->action('archive')->target(42)->inputs(reason => 'Closed');
 
 The scalar tenant call returns a trusted engine copy. The domain must declare
-C<source.tenant_field>; no field name or matching required predicate is needed.
+C<source.tenant_field> or C<writes.scope.tenant>; no field name or matching
+required predicate is needed. A domain without either, such as one on a table
+that all tenants share, refuses with C<tenant_not_declared>.
 Reads, writes, actions and transaction callback engines inherit the binding.
 Missing insert tenant assignments are supplied before validation. Conflicting
 identities or required predicates refuse; the original engine is unchanged.
@@ -7082,13 +7143,19 @@ domain's own required predicate excludes the engine's tenant.
 
   $engine->assert_tenant_boundary(access => 'read', host_predicate => $predicate);
 
-Throws C<missing_tenant_scope> unless a domain with a C<tenant_field> has a
-tenant boundary: a trusted engine tenant, or a positive C<eq>/C<in> conjunct
+Throws C<missing_tenant_scope> unless a domain with a C<tenant_field>, or for
+reads with a C<writes.scope.tenant> column in its place, has a tenant boundary: a trusted engine tenant, or a positive C<eq>/C<in> conjunct
 on the tenant field in the required predicate or in C<host_predicate>. With
 C<< access => 'write' >> a trusted tenant counts when every write binds it
 to the tenant field, and a required predicate, trusted
 C<write_context> filter or C<host_predicate> excluding it is refused with
-C<tenant_mismatch>. Returns the engine.
+C<tenant_mismatch>.
+
+Returns the engine to read with. Where the domain has no such column and
+the engine no trusted tenant, it is a copy for the reads of a public surface:
+it reads what all tenants share, and throws C<missing_tenant_scope>, before any
+SQL is sent, for a statement that reaches a relation with a C<tenant_field>, in
+any clause and at any depth. The engine it was asked of reads on as before.
 
 =head1 WRITING
 
@@ -7456,7 +7523,8 @@ and refused otherwise. Updates and deletes of a graph child match only
 rows inside a pin. Writes that do not set C<site_id> are unaffected.
 
 Reads of a domain with a C<tenant_field> are always restricted to the
-engine's tenant. Domains that rely on a required predicate as their tenant
+engine's tenant. Those of a domain that names its tenant column only in
+C<writes.scope.tenant> are restricted by that column. Domains that rely on a required predicate as their tenant
 boundary are described under L<Selecto::Domain/with_required_predicate>.
 
 =head2 References to other tenants' rows

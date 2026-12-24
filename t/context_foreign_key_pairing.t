@@ -52,7 +52,7 @@ sub relation {
 }
 
 # %o: references (extra references keys), people_tenant (people schema
-# tenant_field), association (scope keys of an association on person_id).
+# tenant_field), people_table (its name in the schema), association (scope keys of an association on person_id).
 sub contract {
     my ($t, %o) = @_;
     my @fields = qw(id tenant_id site_id person_id);
@@ -61,7 +61,7 @@ sub contract {
         source => {%{relation($t->{orders}, @fields)}, tenant_field => 'tenant_id',
             ($o{association} ? (associations => {person => {queryable => 'person', owner_key => 'person_id',
                 related_key => 'id', %{$o{association}}}}) : ())},
-        schemas => {person => {%{relation($t->{people}, qw(id tenant_id org_id))},
+        schemas => {person => {%{relation($o{people_table} // $t->{people}, qw(id tenant_id org_id))},
             (defined($o{people_tenant}) ? (tenant_field => $o{people_tenant}) : ())}},
         joins => {},
         writes => {
@@ -115,6 +115,21 @@ for my $backend (@backends) {
             is($insert->(51, %o), 'ok', "$label: the tenant's own person is accepted");
             is_deeply($stored->(), [51], "$label: and written");
         }
+
+        # The schema of the target may write its table with the database schema.
+        my $place = $name eq 'sqlite' ? 'main' : 'public';
+        for my $spelled ("$place.$t{people}", qq{"$place"."$t{people}"}, uc $t{people}) {
+            $dbh->do("DELETE FROM $t{orders}");
+            is($insert->(52, people_tenant => 'tenant_id', people_table => $spelled), 'cardinality_mismatch',
+                "$spelled: another tenant's person is refused");
+            is_deeply($stored->(), [], "$spelled: nothing was written");
+            is($insert->(51, people_tenant => 'tenant_id', people_table => $spelled), 'ok', "$spelled: the tenant's own is accepted");
+        }
+        my $spelled = contract(\%t, people_tenant => 'tenant_id', people_table => "$place.$t{people}");
+        my $described = Selecto::Write::Context->foreign_key_guards({schemas => $spelled->{schemas}},
+            {source => $spelled->{source}, scope => $spelled->{writes}{scope}, constraints => $spelled->{writes}{constraints}},
+            {person_id => 51}, 'insert', {tenant_id => 1, person_id => 51});
+        is_deeply([map { [$_->{tenant_field}, $_->{tenants}] } @$described], [['tenant_id', [1]]], 'and the portable guard names its tenant');
 
         # A target nothing declares stays existence-only for a context key.
         $dbh->do("DELETE FROM $t{orders}");
