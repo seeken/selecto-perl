@@ -46,7 +46,10 @@ subtest 'the first read and the first write load nothing' => sub {
 };
 
 subtest 'every module that the library requires on its way is loaded' => sub {
-    my %optional = ('Excel::Writer::XLSX' => 'only for exports to Excel');
+    my %optional = (
+        'Excel::Writer::XLSX' => 'only for exports to Excel',
+        'DynaLoader' => 'only while Selecto::XS itself loads, and only where XSLoader does not find the library',
+    );
     require Selecto::API::EngineHandler;
     require Selecto::API::Spa;
     require Selecto::API::Explorer;

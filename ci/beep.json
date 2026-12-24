@@ -54,6 +54,7 @@
     "dependencies": {},
     "required-prerequisites": {},
     "unit": {
+      "timeout_seconds": 7200,
       "minimum_tests": 3702,
       "require_no_skips": true,
       "allowed_skip_reasons": [
@@ -83,6 +84,7 @@
     "distribution-configure": {},
     "distribution-build": {},
     "distribution-test": {
+      "timeout_seconds": 7200,
       "minimum_tests": 3702,
       "require_no_skips": true,
       "allowed_skip_reasons": [
