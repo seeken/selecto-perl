@@ -1064,7 +1064,7 @@ sub run {
         if ( $kind eq 'postgresql' ) {
             my $loose = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse( {
                 schema_version => 1, domain_version => '1.0.0', name => 'Loose slips',
-                source => _relation( 'ni_slips', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
+                source => _relation( 'ni_slips', id => 'integer', tenant_id => 'string',
                     work_order_id => 'integer', position => 'string', label => 'string' ),
                 schemas => {}, joins => {},
                 writes => { operations => { insert => { enabled => $T } },

@@ -127,8 +127,34 @@ is refusal($self), undef, 'and another schema over its table may leave that colu
 delete $self->{source}{columns}{site_id};
 @{ $self->{source}{fields} } = qw(id tenant_id);
 is refusal($self)->code, 'invalid_tenant_field', 'but the root itself has to list it';
-my $related = contract( writes => { relationships => { lines => { domain => child( scope('site_id') ) } } } );
-like refusal($related)->message, qr/"tenant_field": "site_id" to schemas\.line, which has "tenant_id"/, 'a related table has one';
+# So may the domain of a relationship, at every level: lines of a tenant and a site.
+my $sited = sub { return contract( writes => { scope('site_id'), relationships => { lines => { domain => child( scope('site_id') ), @_ } } } ) };
+is refusal( $sited->() ), undef, 'a second column of a child for its writes';
+is refusal( $sited->( tenant_field => 'tenant_id' ) ), undef, 'also when the relationship names the first';
+is refusal( contract( writes => { relationships => { lines => { domain => child( scope('site_id') ) } } } ) ), undef, 'and below a root with one column';
+my $schema = $sited->();
+delete $schema->{schemas}{line}{columns}{site_id};
+$schema->{schemas}{line}{fields} = [qw(id tenant_id order_id body)];
+is refusal($schema), undef, 'the schema of the association may leave it out';
+delete $schema->{schemas}{line}{tenant_field};
+like refusal($schema)->message, qr/Add "tenant_field": "tenant_id" to schemas\.line\z/, 'but declares the tenant_field of the child';
+for my $case (
+    [ 'a child without a tenant_field', qr/names the tenant column site_id.*"tenant_field": "site_id" to writes\.relationships\.lines\.domain\.source/,
+        sub { delete $_[0]{writes}{relationships}{lines}{domain}{source}{tenant_field} } ],
+    [ 'a second column that the child does not list', qr/the column "site_id" to writes\.relationships\.lines\.domain\.source\.columns/,
+        sub { my $of = $_[0]{writes}{relationships}{lines}{domain}{source}; delete $of->{columns}{site_id}; $of->{fields} = [qw(id tenant_id order_id body)] } ],
+    [ 'a relationship that names the second', qr/writes\.relationships\.lines\.tenant_field names the tenant column site_id/,
+        sub { $_[0]{writes}{relationships}{lines}{tenant_field} = 'site_id' } ],
+    [ 'a schema that declares the second', qr/"tenant_field": "tenant_id" to schemas\.line, which has "site_id"/,
+        sub { $_[0]{schemas}{line}{tenant_field} = 'site_id' } ],
+) {
+    my ( $name, $message, $change ) = @$case;
+    my $contract = $sited->();
+    $change->($contract);
+    my $error = refusal($contract);
+    is $error && $error->code, 'invalid_tenant_field', "$name is refused";
+    like $error && $error->message, $message, "$name: what the message says";
+}
 
 # A setting for a table that nothing describes, and the write block of an association,
 # which only a load that is not strict accepts.

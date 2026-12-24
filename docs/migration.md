@@ -629,8 +629,10 @@ Selecto::Domain->parse($notes);    # loads; the tenant of the engine limits read
 
 A `source` that has a `tenant_field` may name a second column of its table in its own
 `writes.scope.tenant`, a site for example. Such a domain loads as before: reads go by the
-`tenant_field` alone, and writes keep to both. A schema over the table of the root declares the
-same `tenant_field`, or the second column; it need not list the other one.
+`tenant_field` alone, and writes keep to both. This holds for the root and for the domain of a
+relationship, such as lines with a tenant and a site. Every schema over the same table declares the
+same `tenant_field`; it need not list the second column. Over the table of the root, a schema that
+declares the second column instead still loads, but do not rely on it: the two disagree.
 
 To find the domains that change, call `check` of this version on each document. It loads nothing and
 names the lines to add.

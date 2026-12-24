@@ -226,8 +226,9 @@ sub check_shared_tables {
 # in every definition that the loaded domain has of it: reads go by the definition.
 # Named by $contract, the schema 1 form with its nested domains, are writes.scope.tenant
 # and, of each relationship and each write block of an association, tenant_field and the
-# source.tenant_field of its domain. One for a table that nothing describes is refused. A
-# source with a tenant_field may name a second column that it lists for its own writes.
+# source.tenant_field of its domain. One for a table that nothing describes is refused. The
+# source of a domain, also of a nested one, that has a tenant_field may name a second column
+# that it lists for its own writes. Other definitions of its table declare the tenant_field.
 sub check_declared_tenants {
     my ( $class, $contract ) = @_;
     my ( @named, @defined, @bridges, @missing, %seen );
@@ -250,7 +251,7 @@ sub check_declared_tenants {
             my $tenant = _hash( _hash( $writes->{$scope} )->{tenant} );
             my ($key)  = grep { defined $tenant->{$_} } qw(field tenant_field) or next;
             push @named, { column => $tenant->{$key}, tables => [ $source->{source_table} ],
-                path => [ @$path, 'writes', $scope, 'tenant', $key ], own => $source, root => !@$path };
+                path => [ @$path, 'writes', $scope, 'tenant', $key ], own => $source };
         }
         my $children = _hash( $writes->{relationships} );
         my $edges    = _hash( $source->{associations} );
@@ -271,6 +272,7 @@ sub check_declared_tenants {
     }
     for my $name (@named) {
         my $column = _name( $name->{column} ) // next;
+        my $kept   = _name( _hash( $name->{own} )->{tenant_field} ) // $column;
         my %tables = map { ( $_ => 1 ) } grep { defined _name($_) } @{ $name->{tables} };
         my $of     = sub {
             my ($table) = @_;
@@ -282,11 +284,10 @@ sub check_declared_tenants {
         for my $definition ( grep { $of->( $_->{table} ) } @defined ) {
             my $relation = $definition->{relation};
             my $declared = _name( $relation->{tenant_field} );
-            my $second   = defined($declared)
-              && $name->{own}
-              && ( $relation == $name->{own}
-                || $name->{root} && $declared eq ( _name( $name->{own}{tenant_field} ) // '' ) );
-            push @missing, _undeclared_tenant( $name, $definition, $column, $declared, $second );
+            my $itself   = $name->{own} && $relation == $name->{own};
+            my $second   = defined($declared) && ( $itself || $declared eq $kept && $kept ne $column );
+            my $needed   = $itself || defined($declared) && $declared eq $column ? $column : $kept;
+            push @missing, _undeclared_tenant( $name, $definition, $needed, $declared, $second );
         }
 
         # A join table is limited by the schema that describes it.
@@ -295,15 +296,16 @@ sub check_declared_tenants {
             next if grep { my $place = $_->{place};
                 @$place == @$path + 2 && $place->[-2] eq 'schemas' && "@$place[ 0 .. $#$path ]" eq "@$path"
                   && Selecto::Identifier::same_table( $table, $_->{table} ) } @defined;
-            push @missing, { path => $name->{path}, relation => $table, tenant_field => $column, definition => $at,
-                add => "a schema for the join table $table with \"tenant_field\": \"$column\"" . ( @$path ? ' to ' . join( '.', @$path, 'schemas' ) : ' to schemas' ) };
+            push @missing, { path => $name->{path}, relation => $table, tenant_field => $kept, definition => $at,
+                add => "a schema for the join table $table with \"tenant_field\": \"$kept\"" . ( @$path ? ' to ' . join( '.', @$path, 'schemas' ) : ' to schemas' ) };
         }
     }
     @missing = grep { !$seen{ $_->{add} }++ } @missing or return;
+    my ($first) = grep { $_->{path} == $missing[0]{path} } @named;
     Selecto::Error->throw(
         'invalid_tenant_field',
-        join( '.', @{ $missing[0]{path} } )
-          . " names the tenant column $missing[0]{tenant_field}, which the domain does not declare for the table."
+        join( '.', @{ $first->{path} } )
+          . ' names the tenant column ' . _name( $first->{column} ) . ', which the domain does not declare for the table.'
           . ' Add ' . join( '; add ', map { $_->{add} } @missing ),
         { %{ $missing[0] }, errors => [ map { { code => 'invalid_tenant_field', %$_ } } @missing ] }
     );
@@ -323,7 +325,7 @@ sub _undeclared_tenant {
     push @add, "\"tenant_field\": \"$column\" to $at"
       . ( defined $declared ? ", which has \"$declared\"" : '' )
       unless $second || defined($declared) && $declared eq $column;
-    # Beside a second column of the root, another definition of its table may leave it out.
+    # Beside a second column, another definition of the table may leave it out.
     push @add, "the column \"$column\" to $at.columns"
       unless $listed || $second && $relation != $name->{own};
     return unless @add;
