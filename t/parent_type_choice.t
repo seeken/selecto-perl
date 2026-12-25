@@ -89,8 +89,10 @@ for my $kind (@backends) {
         my $engine = $test->engine( 'two_conditions', 'notes' );
         my $id     = sub { ( $E->eq( id => $_[0] ), expected_count => 1 ) };
         my $keep   = $V->coalesce( $V->field('parent_type'), 'customer' );
-        is $run->( $engine, update( { parent_type => $keep, weight => 9 }, $id->(10) ) ), 1, 'an expression leaves its condition out';
-        is $run->( $engine, update( { parent_type => $keep, weight => 11 }, $id->(10) ) ), 'cardinality_mismatch', 'and the known value is compared';
+        is $run->( $engine, update( { parent_type => $keep, weight => 9 }, $id->(10) ) ), $test->tenantless ? 1 : 'invalid_domain',
+          'an expression is not known before the write';
+        is $run->( $engine, update( { parent_type => $keep, weight => 11 }, $id->(10) ) ), $test->tenantless ? 'cardinality_mismatch' : 'invalid_domain',
+          'without a tenant the known value is compared';
         is $run->( $engine, update( { parent_type => $V->literal('vendor') }, $id->(10) ) ), 'cardinality_mismatch', 'a literal is a known value';
         is $run->( $engine, update( { body => 'x' }, $id->(24) ) ), 1, 'a write of another field is not checked';
 

@@ -9092,7 +9092,7 @@ sub _execute_compiled_write_in_transaction {
             if (@wanted) {
                 $self->_check_write_cardinality( $command, 0, $bounds )
                   unless $returned;
-                _guarded_cardinality( $command, 0 )
+                $self->_refuse_guarded_nothing($command)
                   if !$returned && $row_guards;
                 Selecto::Error->throw( 'write_returning_missing',
                     'write did not return the requested row' )
@@ -9111,7 +9111,7 @@ sub _execute_compiled_write_in_transaction {
 
             # A guarded write that yields no row was refused by its guard.
             $self->_check_write_cardinality( $command, 0, $bounds ) unless @row;
-            _guarded_cardinality( $command, 0 )
+            $self->_refuse_guarded_nothing($command)
               if !@row && $row_guards;
             Selecto::Error->throw( 'write_returning_missing',
                 'write did not return the requested row' )
@@ -9144,9 +9144,9 @@ sub _execute_compiled_write_in_transaction {
       if $post_image && !$same_statement;
     $self->_check_written_parents( $command, $named_keys, @after ) if @after;
 
-    # Without an expected count, a guarded write that changed nothing is still
-    # refused rather than reported as an empty success.
-    _guarded_cardinality( $command, $affected )
+    # Without an expected count too, a write that only its guards kept from changing a
+    # row is refused rather than reported as an empty success.
+    $self->_refuse_guarded_nothing($command)
       if !$affected && $row_guards;
     if ( @generated && $affected ) {
         my $field = $generated[0]{field};
@@ -9177,6 +9177,20 @@ sub _locks_written_rows {
 sub _check_parent_choices {
     my ( $self, $command ) = @_;
     my @params;
+    my ( $from, $where ) = $self->_matched_rows_sql( $command, \@params );
+    my @fits = map { $self->_compile_parent_choice( $command, $_, \@params ) }
+      grep { ref($_) eq 'HASH' && $_->{parents} } _row_guards($command);
+    my $sql =
+      "SELECT 1 FROM $from WHERE ($where) AND NOT (" . join( ' AND ', @fits ) . ') LIMIT 1';
+    my ($contradicts) = $self->_check_row( 'parent check', $sql, \@params );
+    _guarded_cardinality($command) if $contradicts;
+    return;
+}
+
+# The table and the condition of the rows that an update may change, without the guards
+# of its references.
+sub _matched_rows_sql {
+    my ( $self, $command, $params ) = @_;
     my $where = $self->_compile_write_predicate(
         Selecto::QueryEnforcement::combine(
             $command->predicate,
@@ -9185,16 +9199,25 @@ sub _check_parent_choices {
             ? $command->query_enforcement->predicate
             : undef,
         ),
-        \@params
+        $params
     );
-    my @fits = map { $self->_compile_parent_choice( $command, $_, \@params ) }
-      grep { ref($_) eq 'HASH' && $_->{parents} } _row_guards($command);
-    my $sql = 'SELECT 1 FROM '
-      . $self->_relation_sql( undef, Selecto::Identifier::checked( $command->relation ) )
-      . " WHERE ($where) AND NOT (" . join( ' AND ', @fits ) . ') LIMIT 1';
-    my ($contradicts) = $self->_check_row( 'parent check', $sql, \@params );
-    _guarded_cardinality($command) if $contradicts;
-    return;
+    return ( $self->_relation_sql( undef, Selecto::Identifier::checked( $command->relation ) ),
+        $where );
+}
+
+# A guarded write of no row was refused by its guards, unless it is an update that finds
+# no row to change.
+sub _refuse_guarded_nothing {
+    my ( $self, $command ) = @_;
+    if ( $command->operation eq 'update' ) {
+        my @params;
+        my ( $from, $where ) = $self->_matched_rows_sql( $command, \@params );
+        my ($found) = $self->_check_row( 'reference check',
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM $from WHERE $where) THEN 1 ELSE 0 END",
+            \@params );
+        return unless $found;
+    }
+    _guarded_cardinality( $command, 0 );
 }
 
 # Whether an update assigns a field that the check of its rows reads of a parent in

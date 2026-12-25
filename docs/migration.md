@@ -1404,13 +1404,13 @@ vendor 3 exist, vendor 1 does not, and note 10 belongs to customer 1:
 | --- | --- | --- |
 | a new note below customer 1, in a graph, a nested write or a sync, with `parent_type` `vendor` | stored | `cardinality_mismatch` |
 | the same with `parent_type` null | stored | `cardinality_mismatch` |
-| the same without a `parent_type`, which the database may fill | stored | stored, not checked |
+| the same without a `parent_type`, which the database may fill | stored | `invalid_domain`, `foreign_key_condition_unknown` |
 | the same with `parent_type` `customer` | stored | stored |
 | update of note 10 to `parent_type` `vendor` | stored | `cardinality_mismatch` |
 | the same for notes 10 and 13, where only 13 fits | both stored | `cardinality_mismatch`, none stored |
 | upsert that changes only the `parent_type` of note 10 to `vendor` | stored | `cardinality_mismatch` |
 | update of another field of a note that does not fit | stored | stored |
-| update of `parent_type` with an expression | stored | stored, not checked |
+| update of `parent_type` with an expression | stored | `invalid_domain`, `foreign_key_condition_unknown` |
 | an update of `parent_type` where the domain does not say which tenant the customers or the vendors have | stored | `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
 | the same where one association has no conditions | stored | the same |
 
@@ -1422,9 +1422,16 @@ vendor 5 another tenant's; note 23 is of the type `vendor`:
 | note 23 gets `parent_id` 5, alone or with its type; also as a new note or by an upsert | stored | `cardinality_mismatch` |
 | the same with a vendor of the tenant whose number a customer of the tenant has too | stored | stored |
 | the same with a vendor whose number no customer has | `cardinality_mismatch` | the same |
-| a new note with a `parent_id` and no `parent_type`, which the database may fill | stored | stored, not checked |
+| a new note with a `parent_id` and no `parent_type`, which the database may fill | stored | `invalid_domain`, `foreign_key_condition_unknown` |
 | the domain has an association to the vendors only, and the note is of the type `customer` | stored | `cardinality_mismatch`: declare the one to the customers |
 | an association to another table has no conditions, only a `where` for example, or the domain does not say which tenant a table has | stored | `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
+
+Each field that the conditions compare is given as a value, or an update leaves it as it is
+stored. A constant in `writes.fields.parent_type.default` of the domain counts, and is written
+into a new note; an upsert does not write it to a note that exists. A default of the database
+does not count. The error names the key in `field` and the other field in `missing`. A key set
+to null needs no type, nor does a key whose associations all lead to one table. In a domain
+without a tenant such a field is stored and not compared.
 
 To move a note to another kind of parent, write `parent_id` and `parent_type` together. That
 needs a declared foreign key for `parent_id` where the tables have tenants, as before. The

@@ -216,11 +216,18 @@ my %CONSTRAINT_KIND = (
     database_foreign_key_violation => 'foreign_key',
 );
 
+# A write that does not say to which table one of its keys leads. The caller can give the
+# value, so the answer names the field, by the same rule.
+sub _unknown_choice ($error) {
+    return $error->code eq 'invalid_domain'
+      && ( $error->details->{code} // '' ) eq 'foreign_key_condition_unknown';
+}
+
 sub _constraint_refusal ( $error, $domain, $graph ) {
     return $error
       unless blessed($error)
       && $error->isa('Selecto::Error')
-      && $CONSTRAINT_KIND{ $error->code // '' };
+      && ( $CONSTRAINT_KIND{ $error->code // '' } || _unknown_choice($error) );
     my $table = sub ($name) { defined($name) && !ref($name) ? "$name" : '' };
 
     # [table, declared-public check] for each domain the request writes.
@@ -255,6 +262,16 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
     };
     my $code    = $error->code;
     my $details = $error->details;
+    if ( _unknown_choice($error) ) {
+        my $shown = $visible->( $details->{missing} );
+        return Selecto::Error->new(
+            code    => $code,
+            message => $shown
+            ? "Field $details->{missing} must be given as a value."
+            : 'A field that this write needs has no known value.',
+            details => { $shown ? ( field => "$details->{missing}" ) : () },
+        );
+    }
     my %public_details = ( constraint => $CONSTRAINT_KIND{$code} );
     my $field = $details->{field};
     $field = undef unless $visible->($field);
@@ -656,7 +673,8 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     # Validate public construction through the same contract as direct/action
     # writes, run INPUT rules, and stamp pending stored-stage rules.
     unless ( $nested_rows || $nested_deltas ) {
-        my $prepared = $engine->_prepare_write_command($command);
+        my $prepared = eval { $engine->_prepare_write_command($command) };
+        die _constraint_refusal( $@, $domain, undef ) unless $prepared;
         $self->_check_choices( $engine, $prepared, $body->{filters} );
         return $prepared;
     }

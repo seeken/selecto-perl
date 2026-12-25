@@ -20,6 +20,16 @@ Revision history for Selecto
       could name another tenant's vendor. An association with only a where that takes
       the key to another table refuses the write with invalid_domain, as one without
       any did. See "A parent that another field chooses" in docs/migration.md.
+    - Security, BREAKING: a write has to say to which of several tables such a key
+      leads. A new row that gives the key without the field that chooses, such as
+      parent_type, and a write that gives that field as an expression, are refused with
+      invalid_domain (foreign_key_condition_unknown). Such a write was not checked, and
+      the database's own default could make it a reference to another tenant's vendor. A
+      constant writes.fields.<field>.default in the domain is written into the new row.
+      Over HTTP the refusal is 422 and names the field if it is public.
+    - An update without an expected count whose filter finds no row is a success with
+      no rows, also where it gives a reference. It was cardinality_mismatch, which is
+      left for one that the guard of the reference keeps from its rows.
     - Security, BREAKING: an undeclared reference of a row that has a tenant column is
       refused for every host, also one that gives no tenant.
     - Security, BREAKING: a row of a relationship whose own domain has two tenant

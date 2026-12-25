@@ -2356,6 +2356,9 @@ sub _governed_write {
             && _has_conjunct( $command->query_enforcement->host_predicate,
                 $required ) );
     }
+    my $references = _domain_references( $self->{domain} );
+    ( $command, my @defaults ) = _with_default_choices( $references, $command );
+    push @$trusted, @defaults;
     $command = Selecto::Write::Policy->_apply(
         $command,
         $writes,
@@ -2397,7 +2400,7 @@ sub _governed_write {
 
     # Set on every governed command, replacing any a caller supplied.
     my $guards = _foreign_key_guards(
-        _domain_references( $self->{domain} ),  $command,
+        $references, $command,
         $self->_reference_tenant_sets(
             $self->_trusted_tenant_sets($required), $required
         ),
@@ -3763,6 +3766,7 @@ sub _build_domain_references {
         root_tenant_fields =>
           _root_tenant_fields( $domain->tenant_field, $scope ),
         foreign_keys => _declared_foreign_keys( $contract->{writes} ),
+        defaults     => _declared_defaults( $contract->{writes} ),
         schemas      => _schema_tenancy($schemas),
         types        => $domain->fields,
         associations => [
@@ -3828,6 +3832,7 @@ sub _contract_references {
         root_tenant_fields =>
           _root_tenant_fields( $source->{tenant_field}, $scope ),
         foreign_keys => _declared_foreign_keys( $contract->{writes} ),
+        defaults     => _declared_defaults( $contract->{writes} ),
         schemas      => _schema_tenancy($schemas),
         types        => _column_types($source),
         associations => [
@@ -3946,6 +3951,20 @@ sub _declared_foreign_keys {
     return $constraints->{foreign_keys};
 }
 
+# {field => constant} of the declared defaults of the written fields.
+sub _declared_defaults {
+    my ($writes) = @_;
+    my $fields = ref($writes) eq 'HASH' ? $writes->{fields} : undef;
+    return {} unless ref($fields) eq 'HASH';
+    return {
+        map { ( $_ => $fields->{$_}{default} ) }
+          grep {
+            my $default = ref( $fields->{$_} ) eq 'HASH' ? $fields->{$_}{default} : undef;
+            defined($default) && ( !ref($default) || JSON::PP::is_bool($default) )
+          } keys %$fields
+    };
+}
+
 # {column => declared type} of a contract relation (types left out when a
 # column declares none).
 sub _column_types {
@@ -4054,6 +4073,12 @@ sub _foreign_key_guards {
     my $work   = Selecto::OperationBudget->new( code => 'invalid_domain' );
     my $output = Selecto::OperationBudget->new( code => 'invalid_write' );
     my $foreign_keys = $references->{foreign_keys};
+    for my $choice ( @{ $references->{parent_choices} } ) {
+        my $source = $below->{ $choice->{field} };
+        _require_known_choice( $references, $choice, $command, $source,
+            relation => $relation, %details )
+          if _held_choice( $references, $choice, $source, $tenant_scoped );
+    }
 
     for my $field ( sort keys %$foreign_keys ) {
         $work->consume_count( 'max_expression_nodes', 1,
@@ -4408,8 +4433,10 @@ sub _agreed_type {
 #    with the key that it gives. The guards above ask for a row of the key's own
 #    table only, and the conditions may take the same value to another one.
 # Any other key that is given is held to the guards above. A write that gives neither
-# such a key nor a field of the conditions is not checked. A value that is not known before the write (left out
-# of a new row, or an expression) leaves its condition out.
+# such a key nor a field of the conditions is not checked. A write that is held to a
+# tenant has to tell the tables apart (_require_known_choice). Else a value that is not
+# known before the write (left out of a new row, or an expression) leaves its condition
+# out.
 #
 # "parents" lists the associations: any one is enough. Each of their conditions says
 # whether its value is assigned or that of the stored row. "conflict" marks the guard
@@ -4421,12 +4448,7 @@ sub _parent_choice_guards {
     my $operation   = $command->operation;
     my @own         = @{ $references->{root_tenant_fields} // [] };
     my %known       = map { ( $_ => 1 ) } grep {
-        my $value = $assignments->{$_};
-        !ref($value)
-          || JSON::PP::is_bool($value)
-          || blessed($value)
-          && $value->isa('Selecto::Write::Expression')
-          && $value->kind eq 'literal'
+        _known_assignment( $assignments->{$_} )
     } keys %$assignments;
     my @guards;
     for my $choice ( @{ $references->{parent_choices} } ) {
@@ -4485,14 +4507,8 @@ sub _parent_choice_guards {
             push @guards, $guard;
         };
 
-        # A declared foreign key to which the write gives a value of its own. NULL
-        # names no parent.
-        my $new_key =
-             !$source
-          && $known{$field}
-          && $field ne ( $references->{primary_key} // '' )
-          && exists( ( $references->{foreign_keys} // {} )->{$field} )
-          && !_null_value( $assignments->{$field} );
+        # A declared foreign key to which the write gives a value of its own.
+        my $new_key = !$source && _given_key( $references, $field, $assignments );
         if ( $operation ne 'update' ) {
             my %given = ( %known, map { ( $_ => 1 ) } keys %$below );
             $add->( undef, \%given, $new_key ? ( new_key => 1 ) : () )
@@ -4517,6 +4533,118 @@ sub _parent_choice_guards {
         }
     }
     return @guards;
+}
+
+# The fields that the conditions of a key's associations read, in their order. A tenant
+# column has its value from the tenant.
+sub _choice_fields {
+    my ( $references, $choice ) = @_;
+    my %seen = map { ( $_ => 1 ) } @{ $references->{root_tenant_fields} // [] };
+    return grep { !$seen{$_}++ }
+      map { $_->{left} } map { @{ $_->{conditions} // [] } } @{ $choice->{parents} };
+}
+
+# Whether the conditions choose the row of a key in a write that is held to a tenant.
+# An association without any that names the parent of a graph takes it by its key alone.
+sub _held_choice {
+    my ( $references, $choice, $source, $scoped ) = @_;
+    return 0
+      unless $scoped
+      || grep { _parent_tenancy( $references, $choice->{field}, $_ )->[0] eq 'tenant' }
+      @{ $choice->{parents} };
+    return 1 unless $source;
+    my @named = grep {
+        $_->{table} eq $source->{relation}
+          && ( $_->{related_key} // $_->{target_primary_key} // 'id' ) eq $source->{key}
+    } @{ $choice->{parents} };
+    return @named && !grep { !@{ $_->{conditions} // [] } } @named;
+}
+
+# Whether the value of an assignment is known before the write.
+sub _known_assignment {
+    my ($value) = @_;
+    return
+         !ref($value)
+      || JSON::PP::is_bool($value)
+      || blessed($value)
+      && $value->isa('Selecto::Write::Expression')
+      && $value->kind eq 'literal';
+}
+
+# A new row that names a parent without the field that says of which table takes the
+# declared constant default of that field. An upsert does not write it to the row that
+# it finds. Returns the command and the names of the fields that it filled.
+sub _with_default_choices {
+    my ( $references, $command, $below, $above ) = @_;
+    my $defaults = $references->{defaults} // {};
+    return $command
+      unless %$defaults
+      && @{ $references->{parent_choices} }
+      && $command->operation =~ /\A(?:insert|upsert)\z/;
+    my $assignments = $command->assignments;
+    my %filled;
+    for my $choice ( @{ $references->{parent_choices} } ) {
+        my $source = ( $below // {} )->{ $choice->{field} };
+        next
+          unless _held_choice( $references, $choice, $source,
+            $references->{tenant_data} || $above )
+          && ( $source || _given_key( $references, $choice->{field}, $assignments ) );
+        for my $field ( grep { defined $defaults->{$_} } _choice_fields( $references, $choice ) ) {
+            my $value = $assignments->{$field};
+            next
+              if exists( $assignments->{$field} )
+              && !( blessed($value)
+                && $value->isa('Selecto::Write::Expression')
+                && $value->kind eq 'default' );
+            $filled{$field} = $defaults->{$field};
+        }
+    }
+    return $command unless %filled;
+    return ( $command->with_assignments( { %$assignments, %filled } ), sort keys %filled );
+}
+
+# Whether a write gives a declared foreign key a value of its own. NULL names no parent.
+sub _given_key {
+    my ( $references, $field, $assignments ) = @_;
+    return
+         exists( $assignments->{$field} )
+      && $field ne ( $references->{primary_key} // '' )
+      && exists( ( $references->{foreign_keys} // {} )->{$field} )
+      && _known_assignment( $assignments->{$field} )
+      && !_null_value( $assignments->{$field} );
+}
+
+# A write that is held to a tenant says to which table the key leads: each field that the
+# conditions compare is given as a value, or an update leaves it as it is stored. A key of
+# NULL names no row. The new row of a primary key that the tables share is held to the
+# guard of each table.
+sub _require_known_choice {
+    my ( $references, $choice, $command, $source, %details ) = @_;
+    my $field       = $choice->{field};
+    my $assignments = $command->assignments;
+    return if !$source && exists( $assignments->{$field} ) && _null_value( $assignments->{$field} );
+    my $operation = $command->operation;
+    my @fields    = _choice_fields( $references, $choice );
+    if ( !$source && $field eq ( $references->{primary_key} // '' ) && $operation ne 'update' ) {
+        my %updated = map { ( $_ => 1 ) } grep { !ref }
+          @{ $command->metadata->{upsert_update_fields} // [] };
+        @fields = grep { $operation eq 'upsert' && $updated{$_} } @fields;
+    }
+    my $new_row = $operation ne 'update' && ( $source || exists $assignments->{$field} );
+    my ($missing) = grep {
+        exists( $assignments->{$_} ) ? !_known_assignment( $assignments->{$_} ) : $new_row
+    } @fields;
+    Selecto::Error->throw(
+        'invalid_domain',
+        "give $missing as a value: it says which table $field refers to",
+        {
+            %details,
+            code    => 'foreign_key_condition_unknown',
+            field   => $field,
+            missing => $missing
+        }
+    ) if defined $missing;
+    return;
 }
 
 # Where the schema of an association says nothing, the declared foreign key to the same
@@ -6618,6 +6746,21 @@ sub _validate_graph_node {
     my %returning_fields =
       map { ( $_ => $nested_domain->_field_metadata_view($_) ) }
       keys %nested_fields;
+    # A bound field takes its value from a row that this graph wrote, so it is
+    # guarded only where it refers to another table too.
+    my $references = _contract_references( $edge->{contract}, $edge->{table} );
+    my %below      = map {
+        (
+            $_->{field} => {
+                relation => $contexts->{ $_->{from} }{table},
+                key      => $_->{key}
+            }
+        )
+    } @$bindings;
+    my $tenanted = grep { $contexts->{ $_->{from} }{tenanted} } @$bindings;
+    ( $command, my @defaults ) =
+      _with_default_choices( $references, $command, \%below, $tenanted );
+    push @$trusted, @defaults;
     $command = Selecto::Write::Policy->apply( $command, $edge->{writes},
         \%returning_fields, trusted_field => $trusted, bound_fields => [map { $_->{field} } @$bindings] );
     $self->_validate_command_against_contract(
@@ -6637,18 +6780,6 @@ sub _validate_graph_node {
         trusted_field => $trusted,
     );
 
-    # A bound field takes its value from a row that this graph wrote, so it is
-    # guarded only where it refers to another table too.
-    my $references = _contract_references( $edge->{contract}, $edge->{table} );
-    my %below      = map {
-        (
-            $_->{field} => {
-                relation => $contexts->{ $_->{from} }{table},
-                key      => $_->{key}
-            }
-        )
-    } @$bindings;
-    my $tenanted = grep { $contexts->{ $_->{from} }{tenanted} } @$bindings;
     my $guards = _foreign_key_guards(
         $references,
         $command,

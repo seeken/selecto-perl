@@ -22,7 +22,7 @@ sub unavailable {
     return 'write_capability_missing' if $way eq 'sync';
     return 'required_data_rule_pending' if $way =~ /\Anested/ && $test->{kind} ne 'duckdb';
     return $test->{kind} eq 'duckdb' ? 'invalid_write_graph' : 'unsupported_scope_predicate'
-      if $case->{id} =~ /\Ab-upsert/;
+      if $case->{id} =~ /\A[bu]-upsert/;
     return 'unsupported_scope_predicate' if $case->{write}{op} && $case->{write}{op} eq 'upsert' && !$test->tenantless;
     return undef;
 }
@@ -33,15 +33,21 @@ for my $kind (@backends) {
             my $test = TestParentType->new( $kind, tenantless => $tenantless );
             for my $case ( TestParentType->cases ) {
 
-                # These need a tenant, or a row of another one.
-                next if $tenantless && ( $case->{point} eq 'D' || $case->{id} =~ /\Ac-(?:note-of-tenant-8|shared-8|shared-per-tenant-8|no-tenant-column)/ );
+                # These need a tenant, or a row of another one. Without one a value that is
+                # not known is left out of the comparison: t/parent_type_choice.t.
+                next if $tenantless && ( $case->{point} =~ /\A[DU]\z/ || $case->{id} =~ /\A(?:c-(?:note-of-tenant-8|shared-8|shared-per-tenant-8|no-tenant-column)|b-customer1-type-left-out|b-two-conditions-(?:weight-left-out|vendor)|f-expression)/ );
                 for my $way ( @{ $case->{write}{ways} // ['alone'] } ) {
                     my $want = $case->{expect} eq 'refused' ? 'refused' : unavailable( $test, $case, $way ) // $case->{expect};
                     my $got  = $test->attempt( $case, $way );
                     $got = 'refused' if $want eq 'refused' && $got =~ /\A[a-z_]+\z/ && $got ne 'stored';
                     $got = 'invalid_domain' if $got eq 'foreign_key_tenant_scope_undeclared';
+
+                    # A domain is refused before the database is asked for what it lacks.
+                    $want = 'invalid_domain' if "$got $case->{expect}" eq 'invalid_domain invalid_domain';
                     is $got, $want, "$case->{id}, $way";
                     ok $test->unchanged, 'and nothing is stored' if $got ne 'stored';
+                    is_deeply $test->note( $case->{note} ), $case->{note}, 'as the note says'
+                      if $case->{note} && $got eq 'stored';
                 }
             }
             $test->drop;

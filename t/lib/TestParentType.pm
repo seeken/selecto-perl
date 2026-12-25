@@ -185,9 +185,28 @@ sub _values {
     $set = { %$set, tenant_id => 7 } if $self->tenantless && $operation ne 'update';
     return { map {
         my $value = $set->{$_};
-        ( $_ => ref($value) eq 'HASH' ? Selecto::Write::Expression->coalesce(
-            map { ref($_) eq 'HASH' ? Selecto::Write::Expression->field( $_->{field} ) : $_ } @{ $value->{args} } ) : $value )
+        ( $_ => ref($value) eq 'HASH' ? _expression($value) : $value )
     } keys %$set };
+}
+
+sub _expression {
+    my ($value) = @_;
+    my ( $kind, @args ) = ( $value->{expression}, @{ $value->{args} } );
+    return Selecto::Write::Expression->field( $args[0]{field} ) if $kind eq 'field';
+    return Selecto::Write::Expression->$kind(
+        map { ref($_) eq 'HASH' ? Selecto::Write::Expression->field( $_->{field} ) : $_ } @args );
+}
+
+# The stored values of the fields that a case tells of one note: the last one, where a
+# case does not name it.
+sub note {
+    my ( $self, $expected ) = @_;
+    my @fields = sort grep { $_ ne 'id' } keys %$expected;
+    my $sql    = 'SELECT id, ' . join( ', ', @fields ) . ' FROM ' . table('notes');
+    my $row    = $self->{dbh}->selectrow_hashref(
+        exists $expected->{id} ? "$sql WHERE id = $expected->{id}" : "$sql ORDER BY id DESC LIMIT 1" )
+      or return {};
+    return { map { ( $_ => $row->{$_} ) } @fields, exists $expected->{id} ? 'id' : () };
 }
 
 # Runs a case one way: "stored" or the code of the refusal.
@@ -202,7 +221,8 @@ sub attempt {
         local $@;
         eval { $write->{kind} eq 'alone' ? $self->alone($case) : $self->below( $case, $way ); 1 } ? 'stored'
           : blessed($@) && $@->isa('Selecto::Error')
-          ? ( $@->code eq 'invalid_domain' && ( $@->details->{code} // '' ) ne 'foreign_key_tenant_scope_undeclared' ? 'invalid_domain: ' . $@->message : $@->code )
+          ? ( $@->code eq 'invalid_domain' && ( $@->details->{code} // '' ) !~ /\Aforeign_key_(?:tenant_scope_undeclared|condition_unknown)\z/
+            && $@->message !~ /must be given as a value/ ? 'invalid_domain: ' . $@->message : $@->code )
           : "died: $@";
     };
     $self->{before} = $before;
