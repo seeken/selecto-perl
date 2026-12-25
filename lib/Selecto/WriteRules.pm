@@ -247,6 +247,9 @@ sub rows {
     # caller filter.
     local $engine->adapter->{_selecto_trusted_predicates} = $options{trusted}
       if ref( $options{trusted} ) eq 'ARRAY';
+
+    # MySQL and MariaDB lock what is read here until the write is done.
+    local $engine->adapter->{_selecto_candidate_read} = 1;
     my $result = $engine->all($query);
     _pending('candidate provider did not establish a complete bounded snapshot')
       if exists( $result->{complete} ) && !$result->{complete};

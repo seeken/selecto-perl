@@ -264,6 +264,7 @@ t/mutation_expression.t
 t/host_identity_paths_live.t
 t/enforced_query_rows.t
 t/stored_child_limits.t
+t/stored_rules.t
 t/host_limit_exact.t
 t/host_persisted_rules.t
 t/host_scope_identity_live.t

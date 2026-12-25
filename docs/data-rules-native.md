@@ -199,6 +199,14 @@ stored rules still needs a protected branch provider and remains unsupported.
 The conservative relation locks are not a throughput claim or proof for
 arbitrary external mutations, callbacks, storage forms or concurrency schedules.
 
+## MySQL, MariaDB and DuckDB candidates
+
+A rule that reads a field which an update or a delete does not name is judged on the
+stored row, read in the transaction of the write. MySQL and MariaDB read it with
+`FOR UPDATE`, so no other connection can change it before the write is done. An insert
+must give each field that its candidate rules read, also as null: the database may have
+a default for it, and the write is refused with `required_data_rule_pending` otherwise.
+
 ### Shared-case parity boundaries
 
 Authored outcome messages apply only to failed predicates. Evaluation errors

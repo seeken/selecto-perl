@@ -4485,6 +4485,11 @@ sub execute_query {
     $self->_assert_connection_usable;
     local $self->{_selecto_operation} = 1;
     my $hand = Selecto::SQL::_hand_built($statement);
+
+    # The data rules judge this row for the write that follows. Without a lock another
+    # connection could change it in between.
+    $statement = $statement->derive( sql => $statement->sql . ' FOR UPDATE' )
+      if $self->{_selecto_candidate_read} && !$hand && !$self->dbh->{AutoCommit};
     local $self->{_selecto_host_text} = $hand;
     my $state = $hand ? $self->_hand_built_session : $self->_require_session;
     local $self->{_selecto_export_scalars} = $options{export_scalars} ? 1 : 0;

@@ -4,6 +4,17 @@ Revision history for Selecto
     - The preview of a write on SQLite has logical_params, as on MySQL and
       MariaDB, where a tenant or host limit binds a value twice: each value once.
       sql and params are as before.
+    - Security: on MySQL and MariaDB the row that a data rule reads is locked until
+      the write is done. Before, another connection could change it between the
+      check and the write, so that the stored row broke the rule.
+
+          # quantity > 0 holds while note is 'open'; the row is 'closed'
+          A: update {quantity => -1}   # the rule reads 'closed' and passes
+          B: update {note => 'open'}   # before: done at once, leaving -1/open
+                                       # after:  waits for A
+
+      B then waits, and one of two writers can get database_lock_timeout or
+      database_deadlock_detected. Reads take no lock.
 
     - Security, BREAKING: an upsert follows the data rules that name insert or
       update, beside those that name upsert or no operation. It skipped them, and
