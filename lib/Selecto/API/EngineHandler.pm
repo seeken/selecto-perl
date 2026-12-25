@@ -434,7 +434,7 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     # only located and checked.
     my $anchored = $nested_deltas && !keys %$assignments;
     if ( $operation ne 'delete' && !$anchored ) {
-        my $write_scope = $domain->_write_tenant_scope_view;
+        my $write_scope = $domain->_write_limit_scope;
         my $trusted_tenant = defined($engine->scope->{tenant})
             ? ($domain->tenant_field // ($write_scope ? $write_scope->{field} : undef)) : undef;
         my $field_specs =
@@ -2418,6 +2418,27 @@ sub _describe_aggregate_version ( $self, $api ) {
       unless grep { ( $_ // '' ) eq 'aggregate_version' } @$hidden;
 }
 
+# The operators that the column's "comparators" (or "operators") list for a caller's
+# filter. What is not a list of names names none; host code is free.
+my %COMPARATOR = ( neq => 'ne', is_not_null => 'not_null' );
+
+sub _admit_comparator ( $domain, $field, $operator ) {
+    my $columns = ( ( $domain->_contract_view // {} )->{source} // {} )->{columns} // {};
+    my $column  = $columns->{$field};
+    return unless ref($column) eq 'HASH';
+    for my $key ( grep { defined $column->{$_} } qw(comparators operators) ) {
+        my $listed = $column->{$key};
+        next
+          if ref($listed) eq 'ARRAY'
+          && grep { defined && !ref && ( $COMPARATOR{$_} // $_ ) eq ( $COMPARATOR{$operator} // $operator ) }
+          @$listed;
+        Selecto::Error->throw( 'invalid_field',
+            'Filter operator is unavailable for this field.',
+            { field => $field, operator => $operator } );
+    }
+    return;
+}
+
 sub _write_filters ( $self, $domain, $filters ) {
     Selecto::Error->throw( 'invalid_api_write', 'filters must be an array' )
       unless ref($filters) eq 'ARRAY';
@@ -2439,6 +2460,7 @@ sub _write_filters ( $self, $domain, $filters ) {
           unless $self->{_host_fields};
         my $operator =
           lc _write_required_string( $filter->{op}, 'write filter operator' );
+        _admit_comparator( $domain, $field, $operator );
         my $operand = Selecto::Expression->field($field);
         if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
             push @expressions,

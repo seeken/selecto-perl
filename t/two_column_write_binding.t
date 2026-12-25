@@ -20,7 +20,7 @@ use Selecto::Write ();
 # site 7 row and missed tenant 7's own rows, and a graph child tenanted on
 # site_id was bound site_id = 7. Now every write binds tenant_id = 7 and
 # site_id is never bound to the engine value: it is pinned only by a host
-# trusted-scope or required predicate.
+# trusted-scope or required predicate. An update or delete without a site is refused.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
@@ -164,17 +164,27 @@ for my $backend (@backends) {
         };
         my $updated = [[1, 7, 70, 'a', 99], [2, 8, 7, 'b', 20], [3, 7, 71, 'c', 99]];
 
-        $accepted->('an update', sub { $engine->()->execute_write($bulk_update->()) }, $updated);
-        $accepted->('a delete', sub { $engine->()->execute_write($bulk_delete->()) }, [[2, 8, 7, 'b', 20]]);
-        $accepted->('an API update', sub { $api_write->($engine->(), {operation => 'update', assignments => {total => 99},
+        # The host names every site, that of tenant 8 too, so the tenant alone keeps its row out.
+        my @sites = (host => [['site_id', 'in', [7, 70, 71]]]);
+        $refused->('an update without a site', 'missing_tenant_scope', sub { $engine->()->execute_write($bulk_update->()) });
+        $refused->('a delete without a site', 'missing_tenant_scope', sub { $engine->()->execute_write($bulk_delete->()) });
+        $refused->('an API update without a site', 'missing_tenant_scope', sub { $api_write->($engine->(), {operation => 'update',
+            assignments => {total => 99}, filters => [{field => 'total', op => 'gt', value => 0}], expected_count => 2}) });
+        $refused->('a graph root update without a site', 'missing_tenant_scope', sub { $engine->()->execute_graph($graph->($root_update->(1))) });
+        $refused->('a site that the caller names', 'missing_tenant_scope', sub { $engine->()->execute_write($bulk_update->(
+            predicate => $E->eq('site_id', 70))) });
+
+        $accepted->('an update', sub { $engine->(@sites)->execute_write($bulk_update->()) }, $updated);
+        $accepted->('a delete', sub { $engine->(@sites)->execute_write($bulk_delete->()) }, [[2, 8, 7, 'b', 20]]);
+        $accepted->('an API update', sub { $api_write->($engine->(@sites), {operation => 'update', assignments => {total => 99},
             filters => [{field => 'total', op => 'gt', value => 0}], expected_count => 2}) }, $updated);
-        $accepted->('a graph root update of its own row', sub { $engine->()->execute_graph($graph->($root_update->(1))) },
+        $accepted->('a graph root update of its own row', sub { $engine->(@sites)->execute_graph($graph->($root_update->(1))) },
             [[1, 7, 70, 'a', 5], @$original[1, 2]]);
-        $refused->('an update of tenant 8\'s site 7 row', 'cardinality_mismatch', sub { $engine->()->execute_write($root_update->(2)) });
+        $refused->('an update of tenant 8\'s site 7 row', 'cardinality_mismatch', sub { $engine->(@sites)->execute_write($root_update->(2)) });
         $refused->('an API update of tenant 8\'s site 7 row', 'cardinality_mismatch', sub {
-            $api_write->($engine->(), {operation => 'update', assignments => {total => 0}, filters => [{field => 'id', op => 'eq', value => 2}]}) });
+            $api_write->($engine->(@sites), {operation => 'update', assignments => {total => 0}, filters => [{field => 'id', op => 'eq', value => 2}]}) });
         $refused->('a graph root update of tenant 8\'s site 7 row', 'cardinality_mismatch', sub {
-            $engine->()->execute_graph($graph->($root_update->(2))) });
+            $engine->(@sites)->execute_graph($graph->($root_update->(2))) });
         $refused->('a required tenant_id = 8', 'tenant_mismatch', sub {
             $engine->(required => $E->eq('tenant_id', 8))->execute_write($bulk_update->()) });
         $refused->('a host tenant_id = 8', 'tenant_mismatch', sub {
@@ -183,7 +193,7 @@ for my $backend (@backends) {
             $original);
         $accepted->('a host site_id IN (70, 71) pin', sub { $engine->(host => [['site_id', 'in', [70, 71]]])->execute_write($bulk_update->()) },
             $updated);
-        $accepted->('a caller site_id = 7 filter', sub { $engine->()->execute_write($bulk_update->(
+        $accepted->('a caller site_id = 7 filter', sub { $engine->(@sites)->execute_write($bulk_update->(
             predicate => $E->eq('site_id', 7))) }, $original);
 
         $refused->('an insert for tenant 8', 'tenant_mismatch', sub { $engine->()->execute_write($command->(operation => 'insert',
@@ -192,11 +202,14 @@ for my $backend (@backends) {
             operation => 'insert', assignments => {id => 4, site_id => 70, code => 'x', total => 1})) },
             [@$original, [4, 7, 70, 'x', 1]]);
 
-        # The SQL a preview shows binds tenant_id, never site_id, to 7.
+        # The SQL a preview shows binds tenant_id to 7, and site_id to what the host names.
         $reset->();
-        my $preview = $engine->()->preview_write($root_update->(1));
+        is(code_of(sub { $engine->()->preview_write($root_update->(1)) }), 'missing_tenant_scope', 'a preview without a site is refused');
+        my $preview = $engine->(host => [['site_id', 70]])->preview_write($root_update->(1));
         like($preview->{sql}, qr/tenant_id"? = (?:\?|\$\d)/, 'a preview binds tenant_id');
-        unlike($preview->{sql}, qr/site_id/, 'and never site_id');
+        like($preview->{sql}, qr/site_id/, 'and limits site_id');
+        is(scalar(grep { defined && $_ eq '7' } @{$preview->{params}}), 1, 'the tenant is bound once, so never to site_id');
+        ok(scalar(grep { defined && $_ eq '70' } @{$preview->{params}}), 'site_id is bound to the site of the host');
 
         # A graph child tenanted on site_id is never given site_id = 7.
         $accepted->('a site_id child at a pinned site', sub { $engine->(host => [['site_id', 70]])->execute_graph($graph->(

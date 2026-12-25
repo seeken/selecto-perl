@@ -41,6 +41,7 @@ lib/Selecto/Domain.pm
 lib/Selecto/Domain/Projection.pm
 t/api_query_boolean_columns.t
 t/association_named_like_the_root.t
+t/declared_write_limits.t
 t/recursive_source_tenant.t
 t/api_spa_review.t
 t/api_write_scope_without_tenant_field.t
@@ -55,6 +56,8 @@ t/write_nested_schema_v2.t
 t/domain_writes_shared.t
 t/engine_write_admission_memo.t
 t/execute_query_recording_handle.t
+t/fixtures/declared_limit_cases.json
+t/fixtures/declared_write_limits.json
 t/fixtures/domain_projection.json
 t/fixtures/write_safety/cases.v1.json
 t/fixtures/write_safety/shared.v1.json
@@ -145,6 +148,7 @@ lib/Selecto/Write.pm
 lib/Selecto/Write/Authorization.pm
 lib/Selecto/Write/ConflictTarget.pm
 lib/Selecto/Write/Expression.pm
+lib/Selecto/Write/Limits.pm
 lib/Selecto/Write/Scope.pm
 LICENSE
 Makefile.PL

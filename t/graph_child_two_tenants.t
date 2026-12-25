@@ -167,6 +167,8 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                         # and declares none is refused; an owned set is limited on it.
                         # A root without a tenant column takes no write of an engine with a tenant.
                         $sets = undef unless @$root;
+                        # So is a root with both that is given no value for the second.
+                        $sets = undef if @$root == 2 && ( $column // '' ) ne $root->[1];
                         my $refused = !$sets || @$root == 2 && @$child == 1;
                         $sets = { %$sets, $column => \@values } if $refused && $sets && $limit;
                         my %held;
@@ -288,7 +290,8 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             $fill->( undef, 5 );
             my $code = code_of( sub {
                 $engine->execute_graph( Selecto::Write::Graph->new(
-                    nodes      => [ { id => 'root', command => command( 'roots', 'update', { val => 1 }, 1 ) } ],
+                    nodes      => [ { id => 'root', command => command( 'roots', 'update', { val => 1 }, 1,
+                        $filters ? $E->in( 's', [ 5, 6 ] ) : undef ) } ],
                     owned_sets => [ { parent => 'root', relationship => 'lines', nodes => [], delete_missing => 1 } ]
                 ) );
             } );

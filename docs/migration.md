@@ -90,6 +90,44 @@ a normalizer changes a field of the conflict target, or a field outside
 second would check a value that a stored row never gets. Normalize such a field with
 an `input` rule, which runs before the lookup.
 
+## Writes keep what the domain declares
+
+A write did not read each of these limits. Now it holds, or the write is refused before any
+statement. Queries, and which domains load, are as before.
+
+| Declared | Before | Now |
+| --- | --- | --- |
+| `writes.operations.<op>.fields` | any field that `writes.fields` grants was stored | a field that the list leaves out is `write_field_not_writable`, in an action `action_field_not_writable` |
+| `write => {updatable => false}` or `insertable` on a column | `Selecto::API::EngineHandler` stored it when `writes.fields` granted it | `write_field_not_writable` |
+| `writes.scopes` alone | not read: a write needed no tenant | its tenant limits writes as that of `writes.scope` does (`missing_tenant_scope`) |
+| `writes.scope` and `writes.scopes` that differ | `scopes` was not read | every write is `conflicting_write_scope` |
+| a second tenant column (a site) in `writes.scope.tenant.field` | an update or delete without a site changed the rows of every site of the tenant | `missing_tenant_scope` |
+| a foreign key whose `source` is a key of the context | a value of the caller was stored when the host gave none | `foreign_key_source_mismatch` |
+| `where` on a foreign key | not checked | a value for that key is `invalid_domain` |
+| `create`, `update` or `delete` in the `write` map of a relationship, beside `allowed_ops` | either one granted the operation | both must |
+| `write.max_mutations` | counted for `delta` only | counted for every nested write |
+| `max_rows` of a relationship | read by collection rules only | see below |
+| `comparators` or `operators` of a column | published writes filtered by any operator | another operator is `invalid_field` |
+| `cardinality` of an operation | not read | `invalid_domain`: the key is `expected_cardinality` |
+
+- An upsert needs a field in its own list and in that of `insert`, and what it updates in that
+  of `update`. An empty list names no field. The tenant and what the host fills need no place.
+- The host names the site with `eq` or `in`, in the required predicate of the domain or in the
+  `required_filters` of the write context:
+
+  ```perl
+  $engine = $engine->with_tenant(7)
+    ->with_write_context( { required_filters => [ [ site_id => 70 ] ] } );
+  ```
+- `max_rows` counts all rows of a parent. A new parent, or a full set that deletes missing rows,
+  may have that many. A nested write that adds rows to a stored parent in another way is
+  refused with `invalid_graph`, as the stored rows are not counted.
+- `max_mutations` counts the rows that a write names. Rows that a full set removes by leaving
+  them out are not counted.
+- Of `writes.scopes` only `tenant` is read. Say `shared` and `may_leave` in `writes.scope`.
+- A new row of a relationship no longer needs a value for a `required` foreign key that its
+  parent fills.
+
 ## Writes leave shared rows alone
 
 A write changes the rows of the domain's root and of the tables that the root owns. What

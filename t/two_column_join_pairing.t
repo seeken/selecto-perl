@@ -129,12 +129,14 @@ for my $backend (@backends) {
 
         # Writes bind tenant_id too: the engine value means
         # tenant_id on writes as on reads, never site_id.
+        my $sites = $root->with_write_context({required_filters => [['site_id', 'in', [5, 6, 7]]]});
         my $assign = sub {
-            my ($id) = @_;
-            return code_of(sub { $root->execute_write(Selecto::Write::Command->new(operation => 'update',
+            my ($id, $engine) = @_;
+            return code_of(sub { ($engine // $sites)->execute_write(Selecto::Write::Command->new(operation => 'update',
                 relation => $t{orders}, assignments => {account_id => 1},
                 predicate => Selecto::Expression->eq('id', $id), expected_count => 1)) });
         };
+        is($assign->(1, $root), 'missing_tenant_scope', 'a write without a site is refused');
         is($assign->(1), 'ok', 'a write binds tenant_id to the engine tenant');
         is($assign->(4), 'cardinality_mismatch', 'and never reaches tenant 8\'s row whose site_id is the engine value');
         is($assign->(3), 'cardinality_mismatch', 'nor tenant 8\'s row at a site tenant 7 also uses');

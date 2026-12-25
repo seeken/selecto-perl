@@ -1,6 +1,19 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: limits that a domain declares and that a write did not
+      read now hold, or the write is refused. Reads and loading are as before.
+      writes.operations.<op>.fields: any granted field was stored; one that the
+      list leaves out is now write_field_not_writable. "write" on a column with
+      updatable or insertable false: the public API stored it; now
+      write_field_not_writable. writes.scopes: not read; now it limits writes as
+      writes.scope does, and where a domain has both and they differ every write
+      is conflicting_write_scope. A second tenant column, such as a site, in
+      writes.scope.tenant.field: an update or delete without a site changed the
+      rows of every site of the tenant; now missing_tenant_scope, unless a limit
+      of the host names the site. See "Writes keep what the domain declares" in
+      docs/migration.md for all of them, with foreign keys, relationships and
+      the filters of published writes.
     - The preview of a write on SQLite has logical_params, as on MySQL and
       MariaDB, where a tenant or host limit binds a value twice: each value once.
       sql and params are as before.

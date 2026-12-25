@@ -49,6 +49,7 @@ use Selecto::Error            ();
 use Selecto::ConfiguredDomain ();
 use Selecto::DataRules        ();
 use Selecto::Write::Scope     ();
+use Selecto::Write::Limits    ();
 use Selecto::PathAliases      ();
 
 our $DERIVED_TENANT_FAMILY;
@@ -1110,6 +1111,18 @@ sub _parse_canonical {
         ( $nested_domain ? () : ( fields => $domain->fields ) ),
         tenant_field => $source->{tenant_field},
     );
+
+    # Without writes.scope the tenant of writes.scopes limits the writes. Reads and
+    # loading do not know it, so what is wrong with it is told when a write comes.
+    if ( ref( $raw->{writes} ) eq 'HASH' && defined( $raw->{writes}{scopes} )
+        && !defined( $raw->{writes}{scope} ) )
+    {
+        my $limit = eval {
+            { scope => Selecto::Write::Limits->tenant_scope( $raw->{writes},
+                    fields => $domain->fields, tenant_field => $source->{tenant_field} ) };
+        };
+        $domain->{write_limit_scope} = $limit // { fault => $@ };
+    }
     my $may_leave = Selecto::Write::Scope->parse_may_leave(
         $raw->{writes},
         fields        => $domain->fields,
@@ -5678,6 +5691,23 @@ sub write_shared { return $_[0]->{write_shared} // 0; }
 # The loaded write tenant scope itself, uncopied, for library code that only
 # reads it; write_tenant_scope gives callers their own copy.
 sub _write_tenant_scope_view { return $_[0]->{write_tenant_scope}; }
+
+# The tenant scope that writes are held to: that of writes.scope, or of its other
+# spelling writes.scopes, which only limits writes.
+sub _write_limit_scope {
+    my ($self) = @_;
+    return $self->{write_tenant_scope}
+      // ( $self->{write_limit_scope} // {} )->{scope};
+}
+
+# Refuses a write where the two spellings differ, or writes.scopes cannot be read.
+sub _check_write_scopes {
+    my ($self) = @_;
+    Selecto::Write::Limits->refuse_two_scopes( $self->_writes_view );
+    my $fault = ( $self->{write_limit_scope} // {} )->{fault};
+    die $fault if $fault;    ## no critic (RequireCarping)
+    return;
+}
 
 # Each section is deep-copied straight from the contract, rather than from a
 # deep copy of the whole contract; the caller receives the same fresh copy.

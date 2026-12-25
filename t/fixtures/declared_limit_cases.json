@@ -1,0 +1,1300 @@
+{
+  "note": "Each step runs on fresh tables, with the domain as it is and with the values of `limit` set in it (null removes the member); `base` is set both times. `{generated}` in the setup stands for an integer primary key that the database numbers. `refused` is the code with the limit and `without` the code without it; a step that has neither is accepted. The code `*` leaves it open: the fault is the host's. A refused write stores nothing. The engine is bound to tenant 7 unless a step says otherwise. Of a catalogue step, `member` gives a member without and with the limit.",
+  "tables": ["dl_lines", "dl_products", "dl_customers", "dl_orders"],
+  "setup": [
+    "CREATE TABLE dl_orders (id INT NOT NULL PRIMARY KEY, tenant_id INTEGER, site_id INTEGER, customer_id INTEGER, name VARCHAR(20), status VARCHAR(20), amount INTEGER, placed DATE, UNIQUE (tenant_id, id))",
+    "INSERT INTO dl_orders VALUES (1, 7, 70, 1, 'a', 'open', 10, '2026-03-01'), (2, 8, 80, 3, 'b', 'open', 20, '2026-03-02'), (3, 7, 71, 2, 'c', 'open', 30, '2026-03-03')",
+    "CREATE TABLE dl_customers (id INT NOT NULL PRIMARY KEY, tenant_id INTEGER, name VARCHAR(20))",
+    "INSERT INTO dl_customers VALUES (1, 7, 'Ann'), (2, 7, 'Bob'), (3, 8, 'Cid')",
+    "CREATE TABLE dl_products (id INT NOT NULL PRIMARY KEY, name VARCHAR(20))",
+    "INSERT INTO dl_products VALUES (1, 'desk'), (2, 'lamp')",
+    "CREATE TABLE dl_lines (id {generated}, tenant_id INTEGER, order_id INTEGER, product_id INTEGER, quantity INTEGER, note VARCHAR(20), UNIQUE (tenant_id, id))",
+    "INSERT INTO dl_lines VALUES (1, 7, 1, 1, 1, 'x'), (2, 8, 2, 1, 1, 'y')"
+  ],
+  "domain": {
+    "schema_version": 1,
+    "domain_version": "1.0.0",
+    "domain_fingerprint": "sha256:declared-limits",
+    "name": "orders",
+    "source": {
+      "source_table": "dl_orders",
+      "primary_key": "id",
+      "fields": ["id", "tenant_id", "site_id", "customer_id", "name", "status", "amount", "placed"],
+      "columns": {
+        "id": {"type": "integer"},
+        "tenant_id": {"type": "integer"},
+        "site_id": {"type": "integer"},
+        "customer_id": {"type": "integer"},
+        "name": {"type": "string"},
+        "status": {"type": "string"},
+        "amount": {"type": "integer"},
+        "placed": {"type": "date"}
+      },
+      "associations": {"customer": {"queryable": "customers", "owner_key": "customer_id", "related_key": "id", "cardinality": "one"}},
+      "tenant_field": "tenant_id"
+    },
+    "schemas": {
+      "customers": {
+        "source_table": "dl_customers",
+        "primary_key": "id",
+        "fields": ["id", "tenant_id", "name"],
+        "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}},
+        "associations": {},
+        "tenant_field": "tenant_id"
+      }
+    },
+    "joins": {"customer": {"type": "left"}},
+    "writes": {
+      "operations": {
+        "insert": {"enabled": true},
+        "update": {"enabled": true, "bulk": true, "expected_cardinality": "many"},
+        "delete": {"enabled": true, "bulk": true, "expected_cardinality": "many"},
+        "upsert": {"enabled": true, "conflict_targets": [["tenant_id", "id"]]}
+      },
+      "fields": {
+        "id": {"insertable": true, "updatable": true},
+        "tenant_id": {"insertable": true, "updatable": true},
+        "site_id": {"insertable": true, "updatable": true},
+        "customer_id": {"insertable": true, "updatable": true},
+        "name": {"insertable": true, "updatable": true},
+        "status": {"insertable": true, "updatable": true},
+        "amount": {"insertable": true, "updatable": true}
+      },
+      "scope": {"tenant": {"field": "tenant_id", "required": true}},
+      "relationships": {
+        "lines": {
+          "writable": true,
+          "ownership": "owned",
+          "cardinality": "many",
+          "strategy": "sync",
+          "allowed_ops": ["insert", "update"],
+          "parent_key": "id",
+          "child_key": "order_id",
+          "identity_fields": ["id"],
+          "domain": {
+            "schema_version": 1,
+            "name": "lines",
+            "source": {
+              "source_table": "dl_lines",
+              "primary_key": "id",
+              "fields": ["id", "tenant_id", "order_id", "product_id", "quantity", "note"],
+              "columns": {
+                "id": {"type": "integer"},
+                "tenant_id": {"type": "integer"},
+                "order_id": {"type": "integer"},
+                "product_id": {"type": "integer"},
+                "quantity": {"type": "integer"},
+                "note": {"type": "string"}
+              },
+              "associations": {"product": {"queryable": "products", "owner_key": "product_id", "related_key": "id", "cardinality": "one"}},
+              "tenant_field": "tenant_id"
+            },
+            "schemas": {
+              "products": {
+                "source_table": "dl_products",
+                "primary_key": "id",
+                "fields": ["id", "name"],
+                "columns": {"id": {"type": "integer"}, "name": {"type": "string"}},
+                "associations": {}
+              }
+            },
+            "joins": {},
+            "writes": {
+              "operations": {"insert": {"enabled": true}, "update": {"enabled": true}},
+              "fields": {
+                "id": {"insertable": true, "updatable": true},
+                "tenant_id": {"insertable": true, "updatable": true},
+                "order_id": {"insertable": true, "updatable": true},
+                "product_id": {"insertable": true, "updatable": true},
+                "quantity": {"insertable": true, "updatable": true},
+                "note": {"insertable": true, "updatable": true}
+              },
+              "constraints": {"foreign_keys": {"product_id": {"references": {"relation": "dl_products", "field": "id", "tenant_field": false}}}},
+              "scope": {"tenant": {"field": "tenant_id", "required": true}}
+            }
+          }
+        }
+      }
+    },
+    "actions": {
+      "rename": {
+        "type": "detail_action",
+        "inputs": {"name": {"type": "string", "required": true}},
+        "execution": {"kind": "updato", "operation": "update", "set": {"name": ["input", "name"]}}
+      },
+      "price": {
+        "type": "detail_action",
+        "inputs": {"amount": {"type": "integer", "required": true}},
+        "execution": {"kind": "updato", "operation": "update", "set": {"amount": ["input", "amount"]}}
+      },
+      "create": {
+        "type": "create",
+        "inputs": {"id": {"type": "integer", "required": true}, "amount": {"type": "integer", "required": true}},
+        "execution": {"kind": "updato", "operation": "insert", "set": {"id": ["input", "id"], "tenant_id": 7, "customer_id": 1, "amount": ["input", "amount"]}}
+      },
+      "create_plain": {
+        "type": "create",
+        "inputs": {"id": {"type": "integer", "required": true}},
+        "execution": {"kind": "updato", "operation": "insert", "set": {"id": ["input", "id"], "tenant_id": 7, "name": "n"}}
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "writes.scopes is writes.scope",
+      "base": [{"path": ["writes", "scope"], "value": null}],
+      "limit": [{"path": ["writes", "scopes"], "value": {"tenant": {"field": "tenant_id", "required": true}}}],
+      "steps": [
+        {
+          "name": "update",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+          "refused": "missing_tenant_scope",
+          "tenant": null
+        },
+        {
+          "name": "insert",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "name": "n"}},
+          "refused": "missing_tenant_scope",
+          "tenant": null
+        },
+        {
+          "name": "upsert",
+          "way": "write",
+          "run": {
+            "operation": "upsert",
+            "relation": "dl_orders",
+            "set": {"id": 1, "tenant_id": 7, "name": "X"},
+            "conflict": ["tenant_id", "id"],
+            "update": ["name"]
+          },
+          "refused": "missing_tenant_scope",
+          "tenant": null
+        },
+        {
+          "name": "delete",
+          "way": "write",
+          "run": {"operation": "delete", "relation": "dl_orders", "where": {"id": 3}},
+          "refused": "missing_tenant_scope",
+          "tenant": null
+        },
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [
+            {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+            {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "name": "n"}}
+          ],
+          "refused": "missing_tenant_scope",
+          "tenant": null
+        },
+        {
+          "name": "graph",
+          "way": "graph",
+          "run": {"root": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}}, "lines": []},
+          "refused": "missing_tenant_scope",
+          "tenant": null
+        },
+        {
+          "name": "action",
+          "way": "action",
+          "run": {"action": "rename", "target": 1, "inputs": {"name": "X"}},
+          "refused": "missing_tenant_scope",
+          "tenant": null
+        },
+        {"name": "own row", "way": "write", "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}}},
+        {
+          "name": "published update",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]},
+          "without": "missing_tenant_scope"
+        }
+      ]
+    },
+    {
+      "name": "writes.scopes beside an equal scope",
+      "limit": [{"path": ["writes", "scopes"], "value": {"tenant": {"field": "tenant_id", "required": true}}}],
+      "steps": [
+        {"name": "own row", "way": "write", "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}}},
+        {
+          "name": "published update",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}
+        }
+      ]
+    },
+    {
+      "name": "writes.scopes beside another scope",
+      "limit": [{"path": ["writes", "scopes"], "value": {"tenant": {"field": "site_id", "required": true}}}],
+      "steps": [
+        {
+          "name": "update",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+          "refused": "conflicting_write_scope"
+        },
+        {
+          "name": "insert",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "name": "n"}},
+          "refused": "conflicting_write_scope"
+        },
+        {
+          "name": "upsert",
+          "way": "write",
+          "run": {
+            "operation": "upsert",
+            "relation": "dl_orders",
+            "set": {"id": 1, "tenant_id": 7, "name": "X"},
+            "conflict": ["tenant_id", "id"],
+            "update": ["name"]
+          },
+          "refused": "conflicting_write_scope"
+        },
+        {
+          "name": "delete",
+          "way": "write",
+          "run": {"operation": "delete", "relation": "dl_orders", "where": {"id": 3}},
+          "refused": "conflicting_write_scope"
+        },
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [
+            {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+            {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "name": "n"}}
+          ],
+          "refused": "conflicting_write_scope"
+        },
+        {
+          "name": "graph",
+          "way": "graph",
+          "run": {"root": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}}, "lines": []},
+          "refused": "conflicting_write_scope"
+        },
+        {"name": "action", "way": "action", "run": {"action": "rename", "target": 1, "inputs": {"name": "X"}}, "refused": "conflicting_write_scope"},
+        {
+          "name": "published update",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]},
+          "refused": "*"
+        },
+        {"name": "read", "way": "query", "run": {"select": ["id"], "limit": 5}}
+      ]
+    },
+    {
+      "name": "writes.scopes of a site",
+      "base": [{"path": ["writes", "scope"], "value": null}],
+      "limit": [{"path": ["writes", "scopes"], "value": {"tenant": {"field": "site_id", "required": true}}}],
+      "steps": [
+        {
+          "name": "insert without a site",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "name": "n"}},
+          "refused": "missing_tenant_scope"
+        },
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [{"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "name": "n"}}],
+          "refused": "missing_tenant_scope"
+        }
+      ]
+    },
+    {
+      "name": "writes.scopes of a child",
+      "limit": [{"path": ["writes", "relationships", "lines", "domain", "writes", "scopes"], "value": {"tenant": {"field": "site_id", "required": true}}}],
+      "steps": [
+        {
+          "name": "graph child",
+          "way": "graph",
+          "run": {
+            "root": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+            "lines": [{"operation": "insert", "relation": "dl_lines", "set": {"id": 9, "tenant_id": 7, "note": "n"}}]
+          },
+          "refused": "conflicting_write_scope"
+        },
+        {
+          "name": "graph root",
+          "way": "graph",
+          "run": {"root": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}}, "lines": []}
+        }
+      ]
+    },
+    {
+      "name": "expected_cardinality exactly 1",
+      "limit": [{"path": ["writes", "operations", "update", "expected_cardinality"], "value": ["exactly", 1]}],
+      "steps": [
+        {
+          "name": "many",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": "many"},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {
+          "name": "two",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": 2},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {"name": "one", "way": "write", "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}, "count": 1}},
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [
+            {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}, "count": 1},
+            {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": 2}
+          ],
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {
+          "name": "published two",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"status": "done"}, "filters": [{"field": "status", "op": "eq", "value": "open"}], "expected_count": 2},
+          "refused": "invalid_api_write"
+        },
+        {"name": "action", "way": "action", "run": {"action": "rename", "target": 1, "inputs": {"name": "X"}}}
+      ]
+    },
+    {
+      "name": "expected_cardinality at_most 1",
+      "limit": [{"path": ["writes", "operations", "update", "expected_cardinality"], "value": ["at_most", 1]}],
+      "steps": [
+        {
+          "name": "many",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": "many"},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {
+          "name": "two",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": 2},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {"name": "one", "way": "write", "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}, "count": 1}},
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [
+            {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}, "count": 1},
+            {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": 2}
+          ],
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {
+          "name": "published two",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"status": "done"}, "filters": [{"field": "status", "op": "eq", "value": "open"}], "expected_count": 2},
+          "refused": "invalid_api_write"
+        },
+        {"name": "action", "way": "action", "run": {"action": "rename", "target": 1, "inputs": {"name": "X"}}}
+      ]
+    },
+    {
+      "name": "expected_cardinality at_least 2",
+      "limit": [{"path": ["writes", "operations", "update", "expected_cardinality"], "value": ["at_least", 2]}],
+      "steps": [
+        {
+          "name": "one",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}, "count": 1},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {
+          "name": "two",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": 2}
+        },
+        {
+          "name": "published two",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"status": "done"}, "filters": [{"field": "status", "op": "eq", "value": "open"}], "expected_count": 2}
+        }
+      ]
+    },
+    {
+      "name": "expected_cardinality between 1 and 2",
+      "limit": [{"path": ["writes", "operations", "update", "expected_cardinality"], "value": ["between", 1, 2]}],
+      "steps": [
+        {"name": "one", "way": "write", "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}, "count": 1}},
+        {
+          "name": "two",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": 2}
+        },
+        {
+          "name": "many",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": "many"},
+          "refused": "expected_cardinality_policy_violation"
+        }
+      ]
+    },
+    {
+      "name": "bulk false",
+      "limit": [{"path": ["writes", "operations", "update"], "value": {"enabled": true, "bulk": false}}],
+      "steps": [
+        {
+          "name": "many",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": "many"},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {
+          "name": "two",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": 2},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {"name": "one", "way": "write", "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}, "count": 1}},
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [{"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": 2}],
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {
+          "name": "graph",
+          "way": "graph",
+          "run": {"root": {"operation": "update", "relation": "dl_orders", "set": {"status": "done"}, "where": {"status": "open"}, "count": "many"}, "lines": []},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {
+          "name": "published two",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"status": "done"}, "filters": [{"field": "status", "op": "eq", "value": "open"}], "expected_count": 2},
+          "refused": "invalid_api_write"
+        },
+        {
+          "name": "published one",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}
+        }
+      ]
+    },
+    {
+      "name": "delete of one row",
+      "limit": [{"path": ["writes", "operations", "delete"], "value": {"enabled": true}}],
+      "steps": [
+        {
+          "name": "many",
+          "way": "write",
+          "run": {"operation": "delete", "relation": "dl_orders", "where": {"status": "open"}, "count": "many"},
+          "refused": "expected_cardinality_policy_violation"
+        },
+        {"name": "one", "way": "write", "run": {"operation": "delete", "relation": "dl_orders", "where": {"id": 3}, "count": 1}}
+      ]
+    },
+    {
+      "name": "update fields",
+      "limit": [{"path": ["writes", "operations", "update", "fields"], "value": ["name"]}],
+      "steps": [
+        {
+          "name": "another field",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"amount": 5}, "where": {"id": 1}},
+          "refused": "write_field_not_writable"
+        },
+        {"name": "a named field", "way": "write", "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}}},
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [
+            {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+            {"operation": "update", "relation": "dl_orders", "set": {"amount": 5}, "where": {"id": 1}}
+          ],
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "graph root",
+          "way": "graph",
+          "run": {"root": {"operation": "update", "relation": "dl_orders", "set": {"amount": 5}, "where": {"id": 1}}, "lines": []},
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "upsert that updates another field",
+          "way": "write",
+          "run": {
+            "operation": "upsert",
+            "relation": "dl_orders",
+            "set": {"id": 1, "tenant_id": 7, "customer_id": 1, "amount": 5},
+            "conflict": ["tenant_id", "id"],
+            "update": ["amount"]
+          },
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "upsert that updates a named field",
+          "way": "write",
+          "run": {
+            "operation": "upsert",
+            "relation": "dl_orders",
+            "set": {"id": 1, "tenant_id": 7, "customer_id": 1, "name": "X", "amount": 5},
+            "conflict": ["tenant_id", "id"],
+            "update": ["name"]
+          }
+        },
+        {"name": "action", "way": "action", "run": {"action": "price", "target": 1, "inputs": {"amount": 5}}, "refused": "action_field_not_writable"},
+        {"name": "action of a named field", "way": "action", "run": {"action": "rename", "target": 1, "inputs": {"name": "X"}}},
+        {
+          "name": "published",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"amount": 5}, "filters": [{"field": "id", "op": "eq", "value": 1}]},
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "published named field",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}
+        },
+        {
+          "name": "insert",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "amount": 5}}
+        }
+      ]
+    },
+    {
+      "name": "insert fields",
+      "limit": [{"path": ["writes", "operations", "insert", "fields"], "value": ["id", "customer_id", "tenant_id", "name"]}],
+      "steps": [
+        {
+          "name": "another field",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "amount": 5}},
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "named fields",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "name": "n"}}
+        },
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [
+            {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "name": "n"}},
+            {"operation": "insert", "relation": "dl_orders", "set": {"id": 10, "tenant_id": 7, "customer_id": 1, "amount": 5}}
+          ],
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "graph root",
+          "way": "graph",
+          "run": {"root": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "amount": 5}}, "lines": []},
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "upsert",
+          "way": "write",
+          "run": {
+            "operation": "upsert",
+            "relation": "dl_orders",
+            "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "name": "n", "amount": 5},
+            "conflict": ["tenant_id", "id"],
+            "update": ["name"]
+          },
+          "refused": "write_field_not_writable"
+        },
+        {"name": "action", "way": "action", "run": {"action": "create", "inputs": {"id": 9, "amount": 5}}, "refused": "action_field_not_writable"},
+        {
+          "name": "published",
+          "way": "api",
+          "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 1, "amount": 5}},
+          "refused": "write_field_not_writable"
+        },
+        {"name": "published named fields", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 1, "name": "n"}}},
+        {"name": "update", "way": "write", "run": {"operation": "update", "relation": "dl_orders", "set": {"amount": 5}, "where": {"id": 1}}}
+      ]
+    },
+    {
+      "name": "upsert fields",
+      "limit": [{"path": ["writes", "operations", "upsert", "fields"], "value": ["id", "tenant_id", "customer_id", "name"]}],
+      "steps": [
+        {
+          "name": "another field",
+          "way": "write",
+          "run": {
+            "operation": "upsert",
+            "relation": "dl_orders",
+            "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "name": "n", "amount": 5},
+            "conflict": ["tenant_id", "id"],
+            "update": ["name"]
+          },
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "named fields",
+          "way": "write",
+          "run": {
+            "operation": "upsert",
+            "relation": "dl_orders",
+            "set": {"id": 9, "tenant_id": 7, "customer_id": 1, "name": "n"},
+            "conflict": ["tenant_id", "id"],
+            "update": ["name"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "no fields",
+      "limit": [{"path": ["writes", "operations", "update", "fields"], "value": []}],
+      "steps": [
+        {
+          "name": "update",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "published",
+          "way": "api",
+          "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]},
+          "refused": "write_field_not_writable"
+        }
+      ]
+    },
+    {
+      "name": "child insert fields",
+      "base": [{"path": ["writes", "relationships", "lines", "max_items"], "value": 5}],
+      "limit": [{"path": ["writes", "relationships", "lines", "domain", "writes", "operations", "insert", "fields"], "value": ["id", "tenant_id", "note"]}],
+      "steps": [
+        {
+          "name": "graph child",
+          "way": "graph",
+          "run": {
+            "root": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+            "lines": [{"operation": "insert", "relation": "dl_lines", "set": {"id": 9, "tenant_id": 7, "quantity": 5}}]
+          },
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "graph child, named fields",
+          "way": "graph",
+          "run": {
+            "root": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+            "lines": [{"operation": "insert", "relation": "dl_lines", "set": {"id": 9, "tenant_id": 7, "note": "n"}}]
+          }
+        },
+        {
+          "name": "published child",
+          "way": "api",
+          "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 1, "lines": [{"quantity": 5}]}},
+          "refused": "write_field_not_writable"
+        },
+        {
+          "name": "published child, named fields",
+          "way": "api",
+          "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 1, "lines": [{"note": "n"}]}}
+        }
+      ]
+    },
+    {
+      "name": "a required reference",
+      "limit": [
+        {
+          "path": ["writes", "constraints", "foreign_keys"],
+          "value": {"customer_id": {"references": {"relation": "dl_customers", "field": "id", "tenant_field": "tenant_id"}, "required": true}}
+        }
+      ],
+      "steps": [
+        {
+          "name": "insert without it",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "name": "n"}},
+          "refused": "missing_foreign_key"
+        },
+        {
+          "name": "insert with it",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1}}
+        },
+        {
+          "name": "insert of another tenant's row",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 3}},
+          "refused": "cardinality_mismatch",
+          "without": "cardinality_mismatch"
+        },
+        {
+          "name": "batch",
+          "way": "batch",
+          "run": [
+            {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "customer_id": 1}},
+            {"operation": "insert", "relation": "dl_orders", "set": {"id": 10, "tenant_id": 7, "name": "n"}}
+          ],
+          "refused": "missing_foreign_key"
+        },
+        {
+          "name": "graph root",
+          "way": "graph",
+          "run": {"root": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "name": "n"}}, "lines": []},
+          "refused": "missing_foreign_key"
+        },
+        {
+          "name": "upsert without it",
+          "way": "write",
+          "run": {
+            "operation": "upsert",
+            "relation": "dl_orders",
+            "set": {"id": 9, "tenant_id": 7, "name": "n"},
+            "conflict": ["tenant_id", "id"],
+            "update": ["name"]
+          },
+          "refused": "missing_foreign_key"
+        },
+        {
+          "name": "update that leaves it",
+          "way": "write",
+          "run": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}}
+        },
+        {"name": "action", "way": "action", "run": {"action": "create_plain", "inputs": {"id": 9}}, "refused": "missing_foreign_key"},
+        {"name": "published", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "name": "n"}}, "refused": "missing_foreign_key"},
+        {"name": "published with it", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 1}}}
+      ]
+    },
+    {
+      "name": "a reference that is not required",
+      "limit": [
+        {
+          "path": ["writes", "constraints", "foreign_keys"],
+          "value": {"customer_id": {"references": {"relation": "dl_customers", "field": "id", "tenant_field": "tenant_id"}, "required": false}}
+        }
+      ],
+      "steps": [
+        {
+          "name": "insert without it",
+          "way": "write",
+          "run": {"operation": "insert", "relation": "dl_orders", "set": {"id": 9, "tenant_id": 7, "name": "n"}}
+        }
+      ]
+    },
+    {
+      "name": "required references of a child",
+      "limit": [
+        {
+          "path": ["writes", "relationships", "lines", "domain", "writes", "constraints", "foreign_keys"],
+          "value": {
+            "product_id": {"references": {"relation": "dl_products", "field": "id", "tenant_field": false}, "required": true},
+            "order_id": {"references": {"relation": "dl_orders", "field": "id", "tenant_field": "tenant_id"}, "required": true}
+          }
+        }
+      ],
+      "steps": [
+        {
+          "name": "graph child without it",
+          "way": "graph",
+          "run": {
+            "root": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+            "lines": [{"operation": "insert", "relation": "dl_lines", "set": {"id": 9, "tenant_id": 7, "note": "n"}}]
+          },
+          "refused": "missing_foreign_key"
+        },
+        {
+          "name": "graph child with it",
+          "way": "graph",
+          "run": {
+            "root": {"operation": "update", "relation": "dl_orders", "set": {"name": "X"}, "where": {"id": 1}},
+            "lines": [{"operation": "insert", "relation": "dl_lines", "set": {"id": 9, "tenant_id": 7, "product_id": 1}}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "selectable false",
+      "limit": [{"path": ["source", "columns", "amount", "selectable"], "value": false}],
+      "steps": [
+        {"name": "api select", "way": "query", "run": {"select": ["id", "amount"], "limit": 5}, "refused": "invalid_field"},
+        {
+          "name": "api group",
+          "way": "query",
+          "run": {"select": ["amount", {"aggregate": "count", "alias": "n"}], "group_by": ["amount"], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api filter", "way": "query", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5}},
+        {"name": "api sum", "way": "query", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "explorer select", "way": "explorer", "run": {"select": ["id", "amount"], "limit": 5}, "refused": "invalid_field"},
+        {
+          "name": "explorer group",
+          "way": "explorer",
+          "run": {"select": ["amount", {"aggregate": "count", "alias": "n"}], "group_by": ["amount"], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "explorer filter", "way": "explorer", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5}},
+        {"name": "explorer sum", "way": "explorer", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "catalogue", "way": "published", "run": "amount", "member": {"selectable": [true, false]}},
+        {"name": "host", "way": "host", "run": {"select": ["id", "amount"]}}
+      ]
+    },
+    {
+      "name": "selectable? false",
+      "limit": [{"path": ["source", "columns", "amount", "selectable?"], "value": false}],
+      "steps": [
+        {"name": "api select", "way": "query", "run": {"select": ["id", "amount"], "limit": 5}, "refused": "invalid_field"},
+        {
+          "name": "api group",
+          "way": "query",
+          "run": {"select": ["amount", {"aggregate": "count", "alias": "n"}], "group_by": ["amount"], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api filter", "way": "query", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5}},
+        {"name": "api sum", "way": "query", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "explorer select", "way": "explorer", "run": {"select": ["id", "amount"], "limit": 5}, "refused": "invalid_field"},
+        {
+          "name": "explorer group",
+          "way": "explorer",
+          "run": {"select": ["amount", {"aggregate": "count", "alias": "n"}], "group_by": ["amount"], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "explorer filter", "way": "explorer", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5}},
+        {"name": "explorer sum", "way": "explorer", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "catalogue", "way": "published", "run": "amount", "member": {"selectable": [true, false]}},
+        {"name": "host", "way": "host", "run": {"select": ["id", "amount"]}}
+      ]
+    },
+    {
+      "name": "detail_selectable false",
+      "limit": [{"path": ["source", "columns", "amount", "detail_selectable"], "value": false}],
+      "steps": [
+        {"name": "api select", "way": "query", "run": {"select": ["id", "amount"], "limit": 5}, "refused": "invalid_field"},
+        {
+          "name": "api group",
+          "way": "query",
+          "run": {"select": ["amount", {"aggregate": "count", "alias": "n"}], "group_by": ["amount"], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api filter", "way": "query", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5}},
+        {"name": "api sum", "way": "query", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "explorer select", "way": "explorer", "run": {"select": ["id", "amount"], "limit": 5}, "refused": "invalid_field"},
+        {
+          "name": "explorer group",
+          "way": "explorer",
+          "run": {"select": ["amount", {"aggregate": "count", "alias": "n"}], "group_by": ["amount"], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "explorer filter", "way": "explorer", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5}},
+        {"name": "explorer sum", "way": "explorer", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "catalogue", "way": "published", "run": "amount", "member": {"selectable": [true, false]}},
+        {"name": "host", "way": "host", "run": {"select": ["id", "amount"]}}
+      ]
+    },
+    {
+      "name": "detail_selectable? false",
+      "limit": [{"path": ["source", "columns", "amount", "detail_selectable?"], "value": false}],
+      "steps": [
+        {"name": "api select", "way": "query", "run": {"select": ["id", "amount"], "limit": 5}, "refused": "invalid_field"},
+        {
+          "name": "api group",
+          "way": "query",
+          "run": {"select": ["amount", {"aggregate": "count", "alias": "n"}], "group_by": ["amount"], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api filter", "way": "query", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5}},
+        {"name": "api sum", "way": "query", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "explorer select", "way": "explorer", "run": {"select": ["id", "amount"], "limit": 5}, "refused": "invalid_field"},
+        {
+          "name": "explorer group",
+          "way": "explorer",
+          "run": {"select": ["amount", {"aggregate": "count", "alias": "n"}], "group_by": ["amount"], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "explorer filter", "way": "explorer", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5}},
+        {"name": "explorer sum", "way": "explorer", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "catalogue", "way": "published", "run": "amount", "member": {"selectable": [true, false]}},
+        {"name": "host", "way": "host", "run": {"select": ["id", "amount"]}}
+      ]
+    },
+    {
+      "name": "detail_selectable false on a joined table",
+      "limit": [{"path": ["schemas", "customers", "columns", "name", "detail_selectable"], "value": false}],
+      "steps": [
+        {"name": "api select", "way": "query", "run": {"select": ["id", "customer.name"], "limit": 5}, "refused": "invalid_field"},
+        {"name": "explorer select", "way": "explorer", "run": {"select": ["id", "customer.name"], "limit": 5}, "refused": "invalid_field"},
+        {"name": "api other field", "way": "query", "run": {"select": ["id", "customer.id"], "limit": 5}},
+        {"name": "catalogue", "way": "published", "run": "customer.name", "member": {"selectable": [true, false]}},
+        {"name": "host", "way": "host", "run": {"select": ["id", "customer.name"]}}
+      ]
+    },
+    {
+      "name": "aggregatable false",
+      "limit": [{"path": ["source", "columns", "amount", "aggregatable"], "value": false}],
+      "steps": [
+        {
+          "name": "api sum",
+          "way": "query",
+          "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "api min",
+          "way": "query",
+          "run": {"select": [{"aggregate": "min", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "api count",
+          "way": "query",
+          "run": {"select": [{"aggregate": "count", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "api count_distinct",
+          "way": "query",
+          "run": {"select": [{"aggregate": "count_distinct", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api rows", "way": "query", "run": {"select": [{"aggregate": "count", "alias": "n"}], "limit": 5}},
+        {
+          "name": "explorer sum",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "explorer min",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "min", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "explorer count",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "count", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "explorer rows", "way": "explorer", "run": {"select": [{"aggregate": "count", "alias": "n"}], "limit": 5}},
+        {"name": "api select", "way": "query", "run": {"select": ["id", "amount"], "limit": 5}},
+        {
+          "name": "catalogue",
+          "way": "published",
+          "run": "amount",
+          "member": {"aggregates": [["count", "count_distinct", "sum", "avg", "min", "max"], []]}
+        },
+        {"name": "host", "way": "host", "run": {"sum": "amount"}}
+      ]
+    },
+    {
+      "name": "aggregatable? false",
+      "limit": [{"path": ["source", "columns", "amount", "aggregatable?"], "value": false}],
+      "steps": [
+        {
+          "name": "api sum",
+          "way": "query",
+          "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "api min",
+          "way": "query",
+          "run": {"select": [{"aggregate": "min", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "api count",
+          "way": "query",
+          "run": {"select": [{"aggregate": "count", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "api count_distinct",
+          "way": "query",
+          "run": {"select": [{"aggregate": "count_distinct", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api rows", "way": "query", "run": {"select": [{"aggregate": "count", "alias": "n"}], "limit": 5}},
+        {
+          "name": "explorer sum",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "explorer min",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "min", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "explorer count",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "count", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "explorer rows", "way": "explorer", "run": {"select": [{"aggregate": "count", "alias": "n"}], "limit": 5}},
+        {"name": "api select", "way": "query", "run": {"select": ["id", "amount"], "limit": 5}},
+        {
+          "name": "catalogue",
+          "way": "published",
+          "run": "amount",
+          "member": {"aggregates": [["count", "count_distinct", "sum", "avg", "min", "max"], []]}
+        },
+        {"name": "host", "way": "host", "run": {"sum": "amount"}}
+      ]
+    },
+    {
+      "name": "aggregate_functions",
+      "limit": [{"path": ["source", "columns", "amount", "aggregate_functions"], "value": ["sum", "count"]}],
+      "steps": [
+        {
+          "name": "api min",
+          "way": "query",
+          "run": {"select": [{"aggregate": "min", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api sum", "way": "query", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {
+          "name": "explorer min",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "min", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "explorer sum", "way": "explorer", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "another field", "way": "query", "run": {"select": [{"aggregate": "min", "field": "id", "alias": "n"}], "limit": 5}},
+        {
+          "name": "catalogue",
+          "way": "published",
+          "run": "amount",
+          "member": {"aggregates": [["count", "count_distinct", "sum", "avg", "min", "max"], ["count", "sum"]]}
+        },
+        {"name": "host", "way": "host", "run": {"sum": "amount"}}
+      ]
+    },
+    {
+      "name": "aggregates",
+      "limit": [{"path": ["source", "columns", "amount", "aggregates"], "value": ["sum", "count"]}],
+      "steps": [
+        {
+          "name": "api min",
+          "way": "query",
+          "run": {"select": [{"aggregate": "min", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api sum", "way": "query", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {
+          "name": "explorer min",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "min", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "explorer sum", "way": "explorer", "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5}},
+        {"name": "another field", "way": "query", "run": {"select": [{"aggregate": "min", "field": "id", "alias": "n"}], "limit": 5}},
+        {
+          "name": "catalogue",
+          "way": "published",
+          "run": "amount",
+          "member": {"aggregates": [["count", "count_distinct", "sum", "avg", "min", "max"], ["count", "sum"]]}
+        },
+        {"name": "host", "way": "host", "run": {"sum": "amount"}}
+      ]
+    },
+    {
+      "name": "no aggregate_functions",
+      "limit": [{"path": ["source", "columns", "amount", "aggregate_functions"], "value": []}],
+      "steps": [
+        {
+          "name": "api sum",
+          "way": "query",
+          "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "explorer sum",
+          "way": "explorer",
+          "run": {"select": [{"aggregate": "sum", "field": "amount", "alias": "n"}], "limit": 5},
+          "refused": "invalid_field"
+        }
+      ]
+    },
+    {
+      "name": "comparators",
+      "limit": [{"path": ["source", "columns", "amount", "comparators"], "value": ["eq", "neq", "is_null"]}],
+      "steps": [
+        {
+          "name": "api gt",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api eq", "way": "query", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "eq", "value": 10}], "limit": 5}},
+        {
+          "name": "api in",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "amount", "op": "in", "value": [10]}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "explorer gt",
+          "way": "explorer",
+          "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5},
+          "refused": "invalid_query"
+        },
+        {"name": "explorer eq", "way": "explorer", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "eq", "value": 10}], "limit": 5}},
+        {"name": "explorer ne", "way": "explorer", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "ne", "value": 10}], "limit": 5}},
+        {
+          "name": "explorer in an any",
+          "way": "explorer",
+          "run": {
+            "select": ["id"],
+            "filters": [{"any": [{"field": "amount", "op": "eq", "value": 10}, {"field": "amount", "op": "lt", "value": 10}]}],
+            "limit": 5
+          },
+          "refused": "invalid_query"
+        },
+        {
+          "name": "published write",
+          "way": "api",
+          "run": {
+            "operation": "update",
+            "assignments": {"name": "X"},
+            "filters": [{"field": "id", "op": "eq", "value": 1}, {"field": "amount", "op": "in", "value": [10]}]
+          },
+          "refused": "invalid_field"
+        },
+        {
+          "name": "published write by eq",
+          "way": "api",
+          "run": {
+            "operation": "update",
+            "assignments": {"name": "X"},
+            "filters": [{"field": "id", "op": "eq", "value": 1}, {"field": "amount", "op": "eq", "value": 10}]
+          }
+        },
+        {"name": "another field", "way": "query", "run": {"select": ["id"], "filters": [{"field": "id", "op": "gt", "value": 1}], "limit": 5}},
+        {
+          "name": "catalogue",
+          "way": "published",
+          "run": "amount",
+          "member": {"operators": [["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "not_in", "is_null", "not_null"], ["eq", "ne", "is_null"]]}
+        },
+        {"name": "host", "way": "host", "run": {"select": ["id"], "above": {"amount": 10}}}
+      ]
+    },
+    {
+      "name": "operators",
+      "limit": [{"path": ["source", "columns", "amount", "operators"], "value": ["eq", "neq", "is_null"]}],
+      "steps": [
+        {
+          "name": "api gt",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api eq", "way": "query", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "eq", "value": 10}], "limit": 5}},
+        {
+          "name": "api in",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "amount", "op": "in", "value": [10]}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "explorer gt",
+          "way": "explorer",
+          "run": {"select": ["id"], "filters": [{"field": "amount", "op": "gt", "value": 10}], "limit": 5},
+          "refused": "invalid_query"
+        },
+        {"name": "explorer eq", "way": "explorer", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "eq", "value": 10}], "limit": 5}},
+        {"name": "explorer ne", "way": "explorer", "run": {"select": ["id"], "filters": [{"field": "amount", "op": "ne", "value": 10}], "limit": 5}},
+        {
+          "name": "explorer in an any",
+          "way": "explorer",
+          "run": {
+            "select": ["id"],
+            "filters": [{"any": [{"field": "amount", "op": "eq", "value": 10}, {"field": "amount", "op": "lt", "value": 10}]}],
+            "limit": 5
+          },
+          "refused": "invalid_query"
+        },
+        {
+          "name": "published write",
+          "way": "api",
+          "run": {
+            "operation": "update",
+            "assignments": {"name": "X"},
+            "filters": [{"field": "id", "op": "eq", "value": 1}, {"field": "amount", "op": "in", "value": [10]}]
+          },
+          "refused": "invalid_field"
+        },
+        {
+          "name": "published write by eq",
+          "way": "api",
+          "run": {
+            "operation": "update",
+            "assignments": {"name": "X"},
+            "filters": [{"field": "id", "op": "eq", "value": 1}, {"field": "amount", "op": "eq", "value": 10}]
+          }
+        },
+        {"name": "another field", "way": "query", "run": {"select": ["id"], "filters": [{"field": "id", "op": "gt", "value": 1}], "limit": 5}},
+        {
+          "name": "catalogue",
+          "way": "published",
+          "run": "amount",
+          "member": {"operators": [["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "not_in", "is_null", "not_null"], ["eq", "ne", "is_null"]]}
+        },
+        {"name": "host", "way": "host", "run": {"select": ["id"], "above": {"amount": 10}}}
+      ]
+    },
+    {
+      "name": "comparators of a joined table",
+      "limit": [{"path": ["schemas", "customers", "columns", "name", "comparators"], "value": ["eq"]}],
+      "steps": [
+        {
+          "name": "api gt",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "customer.name", "op": "gt", "value": "A"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {"name": "api eq", "way": "query", "run": {"select": ["id"], "filters": [{"field": "customer.name", "op": "eq", "value": "Ann"}], "limit": 5}},
+        {
+          "name": "explorer gt",
+          "way": "explorer",
+          "run": {"select": ["id"], "filters": [{"field": "customer.name", "op": "gt", "value": "A"}], "limit": 5},
+          "refused": "invalid_query"
+        }
+      ]
+    },
+    {
+      "name": "a day with the comparators gte",
+      "limit": [{"path": ["source", "columns", "placed", "comparators"], "value": ["gte"]}],
+      "steps": [
+        {
+          "name": "api on",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "placed", "op": "on", "value": "2026-03-01"}], "limit": 5},
+          "refused": "invalid_field"
+        },
+        {
+          "name": "api date_shortcut",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "placed", "op": "date_shortcut", "value": "today"}], "limit": 5},
+          "refused": "invalid_field"
+        }
+      ]
+    },
+    {
+      "name": "a day with the comparators gte and lt",
+      "limit": [{"path": ["source", "columns", "placed", "comparators"], "value": ["gte", "lt"]}],
+      "steps": [
+        {"name": "api on", "way": "query", "run": {"select": ["id"], "filters": [{"field": "placed", "op": "on", "value": "2026-03-01"}], "limit": 5}},
+        {
+          "name": "api date_shortcut",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "placed", "op": "date_shortcut", "value": "today"}], "limit": 5}
+        }
+      ]
+    },
+    {
+      "name": "a day with the comparators between",
+      "limit": [{"path": ["source", "columns", "placed", "comparators"], "value": ["between"]}],
+      "steps": [
+        {"name": "api on", "way": "query", "run": {"select": ["id"], "filters": [{"field": "placed", "op": "on", "value": "2026-03-01"}], "limit": 5}},
+        {
+          "name": "api date_shortcut",
+          "way": "query",
+          "run": {"select": ["id"], "filters": [{"field": "placed", "op": "date_shortcut", "value": "today"}], "limit": 5}
+        }
+      ]
+    }
+  ]
+}

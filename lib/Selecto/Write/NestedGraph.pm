@@ -15,6 +15,7 @@ use Selecto::Domain::QueryContract ();
 use Selecto::OperationBudget       ();
 use Selecto::Write                 ();
 use Selecto::Write::Operation      ();
+use Selecto::Write::Limits         ();
 use Selecto::Limits                ();
 use Selecto::RuleTest              ();
 
@@ -152,19 +153,15 @@ sub _mode {
     return undef;
 }
 
+sub _deletes_missing {
+    my ($spec) = @_;
+    my $write = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : {};
+    return ( $write->{omission} // '' ) eq 'delete_missing' || _true( $spec->{delete_missing} );
+}
+
 sub _allowed {
     my ($spec) = @_;
-    my %allowed;
-    for my $op ( @{ $spec->{allowed_ops} // [] } ) {
-        my $kind = $op eq 'insert' ? 'create' : $op;
-        $allowed{$kind} = 1;
-    }
-    if ( ref( $spec->{write} ) eq 'HASH' ) {
-        $allowed{$_} = 1
-          for grep { _true( $spec->{write}{$_} ) }
-          qw(create update delete reorder link unlink);
-    }
-    return \%allowed;
+    return Selecto::Write::Limits->row_operations( $spec, \&_true );
 }
 
 sub _identity {
@@ -307,10 +304,6 @@ sub _entries {
         _fail( 'invalid_graph', 'nested mutation requires at least one change',
             $path )
           unless @entries;
-        my $max = $write->{max_mutations};
-        _fail( 'invalid_graph', 'nested mutation exceeds its declared bound',
-            $path )
-          if defined($max) && @entries > $max;
     }
     elsif ( $mode eq 'replace_one' ) {
         _fail( 'invalid_graph', 'replace_one requires one object relationship',
@@ -328,6 +321,11 @@ sub _entries {
         @entries =
           ( _entry( $op, @ops ? $payload->{$op} : $payload, $spec, $path ) );
     }
+    Selecto::Write::Limits->check_row_bounds(
+        $spec, \@entries,
+        $parent_type eq 'insert' || $mode eq 'full_set' && _deletes_missing($spec),
+        sub { _fail( 'invalid_graph', $_[0], $path, $_[1] // {} ) }
+    );
     my %seen;
     for my $entry (@entries) {
         my $token = _token( $entry, $fields );

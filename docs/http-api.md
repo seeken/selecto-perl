@@ -58,6 +58,10 @@ writes => {operations => {
 }},
 ```
 
+Where the operation lists `fields`, a request may assign only those
+(`write_field_not_writable`). Where a column lists `comparators` (or `operators`), a filter of
+a write may use only those (`invalid_field`).
+
 ## Domain publication
 
 `GET .../domain` defaults to 403: the complete contract can contain internal

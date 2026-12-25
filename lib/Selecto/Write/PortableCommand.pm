@@ -861,7 +861,7 @@ sub _compile_flat {
     $values->{$tenant_field} = $tenant
       if defined($tenant_field) && ( $type eq 'insert' || $type eq 'upsert' );
     $values = Selecto::Write::Context->materialize( $contract, $values, $type,
-        $context );
+        $context, $GRAPH_BOUND_FIELDS );
     _required( $contract, $values, $context, $type, 0 );
     _assignment_policy( $contract, $values, $type, $tenant_field )
       unless $type eq 'delete';

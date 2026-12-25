@@ -14,6 +14,7 @@ use Scalar::Util          qw(blessed);
 use Hash::Util::FieldHash ();
 use JSON::PP              ();
 use Selecto::Error        ();
+use Selecto::Write::Limits ();
 
 # Hard API ceilings, whatever the domain declares.
 our $MAX_ITEMS         = 100;
@@ -78,7 +79,7 @@ sub _admitted {
     require Selecto::Domain::WriteContract;
     Selecto::Domain::WriteContract->compile($contract);
     my $fields = $domain->fields;
-    my $scope  = $domain->write_tenant_scope;
+    my $scope  = $domain->_write_limit_scope;
     my %root_tenant =
       map { defined($_) ? ( $_ => 1 ) : () } $domain->tenant_field,
       $scope ? $scope->{field} : undef;
@@ -115,12 +116,7 @@ sub _relationship {
     return undef unless ( $spec->{cardinality} // '' ) eq 'many';
 
     # Permissions, as the core reads them (insert means create).
-    my %allowed = map { ( $_ => 1 ) }
-      grep { $write && _true( $write->{$_} ) } qw(create update delete);
-    for my $op ( @{ ref( $spec->{allowed_ops} ) eq 'ARRAY' ? $spec->{allowed_ops} : [] } ) {
-        next if !defined($op) || ref($op);
-        $allowed{ $op eq 'insert' ? 'create' : $op } = 1;
-    }
+    my %allowed = %{ Selecto::Write::Limits->row_operations( $spec, \&_true ) };
 
     # A client identity token and declared modes that are neither a plain list
     # of new rows (insert) nor a delta (update) have no wire form here. The
@@ -189,7 +185,7 @@ sub _relationship {
     # A child tenant scope binds from the trusted context unless its
     # satisfied_by leaves trusted_context out (the default includes it).
     require Selecto::Write::Scope;
-    my $cscope = Selecto::Write::Scope->parse_tenant( $cwrites,
+    my $cscope = Selecto::Write::Limits->tenant_scope( $cwrites,
         tenant_field => $source->{tenant_field} );
     my $scope_field = $cscope ? $cscope->{field} : undef;
     my %tenant = map { _id($_) ? ( "$_" => 1 ) : () } $source->{tenant_field},
@@ -247,7 +243,9 @@ sub _relationship {
             next
               if !_true( $fspec->{$flag} )
               || $operation eq 'update' && _true( $fspec->{immutable} )
-              || Selecto::Write::Policy->forbidden_for( $fspec, $operation );
+              || Selecto::Write::Policy->forbidden_for( $fspec, $operation )
+              || !Selecto::Write::Limits->field_allowed( $cwrites, $columns,
+                $operation, $field );
             $into->{$field} = {
                 type     => lc( $column->{type} // 'string' ),
                 required =>

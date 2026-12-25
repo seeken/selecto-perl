@@ -23,6 +23,7 @@ use Selecto::QueryLibrary           ();
 use Selecto::Write                  ();
 use Selecto::Write::Expression      ();
 use Selecto::Write::Scope           ();
+use Selecto::Write::Limits          ();
 use Selecto::Write::Authorization   ();
 use Selecto::Write::Capabilities    ();
 use Selecto::Write::Policy          ();
@@ -1704,7 +1705,7 @@ sub _prepare_graph {
             fields_known  => 1,
             writes        => $writes,
             relationships => $writes->{relationships},
-            tenant_scope  => $self->{domain}->write_tenant_scope,
+            tenant_scope  => $self->{domain}->_write_limit_scope,
             domain        => $self->{domain},
             rule_input    => $rule_inputs{ $nodes[0]{id} },
             operation     => $nodes[0]{command}->operation,
@@ -1712,7 +1713,7 @@ sub _prepare_graph {
             tenant_held   => $self->_has_tenant_column,
         }
     );
-    my $root_scope = $self->{domain}->write_tenant_scope;
+    my $root_scope = $self->{domain}->_write_limit_scope;
     my $tenants =
       $self->_trusted_tenant_sets( $self->_host_required_predicate );
     my $govern = sub {
@@ -1948,7 +1949,7 @@ sub _govern_owned_sets {
         # from the root's actual RETURNING result during graph execution; this
         # necessary ownership condition survives alongside that later binding.
         # A tenant ownership key instead receives Scope's trusted equality.
-        my $child_scope = $child->write_tenant_scope;
+        my $child_scope = $child->_write_limit_scope;
         # A row that the association leaves out is not in the set.
         my $limits = $self->_association_limits( $parent->{domain},
             $set->{relationship}, $child, $parent_key, $child_key,
@@ -2143,7 +2144,7 @@ sub _staying_conditions {
     my ( $self, $command, $bound, @required ) = @_;
     my %tenant = map { ( $_ => 1 ) } @{
         _root_tenant_fields( $self->{domain}->tenant_field,
-            $self->{domain}->_write_tenant_scope_view )
+            $self->{domain}->_write_limit_scope )
     };
     my ( @staying, @other );
     for my $condition (
@@ -2216,7 +2217,7 @@ sub _require_compiled_tenant {
             $_
         )
       } $domain->tenant_field // @{
-        _root_tenant_fields( undef, $domain->_write_tenant_scope_view )
+        _root_tenant_fields( undef, $domain->_write_limit_scope )
       };
     Selecto::Error->throw(
         'missing_tenant_scope',
@@ -2295,6 +2296,7 @@ sub _governed_write {
     # policy only after that boundary, before normalization or any provider.
     $self->_admit_write_contract;
     $self->_refuse_readonly_source($command);
+    $self->{domain}->_check_write_scopes;
     Selecto::Error->throw(
         'write_relation_mismatch',
         'write relation must be the domain table',
@@ -2505,7 +2507,7 @@ sub _host_required_predicate {
 sub _write_tenant_rules {
     my ($self) = @_;
     my $domain = $self->{domain};
-    my $scope  = $domain->_write_tenant_scope_view;
+    my $scope  = $domain->_write_limit_scope;
     my $field  = $domain->tenant_field;
     my ( %rules, @pinned );
     my $column = $scope ? $scope->{field} : $field;
@@ -2554,7 +2556,7 @@ sub _tenant_fields_metadata {
 sub _write_tenant_columns {
     my ( $self, @extra ) = @_;
     my $domain = $self->{domain};
-    my $scope  = $domain->write_tenant_scope;
+    my $scope  = $domain->_write_limit_scope;
     my %seen;
     return [
         grep { defined($_) && !$seen{$_}++ } $domain->tenant_field,
@@ -2636,7 +2638,7 @@ sub _inherited_conditions {
 sub _apply_write_tenant {
     my ( $self, $command, $required, %details ) = @_;
     my $tenant = $self->{scope}{tenant};
-    my $scope  = $self->{domain}->_write_tenant_scope_view;
+    my $scope  = $self->{domain}->_write_limit_scope;
     my $rules  = $self->_write_tenant_rules;
     my $column = $rules->{bind};
     my @trusted;
@@ -2742,6 +2744,19 @@ sub _pin_write_tenant {
                 { %$assignments, $column => $pins->[0] } );
         }
     }
+
+    # The tenant of the engine says nothing of the site, which the domain requires
+    # too. A host scope on the command alone holds the rows as well as a pin does.
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        "the domain requires a $column, and this write has none: name it with eq"
+          . ' or in in a limit of the host',
+        \%where
+      )
+      if !$pins
+      && $operation =~ /\A(?:update|delete)\z/
+      && !$self->{_graph_root}
+      && !_pin_set( _command_limit($command), $column );
     if ( $pins && ( $operation eq 'update' || $operation eq 'delete' ) ) {
         my $guard =
           @$pins == 1
@@ -2914,13 +2929,13 @@ sub _same_relation_limits {
       map { Selecto::Expression->field_references($_) } @required;
     my %member = map { ( $_ => 1 ) } @{
         _root_tenant_fields( $domain->tenant_field,
-            $domain->_write_tenant_scope_view )
+            $domain->_write_limit_scope )
     };
     my $bound = defined( $self->{scope}{tenant} ) ? $self->_write_tenant_column : undef;
     for my $field (
         @{
             _root_tenant_fields( $host->tenant_field,
-                $host->_write_tenant_scope_view )
+                $host->_write_limit_scope )
         }
       )
     {
@@ -2964,11 +2979,11 @@ sub _other_relation_limits {
     my ( $host, $domain ) = ( $self->{domain}, $engine->{domain} );
     my %tenant = map { ( $_ => 1 ) } @{
         _root_tenant_fields( $host->tenant_field,
-            $host->_write_tenant_scope_view )
+            $host->_write_limit_scope )
     };
     my %member = map { ( $_ => 1 ) } @{
         _root_tenant_fields( $domain->tenant_field,
-            $domain->_write_tenant_scope_view )
+            $domain->_write_limit_scope )
     };
     my $tenant = $self->{scope}{tenant};
     my @limits;
@@ -3042,7 +3057,7 @@ sub _graph_engine {
             host     => $self->_host_required_predicate,
             tenants  => _root_tenant_fields(
                 $self->{domain}->tenant_field,
-                $self->{domain}->write_tenant_scope
+                $self->{domain}->_write_limit_scope
             ),
         };
     };
@@ -3116,7 +3131,7 @@ sub _limit_remedy {
 sub _require_child_tenants {
     my ( $self, $rules, %where ) = @_;
     my $root  = $self->{_graph_root} or return;
-    my $scope = $self->{domain}->_write_tenant_scope_view or return;
+    my $scope = $self->{domain}->_write_limit_scope or return;
     my $bind  = $root->{bind} // '';
     my $bound = $rules->{bind} // '';
     my @columns =
@@ -3146,8 +3161,9 @@ sub _require_child_tenants {
 # type normalization. Other native mutation expressions keep their ordinary
 # meaning; none can supply a context-owned identity.
 sub _materialize_write_context {
-    my ( $self, $command ) = @_;
+    my ( $self, $command, @bound ) = @_;
     my $keys = _declared_foreign_keys( $self->{domain}->_writes_view );
+    my %bound = map { ( $_ => 1 ) } @bound;
     return $command unless keys %$keys;
     my $assignments = $command->assignments;
     my ( %context_keys, %plain );
@@ -3166,6 +3182,7 @@ sub _materialize_write_context {
               )
               if $command->operation =~ /\A(?:insert|upsert)\z/
               && $spec->{required}
+              && !$bound{$field}
               && !exists( $assignments->{$field} );
             next;
         }
@@ -3204,7 +3221,7 @@ sub _check_required_tenant_assignment {
     for my $field (
         @{
             _root_tenant_fields( $domain->tenant_field,
-                $domain->write_tenant_scope )
+                $domain->_write_limit_scope )
         }
       )
     {
@@ -3264,7 +3281,7 @@ sub _require_write_tenant {
     return
       if defined( $self->{scope}{tenant} )
       && defined( $self->_write_tenant_column );
-    my $scope = $domain->write_tenant_scope;
+    my $scope = $domain->_write_limit_scope;
     my $field = $domain->tenant_field // ( $scope ? $scope->{field} : 'tenant_id' );
     return
       if grep { $_->kind eq 'eq' && _is_tenant_comparison( $_, $field ) }
@@ -3304,7 +3321,7 @@ sub _require_tenant_column {
 sub _has_tenant_column {
     my ($self) = @_;
     return defined( $self->{domain}->tenant_field )
-      || $self->{domain}->_write_tenant_scope_view ? 1 : 0;
+      || $self->{domain}->_write_limit_scope ? 1 : 0;
 }
 
 # True if a graph child is held to the engine's tenant: by its own column or, as
@@ -3409,7 +3426,7 @@ sub _confine_child_tenants {
     my $fields = $child->fields;
     my $roots  = _root_tenant_fields(
         $self->{domain}->tenant_field,
-        $self->{domain}->write_tenant_scope
+        $self->{domain}->_write_limit_scope
     );
     my %columns =
       ref($sets) eq 'HASH'
@@ -3510,7 +3527,7 @@ sub _stored_child_conditions {
     my ( $self, $child_engine, %where ) = @_;
     my $child   = $child_engine->{domain};
     my $tenants = $self->_trusted_tenant_sets( $self->_graph_required_predicate );
-    if ( my $scope = $child->write_tenant_scope ) {
+    if ( my $scope = $child->_write_limit_scope ) {
         if ( defined $self->{scope}{tenant} ) {
             $child_engine->_require_child_tenants(
                 $child_engine->_write_tenant_rules, %where );
@@ -3585,7 +3602,7 @@ sub _renamed_field {
 sub _trusted_tenant_sets {
     my ( $self, $required ) = @_;
     my $tenants = $self->_trusted_write_tenants($required);
-    my $scope   = $self->{domain}->_write_tenant_scope_view;
+    my $scope   = $self->{domain}->_write_limit_scope;
     my $field   = $self->{domain}->tenant_field;
     return $tenants
       unless $scope && defined($field) && $scope->{field} ne $field;
@@ -3640,7 +3657,7 @@ sub _reference_limit {
     my $domain = $self->{domain};
     $root //= $domain;
     my $tenant_field = $root->tenant_field
-      // _root_tenant_fields( undef, $root->write_tenant_scope )->[0];
+      // _root_tenant_fields( undef, $root->_write_limit_scope )->[0];
     return sub {
         my ( $set, $column, $pair, $authored ) = @_;
         return $set unless defined $predicate;
@@ -3695,7 +3712,7 @@ sub _build_domain_references {
     my $schemas =
       ref( $contract->{schemas} ) eq 'HASH' ? $contract->{schemas} : {};
     my $associations = $domain->associations;
-    my $scope        = $domain->write_tenant_scope;
+    my $scope        = $domain->_write_limit_scope;
     return _with_parent_choices( {
         table        => $domain->table,
         primary_key  => $domain->primary_key,
@@ -3938,6 +3955,14 @@ sub _schema_tenancy {
     ];
 }
 
+sub _null_value {
+    my ($value) = @_;
+    return 1 unless defined $value;
+    return ref($value) eq 'Selecto::Write::Expression'
+      && $value->kind eq 'literal'
+      && !defined $value->arguments->[0] ? 1 : 0;
+}
+
 # TW-05: on a write with trusted tenants, every assigned reference to tenant
 # data gets a guard: the adapter writes only when the referenced row exists
 # in one of those tenants, inside the same statement, so another tenant's
@@ -3984,6 +4009,8 @@ sub _foreign_key_guards {
         );
         my $spec   = $foreign_keys->{$field};
         my $target = ref($spec) eq 'HASH' ? $spec->{references} : undef;
+        Selecto::Write::Limits->refuse_conditional_reference( $field, $spec, %details )
+          if $sources->{$field} || !_null_value( $assignments->{$field} );
         Selecto::Error->throw(
             'invalid_domain',
             'foreign key references must name a relation and field',
@@ -5648,7 +5675,7 @@ sub _scopes_tenant_field {
     # Public write authority is explicit (TB007): the engine tenant authorizes a
     # public write only when the domain declares writes.scope.tenant (a schema 2
     # tenant always does). The write binder still confines every write to it.
-    my $scope  = $self->{domain}->write_tenant_scope;
+    my $scope  = $self->{domain}->_write_limit_scope;
     my $column = $self->_write_tenant_column;
     return
          $scope
@@ -5738,6 +5765,7 @@ sub _validate_write_command {
     return $self->_validate_command_against_contract(
         $command,
         fields              => _field_types( $self->{domain} ),
+        columns             => ( ( $self->{domain}->_contract_view // {} )->{source} // {} )->{columns},
         writes              => _checked_writes( $self->{domain}->_writes_view ),
         values_foreign_keys => $self->{domain}->_values_foreign_keys_view,
         allowed_ops         => undef,
@@ -5809,6 +5837,7 @@ sub _validate_command_against_contract {
             "operation $operation is not enabled by the write contract",
         ) unless ref($op_spec) eq 'HASH' && $op_spec->{enabled};
     }
+    Selecto::Write::Limits->refuse_other_cardinality( $writes, $operation );
     my $domain_fields = $context{fields};
     my $permission    = $operation eq 'insert'
       || $operation eq 'upsert' ? 'insertable' : 'updatable';
@@ -5860,7 +5889,11 @@ sub _validate_command_against_contract {
                 'write_field_not_writable',
                 "field is not writable per the $label write contract",
                 { field => $field },
-            ) unless ref($spec) eq 'HASH' && $spec->{$permission};
+              )
+              unless ref($spec) eq 'HASH'
+              && $spec->{$permission}
+              && Selecto::Write::Limits->field_allowed( $writes,
+                $context{columns}, $operation, $field );
         }
         for my $field ( _mutation_reference_fields( $assignments ) ) {
             Selecto::Error->throw(
@@ -5937,7 +5970,11 @@ sub _validate_command_against_contract {
                 'write_field_not_writable',
                 "upsert cannot update this field per the $label write contract",
                 { field => "$field" },
-            ) unless ref($spec) eq 'HASH' && $spec->{updatable};
+              )
+              unless ref($spec) eq 'HASH'
+              && $spec->{updatable}
+              && Selecto::Write::Limits->field_allowed( $writes,
+                $context{columns}, 'update', "$field" );
         }
     }
     return $self;
@@ -6056,7 +6093,7 @@ sub _validate_graph_node {
                 fields_known  => 1,
                 writes        => $writes,
                 relationships => $writes->{relationships},
-                tenant_scope  => $self->{domain}->write_tenant_scope,
+                tenant_scope  => $self->{domain}->_write_limit_scope,
                 domain        => $self->{domain},
                 operation     => $command->operation,
                 tenant_held   => $self->_has_tenant_column
@@ -6172,6 +6209,7 @@ sub _validate_graph_node {
     $nested_engine->_refuse_readonly_source( $command,
         graph_node => $node->{id} );
     $nested_engine->_validate_adapter_write_domain;
+    $nested_domain->_check_write_scopes;
     require Selecto::Write::HostFields;
     my $host_fields = $nested_domain->_writes_view->{host_bound_fields} // {};
     Selecto::Error->throw( 'host_bound_field',
@@ -6184,7 +6222,10 @@ sub _validate_graph_node {
         $nested_domain->_writes_view,
         $nested_engine->write_context
     );
-    $command = $nested_engine->_materialize_write_context($command);
+
+    # The parent fills the fields that bind a row to it.
+    $command = $nested_engine->_materialize_write_context( $command,
+        map { $_->{field} } @$bindings );
     $command = $command->with_assignments(
         $nested_domain->normalize_write_assignments( $command->assignments ) );
     $command = $nested_engine->_filters_as_read($command);
@@ -6262,6 +6303,7 @@ sub _validate_graph_node {
             ? ( fields => \%nested_fields )
             : ( fields => undef )
         ),
+        columns       => ( $edge->{contract}{source} // {} )->{columns},
         writes        => $edge->{writes},
         bound_fields => [map { $_->{field} } @$bindings],
         allowed_ops   => $edge->{allowed_ops},
@@ -6323,7 +6365,7 @@ sub _validate_graph_node {
                 grep { exists $edge->{fields}{$_} } @{
                     _root_tenant_fields(
                         $self->{domain}->tenant_field,
-                        $self->{domain}->write_tenant_scope
+                        $self->{domain}->_write_limit_scope
                     )
                 }
             ),
@@ -6590,7 +6632,7 @@ sub _relationship_context {
     my $nested_writes = _checked_writes( $nested->{writes} );
     my $fields_known  = ref( $nested->{source} ) eq 'HASH'
       && ref( $nested->{source}{fields} ) eq 'ARRAY';
-    my $tenant_scope = Selecto::Write::Scope->parse_tenant(
+    my $tenant_scope = Selecto::Write::Limits->tenant_scope(
         $nested->{writes},
         (
             $fields_known
@@ -6726,11 +6768,9 @@ sub _relationship_policy {
       unless $ownership =~
       /\A(?:composition|shared_association|join_association)\z/
       && ( $spec->{cardinality} // '' ) =~ /\A(?:one|many)\z/;
-    my %semantic = map { $_ => _relationship_flag( $write->{$_} ) }
+    my $granted = Selecto::Write::Limits->row_operations( $spec, \&_relationship_flag );
+    my %semantic = map { $_ => $granted->{$_} // 0 }
       qw(create update delete reorder link unlink);
-    $semantic{create} ||= $legacy{insert} // 0;
-    $semantic{update} ||= $legacy{update} // 0;
-    $semantic{delete} ||= $legacy{delete} // 0;
     my $shared = $ownership ne 'composition';
     Selecto::Error->throw( 'invalid_domain',
         'relationship ownership cannot grant this mutation mode' )
@@ -6763,7 +6803,7 @@ sub _relationship_policy {
         $physical{delete} = 1
           if $semantic{delete}
           && ( !%modes || $modes{delta} || $modes{replace_one} );
-        $physical{upsert} = 1 if $legacy{upsert};
+        $physical{upsert} = 1 if $granted->{upsert};
     }
     my $delete_missing = ( $write->{omission} // '' ) eq 'delete_missing'
       || _relationship_flag( $spec->{delete_missing} );
@@ -7520,7 +7560,9 @@ pin for a graph child); a set they leave empty is C<tenant_mismatch>. The
 value must be a literal inside the pin (C<tenant_mismatch>). An insert
 omitting C<site_id> is assigned the pin when exactly one site is pinned,
 and refused otherwise. Updates and deletes of a graph child match only
-rows inside a pin. Writes that do not set C<site_id> are unaffected.
+rows inside a pin. An update or delete that names no site, also of a graph
+root, is refused with C<missing_tenant_scope> unless a pin or the scope of the
+command limits it to one or more sites.
 
 Reads of a domain with a C<tenant_field> are always restricted to the
 engine's tenant. Domains that rely on a required predicate as their tenant

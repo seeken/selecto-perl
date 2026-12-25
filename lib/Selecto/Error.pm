@@ -62,6 +62,7 @@ BEGIN {
       conflict
       conflict_target_not_declared
       conflicting_trusted_tenant_context
+      conflicting_write_scope
       count_unavailable
       db_context_mismatch
       db_context_refused

@@ -1,0 +1,566 @@
+{
+  "note": "Each step runs on fresh tables, with the domain as it is and with the values of `limit` set in it (null removes the member); `base` is set both times. `refused` is the code with the limit and `without` the code without it; a step that has neither is accepted, and `*` leaves the code open. A refused write stores nothing. The engine is bound to tenant 7 unless a step says otherwise. `context` holds values of the host, `site` the site that the host requires, `only` names the one runtime that takes the step, and `refused_on_load` those that refuse the domain with the limit. `{generated}` stands for an integer primary key that the database numbers from 100. `stored` gives a value of the new row without and with the limit.",
+  "tables": [
+    "dw_lines",
+    "dw_products",
+    "dw_customers",
+    "dw_orders"
+  ],
+  "setup": [
+    "CREATE TABLE dw_orders (id INT NOT NULL PRIMARY KEY, tenant_id INTEGER, site_id INTEGER, customer_id INTEGER, name VARCHAR(20), status VARCHAR(20), amount INTEGER, placed DATE, UNIQUE (tenant_id, id))",
+    "INSERT INTO dw_orders VALUES (1, 7, 70, 1, 'a', 'open', 10, '2026-03-01'), (2, 8, 80, 3, 'b', 'open', 20, '2026-03-02'), (3, 7, 71, 2, 'c', 'open', 30, '2026-03-03')",
+    "CREATE TABLE dw_customers (id INT NOT NULL PRIMARY KEY, tenant_id INTEGER, name VARCHAR(20), active BOOLEAN)",
+    "INSERT INTO dw_customers VALUES (1, 7, 'Ann', TRUE), (2, 7, 'Bob', FALSE), (3, 8, 'Cid', TRUE)",
+    "CREATE TABLE dw_products (id INT NOT NULL PRIMARY KEY, name VARCHAR(20))",
+    "INSERT INTO dw_products VALUES (1, 'desk'), (2, 'lamp')",
+    "CREATE TABLE dw_lines (id {generated}, tenant_id INTEGER, order_id INTEGER, product_id INTEGER, quantity INTEGER, note VARCHAR(20), UNIQUE (tenant_id, id))",
+    "INSERT INTO dw_lines VALUES (1, 7, 1, 1, 1, 'x'), (2, 8, 2, 1, 1, 'y'), (4, 7, 1, 2, 1, 'z')"
+  ],
+  "domain": {
+    "schema_version": 1,
+    "domain_version": "1.0.0",
+    "domain_fingerprint": "sha256:declared-write-limits",
+    "name": "orders",
+    "source": {
+      "source_table": "dw_orders",
+      "primary_key": "id",
+      "fields": [
+        "id",
+        "tenant_id",
+        "site_id",
+        "customer_id",
+        "name",
+        "status",
+        "amount",
+        "placed"
+      ],
+      "columns": {
+        "id": {
+          "type": "integer"
+        },
+        "tenant_id": {
+          "type": "integer"
+        },
+        "site_id": {
+          "type": "integer"
+        },
+        "customer_id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "integer"
+        },
+        "placed": {
+          "type": "date"
+        }
+      },
+      "associations": {
+        "customer": {
+          "queryable": "customers",
+          "owner_key": "customer_id",
+          "related_key": "id",
+          "cardinality": "one"
+        }
+      },
+      "tenant_field": "tenant_id"
+    },
+    "schemas": {
+      "customers": {
+        "source_table": "dw_customers",
+        "primary_key": "id",
+        "fields": [
+          "id",
+          "tenant_id",
+          "name",
+          "active"
+        ],
+        "columns": {
+          "id": {
+            "type": "integer"
+          },
+          "tenant_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "associations": {},
+        "tenant_field": "tenant_id"
+      }
+    },
+    "joins": {
+      "customer": {
+        "type": "left"
+      }
+    },
+    "writes": {
+      "operations": {
+        "insert": {
+          "enabled": true
+        },
+        "update": {
+          "enabled": true,
+          "bulk": true,
+          "expected_cardinality": "many"
+        },
+        "delete": {
+          "enabled": true,
+          "bulk": true,
+          "expected_cardinality": "many"
+        },
+        "upsert": {
+          "enabled": true,
+          "conflict_targets": [
+            [
+              "tenant_id",
+              "id"
+            ]
+          ]
+        }
+      },
+      "fields": {
+        "id": {
+          "insertable": true,
+          "updatable": true
+        },
+        "tenant_id": {
+          "insertable": true,
+          "updatable": true
+        },
+        "site_id": {
+          "insertable": true,
+          "updatable": true
+        },
+        "customer_id": {
+          "insertable": true,
+          "updatable": true
+        },
+        "name": {
+          "insertable": true,
+          "updatable": true
+        },
+        "status": {
+          "insertable": true,
+          "updatable": true
+        },
+        "amount": {
+          "insertable": true,
+          "updatable": true
+        }
+      },
+      "scope": {
+        "tenant": {
+          "field": "tenant_id",
+          "required": true
+        }
+      },
+      "relationships": {
+        "lines": {
+          "writable": true,
+          "ownership": "owned",
+          "cardinality": "many",
+          "allowed_ops": [
+            "insert",
+            "update",
+            "delete"
+          ],
+          "parent_key": "id",
+          "child_key": "order_id",
+          "identity_fields": [
+            "id"
+          ],
+          "domain": {
+            "schema_version": 1,
+            "name": "lines",
+            "source": {
+              "source_table": "dw_lines",
+              "primary_key": "id",
+              "fields": [
+                "id",
+                "tenant_id",
+                "order_id",
+                "product_id",
+                "quantity",
+                "note"
+              ],
+              "columns": {
+                "id": {
+                  "type": "integer"
+                },
+                "tenant_id": {
+                  "type": "integer"
+                },
+                "order_id": {
+                  "type": "integer"
+                },
+                "product_id": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "associations": {
+                "product": {
+                  "queryable": "products",
+                  "owner_key": "product_id",
+                  "related_key": "id",
+                  "cardinality": "one"
+                }
+              },
+              "tenant_field": "tenant_id"
+            },
+            "schemas": {
+              "products": {
+                "source_table": "dw_products",
+                "primary_key": "id",
+                "fields": [
+                  "id",
+                  "name"
+                ],
+                "columns": {
+                  "id": {
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "associations": {}
+              }
+            },
+            "joins": {},
+            "writes": {
+              "operations": {
+                "insert": {
+                  "enabled": true
+                },
+                "update": {
+                  "enabled": true
+                },
+                "delete": {
+                  "enabled": true
+                }
+              },
+              "fields": {
+                "id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "tenant_id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "order_id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "product_id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "quantity": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "note": {
+                  "insertable": true,
+                  "updatable": true
+                }
+              },
+              "constraints": {
+                "foreign_keys": {
+                  "product_id": {
+                    "references": {
+                      "relation": "dw_products",
+                      "field": "id",
+                      "tenant_field": false
+                    },
+                    "source": "input"
+                  }
+                }
+              },
+              "scope": {
+                "tenant": {
+                  "field": "tenant_id",
+                  "required": true
+                }
+              }
+            },
+            "domain_version": "1.0.0",
+            "domain_fingerprint": "sha256:declared-write-limits-lines"
+          },
+          "max_items": 5
+        }
+      }
+    }
+  },
+  "cases": [
+    {"name": "writes.scopes is writes.scope", "base": [{"path": ["writes", "scope"], "value": null}], "limit": [{"path": ["writes", "scopes"], "value": {"tenant": {"field": "tenant_id", "required": true}}}], "steps": [
+      {"name": "update", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "refused": "missing_tenant_scope", "tenant": null},
+      {"name": "insert", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "tenant_id": 8, "name": "n"}}, "refused": "missing_tenant_scope", "tenant": null},
+      {"name": "delete", "way": "write", "run": {"operation": "delete", "where": {"id": 3}}, "refused": "missing_tenant_scope", "tenant": null},
+      {"name": "upsert", "way": "write", "run": {"operation": "upsert", "set": {"id": 1, "tenant_id": 7, "name": "X"}, "conflict": ["tenant_id", "id"], "update": ["name"]}, "refused": "missing_tenant_scope", "tenant": null, "only": "perl"},
+      {"name": "own row", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}}
+    ]},
+    {"name": "writes.scope names a site", "base": [{"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}], "limit": [{"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}], "steps": [
+      {"name": "insert without a site", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1, "name": "n"}}, "refused": "missing_tenant_scope"},
+      {"name": "update without a site", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "refused": "missing_tenant_scope"},
+      {"name": "update of a site that the caller names", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1, "site_id": 70}}, "refused": "missing_tenant_scope"},
+      {"name": "delete without a site", "way": "write", "run": {"operation": "delete", "where": {"id": 3}}, "refused": "missing_tenant_scope"},
+      {"name": "upsert without a site", "way": "write", "run": {"operation": "upsert", "set": {"id": 1, "customer_id": 1, "name": "X"}, "conflict": ["tenant_id", "id"], "update": ["name"]}, "refused": "*"},
+      {"name": "update of the host's site without a tenant", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "refused": "missing_tenant_scope", "tenant": null, "without": "missing_tenant_scope", "site": 70},
+      {"name": "update in the host's site", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "site": 70},
+      {"name": "insert in the host's site", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1, "site_id": 70}}, "site": 70},
+      {"name": "delete in the host's site", "way": "write", "run": {"operation": "delete", "where": {"id": 1}}, "site": 70},
+      {"name": "update of another site", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 3}}, "unchanged": true, "site": 70},
+      {"name": "published update without a site", "way": "api", "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "missing_tenant_scope"},
+      {"name": "published delete without a site", "way": "api", "run": {"operation": "delete", "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "missing_tenant_scope"},
+      {"name": "published update in the host's site", "way": "api", "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "site": 70}
+    ]},
+    {"name": "writes.scopes names a site", "base": [{"path": ["writes", "scope"], "value": null}, {"path": ["writes", "scopes"], "value": {"tenant": {"field": "tenant_id", "required": true}}}], "limit": [{"path": ["writes", "scopes"], "value": {"tenant": {"field": "site_id", "required": true}}}], "steps": [
+      {"name": "insert without a site", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1, "name": "n"}}, "refused": "missing_tenant_scope"},
+      {"name": "update without a site", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "refused": "missing_tenant_scope"},
+      {"name": "update of a site that the caller names", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1, "site_id": 70}}, "refused": "missing_tenant_scope"},
+      {"name": "delete without a site", "way": "write", "run": {"operation": "delete", "where": {"id": 3}}, "refused": "missing_tenant_scope"},
+      {"name": "upsert without a site", "way": "write", "run": {"operation": "upsert", "set": {"id": 1, "customer_id": 1, "name": "X"}, "conflict": ["tenant_id", "id"], "update": ["name"]}, "refused": "*"},
+      {"name": "update of the host's site without a tenant", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "refused": "missing_tenant_scope", "tenant": null, "without": "missing_tenant_scope", "site": 70},
+      {"name": "update in the host's site", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "site": 70},
+      {"name": "insert in the host's site", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1, "site_id": 70}}, "site": 70},
+      {"name": "delete in the host's site", "way": "write", "run": {"operation": "delete", "where": {"id": 1}}, "site": 70},
+      {"name": "update of another site", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 3}}, "unchanged": true, "site": 70},
+      {"name": "published update without a site", "way": "api", "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "missing_tenant_scope"},
+      {"name": "published delete without a site", "way": "api", "run": {"operation": "delete", "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "missing_tenant_scope"},
+      {"name": "published update in the host's site", "way": "api", "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "site": 70}
+    ]},
+    {"name": "a reference from the host's context, as a list", "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": ["context", "customer_id"], "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id"}}}}], "refused_on_load": ["elixir"], "steps": [
+      {"name": "insert of the caller's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 2}}, "refused": "foreign_key_source_mismatch"},
+      {"name": "insert of another value than the host's", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 2}}, "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
+      {"name": "upsert of the caller's value", "way": "write", "run": {"operation": "upsert", "set": {"id": 9, "customer_id": 2, "name": "n"}, "conflict": ["tenant_id", "id"], "update": ["name"]}, "refused": "foreign_key_source_mismatch"},
+      {"name": "update to the caller's value", "way": "write", "run": {"operation": "update", "set": {"customer_id": 2}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch"},
+      {"name": "update to NULL without the host's value", "way": "write", "run": {"operation": "update", "set": {"customer_id": null}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch"},
+      {"name": "insert of the host's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "context": {"customer_id": 1}, "stored": {"customer_id": [null, 1]}},
+      {"name": "insert of the same value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1}}, "context": {"customer_id": 1}},
+      {"name": "published insert of the caller's value", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 2}}, "refused": "foreign_key_source_mismatch"},
+      {"name": "published update to the caller's value", "way": "api", "run": {"operation": "update", "assignments": {"customer_id": 2}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "foreign_key_source_mismatch"}
+    ]},
+    {"name": "a reference from the host's context, as an object", "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": {"kind": "context", "key": "customer_id"}, "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id"}}}}], "steps": [
+      {"name": "insert of the caller's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 2}}, "refused": "foreign_key_source_mismatch"},
+      {"name": "insert of another value than the host's", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 2}}, "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
+      {"name": "upsert of the caller's value", "way": "write", "run": {"operation": "upsert", "set": {"id": 9, "customer_id": 2, "name": "n"}, "conflict": ["tenant_id", "id"], "update": ["name"]}, "refused": "foreign_key_source_mismatch"},
+      {"name": "update to the caller's value", "way": "write", "run": {"operation": "update", "set": {"customer_id": 2}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch"},
+      {"name": "update to NULL without the host's value", "way": "write", "run": {"operation": "update", "set": {"customer_id": null}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch"},
+      {"name": "insert of the host's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "context": {"customer_id": 1}, "stored": {"customer_id": [null, 1]}},
+      {"name": "insert of the same value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1}}, "context": {"customer_id": 1}},
+      {"name": "published insert of the caller's value", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 2}}, "refused": "foreign_key_source_mismatch"},
+      {"name": "published update to the caller's value", "way": "api", "run": {"operation": "update", "assignments": {"customer_id": 2}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "foreign_key_source_mismatch"}
+    ]},
+    {"name": "an unreadable list of fields", "limit": [{"path": ["writes", "operations", "update", "fields"], "value": "name"}], "refused_on_load": ["elixir"], "steps": [
+      {"name": "update", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "refused": "*"},
+      {"name": "published update", "way": "api", "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "write_field_not_writable"}
+    ]},
+    {"name": "insert fields of a child", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "omission": "unchanged"}}], "limit": [{"path": ["writes", "relationships", "lines", "domain", "writes", "operations", "insert", "fields"], "value": ["id", "note"]}], "steps": [
+      {"name": "another field", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"quantity": 5}]}}, "refused": "write_field_not_writable"},
+      {"name": "named fields", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published child, another field", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"quantity": 5}]}}, "refused": "write_field_not_writable"},
+      {"name": "published child, named fields", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published child added by an update", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"quantity": 5}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "write_field_not_writable", "only": "perl"},
+      {"name": "child added by an update", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"quantity": 5}]}}, "where": {"id": 1}}, "refused": "write_field_not_writable", "only": "elixir"}
+    ]},
+    {"name": "update fields of a child", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "omission": "unchanged"}}], "limit": [{"path": ["writes", "relationships", "lines", "domain", "writes", "operations", "update", "fields"], "value": ["note"]}], "steps": [
+      {"name": "published another field of a child", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "quantity": 5}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "write_field_not_writable", "only": "perl"},
+      {"name": "another field of a child", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "quantity": 5}]}}, "where": {"id": 1}}, "refused": "write_field_not_writable", "only": "elixir"},
+      {"name": "published a named field of a child", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "a named field of a child", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"}
+    ]},
+    {"name": "a column that is not updatable", "limit": [{"path": ["source", "columns", "amount", "write"], "value": {"updatable": false}}], "refused_on_load": ["elixir"], "steps": [
+      {"name": "update", "way": "write", "run": {"operation": "update", "set": {"amount": 5}, "where": {"id": 1}}, "refused": "*"},
+      {"name": "published update", "way": "api", "run": {"operation": "update", "assignments": {"amount": 5}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "write_field_not_writable"},
+      {"name": "published insert", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 1, "amount": 5}}}
+    ]},
+    {"name": "a column that is not insertable", "limit": [{"path": ["source", "columns", "amount", "write"], "value": {"insertable": false}}], "refused_on_load": ["elixir"], "steps": [
+      {"name": "insert", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1, "amount": 5}}, "refused": "*"},
+      {"name": "published insert", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 1, "amount": 5}}, "refused": "write_field_not_writable"},
+      {"name": "published update", "way": "api", "run": {"operation": "update", "assignments": {"amount": 5}, "filters": [{"field": "id", "op": "eq", "value": 1}]}}
+    ]},
+    {"name": "write.create false beside allowed_ops", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}], "limit": [{"path": ["writes", "relationships", "lines", "write", "create"], "value": false}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "*"},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "*"},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "write.create false", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}, {"path": ["writes", "relationships", "lines", "allowed_ops"], "value": null}], "limit": [{"path": ["writes", "relationships", "lines", "write", "create"], "value": false}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "*"},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "*"},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "allowed_ops without create", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}], "limit": [{"path": ["writes", "relationships", "lines", "allowed_ops"], "value": ["update", "delete"]}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "*"},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "*"},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "write.update false beside allowed_ops", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}], "limit": [{"path": ["writes", "relationships", "lines", "write", "update"], "value": false}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "write.update false", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}, {"path": ["writes", "relationships", "lines", "allowed_ops"], "value": null}], "limit": [{"path": ["writes", "relationships", "lines", "write", "update"], "value": false}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "allowed_ops without update", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}], "limit": [{"path": ["writes", "relationships", "lines", "allowed_ops"], "value": ["insert", "delete"]}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "write.delete false beside allowed_ops", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}], "limit": [{"path": ["writes", "relationships", "lines", "write", "delete"], "value": false}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "write.delete false", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}, {"path": ["writes", "relationships", "lines", "allowed_ops"], "value": null}], "limit": [{"path": ["writes", "relationships", "lines", "write", "delete"], "value": false}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "allowed_ops without delete", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}], "limit": [{"path": ["writes", "relationships", "lines", "allowed_ops"], "value": ["insert", "update"]}], "steps": [
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "published add a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "add a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published change a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "change a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"},
+      {"name": "published remove a line", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl", "refused": "*"},
+      {"name": "remove a line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "only": "elixir", "refused": "*"},
+      {"name": "published a line of another tenant", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl", "without": "*"},
+      {"name": "a line of another tenant", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 2, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir", "without": "*"}
+    ]},
+    {"name": "write.max_mutations", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}], "limit": [{"path": ["writes", "relationships", "lines", "write", "max_mutations"], "value": 2}], "steps": [
+      {"name": "insert with 3 lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "refused": "*"},
+      {"name": "insert with 2 lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}]}}},
+      {"name": "published insert with 3 lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "refused": "*"},
+      {"name": "published insert with 2 lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}]}}},
+      {"name": "published 3 lines added", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl"},
+      {"name": "3 lines added", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir"},
+      {"name": "published 2 lines added", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}, {"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "only": "perl"},
+      {"name": "2 lines added", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}, {"note": "n"}]}}, "where": {"id": 1}}, "only": "elixir"}
+    ]},
+    {"name": "max_rows of a relationship", "limit": [{"path": ["writes", "relationships", "lines", "max_rows"], "value": 2}], "steps": [
+      {"name": "insert with 3 lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "refused": "*"},
+      {"name": "insert with 2 lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}]}}},
+      {"name": "published insert with 3 lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "refused": "*"},
+      {"name": "published insert with 2 lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}]}}}
+    ]},
+    {"name": "max_rows of a relationship with a write map", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "create": true, "update": true, "delete": true, "omission": "unchanged", "max_items": 5, "max_mutations": 5}}], "limit": [{"path": ["writes", "relationships", "lines", "max_rows"], "value": 2}], "steps": [
+      {"name": "insert with 3 lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "refused": "*"},
+      {"name": "insert with 2 lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}]}}},
+      {"name": "published insert with 3 lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "refused": "*"},
+      {"name": "published insert with 2 lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}, {"note": "n"}]}}},
+      {"name": "published 3 lines added", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl"},
+      {"name": "3 lines added", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}, {"note": "n"}, {"note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir"},
+      {"name": "published 2 lines added", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}, {"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl"},
+      {"name": "2 lines added", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}, {"note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir"}
+    ]},
+    {"name": "a required reference from the host's context", "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": {"kind": "context", "key": "customer_id"}, "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id"}, "required": true}}}], "steps": [
+      {"name": "the host has no value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "refused": "missing_foreign_key_context"},
+      {"name": "the host's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "context": {"customer_id": 1}}
+    ]},
+    {"name": "a required reference of a child", "limit": [{"path": ["writes", "relationships", "lines", "domain", "writes", "constraints", "foreign_keys"], "value": {"product_id": {"source": "input", "references": {"relation": "dw_products", "field": "id", "tenant_field": false}, "required": true}, "order_id": {"source": "input", "references": {"relation": "dw_orders", "field": "id", "tenant_field": "tenant_id"}, "required": true}}}], "steps": [
+      {"name": "line without it", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "missing_foreign_key"},
+      {"name": "line with it", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"product_id": 1}]}}},
+      {"name": "published line without it", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "missing_foreign_key"}
+    ]},
+    {"name": "where beside references", "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": "input", "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id"}, "where": {"active": true}}}}], "steps": [
+      {"name": "insert of a customer that is not active", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 2}}, "refused": "*"},
+      {"name": "update to that customer", "way": "write", "run": {"operation": "update", "set": {"customer_id": 2}, "where": {"id": 1}}, "refused": "*"},
+      {"name": "insert without a customer", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}},
+      {"name": "update of another field", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}},
+      {"name": "published insert of a customer that is not active", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 2}}, "refused": "*"}
+    ]},
+    {"name": "where in references", "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": "input", "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id", "where": {"active": true}}}}}], "steps": [
+      {"name": "insert of a customer that is not active", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 2}}, "refused": "*"},
+      {"name": "update to that customer", "way": "write", "run": {"operation": "update", "set": {"customer_id": 2}, "where": {"id": 1}}, "refused": "*"},
+      {"name": "insert without a customer", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}},
+      {"name": "update of another field", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}},
+      {"name": "published insert of a customer that is not active", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 2}}, "refused": "*"}
+    ]},
+    {"name": "an unreadable list of comparators", "limit": [{"path": ["source", "columns", "amount", "comparators"], "value": "eq"}], "steps": [
+      {"name": "published update by eq", "way": "api", "run": {"operation": "update", "assignments": {"name": "X"}, "filters": [{"field": "id", "op": "eq", "value": 1}, {"field": "amount", "op": "eq", "value": 10}]}, "refused": "invalid_field"}
+    ]},
+    {"name": "cardinality of an operation", "limit": [{"path": ["writes", "operations", "update", "cardinality"], "value": ["exactly", 1]}], "steps": [
+      {"name": "many", "way": "write", "run": {"operation": "update", "set": {"status": "done"}, "where": {"status": "open"}, "count": "many"}, "refused": "*"},
+      {"name": "one", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}, "refused": "*"},
+      {"name": "published two", "way": "api", "run": {"operation": "update", "assignments": {"status": "done"}, "filters": [{"field": "status", "op": "eq", "value": "open"}], "expected_count": 2}, "refused": "*"},
+      {"name": "insert", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1}}}
+    ]}
+  ]
+}

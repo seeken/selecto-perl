@@ -685,7 +685,8 @@ The engine's rules for each operation:
 =item *
 
 Only root fields granted in C<writes.fields> (C<insertable>,
-C<updatable>) can be assigned (C<write_field_not_writable>).
+C<updatable>) can be assigned (C<write_field_not_writable>). A C<fields> list of the
+operation, or C<write> on the column, can take a grant away.
 
 =item *
 

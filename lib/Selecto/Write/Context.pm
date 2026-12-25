@@ -222,7 +222,10 @@ sub _source {
 }
 
 sub materialize {
-    my ( $class, $contract, $values, $operation, $context ) = @_;
+    my ( $class, $contract, $values, $operation, $context, $bound ) = @_;
+
+    # The fields that the parent of a nested row fills are not left out.
+    my %bound = map { ( "$_" => 1 ) } @{ $bound // [] };
     my $input = _copy(
         {
             contract  => $contract,
@@ -254,6 +257,7 @@ sub materialize {
               )
               if ( $operation eq 'insert' || $operation eq 'upsert' )
               && _true( $spec->{required} )
+              && !$bound{$field}
               && !exists( $values->{$field} );
             next;
         }
@@ -271,7 +275,7 @@ sub materialize {
                 'foreign_key_source_mismatch',
                 'foreign-key value must match trusted context',
                 { field => $field, context_key => $key }
-            ) if $operation eq 'update' && defined( $values->{$field} );
+            ) if exists $values->{$field};
             next;
         }
         my $value = $context->{$key};

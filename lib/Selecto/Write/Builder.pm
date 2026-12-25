@@ -274,13 +274,14 @@ sub _command {
     my $engine = $s->{engine};
     $engine->_validate_adapter_write_domain;
     $engine->_ensure_write_context;
+    $engine->domain->_check_write_scopes;
     if ( defined $s->{edge} ) {
         return Selecto::Write::Editable->bound_command( $s->{row}, $s->{edge},
             $s->{type}, $s->{assignments},
             { returning => $s->{returning} // [] } );
     }
     my $domain = $engine->domain;
-    my $scope  = $domain->write_tenant_scope;
+    my $scope  = $domain->_write_limit_scope;
     if ( defined( $domain->tenant_field )
         && ( !$scope || $scope->{field} ne $domain->tenant_field ) )
     {

@@ -16,6 +16,7 @@ use Selecto::OperationBudget       ();
 use Selecto::QueryEnforcement      ();
 use Selecto::Write::ConflictTarget ();
 use Selecto::Write::Expression     ();
+use Selecto::Write::Limits         ();
 use Selecto::WriteRules            ();
 use Selecto::DataRules             ();
 use Selecto::ExactMath             ();
@@ -1247,7 +1248,11 @@ sub _validate_changes {
             'action_field_not_writable',
             'action changes an undeclared write field',
             { field => $field }
-        ) unless ref($field_spec) eq 'HASH' && $field_spec->{$permission};
+          )
+          unless ref($field_spec) eq 'HASH'
+          && $field_spec->{$permission}
+          && Selecto::Write::Limits->lists_field( $writes->{operations},
+            $operation, $field );
     }
 }
 

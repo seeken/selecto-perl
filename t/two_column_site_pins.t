@@ -222,12 +222,18 @@ for my $backend (@backends) {
                 $total->(1), $line->('insert', undef, id => 12, qty => 1))) });
             $refused->("$variant: a graph child moved to site 7", $expected, sub { $engine->(@o)->execute_graph($graph->(
                 $total->(1), $line->('update', 10, site_id => 7))) });
-            # Writes that do not set site_id are unaffected.
+            # A write that does not set site_id needs a site as well.
+            if (!@o) {
+                $refused->("$variant: an update not touching site_id", 'missing_tenant_scope', sub { $engine->()->execute_write($total->(1)) });
+                $refused->("$variant: a delete", 'missing_tenant_scope', sub { $engine->()->execute_write($command->(
+                    operation => 'delete', predicate => $E->eq('id', 1), expected_count => 1)) });
+                next;
+            }
             $accepted->("$variant: an update not touching site_id", sub { $engine->(@o)->execute_write($total->(1)) },
                 [[1, 7, 70, 1, 'a', 5], @$original[1, 2]]);
         }
-        $accepted->('no pin: a bulk update of totals across tenant 7\'s sites', sub {
-            $engine->()->execute_write($command->(operation => 'update', assignments => {total => 0},
+        $accepted->('a bulk update of totals at the pinned sites', sub {
+            $engine->(host => [['site_id', 'in', [7, 70, 71]]])->execute_write($command->(operation => 'update', assignments => {total => 0},
                 predicate => $E->gt('total', 0), expected_count => undef)) },
             [[1, 7, 70, 1, 'a', 0], [2, 8, 7, 1, 'b', 20], [3, 7, 71, 1, 'c', 0]]);
 
