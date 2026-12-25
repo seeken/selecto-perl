@@ -4772,12 +4772,13 @@ sub _association_scope {
     );
 }
 
-# The rows that these nodes stored must be children that their association reads.
+# The rows that these nodes stored must be children that their association reads. Each
+# is found within the limits of its write: another tenant may have a row of its key.
 sub _check_association {
     my ( $self, $graph, $nodes, $results ) = @_;
     my $domain = $graph->{_reference_domains}{ $nodes->[0]{id} };
     my @keys   = @{ $domain->primary_keys };
-    my ( %rows, %node );
+    my ( %rows, %node, @held );
     for my $node (@$nodes) {
         my $result = $results->{ $node->{id} };
         next unless $result->affected_rows;
@@ -4787,12 +4788,17 @@ sub _check_association {
             { graph_node => $node->{id} } )
           if $result->affected_rows != 1 || grep { !defined || ref } @key;
         my $row = join "\0", @key;
-        $rows{$row} = Selecto::Expression->all( map { Selecto::Expression->eq( $keys[$_], $key[$_] ) } 0 .. $#keys );
+        my $held = $node->{command}->metadata->{__selecto_post_image_scope};
+        push @held, $held if defined $held;
+        $rows{$row} = Selecto::Expression->all(
+            ( map { Selecto::Expression->eq( $keys[$_], $key[$_] ) } 0 .. $#keys ),
+            defined($held) ? $held : ()
+        );
         $node{$row} = $node;
     }
     return unless %rows;
     my $limits = _association_scope( $nodes->[0], $results );
-    my $found  = $self->_children_found( $domain, Selecto::Expression->any( @rows{ sort keys %rows } ), $limits, scalar keys %rows );
+    my $found  = $self->_children_found( $domain, Selecto::Expression->any( @rows{ sort keys %rows } ), $limits, scalar keys %rows, @held );
     return if @$found == keys %rows;
     delete @node{ map { join "\0", @$_ } @$found };
     my ($first) = grep { exists $node{ join "\0", @{ $results->{ $_->{id} }->values }{@keys} } } @$nodes;
@@ -4802,10 +4808,10 @@ sub _check_association {
 
 # The keys of the stored rows that meet these conditions, compared as a read does.
 sub _children_found {
-    my ( $self, $domain, $rows, $limits, $count ) = @_;
+    my ( $self, $domain, $rows, $limits, $count, @trusted ) = @_;
     my $query = Selecto::Query->new->select( @{ $domain->primary_keys } )
       ->where( defined($limits) ? Selecto::Expression->all( $rows, $limits ) : $rows )->limit( $count + 1 );
-    local $self->{_selecto_trusted_predicates} = [ grep { defined } $limits ];
+    local $self->{_selecto_trusted_predicates} = [ grep { defined } $limits, @trusted ];
     return $self->execute_query( $self->compile( $domain, $query ) )->{rows};
 }
 

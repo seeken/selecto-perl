@@ -362,6 +362,7 @@ t/shared_rows.t
 t/graph_reference_revision.t
 t/graph_merge_parity_live.t
 t/graph_merge_key_order.t
+t/graph_association_tenant_live.t
 t/graph_comparisons.t
 t/bounded_write.t
 t/security_sql_boundaries.t
