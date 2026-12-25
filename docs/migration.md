@@ -1965,6 +1965,39 @@ If a spelling means the same, store one (`UPDATE orders SET status = 'accepted'`
 for the rows found, outside Selecto), or name each in the limit:
 `in('status', ['accepted', 'ACCEPTED'])`.
 
+## Text tenants on PostgreSQL
+
+Results change in 0.6.0 for a `citext` column and for one with a nondeterministic
+collation. There tenant `acme` also wrote the rows of `ACME`. Now a write, and what is
+read for it, compares a declared tenant or site column byte for byte as well, and so the
+text of the limits that the host installs, under `eq` and `in`. A host's `ne`, or `not`
+around `eq` or `in`, also leaves out what the collation finds equal, as before, so no
+limit admits more rows than it did. Name the tenants that a host may see, not the ones
+that it may not. Your own filters, and the conditions of an association, follow the
+column. So do other reads: there `acme` still reads the rows of `ACME`. Give a tenant
+column an ordinary collation.
+
+Nothing changes in the rows of a `text` or `varchar` column with an ordinary collation, but
+the SQL is longer:
+
+```sql
+(tenant_id = $1 AND CASE WHEN pg_catalog.textne((tenant_id)::pg_catalog.text
+  COLLATE pg_catalog."C", ($1)::pg_catalog.text) THEN NULL ELSE 1 END IS NOT NULL)
+```
+
+The index and the planner's estimate stay. A write of one row takes the same time. A
+column declared as an integer or a `uuid` keeps its SQL, so declare the type that the column
+has. A `uuid` is one tenant in capitals and small letters. `char(n)` stores no trailing
+blanks, so `a` and `a ` are one tenant there.
+
+This finds the tenants that are stored in more than one spelling. If they mean the same
+tenant, store one spelling and bind that one:
+
+```sql
+SELECT MIN(tenant_id::text), COUNT(DISTINCT tenant_id::text COLLATE "C") FROM orders
+ GROUP BY tenant_id HAVING COUNT(DISTINCT tenant_id::text COLLATE "C") > 1;
+```
+
 ## Text in the filter of a guarding query
 
 Breaking in 0.6.0, on MySQL, MariaDB and DuckDB. A write that `enforce_query` guards

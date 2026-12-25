@@ -1,7 +1,7 @@
 package Selecto::PostgreSQL;
 
 use Selecto::DieScope ();
-use Mojo::Base 'Selecto::SQL';
+use Mojo::Base 'Selecto::SQL::ExactTenant';
 use Hash::Util::FieldHash ();
 use B                     ();
 use JSON::PP              ();
@@ -3252,7 +3252,162 @@ sub _generated {
       && defined( $statement->relations ) ? 1 : 0;
 }
 
-sub _identity_correlation_sql { return "$_[1] IS NOT DISTINCT FROM $_[2]"; }
+# Reads follow the collation of a tenant column as yet. A write, and what is read for
+# it, compares the bytes.
+sub _exact_identity_compare { return $_[0]->{_selecto_in_write} ? 1 : 0; }
+
+sub preview_write {
+    my $self = shift;
+    local $self->{_selecto_in_write} = 1;
+    return $self->SUPER::preview_write(@_);
+}
+
+sub _compile_write {
+    my ( $self, $command ) = @_;
+    local $self->{_selecto_in_write} = 1;
+    return $self->SUPER::_compile_write($command);
+}
+
+# Tenant "a" is not "A", also in a citext column or under a collation that is not
+# deterministic. The equality keeps the index and the planner's estimate; the
+# CASE after it is true or false for a NULL, so that NOT finds no more rows.
+sub _identity_same_sql {
+    my ( $self, $left, $right, $exact ) = @_;
+    my $same =
+        "CASE WHEN pg_catalog.textne(($left)::pg_catalog.text COLLATE pg_catalog.\"C\", "
+      . "($right)::pg_catalog.text) THEN NULL ELSE 1 END IS NOT NULL";
+    return $same unless $exact == 2;
+
+    # Equal values of these types may have different texts, such as 1 and 1.0.
+    return "(pg_catalog.pg_typeof($left) = ANY ('{smallint,integer,bigint,numeric,"
+      . "real,double precision,interval}'::pg_catalog.regtype[]) OR $same)";
+}
+
+sub _identity_equal_sql {
+    my ( $self, $left, $right, $exact ) = @_;
+    return "$left = $right" unless $exact;
+    return "($left = $right AND "
+      . $self->_identity_same_sql( $left, $right, $exact ) . ')';
+}
+
+sub _identity_correlation_sql {
+    my ( $self, $inner, $outer, $exact ) = @_;
+    my $plain = "$inner IS NOT DISTINCT FROM $outer";
+    return $plain unless $exact;
+    return "($plain AND "
+      . $self->_identity_same_sql( $inner, $outer, $exact ) . ')';
+}
+
+sub _identity_values_sql {
+    my ( $self, $column, $values, $params, $exact ) = @_;
+    my $first = @$params + 1;
+    my $plain = $self->SUPER::_identity_values_sql( $column, $values, $params );
+    return $plain unless $exact;
+
+    # The comparison of the bytes is true for a NULL. Beside other members that
+    # would accept a value that the list finds under the collation only, so a NULL
+    # is unknown here, as in SQL.
+    my @same = map {
+        my $value  = $params->[ $_ - 1 ];
+        my $marker = $self->placeholder($_);
+        my $sql = $self->_identity_same_sql( $column, $marker, $exact );
+           !defined $value ? 'NULL'
+          : ref $value     ? "($sql AND ($marker IS NOT NULL OR NULL))"
+          :                  $sql;
+    } $first .. @$params;
+    my $same = @same == 1 ? $same[0] : '(' . join( ' OR ', @same ) . ')';
+    return "($plain AND $same)";
+}
+
+# These comparisons once followed the collation. A negated one still does: there the
+# exact form would admit the rows that only the collation finds equal, and a limit of
+# the host may only get narrower. _selecto_sense says what a comparison that holds does
+# for its row: it admits it, or under an odd number of NOTs "refuses" it, or in a
+# condition inside a value (CASE, an aggregate) "either".
+sub _compares_bytes {
+    my ( $self, $kind ) = @_;
+    return ( $self->{_selecto_sense} // 'admits' ) eq
+      ( $kind eq 'ne' ? 'refuses' : 'admits' );
+}
+
+my %SENSED = map { $_ => 1 } qw(and or exists eq ne in);
+
+sub _sense_below {
+    my ( $self, $kind ) = @_;
+    my $sense = $self->{_selecto_sense} // 'admits';
+    return $sense if $SENSED{$kind} || $sense eq 'either';
+    return 'either' unless $kind eq 'not';
+    return $sense eq 'admits' ? 'refuses' : 'admits';
+}
+
+# A nested statement limits its own rows.
+sub _compile_single {
+    my $self = shift;
+    local $self->{_selecto_sense};
+    return $self->SUPER::_compile_single(@_);
+}
+
+sub _compile_write_predicate {
+    my ( $self, $expression, $params ) = @_;
+    local $self->{_selecto_sense} = $self->_sense_below( $expression->kind )
+      if blessed($expression) && $expression->isa('Selecto::Expression');
+    return $self->SUPER::_compile_write_predicate( $expression, $params );
+}
+
+# A uuid column compares the value, however it is written.
+sub _identity_type {
+    my ( $self, $type ) = @_;
+    my $name = ref($type) eq 'HASH' ? $type->{type} : $type;
+    return 0
+      if defined($name) && !ref($name) && lc($name) =~ /\A\s*(?:uuid|binary_id)\s*\z/;
+    return $self->SUPER::_identity_type($type);
+}
+
+# The conditions and the fixed where of an association choose rows and limit no
+# tenant: its tenant has a comparison of its own beside them.
+sub _exact_conditions { return 0; }
+
+sub _compile_expression {
+    my ( $self, $domain, $expression, $params, @rest ) = @_;
+    return $self->SUPER::_compile_expression( $domain, $expression, $params,
+        @rest )
+      unless $self->_exact_identity_compare;
+    my $within = $self->_within_host($expression);
+    local $self->{_selecto_sense} =
+      $within && !$self->{_selecto_in_host} ? undef : $self->{_selecto_sense};
+    local $self->{_selecto_in_host} = $within;
+    my $kind = blessed($expression)
+      && $expression->isa('Selecto::Expression') ? $expression->kind : '';
+    $self->{_selecto_sense} = $self->_sense_below($kind);
+    my $exact =
+      $self->_compares_bytes($kind)
+      ? $self->_identity_predicate_sql( $domain, $expression, $params )
+      : undef;
+    return $exact
+      // $self->SUPER::_compile_expression( $domain, $expression, $params,
+        @rest );
+}
+
+# A member's groups that a tenant is joined to do not put "a" and "A" together.
+sub _compile_group_expression {
+    my ( $self, $domain, $expression, $params, $byte_groups ) = @_;
+    return $self->_reused_group_sql(
+        $self->SUPER::_compile_group_expression(
+            $domain, $expression, $params
+        ),
+        $expression,
+        $byte_groups
+    );
+}
+
+sub _reused_group_sql {
+    my ( $self, $sql, $expression, $byte_groups ) = @_;
+    return $sql
+      unless ref($byte_groups) eq 'HASH'
+      && $byte_groups->{all}
+      && blessed($expression);
+    return "(($sql)::pg_catalog.text COLLATE pg_catalog.\"C\"), $sql";
+}
 
 # In the host's transaction nothing stops a write, so a hand-built read that would
 # write refuses by its words first (this stops honest mistakes, not evasion):
@@ -3298,6 +3453,7 @@ for my $method (
     *{"Selecto::PostgreSQL::$method"} = sub {
         my ( $self, @args ) = @_;
         $self->_pg_require_utf8 unless eval { $self->{dbh}{pg_async_status} };
+        local $self->{_selecto_in_write} = 1;
         return $self->$inherited(@args);
     };
 }

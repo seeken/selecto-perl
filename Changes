@@ -23,6 +23,13 @@ Revision history for Selecto
       (cardinality_mismatch), and a new one is refused with tenant_mismatch. Give both
       columns the tenant's value, or write such lines through a domain that declares
       one tenant column. See "Nested rows with two tenants" in docs/migration.md.
+    - Security, BREAKING: a write on PostgreSQL compares a tenant or site column, and
+      the text of the limits that the host installs under eq and in, byte for byte,
+      as on the other databases. In a citext column, or one with a nondeterministic
+      collation, tenants a and A could change and delete each other's rows. Store and
+      bind one spelling. Reads still follow the collation of such a column: give a
+      tenant column an ordinary collation. An integer or uuid tenant that is declared
+      by its type keeps its SQL. See "Text tenants on PostgreSQL" in docs/migration.md.
     - Security, BREAKING: a row without a tenant column, below a row that has one,
       may refer to another table only if its own domain says which tenant column
       that table has, or that all tenants share it (references.tenant_field false).

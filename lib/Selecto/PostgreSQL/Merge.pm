@@ -568,14 +568,37 @@ sub compile_run {
         push @tuples, '(' . join( ', ', @cells ) . ')';
     }
 
+    # The columns of the tenant and of the host's limits are compared exactly.
+    my %exact;
+    for my $entry (@$prepared_nodes) {
+        my $command = $entry->{command};
+        my $columns = $adapter->_write_identity_columns($command);
+        $exact{$_} ||= $columns->{$_} for keys %$columns;
+        for my $node (
+            Selecto::SQL::_comparison_nodes(
+                Selecto::SQL::_host_scope($command),
+                $command->metadata->{__selecto_post_image_scope}
+            )
+          )
+        {
+            next if Selecto::SQL::_is_key_comparison($node);
+            my $field = Selecto::SQL::_write_field( $node->arguments->[0] );
+            $exact{$field} ||= $adapter->_identity_type( $field_types{$field} );
+        }
+    }
+    my $same = sub {
+        my $q = _quote_ident( $_[0] );
+        return $adapter->_identity_equal_sql( "target.$q", "source.$q",
+            $exact{ $_[0] } );
+    };
+
     my $q_op = _quote_ident(OP_COL);
     my $on   = @match_fields
       ? join(
         ' AND ',
         "source.$q_op <> 'insert'",
         map {
-            my $q = _quote_ident($_);
-            "target.$q = source.$q";
+            $same->($_)
         } @match_fields
       )
       : 'FALSE';
@@ -627,8 +650,7 @@ sub compile_run {
     my @conditions = map {
         my $row = $checks{$_}[0];
         join( ' AND ',
-            map { 'target.' . _quote_ident($_) . ' = source.' . _quote_ident($_) }
-              @{ $row_checks[$row] // [] } )
+            map { $same->($_) } @{ $row_checks[$row] // [] } )
           || 'TRUE'
     } @checks;
     my $in_scope =

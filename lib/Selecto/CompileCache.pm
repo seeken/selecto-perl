@@ -31,6 +31,7 @@ sub render {
       unless ref($adapter) eq 'Selecto::PostgreSQL'
       || ref($adapter) eq 'Selecto::SQLite';
     return unless $adapter->{_selecto_cache_top};
+    return if $adapter->{_selecto_in_write};    # compares tenants in its own way
     return if defined( $adapter->{_selecto_as_of} );
     return
       if $adapter->{canonical_sql}
@@ -360,7 +361,7 @@ sub _shape {
              unless @$args == 2
           && ref( $args->[1] ) eq 'ARRAY'
           && @{ $args->[1] }
-          && !grep { ref($_) } @{ $args->[1] };
+          && !grep { !defined || ref } @{ $args->[1] };
         return unless _shape( $args->[0], $values, $shape, $depth + 1, 0 );
         push @$shape,  scalar @{ $args->[1] };
         push @$values, @{ $args->[1] };
@@ -453,7 +454,7 @@ sub _predicate {
           && _selection( $args->[0] )
           && ref( $args->[1] ) eq 'ARRAY'
           && @{ $args->[1] }
-          && !grep { ref($_) } @{ $args->[1] };
+          && !grep { !defined || ref } @{ $args->[1] };
         my @slots = map {
             my $slot = "\0selecto bind:" . scalar(@$values) . "\0";
             push @$values, $_;

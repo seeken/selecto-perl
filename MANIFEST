@@ -57,12 +57,14 @@ t/join_right_full.t
 t/domain_projection.t
 t/domain_schema_v2.t
 t/domain_compose_schema_v2.t
+t/tenant_bytes.t
 t/write_nested_schema_v2.t
 t/domain_writes_shared.t
 t/engine_write_admission_memo.t
 t/execute_query_recording_handle.t
 t/fixtures/declared_limit_cases.json
 t/fixtures/declared_write_limits.json
+t/fixtures/tenant_bytes_cases.json
 t/fixtures/two_tenant_columns.json
 t/fixtures/domain_projection.json
 t/fixtures/write_safety/cases.v1.json
@@ -92,6 +94,7 @@ lib/Selecto/QueryLibrary.pm
 lib/Selecto/QueryMember.pm
 lib/Selecto/Retarget.pm
 lib/Selecto/SQL.pm
+lib/Selecto/SQL/ExactTenant.pm
 lib/Selecto/SQL/RollupEmulation.pm
 lib/Selecto/SQLite.pm
 lib/Selecto/SQLite/Ownership.pm

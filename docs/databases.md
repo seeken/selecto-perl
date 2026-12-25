@@ -41,6 +41,13 @@ needs libpq 14 or later:
 cpanm https://github.com/seeken/dbdpg/archive/6d80b3fd084394306f4c735fa000b22c037437ab.tar.gz
 ```
 
+Writes compare a declared tenant or site column byte for byte as well as under its
+collation, and so the text of the limits that the host installs, under `eq` and `in`. Limited
+so, tenant `acme` never changes the rows of `ACME`, also in a `citext` column or under a
+nondeterministic collation. Reads follow the collation: in such a column `acme` also reads the
+rows of `ACME`, so give a tenant column an ordinary collation. The filters of a query follow the column. See
+[Text tenants on PostgreSQL](migration.md#text-tenants-on-postgresql) for the SQL and its cost.
+
 ### PostgreSQL result values
 
 The PostgreSQL adapter returns the values DBD::Pg fetched, untouched, unless

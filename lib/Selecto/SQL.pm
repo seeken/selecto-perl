@@ -7366,6 +7366,9 @@ sub _join_condition_sql {
     } @$conditions;
 }
 
+# Whether text in an association's conditions and fixed where is compared by its bytes.
+sub _exact_conditions { return $_[0]->_exact_identity_compare; }
+
 # One of them: $right is its target column of $type; $equal gives the equality of
 # the two sides, exact or not, and $left the other side of an order.
 sub _condition_sql {
@@ -7373,7 +7376,7 @@ sub _condition_sql {
     my $op = $condition->{op};
     if ( $op eq 'eq' || $op eq 'ne' ) {
         my $exact =
-          $self->_exact_identity_compare && _identity_text_type($type) == 1;
+          $self->_exact_conditions && $self->_identity_type($type) == 1;
         my $sql = $equal->( $exact ? 1 : 0 );
         return $op eq 'eq' ? $sql : "NOT ($sql)";
     }
@@ -7443,6 +7446,10 @@ sub _identity_text_type {
     return 2;
 }
 
+# The same for a declared type of this database; an adapter with a type of its
+# own for uuids overrides it.
+sub _identity_type { return _identity_text_type( $_[1] ); }
+
 # Exactness of a comparison on an association's target column; for a pair
 # with a source column ($source_field), of the pair: exact when either side
 # is declared text, plain only when both are known non-text, otherwise
@@ -7453,13 +7460,13 @@ sub _association_identity_exact {
     my ( $self, $association, $field, $source_field ) = @_;
     return 0 unless $self->_exact_identity_compare;
     my $fields = eval { $association->fields } // {};
-    my $target = _identity_text_type( $fields->{$field} );
+    my $target = $self->_identity_type( $fields->{$field} );
     return $target if @_ < 4;
     my $types = $self->{_selecto_pair_parent_types};
     my $source =
       defined($source_field)
       && ref($types) eq 'HASH'
-      ? _identity_text_type( $types->{$source_field} )
+      ? $self->_identity_type( $types->{$source_field} )
       : 2;
     return 1 if $target == 1 || $source == 1;
     return 0 if $target == 0 && $source == 0;
@@ -7504,7 +7511,7 @@ sub _identity_field_exact {
     my $metadata = eval { $domain->_field_metadata_view("$path") } // {};
     return 0
       if ref($metadata) eq 'HASH' && ref( $metadata->{computed} ) eq 'HASH';
-    return _identity_text_type( $resolved->{type} );
+    return $self->_identity_type( $resolved->{type} );
 }
 
 # How an operand of a host limit's eq, ne or in takes part in exact comparison
@@ -7520,7 +7527,7 @@ sub _host_operand_exact {
         my $resolved = eval { $domain->resolve( $operand->arguments->[0] ) };
         return
           ref($resolved) eq 'HASH'
-          ? _identity_text_type( $resolved->{type} )
+          ? $self->_identity_type( $resolved->{type} )
           : 0;
     }
     my $class = $self->_operand_class( $domain, $operand );
@@ -7553,13 +7560,13 @@ sub _member_pair_exact {
     for my $side (@sides) {
         my ( $domain, $path ) = @$side;
         unless ( defined $domain ) {
-            push @classes, _identity_text_type($path);
+            push @classes, $self->_identity_type($path);
             next;
         }
         my $resolved = eval { $domain->resolve("$path") };
         push @classes,
           ref($resolved) eq 'HASH'
-          ? _identity_text_type( $resolved->{type} )
+          ? $self->_identity_type( $resolved->{type} )
           : 2;
         next unless ref($resolved) eq 'HASH' && defined $resolved->{field};
 
@@ -7616,6 +7623,7 @@ sub _tenant_bound_sql {
     Selecto::TenantLimits->assert_admitted( $root, $association, \@conditions,
         \@limits, $self->_engine_tenant )
       if @limits && !defined $association->source_tenant_field;
+    local $self->{_selecto_sense};
     return map {
         my ( $field, $condition ) = @$_;
         $self->_tenant_condition_sql(
@@ -7729,12 +7737,18 @@ sub _assert_declared_relation {
     return;
 }
 
+# Whether an eq, ne or in of a limit compares the bytes, by its place below NOTs. Every
+# adapter but PostgreSQL does so everywhere.
+sub _compares_bytes { return 1; }
+sub _sense_below    { return undef; }
+
 # A condition on one tenant column, as SQL on $column.
 my %TENANT_ORDER = ( gt => '>', gte => '>=', lt => '<', lte => '<=' );
 
 sub _tenant_condition_sql {
     my ( $self, $column, $condition, $params, $exact ) = @_;
     my $kind = $condition->kind;
+    local $self->{_selecto_sense} = $self->_sense_below($kind);
     my ( $first, @rest ) = @{ $condition->arguments };
     my $sql = sub {
         return $self->_tenant_condition_sql( $column, $_[0], $params, $exact );
@@ -7751,7 +7765,8 @@ sub _tenant_condition_sql {
       if $kind eq 'between';
     return "$column $TENANT_ORDER{$kind} " . $marker->( $values[0] )
       if $TENANT_ORDER{$kind};
-    my $same = $self->_identity_values_sql( $column, \@values, $params, $exact );
+    my $same = $self->_identity_values_sql( $column, \@values, $params,
+        $self->_compares_bytes($kind) ? $exact : 0 );
     return $kind eq 'eq' || $kind eq 'in' ? $same : "NOT ($same)";
 }
 
@@ -7789,13 +7804,13 @@ sub _constant_join_predicates {
                 $params );
             next;
         }
-        if ( $self->_exact_identity_compare ) {
+        if ( $self->_exact_conditions ) {
             push @predicates,
               $self->_identity_values_sql(
                 $column,
                 [ $where->{$field} ],
                 $params,
-                _identity_text_type(
+                $self->_identity_type(
                     ref($types) eq 'HASH' ? $types->{$field} : undef
                 )
               );
@@ -8414,7 +8429,7 @@ sub _correlated_exists_sql { return "EXISTS ($_[1])"; }
 sub _guard_identity_exact {
     my ( $self, $condition ) = @_;
     return 0 unless $self->_exact_identity_compare;
-    return _identity_text_type(
+    return $self->_identity_type(
         ref($condition) eq 'HASH' ? $condition->{tenant_type} : undef );
 }
 

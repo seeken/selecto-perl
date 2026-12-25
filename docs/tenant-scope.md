@@ -97,7 +97,7 @@ The [security checklist](security-checklist.md) lists what to check before a
 tenant-scoped domain is exposed: where the tenant comes from, references to
 other tenants' rows, and the public surfaces that refuse to run without a
 tenant boundary. SQLite, MySQL and MariaDB compare tenant identity exactly
-whatever the column's collation; see the [database notes](databases.md).
+whatever the column's collation, PostgreSQL in writes; see the [database notes](databases.md).
 
 ## A table that all tenants share
 

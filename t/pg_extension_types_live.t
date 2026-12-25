@@ -193,8 +193,8 @@ for my $tenant ($ci, 'r50_tenant') {
     is($outcome->(sub { $we->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'r50_wt',
         assignments => {note => 'one'}, predicate => $x->eq('id', 1)))->affected_rows }), 'applied 1', "tenant $tenant: a guarded update applies");
     is($outcome->(sub { $we->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'r50_wt',
-        assignments => {note => 'bulk'}, predicate => $x->gt('id', 0), expected_count => 2))->affected_rows }), 'applied 2', "tenant $tenant: a bulk update applies to the tenant's rows (citext)");
-    is(join(',', @{$admin->selectcol_arrayref('SELECT note FROM r50_wt ORDER BY id')}), 'bulk,bulk,c', "tenant $tenant: the other tenant's row is unchanged");
+        assignments => {note => 'bulk'}, predicate => $x->gt('id', 0), expected_count => 1))->affected_rows }), 'applied 1', "tenant $tenant: a bulk update applies to the tenant's rows only");
+    is(join(',', @{$admin->selectcol_arrayref('SELECT note FROM r50_wt ORDER BY id')}), 'bulk,b,c', "tenant $tenant: the rows of T1 and t2 are unchanged");
 }
 $admin->do($_) for 'DROP TABLE r50_wt', 'DROP DOMAIN r50_tenant CASCADE';
 
