@@ -101,6 +101,14 @@ Revision history for Selecto
       target has both columns, and rows of a relationship, also published. The host
       gives the second value in required_filters, as for other writes. They were
       refused.
+    - Security, BREAKING: a read through a join table (through) that no schema of
+      the domain describes is refused with missing_tenant_scope where a tenant is
+      given or the read is public. It returned the rows of every tenant, also below
+      a tenant's row: two tenants may have the same id, and one may link to the id
+      of another. Add a schema for the join table, with its tenant_field if it has
+      one, or scope keys that pair the tenant_field of the table before it with a
+      column of the join table. Host code without a tenant reads as before. See
+      "Join tables are described" in docs/migration.md.
     - Security, BREAKING: a nested write whose relationship has another parent_key
       than the primary key of the parent is refused with invalid_domain
       (foreign_key_tenant_scope_undeclared) where a tenant, a required filter or

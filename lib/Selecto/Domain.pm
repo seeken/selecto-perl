@@ -7272,6 +7272,11 @@ A keyless bridge table for many-to-many relationships:
 The three scope keys are all-or-nothing; when present, both scope equalities
 are enforced in joins and correlated collections.
 
+Give the bridge table a schema of its own, with its C<tenant_field> if it has one.
+A read with a tenant and a public read are refused with C<missing_tenant_scope>
+until it has one, or scope keys whose C<source_scope_key> is the C<tenant_field> of
+the table that the association starts from.
+
 =item C<ownership>
 
 C<owned>, or C<composition>, which means the same: each child row belongs to the

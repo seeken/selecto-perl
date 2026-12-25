@@ -52,6 +52,8 @@ sub contract {
             order => {%{relation($t->{orders}, id => 'integer', product_id => 'integer', tenant_id => 'integer', total => 'integer')},
                 tenant_field => 'tenant_id'},
             tag => {%{relation($t->{tags}, id => 'integer', tenant_id => 'integer', label => 'string')}, tenant_field => 'tenant_id'},
+            # The rows between have no tenant.
+            product_tag => relation($t->{product_tags}, id => 'integer', product_id => 'integer', tag_id => 'integer'),
         },
         joins => {orders => {type => 'left'}, tags => {type => 'left'}}};
 }

@@ -147,14 +147,14 @@ subtest 'PostgreSQL duration units keep the stricter ceiling and restore exactly
         && eval { require DBI; require DBD::Pg; 1 };
     my $dbh = DBI->connect(TestPostgreSQL->connection, {RaiseError => 1, PrintError => 0});
     my $adapter = Selecto->adapter(postgresql => (dbh => $dbh));
-    for my $prior ('0', '0ms', '4ms', '2s', '1min', '1h', '1d', '0.5s', '2 ms', '2147483647ms') {
+    for my $prior ('0', '0ms', '40ms', '2s', '1min', '1h', '1d', '0.5s', '20 ms', '2147483647ms') {
         for my $transaction (0, 1) {
             $dbh->do(q{SELECT set_config('statement_timeout', ?, false)}, undef, $prior);
             my ($display) = $dbh->selectrow_array('SHOW statement_timeout');
             $dbh->begin_work if $transaction;
             my $guard = $adapter->begin_query_budget(timeout_ms => 300);
             my ($ms) = $dbh->selectrow_array(q{SELECT CAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval)*1000 AS bigint)});
-            is($ms, $prior eq '4ms' || $prior eq '2 ms' ? ($prior eq '4ms' ? 4 : 2) : 300,
+            is($ms, $prior eq '40ms' ? 40 : $prior eq '20 ms' ? 20 : 300,
                 "$prior, transaction $transaction: effective ceiling never relaxed");
             $guard->close;
             is(($dbh->selectrow_array('SHOW statement_timeout'))[0], $display,

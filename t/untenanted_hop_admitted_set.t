@@ -72,6 +72,8 @@ sub contract {
             note => {%{relation($t->{notes}, id => 'integer', bin_id => 'integer', tenant_id => 'integer', body => 'string')},
                 tenant_field => 'tenant_id'},
             tag => {%{relation($t->{tags}, id => 'integer', tenant_id => 'integer', label => 'string')}, tenant_field => 'tenant_id'},
+            # The rows between have no tenant.
+            bin_tag => relation($t->{bin_tags}, id => 'integer', bin_id => 'integer', tag_id => 'integer'),
         },
         joins => {bin => {type => 'left', joins => {notes => {type => 'left'}, tags => {type => 'left'}}}},
         ($o{required} ? (required_filters => $o{required}) : ())};

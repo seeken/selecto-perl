@@ -560,6 +560,17 @@ subtest
                     name      => 'string'
                 },
                 tenant_field => 'tenant_id'
+            ),
+            # The bridge has no tenant column.
+            bridge => relation(
+                'rr_scope_bridge',
+                {
+                    owner_id  => 'integer',
+                    target_id => 'integer',
+                    site_id   => 'integer',
+                    enabled   => 'integer'
+                },
+                primary_key => 'owner_id'
             )
         },
         joins => {},

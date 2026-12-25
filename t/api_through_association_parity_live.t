@@ -21,7 +21,7 @@ $dbh->do(q{INSERT INTO tags VALUES(10,7,'allowed',2),(10,8,'other target tenant'
 $dbh->do(q{INSERT INTO record_tags VALUES(1,'9007199254740993',7,1,NULL),(1,'10',7,1,NULL),(1,'11',7,1,NULL),(1,'12',7,0,NULL),(1,'13',7,1,'deleted'),(1,'14',8,1,NULL),(3,'11',7,1,NULL),(4,'10',8,1,NULL)});
 my $domain = Selecto::Domain->parse({
     schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:through-api', name => 'Records',
-    source => {source_table => 'records', primary_key => 'id', fields => [qw(id tenant_id)],
+    source => {source_table => 'records', primary_key => 'id', tenant_field => 'tenant_id', fields => [qw(id tenant_id)],
         columns => {id => {type => 'integer'}, tenant_id => {type => 'integer', internal => 1}},
         associations => {tags => {queryable => 'tags', owner_key => 'id', related_key => 'id', cardinality => 'many',
             where => {active => 2}, through => {table => 'record_tags', owner_key => 'record_id', related_key => 'tag_id',

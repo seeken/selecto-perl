@@ -375,7 +375,53 @@ sub tenanted {
 # The host limited a read to a tenant on a domain that declares no tenant field.
 sub undeclared {
     my ( $class, $domain ) = @_;
-    return { %{ _limit( $domain, [] ) }, named => 1, undeclared => 1 };
+    return { %{ _limit( $domain, [] ) }, named => 1, undeclared => 1, given => 1 };
+}
+
+# Whether a query on the domain is held to a tenant: that of the engine, or a
+# limit of the host on a tenant column. A condition on another column of a table
+# without a tenant is none.
+sub held {
+    my ( $class, $domain, %engine ) = @_;
+    return 1 if $engine{bound};
+    return (
+        grep {
+            $_->{undeclared} ? $_->{given} || $_->{joined} : %{ $_->{entries} }
+        } $class->of($domain)
+    ) ? 1 : 0;
+}
+
+# Whether $association goes through a join table that the domain does not
+# describe. Its rows may be those of any tenant, and nothing says so. $root
+# reaches it from $parent (undef: from its own rows). That these are rows of a
+# tenant says nothing about it: two tenants may have the same id, and one may link
+# to the id of another. Scope keys that pair their tenant field do.
+sub undescribed {
+    my ( $class, $root, $association, $parent ) = @_;
+    my $through = $association->through;
+    my $tenant  = $parent ? $parent->target_tenant_field : $root->tenant_field;
+    return 0
+      if defined($tenant)
+      && defined( $through->{through_scope_key} )
+      && ( $through->{source_scope_key} // '' ) eq $tenant;
+    my $table = $through->{table};
+    return !grep { Selecto::Identifier::same_table( $_, $table ) }
+      @{ $root->_derived( described_tables => \&_described_tables ) };
+}
+
+# The tables that a domain describes: its own, that of the domain that a retarget
+# started in, those of its schemas and, without schemas, those that it joins.
+sub _described_tables {
+    my ($domain) = @_;
+    my $schemas  = ( $domain->{contract} // {} )->{schemas};
+    my @schemas  = ref($schemas) eq 'HASH' ? values(%$schemas) : ();
+    return [
+        grep { defined && !ref } $domain->table,
+        ( map { $_->{table} } @{ $domain->{_tenant_carry} // [] } ),
+        @schemas
+        ? map { ref($_) eq 'HASH' ? $_->{source_table} : () } @schemas
+        : map { $_->table } values %{ $domain->associations }
+    ];
 }
 
 # The keys of the tenants a domain is limited to on its tenant field, if known.

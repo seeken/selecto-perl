@@ -283,7 +283,7 @@ subtest 'bounded child collections execute with tenant guards and complete-resul
         'related_collection_limit_exceeded','API child overflow refuses the complete response');
     $dbh->do('CREATE TABLE parent_children(parent_id INTEGER, child_id INTEGER, tenant INTEGER, enabled INTEGER)');
     $dbh->do('INSERT INTO parent_children VALUES (1,3,10,1),(1,2,10,1),(1,2,20,1),(1,1,10,1),(1,5,10,0)');
-    my $through_domain = Selecto::Domain->new(name=>'Through parents',table=>'parents',primary_key=>'id',fields=>{id=>'integer',tenant=>'integer'},
+    my $through_domain = Selecto::Domain->new(name=>'Through parents',table=>'parents',primary_key=>'id',tenant_field=>'tenant',fields=>{id=>'integer',tenant=>'integer'},
         associations=>{tags=>{table=>'children',fields=>{id=>'integer',tenant=>'integer',label=>'string',active=>'boolean'},
             owner_key=>'id',related_key=>'id',cardinality=>'many',target_primary_key=>'id',where=>{active=>1},
             through=>{table=>'parent_children',owner_key=>'parent_id',related_key=>'child_id',

@@ -64,7 +64,9 @@ for my $backend (@backends) {
             associations => {accs => {queryable => 'acc', owner_key => 'id', related_key => 'id', cardinality => 'many',
                 through => {table => 'sse_link', owner_key => 'item_id', related_key => 'acc_id'}}}},
         schemas => {acc => {source_table => 'sse_acc', primary_key => 'id', fields => [qw(id label)],
-            columns => {id => {type => 'integer'}, label => {type => 'string'}}, associations => {}}},
+            columns => {id => {type => 'integer'}, label => {type => 'string'}}, associations => {}},
+            link => {source_table => 'sse_link', primary_key => 'item_id', fields => [qw(item_id acc_id)],
+                columns => {item_id => {type => 'integer'}, acc_id => {type => 'integer'}}, associations => {}}},
         joins => {accs => {type => 'left'}}}))->with_scope(tenant => 't1');
     my $labels = sub { [map { $_->[1] // 'null' } @{$bridge->all($bridge->query->select('id', 'accs.label')->order_by('id'))->{rows}}] };
     my $streamed = sub {

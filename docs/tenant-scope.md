@@ -70,6 +70,7 @@ Its reads go by the `tenant_field` alone, and its writes keep to both.
 A join table (`through`) between two relations is limited to the tenant as well, if a schema of the
 domain declares its `tenant_field`. Declare one for every join table that has a tenant column.
 Its tenant must be that of the rows it joins, also where the engine has no tenant.
+See [describe every join table](#describe-every-join-table).
 
 A CTE, lateral or subquery join, set operand or quantified subquery added to a
 query limited to a tenant must be limited to the same tenant itself; see
@@ -171,6 +172,37 @@ The read is refused before any SQL is sent, wherever the statement names the tab
 field, a filter, an order, a group, an aggregate, a collection, a segment, a required condition of
 the domain, or as the bridge between two shared tables. A request for no rows is refused too. An
 engine that your own code reads through directly (`$open->all(...)`) reads every tenant, as before.
+
+### Describe every join table
+
+A join table (`through`) needs a schema in the domain. Without one nothing says whose rows it holds,
+so a read that uses it is refused with `missing_tenant_scope` (403) before any SQL is sent, if the
+engine has a tenant, if your code limits the query to a tenant, or if the read is public. This holds
+for every form of a read: a join, a filter, `exists`, a collection, an aggregate, a retarget, a
+nested query.
+
+```perl
+# products and tags are shared; product_tags has a row for each tenant's tag on a product
+schemas => {
+    tags         => {...},
+    product_tags => {
+        source_table => 'product_tags', primary_key => 'id', tenant_field => 'tenant_id',
+        fields  => [qw(id tenant_id product_id tag_id)],
+        columns => {map { $_ => {type => 'integer'} } qw(id tenant_id product_id tag_id)},
+        associations => {},
+    },
+},
+```
+
+- With its `tenant_field` the join table is limited to the tenant.
+- A schema without a `tenant_field` says that all tenants share the rows. Selecto takes that as given:
+  leave it out only where the table has no tenant column.
+- That the association starts from a row of a tenant says nothing about the join table. Two tenants may
+  have an order 1, and a link row of another tenant may name an order of this one.
+- Scope keys do without a schema, if they pair the `tenant_field` of the table that the association
+  starts from (`source_scope_key`) with a column of the join table (`through_scope_key`).
+- A domain made in code, without schemas, describes the tables that it joins.
+- Your own code without a tenant reads as before.
 
 ## Self-joins
 

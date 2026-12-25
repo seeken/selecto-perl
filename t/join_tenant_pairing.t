@@ -62,6 +62,8 @@ sub contract {
                 tenant_field => 'tenant_id'},
             tag => {%{relation($t->{tags}, id => 'integer', tenant_id => 'integer', region_id => 'integer', label => 'string')},
                 tenant_field => 'tenant_id'},
+            # Without a tenant column.
+            order_tag => relation($t->{order_tags}, map { ($_ => 'integer') } qw(id order_id tag_id region_id)),
         },
         joins => {account => {type => 'left'}, tags => {type => 'left'}},
         ($o{required} ? (required_filters => [['tenant_id', 7]]) : ())};
@@ -78,7 +80,7 @@ for my $backend (@backends) {
         # tenant 7's region 1.
         $dbh->do("CREATE TABLE $t{orders} (id integer primary key, tenant_id integer, region_id integer, account_id integer)");
         $dbh->do("CREATE TABLE $t{accounts} (row_id integer primary key, id integer, tenant_id integer, region_id integer, name text)");
-        $dbh->do("CREATE TABLE $t{order_tags} (row_id integer primary key, order_id integer, tag_id integer, region_id integer)");
+        $dbh->do("CREATE TABLE $t{order_tags} (id integer primary key, order_id integer, tag_id integer, region_id integer)");
         $dbh->do("CREATE TABLE $t{tags} (row_id integer primary key, id integer, tenant_id integer, region_id integer, label text)");
         $dbh->do("INSERT INTO $t{orders} VALUES (1, 7, 1, 1), (2, 8, 1, 1)");
         $dbh->do("INSERT INTO $t{accounts} VALUES (1, 1, 7, 1, 'tenant-7 name'), (2, 1, 8, 1, 'tenant-8 secret')");

@@ -7630,7 +7630,9 @@ sub _tenant_bound_sql {
 # only read that table and its target, for the ON of the inner join, and those
 # that pair it with the row before it. It is held to the tenant like any joined
 # relation (see _tenant_bound_sql). The pairs, of the three tenant columns, need
-# no limit, just like the pair of a direct join (see _tenant_pair_sql).
+# no limit, just like the pair of a direct join (see _tenant_pair_sql). Every form
+# of a read asks here for its join table, so one that the domain does not describe
+# is refused here, where a tenant limits the statement or the read is public.
 sub _bridge_bound_sql {
     my ( $self, $domain, $path, $bridge_alias, $parent_alias, $target_alias,
         $params )
@@ -7639,12 +7641,28 @@ sub _bridge_bound_sql {
     my $association = $domain->resolve_association($path)->{association};
     my $through     = $association->through;
     my ($before)    = $path =~ /\A(.+)\.[^.]+\z/;
-    my @bridges     = Selecto::TenantLimits->bridges( $root, $association,
-        defined($before)
-        ? $domain->resolve_association($before)->{association}
-        : undef )
-      or return ( [], [] );
+    my $parent =
+      defined($before)
+      ? $domain->resolve_association($before)->{association}
+      : undef;
     my @engine = $self->_engine_tenant;
+
+    # A public route may answer with this text, so it names no table.
+    Selecto::Error->throw(
+        'missing_tenant_scope',
+        "association $path goes through a join table that the domain does not"
+          . ' describe, so its rows may be those of any tenant: add a schema for'
+          . ' the table of its through, with its tenant_field if it has one',
+        { association => $path }
+      )
+      if Selecto::TenantLimits->undescribed( $root, $association, $parent )
+      && ( ( $self->{_selecto_compile_engine} // {} )->{_public_reads}
+        || grep { Selecto::TenantLimits->held( $_, @engine ) }
+        @{ $self->{_selecto_enclosing}        // [] },
+        @{ $self->{_selecto_statement_limits} // [] } );
+    my @bridges =
+      Selecto::TenantLimits->bridges( $root, $association, $parent )
+      or return ( [], [] );
     my $limited = grep { Selecto::TenantLimits->limited( $_, @engine ) }
       @{ $self->{_selecto_enclosing} // [] },    # $root is the last of these
       @{ $self->{_selecto_statement_limits} // [] };

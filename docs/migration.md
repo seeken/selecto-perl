@@ -44,6 +44,9 @@ These are refused with or without a tenant:
 [Writes under a limit that names no tenant](#writes-under-a-limit-that-names-no-tenant)
 has the table for writes.
 
+A read through a join table that the domain does not describe is refused with a tenant, and as a
+public read without one: see [join tables are described](#join-tables-are-described).
+
 A public read without any tenant, from a shared table to a table that has one, is refused as well:
 see [public reads from a shared table](#public-reads-from-a-shared-table).
 
@@ -58,6 +61,48 @@ organisations are limited on their `id`, the `id` of an order says nothing about
 tenant, and a domain of orders needs its limit only on its own tenant field,
 `org_id`. A relation that declares a `tenant_field` is limited on that and on no
 other column, as in a plain join.
+
+## Join tables are described
+
+An association may go through a join table (`through`) that no schema of the domain describes. Such
+reads returned the rows of every tenant, also on an engine with a tenant. They are now refused with
+`missing_tenant_scope` if the engine has a tenant, if the query is limited to one, or if the read is
+public (the HTTP API, the Explorer, the SPA). Add a schema:
+
+```perl
+# before: products (shared) has tags through product_tags, which the domain names nowhere else
+schemas => {tags => $tags},
+
+# after
+schemas => {
+    tags         => $tags,
+    product_tags => {
+        source_table => 'product_tags', primary_key => 'id', tenant_field => 'tenant_id',
+        fields  => [qw(id tenant_id product_id tag_id)],
+        columns => {map { $_ => {type => 'integer'} } qw(id tenant_id product_id tag_id)},
+        associations => {},
+    },
+},
+```
+
+Leave `tenant_field` out only if the join table has no tenant column. The same holds further down a
+path: for `products -> parts -> tags`, and for `orders -> lines -> tags`.
+
+It holds directly below a table with a `tenant_field` too, such as for `orders -> buyers` through
+`order_buyers`. A read of tenant 7 returned a link row of tenant 8 where both tenants have an order 1
+(a primary key of tenant and id), and where a link row of tenant 8 names an order of tenant 7.
+
+A `through` with scope keys needs no schema if `source_scope_key` is the `tenant_field` of the table
+that the association starts from:
+
+```perl
+through => {table => 'order_people', owner_key => 'order_id', related_key => 'person_id',
+    source_scope_key => 'tenant_id', through_scope_key => 'tenant_id', target_scope_key => 'tenant_id'},
+```
+
+A domain that is limited only by `with_required_predicate` and declares no `tenant_field` has none
+that they could name: declare the `tenant_field` of the source. Your own code without a tenant reads
+as before. More in [tenant scope](tenant-scope.md#describe-every-join-table).
 
 ## Upserts follow the rules for insert and update
 
