@@ -4036,7 +4036,7 @@ sub _foreign_key_guards {
     my $columns       = ref($sets) eq 'HASH' ? $sets->{columns} : undef;
     my $tenants       = ref($sets) eq 'HASH' ? $sets->{any}     : $sets;
     my $assignments   = $command->assignments;
-    my $tenant_scoped = $tenants && ( $references->{tenant_data} || $above );
+    my $tenant_scoped = $references->{tenant_data} || $above;
     my $relation      = $command->relation;
     my $compiled      = Selecto::Write::Compiled->of($command);
     my ( @candidates, %declared );

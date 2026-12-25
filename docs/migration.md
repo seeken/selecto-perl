@@ -1342,7 +1342,8 @@ tenant's:
 
 This refuses lines that refer to a shared table, such as countries, until their domain says
 so: declare a foreign key with `references.tenant_field => JSON::PP::false`. It holds for
-insert and update, at every depth.
+insert and update, at every depth, and for every host, also one that gives the engine no
+tenant.
 
 Find the lines that refer to another tenant's vendor:
 
@@ -1410,7 +1411,7 @@ vendor 3 exist, vendor 1 does not, and note 10 belongs to customer 1:
 | upsert that changes only the `parent_type` of note 10 to `vendor` | stored | `cardinality_mismatch` |
 | update of another field of a note that does not fit | stored | stored |
 | update of `parent_type` with an expression | stored | stored, not checked |
-| a tenant's update of `parent_type` where the domain does not say which tenant the customers or the vendors have | stored | `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
+| an update of `parent_type` where the domain does not say which tenant the customers or the vendors have | stored | `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
 | the same where one association has no conditions and `parent_id` has no declared foreign key | stored | the same |
 
 To move a note to another kind of parent, write `parent_id` and `parent_type` together. That

@@ -15,6 +15,8 @@ Revision history for Selecto
       does not say which tenant one of the two tables has, or if one association has
       no conditions and no foreign key is declared. A note could take another
       tenant's vendor as its parent.
+    - Security, BREAKING: an undeclared reference of a row that has a tenant column is
+      refused for every host, also one that gives no tenant.
     - Security, BREAKING: a row of a relationship whose own domain has two tenant
       columns needs a value for both, as a row written alone does, also below a
       root that has one of them: missing_tenant_scope. An update, a delete or a

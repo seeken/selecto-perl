@@ -136,14 +136,17 @@ for my $kind (@backends) {
         $dbh->do("CREATE TABLE $table (id integer PRIMARY KEY, $COLUMNS{$table})");
     }
 
-    # The answer to an update of row $id, on fresh rows: "stored" or the code.
+    # The answer to an update of row $id, on fresh rows: "stored" or the code. Without
+    # $tenant the host gives none, to a domain that does not ask for one.
     my $update = sub {
-        my ( $contract, $id, $set ) = @_;
+        my ( $contract, $id, $set, $tenant ) = ( @_, 7 );
         for my $table ( sort keys %ROWS ) {
             $dbh->do("DELETE FROM $table");
             $dbh->do("INSERT INTO $table VALUES $ROWS{$table}");
         }
-        my $engine = Selecto::Engine->new( domain => Selecto::Domain->parse($contract), adapter => $adapter )->with_tenant(7);
+        delete $contract->{writes}{scope} unless $tenant;
+        my $engine = Selecto::Engine->new( domain => Selecto::Domain->parse($contract), adapter => $adapter );
+        $engine = $engine->with_tenant($tenant) if $tenant;
         return 'stored' if eval {
             my $command = Selecto::Write::Operation->new( $engine->domain->as_contract )->update($set)->filter( [ id => $id ] )
               ->expected_cardinality( [ exactly => 1 ] )->compile( context => $engine->write_context, storage_backend => $adapter->name )->{command};
@@ -162,9 +165,12 @@ for my $kind (@backends) {
                 for my $vendor ( 1, 2 ) {
                     my $change = { $operation => [ { id => $operation eq 'create' ? 2 : 1, vendor_id => $vendor } ] };
                     my $label  = "$kind: $name, " . ( $deep ? 'a mark' : 'a line' ) . ", $operation of vendor $vendor";
-                    is $update->( orders( $deep, %$o ), 1,
-                        { note => 'x', lines => $deep ? { update => [ { id => 1, note => 'x', marks => $change } ] } : $change } ),
-                      $expected[ $vendor - 1 ], $label;
+                    my $set = { note => 'x', lines => $deep ? { update => [ { id => 1, note => 'x', marks => $change } ] } : $change };
+
+                    # A key that names a tenant column needs a tenant before anything else.
+                    my $alone = ref( $o->{key} ) && ( $o->{key}{tenant_field} // $NO ) ? 'missing_tenant_scope' : $expected[1];
+                    is $update->( orders( $deep, %$o ), 1, $set, 0 ), $alone, "$label, by a host without a tenant" if $expected[1] !~ /\A(?:stored|$MISS)\z/;
+                    is $update->( orders( $deep, %$o ), 1, $set ), $expected[ $vendor - 1 ], $label;
                     is_deeply $dbh->selectcol_arrayref( 'SELECT vendor_id FROM tc_lines WHERE vendor_id IS NOT NULL'
                           . ' UNION ALL SELECT vendor_id FROM tc_marks WHERE vendor_id IS NOT NULL' ),
                       $expected[ $vendor - 1 ] eq 'stored' ? [$vendor] : [], '(what is stored)';
@@ -175,6 +181,8 @@ for my $kind (@backends) {
     for my $type (@TYPES) {
         my ( $name, $o, @expected ) = @$type;
         for my $memo ( 1 .. 3 ) {
+            is $update->( memos(%$o), $memo, { parent_type => 'vendor' }, 0 ), $expected[0], "$kind: a new type, $name, memo $memo, by a host without a tenant"
+              if $expected[0] ne 'stored';
             is $update->( memos(%$o), $memo, { parent_type => 'vendor' } ), $expected[ $memo - 1 ], "$kind: a new type, $name, memo $memo";
             is_deeply $dbh->selectcol_arrayref(q{SELECT id FROM tc_memos WHERE parent_type = 'vendor'}),
               $expected[ $memo - 1 ] eq 'stored' ? [$memo] : [], '(what is stored)';
