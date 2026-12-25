@@ -48,8 +48,10 @@ print $@->code, "\n";                                  # cardinality_mismatch
 ```
 
 `perldoc Selecto::Action` covers inputs, variants, bulk targets and
-single-use grants for confirm-then-execute flows.
+single-use grants.
 
+- [Confirmation by a person](confirmation.md): an action that runs only when
+  a person has seen it and said yes.
 - [Action filter preconditions](action-preconditions.md) describes the
   precondition forms and comparators.
 - [Fluent writes](fluent-writes.md#invoke-a-named-domain-action) shows the

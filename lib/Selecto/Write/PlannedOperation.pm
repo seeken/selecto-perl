@@ -64,7 +64,7 @@ my $dispatch = sub {
     my $grant    = delete $plain{grant};
     Selecto::Error->throw( 'invalid_argument',
         'unknown planned action dispatch option' )
-      if grep { $_ ne 'context' } keys %plain;
+      if grep { !/\A(?:context|review|confirmed)\z/ } keys %plain;
     require Selecto::Domain::QueryContract;
     my $admitted = Selecto::Domain::QueryContract->copy_declaration( \%plain );
     Selecto::Error->throw( 'invalid_capability_decision',

@@ -30,6 +30,7 @@ use Selecto::Write::Policy          ();
 use Selecto::Write::Context         ();
 use Selecto::Write::FieldValidators ();
 use Selecto::Action::Capability     ();
+use Selecto::Action::Confirmation   ();
 use Selecto::Action::Grant          ();
 use Selecto::Action::Planner        ();
 use Selecto::Limits                 ();
@@ -5696,6 +5697,7 @@ sub _preview_action {
     my ( $self, $plan, %options ) = @_;
     $self->assert_domain_identity;
     $self->_validate_selected_action($plan) unless exists( $options{grant} );
+    my $review = $self->_confirmation( 'preview', $plan, \%options );
     my $decision = $self->_authorize_action( $plan, 'preview', %options );
     $self->_validate_selected_action($plan) if exists( $options{grant} );
     return Selecto::DataRules->_with_proof_budget(
@@ -5720,11 +5722,37 @@ sub _preview_action {
                 action    => $plan->action,
                 decision  => $decision,
                 statement => $self->preview_write($command),
+                (
+                    $review
+                    ? (
+                        review => Selecto::Action::Confirmation->review(
+                            $self, $plan, $command
+                        )
+                      )
+                    : ()
+                ),
             };
         },
         accepted_work => Selecto::Action::Planner->_accepted_proof_work($plan),
         limits        => $self->{limits}
     );
+}
+
+# A person's part in one phase of an action, checked before any authorization
+# is used up: whether a preview shows a review, or what an execution has to
+# compare. False when no person is asked.
+sub _confirmation {
+    my ( $self, $phase, $plan, $options ) = @_;
+    Selecto::Action::Planner->validate_plan_limits( $self->{domain}, $plan,
+        limits => $self->{limits} );
+    Selecto::Action::Confirmation->check_options( $phase, $plan, $options );
+    return Selecto::Action::Confirmation->confirmed( $self, $plan,
+        $options->{confirmed} )
+      if $phase eq 'execute';
+    return
+         ( $options->{review}
+          || Selecto::Action::Confirmation->required( $self->{domain}, $plan ) )
+      && Selecto::Action::Confirmation->reviewed( $self, $plan );
 }
 
 sub execute_action {
@@ -5746,6 +5774,7 @@ sub _execute_action {
     my ( $self, $plan, %options ) = @_;
     $self->assert_domain_identity;
     $self->_validate_selected_action($plan) unless exists( $options{grant} );
+    my $confirmed = $self->_confirmation( 'execute', $plan, \%options );
     my $decision = $self->_authorize_action( $plan, 'execute', %options );
     $self->_validate_selected_action($plan) if exists( $options{grant} );
     return Selecto::DataRules->_with_proof_budget(
@@ -5772,7 +5801,14 @@ sub _execute_action {
                 phase    => 'execute',
                 action   => $plan->action,
                 decision => $decision,
-                result   => $self->execute_write($command),
+                $confirmed
+                ? (
+                    result => Selecto::Action::Confirmation->execute(
+                        $self, $plan, $command, $confirmed
+                    ),
+                    confirmed_by => $confirmed->{by},
+                  )
+                : ( result => $self->execute_write($command) ),
             };
         },
         accepted_work => Selecto::Action::Planner->_accepted_proof_work($plan),
@@ -7909,11 +7945,18 @@ C<selection.max_rows> can reduce it. The selected conflict target and system
 instruction provenance are included in the grant digest, so changing either
 invalidates an issued grant.
 
+An action whose domain declares C<< confirmation => {required => 1} >> needs a
+person as well, also with a C<grant>. The preview has a C<review>
+(C<< {row => {...}, token => $token} >>, or C<rows> for a list), and the
+execution takes C<< confirmed => {by => $user, token => $token} >> and answers
+with C<confirmed_by>. C<< review => 1 >> asks for a review of any other action.
+See F<docs/confirmation.md>.
+
 =head2 grant_action
 
   my $grant = $engine->grant_action($plan, phase => 'execute',
       resolver => $policy, context => $ctx, expires_in => 300);
-  # later, e.g. after a confirmation dialog:
+  # later:
   my $done = $engine->execute_action($plan, grant => $grant, context => $ctx);
 
 Authorizes now and returns a single-use L<Selecto::Action::Grant> bound to
@@ -7926,7 +7969,8 @@ forged grant fails with C<action_grant_invalid>.
 =head2 action_command
 
 Returns the L<Selecto::Write::Command> an action plan would execute, before
-tenant scope, without authorizing it.
+tenant scope, without authorizing it. C<execute_write> runs it as an ordinary
+write: it asks neither for the capability nor for a confirmation.
 
 =head1 QUERY LIBRARY
 

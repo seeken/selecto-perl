@@ -206,6 +206,7 @@ sub _contract_json_booleans {
     for my $action ( _contract_objects( $contract->{actions} ) ) {
         next unless ref($action) eq 'HASH';
         _json_booleans( $action, 'prerequisite_column' );
+        _json_booleans( $action->{confirmation}, 'required' );
         my $inputs = $action->{inputs} // {};
         for my $input (
               ref($inputs) eq 'HASH'  ? values %$inputs
@@ -1166,6 +1167,7 @@ sub _parse_canonical {
       _validation(
         sub { _validate_detail_actions( $domain, $raw->{detail_actions} ) },
         ["detail_actions"] ) // {};
+    _validation( sub { _validate_confirmations( $raw->{actions}, $domain ) } );
     _validation( sub { $domain->validate_query_library } );
 
     if ( exists $raw->{ratio_measures} ) {
@@ -3019,6 +3021,25 @@ sub _validate_action_eligibility {
             [ 'actions', $action_id ]
         );
     }
+}
+
+sub _validate_confirmations {
+    my ( $actions, $domain ) = @_;
+    return unless ref($actions) eq 'HASH';
+    for my $id ( sort keys %$actions ) {
+        next
+          unless ref( $actions->{$id} ) eq 'HASH'
+          && defined $actions->{$id}{confirmation};
+        require Selecto::Action::Confirmation;
+        _validation(
+            sub {
+                Selecto::Action::Confirmation->validate( $domain, $id,
+                    $actions->{$id}{confirmation} );
+            },
+            [ 'actions', $id, 'confirmation' ]
+        );
+    }
+    return;
 }
 
 my %PREREQUISITE_COMPARATOR = (

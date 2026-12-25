@@ -17,10 +17,13 @@ BEGIN {
       action_capability_mismatch
       action_capability_not_declared
       action_cardinality_mismatch
+      action_confirmation_outdated
+      action_confirmation_unsupported
       action_execution_case_not_found
       action_field_not_writable
       action_grant_invalid
       action_grant_mismatch
+      action_needs_confirmation
       action_operation_not_enabled
       action_plan_mismatch
       action_policy_mismatch
@@ -150,6 +153,7 @@ BEGIN {
       internal_failure
       invalid_action_changes
       invalid_action_collection_patch
+      invalid_action_confirmation
       invalid_action_contract
       invalid_action_engine
       invalid_action_execution_cases

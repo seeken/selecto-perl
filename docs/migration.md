@@ -2051,6 +2051,23 @@ ordinary nested hash, array and string edits. To edit a domain, change a detache
 section getters remain editable. The old `writes_shared` escape is removed;
 applications use `writes`. Underscore-prefixed views and copy counters are private.
 
+## Actions that a person confirms
+
+`confirmation` in an action was not read before. Two things change for a domain that has
+it:
+
+- With `required` true, `execute_action` refuses the action with
+  `action_needs_confirmation` until the host passes `confirmed`. Take the token from the
+  `review` of `preview_action`, as [Confirmation by a person](confirmation.md) shows. If
+  the word was only meant for a dialog, set `required` to false or leave it out.
+- The whole domain is refused with `invalid_domain` (reason
+  `invalid_action_confirmation`), so reads stop too, if `confirmation` is a text or a
+  list, if `required` is anything but true, false, 1 or 0, or if `show` is empty or names
+  a field that is unknown, repeated, hidden, computed or of another table. Write a plain
+  text as `{"message": "Sure?"}`.
+
+Find these places with a search for `confirmation` in your domains.
+
 ## Error codes, host exceptions and transactions
 
 Import code constants with `use Selecto::Error qw(MISSING_TENANT_SCOPE);` and

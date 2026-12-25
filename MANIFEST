@@ -7,6 +7,7 @@ docs/duckdb-result-transport.md
 lib/Selecto.pm
 lib/Selecto/Action.pm
 lib/Selecto/Action/Capability.pm
+lib/Selecto/Action/Confirmation.pm
 lib/Selecto/Action/Grant.pm
 lib/Selecto/Action/Plan.pm
 lib/Selecto/Action/Planner.pm
@@ -165,6 +166,7 @@ t/00-load.t
 t/readme_metadata.t
 t/common_native_api.t
 t/action.t
+t/action_confirmation.t
 t/action_prerequisite_columns.t
 t/action_forms.t
 t/action_targets.t
@@ -750,6 +752,7 @@ t/api_parent_type_answers.t
 t/mysql_unique_key_name_live.t
 t/postgresql_constraint_origin_live.t
 docs/actions.md
+docs/confirmation.md
 docs/databases.md
 docs/http-api.md
 docs/migration.md

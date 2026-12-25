@@ -36,6 +36,15 @@ Revision history for Selecto
       columns needs a value for both, as a row written alone does, also below a
       root that has one of them: missing_tenant_scope. An update, a delete or a
       sync changed the rows of every site.
+    - BREAKING: an action whose domain declares confirmation.required runs only
+      with confirmed => {by, token}; without it, it is refused with
+      action_needs_confirmation. preview_action answers with a review of the row,
+      or of each row of a list, and execute_action compares the rows with it.
+      Before, required was only a hint for a dialog. See docs/confirmation.md.
+    - BREAKING: a domain with a malformed confirmation is refused with
+      invalid_domain, reads included: one that is not an object, a required that
+      is not boolean, or a show that names anything but stored, public fields of
+      the domain's own table. See docs/migration.md.
     - Security: after a nested write, the condition of an association is checked on
       the row that was written, within the limits of its write. It was looked up by
       its key alone. Where the ids of a table are unique only within a tenant

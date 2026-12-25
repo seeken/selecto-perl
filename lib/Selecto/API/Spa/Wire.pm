@@ -39,6 +39,11 @@ sub failure ($class, $spa, $error) {
             ($status, $code, $message, $error_details) = (500, $native,
                 'The connection was lost while the write was being saved. It may have been saved.',
                 {transaction_state => 'unknown'});
+        } elsif ($native eq 'action_needs_confirmation') {
+            ($status, $code, $message) = (422, $native, 'A person has to confirm this action.');
+        } elsif ($native eq 'action_confirmation_outdated') {
+            ($status, $code, $message) = (409, $native,
+                'This action or one of its rows is not what was confirmed. Nothing was changed. Review it again.');
         } elsif ($native eq 'missing_tenant_scope') {
             ($status, $code, $message) = (403, $native, 'Trusted tenant scope is required.');
         } elsif ($native eq 'hidden_field') {

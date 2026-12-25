@@ -376,7 +376,7 @@ sub _dispatch_operation {
         _fail('action options must be key/value pairs') if @options % 2;
         my %options = @options;
         _fail('unknown action dispatch option')
-          if grep { $_ ne 'resolver' && $_ ne 'context' } keys %options;
+          if grep { !/\A(?:resolver|context|review|confirmed)\z/ } keys %options;
         _fail('resolver must be explicit host code')
           if exists( $options{resolver} )
           && ref( $options{resolver} ) ne 'CODE';

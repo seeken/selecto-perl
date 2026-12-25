@@ -331,12 +331,19 @@ interfaces, and row presentations require C<< max_rows => 1 >>.
 The key of an entry in C<capabilities> whose C<operations> include
 C<action> and the action's operation.
 
+=item C<confirmation>
+
+C<< {required => 1, message => 'Pay this order?', show => ['number', 'total']} >>:
+the engine runs the action only when the host names the person who confirmed
+it, and only if it still is what they were shown. See F<docs/confirmation.md>.
+
 =back
 
 =head1 SEE ALSO
 
 L<Selecto>, L<Selecto::Engine/ACTIONS>, L<Selecto::Action::Plan>,
-L<Selecto::Action::Grant>, F<docs/action-preconditions.md>
+L<Selecto::Action::Grant>, F<docs/action-preconditions.md>,
+F<docs/confirmation.md>
 
 =head1 AUTHOR
 
