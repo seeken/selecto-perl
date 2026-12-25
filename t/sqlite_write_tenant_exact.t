@@ -347,6 +347,17 @@ subtest 'a site is compared as the tenant is' => sub {
     is_deeply( $dbh->selectcol_arrayref('SELECT qty FROM items ORDER BY id'), [ 8, 1 ], 'and none in one of another spelling' );
 };
 
+subtest 'a preview reports each value once' => sub {
+    my $engine = Selecto::Engine->new(
+        adapter => Selecto->adapter( sqlite => ( dbh => database( 'TEXT COLLATE NOCASE', 'acme', 'ACME' ) ) ),
+        domain  => domain( 'string', 'tenant' ),
+        scope   => { tenant => 'acme' }
+    );
+    my $preview = $engine->preview_write( command( 'items', 'update', { qty => 2 }, $E->in( 't', [ 'acme', 'b' ] ) ) );
+    is( scalar( grep { $_ eq 'b' } @{ $preview->{params} } ), 2, 'the tenant column is compared twice' );
+    is_deeply( $preview->{logical_params}, [ 2, 'acme', 'b', 'acme' ], 'the logical parameters name each value once' );
+};
+
 subtest 'the index on the tenant stays in use' => sub {
     my $dbh = database( 'TEXT COLLATE NOCASE', 'acme', 'ACME' );
     $dbh->do('CREATE INDEX items_t ON items (t)');

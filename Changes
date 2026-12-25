@@ -1,6 +1,10 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - The preview of a write on SQLite has logical_params, as on MySQL and
+      MariaDB, where a tenant or host limit binds a value twice: each value once.
+      sql and params are as before.
+
     - Security, BREAKING: an upsert follows the data rules that name insert or
       update, beside those that name upsert or no operation. It skipped them, and
       so stored rows that an insert or an update refuses. A rule about the

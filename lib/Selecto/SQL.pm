@@ -7793,10 +7793,46 @@ sub _compile_write {
     # The relations the write's SQL names: its target and every reference
     # guard's parent (the session checks refuse temp shadows of them).
     local $self->{_selecto_relation_sink} = {};
+    local $self->{_selecto_bind_copies}   = [];
     my $compiled = $self->_compile_write_sql($command);
-    $compiled->{relations} = [ sort keys %{ $self->{_selecto_relation_sink} } ]
-      if ref($compiled) eq 'HASH';
+    return $compiled unless ref($compiled) eq 'HASH';
+    $compiled->{relations} = [ sort keys %{ $self->{_selecto_relation_sink} } ];
+    my $logical = $self->_logical_params( $compiled->{params} );
+    $compiled->{logical_params} = $logical if $logical;
     return $compiled;
+}
+
+# An exact comparison binds its values twice: compared as the column compares
+# them, then by their bytes. A dialect calls this before it binds the second
+# copy, so that a compiled write can report each value once.
+sub _note_bind_copies {
+    my ( $self, $params, $count ) = @_;
+    push @{ $self->{_selecto_bind_copies} },
+      [ refaddr($params), scalar(@$params), $count ]
+      if ref( $self->{_selecto_bind_copies} ) eq 'ARRAY';
+    return;
+}
+
+# The bound values without the second copies; undef where there are none.
+sub _logical_params {
+    my ( $self, $params ) = @_;
+    return undef unless ref($params) eq 'ARRAY';
+    my %copy;
+    for my $entry ( @{ $self->{_selecto_bind_copies} } ) {
+        my ( $owner, $start, $count ) = @$entry;
+        next unless $owner == refaddr($params);
+        for my $at ( $start .. $start + $count - 1 ) {
+            my ( $twin, $second ) = @$params[ $at - $count, $at ];
+            Selecto::Error->throw( 'invalid_query',
+                'exact comparison parameters lost their pairing' )
+              unless defined($twin)
+              && defined($second)
+              && "$twin" eq "$second";
+            $copy{$at} = 1;
+        }
+    }
+    return undef unless %copy;
+    return [ map { $params->[$_] } grep { !$copy{$_} } 0 .. $#$params ];
 }
 
 sub _compile_write_sql {

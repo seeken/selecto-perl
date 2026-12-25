@@ -709,11 +709,7 @@ sub _identity_values_sql {
     push @$params, @own if ( $exact // 0 ) == 2;
     push @$params, @own;
 
-    # The repeated values are recorded so a compiled write can report its
-    # logical parameter sequence (each value once).
-    push @{ $self->{_selecto_bind_copies} },
-      [ refaddr($params), scalar(@$params), scalar(@$values) ]
-      if ref( $self->{_selecto_bind_copies} ) eq 'ARRAY';
+    $self->_note_bind_copies( $params, scalar @$values );
     my @binary = map {
         push @$params, $_;
         'CAST(' . $self->placeholder( scalar @$params ) . ' AS BINARY)'
@@ -3497,39 +3493,7 @@ sub _compile_write {
       $self->_write_storage_types($command);
     local $self->{_selecto_write_numeric} =
       $self->_write_numeric_specs($command);
-    local $self->{_selecto_bind_copies} = [];
-    my $compiled = $self->SUPER::_compile_write($command);
-
-    # The logical parameter sequence: the bound values with each exact
-    # comparison's repeated copy left out.
-    my $params = $compiled->{params};
-    my %copy;
-    for my $entry ( @{ $self->{_selecto_bind_copies} } ) {
-        my ( $owner, $start, $count ) = @$entry;
-        next unless ref($params) eq 'ARRAY' && $owner == refaddr($params);
-        for my $offset ( 0 .. $count - 1 ) {
-
-            # Each dropped byte-half value must equal its collated twin.
-            my ( $twin, $copy ) = (
-                $params->[ $start - $count + $offset ],
-                $params->[ $start + $offset ]
-            );
-            Selecto::Error->throw( 'invalid_query',
-                'exact comparison parameters lost their pairing' )
-              unless defined($twin)
-              && defined($copy)
-              && !ref($twin)
-              && !ref($copy)
-              && "$twin" eq "$copy";
-            $copy{ $start + $offset } = 1;
-        }
-    }
-
-    # Without repeated values the compiled parameters are the logical ones.
-    return $compiled unless %copy;
-    return { %$compiled,
-        logical_params =>
-          [ map { $params->[$_] } grep { !$copy{$_} } 0 .. $#$params ] };
+    return $self->SUPER::_compile_write($command);
 }
 
 # A WHERE needs FROM DUAL, and a parent read through a derived table may be

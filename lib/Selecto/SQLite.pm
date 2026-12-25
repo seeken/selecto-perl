@@ -2318,6 +2318,7 @@ sub _identity_values_sql {
       map { push @$params, $_; $self->placeholder( scalar @$params ) } @$values;
     push @$params, @own if ( $exact // 0 ) == 2;
     push @$params, @own;
+    $self->_note_bind_copies( $params, scalar @$values ) unless @own;
     my @binary = map {
         push @$params, $_;
         'CAST(' . $self->placeholder( scalar @$params ) . ' AS BLOB)'
