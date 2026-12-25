@@ -254,7 +254,10 @@ sub run {
                         $node->( 'r', $command->( insert => 'np_a', { title => 'top' } ) ),
                         $node->( 'c', $command->( insert => 'np_b', { title => 'ck0', $field => $value } ), 'r' ) ] ) );
                 } );
-                is( $got, 'query_error', "$kind: $what in a projected child row, $via: query_error" );
+                # A malformed date does not fit its column's type; only the
+                # database knows that a number is too large for its precision.
+                my $code = $field eq 'd' ? 'invalid_value' : 'query_error';
+                is( $got, $code, "$kind: $what in a projected child row, $via: $code" );
                 is( scalar @{ $kids->('np_b') }, 0, "$kind: $what in a projected child row, $via: nothing stored" );
             }
 

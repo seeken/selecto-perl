@@ -353,7 +353,10 @@
       {"name": "update to the caller's value", "way": "write", "run": {"operation": "update", "set": {"customer_id": 2}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch"},
       {"name": "update to NULL without the host's value", "way": "write", "run": {"operation": "update", "set": {"customer_id": null}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch"},
       {"name": "insert of the host's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "context": {"customer_id": 1}, "stored": {"customer_id": [null, 1]}},
-      {"name": "insert of the same value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1}}, "context": {"customer_id": 1}},
+      {"name": "insert of the same value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1}}, "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
+      {"name": "upsert of the same value", "way": "write", "run": {"operation": "upsert", "set": {"id": 9, "customer_id": 1, "name": "n"}, "conflict": ["tenant_id", "id"], "update": ["name"]}, "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
+      {"name": "update to the same value", "way": "write", "run": {"operation": "update", "set": {"customer_id": 1}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
+      {"name": "batch insert of the same value", "way": "batch", "run": [{"operation": "insert", "set": {"id": 9, "customer_id": 1}}], "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
       {"name": "published insert of the caller's value", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 2}}, "refused": "foreign_key_source_mismatch"},
       {"name": "published update to the caller's value", "way": "api", "run": {"operation": "update", "assignments": {"customer_id": 2}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "foreign_key_source_mismatch"}
     ]},
@@ -364,7 +367,10 @@
       {"name": "update to the caller's value", "way": "write", "run": {"operation": "update", "set": {"customer_id": 2}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch"},
       {"name": "update to NULL without the host's value", "way": "write", "run": {"operation": "update", "set": {"customer_id": null}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch"},
       {"name": "insert of the host's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "context": {"customer_id": 1}, "stored": {"customer_id": [null, 1]}},
-      {"name": "insert of the same value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1}}, "context": {"customer_id": 1}},
+      {"name": "insert of the same value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1}}, "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
+      {"name": "upsert of the same value", "way": "write", "run": {"operation": "upsert", "set": {"id": 9, "customer_id": 1, "name": "n"}, "conflict": ["tenant_id", "id"], "update": ["name"]}, "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
+      {"name": "update to the same value", "way": "write", "run": {"operation": "update", "set": {"customer_id": 1}, "where": {"id": 1}}, "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
+      {"name": "batch insert of the same value", "way": "batch", "run": [{"operation": "insert", "set": {"id": 9, "customer_id": 1}}], "refused": "foreign_key_source_mismatch", "context": {"customer_id": 1}},
       {"name": "published insert of the caller's value", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 2}}, "refused": "foreign_key_source_mismatch"},
       {"name": "published update to the caller's value", "way": "api", "run": {"operation": "update", "assignments": {"customer_id": 2}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "foreign_key_source_mismatch"}
     ]},
@@ -532,12 +538,47 @@
     ]},
     {"name": "a required reference from the host's context", "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": {"kind": "context", "key": "customer_id"}, "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id"}, "required": true}}}], "steps": [
       {"name": "the host has no value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "refused": "missing_foreign_key_context"},
-      {"name": "the host's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "context": {"customer_id": 1}}
+      {"name": "the host's value", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "context": {"customer_id": 1}},
+      {"name": "the host's value is NULL", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "refused": "missing_foreign_key_context", "context": {"customer_id": null}}
+    ]},
+    {"name": "a required reference set to NULL", "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": "input", "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id"}, "required": true}}}], "steps": [
+      {"name": "insert", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": null}}, "refused": "missing_foreign_key"},
+      {"name": "upsert", "way": "write", "run": {"operation": "upsert", "set": {"id": 9, "customer_id": null, "name": "n"}, "conflict": ["tenant_id", "id"], "update": ["name"]}, "refused": "missing_foreign_key"},
+      {"name": "update", "way": "write", "run": {"operation": "update", "set": {"customer_id": null}, "where": {"id": 1}}, "refused": "missing_foreign_key"},
+      {"name": "update of another field", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}},
+      {"name": "batch update", "way": "batch", "run": [{"operation": "update", "set": {"customer_id": null}, "where": {"id": 1}}], "refused": "missing_foreign_key"},
+      {"name": "published insert", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": null}}, "refused": "missing_foreign_key"},
+      {"name": "published update", "way": "api", "run": {"operation": "update", "assignments": {"customer_id": null}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "missing_foreign_key"}
     ]},
     {"name": "a required reference of a child", "limit": [{"path": ["writes", "relationships", "lines", "domain", "writes", "constraints", "foreign_keys"], "value": {"product_id": {"source": "input", "references": {"relation": "dw_products", "field": "id", "tenant_field": false}, "required": true}, "order_id": {"source": "input", "references": {"relation": "dw_orders", "field": "id", "tenant_field": "tenant_id"}, "required": true}}}], "steps": [
       {"name": "line without it", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "missing_foreign_key"},
+      {"name": "line with NULL", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"product_id": null}]}}, "refused": "missing_foreign_key"},
       {"name": "line with it", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"product_id": 1}]}}},
       {"name": "published line without it", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "missing_foreign_key"}
+    ]},
+    {"name": "a required relationship, in write", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "omission": "unchanged"}}], "limit": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "omission": "unchanged", "required": true}}], "steps": [
+      {"name": "insert without a line", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "refused": "invalid_graph"},
+      {"name": "published insert without a line", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "name": "n"}}, "refused": "*"},
+      {"name": "insert with a line", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "update of the order", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}}
+    ]},
+    {"name": "a required relationship, beside write", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "omission": "unchanged"}}], "limit": [{"path": ["writes", "relationships", "lines", "required"], "value": true}], "steps": [
+      {"name": "insert without a line", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "refused": "invalid_graph"},
+      {"name": "published insert without a line", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "name": "n"}}, "refused": "*"},
+      {"name": "insert with a line", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}},
+      {"name": "update of the order", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}}
+    ]},
+    {"name": "a required relationship that write calls optional", "base": [{"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "omission": "unchanged"}}], "limit": [{"path": ["writes", "relationships", "lines", "required"], "value": true}, {"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "delta"], "omission": "unchanged", "required": false}}], "steps": [
+      {"name": "insert without a line", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "name": "n"}}, "refused": "invalid_domain"},
+      {"name": "published insert without a line", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "name": "n"}}, "refused": "*"},
+      {"name": "insert with a line", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}]}}, "refused": "invalid_domain"},
+      {"name": "update of the order", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}}
+    ]},
+    {"name": "a shared table whose tenant column an association names", "base": [{"path": ["schemas", "customers", "tenant_field"], "value": null}, {"path": ["source", "associations", "customer", "source_scope_key"], "value": "tenant_id"}, {"path": ["source", "associations", "customer", "target_scope_key"], "value": "tenant_id"}, {"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": "input", "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id"}}}}], "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": "input", "references": {"relation": "dw_customers", "field": "id", "tenant_field": false}}}}], "steps": [
+      {"name": "insert", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 1}}, "refused": "invalid_domain"},
+      {"name": "update", "way": "write", "run": {"operation": "update", "set": {"customer_id": 2}, "where": {"id": 1}}, "refused": "invalid_domain"},
+      {"name": "update to a customer of another tenant", "way": "write", "run": {"operation": "update", "set": {"customer_id": 3}, "where": {"id": 1}, "count": 1}, "refused": "invalid_domain", "without": "cardinality_mismatch"},
+      {"name": "update of another field", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}}
     ]},
     {"name": "where beside references", "limit": [{"path": ["writes", "constraints", "foreign_keys"], "value": {"customer_id": {"source": "input", "references": {"relation": "dw_customers", "field": "id", "tenant_field": "tenant_id"}, "where": {"active": true}}}}], "steps": [
       {"name": "insert of a customer that is not active", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "customer_id": 2}}, "refused": "*"},

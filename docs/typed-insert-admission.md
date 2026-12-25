@@ -38,7 +38,8 @@ than 64 bits for an integer, a hash for text) is refused with `invalid_value`; `
 the `field` and its `type`. One that may be a value of the type, in a form that is not
 compared (`'0x10'`, `'NaN'`, `' 5'`, `'true'`, an upper-case uuid), is refused with
 `query_rule_not_evaluable`, and so are a missing candidate and a policy literal that is not
-of the type. See [the table](migration.md#values-that-a-column-cannot-hold).
+of the type. A value that no condition reads is checked without the database, and
+`invalid_value` is its only code. See [the table](migration.md#values-that-a-column-cannot-hold).
 
 SQLite requires a real DBD::SQLite handle with column metadata support, an ordinary
 main-schema table, no same-name temporary object, no transforming triggers, and

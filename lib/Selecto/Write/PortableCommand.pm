@@ -613,9 +613,8 @@ sub _with_graph_bound_fields {
 }
 
 sub _required {
-    my ( $contract, $values, $context, $type, $initial ) = @_;
+    my ( $contract, $values, $context, $type, $initial, $held ) = @_;
     return if $type eq 'delete';
-    my $tenant_field = $contract->{scope}{tenant}{field};
     my @missing;
     for my $field ( sort keys %{ $contract->{fields} } ) {
         my $spec = $contract->{fields}{$field};
@@ -625,10 +624,7 @@ sub _required {
         my $binding = $contract->{host_bound_fields}{$field} // {};
         next if ( $binding->{mode} // '' ) =~ /\A(?:created_at|modified_at)\z/;
         next
-          if $initial
-          && defined($tenant_field)
-          && $field eq $tenant_field
-          && defined( $context->{tenant_id} );
+          if $initial && $held->{$field};
         my $fk = $contract->{constraints}{foreign_keys}{$field};
         next
           if $initial
@@ -648,14 +644,67 @@ sub _required {
     ) if @missing;
 }
 
+# The values that the host allows in the second tenant column of a table: those of
+# an eq or in of its required filters. undef if only the domain's own condition
+# limits the column.
+sub _second_tenant {
+    my ( $class, $column, $context, $fields, $predicate ) = @_;
+    my $values;
+    for my $filter (
+        @{ $class->_filters( $context->{required_filters} // [], $fields ) } )
+    {
+        next unless $filter->[0] eq $column && $filter->[1] =~ /\A(?:eq|in)\z/;
+        my @these = ref( $filter->[2] ) eq 'ARRAY' ? @{ $filter->[2] } : $filter->[2];
+        $values = [
+            grep {
+                my $value = $_;
+                defined($value)
+                  && ( !$values || grep { _same( $_, $value ) } @$values )
+            } @these
+        ];
+    }
+    _fail( 'tenant_mismatch', 'the required filters admit no value',
+        { field => $column } )
+      if $values && !@$values;
+    _fail(
+        'missing_tenant_scope',
+        "the domain requires a $column too: name it with eq or in in the"
+          . ' required filters of the trusted context',
+        { field => $column }
+      )
+      unless $values
+      || defined($predicate)
+      && grep { $_ eq $column } Selecto::Expression->field_references($predicate);
+    return $values;
+}
+
+sub _fill_second {
+    my ( $class, $column, $allowed, $values, $type ) = @_;
+    if ( exists $values->{$column} ) {
+        my $value = $values->{$column};
+        _fail(
+            'tenant_mismatch',
+            'tenant assignment must match trusted context',
+            { field => $column }
+        ) unless defined($value) && grep { _same( $_, $value ) } @$allowed;
+        return;
+    }
+    return if $type eq 'update';
+    _fail(
+        'missing_tenant_scope',
+        "a new row needs one $column, and the trusted context allows several",
+        { field => $column }
+    ) unless @$allowed == 1;
+    $values->{$column} = $allowed->[0];
+    return;
+}
+
 sub _assignment_policy {
-    my ( $contract, $values, $type, $tenant_field ) = @_;
+    my ( $contract, $values, $type, $held ) = @_;
     for my $field ( sort keys %$values ) {
         next if exists $contract->{host_bound_fields}{$field};
         next
-          if defined($tenant_field)
-          && $field eq $tenant_field
-          && ( $type eq 'insert' || $type eq 'upsert' );
+          if $held->{$field} && ( $type eq 'insert' || $type eq 'upsert' );
         my $spec  = $contract->{fields}{$field} // {};
         my $grant = $type eq 'update' ? 'updatable' : 'insertable';
         my $reason =
@@ -783,7 +832,20 @@ sub _compile_flat {
     my $scope        = $contract->{scope}{tenant};
     my $tenant_field = ref($scope) eq 'HASH' ? $scope->{field} : undef;
     my $tenant       = $context->{tenant_id};
-    _required( $contract, $values, $context, $type, 1 );
+
+    # On a table with two tenant columns the tenant is that of the source's
+    # tenant_field, and the host's required filters give the other column.
+    my ( $second, $second_values );
+    my $own = $contract->{source}{tenant_field};
+    if ( defined($tenant_field) && defined($own) && $own ne $tenant_field ) {
+        ( $tenant_field, $second ) = ( $own, $tenant_field );
+        $second_values = $class->_second_tenant( $second, $context, $fields,
+            $query_predicate );
+    }
+    my %held = map { ( $_ => 1 ) }
+      defined($tenant) ? grep { defined } $tenant_field : (),
+      $second_values   ? $second                         : ();
+    _required( $contract, $values, $context, $type, 1, \%held );
 
     if ( defined $tenant_field ) {
         _fail(
@@ -807,9 +869,15 @@ sub _compile_flat {
             ) unless $filter->[1] eq 'eq' && _same( $filter->[2], $tenant );
         }
     }
+    $class->_fill_second( $second, $second_values, $values, $type )
+      if $second_values && $type ne 'delete';
     if ( $type eq 'upsert' ) {
         my @unenforced = grep {
-                 !defined($tenant_field)
+                !( defined($second)
+                && $_->[0] eq $second
+                && $_->[1] eq 'eq'
+                && _same( $_->[2], $values->{$second} ) )
+              and !defined($tenant_field)
               || $_->[0] ne $tenant_field
               || $_->[1] ne 'eq'
               || !_same( $_->[2], $tenant )
@@ -820,7 +888,7 @@ sub _compile_flat {
             { operation => $type }
         ) if @unenforced;
     }
-    _assignment_policy( $contract, $values, $type, $tenant_field )
+    _assignment_policy( $contract, $values, $type, \%held )
       unless $type eq 'delete';
 
     # INPUT transformations precede field text normalization and trusted fills.
@@ -860,10 +928,13 @@ sub _compile_flat {
     }
     $values->{$tenant_field} = $tenant
       if defined($tenant_field) && ( $type eq 'insert' || $type eq 'upsert' );
+    my %submitted = map { ( $_ => 1 ) } keys %$values;
     $values = Selecto::Write::Context->materialize( $contract, $values, $type,
         $context, $GRAPH_BOUND_FIELDS );
-    _required( $contract, $values, $context, $type, 0 );
-    _assignment_policy( $contract, $values, $type, $tenant_field )
+    my %host_filled =
+      map { ( $_ => $values->{$_} ) } grep { !$submitted{$_} } keys %$values;
+    _required( $contract, $values, $context, $type, 0, \%held );
+    _assignment_policy( $contract, $values, $type, \%held )
       unless $type eq 'delete';
 
     # The helper compiles the complete effective assigned bundle before any
@@ -909,7 +980,11 @@ sub _compile_flat {
         'query_enforcement_unsupported_operation',
         'upsert cannot enforce required context predicates',
         { operation => $type }
-    ) if $type eq 'upsert' && defined $required;
+      )
+      if $type eq 'upsert'
+      && ( defined($query_predicate)
+        || grep { !( defined($second) && $_->[0] eq $second && $_->[1] eq 'eq' ) }
+        @{ $class->_filters( $context->{required_filters} // [], $fields ) } );
     Selecto::Write::QueryEnforcement->validate_insert(
         $state, $values,
         $required,
@@ -983,8 +1058,11 @@ sub _compile_flat {
             $target, $fields );
         _fail( 'tenant_scope_conflict_target',
             'tenant-scoped upsert conflict must include its tenant field' )
-          if defined($tenant_field) && !grep { $_ eq $tenant_field }
-          @{ $metadata{conflict_target} };
+          if grep {
+            my $column = $_;
+            defined($column)
+              && !grep { $_ eq $column } @{ $metadata{conflict_target} }
+          } $tenant_field, $second;
         $metadata{declared_conflict_targets} = $declared;
         $metadata{upsert_update_fields}      = [
             grep {
@@ -1045,6 +1123,7 @@ sub _compile_flat {
             Selecto::SQL::_top_conjuncts( $command->scope_predicate )
         ]
     );
+    Selecto::Write::Compiled->fill( $command, \%host_filled );
     $command =
       Selecto::Write::HostFields->apply( $command, $contract, $context )
       if @clocks;
@@ -1061,7 +1140,7 @@ sub _compile_flat {
         filtered => scalar( @{ $state->{filters} // [] } )
           || defined($caller_predicate) || 0,
         trusted_field =>
-          [ $tenant_field, keys %{ $contract->{host_bound_fields} } ]
+          [ $tenant_field, $second_values ? $second : (), keys %{ $contract->{host_bound_fields} } ]
     );
     require Selecto::RowRevision;
     $command = Selecto::RowRevision->govern( $command, $contract,

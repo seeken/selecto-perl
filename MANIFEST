@@ -26,6 +26,8 @@ lib/Selecto/CanonicalJSON.pm
 lib/Selecto/CannedPage.pm
 lib/Selecto/CoDomain.pm
 lib/Selecto/CollectionValues.pm
+t/api_write_choices.t
+t/assigned_values.t
 t/collection_values.t
 lib/Selecto/ConfiguredDomain.pm
 lib/Selecto/DataRules.pm

@@ -102,7 +102,7 @@ subtest 'native trusted authority and atomic references' => sub {
     is(scalar(@updates),1,'positive native write has one physical update hook');
     ok(grep(/EXISTS.*accounts/s,@sql),'actual business SQL checks parent existence');
     is_deeply($dbh->selectall_arrayref('SELECT * FROM items'),[[1,'tenant-a',42,'injected']],'actual stored tenant and context FK');
-    is(error_code(sub{$engine->execute_write(command('items',id=>2,name=>'literal',account_id=>Selecto::Write::Expression->literal(42)))}),'ok','matching native literal unwraps once');
+    is(error_code(sub{$engine->execute_write(command('items',id=>2,name=>'literal',account_id=>Selecto::Write::Expression->literal(42)))}),'foreign_key_source_mismatch','the same value from the caller is refused too');
     my $no_parent=$new_engine->('items',{tenant_id=>'tenant-a',account_id=>999});
     @updates=();
     is(error_code(sub{$no_parent->execute_write(command('items',id=>3,name=>'missing'))}),'cardinality_mismatch','missing context parent refuses inside native SQL with SQLite FKs disabled');

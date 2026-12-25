@@ -10,6 +10,10 @@ use Hash::Util::FieldHash qw(fieldhash);
 # metadata, so only the compiler can say it. Copies of the command keep it.
 fieldhash my %COMPILED;
 
+# The references that the host's context filled, by field: a later check of the same
+# command tells them from values of the caller.
+fieldhash my %FILLED;
+
 sub record {
     my ( $class, $command, %facts ) = @_;
     $COMPILED{$command} = \%facts;
@@ -18,10 +22,20 @@ sub record {
 
 sub of { return ref( $_[1] ) ? $COMPILED{ $_[1] } : undef; }
 
+sub fill {
+    my ( $class, $command, $values ) = @_;
+    $FILLED{$command} = { %{ $FILLED{$command} // {} }, %$values }
+      if keys %$values;
+    return $command;
+}
+
+sub filled { return $FILLED{ $_[1] } // {}; }
+
 sub inherit {
     my ( $class, $old, $new ) = @_;
     my $facts = $COMPILED{$old};
     $COMPILED{$new} = $facts if $facts;
+    $FILLED{$new} = $FILLED{$old} if $FILLED{$old};
     return $new;
 }
 
@@ -38,7 +52,8 @@ Selecto::Write::Compiled - what a compiled portable command must not lose
 Internal. L<Selecto::Write::PortableCommand> records for each command that it
 compiles the tenant of the trusted context (C<tenant>) and the conditions that
 bound only the rows before an update (C<filters>). L<Selecto::Engine> reads the
-record when it governs the command. Command metadata cannot supply it, and a
+record when it governs the command. C<filled> holds the references that the host's
+context filled, as only the host may give them. Command metadata cannot supply it, and a
 command built from the parts of a compiled one does not have it.
 
 =cut

@@ -86,7 +86,9 @@ sub fill {
     my ( $value, $customer ) = @_;
     return { map { ( $_ => fill( $value->{$_}, $customer ) ) } keys %$value } if ref($value) eq 'HASH';
     return [ map { fill( $_, $customer ) } @$value ] if ref($value) eq 'ARRAY';
-    return !defined($value) ? undef : $value eq '$customer' ? $customer : $value;
+
+    # A comparison would make a string of a number, so it is given as it came.
+    return defined($value) && $value eq '$customer' ? $customer : $_[0];
 }
 
 sub check {
@@ -104,6 +106,7 @@ sub check {
     $domain->{writes}{constraints}{foreign_keys} //=
       { customer_id => { references => { relation => $domain->{schemas}{customers}{source_table}, field => 'id', tenant_field => 'tenant_id' } } }
       if $published;
+    name_tenants($_) for $published ? ( $domain, map { $_->{domain} } values %{ $domain->{writes}{relationships} } ) : ();
     add_sources($domain);
 
     # A published write of children has its own code for this, and asks how the tenant
@@ -139,6 +142,17 @@ sub refused_on_load {
     my ($case) = @_;
     return grep { $_ eq 'perl' } @{ $case->{refused_on_load} // [] },
       $case->{name} eq 'writes.scopes of a child' ? 'perl' : ();
+}
+
+# A reference in a published write of children names the tenant column of its table.
+sub name_tenants {
+    my ($domain) = @_;
+    my %tenant = map { ( $_->{source_table} => $_->{tenant_field} ) } values %{ $domain->{schemas} };
+    for my $key ( values %{ ( $domain->{writes}{constraints} // {} )->{foreign_keys} // {} } ) {
+        next unless ref( $key->{references} ) eq 'HASH';
+        $key->{references}{tenant_field} //= $tenant{ $key->{references}{relation} };
+    }
+    return;
 }
 
 # The shared file leaves out the `source` of a reference, which Perl asks for.

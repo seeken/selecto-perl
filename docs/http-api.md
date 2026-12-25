@@ -79,18 +79,45 @@ columns => {
 
 | Setting | Refused | Code |
 | --- | --- | --- |
-| `selectable` or `detail_selectable` false | the column in `select` | `invalid_field` |
+| `selectable` or `detail_selectable` false | the column in `select`, and in the `returning` of a write | `invalid_field` |
 | `aggregatable` false | every aggregate of the column | `invalid_field` |
 | `aggregate_functions` | an aggregate that the list does not name | `invalid_field` |
 | `comparators` | a filter with an operator that the list does not name, also in a public write | `invalid_field`; `invalid_query` in the Explorer |
 
 They hold for the query and resource routes, the Explorer, the SPA routes (where
-each is `invalid_query`), nested detail and the filters of a public write. A column
+each is `invalid_query`), nested detail, and the filters and `returning` of a public write. A column
 without a setting is free. Names of one operator, such as `ne` and `neq`, count as
 one; `on` and `date_shortcut` need `between`, or `gte` with `lt` or `lte`. A count of
 rows names no column and is always allowed. Host code that queries through the
 engine, the domain's own filters and the segments of the query library are not
 limited.
+
+## Fields with a choice source
+
+A domain that names a `choice_source` for a field, its own or that of its `reference`,
+says which values it may have, but not how to find them. A public write that gives such a
+field a value asks the host:
+
+```perl
+my $handler = Selecto::API::EngineHandler->new(
+    choice_membership_resolver => sub {
+        my ($request) = @_;    # choice_source, field, value, tenant, record, context
+        return is_choice($request)
+          ? Selecto::Domain::Choices->valid('found')
+          : Selecto::Domain::Choices->invalid('not_found');
+    },
+);
+```
+
+| Case | Code |
+| --- | --- |
+| no resolver | `choice_membership_resolver_required` |
+| the resolver does not answer `valid` | `choice_membership_invalid` |
+
+Rows of a relationship are asked about too, and so is a null. Limit the choices to
+`$request->{tenant}`: a value of another tenant's row is not a choice. Host code that
+writes through the engine is not asked; a compiled operation takes the same option
+(`Selecto::Write::PortableCommand`).
 
 ## Domain publication
 

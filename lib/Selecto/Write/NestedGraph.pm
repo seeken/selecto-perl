@@ -271,8 +271,9 @@ sub _entries {
             'nested payload has invalid collection cardinality', $path )
           unless ref($values) eq 'ARRAY';
         my $min = $write->{min_items} // $spec->{min_items}
-          // ( _true( $spec->{required} ) ? 1 : 0 );
-        $min = 1 if _true($spec->{required}) && $min < 1;
+          // 0;
+        $min = 1
+          if Selecto::Write::Policy->relationship_required($spec) && !ref($min) && $min eq '0';
         my $max = $write->{max_items} // $spec->{max_items}
           // ( $spec->{cardinality} eq 'one' ? 1 : undef );
         _fail( 'invalid_graph', 'nested relationship item bounds are invalid',
@@ -844,7 +845,12 @@ sub _compile_delta {
       && ( $root->expected_count // 0 ) == 1;
     _fail( 'invalid_graph', 'nested deltas require relationships', [] )
       unless ref($deltas) eq 'HASH' && keys %$deltas;
-    my $options  = _copy( \%given );
+    my $resolver = delete $given{choice_membership_resolver};
+    my $plain    = _copy( \%given );
+    my $options  = {
+        %$plain,
+        defined($resolver) ? ( choice_membership_resolver => $resolver ) : ()
+    };
     my $contract = Selecto::Domain::WriteContract->compile($domain);
     my $key      = _primary( $domain, [] );
     my %nested;
@@ -871,7 +877,7 @@ sub _compile_delta {
             }
         ],
         owned_sets => [],
-        context    => Selecto::Write::Context->resolve( $snapshot, $options ),
+        context    => Selecto::Write::Context->resolve( $snapshot, $plain ),
         options    => $options,
         input_sources      => {},
         internal_returning => { root   => [$key] },

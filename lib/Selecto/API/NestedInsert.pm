@@ -140,12 +140,13 @@ sub _relationship {
     return undef unless $insert || $delta;
 
     my ( $min, $max ) = (
-        _count( ( $write // {} )->{min_items} // $spec->{min_items}
-              // ( _true( $spec->{required} ) ? 1 : 0 ) ),
+        _count( ( $write // {} )->{min_items} // $spec->{min_items} // 0 ),
         _count( ( $write // {} )->{max_items} // $spec->{max_items} ),
     );
     return undef unless defined($min) && defined($max) && $max >= 1;
-    $min = 1 if _true( $spec->{required} ) && $min < 1;
+    require Selecto::Write::Policy;
+    $min = 1
+      if Selecto::Write::Policy->relationship_required($spec) && $min < 1;
     return undef if $max < $min || $min > $MAX_ITEMS;
     $max = $MAX_ITEMS if $max > $MAX_ITEMS;
 
@@ -192,9 +193,16 @@ sub _relationship {
       $scope_field, grep { exists $columns->{$_} } keys %$root_tenant;
     my $bound_by_context =
       $cscope
-      && ( !defined( $source->{tenant_field} )
-        || $source->{tenant_field} eq $scope_field )
-      && ( keys(%tenant) == 1 )
+      && (
+        !defined( $source->{tenant_field} )
+          || $source->{tenant_field} eq $scope_field ? keys(%tenant) == 1
+
+        # Two columns, the same two as the root's: the context's tenant is that of
+        # the source, and its required filters give the other.
+        : keys(%tenant) == 2
+          && keys(%$root_tenant) == 2
+          && !grep { !$root_tenant->{$_} || !exists $columns->{$_} } keys %tenant
+      )
       && grep { $_ eq 'trusted_context' } @{ $cscope->{satisfied_by} };
 
     # A child with a tenant column the trusted context cannot bind (no
@@ -210,7 +218,6 @@ sub _relationship {
 
     # Every public child column is either writable here or refused as not
     # writable (403); a column that is not public answers like an unknown key.
-    require Selecto::Write::Policy;
     my ( %writable, %updatable, %server_managed, %public );
     for my $field ( sort keys %$columns ) {
         my $fspec  = $cfields->{$field};

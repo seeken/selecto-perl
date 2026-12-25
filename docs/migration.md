@@ -102,7 +102,10 @@ statement. Queries, and which domains load, are as before.
 | `writes.scopes` alone | not read: a write needed no tenant | its tenant limits writes as that of `writes.scope` does (`missing_tenant_scope`) |
 | `writes.scope` and `writes.scopes` that differ | `scopes` was not read | every write is `conflicting_write_scope` |
 | a second tenant column (a site) in `writes.scope.tenant.field` | an update or delete without a site changed the rows of every site of the tenant | `missing_tenant_scope` |
-| a foreign key whose `source` is a key of the context | a value of the caller was stored when the host gave none | `foreign_key_source_mismatch` |
+| a foreign key whose `source` is a key of the context | a value of the caller was stored when the host gave none or the same one | `foreign_key_source_mismatch` for every value of the caller |
+| a foreign key with `required` | `undef` was stored | `missing_foreign_key`, or `missing_foreign_key_context` if the host gives `undef` |
+| `references.tenant_field` false, beside an association that pairs the root's tenant with a column of that table | the row was not checked | `invalid_domain` (`foreign_key_tenant_field_conflict`) |
+| `required` in the `write` map of a relationship | not read | read as `required` beside it; two different values are `invalid_domain` (`relationship_required_conflict`) |
 | `where` on a foreign key | not checked | a value for that key is `invalid_domain` |
 | `create`, `update` or `delete` in the `write` map of a relationship, beside `allowed_ops` | either one granted the operation | both must |
 | `write.max_mutations` | counted for `delta` only | counted for every nested write |
@@ -119,6 +122,9 @@ statement. Queries, and which domains load, are as before.
   $engine = $engine->with_tenant(7)
     ->with_write_context( { required_filters => [ [ site_id => 70 ] ] } );
   ```
+
+  New rows get this site, rows of a relationship too. An upsert needs both columns in its
+  conflict target and `eq` for the site.
 - `max_rows` counts all rows of a parent. A new parent, or a full set that deletes missing rows,
   may have that many. A nested write that adds rows to a stored parent in another way is
   refused with `invalid_graph`, as the stored rows are not counted.
@@ -2068,8 +2074,22 @@ if ($error->code eq 'invalid_value') { ... }
 `query_rule_not_evaluable` also stays for a value that is missing and for a literal of
 the condition that is not of the column's type. An integer outside 64 bits that a data
 rule reads is `invalid_value` too. Reads, and the filters of updates and deletes, keep
-their codes. So does a write without such a condition: the database decides on its
-values.
+their codes.
+
+A write whose conditions do not read the column, an update included, checks the value as
+well, and `invalid_value` is its only code: a number in another base, `'NaN'` and
+`'Infinity'` are refused too. Spaces around a number, leading zeros, a sign, `'true'`,
+`'false'` and any spelling of a uuid are accepted. Dates and times are checked here:
+
+| Type | Accepted |
+| --- | --- |
+| `date` | `'2026-03-01'`, a day of the calendar |
+| `utc_datetime`, `naive_datetime` | such a date, with a time after `T` or a space, and a zone |
+| `time` | `'9:30'`, `'09:30:15.25'`, with a zone |
+
+A column with `storage`, and a column of another type, is left to the database, as are
+the length of a text and the precision of a number. Before, all of this was left to the
+database: PostgreSQL refused most of these values, and SQLite stored them.
 
 ## Field rules replace validations
 

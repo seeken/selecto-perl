@@ -7,6 +7,34 @@ Revision history for Selecto
       (PRIMARY KEY (tenant_id, id)), another tenant's row of the same id was found
       too: a value that contradicts the condition was stored if that row met it, and
       a right one failed with query_error. Found on PostgreSQL.
+    - BREAKING: a write that gives a value to a foreign key whose source is a key of
+      the context is refused with foreign_key_source_mismatch, also where the value
+      equals that of the host. A host value of undef for a required one is
+      missing_foreign_key_context.
+    - BREAKING: undef for a required foreign key is refused with
+      missing_foreign_key, in an update too. Only a missing value was refused.
+    - BREAKING: a written value that its column's type cannot hold is refused with
+      invalid_value before any statement, in every kind of write. It was left to the
+      database unless a condition read the value, and SQLite stored it. This holds
+      for the rows of a relationship too: a malformed value in a child row was
+      query_error and is now invalid_value. See "Values that a column cannot hold"
+      in docs/migration.md.
+    - BREAKING: a published write cannot return a column that is not selectable
+      (selectable or detail_selectable false): invalid_field.
+    - BREAKING: a published write of a field with a choice_source asks the
+      choice_membership_resolver of Selecto::API::EngineHandler. Without one it is
+      refused with choice_membership_resolver_required. See "Fields with a choice
+      source" in docs/http-api.md.
+    - BREAKING: references.tenant_field false is refused in a write
+      (foreign_key_tenant_field_conflict) if an association pairs the tenant of the
+      root with a column of the same table.
+    - BREAKING: required inside the write map of a relationship is read, as the one
+      beside it. Two different values refuse the write with invalid_domain
+      (relationship_required_conflict).
+    - A table with two tenant columns takes more writes: an upsert whose conflict
+      target has both columns, and rows of a relationship, also published. The host
+      gives the second value in required_filters, as for other writes. They were
+      refused.
     - Security, BREAKING: a nested write whose relationship has another parent_key
       than the primary key of the parent is refused with invalid_domain
       (foreign_key_tenant_scope_undeclared) where a tenant, a required filter or

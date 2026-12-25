@@ -2323,7 +2323,8 @@ sub _governed_write {
     $command = $self->_normalize_write_command($command);
     $command = $self->_filters_as_read($command);
     my $required = $self->_required_as_read( $command->operation,
-        $self->required_write_guard( $command->operation, %details ) );
+        $self->required_write_guard( $command->operation, %details,
+            _conflict_target => $command->metadata->{conflict_target} ) );
     my $trusted;
     ( $command, $trusted ) =
       $self->_apply_write_tenant( $command, $required, %details );
@@ -2457,6 +2458,7 @@ sub _required_as_read {
 # insert candidates against it before the transaction opens.
 sub required_write_guard {
     my ( $self, $operation, %details ) = @_;
+    my $target   = delete $details{_conflict_target};
     my $required = $self->_host_required_predicate;
     return undef unless defined $required;
     my $relation = $self->{domain}->table;
@@ -2470,8 +2472,27 @@ sub required_write_guard {
         'query_enforcement_unsupported_operation',
         'upsert is not supported on a domain with a required predicate',
         { relation => $relation, %details },
-    ) if ( $operation // '' ) eq 'upsert';
+      )
+      if ( $operation // '' ) eq 'upsert'
+      && !$self->_only_names_second_tenant( $required, $target );
     return $required;
+}
+
+# Whether the predicate only says which value the second tenant column has, and an
+# upsert resolves its conflicts on that column: the row that it finds then has the
+# value of the new row, which is checked. The adapter checks this once more
+# (Selecto::SQL, _refuse_unbounded_scoped_upsert).
+sub _only_names_second_tenant {
+    my ( $self, $required, $target ) = @_;
+    my $scope = $self->{domain}->_write_limit_scope // return 0;
+    my ( $first, $second ) = ( $self->{domain}->tenant_field, $scope->{field} );
+    return 0
+      unless defined($first)
+      && $first ne $second
+      && ref($target) eq 'ARRAY'
+      && grep { defined($_) && !ref($_) && $_ eq $second } @$target;
+    return !grep { $_->kind ne 'eq' || !_is_tenant_comparison( $_, $second ) }
+      _conjuncts($required);
 }
 
 # The host-authored write boundary: the domain's required predicate ANDed
@@ -3188,10 +3209,12 @@ sub _materialize_write_context {
                 'required foreign-key value is missing',
                 { field => $field }
               )
-              if $command->operation =~ /\A(?:insert|upsert)\z/
+              if $command->operation ne 'delete'
               && $spec->{required}
               && !$bound{$field}
-              && !exists( $assignments->{$field} );
+              && ( exists( $assignments->{$field} )
+                ? _is_null( $assignments->{$field} )
+                : $command->operation ne 'update' );
             next;
         }
         $context_keys{$field} = $spec;
@@ -3212,8 +3235,19 @@ sub _materialize_write_context {
     }
     my $values = Selecto::Write::Context->materialize(
         { constraints => { foreign_keys => \%context_keys } },
-        \%plain, $command->operation, $self->{write_context} );
-    return $command->with_assignments( { %$assignments, %$values } );
+        \%plain, $command->operation, $self->{write_context}, undef,
+        Selecto::Write::Compiled->filled($command) );
+    return Selecto::Write::Compiled->fill(
+        $command->with_assignments( { %$assignments, %$values } ), $values );
+}
+
+sub _is_null {
+    my ($value) = @_;
+    return 1 unless defined $value;
+    return
+         ref($value) eq 'Selecto::Write::Expression'
+      && $value->kind eq 'literal'
+      && !defined( $value->arguments->[0] );
 }
 
 # The required predicate limits the rows an update matches, not the values it
@@ -4043,6 +4077,21 @@ sub _foreign_key_guards {
             tenancy       => _declared_tenancy( $references, $target ),
             context_owned => ref( $spec->{source} ) ? 1 : 0,
         };
+
+        # An association that pairs the tenant of the root with a column of that
+        # table says that the table has tenants.
+        $candidate->{tenancy} =
+          [ 'error', 'foreign_key_tenant_field_conflict' ]
+          if $candidate->{tenancy}[0] eq 'shared'
+          && grep {
+            my $own = $_->{source_scope_key};
+            $_->{authored_scope}
+              && defined($own)
+              && defined( $_->{table} )
+              && Selecto::Identifier::same_table( $_->{table},
+                $candidate->{relation} )
+              && grep { $_ eq $own } @{ $references->{root_tenant_fields} // [] }
+          } @{ $references->{associations} };
 
         # A foreign key that records no tenancy of its own does not drop the
         # Tenancy an association on the same owner key records:
@@ -5837,6 +5886,8 @@ sub _validate_write_command {
     return $self->_validate_command_against_contract(
         $command,
         fields              => _field_types( $self->{domain} ),
+        types               => _field_types( $self->{domain} ),
+        input_fields => _input_fields( $self->{domain}, $command->operation ),
         columns             => ( ( $self->{domain}->_contract_view // {} )->{source} // {} )->{columns},
         writes              => _checked_writes( $self->{domain}->_writes_view ),
         values_foreign_keys => $self->{domain}->_values_foreign_keys_view,
@@ -5850,6 +5901,54 @@ sub _validate_write_command {
               eq 'HASH';
         },
     );
+}
+
+# The storage check of an insert judges the values that its conditions read, with
+# codes of its own (Selecto::InsertAdmission). Every other value is judged here. One
+# that an input rule reads is judged after the rule, which may normalize or refuse it
+# (Selecto::WriteRules, _prepare_submitted).
+sub _check_input_values {
+    my ( $self, $command ) = @_;
+    my $domain = $self->{domain};
+    my $only   = _input_fields( $domain, $command->operation );
+    my $given  = $command->assignments;
+    return _check_assigned_values(
+        $command,
+        { map { $_ => $given->{$_} } grep { $only->{$_} } keys %$given },
+        {
+            types   => _field_types($domain),
+            columns => ( ( $domain->_contract_view // {} )->{source} // {} )
+              ->{columns}
+        }
+    );
+}
+
+sub _input_fields {
+    my ( $domain, $operation ) = @_;
+    my $rules = $domain->rules or return {};
+    return { map { ( $_->[0] => 1 ) }
+          @{ $rules->applicable_paths( 'input', $operation ) } };
+}
+
+sub _check_assigned_values {
+    my ( $command, $assignments, $context ) = @_;
+    my %judged;
+    if ( $command->operation =~ /\A(?:insert|upsert)\z/ ) {
+        my $query = $command->query_enforcement;
+        $judged{$_} = 1
+          for _predicate_fields( $command->predicate,
+            $command->scope_predicate, $query ? $query->predicate : undef );
+    }
+    require Selecto::InsertAdmission;
+    for my $field ( sort keys %$assignments ) {
+        next
+          if $judged{$field}
+          || $context->{input_fields}{$field}
+          || defined( ( $context->{columns}{$field} // {} )->{storage} );
+        Selecto::InsertAdmission->check_assigned( $context->{types}{$field},
+            $assignments->{$field}, $field );
+    }
+    return;
 }
 
 # Present-but-malformed write sections fail closed; absent sections stay optional.
@@ -5975,6 +6074,8 @@ sub _validate_command_against_contract {
             ) unless exists $domain_fields->{$field};
         }
     }
+    _check_assigned_values( $command, $assignments, \%context )
+      if $domain_fields && $operation ne 'delete';
     if ($domain_fields) {
         for my $field (
             _predicate_fields( $command->predicate, $command->scope_predicate )
@@ -6323,7 +6424,9 @@ sub _validate_graph_node {
     my $required = $nested_engine->_required_as_read(
         $command->operation,
         $nested_engine->required_write_guard(
-            $command->operation, graph_node => $node->{id}
+            $command->operation,
+            graph_node       => $node->{id},
+            _conflict_target => $command->metadata->{conflict_target}
         )
     );
     my ( $trusted, $filled );
@@ -6375,6 +6478,8 @@ sub _validate_graph_node {
             ? ( fields => \%nested_fields )
             : ( fields => undef )
         ),
+        types         => _field_types($nested_domain),
+        input_fields  => _input_fields( $nested_domain, $command->operation ),
         columns       => ( $edge->{contract}{source} // {} )->{columns},
         writes        => $edge->{writes},
         bound_fields => [map { $_->{field} } @$bindings],
@@ -7437,8 +7542,9 @@ only to inspect the result.
 Returns the domain's required predicate, or C<undef> when it has none, after
 refusing what it cannot guard: C<query_rule_unsupported_field> when the
 predicate reads an association field (for every operation), and
-C<query_enforcement_unsupported_operation> for C<upsert>. L</governed_write>
-calls it for every write; public surfaces call it for early feedback.
+C<query_enforcement_unsupported_operation> for C<upsert>, unless the predicate only
+names the value of a second tenant column that is in the conflict target.
+L</governed_write> calls it for every write; public surfaces call it for early feedback.
 
 =head2 enforce_query
 

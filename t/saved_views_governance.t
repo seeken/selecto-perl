@@ -115,7 +115,8 @@ for my $backend (@backends) {
         refuses('cardinality_mismatch', sub { $engine->(user => 12)->execute_write($command->('update', 1, {name => 'Other owner'})) }, 'owner scope pins update');
         refuses('cardinality_mismatch', sub { $engine->(user => 12)->execute_write($command->('delete', 1, {})) }, 'owner scope pins delete');
         refuses('foreign_key_source_mismatch', sub { $e->execute_write($command->('update', 1, {parent_id => 2})) }, 'child cannot choose a parent outside trusted destination');
-        refuses('cardinality_mismatch', sub { $engine->(parent => 2)->execute_write($command->('update', 1, {parent_id => 2})) }, 'existing foreign-key tenant guard refuses another company parent');
+        refuses('foreign_key_source_mismatch', sub { $engine->(parent => 2)->execute_write($command->('update', 1, {parent_id => 2})) }, 'nor the parent of the destination');
+        refuses('cardinality_mismatch', sub { $engine->(parent => 2)->execute_write($command->('insert', 2, {id => 2, name => 'Other parent', version => 1})) }, 'existing foreign-key tenant guard refuses another company parent');
         my $err = refuses('database_unique_violation', sub { $e->execute_write($command->('insert', 2,
             {id => 2, name => 'Changed', version => 1})) }, 'duplicate key has common error');
         is_deeply($err->details->{fields}, [qw(owner_id name)], 'unique conflict identifies key fields');

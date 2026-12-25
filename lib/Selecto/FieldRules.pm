@@ -493,7 +493,10 @@ sub lower {
                           } @$groups;
                     }
                     my $min = $write->{min_items} // $spec->{min_items} // 0;
-                    $min = 1 if $spec->{required} && $min < 1;
+                    require Selecto::Write::Policy;
+                    $min = 1
+                      if Selecto::Write::Policy::_relationship_required($spec)
+                      && $min < 1;
                     my $max = $write->{max_items} // $spec->{max_items};
                     _fail('relationship item bounds are inconsistent')
                       if defined($max) && $max < $min;

@@ -88,6 +88,57 @@ sub _candidate_value {
     return _value( $type, $value, $field );
 }
 
+# Refuses a value that is assigned to a column of a type that cannot hold it, for
+# any write. No condition reads the column here, so a number that only some
+# databases read (another base, not finite) is refused as well.
+sub check_assigned {
+    my ( $class, $type, $value, $field ) = @_;
+    if ( blessed($value) && $value->isa('Selecto::Write::Expression') ) {
+        my $kind = $value->kind;
+        $class->check_assigned( $type, $_, $field )
+          for $kind eq 'literal' ? @{ $value->arguments }
+          : $kind eq 'coalesce' ? @{ $value->arguments->[0] }
+          :                       ();
+        return;
+    }
+    return if !defined($value) || blessed($value) && $value->isa('Selecto::Expression');
+    $type = lc( $type // '' );
+    $type = 'string' if $type eq 'text';
+    _invalid_value( $field, $type )
+      if $type =~ /\A(?:integer|decimal|string|boolean|uuid)\z/
+      ? !_holds( $type, $value )
+      || $type =~ /\A(?:integer|decimal)\z/ && "$value" =~ /[xob_n]/i
+      : $type =~ /\A(?:date|time|utc_datetime|naive_datetime)\z/
+      && !_holds_moment( $type, $value );
+    return;
+}
+
+# A date of the calendar, a time, or both. A moment may leave out its time, its
+# seconds and its zone.
+sub _holds_moment {
+    my ( $type, $value ) = @_;
+    return 0 if ref $value;
+    my $clock = qr/([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]+)?)?/;
+    my $zone  = qr/ ?(?:Z|[+-][0-9]{2}(?::?[0-9]{2}(?::?[0-9]{2})?)?)/i;
+    my ( $year, $month, $day, @clock );
+    if ( $type eq 'time' ) {
+        return 0 unless @clock = "$value" =~ /\A\s*$clock(?:$zone)?\s*\z/;
+    }
+    else {
+        my $rest = $type eq 'date' ? '' : "(?:[T ]$clock(?:$zone)?)?";
+        ( $year, $month, $day, @clock ) =
+          "$value" =~ /\A\s*([0-9]{4,6})-([0-9]{2})-([0-9]{2})$rest\s*\z/
+          or return 0;
+        my @days = ( 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 );
+        $days[1] = 29
+          if $year % 4 == 0 && ( $year % 100 != 0 || $year % 400 == 0 );
+        return 0
+          if $month < 1 || $month > 12 || $day < 1 || $day > $days[ $month - 1 ];
+    }
+    my ( $hour, $minute, $second ) = map { $_ // 0 } @clock[ 0 .. 2 ];
+    return $hour <= 24 && $minute <= 59 && $second <= 60 ? 1 : 0;
+}
+
 # Whether a value is one of the type, in whatever form: a number with spaces or
 # leading zeros, in another base or not finite, a boolean as a word, a uuid in
 # another spelling. No two parts of a pattern that repeat take the same characters.

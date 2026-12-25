@@ -226,7 +226,7 @@ sub run {
         [ 'float',                      ratio    => 0.25 ],
         [ 'json',                       doc      => '{"a": 1, "b": [1, 2]}' ],
         [ 'uuid',                       token    => '0f8fad5b-d9cb-469f-a165-70867728950e' ],
-        [ 'coerced boolean "yes"',      flag     => 'yes' ],
+        [ 'coerced boolean "TRUE"',     flag     => 'TRUE' ],
         [ 'coerced integer " 7 "',      qty      => ' 7 ' ],
         ( $pg
           ? ( [ 'PostgreSQL enum declared string',                kind     => 'urgent' ],
@@ -234,8 +234,7 @@ sub run {
               [ 'PostgreSQL DOUBLE PRECISION declared decimal',   amount   => '1.25' ],
               [ 'PostgreSQL INTEGER declared string',             num_text => '42' ] )
           : ( [ 'SQLite REAL declared decimal',                   amount   => '1.25' ],
-              [ 'SQLite INTEGER declared string',                 num_text => '42' ],
-              [ 'coerced integer 1.5 (SQLite stores it)',         qty      => 1.5 ] ) ),
+              [ 'SQLite INTEGER declared string',                 num_text => '42' ] ) ),
     );
     for my $class (@classes) {
         my ( $label, $field, $value ) = @$class;
@@ -260,15 +259,15 @@ sub run {
         };
     }
 
-    # A PostgreSQL value conversion failure on an unread field is the
+    # A value of the type that a narrower PostgreSQL column cannot hold is the
     # database's answer, as it is for the scalar insert.
     if ($pg) {
         _case "$kind: a value PostgreSQL cannot convert gets the scalar answer" => sub {
-            my ($scalar_error) = $scalar_store->( qty => 1.5 );
-            my $error = $nested->( orders_domain(), { reference => 'r', items => [ { position => 1, qty => 1.5 } ] } );
+            my ($scalar_error) = $scalar_store->( qty => 3_000_000_000 );
+            my $error = $nested->( orders_domain(), { reference => 'r', items => [ { position => 1, qty => 3_000_000_000 } ] } );
             is( $error && $error->code, $scalar_error && $scalar_error->code, 'the same code' )
               or diag _show($error), ' / ', _show($scalar_error);
-            is( $error && $error->details->{sqlstate}, '22P02', 'the conversion state' );
+            is( $error && $error->details->{sqlstate}, '22003', 'the conversion state' );
             is( $count->(), 0, 'nothing written' );
         };
     }
@@ -360,7 +359,7 @@ sub run {
         $doc->{writes}{relationships}{items}{domain}{rules}{bindings}{reads}{operations} = ['update'];
         $doc->{writes}{relationships}{items}{domain}{writes}{operations}{update} = { enabled => $T };
         my $error = $nested->( $doc, { reference => 'r',
-            items => [ { position => 1, at_utc => $UTC, flag => 'yes', doc => '{"a": 1}' } ] } );
+            items => [ { position => 1, at_utc => $UTC, flag => 'TRUE', doc => '{"a": 1}' } ] } );
         ok( !$error, 'accepted' ) or diag _show($error);
         is( $count->(), 2, 'two rows' );
         $clear->();

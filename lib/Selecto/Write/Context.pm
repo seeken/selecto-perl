@@ -222,7 +222,11 @@ sub _source {
 }
 
 sub materialize {
-    my ( $class, $contract, $values, $operation, $context, $bound ) = @_;
+    my ( $class, $contract, $values, $operation, $context, $bound, $filled ) =
+      @_;
+
+    # $filled holds what an earlier call filled from the same context.
+    $filled //= {};
 
     # The fields that the parent of a nested row fills are not left out.
     my %bound = map { ( "$_" => 1 ) } @{ $bound // [] };
@@ -255,43 +259,41 @@ sub materialize {
                 'required foreign-key value is missing',
                 { field => $field }
               )
-              if ( $operation eq 'insert' || $operation eq 'upsert' )
+              if $operation ne 'delete'
               && _true( $spec->{required} )
               && !$bound{$field}
-              && !exists( $values->{$field} );
+              && ( exists( $values->{$field} )
+                ? !defined( $values->{$field} )
+                : $operation ne 'update' );
             next;
         }
         next if $operation eq 'delete';
-        next if $operation eq 'update' && !exists( $values->{$field} );
-        if ( !exists $context->{$key} ) {
-            _fail(
-                'missing_foreign_key_context',
-                'required foreign-key context is missing',
-                { field => $field, context_key => $key }
-              )
-              if ( $operation eq 'insert' || $operation eq 'upsert' )
-              && _true( $spec->{required} );
-            _fail(
-                'foreign_key_source_mismatch',
-                'foreign-key value must match trusted context',
-                { field => $field, context_key => $key }
-            ) if exists $values->{$field};
-            next;
-        }
         my $value = $context->{$key};
+
+        # The host alone gives this value, so no value of the caller is right.
+        _fail(
+            'foreign_key_source_mismatch',
+            'the host gives this foreign key, a caller may not',
+            { field => $field, context_key => $key }
+          )
+          if exists( $values->{$field} )
+          && !( exists( $context->{$key} )
+            && exists( $filled->{$field} )
+            && _same( $values->{$field}, $filled->{$field} )
+            && _same( $values->{$field}, $value ) );
+        next if $operation eq 'update';
+        _fail(
+            'missing_foreign_key_context',
+            'required foreign-key context is missing',
+            { field => $field, context_key => $key }
+        ) if !defined($value) && _true( $spec->{required} );
+        next unless exists $context->{$key};
         _fail(
             'invalid_write_context',
             'foreign-key context value must be a scalar',
             { field => $field, context_key => $key }
         ) if defined( reftype($value) ) && ref($value) ne 'JSON::PP::Boolean';
-        _fail(
-            'foreign_key_source_mismatch',
-            'foreign-key value must match trusted context',
-            { field => $field, context_key => $key }
-          )
-          if exists( $values->{$field} ) && !_same( $values->{$field}, $value );
-        $values->{$field} = $value
-          if $operation eq 'insert' || $operation eq 'upsert';
+        $values->{$field} = $value;
     }
     return _copy($values);
 }
@@ -398,6 +400,29 @@ sub foreign_key_guards {
             }
         };
     }
+
+    # Whether an association pairs the tenant of the root with a column of the
+    # relation, which then has tenants.
+    my %tenant_columns = map { defined($_) ? ( $class->identifier($_) => 1 ) : () }
+      $source->{tenant_field}, ref($scope) eq 'HASH' ? $scope->{field} : undef;
+    my $paired = sub {
+        my ($relation) = @_;
+        return scalar grep {
+            my $association = $_;
+            my $table =
+                 ref($association) eq 'HASH'
+              && defined( $association->{source_scope_key} )
+              && defined( $association->{target_scope_key} )
+              && $tenant_columns{ $class->identifier(
+                    $association->{source_scope_key} ) }
+              && !ref( $association->{queryable} )
+              && $schemas->{ $association->{queryable} // '' };
+            ref($table) eq 'HASH'
+              && Selecto::Identifier::same_table(
+                $table->{source_table} // $table->{table} // $association->{queryable},
+                $relation );
+        } values %{ $source->{associations} // {} };
+    };
     for my $field ( sort keys %$keys ) {
         $work->consume_count( 'max_expression_nodes', 1,
             label => 'foreign-key work' );
@@ -456,7 +481,7 @@ sub foreign_key_guards {
                     code  => 'foreign_key_tenant_field_conflict',
                     field => $field
                 }
-            ) if $shared && %fields;
+            ) if $shared && ( %fields || $paired->($relation) );
             $tenant_field =
               Selecto::Identifier::checked( $class->identifier($declared) )
               unless $shared;

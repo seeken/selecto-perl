@@ -202,11 +202,30 @@ sub forbidden_for {
         @{ $spec->{forbidden_on} // [] };
 }
 
+# Whether a relationship needs a row: `required` stands beside its `write` or in
+# it. Two values that differ are undef.
+sub _relationship_required {
+    my ($spec) = @_;
+    my $write  = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : {};
+    my @stated = map { _true( $_->{required} ) ? 1 : 0 }
+      grep { defined $_->{required} } $spec, $write;
+    return @stated == 2 && $stated[0] != $stated[1] ? undef : $stated[0] // 0;
+}
+
+sub relationship_required {
+    my ( $class, $spec ) = @_;
+    return _relationship_required($spec) // _fail(
+        'invalid_domain',
+        'a relationship states required twice, with two values',
+        code => 'relationship_required_conflict'
+    );
+}
+
 sub has_collection_flags {
     my ($class, $relationships) = @_;
     return scalar grep {
         my $s = $relationships->{$_};
-        ref($s) eq 'HASH' && !_true($s->{host_persisted}) && (_true($s->{required}) || grep { exists $s->{$_} || exists(($s->{write} // {})->{$_}) } qw(min_items max_items unique_by))
+        ref($s) eq 'HASH' && !_true($s->{host_persisted}) && ((_relationship_required($s) // 1) || grep { exists $s->{$_} || exists(($s->{write} // {})->{$_}) } qw(min_items max_items unique_by))
     } keys %{ $relationships // {} };
 }
 
@@ -217,14 +236,14 @@ sub flat_relationships {
         next unless ref($spec) eq 'HASH';
         next if _true($spec->{host_persisted});
         _fail('invalid_graph', 'creation requires its declared child collection')
-            if _true($spec->{required}) || ((($spec->{write} // {})->{min_items} // $spec->{min_items} // 0) > 0);
+            if $class->relationship_required($spec) || ((($spec->{write} // {})->{min_items} // $spec->{min_items} // 0) > 0);
     }
 }
 
 sub collection {
     my ($class, $spec, $rows, $domain) = @_;
     my $min = ($spec->{write} // {})->{min_items} // $spec->{min_items} // 0;
-    $min = 1 if _true($spec->{required}) && $min < 1;
+    $min = 1 if $class->relationship_required($spec) && $min < 1;
     my $max = ($spec->{write} // {})->{max_items} // $spec->{max_items};
     _fail('invalid_graph', 'final collection violates its item bounds')
         if @$rows < $min || defined($max) && @$rows > $max;

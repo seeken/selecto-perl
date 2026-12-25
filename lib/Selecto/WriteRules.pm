@@ -723,6 +723,7 @@ sub _prepare_submitted {
     $command = $command->with_assignments(
         $engine->domain->normalize_write_assignments($assignments)
     );
+    $engine->_check_input_values($command);
     return $command;
 }
 

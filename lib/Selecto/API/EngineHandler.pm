@@ -73,6 +73,11 @@ has 'explorer_timezone';
 # {primary_key => version}: publishes the virtual aggregate_version field.
 has 'versioner';
 
+# Trusted host callback that says whether a written value belongs to the choice
+# source of its field (Selecto::Domain::Choices, validate_choice). Without one a
+# write that gives such a field a value is refused.
+has 'choice_membership_resolver';
+
 my $MAX_RESOURCE_FIELDS = 50;
 
 # Instant formats a resource GET may ask for with date_format (default
@@ -129,6 +134,10 @@ sub new ( $class, @args ) {
     Selecto::Error->throw( 'invalid_api_handler',
         'versioner must be a callback' )
       if defined( $self->versioner ) && ref( $self->versioner ) ne 'CODE';
+    Selecto::Error->throw( 'invalid_api_handler',
+        'choice_membership_resolver must be a callback' )
+      if defined( $self->choice_membership_resolver )
+      && ref( $self->choice_membership_resolver ) ne 'CODE';
     Selecto::Error->throw( 'invalid_api_handler',
         'today must be a trusted ISO date or timestamp' )
       if defined( $self->today )
@@ -572,6 +581,13 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
                 { field => $field },
             ) if $field =~ /\./;
             _public_field_definition( $domain, $field );
+
+            # An answer returns the values that a query may return.
+            Selecto::Error->throw( 'invalid_field', 'Field is unavailable.',
+                { field => $field } )
+              if $key eq 'returning'
+              && !Selecto::API::ColumnLimits::selectable(
+                $domain->_field_metadata_view($field) );
         }
         $metadata{$key} = \@fields;
     }
@@ -611,7 +627,8 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     # refusals before the tenant boundary; the command stays unguarded so the
     # predicate is applied exactly once, by the engine.
     # Tenant upserts go through an engine tenant and writes.scope.tenant.
-    $engine->required_write_guard($operation);
+    $engine->required_write_guard( $operation,
+        _conflict_target => $metadata{conflict_target} );
     $engine->assert_tenant_boundary( access => 'write' );
     my $command = Selecto::Write::Command->new(
         operation      => $operation,
@@ -638,8 +655,15 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
 
     # Validate public construction through the same contract as direct/action
     # writes, run INPUT rules, and stamp pending stored-stage rules.
-    return $engine->_prepare_write_command($command)
-      unless $nested_rows || $nested_deltas;
+    unless ( $nested_rows || $nested_deltas ) {
+        my $prepared = $engine->_prepare_write_command($command);
+        $self->_check_choices( $engine, $prepared, $body->{filters} );
+        return $prepared;
+    }
+    my @resolver =
+      defined( $self->choice_membership_resolver )
+      ? ( choice_membership_resolver => $self->choice_membership_resolver )
+      : ();
 
     if ($nested_deltas) {
         Selecto::API::NestedInsert->check_references(
@@ -667,11 +691,14 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
         # the engine governs and runs in one transaction. A root without
         # assignments is a read anchor.
         require Selecto::Write::NestedGraph;
-        return Selecto::Write::NestedGraph->compile_delta(
+        my $graph = Selecto::Write::NestedGraph->compile_delta(
             $domain->as_contract, $command, $nested_deltas,
-            context         => $engine->write_context,
+            @resolver,
+            context         => _nested_context($engine),
             storage_backend => $engine->adapter->name
         )->{command};
+        $self->_check_choices( $engine, $command, $body->{filters} );
+        return $graph;
     }
 
     # A nested insert: the root keeps every check above, then the core nested
@@ -693,9 +720,60 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     # operation would otherwise default to the domain's grant.
     $nested_operation = $nested_operation->returning('none');
     return $nested_operation->compile(
-        context         => $engine->write_context,
+        @resolver,
+        context         => _nested_context($engine),
         storage_backend => $engine->adapter->name
     )->{command};
+}
+
+# The context of a nested write. A second tenant column that a required condition
+# of the host gives stands beside the filters of its context.
+sub _nested_context ($engine) {
+    my $context = $engine->write_context;
+    my $scope   = $engine->domain->_write_limit_scope;
+    my $field   = $engine->domain->tenant_field;
+    if ( $scope && defined($field) && $scope->{field} ne $field ) {
+        my $pins = $engine->_tenant_pins( $scope->{field} );
+        push @{ $context->{required_filters} }, [ $scope->{field}, 'in', $pins ]
+          if $pins && @$pins;
+    }
+    return $context;
+}
+
+# Asks the host about each value for a field with a choice source.
+sub _check_choices ( $self, $engine, $command, $filters ) {
+    return if $command->operation eq 'delete';
+    my $contract = $engine->domain->_contract_view // {};
+    my %values   = %{ $command->assignments };
+    require Selecto::Write::PortableCommand;
+    my $fields =
+      Selecto::Write::PortableCommand::_choice_fields( $contract, \%values );
+    return unless @$fields;
+    my %choice = map { ( $_ => 1 ) } @$fields;
+    for my $field ( keys %values ) {
+        my $value = $values{$field};
+        next unless blessed($value) && $value->isa('Selecto::Write::Expression');
+        if ( $value->kind eq 'literal' ) {
+            $values{$field} = $value->arguments->[0];
+            next;
+        }
+        Selecto::Error->throw(
+            'choice_membership_invalid',
+            'a field with a choice source takes a plain value',
+            { field => $field }
+        ) if $choice{$field};
+        delete $values{$field};
+    }
+    my $context = $engine->write_context;
+    $context->{tenant_id} //= $engine->scope->{tenant};
+    Selecto::Write::PortableCommand::_choices_now(
+        $engine->domain->as_contract,
+        $contract, \%values, $context, $self->choice_membership_resolver,
+        $command->operation,
+        [ map { [ $_->{field}, lc( $_->{op} // '' ), $_->{value} ] }
+              grep { ref($_) eq 'HASH' && defined $_->{field} } @{ $filters // [] } ]
+    );
+    return;
 }
 
 # A copy of this handler that publishes aggregate versions through $versioner.
@@ -4104,6 +4182,12 @@ only.
   my $versioned = $handler->with_versioner(sub { ... });
 
 A copy of the handler with C<versioner> set; the original is unchanged.
+
+=head2 choice_membership_resolver
+
+A callback of the host, given to C<new>, that accepts or refuses a written value of a
+field with a C<choice_source>. Without one such a write is refused. See "Fields with a
+choice source" in F<docs/http-api.md>.
 
 =head2 resource
 

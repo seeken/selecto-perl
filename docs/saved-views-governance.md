@@ -238,8 +238,8 @@ constraints => {foreign_keys => {
 }},
 ```
 
-Trusted context names the authorized destination parent. A different submitted
-parent gives `foreign_key_source_mismatch`. The existing SQL EXISTS guard also
+Trusted context names the authorized destination parent. A write does not name one: any
+submitted parent, the same one too, gives `foreign_key_source_mismatch`. The existing SQL EXISTS guard also
 checks the referenced parent's `company_id` against the engine tenant. The panels
 need a tenant column too, here `company_id`, declared as their `tenant_field`: an
 engine with a tenant does not write a table without one. A

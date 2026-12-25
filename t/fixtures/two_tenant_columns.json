@@ -1,5 +1,5 @@
 {
-  "note": "A table with two tenant columns, `source.tenant_field` and another one in `writes.scope.tenant.field`. Every check of a case runs each of `writes` on fresh tables, with the values of `limit` set in the domain and `$customer` replaced by that of the check; a write with `only` belongs to the cases of that tenant_field, and the runtimes in `never` refuse it on such a table in every case. `tenant` is the value that the engine is bound to on `source.tenant_field`, null for none, and `limits` are conditions of the host. `refused` is the code; without it the write is accepted. A refused write stores nothing. Customers 1 and 5 belong to tenant 7 at site 70, customer 2 to tenant 7 at site 71, customer 3 to tenant 8 at site 70 and customer 4 to tenant 8 at site 80.",
+  "note": "A table with two tenant columns, `source.tenant_field` and another one in `writes.scope.tenant.field`. Every check of a case runs each of `writes` on fresh tables, with the values of `limit` set in the domain and `$customer` replaced by that of the check, and the runtimes in `never` refuse it on such a table in every case. `tenant` is the value that the engine is bound to on `source.tenant_field`, null for none, and `limits` are conditions of the host. `refused` is the code; without it the write is accepted. A refused write stores nothing. Customers 1 and 5 belong to tenant 7 at site 70, customer 2 to tenant 7 at site 71, customer 3 to tenant 8 at site 70 and customer 4 to tenant 8 at site 80.",
   "tables": [
     "tt_lines",
     "tt_customers",
@@ -306,7 +306,8 @@
               "append_only",
               "delta"
             ],
-            "omission": "unchanged"
+            "omission": "unchanged",
+            "max_items": 5
           }
         }
       }
@@ -358,18 +359,17 @@
   "writes": [
     {"name": "insert", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}}},
     {"name": "update of the reference", "way": "write", "run": {"operation": "update", "set": {"customer_id": "$customer"}, "where": {"id": 1}, "count": 1}},
-    {"name": "upsert", "way": "write", "run": {"operation": "upsert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}, "conflict": ["tenant_id", "site_id", "id"], "update": ["customer_id"]}, "never": ["perl", "elixir"]},
+    {"name": "upsert", "way": "write", "run": {"operation": "upsert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}, "conflict": ["tenant_id", "site_id", "id"], "update": ["customer_id"]}, "never": ["elixir"]},
     {"name": "batch insert", "way": "batch", "run": [{"operation": "insert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}}]},
     {"name": "batch update", "way": "batch", "run": [{"operation": "update", "set": {"customer_id": "$customer"}, "where": {"id": 1}, "count": 1}]},
-    {"name": "action that updates", "way": "action", "run": {"action": "assign", "target": 1, "inputs": {"customer": "$customer"}}, "never": ["elixir"]},
-    {"name": "action that inserts", "way": "action", "run": {"action": "place", "inputs": {"customer": "$customer"}}, "never": ["elixir"]},
+    {"name": "action that updates", "way": "action", "run": {"action": "assign", "target": 1, "inputs": {"customer": "$customer"}}},
+    {"name": "action that inserts", "way": "action", "run": {"action": "place", "inputs": {"customer": "$customer"}}},
     {"name": "published insert", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}}},
     {"name": "published update", "way": "api", "run": {"operation": "update", "assignments": {"customer_id": "$customer"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}},
-    {"name": "a new order with a line", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": 1, "lines": [{"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}]}}, "never": ["perl"]},
-    {"name": "a line of an order", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}]}}, "where": {"id": 1}, "count": 1}, "never": ["perl"]},
-    {"name": "a changed line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "customer_id": "$customer"}]}}, "where": {"id": 1}, "count": 1}, "never": ["perl"]},
-    {"name": "published insert with a line", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": 1, "lines": [{"tenant_id": 7, "customer_id": "$customer"}]}}, "only": "tenant_id", "never": ["perl", "elixir"]},
-    {"name": "published insert with a line", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": 1, "lines": [{"site_id": 70, "customer_id": "$customer"}]}}, "only": "site_id", "never": ["perl", "elixir"]}
+    {"name": "a new order with a line", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": 1, "lines": [{"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}]}}},
+    {"name": "a line of an order", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}]}}, "where": {"id": 1}, "count": 1}},
+    {"name": "a changed line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "customer_id": "$customer"}]}}, "where": {"id": 1}, "count": 1}},
+    {"name": "published insert with a line", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": 1, "lines": [{"customer_id": "$customer"}]}}}
   ],
   "cases": [
     {"name": "tenant_id beside site_id; customers list both, tenant_field tenant_id, reference names none", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
