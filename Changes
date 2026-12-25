@@ -112,6 +112,8 @@ Revision history for Selecto
       does not see the row that another tenant has just written. Before, both
       rows were stored. Selecto's own transactions are READ COMMITTED.
 
+    - The domain check warns with possible_tenant_field about a column that is
+      named like a tenant's and that no declaration covers. It sets no tenant.
     - Domain checks accept database_schema at the top level.
     - Security, BREAKING: a reference whose tenant_field is null or false no longer
       overrules the tenant column that the same domain declares for that table;

@@ -67,11 +67,19 @@ loading, SQL and fingerprints are as before, and only `check` runs this code.
 
 | Warning | What to look at |
 | --- | --- |
+| `possible_tenant_field` | A column looks like a tenant column. Declare it or mark the table as shared. |
 | `shared_to_tenant` | A shared table leads to a tenant's table, at the association, at its `through.table`, or at the `source` of a query member. |
 | `foreign_key_tenant_scope_undeclared` | No schema describes a join table, or its schemas disagree about the tenant. |
 | `invalid_tenant_field` | Two definitions of one table disagree about its tenant column, or a foreign key names one that the table does not declare. |
 | `invalid_relationship_ownership` | A table is declared as owned without a tenant or owned parent and its whole primary key, or is owned on one path and shared on another. |
 | `unknown_domain_key` | Nothing reads this key of a column or of `writes`: probably a spelling mistake. |
+
+On tables without a tenant declaration, the check looks for exact matches
+to `tenant_id`, `org_id`, `organization_id`, `account_id`, `company_id` and
+`workspace_id`. It also checks names used for tenant columns elsewhere in
+the document, including nested writes and join tables. It skips tables
+marked with `writes.scope.shared` or `writes.scopes.shared` set to true.
+A name alone never sets a tenant or changes how a domain loads, reads or writes.
 
 A table is a tenant's if it declares `tenant_field`, or `tenant.field` for the
 root of a schema 2 document. Every other table is shared, unless the domain says

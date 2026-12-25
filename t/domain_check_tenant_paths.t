@@ -86,6 +86,45 @@ PERL
     is_deeply [ @said[ 1, 2 ] ], [ 'not loaded', 'loaded' ], 'only the check loads it';
 };
 
+subtest 'possible tenant columns' => sub {
+    my $fixture = $json->decode( slurp('t/fixtures/tenant-advice.json') );
+    for my $case ( @{ $fixture->{cases} } ) {
+        subtest $case->{id} => sub {
+            my $text = $json->encode( $case->{document} );
+            my $result = Selecto::Domain->check($text);
+            is_deeply $result, Selecto::Domain->check( $case->{document} ), 'same from an object';
+            my $loaded = eval { Selecto::Domain->parse($text) };
+            is $loaded ? 1 : 0, $result->{valid} ? 1 : 0, 'loading agrees';
+            is $result->{valid} ? 1 : 0, $case->{valid} ? 1 : 0, 'admission';
+            my @warnings = grep { $_->{code} eq $fixture->{code} } @{ $result->{warnings} };
+            is_deeply [ map { $_->{pointer} } @warnings ], $case->{pointers}, 'columns';
+            for my $warning (@warnings) {
+                my $pointer = $warning->{pointer};
+                is $warning->{severity}, 'warning', 'severity';
+                is_deeply $warning->{path}, [ split m{/}, substr( $pointer, 1 ) ], 'path';
+                is $warning->{message}, qq{At "$pointer", $fixture->{reason}}, 'message';
+                is $warning->{suggestion}, $fixture->{suggestion}, 'suggestion';
+            }
+        };
+    }
+};
+
+subtest 'a join scope need not be a tenant' => sub {
+    my $fixture = $json->decode( slurp('t/fixtures/tenant-advice.json') );
+    my ($case) = grep { $_->{id} eq 'declared on join table' } @{ $fixture->{cases} };
+    my $doc = $case->{document};
+    delete $doc->{schemas}{links}{tenant_field};
+    delete $doc->{schemas}{tags}{tenant_field};
+    my $columns = sub { [ grep { /^possible_tenant_field / } @{ warned($doc) } ] };
+    is_deeply $columns->(), [
+        'possible_tenant_field /schemas/links/columns/place',
+        'possible_tenant_field /schemas/other/columns/place',
+        'possible_tenant_field /schemas/tags/columns/site'
+    ], 'the source tenant is paired with place';
+    $doc->{source}{associations}{tags}{through}{source_scope_key} = 'id';
+    is_deeply $columns->(), ['possible_tenant_field /schemas/tags/columns/site'], 'unrelated scope';
+};
+
 subtest 'shared cases' => sub {
     my $bytes = slurp('t/fixtures/domain_check_tenant_paths_v1.json');
     is sha256_hex($bytes), '345b2cb3e83fd7f120e5e206aa2ba5ad39bdd91e3cf67a5476d990de7c9ec951',
@@ -116,7 +155,9 @@ subtest 'shared cases' => sub {
         my $result   = Selecto::Domain->check($document);
         my $errors   = $errors{$id} // $case->{expected_errors};
         is_deeply signature( $result->{errors} ), $errors, "$id: errors";
-        is_deeply signature( $result->{warnings} ), $case->{expected_warnings}, "$id: warnings";
+        # This corpus predates the separate tenant column cases.
+        my @paths = grep { $_->{code} ne 'possible_tenant_field' } @{ $result->{warnings} };
+        is_deeply signature( \@paths ), $case->{expected_warnings}, "$id: warnings";
         ok !( grep { $_->{severity} ne 'warning' } @{ $result->{warnings} } ), "$id: severity";
         is $result->{domain},         $case->{expected_domain},         "$id: name";
         is $result->{schema_version}, $case->{expected_schema_version}, "$id: version";
@@ -243,6 +284,7 @@ subtest 'query members' => sub {
     delete $document->{source}{associations};
     delete $document->{schemas}{line};
     my @leads = map { "shared_to_tenant /query_members/$_/source" } qw(ctes/stock laterals/latest subqueries/some);
+    push @leads, 'possible_tenant_field /source/columns/org_id';
     is_deeply warned($document), \@leads, 'a shared root may not';
     my $result = Selecto::Domain->check($document);
     ok $result->{valid}, 'a report only';
@@ -250,7 +292,9 @@ subtest 'query members' => sub {
     ok eval { Selecto::Domain->parse($document) }, 'the domain still loads' or diag $@;
 
     delete $document->{schemas}{item}{tenant_field};
-    is_deeply warned($document), [], 'a shared table may read a shared table';
+    is_deeply warned($document),
+      [ 'possible_tenant_field /schemas/item/columns/org_id', 'possible_tenant_field /source/columns/org_id' ],
+      'two possible tenant columns, no path warning';
 
     # In the domain of an owned child, and of one that is not declared as owned.
     my $line = {
@@ -340,11 +384,12 @@ subtest 'a loaded domain as a document' => sub {
     delete $document->{source}{associations}{lines}{ownership};
     my $domain = Selecto::Domain->parse($document);
     my $paths  = sub { [ grep { !/deprecated|missing_field|unused/ } @{ warned( $_[0] ) } ] };
-    is_deeply $paths->( $write->($domain) ), ['shared_to_tenant /schemas/line/associations/item'], 'as loaded';
+    is_deeply $paths->( $write->($domain) ), [ 'shared_to_tenant /schemas/line/associations/item', 'possible_tenant_field /source/columns/org_id' ], 'as loaded';
     $document->{source}{associations}{items} = { queryable => 'item', owner_key => 'id', related_key => 'id' };
     $domain = Selecto::Domain->parse($document);
     is_deeply $paths->( $write->($domain) ),
-      [ map { "shared_to_tenant $_" } '/schemas/line/associations/item', '/source/associations/items' ],
+      [ 'shared_to_tenant /schemas/line/associations/item', 'shared_to_tenant /source/associations/items',
+        'possible_tenant_field /source/columns/org_id' ],
       'a root without a tenant';
     is_deeply $paths->( $write->( $domain->with_tenant_field('org_id') ) ),
       ['shared_to_tenant /schemas/line/associations/item'], 'and with the one that the host adds';

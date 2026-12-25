@@ -3,6 +3,7 @@ package Selecto::Domain::Check::Paths;
 use 5.034;
 use strict;
 use warnings;
+use JSON::PP           ();
 use List::Util          qw(first);
 use Scalar::Util        qw(refaddr);
 use Selecto::Domain     ();
@@ -13,7 +14,7 @@ use Selecto::Identifier ();
 # shared table to a tenant's. Only Selecto::Domain->check loads this module: it
 # reads the document as written, refuses nothing and changes nothing.
 
-my %CODE = map { ( $_ => 1 ) } qw(shared_to_tenant invalid_relationship_ownership
+my %CODE = map { ( $_ => 1 ) } qw(possible_tenant_field shared_to_tenant invalid_relationship_ownership
   invalid_tenant_field foreign_key_tenant_scope_undeclared unknown_domain_key);
 
 # Whether a warning with this code is from here.
@@ -70,8 +71,22 @@ sub findings {
     my $self = bless {
         findings => [], references => [], children => {},
         tables   => {}, owned      => {}, shared   => {},
+        marked_shared => {}, unscoped => [],
+        names => _set(qw(tenant_id org_id organization_id account_id company_id workspace_id)),
     }, $class;
     $self->_document( $document, [] );
+    # Names and explicit shared declarations can come from a later domain.
+    for my $table ( @{ $self->{unscoped} } ) {
+        next if _same_table( $self->{marked_shared}, $table->{name} );
+        for my $column ( keys %{ _hash( $table->{relation}{columns} ) } ) {
+            next unless $self->{names}{$column};
+            $self->_warn(
+                'possible_tenant_field', [ @{ $table->{path} }, 'columns', $column ],
+                ['This column looks like a tenant column.'],
+                "Declare this column as the table's tenant_field or mark the table as shared."
+            );
+        }
+    }
     for my $reference ( @{ $self->{references} } ) {
         my ( $from, $table, $column, $path ) = @$reference;
         my @known = _same_table( $self->{tables}, $table );
@@ -143,10 +158,33 @@ sub _differs {
     return first { $_->{tenant} ne $column } @tables;
 }
 
+# Scope keys can also pair non-tenant columns. Only learn a join column
+# when one end of the association pairs it with a declared tenant column.
+sub _tenant_names {
+    my ( $self, $table, $schemas ) = @_;
+    my @fields = grep { defined && length } @{$table}{qw(tenant second)};
+    push @{ $self->{unscoped} }, $table unless @fields;
+    $self->{names}{$_} = 1 for @fields;
+
+    for my $edge ( values %{ _hash( $table->{relation}{associations} ) } ) {
+        next unless ref($edge) eq 'HASH';
+        my $through = _hash( $edge->{through} );
+        my $column  = _name( $through->{through_scope_key} );
+        next if $column eq '';
+        my $source = _name( $through->{source_scope_key} );
+        my $target = $schemas->{ _name( $edge->{queryable} ) };
+        $self->{names}{$column} = 1
+          if ( grep { $_ eq $source } @fields )
+          || ( $target && $target->{tenant} ne '' && $target->{tenant} eq _name( $through->{target_scope_key} ) );
+    }
+    return;
+}
+
 sub _document {
     my ( $self, $document, $at ) = @_;
     my $version2 = ( Selecto::Domain::Check->version($document) // 0 ) == 2;
     my $writes   = _hash( $document->{writes} );
+    my $scope    = ref( $writes->{scope} ) eq 'HASH' ? $writes->{scope} : _hash( $writes->{scopes} );
     my $given    = _hash( $document->{schemas} );
     my ( %schemas, %local, $root );
     for my $place ( ['source'], map { [ 'schemas', $_ ] } sort keys %$given ) {
@@ -161,7 +199,7 @@ sub _document {
         my @tenant_at = ( @{ $table->{path} }, 'tenant_field' );
         if ( @$place == 1 ) {
             $root = $table;
-            my $tenant = _hash( $version2 ? $document->{tenant} : _hash( $writes->{scope} )->{tenant} );
+            my $tenant = _hash( $version2 ? $document->{tenant} : $scope->{tenant} );
             if ($version2) {
                 $table->{tenant} = _name( $tenant->{field} );
                 @tenant_at = ( @$at, 'tenant', 'field' );
@@ -169,7 +207,7 @@ sub _document {
 
             # The second tenant column of a root, which only writes and joins use.
             $table->{second} =
-              _name( $version2 ? $tenant->{write_field} : $tenant->{field} // $tenant->{tenant_field} );
+              $version2 ? _name( $tenant->{write_field} ) : _name( $tenant->{field} ) || _name( $tenant->{tenant_field} );
         }
         else { $schemas{ $place->[1] } = $table }
         $self->{tenants} = 1 if $table->{tenant} ne '';
@@ -191,7 +229,10 @@ sub _document {
     my $columns = _hash( $document->{columns} );
     $self->_unknown( $columns->{$_}, [ @$at, 'columns', $_ ], 'column' ) for sort keys %$columns;
     $self->_writes( $writes, [ @$at, 'writes' ] );
+    $self->_tenant_names( $_, \%schemas ) for values %schemas;
     return unless $root;
+    $self->_tenant_names( $root, \%schemas );
+    _add( $self->{marked_shared}, $root ) if JSON::PP::is_bool( $scope->{shared} ) && $scope->{shared};
 
     my $keys = _hash( _hash( $writes->{constraints} )->{foreign_keys} );
     for my $key ( sort keys %$keys ) {

@@ -651,16 +651,16 @@ that has such a table.
 
 ## Join tables keep to the tenant
 
-Breaking in 0.6.0. An association may run through a join table, as `products` to `buyers` through
+Breaking in 0.6.0. An association may run through a join table, as `buyers` to `products` through
 `orders`. If a schema of the domain declares a `tenant_field` for that table, the tenant of the engine
 limits it now like any joined relation:
 
 ```perl
-# buyers => {..., through => {table => 'orders', owner_key => 'product_id', related_key => 'buyer_id'}}
+# products => {..., through => {table => 'orders', owner_key => 'buyer_id', related_key => 'product_id'}}
 # schemas => {orders => {source_table => 'orders', tenant_field => 'tenant_id', ...}, ...}
-my $engine = Selecto::Engine->new(domain => $products, adapter => $adapter, scope => {tenant => 7});
-$engine->all($engine->query->select('id', 'buyers.name'));
-# before: the buyers of every order;  after: the buyers of the orders of tenant 7
+my $engine = Selecto::Engine->new(domain => $buyers, adapter => $adapter, scope => {tenant => 7});
+$engine->all($engine->query->select('id', 'products.name'));
+# before: the products of every order;  after: the products of the orders of tenant 7
 ```
 
 - This holds in every clause: selected fields, filters, `exists` and its negation, order, groups,

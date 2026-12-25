@@ -715,6 +715,7 @@ lib/Selecto/Validation/Collector.pm
 t/domain_check.t
 t/domain_check_tenant_paths.t
 t/fixtures/domain_check_tenant_paths_v1.json
+t/fixtures/tenant-advice.json
 t/domain_column_marks.t
 t/domain_check_nested.t
 bin/selecto-domain

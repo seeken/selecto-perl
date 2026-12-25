@@ -6588,7 +6588,7 @@ $schema_2_document}>.
   my $domain = Selecto::Domain->new(
       name         => 'Orders',
       table        => 'orders',
-      fields       => {id => 'integer', customer_id => 'integer', total => 'decimal'},
+      fields       => {id => 'integer', shop_id => 'integer', customer_id => 'integer', total => 'decimal'},
       primary_key  => 'id',                 # default: id, else the first field
       tenant_field => 'shop_id',            # optional
       associations => {
