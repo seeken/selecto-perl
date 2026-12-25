@@ -3512,6 +3512,8 @@ sub _compile_read_anchor {
 
 sub _foreign_key_exists_sql {
     my ( $self, $select ) = @_;
+    return "EXISTS ($select$self->{_selecto_shared_read})"
+      if $self->{_selecto_shared_read};
     return
         'EXISTS (SELECT 1 FROM ('
       . $select
@@ -4120,6 +4122,18 @@ sub _locked_write_keys {
 
 sub _returns_generated_key { return 0 }
 
+# Of two writes of one key to two tables, neither sees the other's row before it is
+# committed. Each checks its key again once its own row is written: the later one
+# then waits for the other. MySQL asks for more than SELECT under the older name.
+sub _rechecks_shared_keys { return 1 }
+
+sub _shared_key_read {
+    my ( $self, $compile ) = @_;
+    local $self->{_selecto_shared_read} =
+      $self->name eq 'mysql' ? ' FOR SHARE' : ' LOCK IN SHARE MODE';
+    return $compile->();
+}
+
 sub _generated_key {
     my ( $self, $command, $key ) = @_;
     my $value =
@@ -4674,10 +4688,22 @@ sub _savepoint_gone {
 # nothing for a rollback to end. Whether it took is not known from here, and a host
 # whose autocommit went quietly off loses its next write at close: so it is put back,
 # or the connection is closed. The failure stands either way.
+#
+# It is READ COMMITTED whatever the session's default: under REPEATABLE READ the
+# check of a shared key would hold off the keys next to it, so that two inserts
+# deadlock. SET TRANSACTION holds for the next transaction only.
 sub _begin_transaction {
     my ($self) = @_;
     my $dbh = $self->{dbh};
-    return if eval { $self->SUPER::_begin_transaction; 1 };
+    return if eval {
+        !$dbh->{AutoCommit}
+          || defined(
+            $dbh->do('SET TRANSACTION ISOLATION LEVEL READ COMMITTED') )
+          or die Selecto::SQL::_dbi_error( $dbh,
+            'database transaction could not begin' );
+        $self->SUPER::_begin_transaction;
+        1;
+    };
     my $cause   = $@;
     my $failure = $self->normalize_error(
           defined( blessed($cause) ) ? $cause
@@ -5241,6 +5267,11 @@ pending before a write on an idle handle is consumed by the write: by the
 open-transaction probe, and otherwise by the adapter's own transaction, to
 which it would apply. Set transaction characteristics inside the host's own
 C<begin_work> transaction, or with C<SET SESSION TRANSACTION>.
+
+A write's own transaction is C<READ COMMITTED> whatever the session's default. The
+host's own C<begin_work> transaction keeps its level. If it writes several rows whose
+keys two tables share, such as a user and its profile, open it at C<READ COMMITTED>:
+under C<REPEATABLE READ> two of them can deadlock.
 
 A hand-built statement is the host's own code: never build one from end-user input. It
 runs in the host's session as the driver would, and answers with the driver's values.

@@ -596,6 +596,7 @@ t/write_safety_cases.t
 t/undeclared_tenant_refused.t
 t/shared_table_declared_tenant.t
 t/shared_table_writes.t
+t/shared_key_races.t
 t/shared_key_references.t
 t/saved_views_governance.t
 t/saved_views_timestamps.t

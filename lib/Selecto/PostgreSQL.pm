@@ -3018,7 +3018,8 @@ sub _write_uses_physical_ids { return $_[0]->_pg_session_checked; }
 
 # PostgreSQL sees no conflict between rows of one key in two tables. The lock is
 # taken in a statement of its own: the check that follows then sees what its
-# holder committed, as every statement of a READ COMMITTED transaction does.
+# holder committed, as every statement of a READ COMMITTED transaction does. In a
+# host's REPEATABLE READ transaction it would not, so the write is refused.
 sub _lock_shared_keys {
     my ( $self, @names ) = @_;
     for my $name (@names) {
@@ -3027,12 +3028,17 @@ sub _lock_shared_keys {
                     'SELECT CAST(pg_catalog.pg_advisory_xact_lock('
                   . 'pg_catalog.hashtextextended(CAST('
                   . $self->placeholder(1)
-                  . ' AS pg_catalog.text), 0)) AS pg_catalog.text)'
+                  . ' AS pg_catalog.text), 0)) AS pg_catalog.text), '
+                  . q{pg_catalog.current_setting('transaction_isolation')}
             )
         ) or die Selecto::SQL::_dbi_error( $self->dbh, 'shared key lock preparation failed' );
         defined( $self->_execute_statement( $sth, ["selecto shared key $name"] ) )
           or die Selecto::SQL::_dbi_error( $sth, 'shared key lock failed' );
+        my ( undef, $isolation ) = $sth->fetchrow_array;
         $sth->finish;
+        Selecto::Error->throw( 'query_rule_not_evaluable',
+            'a key that another table shares cannot be checked in a REPEATABLE READ transaction' )
+          if ( $isolation // 'repeatable read' ) eq 'repeatable read';
     }
     return;
 }

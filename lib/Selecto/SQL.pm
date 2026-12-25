@@ -8089,6 +8089,11 @@ sub _generated_guards {
 # to the database, so neither write would see the other's uncommitted row.
 sub _lock_shared_keys { return; }
 
+# Dialect hook: whether a key that another table shares is checked once more when
+# its row is written, with a read that waits for the other write (_shared_key_read).
+sub _rechecks_shared_keys { return 0 }
+sub _shared_key_read      { return $_[1]->() }
+
 # One name for the key that two tables share, from either of them, and one
 # spelling of a number or a uuid whichever type its column has.
 sub _shared_key_names {
@@ -8119,17 +8124,28 @@ sub _check_generated_key {
         'the generated key of a new row is not known',
         { relation => $command->relation, field => $guards[0]{field} }
     ) if !defined($key) || ref($key);
-    @guards = map {
-        my %guard = ( %$_, value => $key );
-        delete $guard{generated};
-        \%guard;
-    } @guards;
+    return $self->_check_shared_keys(
+        $command,
+        map {
+            my %guard = ( %$_, value => $key );
+            delete $guard{generated};
+            \%guard;
+        } @guards
+    );
+}
+
+sub _check_shared_keys {
+    my ( $self, $command, @guards ) = @_;
     my $held;
     my $ok = eval {
         $self->_lock_shared_keys( _shared_key_names( $command, @guards ) );
         my @params;
-        my $sql = $self->_compile_foreign_key_guards(
-            $command->with_foreign_key_guards( \@guards ), \@params );
+        my $sql = $self->_shared_key_read(
+            sub {
+                $self->_compile_foreign_key_guards(
+                    $command->with_foreign_key_guards( \@guards ), \@params );
+            }
+        );
         my $sth = $self->dbh->prepare(
             $self->_statement_sql("SELECT CASE WHEN $sql THEN 1 ELSE 0 END") )
           or die _dbi_error( $self->dbh, 'reference check preparation failed' );
@@ -9134,6 +9150,10 @@ sub _execute_compiled_write_in_transaction {
             $returns ? $values{$field} : $self->_generated_key( $command, $field ),
             @generated );
         delete $values{$field} unless grep { $_ eq $field } @$asked;
+    }
+    elsif ( $affected && $self->_rechecks_shared_keys ) {
+        my @shared = grep { ref($_) eq 'HASH' && $_->{outside} } @row_guards;
+        $self->_check_shared_keys( $command, @shared ) if @shared;
     }
     return Selecto::Write::Result->new(
         operation     => $command->operation,

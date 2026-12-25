@@ -74,6 +74,25 @@ Revision history for Selecto
       hour of the day. date_trunc is as before.
     - DuckDB: hours_between and fractional_days_between count the time that passed.
       They followed the zone of the session, where each day had 24 hours.
+    - Security: two tenants that write one key to two tables that share their
+      keys, such as users and profiles, at the same moment can no longer both be
+      stored. On MySQL and MariaDB an insert checks its key again after the row
+      is written, waits for another transaction's uncommitted row of that key,
+      and is refused with cardinality_mismatch. Before, both were stored for a
+      key that the server generates, and for any key under READ COMMITTED.
+
+      On MySQL and MariaDB a write's own transaction is READ COMMITTED now, as
+      on PostgreSQL, whatever the session's default. A server with
+      binlog_format=STATEMENT refuses writes at that level. A transaction of the
+      host keeps its level. Under REPEATABLE READ, the server's default, two of
+      them that each write a user and its profile can deadlock, now also when
+      the server generates the key: one gets database_deadlock_detected and can
+      be run again. Use READ COMMITTED there too. Reads are as before.
+
+    - Security, BREAKING: on PostgreSQL a write of such a key is refused with
+      query_rule_not_evaluable in a host's REPEATABLE READ transaction, which
+      does not see the row that another tenant has just written. Before, both
+      rows were stored. Selecto's own transactions are READ COMMITTED.
 
     - Domain checks accept database_schema at the top level.
     - Security, BREAKING: a reference whose tenant_field is null or false no longer

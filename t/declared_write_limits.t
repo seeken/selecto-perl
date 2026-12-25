@@ -40,11 +40,12 @@ my %CANNOT = (
     mariadb => qr/\A(?:write_capability_missing|query_rule_not_evaluable|required_data_rule_pending|unsupported_scope_predicate)\z/,
 );
 my %stored;
-my @backends = map { my $name = $_; [ $name => $GENERATED{$name}, sub {
-    my $dbh = TestDatabases::connect_to($name);
-    $dbh->do('CREATE SEQUENCE dw_ids START 100') if $name eq 'duckdb';
-    return $dbh;
-} ] } @names;
+# One connection for each database: some thousand steps follow.
+my @backends = map {
+    my $dbh = TestDatabases::connect_to($_);
+    $dbh->do('CREATE SEQUENCE dw_ids START 100') if $_ eq 'duckdb';
+    [ $_ => $GENERATED{$_}, $dbh ]
+} @names;
 
 for my $backend (@backends) {
     for my $name (qw(declared_limit_cases declared_write_limits two_tenant_columns)) {
@@ -93,10 +94,9 @@ sub fill {
 
 sub check {
     my ( $backend, $file, $case, $step, $limited ) = @_;
-    my ( undef, $generated, $connect ) = @$backend;
+    my ( undef, $generated, $dbh ) = @$backend;
     my $label    = "$step->{way} $step->{name}, " . ( $limited ? 'with the limit' : 'without it' );
     my $expected = $limited ? $step->{refused} : $step->{without};
-    my $dbh      = $connect->();
     $dbh->do("DROP TABLE IF EXISTS $_") for @{ $file->{tables} };
     $dbh->do( s/\{generated\}/$generated/r ) for @{ $file->{setup} };
     my $before = rows( $dbh, $file );
@@ -134,7 +134,6 @@ sub check {
         }
     }
     $dbh->do("DROP TABLE IF EXISTS $_") for @{ $file->{tables} };
-    $dbh->disconnect;
 }
 
 # In that case of the shared file the child names a column that it does not have.
