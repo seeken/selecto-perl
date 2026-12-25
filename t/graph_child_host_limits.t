@@ -460,8 +460,8 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
         my %unbound = $ways->( $scoped, $E->eq( 'org', 8 ) );
         $refused->( "children with a scope, $_", $unbound{$_}, 't', ['t'] ) for sort keys %unbound;
 
-        # A child with the root's column and a tenant of its own name is limited
-        # on both, so a line whose own tenant is another one is not reached.
+        # A child with the root's column and a tenant of its own name is limited on
+        # its own: the root's column is an ordinary one there.
         create( $dbh, qw(org org site) );
         my $both = orders( 'org', 'org', 'site', qw(org site) );
         my $listed = sub {
@@ -478,6 +478,13 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                 $dbh->do("UPDATE gchl_lines SET $column = 3");
                 my $stored = $dbh->selectall_arrayref('SELECT * FROM gchl_lines ORDER BY id');
                 my $label  = "both columns, $way, $column of another tenant";
+                if ( $column eq 'org' ) {
+                    is( $write->( $both{$way}, [ $line_10->() ] ), 'done', "$label: updated" );
+                    my %new = ( id => 20, sku => 'new', org => 3, site => 8 );
+                    is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'insert', \%new ) ) ] ), 'done', "$label: inserted" );
+                    is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'delete', {}, 10 ) ) ] ), 'done', "$label: deleted" );
+                    next;
+                }
                 is( $write->( $both{$way}, [ $line_10->() ] ), 'cardinality_mismatch', "$label: not updated" );
                 is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'delete', {}, 10 ) ) ] ), 'cardinality_mismatch', "$label: not deleted" );
                 my %new = ( id => 20, sku => 'new', org => 8, site => 8, $column => 3 );

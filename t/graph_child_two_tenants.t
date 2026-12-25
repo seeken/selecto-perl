@@ -59,11 +59,9 @@ sub allowed {
     }
     my ($only) = keys %declared;
 
-    # The child has the root's column, but declares the other: it is held on both.
-    if ( defined($engine) && !defined $child->[1] ) {
-        return { %sets, $engine => [8] } if $root{$only};
-        return undef if $sets{$only} && !grep { $_ == 8 } @{ $sets{$only} };
-        return { %sets, $engine => [8], $only => [8] };
+    # The child has the root's column, but declares the other.
+    if ( defined($engine) && !defined $child->[1] && $root{$only} ) {
+        return { %sets, $engine => [8] };
     }
     return $sets{$only} ? \%sets : undef if $root{$only};
     return undef if $sets{$only} && !grep { $_ == 8 } @{ $sets{$only} };
@@ -178,11 +176,11 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                         $sets = { %$sets, $column => \@values } if $refused && $sets && $limit;
 
                         # A child has the tenant and the site of its parent's row, by
-                        # name, also where it declares only one of them.
+                        # name, also where it declares only one of the two that the root has.
                         if ( $sets && !$deep ) {
                             my %row = ( t => 8, s => $root_name =~ /\As/ ? 8 : 5 );
                             my %own = map { ( $_ => 1 ) } grep { defined } @$child;
-                            $sets = { %$sets, map { ( $_ => [ $row{$_} ] ) } grep { @$root == 2 || $own{$_} || @$child == 1 || !defined $child->[0] } @$root };
+                            $sets = { %$sets, map { ( $_ => [ $row{$_} ] ) } grep { @$root == 2 || $own{$_} } @$root };
                         }
                         my %held;
                         for my $id (@IDS) {

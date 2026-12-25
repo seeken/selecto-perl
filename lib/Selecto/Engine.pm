@@ -3469,11 +3469,11 @@ sub _child_conditions {
 # literal values (tenant_mismatch), and an upsert is refused, as on a root with
 # a required predicate. $sets is _trusted_tenant_sets' answer for the root.
 #
-# A root tenant column reaches the child's column of that name, and where the
-# child has none the column the child declares as its tenant_field. Where the
-# host also limits a root column of that name, the child's tenants must lie
-# within it (_require_within_limit). A child that has both, the root's column and a
-# tenant_field of another name, is held on both. A child that declares its own
+# A root tenant column reaches the column that the child declares as its
+# tenant_field, whatever its name, and where it declares none the child's column of
+# the root's name. Where the host also limits a root column of that name, the
+# child's tenants must lie within it (_require_within_limit). A column of the root's
+# name beside a declared one is an ordinary column. A child that declares its own
 # writes.scope.tenant is governed by that scope instead, and is not passed here.
 sub _confine_child_tenants {
     my ( $self, $command, $sets, $child, %details ) = @_;
@@ -3501,7 +3501,7 @@ sub _confine_child_tenants {
     my $bound  = defined($tenant) ? $self->_write_tenant_column : undef;
     my ( @scopes, @filled, %held );
     my @held =
-      map { ( [ $_, $_ ], defined($renamed) && $_ eq $renamed ? [ $_, $own ] : () ) }
+      map { [ $_, defined($renamed) && $_ eq $renamed ? $own : $_ ] }
       sort keys %columns;
     for my $pair (@held) {
         my ( $root, $column ) = @$pair;

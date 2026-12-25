@@ -1090,9 +1090,9 @@ write with its lines: write the two tables one by one.
 Breaking in 0.6.0. Orders declare `org` as their tenant. Their lines declare `site_id`, and
 also have a column `org` that they do not declare. Below an order, a line was held to the
 tenant on `org` only, although `site_id` is what its domain calls its tenant. Read alone, the
-same line belonged to the tenant in `site_id`. Now it is held on both columns, whether the
+same line belonged to the tenant in `site_id`. Now it is held on `site_id`, whether the
 engine, a required predicate, the scope of the command or the row of the order says the
-tenant.
+tenant. Only a declared column says whose a row is: `org` is an ordinary column of the line.
 
 | Write below an order of `org` 8 | Before | Now |
 | --- | --- | --- |
@@ -1100,11 +1100,13 @@ tenant.
 | an owned set with `delete_missing` | deleted that line | leaves it |
 | a new line with `org` 8 and `site_id` 3 | stored | `tenant_mismatch` |
 | a new line that names only `org`, with an engine of tenant 8 | stored without a `site_id` | stored with `site_id` 8 |
-| a line with `site_id` 8, where the host limits `site_id` to 8 | `missing_tenant_scope` | done, if its `org` is 8 too |
+| a line with `site_id` 8 and `org` 3 is changed or deleted | `cardinality_mismatch` | done |
+| the same line, where only the stored order says the tenant | stored without a `site_id` | `missing_tenant_scope` |
+| a line with `site_id` 8, where the host limits `site_id` to 8 | `missing_tenant_scope` | done |
 
-If `site_id` is the tenant, give both columns its value. If it is something else, such as a
-place, do not declare it as the `tenant_field`: write such lines through a domain that
-declares `org` only. Reads are as before.
+If the column says something else, such as a place, do not declare it as the
+`tenant_field`: write such lines through a domain that declares `org`. Nothing changes for
+lines that declare `org`, or that have an `org` and declare no tenant. Reads are as before.
 
 ## Children that declare another tenant column
 

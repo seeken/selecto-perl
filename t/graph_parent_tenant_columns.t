@@ -102,8 +102,8 @@ for my $name ( TestDatabases::names() ) {
         }
     }
 
-    # Lines that declare site_id and also store the org of their order are held on both.
-    # Only line 10 has both of tenant 7.
+    # Lines that declare site_id are held on that. The org that they also store is an
+    # ordinary column: lines 10, 11 and 13 are of tenant 7.
     for my $try ( map { my $host = $_; map { [ $host, @$_ ] } [ 0, 0 ], [ 1, 1 ] } 'nothing', 'a list', 'a tenant', "the command's scope" ) {
         my ( $host, $associated, $scoped ) = @$try;
         my $run = sub {
@@ -140,28 +140,36 @@ for my $name ( TestDatabases::names() ) {
         # Lines with writes.scope.tenant need a tenant of the engine.
         my $refused = $scoped && $host ne 'a tenant' ? 'missing_tenant_scope' : 'stored';
         like $own, $name eq 'duckdb' && $host ne 'nothing' ? qr/\A(?:$refused|write_capability_missing)\z/ : qr/\A$refused\z/, "$label: the order's own line";
-        for my $id ( 11 .. 14 ) {
+        for my $id ( 11, 13 ) {
+            is $run->( [], 0, [ update => $id, qty => 9 ] ), $own, "$label: line $id, of another org, is the order's";
+            is $lines->(), $own eq 'stored' ? $all =~ s/$id:\d/$id:9/r : $all, "$label: only line $id is changed";
+        }
+        for my $id ( 12, 14 ) {
             for my $line ( [ update => $id, qty => 9 ], [ delete => $id ] ) {
                 isnt $run->( [], 0, $line ), 'stored', "$label: $line->[0] of line $id is refused";
                 is $lines->(), $all, "$label: $line->[0] of line $id leaves the lines";
             }
         }
-        for my $new ( { org => 7, site_id => 8 }, { org => 8, site_id => 7 } ) {
-            isnt $run->( [], 0, [ insert => 20, qty => 9, %$new ] ), 'stored', "$label: a line of two tenants is refused";
-            is $lines->(), $all, "$label: a line of two tenants is not stored";
+        isnt $run->( [], 0, [ insert => 20, qty => 9, org => 7, site_id => 8 ] ), 'stored', "$label: a new line of another site is refused";
+        is $lines->(), $all, "$label: a new line of another site is not stored";
+        is $run->( [], 0, [ insert => 20, qty => 9, org => 8, site_id => 7 ] ), $own, "$label: a new line may name another org";
+        is $lines->(), $own eq 'stored' ? "$all 20:9" : $all, "$label: it is stored";
+        if ( $own eq 'stored' ) {
+            is $run->( [], 0, [ insert => 20, qty => 9, org => 7 ] ), $host eq 'a tenant' ? 'stored' : 'missing_tenant_scope', "$label: a new line that names no site";
+            is $dbh->selectrow_array('SELECT max(site_id) FROM gpc_lines WHERE id = 20'), $host eq 'a tenant' ? 7 : undef, "$label: it has the order's";
         }
         my $sync = $run->( [], 1 );
-        is $lines->(), $sync eq 'stored' ? '11:2 12:3 13:4 14:5' : $all, "$label: a full set ($sync)";
+        is $lines->(), $sync eq 'stored' ? '12:3 14:5' : $all, "$label: a full set ($sync)";
 
-        # A rule that reads the stored lines counts line 10 only.
+        # A rule that reads the stored lines counts lines 10, 11 and 13 only.
         next if $own ne 'stored';
         my @new = ( insert => 20, org => 7, site_id => 7 );
-        for my $rule ( [ 'max_items 2', [ max_items => 2 ], qty => 9 ], [ 'unique_by', [ unique_by => [ ['qty'] ] ], qty => 2 ] ) {
+        for my $rule ( [ 'max_items 4', [ max_items => 4 ], qty => 9 ], [ 'unique_by', [ unique_by => [ ['qty'] ] ], qty => 3 ] ) {
             my ( $what, $rules, %set ) = @$rule;
             my $code = $run->( $rules, 0, [ @new, %set ] );
             like $code, $name =~ /\A(?:sqlite|postgresql)\z/ ? qr/\Astored\z/ : qr/\A(?:stored|write_capability_missing|query_rule_not_evaluable|write_returning_missing|required_data_rule_pending)\z/, "$label: $what does not see the other lines";
         }
-        isnt $run->( [ max_items => 1 ], 0, [ @new, qty => 9 ] ), 'stored', "$label: max_items 1 sees the order's line";
+        isnt $run->( [ max_items => 3 ], 0, [ @new, qty => 9 ] ), 'stored', "$label: max_items 3 sees the order's lines";
         isnt $run->( [ unique_by => [ ['qty'] ] ], 0, [ @new, qty => 1 ] ), 'stored', "$label: unique_by sees the order's line";
     }
     $clear->();
@@ -175,7 +183,7 @@ my $pairs = sub {
 is $pairs->( ['org'], ['tenant_id'] ), 'org=tenant_id', 'one column of each';
 is $pairs->( ['org'], [qw(org site_id)] ), 'org=org', 'the site is the own column of the lines';
 is $pairs->( [qw(org site_id)], [qw(org region)] ), 'org=org', 'one name in both';
-is $pairs->( ['org'], [qw(site_id +org)] ), 'org=site_id org=org', 'a line that also stores the org is held on both';
+is $pairs->( ['org'], [qw(site_id +org)] ), 'org=site_id', 'the org beside a declared site is an ordinary column';
 is $pairs->( ['id'], ['account_id'] ), 'id=account_id', 'the own key of the line is no tenant';
 is $pairs->( ['org'], [qw(tenant_id site_id)] ), 'invalid_domain', 'one over two';
 is $pairs->( ['org'], [qw(tenant_id site_id +org)] ), 'invalid_domain', 'one over two, and the org is stored';

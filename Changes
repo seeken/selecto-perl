@@ -15,14 +15,15 @@ Revision history for Selecto
       pairs, the write is refused with invalid_domain. An engine with a tenant was not
       affected. See "The nested rows of a stored row have its tenant" in
       docs/migration.md.
-    - Security, BREAKING: a nested row that declares one tenant column and also has the
-      tenant column of its root under the root's name is held on both. Only the root's
-      column was: with orders that declare org and lines that declare site_id and store
-      org, an engine of tenant 8 could change or delete a line whose site_id is 3, and
-      an owned set with delete_missing removed it. Such a line is not found
-      (cardinality_mismatch), and a new one is refused with tenant_mismatch. Give both
-      columns the tenant's value, or write such lines through a domain that declares
-      one tenant column. See "Nested rows with two tenants" in docs/migration.md.
+    - Security, BREAKING: a nested row that declares a tenant column is held on that
+      column, also where it has the tenant column of its root under the root's name.
+      The root's column was compared instead: with orders that declare org and lines
+      that declare site_id and store org, an engine of tenant 8 could change or delete
+      a line whose site_id is 3, and an owned set with delete_missing removed it. Such
+      a line is not found (cardinality_mismatch), and a new one is refused with
+      tenant_mismatch. A line with site_id 8 is found whatever its org: only a
+      declared column says whose a row is. If the declared column is no tenant, leave
+      it out of tenant_field. See "Nested rows with two tenants" in docs/migration.md.
     - Security, BREAKING: a write on PostgreSQL compares a tenant or site column, and
       the text of the limits that the host installs under eq and in, byte for byte,
       as on the other databases. In a citext column, or one with a nondeterministic

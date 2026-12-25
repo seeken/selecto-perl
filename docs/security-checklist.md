@@ -78,8 +78,8 @@ limits the write to several tenants or to none.
 
 Children, grandchildren and owned sets of a write graph are held to the tenant that
 the host limits the root to: by the engine, a required predicate, or the
-`scope_predicate` of the root's command. The child's column with the name of the
-root's `tenant_field` is compared, or, where it has none, the child's own
+`scope_predicate` of the root's command. The child's own `tenant_field` is
+compared, or, where it declares none, its column with the name of the root's
 `tenant_field`. A limit that names only the child's tenant is refused with
 `missing_tenant_scope`. Without a limit that names a tenant a graph reaches the
 children of the parent's own tenant. See [migration.md](migration.md).

@@ -13,8 +13,9 @@ use Selecto::QueryEnforcement;
 
 # The tenant columns of a child, each with that of its parent: the only ones of the
 # two, or those of one name, also if the child stores the column without declaring it.
-# A child with an only one of another name that stores the parent's column too is held
-# on both. Below a $root with two, one column of each may be the tenant and the site.
+# A child with an only one of another name is held on that: a column of the parent's
+# name beside it is an ordinary one. Below a $root with two, one column of each may be
+# the tenant and the site.
 # Where both declare tenants and none pairs, nothing says whose the child is, so it is
 # refused, unless the engine's tenant ($bound) holds both.
 sub pairs {
@@ -25,7 +26,6 @@ sub pairs {
     my @pairs  = map { [ $_, $_ ] } grep { $own{$_} || @$above > 1 && $stored->($_) } @$above;
     if ( !@pairs && @$above == 1 && @$own == 1 && @{ _columns($root) } < 2 ) {
         @pairs = [ $above->[0], $own->[0] ];
-        push @pairs, [ @$above, @$above ] if $stored->( $above->[0] ) && !_only_key( $child, $above->[0] );
     }
     Selecto::Error->throw(
         'invalid_domain',
@@ -34,13 +34,6 @@ sub pairs {
         { relation => $child->table, fields => $own, parent_fields => $above }
     ) if !@pairs && @$above && @$own && !$bound;
     return map { { key => $_->[0], field => $_->[1], type => $child->fields->{ $_->[1] } } } @pairs;
-}
-
-# A child's own key is no tenant, unless the tenant is a part of it.
-sub _only_key {
-    my ( $domain, $field ) = @_;
-    my $key = $domain->primary_key;
-    return !ref($key) && ( $key // '' ) eq $field;
 }
 
 sub _columns {
