@@ -480,8 +480,9 @@ sub diagnostic {
         pointer  => $pointer,
         message  => $severity eq 'error'
         ? "Domain validation failed: $code."
+        : defined $finding->{reason} ? qq{At "$pointer", $finding->{reason}}
         : "Domain authoring advice: $code.",
-        suggestion => ( defined $finding->{add} ? "Add $finding->{add}." : undef )
+        suggestion => $finding->{fix} // ( defined $finding->{add} ? "Add $finding->{add}." : undef )
           // $SUGGESTION{$code}
           // 'Correct this declaration using the domain schema and the diagnostic code.'
     };
@@ -682,6 +683,8 @@ sub check {
             }
         );
         $class->_collect_warnings( $raw, [], \@warnings );
+        require Selecto::Domain::Check::Paths;
+        push @warnings, @{ Selecto::Domain::Check::Paths->findings($raw) };
     }
     my @adapter_errors =
       exists $options{adapter_config}

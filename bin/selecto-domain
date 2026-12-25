@@ -6,18 +6,19 @@ use Getopt::Long qw(GetOptionsFromArray);
 use Encode       qw(decode FB_CROAK LEAVE_SRC);
 use Selecto::Domain;
 use Selecto::Domain::Check;
+use Selecto::Domain::Check::Paths;
 use JSON::PP ();
 
 binmode STDOUT, ':encoding(UTF-8)';
 binmode STDERR, ':encoding(UTF-8)';
 my @args    = @ARGV;
 my $command = shift @args // '';
-my ( $format, $strict, $adapter_file ) = ( 'text', 0 );
+my ( $format, $strict, $tenant_paths, $adapter_file ) = ( 'text', 0, 0 );
 Getopt::Long::Configure(qw(no_auto_abbrev no_ignore_case permute));
 
 sub usage {
     print STDERR
-"Usage: selecto-domain check [--format text|json] [--strict] [--adapter-config file] file...\n";
+"Usage: selecto-domain check [--format text|json] [--strict] [--tenant-paths] [--adapter-config file] file...\n";
     exit 2;
 }
 usage()
@@ -26,6 +27,7 @@ usage()
     \@args,
     'format=s'         => \$format,
     'strict'           => \$strict,
+    'tenant-paths'     => \$tenant_paths,
     'adapter-config=s' => \$adapter_file
   )
   && $format =~ /\A(?:text|json)\z/
@@ -90,6 +92,9 @@ for my $path (@args) {
         next;
     }
     my $result = Selecto::Domain->check( $text, %options );
+    $result->{warnings} =
+      [ grep { Selecto::Domain::Check::Paths->reports( $_->{code} ) } @{ $result->{warnings} } ]
+      if $tenant_paths;
     push @results, $result;
     $status = 1
       if $status < 2
@@ -101,7 +106,8 @@ for my $path (@args) {
             for my $finding ( @{ $result->{$kind} } ) {
                 print uc( $finding->{severity} ), ' ',
                   printable( $finding->{pointer} ),
-" [$finding->{code}] $finding->{message}\n  $finding->{suggestion}\n";
+" [$finding->{code}] ", printable( $finding->{message} ), "\n  ",
+                  printable( $finding->{suggestion} ), "\n";
             }
         }
     }

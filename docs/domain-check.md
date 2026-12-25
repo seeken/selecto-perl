@@ -7,6 +7,7 @@ validator can evaluate. No database or publication is needed.
 ```
 selecto-domain check --format json orders.domain.json
 selecto-domain check --strict one.domain.json two.domain.json
+selecto-domain check --tenant-paths domains/*.json
 selecto-domain check --adapter-config adapter.json orders.domain.json
 ```
 
@@ -33,12 +34,14 @@ are scoped to each call. Native scalar name normalization produces JSON text.
 
 The result contains `valid`, `domain`, `schema_version`, `errors`, `warnings`,
 and a `fingerprint` only when valid. Findings contain lowercase load codes,
-severity, key/index path arrays, RFC 6901 pointers, fixed messages and fixed
-suggestions. Arrays sort by path then code. Existing parsing still throws its
+severity, key/index path arrays, RFC 6901 pointers, messages and suggestions.
+These are fixed texts, except that the warnings below name paths, tables and
+tenant columns. No finding shows another value of the document. Arrays sort by path then code. Existing parsing still throws its
 native first exception and retains legacy schema 1 behavior. V2 declaration
 admission now checks association keys, write flags and redaction, data-rule
 semantic root references, and optional catalog declarations on both paths.
-A tenantless joined relation remains allowed shared reference data.
+A joined relation without a tenant column is shared reference data; what it may
+lead to is the subject of the next section.
 
 Inputs are bounded to 16 MiB of UTF-8 JSON, depth 64 below the root and 64 KiB
 per string or object key. Invalid prerequisites suppress dependent checks.
@@ -53,6 +56,76 @@ An adapter configuration accepts only `adapter`, `db_context`, `allowed_roles`,
 handle. Non-RLS backends refuse a nonempty context. File, network and live
 catalog checks are outside Tier 1. The Perl MCP server exposes the same
 bounded check as `validate_domain` with the single `document` argument.
+
+## Tenant paths and unknown keys
+
+Joins go from a tenant's table to shared tables, never from a shared table to a
+tenant's table. The check follows every association from the root, used by a join
+or not, and the `source` of every CTE, lateral and subquery in `query_members`,
+and warns where a domain breaks this rule. These are warnings only:
+loading, SQL and fingerprints are as before, and only `check` runs this code.
+
+| Warning | What to look at |
+| --- | --- |
+| `shared_to_tenant` | A shared table leads to a tenant's table, at the association, at its `through.table`, or at the `source` of a query member. |
+| `foreign_key_tenant_scope_undeclared` | No schema describes a join table, or its schemas disagree about the tenant. |
+| `invalid_tenant_field` | Two definitions of one table disagree about its tenant column, or a foreign key names one that the table does not declare. |
+| `invalid_relationship_ownership` | A table is declared as owned without a tenant or owned parent and its whole primary key, or is owned on one path and shared on another. |
+| `unknown_domain_key` | Nothing reads this key of a column or of `writes`: probably a spelling mistake. |
+
+A table is a tenant's if it declares `tenant_field`, or `tenant.field` for the
+root of a schema 2 document. Every other table is shared, unless the domain says
+that it belongs to its parent. A pair of scope keys on an association limits that
+one join; it does not declare a tenant column. Lines that belong to one order need no tenant
+column, and may lead to the tenant's items, when the association says so:
+
+```json
+{"queryable": "line", "owner_key": "id", "related_key": "order_id", "cardinality": "many", "ownership": "owned"}
+```
+
+A write relationship with `ownership` `owned` or `composition` says the same. One
+that only permits writes does not. The parent may also use its owned rows as a
+join table, by the same columns. A domain that names no tenant gets no advice
+about ownership. A shared table that leads to a tenant's table
+has three remedies: start from the tenant's table, declare the tenant column of
+the first table, or declare that it belongs to its parent.
+
+### Check a folder of domains
+
+```
+selecto-domain check --tenant-paths domains/*.json
+find domains -name '*.json' -exec selecto-domain check --tenant-paths {} +
+```
+
+`--tenant-paths` leaves out the other warnings, such as missing descriptions.
+Errors are always shown. With `--strict` the exit status is 1 if anything is
+left, and `--format json` gives the same list to a program.
+
+Domains that are written in Perl are written to a folder first. This does it for a
+list of loaded domains, with the tenant column that the host may have added by
+`with_tenant_field`:
+
+```perl
+use Cpanel::JSON::XS;
+for my $domain (@domains) {
+    my $document = $domain->contract_json;
+    $document->{source}{tenant_field} = $domain->tenant_field
+      if defined $domain->tenant_field;
+    open my $out, '>:raw', 'domains/' . $domain->name . '.json' or die $!;
+    print $out Cpanel::JSON::XS->new->utf8->canonical->encode($document);
+    close $out or die $!;
+}
+```
+
+### What the check cannot see
+
+It reads the document, not the database or the host's code. A tenant column that
+the domain never declares makes a table look shared. So does one that the host
+adds with `with_tenant_field`, unless it is written into the document as above.
+The short form (`source.table`) declares no tenant and gets no warnings about
+paths. A query member whose query is a callback of the host cannot be read.
+
+## Profile and details
 
 The shared normative profile is `domain_check` 1.0.0 in the certification
 harness (`docs/domain_check.md`) and protocol (`spec/domain-check-v1.md`).

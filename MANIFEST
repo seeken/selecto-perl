@@ -694,8 +694,11 @@ t/api_explorer_export_limits.t
 t/read_clock.t
 t/read_clock_round2.t
 lib/Selecto/Domain/Check.pm
+lib/Selecto/Domain/Check/Paths.pm
 lib/Selecto/Validation/Collector.pm
 t/domain_check.t
+t/domain_check_tenant_paths.t
+t/fixtures/domain_check_tenant_paths_v1.json
 t/domain_column_marks.t
 t/domain_check_nested.t
 bin/selecto-domain

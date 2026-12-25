@@ -26,6 +26,16 @@ Revision history for Selecto
       upsert there too, as the write map did. A relationship that states no
       ownership is as before. See "Writes leave shared rows alone" in
       docs/migration.md.
+    - Selecto::Domain->check and "selecto-domain check" warn about tables that a
+      domain reaches without a tenant's limits: a shared table that leads to a
+      tenant's table, also through a join table or a query member; a join table
+      that no schema describes; two definitions of one table with different tenant
+      columns; a tenant column that only a foreign key names; and ownership that
+      does not hold. They also name keys of columns and of writes that nothing
+      reads. These are warnings: loading, SQL and fingerprints are as before. With
+      --tenant-paths the command shows only these. See "Tenant paths and unknown
+      keys" in docs/domain-check.md.
+
     - Security, BREAKING: an upsert follows the data rules that name insert or
       update, beside those that name upsert or no operation. It skipped them, and
       so stored rows that an insert or an update refuses. A rule about the
