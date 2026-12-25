@@ -72,7 +72,7 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
 
         my $adapter = Selecto->adapter($backend => (dbh => $dbh));
         my $fields = {id => 'integer', manager_id => 'integer', name => 'string'};
-        my $rows = TestSelecto::writable_domain(name => 'LimitRows', table => 'selecto_limit_rows', fields => $fields);
+        my $rows = TestSelecto::writable_domain(name => 'LimitRows', table => 'selecto_limit_rows', fields => $fields, bulk => 1);
         my $engine = Selecto::Engine->new(adapter => $adapter, domain => $rows);
         my $ring = Selecto::Domain->new(name => 'Ring', table => 'selecto_limit_ring', fields => $fields);
         my $ring_engine = Selecto::Engine->new(adapter => $adapter, domain => $ring);

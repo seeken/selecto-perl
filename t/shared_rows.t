@@ -1,9 +1,10 @@
 use strict;
 use warnings;
 use Test::More;
-use DBI;
 use JSON::PP     ();
 use Scalar::Util qw(blessed);
+use lib 't/lib';
+use TestDatabases ();
 use Selecto;
 use Selecto::Domain           ();
 use Selecto::Engine           ();
@@ -17,17 +18,6 @@ use Selecto::Write::Operation ();
 my $E   = 'Selecto::Expression';
 my $yes = JSON::PP::true;
 my @TABLES = qw(orders tags order_tags lines);
-
-sub connect_to {
-    my ($kind) = @_;
-    return DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0 } )
-      if $kind eq 'sqlite';
-    my $url = $ENV{SELECTO_PERL_TEST_POSTGRES_URL} or return;
-    require Selecto::Certification;
-    my $dbh = DBI->connect( Selecto::Certification::_connection_parts($url), { RaiseError => 1, PrintError => 0 } );
-    $dbh->do('SET client_min_messages TO warning');
-    return $dbh;
-}
 
 sub domain {
     my ( $table, $children ) = @_;
@@ -84,9 +74,9 @@ sub code_of {
     return blessed($error) && $error->isa('Selecto::Error') ? $error->code : "died: $error";
 }
 
-for my $kind (qw(sqlite postgresql)) {
+for my $kind (TestDatabases::names()) {
     subtest $kind => sub {
-        my $dbh = connect_to($kind) or plan skip_all => "no $kind URL";
+        my $dbh = TestDatabases::connect_to($kind);
         my $drop = sub { $dbh->do("DROP TABLE IF EXISTS sr_$_") for @TABLES };
         my $fill = sub {
             $drop->();
@@ -160,6 +150,13 @@ for my $kind (qw(sqlite postgresql)) {
                 };
                 my $name = "$form $ownership";
                 $fill->();
+                if ( $kind eq 'duckdb' ) {
+                    # The adapter cannot do it for a tenant.
+                    is( $run->(@$_), 'write_capability_missing', "$name: @$_ is refused" )
+                      for [ delete => 200 ], [ delete => 100 ], [ insert => 101 ];
+                    is_deeply( $stored->(), $before, "$name: nothing is stored" );
+                    next;
+                }
                 is( $run->( delete => 200 ), 'cardinality_mismatch', "$name: a row of the other tenant is not found" );
                 is_deeply( $stored->(), $before, "$name: and stays" );
                 my %after = ( %$before, orders => [ [ 1, 'new' ], [ 2, 'old' ] ] );

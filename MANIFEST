@@ -477,6 +477,7 @@ lib/Selecto/PathAliases.pm
 t/parent_type_cases.t
 t/parent_type_choice.t
 t/parent_type_order.t
+t/lib/TestDatabases.pm
 t/lib/TestParentType.pm
 t/fixtures/parent_type_cases.json
 t/child_condition_cases.t
