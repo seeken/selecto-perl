@@ -6675,7 +6675,23 @@ sub _relationship_policy {
     }
     my %legacy = map { $_ => 1 } @$legacy;
     my $write  = $spec->{write};
+    Selecto::Error->throw( 'invalid_domain',
+        'relationship ownership and cardinality must be scalar names' )
+      if defined( reftype( $spec->{ownership} ) )
+      || defined( reftype( $spec->{cardinality} ) );
+    my $ownership = $spec->{ownership} // '';
+    $ownership = {
+        owned            => 'composition',
+        shared_reference => 'shared_association',
+        join_only        => 'join_association'
+    }->{$ownership} // $ownership;
     unless ( defined $write ) {
+
+        # Only rows that belong to the parent are written, and link rows added
+        # and removed. A relationship may still leave its ownership unsaid.
+        delete @legacy{qw(update upsert)} if $ownership eq 'join_association';
+        %legacy = ()
+          unless $ownership =~ /\A(?:|composition|join_association)\z/;
         return {
             modern   => 0,
             writable => (
@@ -6684,8 +6700,7 @@ sub _relationship_policy {
             ) ? 1 : 0,
             allowed_ops => [ sort keys %legacy ],
             owned_sync  => (
-                     !defined( reftype( $spec->{ownership} ) )
-                  && ( $spec->{ownership} // '' ) =~ /\A(?:owned|composition)\z/
+                     $ownership eq 'composition'
                   && !defined( reftype( $spec->{strategy} ) )
                   && ( $spec->{strategy} // '' ) eq 'sync'
                   && _relationship_flag( $spec->{delete_missing} )
@@ -6705,16 +6720,6 @@ sub _relationship_policy {
           || $_ !~ /\A(?:append_only|delta|full_set|replace_one|link_delta)\z/
       } @$modes;
     my %modes = map { $_ => 1 } @$modes;
-    Selecto::Error->throw( 'invalid_domain',
-        'relationship ownership and cardinality must be scalar names' )
-      if defined( reftype( $spec->{ownership} ) )
-      || defined( reftype( $spec->{cardinality} ) );
-    my $ownership = $spec->{ownership} // '';
-    $ownership = {
-        owned            => 'composition',
-        shared_reference => 'shared_association',
-        join_only        => 'join_association'
-    }->{$ownership} // $ownership;
     Selecto::Error->throw( 'invalid_domain',
         'native relationship needs declared writable ownership and cardinality'
       )
@@ -6743,11 +6748,11 @@ sub _relationship_policy {
       || ( $spec->{cardinality} eq 'many' && $modes{replace_one} );
     my %physical;
 
-    if ($shared) {
+    if ( $ownership eq 'join_association' ) {
         $physical{insert} = 1 if $semantic{link};
         $physical{delete} = 1 if $semantic{unlink};
     }
-    else {
+    elsif ( !$shared ) {
         $physical{insert} = 1 if $semantic{create};
         $physical{update} = 1
           if $semantic{update}
@@ -6903,7 +6908,9 @@ with C<write_policy_missing>. A graph edge must declare its relationship
 domain and grants its operations through C<allowed_ops> or explicit modern
 C<write> grants and mutation modes. Composition and membership operations are
 checked against their actual ownership, child relation and native operation;
-informational graph metadata grants nothing. The argument may be
+informational graph metadata grants nothing. The rows of a C<join_association>
+are links, which may only be added and removed. A C<shared_association> permits
+no write at all. The argument may be
 omitted or given as C<strict>; any other value, including the removed
 C<permissive> policy, throws C<invalid_write_policy>. There is no mode that
 writes a domain without a declared write policy.

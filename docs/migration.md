@@ -90,6 +90,35 @@ a normalizer changes a field of the conflict target, or a field outside
 second would check a value that a stored row never gets. Normalize such a field with
 an `input` rule, which runs before the lookup.
 
+## Writes leave shared rows alone
+
+A write changes the rows of the domain's root and of the tables that the root owns. What
+a relationship permits follows from its `ownership`:
+
+| `ownership` | Permitted | Refused with `write_operation_not_enabled` |
+| --- | --- | --- |
+| `composition`, `owned` | what the relationship grants | |
+| `join_association`, `join_only` | link (insert) and unlink (delete) of link rows | update, upsert |
+| `shared_association`, `shared_reference` | nothing | every write, link and unlink too |
+
+Before, `unlink` of a `shared_association` deleted the shared row: a tag that all tenants
+use was gone for all of them. To link and unlink, declare the link table:
+
+```perl
+# before: tags are the shared rows themselves
+tags => {ownership => 'shared_association', domain => $tags, child_key => 'order_id', ...}
+
+# after: order_tags has a row for each order and tag
+tags => {
+    ownership => 'join_association', cardinality => 'many', domain => $order_tags,
+    child_key => 'order_id', identity_fields => ['id'],
+    write => {modes => ['link_delta'], link => JSON::PP::true, unlink => JSON::PP::true},
+}
+```
+
+`$order_tags` declares the `tenant_field` of the link table. Shared rows are written by
+their own domain. If the rows belong to the parent after all, say `owned`.
+
 ## Queries stay on their domain
 
 Breaking in 0.6.0. `$engine->query` gives a query that belongs to the domain of

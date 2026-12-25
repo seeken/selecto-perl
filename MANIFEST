@@ -349,6 +349,7 @@ t/graph_unique_parent_key.t
 t/graph_child_tenant_confinement.t
 t/tenant_required_writes.t
 t/graph_child_two_tenants.t
+t/shared_rows.t
 t/graph_reference_revision.t
 t/graph_merge_parity_live.t
 t/graph_merge_key_order.t

@@ -16,6 +16,16 @@ Revision history for Selecto
       B then waits, and one of two writers can get database_lock_timeout or
       database_deadlock_detected. Reads take no lock.
 
+    - Security, BREAKING: a shared_association (shared_reference) permits no
+      write. link inserted a row into the shared table and unlink deleted the
+      shared row itself, also one that another tenant uses. The older form with
+      allowed_ops also updated it, and wrote through every other ownership.
+      A graph, nested write or preview is now refused with
+      write_operation_not_enabled before any statement. A join_association
+      (join_only) adds and removes link rows; the older form refuses update and
+      upsert there too, as the write map did. A relationship that states no
+      ownership is as before. See "Writes leave shared rows alone" in
+      docs/migration.md.
     - Security, BREAKING: an upsert follows the data rules that name insert or
       update, beside those that name upsert or no operation. It skipped them, and
       so stored rows that an insert or an update refuses. A rule about the

@@ -478,11 +478,17 @@ sub _policy {
       || ref( $spec->{write} ) eq 'HASH' && @{ $spec->{write}{modes} // [] };
     my $owner       = $spec->{ownership} // '';
     my $composition = $owner eq 'owned' || $owner eq 'composition';
-    my $shared      = $owner =~
-      /\A(?:shared_reference|shared_association|join_only|join_association)\z/;
+    my $link        = $owner eq 'join_only' || $owner eq 'join_association';
+    _fail(
+        'write_operation_not_enabled',
+        'a shared association permits no write: its rows do not belong to the '
+          . 'parent; link and unlink need a link table with ownership '
+          . 'join_association',
+        $path
+    ) if $owner eq 'shared_reference' || $owner eq 'shared_association';
     _fail( 'invalid_graph',
         'nested mutation representation conflicts with ownership', $path )
-      if $mode eq 'link_delta' ? !$shared : !$composition;
+      if $mode eq 'link_delta' ? !$link : !$composition;
     my $allowed  = _allowed($spec);
     my $required = $parent_type eq 'insert'
       || $parent_type eq 'update' && $mode eq 'append_only' ? 'create' : undef;

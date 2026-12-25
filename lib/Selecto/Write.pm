@@ -750,7 +750,7 @@ parent's domain:
   writes => {
       relationships => {
           lines => {
-              writable => 1, table => 'order_lines',
+              writable => 1, ownership => 'owned', table => 'order_lines',
               parent_key => 'id', child_key => 'order_id',
               allowed_ops => [qw(insert update delete)],
               domain => {...},   # the child's canonical domain; required when strict
