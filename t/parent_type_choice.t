@@ -114,10 +114,10 @@ for my $kind (@backends) {
         is code_of( sub { $engine->execute_write( update( { parent_type => 'm' }, $id->(10) ) ) } ), 'cardinality_mismatch', 'has to fit too';
 
         my $plain = sub { delete $_[0]{source}{associations}{vendor}{conditions} };
-        is $run->( $test->engine( 'choice', 'notes', change => $plain ), update( { parent_type => 'any' }, $id->(13) ) ), 1,
-          'an association without conditions takes any row with the key';
-        is $run->( $test->engine( 'choice', 'notes', change => $plain ), update( { parent_type => 'any' }, $id->(10) ) ), 'cardinality_mismatch',
-          'and needs one';
+        is $run->( $test->engine( 'choice', 'notes', change => $plain ), update( { parent_type => 'any' }, $id->($_) ) ),
+          $test->tenantless ? $_ == 13 ? 1 : 'cardinality_mismatch' : 'invalid_domain',
+          "note $_: beside an association without conditions no type names one table"
+          for 13, 10;
         is $run->( $test->engine( 'choice', 'notes', change => sub { $_[0]{schemas}{vendor}{primary_key} = [qw(tenant_id id)];
             $_[0]{schemas}{vendor}{tenant_field} = 'tenant_id' } ), update( { parent_type => 'vendor' }, $id->(10) ) ), 'cardinality_mismatch',
           'the tenant beside the key of a table';

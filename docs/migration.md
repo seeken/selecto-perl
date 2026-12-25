@@ -101,7 +101,7 @@ statement. Queries, and which domains load, are as before.
 | `write => {updatable => false}` or `insertable` on a column | `Selecto::API::EngineHandler` stored it when `writes.fields` granted it | `write_field_not_writable` |
 | `writes.scopes` alone | not read: a write needed no tenant | its tenant limits writes as that of `writes.scope` does (`missing_tenant_scope`) |
 | `writes.scope` and `writes.scopes` that differ | `scopes` was not read | every write is `conflicting_write_scope` |
-| a second tenant column (a site) in `writes.scope.tenant.field` | an update or delete without a site changed the rows of every site of the tenant | `missing_tenant_scope` |
+| a second tenant column (a site) in `writes.scope.tenant.field` | an update or delete without a site changed the rows of every site of the tenant, also as a row of a relationship | `missing_tenant_scope` |
 | a foreign key whose `source` is a key of the context | a value of the caller was stored when the host gave none or the same one | `foreign_key_source_mismatch` for every value of the caller |
 | a foreign key with `required` | `undef` was stored | `missing_foreign_key`, or `missing_foreign_key_context` if the host gives `undef` |
 | `references.tenant_field` false, beside an association that pairs the root's tenant with a column of that table | the row was not checked | `invalid_domain` (`foreign_key_tenant_field_conflict`) |
@@ -1327,6 +1327,32 @@ here. Before, both writes stored the id of another tenant's customer:
 | `JSON::PP::false` | any customer is `invalid_domain`, `foreign_key_tenant_field_conflict` |
 | another column than `tenant_id` | the same |
 
+## References of rows without a tenant column
+
+Breaking in 0.6.0. An order has a tenant; its lines have none and belong to the tenant of the
+order. A line refers to a vendor, by a foreign key or an association. Vendor 2 is another
+tenant's:
+
+| The domain of the lines says of the vendors | Before | Now |
+| --- | --- | --- |
+| their `tenant_field` | vendor 2 is `cardinality_mismatch` | the same |
+| nothing | vendor 2 was stored | any vendor is `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
+| `references.tenant_field => JSON::PP::false`, but the domain of the orders or of another relationship declares a tenant | vendor 2 was stored | any vendor is `invalid_domain`, `foreign_key_tenant_field_conflict` |
+| the same, and no domain declares one | stored | stored: all tenants share the table |
+
+This refuses lines that refer to a shared table, such as countries, until their domain says
+so: declare a foreign key with `references.tenant_field => JSON::PP::false`. It holds for
+insert and update, at every depth.
+
+Find the lines that refer to another tenant's vendor:
+
+```sql
+SELECT l.id FROM lines l
+  JOIN orders o ON o.id = l.order_id
+  JOIN vendors v ON v.id = l.vendor_id
+ WHERE v.tenant_id <> o.tenant_id;
+```
+
 ## Nested writes bind by the primary key
 
 Breaking in 0.6.0. A relationship finds the rows of a parent by its `parent_key`. Where a
@@ -1384,6 +1410,8 @@ vendor 3 exist, vendor 1 does not, and note 10 belongs to customer 1:
 | upsert that changes only the `parent_type` of note 10 to `vendor` | stored | `cardinality_mismatch` |
 | update of another field of a note that does not fit | stored | stored |
 | update of `parent_type` with an expression | stored | stored, not checked |
+| a tenant's update of `parent_type` where the domain does not say which tenant the customers or the vendors have | stored | `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
+| the same where one association has no conditions and `parent_id` has no declared foreign key | stored | the same |
 
 To move a note to another kind of parent, write `parent_id` and `parent_type` together. That
 needs a declared foreign key for `parent_id` where the tables have tenants, as before.

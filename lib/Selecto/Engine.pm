@@ -1711,6 +1711,7 @@ sub _prepare_graph {
             operation     => $nodes[0]{command}->operation,
             limit         => $root_limit,
             tenant_held   => $self->_has_tenant_column,
+            tenanted      => $self->_has_tenant_column,
         }
     );
     my $root_scope = $self->{domain}->_write_limit_scope;
@@ -3155,8 +3156,8 @@ sub _limit_remedy {
 
 # Refuses a write of a graph child with writes.scope.tenant that nothing holds to
 # the tenant of the engine. That tenant belongs to the column that the root
-# binds. Where the child does not declare it, every tenant column that the child
-# does declare needs a limit of the host.
+# binds. Every other tenant column that the child declares needs a limit of the
+# host, unless the root's column is the only one that it declares.
 sub _require_child_tenants {
     my ( $self, $rules, %where ) = @_;
     my $root  = $self->{_graph_root} or return;
@@ -3170,15 +3171,14 @@ sub _require_child_tenants {
             $column eq $bound ? [ $self->{scope}{tenant} ] : $self->_tenant_pins($column),
             %where );
     }
-    return if grep { $_ eq $bind } @columns;
-    for my $column ( grep { $_ ne $bound } @columns ) {
+    for my $column ( grep { $_ ne $bound && $_ ne $bind } @columns ) {
         next
           if $self->_tenant_pins($column)
           || $self->_inherited_conditions( $column, %where );
         Selecto::Error->throw(
             'missing_tenant_scope',
             "nothing says which $column this graph child may have: the engine's"
-              . ' tenant belongs to another column of the root, or to none.'
+              . ' tenant belongs to another column, or to none.'
               . _limit_remedy($column),
             { %where, field => $column }
         );
@@ -4020,10 +4020,15 @@ sub _null_value {
 # limits; the field's references to other tables are guarded, by a guard marked
 # "bound" whose value the graph sets later (Selecto::SQL::_with_bound_guards).
 # "below" names them for an update too, which finds its rows by them.
+#
+# A row of a graph without a tenant column belongs to the tenant of the rows above
+# it, "tenanted" says so. "graph" is the domain of the root.
 sub _foreign_key_guards {
     my ( $references, $command, $sets, $limit, %details ) = @_;
     my $sources = delete( $details{sources} ) // {};
     my $below   = delete( $details{below} )   // {};
+    my $graph   = delete $details{graph};
+    my $above   = delete $details{tenanted};
     _assert_reference_agreement( $references, undef, %details );
     return [] if $command->operation eq 'delete';
 
@@ -4031,7 +4036,7 @@ sub _foreign_key_guards {
     my $columns       = ref($sets) eq 'HASH' ? $sets->{columns} : undef;
     my $tenants       = ref($sets) eq 'HASH' ? $sets->{any}     : $sets;
     my $assignments   = $command->assignments;
-    my $tenant_scoped = $tenants && $references->{tenant_data};
+    my $tenant_scoped = $tenants && ( $references->{tenant_data} || $above );
     my $relation      = $command->relation;
     my $compiled      = Selecto::Write::Compiled->of($command);
     my ( @candidates, %declared );
@@ -4074,7 +4079,7 @@ sub _foreign_key_guards {
             relation      => "$target->{relation}",
             target_field  => "$target->{field}",
             declared      => 1,
-            tenancy       => _declared_tenancy( $references, $target ),
+            tenancy       => _declared_tenancy( $references, $target, $graph ),
             context_owned => ref( $spec->{source} ) ? 1 : 0,
         };
 
@@ -4288,16 +4293,8 @@ sub _foreign_key_guards {
         next if $kind eq 'shared' && !$existence;
 
         if ( $kind eq 'undeclared' ) {
-            Selecto::Error->throw(
-                'invalid_domain',
-'a reference on a tenant-scoped write must declare the referenced relation\'s tenant field',
-                {
-                    %where,
-                    code       => 'foreign_key_tenant_scope_undeclared',
-                    referenced => $candidate->{relation},
-                    required   => [ 'references', 'tenant_field' ]
-                },
-            ) if $tenant_scoped && !$candidate->{context_owned};
+            _undeclared_reference( $candidate, %where )
+              if $tenant_scoped && !$candidate->{context_owned};
 
             # Without a tenant an association with conditions stays unchecked.
             next
@@ -4354,7 +4351,7 @@ sub _foreign_key_guards {
     for my $guard (
         @{ $references->{parent_choices} }
         ? _parent_choice_guards( $references, $command, $below, $bounded,
-            $held, $within )
+            $held, $within, $tenant_scoped ? { relation => $relation, %details } : undef )
         : ()
       )
     {
@@ -4362,6 +4359,22 @@ sub _foreign_key_guards {
         push @guards, $guard;
     }
     return \@guards;
+}
+
+# The referenced row may be another tenant's, and nothing can tell.
+sub _undeclared_reference {
+    my ( $candidate, %where ) = @_;
+    Selecto::Error->throw(
+        'invalid_domain',
+'a reference on a tenant-scoped write must declare the referenced relation\'s tenant field',
+        {
+            %where,
+            field      => $candidate->{field},
+            code       => 'foreign_key_tenant_scope_undeclared',
+            referenced => $candidate->{relation},
+            required   => [ 'references', 'tenant_field' ]
+        },
+    );
 }
 
 # The declared type that every declaration of a referenced column agrees on.
@@ -4386,9 +4399,10 @@ sub _agreed_type {
 #
 # "parents" lists the associations: any one is enough. Each of their conditions says
 # whether its value is assigned or that of the stored row. "conflict" marks the guard
-# of the row that an upsert changes.
+# of the row that an upsert changes. "scoped" has the error details of a write that
+# belongs to a tenant: its parent may be in no table without a declared tenant.
 sub _parent_choice_guards {
-    my ( $references, $command, $below, $bounded, $held, $within ) = @_;
+    my ( $references, $command, $below, $bounded, $held, $within, $scoped ) = @_;
     my $assignments = $command->assignments;
     my $operation   = $command->operation;
     my @own         = @{ $references->{root_tenant_fields} // [] };
@@ -4414,16 +4428,29 @@ sub _parent_choice_guards {
         my $add = sub {
             my ( $stored, $given, @flags ) = @_;
             return unless grep { $given->{$_} } @read;
+
+            # A row that an association without conditions finds says nothing of the
+            # others: which table the new values name is not known, as for a new key.
+            my $own_key = $field eq ( $references->{primary_key} // '' );
+            _assert_reference_agreement( $references, $field,
+                %{ $scoped // {} } )
+              if !$source
+              && !$own_key
+              && ( grep { !@{ $_->{conditions} // [] } } @parents )
+              && ( $scoped
+                || grep { $_->[0] eq 'tenant' && $bounded->( $_->[1] ) }
+                map { _association_tenancy( $references, $_ ) } @parents );
             push @guards, {
                 field   => $field,
                 @flags,
                 parents => [
                     map {
                         _parent_of_choice( $references, $field, $_, $stored,
-                            $given, $bounded, $held, $within )
+                            $given, $bounded, $held, $within,
+                            $source || $own_key ? undef : $scoped )
                     } @parents
                 ],
-                $field eq ( $references->{primary_key} // '' ) && !$source
+                $own_key && !$source
                 ? ( may_be_absent => 1 )
                 : (),
             };
@@ -4456,7 +4483,7 @@ sub _parent_choice_guards {
 # holds its parent, as in the join of a read.
 sub _parent_of_choice {
     my ( $references, $field, $association, $stored, $given, $bounded, $held,
-        $within ) = @_;
+        $within, $scoped ) = @_;
     my $candidate = {
         field       => $field,
         relation    => $association->{table},
@@ -4464,6 +4491,8 @@ sub _parent_of_choice {
         association => $association,
     };
     my ( $kind, $tenant_field, $root ) = @{ $candidate->{tenancy} };
+    _undeclared_reference( $candidate, %$scoped )
+      if $scoped && $kind eq 'undeclared';
     my @conditions = @{ $association->{conditions} // [] };
     my @tenants;
     if ( $kind eq 'tenant' ) {
@@ -5152,7 +5181,7 @@ sub _named_tenant {
 # nothing) the tenant field the domain records for the referenced relation: the
 # root for a self-reference, or its schemas.
 sub _declared_tenancy {
-    my ( $references, $target ) = @_;
+    my ( $references, $target, $graph ) = @_;
     my $relation   = "$target->{relation}";
     my @candidates = (
         (
@@ -5171,6 +5200,12 @@ sub _declared_tenancy {
     my %fields = map { ( "$_->{tenant_field}" => 1 ) }
       grep { defined $_->{tenant_field} } @candidates;
     if ( defined( my $field = $target->{tenant_field} ) ) {
+
+        # Another domain of the graph may say that the table has tenants.
+        %fields = map { ( $_->[1] => 1 ) }
+          grep { Selecto::Identifier::same_table( $_->[0], $relation ) }
+          @{ $graph->_derived( graph_tenants => \&_graph_tenants ) }
+          if $graph && !%fields;
         return %fields
           ? [ 'error', 'foreign_key_tenant_field_conflict' ]
           : ['shared']
@@ -5185,6 +5220,28 @@ sub _declared_tenancy {
     return ['undeclared'] unless @fields;
     return [ 'error',  'ambiguous_foreign_key_tenant_field' ] if @fields > 1;
     return [ 'tenant', $fields[0] ];
+}
+
+# The tenant columns that a domain and those of the relationships below it declare,
+# as [table, column].
+sub _graph_tenants {
+    my ($domain) = @_;
+    my @contracts = ( $domain->_contract_view // {} );
+    my @tenants;
+    while ( my $contract = shift @contracts ) {
+        my $references = _contract_references($contract);
+        push @tenants, map { [ $references->{table}, $_ ] }
+          @{ $references->{root_tenant_fields} }
+          if defined $references->{table};
+        push @tenants, map { [ $_->{table}, "$_->{tenant_field}" ] }
+          grep { defined $_->{tenant_field} } @{ $references->{schemas} };
+        my $relationships = ( $contract->{writes} // {} )->{relationships};
+        push @contracts, grep { ref eq 'HASH' }
+          map  { $_->{domain} }
+          grep { ref eq 'HASH' }
+          ref($relationships) eq 'HASH' ? values %$relationships : ();
+    }
+    return \@tenants;
 }
 
 # Dotted (association) field paths an expression reads anywhere in its tree,
@@ -6499,6 +6556,7 @@ sub _validate_graph_node {
             }
         )
     } @$bindings;
+    my $tenanted = grep { $contexts->{ $_->{from} }{tenanted} } @$bindings;
     my $guards = _foreign_key_guards(
         $references,
         $command,
@@ -6513,6 +6571,8 @@ sub _validate_graph_node {
             $self->{domain}
         ),
         graph_node => $node->{id},
+        graph      => $self->{domain},
+        tenanted   => $tenanted,
         below      => \%below,
         (
             $command->operation =~ /\A(?:insert|upsert)\z/
@@ -6564,6 +6624,7 @@ sub _validate_graph_node {
             domain        => $nested_domain,
             operation     => $command->operation,
             tenant_held   => $tenant_held,
+            tenanted      => $tenanted || $references->{tenant_data},
         },
         $command
     );

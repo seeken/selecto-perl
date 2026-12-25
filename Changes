@@ -1,6 +1,24 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: a row without a tenant column, below a row that has one,
+      may refer to another table only if its own domain says which tenant column
+      that table has, or that all tenants share it (references.tenant_field false).
+      A write of an undeclared reference is refused with invalid_domain
+      (foreign_key_tenant_scope_undeclared), and one that contradicts what the
+      root's domain or another relationship declares for the table too
+      (foreign_key_tenant_field_conflict). A tenant's order line could refer to
+      another tenant's vendor. See "References of rows without a tenant column" in
+      docs/migration.md.
+    - Security, BREAKING: an update of only the field that chooses between two
+      parents, such as parent_type, is refused with invalid_domain if the domain
+      does not say which tenant one of the two tables has, or if one association has
+      no conditions and no foreign key is declared. A note could take another
+      tenant's vendor as its parent.
+    - Security, BREAKING: a row of a relationship whose own domain has two tenant
+      columns needs a value for both, as a row written alone does, also below a
+      root that has one of them: missing_tenant_scope. An update, a delete or a
+      sync changed the rows of every site.
     - Security: after a nested write, the condition of an association is checked on
       the row that was written, within the limits of its write. It was looked up by
       its key alone. Where the ids of a table are unique only within a tenant

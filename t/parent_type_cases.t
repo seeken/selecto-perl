@@ -30,7 +30,7 @@ for my $kind (@backends) {
             for my $case ( TestParentType->cases ) {
 
                 # These need a tenant, or a row of another one.
-                next if $tenantless && ( $case->{point} eq 'D' || $case->{id} =~ /\Ac-(?:note-of-tenant-8|shared-8|shared-per-tenant-8|no-tenant-column-15)/ );
+                next if $tenantless && ( $case->{point} eq 'D' || $case->{id} =~ /\Ac-(?:note-of-tenant-8|shared-8|shared-per-tenant-8|no-tenant-column)/ );
                 for my $way ( @{ $case->{write}{ways} // ['alone'] } ) {
                     my $want = $case->{expect} eq 'refused' ? 'refused' : unavailable( $test, $case, $way ) // $case->{expect};
                     my $got  = $test->attempt( $case, $way );

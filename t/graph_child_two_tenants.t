@@ -45,7 +45,10 @@ sub allowed {
 
     # An engine's tenant that the host's limit on the column excludes.
     return undef if $limited && defined($engine) && $limited eq $engine && !grep { $_ == 8 } @values;
-    if ( defined($engine) && $declared{$engine} ) { $sets{$engine} = [8]; return \%sets }
+    if ( defined($engine) && $declared{$engine} ) {
+        $sets{$engine} = [8];
+        return ( grep { !$sets{$_} } keys %declared ) ? undef : \%sets;
+    }
     if ( keys %declared == 2 ) {
         my $own = defined $engine ? '' : $child->[0];
         return undef if grep { $_ ne $own && !$sets{$_} } keys %declared;
