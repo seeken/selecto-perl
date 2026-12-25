@@ -39,6 +39,7 @@ sub contract {
     my ( $table, %o ) = @_;
     my $source = relation( $table, @{ $o{columns} // [qw(id tenant_id up note)] } );
     $source->{associations} = $o{associations} // {};
+    $source->{primary_key}  = $o{primary_key} if $o{primary_key};
     return { schema_version => 1, domain_version => '1', name => $table, joins => {}, source => $source,
         schemas => $o{schemas} // {},
         writes  => {
@@ -142,7 +143,7 @@ for my $backend (@backends) {
         my $engine   = sub {
             my ($child) = @_;
             return Selecto::Engine->new( adapter => Selecto->adapter( $name => dbh => $dbh ), scope => { tenant => 7 },
-                domain => Selecto::Domain->parse( contract( 'br_orders', columns => \@columns, writes => {
+                domain => Selecto::Domain->parse( contract( 'br_orders', primary_key => 'number', columns => \@columns, writes => {
                     operations    => { insert => { enabled => $T }, upsert => { enabled => $T, conflict_targets => [ ['number'] ] } },
                     relationships => { lines => { writable => $T, ownership => 'owned', cardinality => 'many', allowed_ops => ['insert'],
                         parent_key => 'number', child_key => 'number', identity_fields => ['id'], domain => $child } } } ) ) );

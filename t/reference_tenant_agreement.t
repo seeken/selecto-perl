@@ -111,6 +111,7 @@ for my $backend (@backends) {
         };
         my $refused = sub {
             my ($label, %o) = @_;
+            my $detail = delete($o{detail}) // 'foreign_key_tenant_scope_undeclared';
             my $error = error_of(sub {
                 my $built = $engine->(%o);
                 $built->execute_write(Selecto::Write::Command->new(operation => 'insert',
@@ -118,7 +119,7 @@ for my $backend (@backends) {
                         ($o{two_column} ? () : (tenant_id => 1))}));
             });
             is($error && $error->code, 'invalid_domain', "$label is refused");
-            is($error && $error->details->{code}, 'foreign_key_tenant_scope_undeclared', "$label: refusal code");
+            is($error && $error->details->{code}, $detail, "$label: refusal code");
             is_deeply($orders->(), [], "$label: no order was written");
         };
 
@@ -142,13 +143,24 @@ for my $backend (@backends) {
         $refused->('a foreign key tenant column that disagrees with the association',
             fk => {relation => 'customers', tenant_field => 'region_id'},
             association => [[customer => 'customer']], value => 22);
-        # Two-column root: the FK pairs with site_id, the association's scope
-        # keys pair customers.tenant_id with the root's tenant_id.
-        $refused->('a foreign key and association pairing different root tenant columns',
-            two_column => 1, fk => {relation => 'customers', tenant_field => 'tenant_id'},
-            association => [[customer => 'customer', source_scope_key => 'tenant_id', target_scope_key => 'tenant_id']]);
+        # Two-column root: both name customers.tenant_id, which each pairs with the
+        # tenant_id of the order, so they agree. The customer is held to both columns.
+        my $both = Selecto::Engine->new(adapter => $adapter, scope => {tenant => 1},
+            domain => Selecto::Domain->parse(contract(\%t, two_column => 1, fk => {relation => 'customers', tenant_field => 'tenant_id'},
+                association => [[customer => 'customer', source_scope_key => 'tenant_id', target_scope_key => 'tenant_id']]))
+                ->with_required_predicate(Selecto::Expression->eq('site_id', 5)));
+        my %row = (tenant_id => 1, site_id => 5);
+        is($insert->($both, 1, $_, %row), 'cardinality_mismatch', "on two columns, customer $_ of another tenant is refused") for 50, 22;
+        is($insert->($both, 1, 51, %row), 'ok', "on two columns, the tenant's own customer is accepted");
+        is_deeply($orders->(), [[1, 51]], 'on two columns, only the own order was written');
+        $dbh->do("DELETE FROM $t{orders}");
         is(code_of(sub { $engine->(%different)->query->select('id') }), 'invalid_domain',
             'the contradictory domain is refused before any query');
+        is(code_of(sub { $engine->(fk => {relation => 'customers', tenant_field => 'region_id'},
+            association => [[customer => 'customer']])->query->select('id') }), 'invalid_domain',
+            'so is one whose foreign key and association name different tenant columns');
+        is(code_of(sub { $engine->(fk => {relation => 'customers', tenant_field => 'region_id'})->query->select('id') }), 'ok',
+            'a conflict within the foreign key alone refuses its writes, not the queries');
 
         # An agreeing FK and association are applied once.
         my $agreeing = $engine->(fk => {relation => 'customers', tenant_field => 'tenant_id'},

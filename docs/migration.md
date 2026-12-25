@@ -1319,6 +1319,28 @@ here. Before, both writes stored the id of another tenant's customer:
 | --- | --- |
 | `undef` | the same as leaving it out: another tenant's customer is `cardinality_mismatch` |
 | `JSON::PP::false` | any customer is `invalid_domain`, `foreign_key_tenant_field_conflict` |
+| another column than `tenant_id` | the same |
+
+## Nested writes bind by the primary key
+
+Breaking in 0.6.0. A relationship finds the rows of a parent by its `parent_key`. Where a
+tenant, a required filter or the host limits the rows, a nested write needs the primary key
+of the parent there. Any other key is `invalid_domain`
+(`foreign_key_tenant_scope_undeclared`), also one that the parent declares as an upsert
+conflict target, which was accepted. Two orders may have one number while a limit hides one
+of them, and a write through the other order changed and deleted the lines of both.
+
+Bind the rows by the primary key: `parent_key => 'id'`, with a column for it in the child.
+A parent that holds the primary key of its one child, whose domain declares a tenant, is as
+before. So is a domain without any limit, and the engine still loads the domain.
+
+## References to a table with two tenant columns
+
+Breaking in 0.6.0. A domain may have two tenant columns, `source.tenant_field` and another one
+in `writes.scope.tenant.field`, such as a tenant and a site. A reference to a table that lists
+both is checked on both, each with its own value. Where one of them had no value, only the
+other was checked. Such a write is now `missing_tenant_scope`: give both, the tenant with
+`scope => {tenant => 7}` and the site with a condition of the host.
 
 ## Commands keep the row limit
 

@@ -1,0 +1,396 @@
+{
+  "note": "A table with two tenant columns, `source.tenant_field` and another one in `writes.scope.tenant.field`. Every check of a case runs each of `writes` on fresh tables, with the values of `limit` set in the domain and `$customer` replaced by that of the check; a write with `only` belongs to the cases of that tenant_field, and the runtimes in `never` refuse it on such a table in every case. `tenant` is the value that the engine is bound to on `source.tenant_field`, null for none, and `limits` are conditions of the host. `refused` is the code; without it the write is accepted. A refused write stores nothing. Customers 1 and 5 belong to tenant 7 at site 70, customer 2 to tenant 7 at site 71, customer 3 to tenant 8 at site 70 and customer 4 to tenant 8 at site 80.",
+  "tables": [
+    "tt_lines",
+    "tt_customers",
+    "tt_orders"
+  ],
+  "setup": [
+    "CREATE TABLE tt_orders (id INT NOT NULL PRIMARY KEY, tenant_id INTEGER, site_id INTEGER, customer_id INTEGER, name VARCHAR(20), status VARCHAR(20), amount INTEGER, placed DATE, UNIQUE (tenant_id, id), UNIQUE (tenant_id, site_id, id))",
+    "INSERT INTO tt_orders VALUES (1, 7, 70, 1, 'a', 'open', 10, '2026-03-01'), (2, 8, 70, 3, 'b', 'open', 20, '2026-03-02'), (3, 7, 71, 2, 'c', 'open', 30, '2026-03-03')",
+    "CREATE TABLE tt_customers (id INT NOT NULL PRIMARY KEY, tenant_id INTEGER, site_id INTEGER, name VARCHAR(20))",
+    "INSERT INTO tt_customers VALUES (1, 7, 70, 'Ann'), (2, 7, 71, 'Bob'), (3, 8, 70, 'Cid'), (4, 8, 80, 'Dee'), (5, 7, 70, 'Eve')",
+    "CREATE TABLE tt_lines (id {generated}, tenant_id INTEGER, site_id INTEGER, order_id INTEGER, customer_id INTEGER, note VARCHAR(20), UNIQUE (tenant_id, id))",
+    "INSERT INTO tt_lines VALUES (1, 7, 70, 1, 1, 'x'), (2, 8, 70, 2, 3, 'y')"
+  ],
+  "domain": {
+    "schema_version": 1,
+    "domain_version": "1.0.0",
+    "domain_fingerprint": "sha256:two-tenant-columns",
+    "name": "orders",
+    "source": {
+      "source_table": "tt_orders",
+      "primary_key": "id",
+      "fields": [
+        "id",
+        "tenant_id",
+        "site_id",
+        "customer_id",
+        "name",
+        "status",
+        "amount",
+        "placed"
+      ],
+      "columns": {
+        "id": {
+          "type": "integer"
+        },
+        "tenant_id": {
+          "type": "integer"
+        },
+        "site_id": {
+          "type": "integer"
+        },
+        "customer_id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "integer"
+        },
+        "placed": {
+          "type": "date"
+        }
+      },
+      "associations": {
+        "customer": {
+          "queryable": "customers",
+          "owner_key": "customer_id",
+          "related_key": "id",
+          "cardinality": "one"
+        }
+      },
+      "tenant_field": "tenant_id"
+    },
+    "schemas": {
+      "customers": {
+        "source_table": "tt_customers",
+        "primary_key": "id",
+        "fields": [
+          "id",
+          "tenant_id",
+          "name",
+          "site_id"
+        ],
+        "columns": {
+          "id": {
+            "type": "integer"
+          },
+          "tenant_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "site_id": {
+            "type": "integer"
+          }
+        },
+        "associations": {},
+        "tenant_field": "tenant_id"
+      }
+    },
+    "joins": {
+      "customer": {
+        "type": "left"
+      }
+    },
+    "writes": {
+      "operations": {
+        "insert": {
+          "enabled": true
+        },
+        "update": {
+          "enabled": true,
+          "bulk": true,
+          "expected_cardinality": "many"
+        },
+        "delete": {
+          "enabled": true,
+          "bulk": true,
+          "expected_cardinality": "many"
+        },
+        "upsert": {
+          "enabled": true,
+          "conflict_targets": [
+            [
+              "tenant_id",
+              "id"
+            ]
+          ]
+        }
+      },
+      "fields": {
+        "id": {
+          "insertable": true,
+          "updatable": true
+        },
+        "tenant_id": {
+          "insertable": true,
+          "updatable": true
+        },
+        "site_id": {
+          "insertable": true,
+          "updatable": true
+        },
+        "customer_id": {
+          "insertable": true,
+          "updatable": true
+        },
+        "name": {
+          "insertable": true,
+          "updatable": true
+        },
+        "status": {
+          "insertable": true,
+          "updatable": true
+        },
+        "amount": {
+          "insertable": true,
+          "updatable": true
+        }
+      },
+      "scope": {
+        "tenant": {
+          "field": "tenant_id",
+          "required": true
+        }
+      },
+      "relationships": {
+        "lines": {
+          "writable": true,
+          "ownership": "owned",
+          "cardinality": "many",
+          "allowed_ops": [
+            "insert",
+            "update"
+          ],
+          "parent_key": "id",
+          "child_key": "order_id",
+          "identity_fields": [
+            "id"
+          ],
+          "domain": {
+            "schema_version": 1,
+            "name": "lines",
+            "source": {
+              "source_table": "tt_lines",
+              "primary_key": "id",
+              "fields": [
+                "id",
+                "tenant_id",
+                "site_id",
+                "order_id",
+                "customer_id",
+                "note"
+              ],
+              "columns": {
+                "id": {
+                  "type": "integer"
+                },
+                "tenant_id": {
+                  "type": "integer"
+                },
+                "site_id": {
+                  "type": "integer"
+                },
+                "order_id": {
+                  "type": "integer"
+                },
+                "customer_id": {
+                  "type": "integer"
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "associations": {},
+              "tenant_field": "tenant_id"
+            },
+            "schemas": {
+              "customers": {
+                "source_table": "tt_customers",
+                "primary_key": "id",
+                "fields": [
+                  "id",
+                  "tenant_id",
+                  "name",
+                  "site_id"
+                ],
+                "columns": {
+                  "id": {
+                    "type": "integer"
+                  },
+                  "tenant_id": {
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "site_id": {
+                    "type": "integer"
+                  }
+                },
+                "associations": {},
+                "tenant_field": "tenant_id"
+              }
+            },
+            "joins": {},
+            "writes": {
+              "operations": {
+                "insert": {
+                  "enabled": true
+                },
+                "update": {
+                  "enabled": true
+                },
+                "delete": {
+                  "enabled": true
+                }
+              },
+              "fields": {
+                "id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "tenant_id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "site_id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "order_id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "customer_id": {
+                  "insertable": true,
+                  "updatable": true
+                },
+                "note": {
+                  "insertable": true,
+                  "updatable": true
+                }
+              },
+              "constraints": {
+                "foreign_keys": {
+                  "customer_id": {
+                    "source": "input",
+                    "references": {
+                      "relation": "tt_customers",
+                      "field": "id"
+                    }
+                  }
+                }
+              },
+              "scope": {
+                "tenant": {
+                  "field": "tenant_id",
+                  "required": true
+                }
+              }
+            },
+            "domain_version": "1.0.0",
+            "domain_fingerprint": "sha256:two-tenant-columns-lines"
+          },
+          "max_items": 5,
+          "write": {
+            "modes": [
+              "append_only",
+              "delta"
+            ],
+            "omission": "unchanged"
+          }
+        }
+      }
+    },
+    "actions": {
+      "assign": {
+        "type": "detail_action",
+        "inputs": {
+          "customer": {
+            "type": "integer",
+            "required": true
+          }
+        },
+        "execution": {
+          "kind": "updato",
+          "operation": "update",
+          "set": {
+            "customer_id": [
+              "input",
+              "customer"
+            ]
+          }
+        }
+      },
+      "place": {
+        "type": "create",
+        "inputs": {
+          "customer": {
+            "type": "integer",
+            "required": true
+          }
+        },
+        "execution": {
+          "kind": "updato",
+          "operation": "insert",
+          "set": {
+            "id": 9,
+            "tenant_id": 7,
+            "site_id": 70,
+            "customer_id": [
+              "input",
+              "customer"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "writes": [
+    {"name": "insert", "way": "write", "run": {"operation": "insert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}}},
+    {"name": "update of the reference", "way": "write", "run": {"operation": "update", "set": {"customer_id": "$customer"}, "where": {"id": 1}, "count": 1}},
+    {"name": "upsert", "way": "write", "run": {"operation": "upsert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}, "conflict": ["tenant_id", "site_id", "id"], "update": ["customer_id"]}, "never": ["perl", "elixir"]},
+    {"name": "batch insert", "way": "batch", "run": [{"operation": "insert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}}]},
+    {"name": "batch update", "way": "batch", "run": [{"operation": "update", "set": {"customer_id": "$customer"}, "where": {"id": 1}, "count": 1}]},
+    {"name": "action that updates", "way": "action", "run": {"action": "assign", "target": 1, "inputs": {"customer": "$customer"}}, "never": ["elixir"]},
+    {"name": "action that inserts", "way": "action", "run": {"action": "place", "inputs": {"customer": "$customer"}}, "never": ["elixir"]},
+    {"name": "published insert", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}}},
+    {"name": "published update", "way": "api", "run": {"operation": "update", "assignments": {"customer_id": "$customer"}, "filters": [{"field": "id", "op": "eq", "value": 1}]}},
+    {"name": "a new order with a line", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": 1, "lines": [{"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}]}}, "never": ["perl"]},
+    {"name": "a line of an order", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": "$customer"}]}}, "where": {"id": 1}, "count": 1}, "never": ["perl"]},
+    {"name": "a changed line", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "customer_id": "$customer"}]}}, "where": {"id": 1}, "count": 1}, "never": ["perl"]},
+    {"name": "published insert with a line", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": 1, "lines": [{"tenant_id": 7, "customer_id": "$customer"}]}}, "only": "tenant_id", "never": ["perl", "elixir"]},
+    {"name": "published insert with a line", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "tenant_id": 7, "site_id": 70, "customer_id": 1, "lines": [{"site_id": 70, "customer_id": "$customer"}]}}, "only": "site_id", "never": ["perl", "elixir"]}
+  ],
+  "cases": [
+    {"name": "tenant_id beside site_id; customers list both, tenant_field tenant_id, reference names none", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
+    {"name": "tenant_id beside site_id; customers list both, tenant_field tenant_id, reference names tenant_id", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
+    {"name": "tenant_id beside site_id; customers list both, tenant_field tenant_id, reference names site_id", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]], "refused": "invalid_domain"}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "invalid_domain"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "invalid_domain"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "invalid_domain"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "*"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "*"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "*"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "*"}]},
+    {"name": "tenant_id beside site_id; customers list both, tenant_field site_id, reference names none", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
+    {"name": "tenant_id beside site_id; customers list both, tenant_field site_id, reference names tenant_id", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]], "refused": "invalid_domain"}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "invalid_domain"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "invalid_domain"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "invalid_domain"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "*"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "*"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "*"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "*"}]},
+    {"name": "tenant_id beside site_id; customers list both, tenant_field site_id, reference names site_id", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
+    {"name": "tenant_id beside site_id; customers list tenant_id, tenant_field tenant_id, reference names none", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
+    {"name": "tenant_id beside site_id; customers list tenant_id, tenant_field tenant_id, reference names tenant_id", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
+    {"name": "tenant_id beside site_id; customers list site_id, tenant_field site_id, reference names none", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
+    {"name": "tenant_id beside site_id; customers list site_id, tenant_field site_id, reference names site_id", "tenant_field": "tenant_id", "limit": [{"path": ["source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "tenant_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "site_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}], "checks": [{"customer": 5, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 2, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 7, "limits": [["site_id", 70]]}, {"customer": 4, "tenant": 7, "limits": [["site_id", 70]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 7, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["site_id", 70]], "refused": "missing_tenant_scope"}]},
+    {"name": "site_id beside tenant_id; customers list both, tenant_field tenant_id, reference names none", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}]},
+    {"name": "site_id beside tenant_id; customers list both, tenant_field tenant_id, reference names tenant_id", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}]},
+    {"name": "site_id beside tenant_id; customers list both, tenant_field tenant_id, reference names site_id", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "invalid_domain"}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "invalid_domain"}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "invalid_domain"}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "invalid_domain"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "*"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "*"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "*"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "*"}]},
+    {"name": "site_id beside tenant_id; customers list both, tenant_field site_id, reference names none", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}]},
+    {"name": "site_id beside tenant_id; customers list both, tenant_field site_id, reference names tenant_id", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "invalid_domain"}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "invalid_domain"}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "invalid_domain"}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "invalid_domain"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "*"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "*"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "*"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "*"}]},
+    {"name": "site_id beside tenant_id; customers list both, tenant_field site_id, reference names site_id", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}]},
+    {"name": "site_id beside tenant_id; customers list tenant_id, tenant_field tenant_id, reference names none", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}]},
+    {"name": "site_id beside tenant_id; customers list tenant_id, tenant_field tenant_id, reference names tenant_id", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "tenant_id", "name"], "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}}, "associations": {}, "tenant_field": "tenant_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "tenant_id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}]},
+    {"name": "site_id beside tenant_id; customers list site_id, tenant_field site_id, reference names none", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}]},
+    {"name": "site_id beside tenant_id; customers list site_id, tenant_field site_id, reference names site_id", "tenant_field": "site_id", "limit": [{"path": ["source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "site_id", "id"]]}, {"path": ["writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}, {"path": ["writes", "relationships", "lines", "domain", "source", "tenant_field"], "value": "site_id"}, {"path": ["writes", "relationships", "lines", "domain", "writes", "scope"], "value": {"tenant": {"field": "tenant_id", "required": true}}}, {"path": ["writes", "relationships", "lines", "domain", "schemas", "customers"], "value": {"source_table": "tt_customers", "primary_key": "id", "fields": ["id", "name", "site_id"], "columns": {"id": {"type": "integer"}, "name": {"type": "string"}, "site_id": {"type": "integer"}}, "associations": {}, "tenant_field": "site_id"}}, {"path": ["writes", "relationships", "lines", "domain", "writes", "constraints"], "value": {"foreign_keys": {"customer_id": {"source": "input", "references": {"relation": "tt_customers", "field": "id", "tenant_field": "site_id"}}}}}], "checks": [{"customer": 5, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 2, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 3, "tenant": 70, "limits": [["tenant_id", 7]]}, {"customer": 4, "tenant": 70, "limits": [["tenant_id", 7]], "refused": "cardinality_mismatch"}, {"customer": 5, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 5, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": 70, "limits": [], "refused": "missing_tenant_scope"}, {"customer": 3, "tenant": null, "limits": [["tenant_id", 7]], "refused": "missing_tenant_scope"}]}
+  ]
+}

@@ -10,11 +10,12 @@ use Selecto::Expression ();
 use Selecto::Write ();
 
 # under a tenant-bounded root, a graph or sync relationship's
-# parent_key must be the parent's primary key or exactly a single-column
-# upsert conflict target. Here parts bind to their item by a code that tenant
+# parent_key must be the parent's primary key. Here parts bind to their item by a code that tenant
 # 7's and tenant 8's items share: through tenant 7's item, a two-hop graph
 # would reach tenant 8's part. Such a domain is refused when the engine is
-# built (invalid_domain, foreign_key_tenant_scope_undeclared). A parent
+# built (invalid_domain, foreign_key_tenant_scope_undeclared). With a
+# single-column upsert conflict target on the code it loads, and the nested
+# write is refused in the same way. A parent
 # naming its child's primary key binds one child, and is accepted when the
 # child domain is tenant-bounded.
 
@@ -116,7 +117,12 @@ for my $backend (@backends) {
         }
         is(error_of(sub { Selecto::Engine->new(domain => domain(\%t, conflict_targets => [['code']]),
             adapter => $adapter, scope => {tenant => 7}) }), undef,
-            'a single-column conflict target on the parent key is accepted');
+            'a domain with a single-column conflict target on the parent key loads');
+        my $error = error_of(sub { Selecto::Engine->new(domain => domain(\%t, conflict_targets => [['code']]),
+            adapter => $adapter, scope => {tenant => 7})->execute_graph($graph) });
+        is($error && blessed($error) && $error->details->{code}, 'foreign_key_tenant_scope_undeclared',
+            '... and its nested write is refused');
+        is($part->(), 'their part', "... tenant 8's part is untouched");
         is(error_of(sub { Selecto::Engine->new(domain => domain(\%t, parent_key => 'id'),
             adapter => $adapter, scope => {tenant => 7}) }), undef, 'the parent primary key is accepted');
         # The parent holding its child's id (as a truck holds its trailer's) binds one child.

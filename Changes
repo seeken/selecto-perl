@@ -1,6 +1,22 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: a nested write whose relationship has another parent_key
+      than the primary key of the parent is refused with invalid_domain
+      (foreign_key_tenant_scope_undeclared) where a tenant, a required filter or
+      the host limits the rows. With a parent_key declared as an upsert conflict
+      target, a write through a visible order changed and deleted the lines of a
+      hidden order with the same value. Bind rows by the primary key. See "Nested
+      writes bind by the primary key" in docs/migration.md.
+    - Security, BREAKING: a reference to a table with both tenant columns of the
+      written one (source.tenant_field and writes.scope.tenant.field) is refused
+      with missing_tenant_scope if either has no value. The column without one was
+      left out of the check.
+    - BREAKING: a write whose references.tenant_field names another column than
+      the tenant column that the domain declares for the referenced table is
+      refused with invalid_domain (foreign_key_tenant_field_conflict).
+    - A foreign key and an association that both name the second tenant column of
+      a table with two agree. The domain was refused with invalid_domain.
     - BREAKING: public reads keep to detail_selectable, aggregatable,
       aggregate_functions and comparators of a column, which the query routes,
       the Explorer and the SPA routes ignored. A request beyond them is refused

@@ -15,7 +15,8 @@ use Selecto::Write::Operation   ();
 #
 # The cases are data: declared_limit_cases.json is the file that all runtimes
 # share, declared_write_limits.json has the cases of Elixir and Perl. Each step runs
-# with the limit and without it. Reads do not have these limits yet, so the steps
+# with the limit and without it. two_tenant_columns.json has references of a table
+# with two tenant columns, each of its writes for several customers and limits. Reads do not have these limits yet, so the steps
 # that read are left out.
 
 plan skip_all => 'DBD::SQLite is not installed'
@@ -43,14 +44,14 @@ push @backends,
   if $database && eval { require DBD::Pg; 1 };
 
 for my $backend (@backends) {
-    for my $name (qw(declared_limit_cases declared_write_limits)) {
+    for my $name (qw(declared_limit_cases declared_write_limits two_tenant_columns)) {
         my $file = read_cases("t/fixtures/$name.json");
         for my $case ( @{ $file->{cases} } ) {
             my @steps = grep { !$READS{ $_->{way} } && ( $_->{only} // 'perl' ) eq 'perl' } @{ $case->{steps} };
             next unless @steps;
             subtest "$backend->[0]: $case->{name}" => sub {
                 for my $step (@steps) {
-                    check( $backend, $file, $case, $step, $_ ) for 0, 1;
+                    check( $backend, $file, $case, $step, $_ ) for $case->{checks} ? 1 : ( 0, 1 );
                 }
             };
         }
@@ -62,7 +63,26 @@ sub read_cases {
     my ($path) = @_;
     open my $in, '<:raw', $path or die "$path: $!";
     local $/;
-    return $JSON->decode(<$in>);
+    my $file = $JSON->decode(<$in>);
+    for my $case ( grep { $_->{checks} } @{ $file->{cases} } ) {
+        my $first = $case->{tenant_field};
+        for my $check ( @{ $case->{checks} } ) {
+            my $about = "customer $check->{customer}, tenant " . ( $check->{tenant} // 'none' ) . ', limits ' . $JSON->encode( $check->{limits} );
+            push @{ $case->{steps} },
+              map { { %{ fill( $_, $check->{customer} ) }, %$check, name => "$about: $_->{name}" } }
+              grep { ( $_->{only} // $first ) eq $first } @{ $file->{writes} };
+        }
+        delete $_->{only} for @{ $case->{steps} };
+        $_->{refused} = '*' for grep { grep { $_ eq 'perl' } @{ $_->{never} // [] } } @{ $case->{steps} };
+    }
+    return $file;
+}
+
+sub fill {
+    my ( $value, $customer ) = @_;
+    return { map { ( $_ => fill( $value->{$_}, $customer ) ) } keys %$value } if ref($value) eq 'HASH';
+    return [ map { fill( $_, $customer ) } @$value ] if ref($value) eq 'ARRAY';
+    return !defined($value) ? undef : $value eq '$customer' ? $customer : $value;
 }
 
 sub check {
@@ -147,10 +167,10 @@ sub run {
     my ( $domain, $dbh, $step, $backend ) = @_;
     my $adapter = Selecto->adapter( $backend, dbh => $dbh );
     my $engine  = Selecto::Engine->new( domain => $domain, adapter => $adapter );
-    $engine = $engine->with_tenant(7) unless exists $step->{tenant};
+    $engine = $engine->with_tenant( $step->{tenant} // 7 ) if defined( $step->{tenant} ) || !exists $step->{tenant};
     my %context = (
         %{ $step->{context} // {} },
-        ( $step->{site} ? ( required_filters => [ [ 'site_id', $step->{site} ] ] ) : () )
+        ( $step->{site} ? ( required_filters => [ [ 'site_id', $step->{site} ] ] ) : @{ $step->{limits} // [] } ? ( required_filters => $step->{limits} ) : () )
     );
     $engine = $engine->with_write_context( \%context ) if %context;
     my ( $way, $run ) = @{$step}{qw(way run)};

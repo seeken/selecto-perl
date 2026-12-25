@@ -1892,6 +1892,8 @@ sub _govern_owned_sets {
               || !exists( $child->fields->{$_} )
               || ref( $child->_field_metadata_view($_)->{computed} ) eq 'HASH'
           } @$identity;
+        $self->_require_own_parent_key( $parent, $parent_key, $edge,
+            relationship => $set->{relationship} );
         Selecto::Error->throw( 'invalid_write_graph',
             'owned set duplicates a physical relationship' )
           if $physical{
@@ -4127,8 +4129,8 @@ sub _foreign_key_guards {
 
     # Each guarded column of the referenced row and the set it must lie
     # in: the one trusted set, or on a two-column root the set of the root
-    # column it pairs with. A column whose root column no
-    # set bounds is left unguarded; a reference none can confine fails.
+    # column it pairs with. A column whose root column no set bounds refuses the
+    # write: the referenced row may be another tenant's.
     my $held = sub {
         my ($candidate) = @_;
         my ( $kind, $tenant_field ) = @{ $candidate->{tenancy} };
@@ -4150,7 +4152,16 @@ sub _foreign_key_guards {
           )
           : map {
             my $set = $limit->( $columns->{ $_->[1] }, @$_, $authored );
-            $set ? ( [ $_->[0], $set ] ) : ()
+            Selecto::Error->throw(
+                'missing_tenant_scope',
+                'a referenced table with two tenant columns needs a value for each',
+                {
+                    %where,
+                    referenced   => $candidate->{relation},
+                    tenant_field => $_->[0]
+                },
+            ) unless $set;
+            [ $_->[0], $set ]
           } _tenant_pairs( $references, $candidate, [ sort keys %$columns ],
             %where );
         Selecto::Error->throw(
@@ -4898,6 +4909,38 @@ sub _assert_unique_parent_keys {
     return;
 }
 
+# The rows of a relationship are found by its parent_key. A declared conflict target
+# does not make that key unique among the rows that a limit hides, so where a tenant,
+# a required filter or the host limits the rows, two parents may have the same value
+# and the children of the hidden one would be changed. Such a write is refused, unless
+# the parent holds the primary key of its one child.
+sub _require_own_parent_key {
+    my ( $self, $parent, $parent_key, $spec, %where ) = @_;
+    return
+      if "$parent_key" eq ( $parent->{primary_key} // '' )
+      || _references_bounded_child($spec);
+    return
+      unless defined( $self->{scope}{tenant} )
+      || defined( $self->_graph_required_predicate )
+      || grep {
+             defined( $_->tenant_field )
+          || $_->write_tenant_scope
+          || defined( $_->required_predicate )
+      } grep { defined } $self->{domain}, $parent->{domain};
+    Selecto::Error->throw(
+        'invalid_domain',
+        'a nested write under a tenant or a required filter needs the primary key'
+          . ' of the parent as its parent_key',
+        {
+            code       => 'foreign_key_tenant_scope_undeclared',
+            reason     => 'parent_key_not_the_primary_key',
+            relation   => $parent->{table},
+            parent_key => "$parent_key",
+            %where
+        }
+    );
+}
+
 # Whether relationship $spec binds its child by the child's own primary key
 # (child_key) and the child domain is tenant-bounded (see
 # _assert_unique_parent_keys).
@@ -4917,6 +4960,15 @@ sub _references_bounded_child {
       : {};
     return defined( $source->{tenant_field} )
       || ref( $scope->{tenant} ) eq 'HASH' ? 1 : 0;
+}
+
+# The root tenant column that a referenced tenant column pairs with by itself: on a
+# root with two, the one of the same name (_tenant_pairs).
+sub _paired_root {
+    my ( $references, $column ) = @_;
+    my @roots = @{ $references->{root_tenant_fields} // [] };
+    return $column if @roots > 1 && grep { $_ eq $column } @roots;
+    return $references->{tenant_field};
 }
 
 # A declared foreign key and the associations on the same owner key must
@@ -4947,7 +4999,7 @@ sub _assert_reference_agreement {
           {
             relation => "$target->{relation}",
             tenancy  => $tenancy->[0] eq 'tenant'
-            ? [ @$tenancy, $references->{tenant_field} ]
+            ? [ @$tenancy, _paired_root( $references, $tenancy->[1] ) ]
             : $tenancy
           };
     }
@@ -5009,10 +5061,12 @@ sub _assert_reference_agreement {
                 my $reason =
                   $declared[$i]{relation} ne $other->{relation}
                   ? 'different_relations'
-                  : $one->[0] eq 'tenant'
-                  && $two->[0] eq 'tenant'
-                  && ( $one->[1] ne $two->[1]
-                    || ( $one->[2] // '' ) ne ( $two->[2] // '' ) )
+                  : _named_tenant($one) ne ''
+                  && _named_tenant($two) ne ''
+                  && ( _named_tenant($one) ne _named_tenant($two)
+                    || $one->[0] eq 'tenant'
+                    && $two->[0] eq 'tenant'
+                    && ( $one->[2] // '' ) ne ( $two->[2] // '' ) )
                   ? 'different_tenant_columns'
                   : undef;
                 next unless defined $reason;
@@ -5034,6 +5088,14 @@ sub _assert_reference_agreement {
         }
     }
     return;
+}
+
+# The tenant column that a tenancy names, also one that the domain contradicts.
+sub _named_tenant {
+    my ($tenancy) = @_;
+    return $tenancy->[0] eq 'tenant' ? $tenancy->[1]
+      : $tenancy->[0] eq 'error'     ? $tenancy->[2] // ''
+      :                                '';
 }
 
 # references.tenant_field when declared: a field, or false for a relation that all
@@ -5066,6 +5128,8 @@ sub _declared_tenancy {
           if JSON::PP::is_bool($field) && !$field;
         return [ 'error', 'invalid_foreign_key_tenant_field' ]
           if ref($field) || "$field" !~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+        return [ 'error', 'foreign_key_tenant_field_conflict', "$field" ]
+          if %fields && !$fields{"$field"};
         return [ 'tenant', "$field" ];
     }
     my @fields = sort keys %fields;
@@ -6422,7 +6486,7 @@ sub _native_relationship_domain {
 }
 
 sub _match_relationship {
-    my ( undef, $parent_context, $binding, $relation, $relationship_work,
+    my ( $self, $parent_context, $binding, $relation, $relationship_work,
         $named )
       = @_;
     my $relationships = $parent_context->{relationships};
@@ -6452,6 +6516,8 @@ sub _match_relationship {
           ? "$spec->{parent_key}"
           : $parent_context->{primary_key};
         next unless defined($parent_key) && "$binding->{key}" eq $parent_key;
+        $self->_require_own_parent_key( $parent_context, $parent_key, $spec,
+            relationship => $name );
         Selecto::Error->throw( 'write_operation_not_enabled',
 'nested parent insert requires declared relationship create permission'
           )
@@ -7705,11 +7771,13 @@ outside it fails with C<tenant_mismatch>, and an upsert is refused.
 
 Under a tenant-bounded root (an engine tenant, a C<tenant_field>,
 C<writes.scope.tenant> or a required predicate) every graph or sync
-relationship's C<parent_key>, at every hop, must be its parent's primary key
-or exactly a single-column upsert conflict target the parent declares;
-otherwise the engine is refused with C<invalid_domain>
-(C<foreign_key_tenant_scope_undeclared>). A non-unique key would bind
-children under every parent sharing the value, another tenant's included.
+relationship's C<parent_key>, at every hop, must be its parent's primary key.
+Another key is refused with C<invalid_domain>
+(C<foreign_key_tenant_scope_undeclared>): by the engine, or, if it is a
+single-column upsert conflict target that the parent declares, by the nested
+write. It would bind children under every parent sharing the value, a hidden one
+and another tenant's included. A parent that holds the primary key of its one
+child, whose domain declares a tenant, may bind it by any field.
 
 =head1 REQUIRED PREDICATES
 

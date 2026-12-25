@@ -554,7 +554,7 @@
       {"name": "published insert of a customer that is not active", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "customer_id": 2}}, "refused": "*"}
     ]},
     {"name": "parent_key is not the primary key", "base": [{"path": ["writes", "relationships", "lines", "strategy"], "value": "sync"}, {"path": ["writes", "relationships", "lines", "delete_missing"], "value": true}, {"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "full_set", "delta"], "create": true, "update": true, "delete": true, "omission": "delete_missing"}}], "limit": [{"path": ["writes", "relationships", "lines", "parent_key"], "value": "amount"}, {"path": ["writes", "operations", "upsert", "conflict_targets"], "value": [["tenant_id", "id"], ["amount"]]}], "steps": [
-      {"name": "an empty full set", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"mode": "full_set", "items": []}}, "where": {"id": 1}, "count": 1}, "refused": "*", "only": "elixir"},
+      {"name": "an empty full set", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"mode": "full_set", "items": []}}, "where": {"id": 1}, "count": 1}, "refused": "*"},
       {"name": "a full set", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"mode": "full_set", "items": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}, "count": 1}, "refused": "*"},
       {"name": "published a line added", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl"},
       {"name": "a line added", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"create": [{"note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir"},
@@ -562,8 +562,8 @@
       {"name": "a line changed", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"update": [{"id": 1, "note": "n"}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir"},
       {"name": "published a line removed", "way": "api", "run": {"operation": "update", "assignments": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "filters": [{"field": "id", "op": "eq", "value": 1}]}, "refused": "*", "only": "perl"},
       {"name": "a line removed", "way": "nested", "run": {"operation": "update", "set": {"name": "X", "lines": {"delete": [{"id": 4}]}}, "where": {"id": 1}}, "refused": "*", "only": "elixir"},
-      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}], "amount": 30}}, "refused": "*", "only": "elixir"},
-      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}], "amount": 30}}, "refused": "*", "only": "elixir"},
+      {"name": "insert with lines", "way": "nested", "run": {"operation": "insert", "set": {"id": 9, "lines": [{"note": "n"}], "amount": 30}}, "refused": "*"},
+      {"name": "published insert with lines", "way": "api", "run": {"operation": "insert", "assignments": {"id": 9, "lines": [{"note": "n"}], "amount": 30}}, "refused": "*"},
       {"name": "the order alone", "way": "write", "run": {"operation": "update", "set": {"name": "X"}, "where": {"id": 1}}}
     ]},
     {"name": "the child's own delete is off", "base": [{"path": ["writes", "relationships", "lines", "strategy"], "value": "sync"}, {"path": ["writes", "relationships", "lines", "delete_missing"], "value": true}, {"path": ["writes", "relationships", "lines", "write"], "value": {"modes": ["append_only", "full_set", "delta"], "create": true, "update": true, "delete": true, "omission": "delete_missing"}}], "limit": [{"path": ["writes", "relationships", "lines", "domain", "writes", "operations", "delete"], "value": {"enabled": false}}], "steps": [

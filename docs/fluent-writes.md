@@ -273,9 +273,9 @@ The handle retains all actual returned components; a follow-up cannot assign
 any identity field. Missing/null components refuse. Native compound row actions
 accept `target({tenant_id => 8, id => $id})`; missing or extra fields refuse.
 Compound bulk-action targets and relationship bindings across multiple columns
-are not implemented. Existing scalar relationship bindings still require the
-declared globally unique parent field; a compound component alone does not
-acquire that guarantee.
+are not implemented. Under a tenant or a required filter a relationship binds by the
+primary key of its parent alone, see
+[nested writes bind by the primary key](migration.md#nested-writes-bind-by-the-primary-key).
 
 ## Verification
 
