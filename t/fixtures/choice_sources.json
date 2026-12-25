@@ -300,7 +300,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "source_relationships": {
         "owner": {
@@ -691,7 +692,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
@@ -1274,7 +1276,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
@@ -1956,7 +1959,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
@@ -2583,7 +2587,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "source_relationships": {
         "owner": {
@@ -2974,7 +2979,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
@@ -3557,7 +3563,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
@@ -4241,7 +4248,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
@@ -4868,7 +4876,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "source_relationships": {
         "owner": {
@@ -5278,7 +5287,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
@@ -5858,7 +5868,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
@@ -6540,7 +6551,8 @@
           "tenant_id"
         ],
         "primary_key": "id",
-        "source_table": "work_items"
+        "source_table": "work_items",
+        "tenant_field": "tenant_id"
       },
       "schemas": {
         "owners": {
