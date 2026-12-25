@@ -13,6 +13,10 @@ Revision history for Selecto
       domain's required filters and a scope of the host no longer satisfy it: the
       update or delete is refused with missing_predicate. See "require_filter
       asks the caller" in docs/migration.md.
+    - Security, BREAKING: a declared recursive member that limits only its base
+      or its step to a tenant, or each to another, is refused with
+      missing_tenant_scope on an engine without a tenant. It returned rows of
+      other tenants.
     - Domain checks accept database_schema at the top level.
     - Security, BREAKING: limits that a domain declares and that a write did not
       read now hold, or the write is refused. Reads and loading are as before.

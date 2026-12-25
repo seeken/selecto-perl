@@ -790,6 +790,20 @@ $engine->execute_write(Selecto::Write::Command->new(
 Add a filter to the command or to the query that guards it. If a write of all rows is meant, leave
 `require_filter` out of the domain. The cleanup of an owned set is as before.
 
+## A recursive member has one tenant
+
+Breaking in 0.6.0. A declared recursive member (`query_members.ctes`, `kind: recursive`) that limits only
+its `base` or only its `step` to a tenant, or each to another, is refused with `missing_tenant_scope` if
+the engine has no tenant. Both put their rows in one answer, which had rows of every tenant:
+
+```perl
+base => {select => ['id'], filter => ['eq', 'tenant_id', 7]},
+step => {select => ['id']},   # before: children of other tenants too;  after: refused
+```
+
+Write the same condition in both, or in neither and give the engine the tenant. With a tenant on the
+engine, which limits both, nothing changes.
+
 ## Writes under a limit that names no tenant
 
 Breaking in 0.6.0, for a domain with a `tenant_field` (or a

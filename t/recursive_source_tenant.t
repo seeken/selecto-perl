@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI;
+use JSON::PP ();
 
 use Selecto;
 use Selecto::Domain;
@@ -58,7 +59,7 @@ sub answer {
 sub trees {
     my ( $root, $base, $step ) = @_;
     my $arm = sub {
-        return { select => ['id'], defined $_[0] ? ( filter => [ 'eq', 'tenant_id', $_[0] ] ) : () };
+        return { select => ['id'], defined $_[0] ? ( filter => ref $_[0] ? $_[0] : [ 'eq', 'tenant_id', $_[0] ] ) : () };
     };
     return Selecto::Domain->parse(
         {
@@ -90,6 +91,10 @@ for my $case ( [ undef, undef ], [ 7, undef ], [ undef, 7 ], [ 7, 7 ], [ 7, 8 ],
         };
         unlike $member->( engine( $domain, 7 ) ), qr/[246]/,
           "$root->[0] root, member limited to $limits: tenant 7 reads its own rows only";
+        is $member->( engine($domain) ),
+          ( ( $base // 0 ) != ( $step // 0 ) ? 'missing_tenant_scope'
+            : defined $base ? '1,3,5' : '1,2,3,4,5,6' ),
+          "$root->[0] root, member limited to $limits: host code without a tenant";
         is $member->( engine($domain)->_for_public_reads ), 'missing_tenant_scope',
           "$root->[0] root, member limited to $limits: a public read needs a tenant";
     }
@@ -101,6 +106,29 @@ is answer(
     }
   ),
   '1,3,5', 'the tenant of the engine limits both queries';
+
+# Other ways to write a limit, compared as ids of the column.
+for my $case (
+    [ [ 'in', 'tenant_id', [ 7, 8 ] ], [ 'in', 'tenant_id', [ 8, 7 ] ], '1,2,3,4,5,6' ],
+    [ [ 'in', 'tenant_id', [ 7, 8 ] ], [ 'eq', 'tenant_id', 7 ], 'missing_tenant_scope' ],
+    [ [ 'eq', 'tenant_id', 7 ], [ 'and', [ [ 'gt', 'id', 0 ], [ 'eq', 'tenant_id', 7 ] ] ], '1,3,5' ],
+    [ [ 'gt', 'tenant_id', 7 ], [ 'gt', 'tenant_id', 7 ], '2,4,6' ],
+    [ [ 'gt', 'tenant_id', 7 ], [ 'eq', 'tenant_id', 8 ], 'missing_tenant_scope' ],
+    [ [ 'or', [ [ 'eq', 'tenant_id', 7 ], [ 'gt', 'id', 0 ] ] ], undef, 'missing_tenant_scope' ],
+    [ [ 'gt', 'id', 1 ], undef, '2,3,4,5,6' ],
+  )
+{
+    my ( $base, $step, $want ) = @$case;
+    my $domain = trees( $products, $base, $step );
+    my $name   = join ' and ', map { $_ ? JSON::PP->new->canonical->encode($_) : 'none' } $base, $step;
+    is answer(
+        sub {
+            my $engine = engine($domain);
+            $engine->all( $engine->query->with_member('tree')->select('tree.id') );
+        }
+      ),
+      $want, "host code, the limits $name";
+}
 
 my $plain = Selecto::Domain->parse(
     { schema_version => 1, name => 'Nodes', source => $nodes, schemas => {}, joins => {} } );

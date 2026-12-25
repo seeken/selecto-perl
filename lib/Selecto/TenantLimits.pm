@@ -737,6 +737,36 @@ sub _common {
     return $first;
 }
 
+# The two queries of a declared recursive source put their rows in one result, so
+# a tenant that only one of them names, or another in each, limits nothing. Where
+# the domain itself is limited, both are.
+sub assert_both_arms {
+    my ( $class, $domain, $label, @queries ) = @_;
+    my @limits = $class->of($domain);
+    for my $name ( map { $_->[0] } _columns($domain) ) {
+        next if grep { $_->{entries}{$name} } @limits;
+        my $type = $class->field_type( $domain, $name );
+        my %said = map {
+            my $entry = _entry( $name, $type, _conjuncts( $_->predicate // () ) );
+            my $told =
+                !$entry        ? 'nothing'
+              : $entry->{sets} ? join( "\0", 'ids', sort keys %{ _common( $entry->{sets}, $type ) } )
+              : join( "\0", 'conditions', map {
+                    Selecto::QueryEnforcement::predicate_fingerprint_value($_)
+                } @{ $entry->{conditions} } );
+            ( $told => 1 );
+        } @queries;
+        _refuse(
+            'missing_tenant_scope',
+            "$label limits its base and its step to different tenants, or only"
+              . " one of them to a tenant: write the same condition on $name in"
+              . ' both, or in neither and give the engine the tenant',
+            $domain->name, $name
+        ) if keys(%said) > 1;
+    }
+    return;
+}
+
 # The limits on a relation that $root reaches, tenanted on $field, as
 # [column, condition]. The relation is joined on its tenant from $paired, the
 # tenant column of the relation before it, if that has one. @$around are the

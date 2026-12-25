@@ -3150,6 +3150,10 @@ sub _compile_cte_prefix {
         my $columns = $spec->{columns};
         my @statements;
         if ( $spec->{recursive} ) {
+            Selecto::TenantLimits->assert_both_arms(
+                $spec->{domain}, "query member $spec->{name}",
+                @{$spec}{qw(anchor recursive_query)}
+            ) if $spec->{domain}{_declared_source};
             Selecto::Error->throw( 'unsupported_feature',
                 'adapter does not support recursive CTEs' )
               unless $self->supports('recursive_cte');
