@@ -28,8 +28,9 @@ my @TABLES = sort keys %{ $CASES->{tables} };
 
 sub cases { return @{ $CASES->{cases} }; }
 
-# The tables have names of their own, as a database server keeps them.
-sub table { return "pt_$_[0]"; }
+# The tables have names of their own, as a database server keeps them, and each
+# process has its own, as two test files may run at the same time.
+sub table { return "pt$$\_$_[0]"; }
 
 my %BACKENDS = (
     sqlite => sub { DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0 } ) },
@@ -281,7 +282,7 @@ sub below {
         my $id = $add->( $row, $table, $from, $edge );
         for my $child ( @{ $row->{children} // [] } ) {
             my ($next) = values %$under;
-            my ($name) = $next->{domain}{source}{source_table} =~ /\Apt_(.+)\z/;
+            my ($name) = $next->{domain}{source}{source_table} =~ /\Apt[0-9]+_(.+)\z/;
             $walk->( $child, $name, $id, $next, $next->{domain}{writes}{relationships} );
         }
         return $id;
