@@ -7,6 +7,7 @@ use MIME::Base64                 qw(decode_base64 encode_base64);
 use JSON::PP                     ();
 use Scalar::Util                 qw(blessed);
 use Math::BigInt                 ();
+use Selecto::API::ColumnLimits   ();
 use Selecto::ExactMath           ();
 use Selecto::PathAliases         ();
 use Selecto::API::EngineHandler  ();
@@ -153,8 +154,9 @@ sub context ( $self, $f ) {
 sub _eligible ( $self, $domain, $path, $child ) {
     return 0 unless $domain->field_is_public($path);
     my $m = $domain->field_metadata($path);
-    return !grep { exists( $m->{$_} ) && !$m->{$_} }
-      ( $child ? ('selectable') : qw(selectable filterable sortable) );
+    return 0 unless Selecto::API::ColumnLimits::selectable($m);
+    return $child || !grep { exists( $m->{$_} ) && !$m->{$_} }
+      qw(filterable sortable);
 }
 
 sub _field ( $self, $domain, $path, $child ) {
@@ -193,9 +195,12 @@ sub _field ( $self, $domain, $path, $child ) {
         (
             $child ? ()
             : (
-                operators => $type eq 'boolean'
-                ? [qw(eq ne is_null is_not_null)]
-                : [@OPS]
+                operators => [
+                    grep { Selecto::API::ColumnLimits::comparable( $m, $_ ) }
+                      $type eq 'boolean'
+                    ? qw(eq ne is_null is_not_null)
+                    : @OPS
+                ]
             )
         )
     };

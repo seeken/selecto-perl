@@ -11,6 +11,7 @@ use List::Util                  qw(max min);
 use Math::BigFloat              ();
 use Math::BigInt                ();
 use Scalar::Util                qw(blessed);
+use Selecto::API::ColumnLimits   ();
 use Selecto::API::EngineHandler ();
 use Selecto::Error              ();
 use Selecto::ExactMath          ();
@@ -209,6 +210,7 @@ sub new ( $class, @args ) {
         filter_groups        => 1,
         aggregate_selections => 1,
         explorer_extensions  => 1,
+        _host_fields         => 1,
         max_filters          => $limits->{filter_rules},
         max_filter_values    => $limits->{in_values},
         max_filter_depth     => $limits->{filter_depth} + 1,
@@ -245,6 +247,20 @@ sub _compile_entry ($self, $spec, $domain, $descriptor) {
             "descriptor field $field->{id} is not a public domain field")
           unless eval { $domain->resolve($selector); 1 }
           && $domain->field_is_public($selector);
+        my $metadata = $domain->_field_metadata_view($selector);
+        $field->{selectable} = JSON::PP::false
+          unless Selecto::API::ColumnLimits::selectable($metadata);
+        for my $list (
+            [ filterOperators    => \&Selecto::API::ColumnLimits::comparable ],
+            [ aggregateFunctions => \&Selecto::API::ColumnLimits::aggregatable ]
+          )
+        {
+            my ( $key, $permits ) = @$list;
+            $field->{$key} = [ grep { $permits->( $metadata, $_ ) } @{ $field->{$key} } ]
+              if ref( $field->{$key} ) eq 'ARRAY';
+        }
+        $field->{aggregatable} = JSON::PP::false
+          if $field->{aggregatable} && !@{ $field->{aggregateFunctions} // [] };
         $fields{ $field->{id} } = { %$field, selector => $selector };
     }
     my $compiled = {

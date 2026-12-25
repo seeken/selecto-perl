@@ -9,6 +9,7 @@ use JSON::PP                      ();
 use Cpanel::JSON::XS              ();
 use Scalar::Util                  qw(blessed);
 use Hash::Util::FieldHash         ();
+use Selecto::API::ColumnLimits   ();
 use Selecto::API::ResultFormatter ();
 use Selecto::API::ResponsePolicy  ();
 use Selecto::BoundedQuery         ();
@@ -2418,27 +2419,6 @@ sub _describe_aggregate_version ( $self, $api ) {
       unless grep { ( $_ // '' ) eq 'aggregate_version' } @$hidden;
 }
 
-# The operators that the column's "comparators" (or "operators") list for a caller's
-# filter. What is not a list of names names none; host code is free.
-my %COMPARATOR = ( neq => 'ne', is_not_null => 'not_null' );
-
-sub _admit_comparator ( $domain, $field, $operator ) {
-    my $columns = ( ( $domain->_contract_view // {} )->{source} // {} )->{columns} // {};
-    my $column  = $columns->{$field};
-    return unless ref($column) eq 'HASH';
-    for my $key ( grep { defined $column->{$_} } qw(comparators operators) ) {
-        my $listed = $column->{$key};
-        next
-          if ref($listed) eq 'ARRAY'
-          && grep { defined && !ref && ( $COMPARATOR{$_} // $_ ) eq ( $COMPARATOR{$operator} // $operator ) }
-          @$listed;
-        Selecto::Error->throw( 'invalid_field',
-            'Filter operator is unavailable for this field.',
-            { field => $field, operator => $operator } );
-    }
-    return;
-}
-
 sub _write_filters ( $self, $domain, $filters ) {
     Selecto::Error->throw( 'invalid_api_write', 'filters must be an array' )
       unless ref($filters) eq 'ARRAY';
@@ -2460,7 +2440,7 @@ sub _write_filters ( $self, $domain, $filters ) {
           unless $self->{_host_fields};
         my $operator =
           lc _write_required_string( $filter->{op}, 'write filter operator' );
-        _admit_comparator( $domain, $field, $operator );
+        $self->_assert_comparable( $domain, $field, $operator );
         my $operand = Selecto::Expression->field($field);
         if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
             push @expressions,
@@ -2654,6 +2634,7 @@ sub _filter_entry ( $self, $domain, $filter, $depth, $leaves ) {
             public => 1 );
         my @fields = Selecto::Expression->field_references($expression);
         _visible_field_definition( $domain, $_, 'filter' ) for @fields;
+        $self->_assert_ast_comparable( $domain, $expression );
         $self->_admit_filter_ast($expression, $depth, $leaves);
         return $expression;
     }
@@ -2756,6 +2737,7 @@ sub _filter_leaf ( $self, $domain, $filter ) {
         );
     }
     my $definition = _visible_field_definition( $domain, $field, 'filter' );
+    $self->_assert_comparable( $domain, $field, $operator );
     my $operand =
       $definition->{type} eq 'epoch_datetime' && $operator ne 'on'
       ? Selecto::Expression->epoch_datetime($field)
@@ -2771,6 +2753,7 @@ sub _derived_group_leaf ( $self, $domain, $filter ) {
     my $field      = _required_string( $filter->{field}, 'filter field' );
     my $operator   = lc _required_string( $filter->{op}, 'filter operator' );
     my $definition = _visible_field_definition( $domain, $field, 'filter' );
+    $self->_assert_comparable( $domain, $field, $operator );
     my $expression = $self->_formatted_field( $definition, $field,
         _required_string( $filter->{format}, 'filter format' ) );
     if ( $operator eq 'is_null' ) {
@@ -3083,18 +3066,52 @@ sub _visible_field_definition ( $domain, $field, $role = undef ) {
     _throw_hidden_field($field) unless $domain->field_is_public($field);
     if ( defined $role ) {
         my %flags = (
-            select => [qw(selectable selectable?)],
             filter =>
               [qw(filterable filterable? query_filterable query_filterable?)],
             sort  => [qw(sortable sortable?)],
             group => [qw(groupable groupable?)]
         );
         my $metadata = $domain->_field_metadata_view($field);
-        my ($flag) = grep { exists $metadata->{$_} } @{ $flags{$role} };
+        my ($flag) = grep { exists $metadata->{$_} } @{ $flags{$role} // [] };
         Selecto::Error->throw( 'invalid_field', 'Field is unavailable.' )
-          if defined($flag) && !$metadata->{$flag};
+          if defined($flag) && !$metadata->{$flag}
+          || $role eq 'select'
+          && !Selecto::API::ColumnLimits::selectable($metadata);
     }
     return $definition;
+}
+
+# A caller's filter uses only the comparators that the column lists.
+sub _assert_comparable ( $self, $domain, $field, $operator ) {
+    return if $self->{_host_fields};
+    Selecto::Error->throw( 'invalid_field',
+        'Filter operator is unavailable for this field.' )
+      unless Selecto::API::ColumnLimits::comparable(
+        $domain->_field_metadata_view($field), $operator );
+    return;
+}
+
+# The same for each comparison of a portable filter. $prefix is the path of the
+# exists that holds it.
+sub _assert_ast_comparable ( $self, $domain, $node, $prefix = '' ) {
+    my ( $kind, $args ) = ( $node->kind, $node->arguments );
+    if ( $kind eq 'and' || $kind eq 'or' ) {
+        $self->_assert_ast_comparable( $domain, $_, $prefix )
+          for @{ $args->[0] };
+    }
+    elsif ( $kind eq 'not' ) {
+        $self->_assert_ast_comparable( $domain, $args->[0], $prefix );
+    }
+    elsif ( $kind eq 'exists' ) {
+        $self->_assert_ast_comparable( $domain, $args->[1],
+            "$prefix$args->[0]." )
+          if @$args == 2;
+    }
+    else {
+        $self->_assert_comparable( $domain, "$prefix$_", $kind )
+          for Selecto::Expression->field_references($node);
+    }
+    return;
 }
 
 sub _throw_hidden_field ($field) {
@@ -3140,11 +3157,11 @@ sub _selection_options ($self) {
     };
 }
 
-# The Explorer and the SPA ask their own catalogue what a caller may select,
-# and select keys of their own. A host sets _host_fields on a handler that is
-# given fields of the host's choice alone.
+# A host sets _host_fields on a handler that is given fields of the host's
+# choice alone. The Explorer and the SPA set it too: they ask their own
+# catalogue what a caller may use, and add fields of their own.
 sub _selects_any_field ($self) {
-    return $self->explorer_extensions || $self->{_host_fields} ? 1 : 0;
+    return $self->{_host_fields} ? 1 : 0;
 }
 
 sub _assert_selectable ( $domain, $field, $result_name, $options ) {
@@ -3379,6 +3396,11 @@ sub _api_aggregate_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
             return undef;
         }
     }
+    Selecto::Error->throw( 'invalid_field',
+        'Aggregate is unavailable for this field.' )
+      unless $options->{any_field}
+      || Selecto::API::ColumnLimits::aggregatable(
+        $domain->_field_metadata_view($field), $function );
 
     # A to-many path would multiply the root rows each aggregate summarises.
     my $grain_definition = $definition;
@@ -3909,11 +3931,16 @@ A query-library ordering name, or an array of C<< {field, direction} >>.
 Filtering and ordering respect explicit C<filterable: false> and
 C<sortable: false> metadata, including fields reached through named
 segments, orderings and views. Such uses fail with C<invalid_field> (422).
-So does an output that names a field with C<selectable: false>: in C<select>, a
-projection or a view, or in the C<fields> of a resource. An aggregate of the
-field (C<count>, C<min>, C<max>, C<sum> or C<avg>) is allowed, and so is a
-column that the domain adds with C<required_selected>. The filters of a write
-respect C<filterable: false> in the same way.
+So does an output that names a field with C<selectable: false> or
+C<detail_selectable: false>: in C<select>, a projection or a view, or in the
+C<fields> of a resource. An aggregate of the field (C<count>, C<min>, C<max>,
+C<sum> or C<avg>) is allowed, and so is a column that the domain adds with
+C<required_selected>. An aggregate fails so if the column has
+C<aggregatable: false>, or C<aggregate_functions> without it, and a filter if
+the column has C<comparators> without its operator. The filters of a write
+respect C<filterable: false> and C<comparators> in the same way. Segments of
+the domain may use any operator. See "Limits of a column" in
+F<docs/http-api.md>.
 
 =item C<group_by>
 

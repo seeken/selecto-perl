@@ -10,6 +10,7 @@ use Digest::SHA                   qw(sha256_hex);
 use JSON::PP                      ();
 use List::Util                    qw(max);
 use Math::BigFloat                ();
+use Selecto::API::ColumnLimits   ();
 use Selecto::ExactMath            ();
 use Scalar::Util                  qw(blessed);
 use Selecto::API                  ();
@@ -742,6 +743,7 @@ sub _catalogue ( $self, $domain, $supports, $path = undef ) {
             my ($key) = grep { exists $metadata->{$_} } ( $flag, "$flag?" );
             ( $flag => defined($key) ? ( $metadata->{$key} ? 1 : 0 ) : 1 );
         } qw(selectable sortable filterable groupable);
+        $role{selectable} = Selecto::API::ColumnLimits::selectable($metadata) ? 1 : 0;
         if (my $policy = ($self->field_policy // {})->{$path}) {
             $role{$_} &&= $policy->{$_} for grep { exists $policy->{$_} } keys %role;
         }
@@ -794,6 +796,15 @@ sub _catalogue ( $self, $domain, $supports, $path = undef ) {
             )
           ]
           : [qw(count count_distinct min max)];
+        $entry->{metadata} = $metadata;
+        $entry->{operators} = [
+            grep { Selecto::API::ColumnLimits::comparable( $metadata, $_ ) }
+              @{ $entry->{operators} }
+        ];
+        $entry->{aggregates} = [
+            grep { Selecto::API::ColumnLimits::aggregatable( $metadata, $_ ) }
+              @{ $entry->{aggregates} }
+        ];
         if (my $policy = ($self->field_policy // {})->{$path}) {
             if (exists $policy->{aggregates}) {
                 my %allowed = map {$_=>1} @{$policy->{aggregates}};
@@ -811,7 +822,10 @@ sub _catalogue ( $self, $domain, $supports, $path = undef ) {
           : $TEMPORAL{$type} ? [qw(year elapsed_days relative_days)]
           :                    [];
         $entry->{date_shortcuts} =
-          $TEMPORAL{$type} && $supports->{date_shortcuts}
+          $TEMPORAL{$type}
+          && $supports->{date_shortcuts}
+          && Selecto::API::ColumnLimits::comparable( $metadata,
+            'date_shortcut' )
           ? [ map { $_->{id} } @{ Selecto::DateShortcut->choices } ]
           : [];
         $entry->{collection} = $kind eq 'many' ? $association : undef;
@@ -1532,7 +1546,10 @@ sub _plan ( $self, $context, $query ) {
         }
         _invalid() unless _string($path);
         my $field = $catalogue->{$path};
-        _invalid() if $field->{kind} eq 'many' || !$field->{selectable};
+        _invalid() if $field->{kind} eq 'many';
+        _reject('invalid_field')
+          unless Selecto::API::ColumnLimits::selectable( $field->{metadata} );
+        _invalid() unless $field->{selectable};
         if ( defined $format ) {
             _invalid()
               unless _string($format)
@@ -2138,7 +2155,10 @@ sub _collection_selection ( $self, $context, $entry ) {
         }
         _invalid() unless _string($path);
         my $field = $catalogue->{$path};
-        _invalid() unless $field->{kind} eq 'many' && $field->{selectable};
+        _invalid() unless $field->{kind} eq 'many';
+        _reject('invalid_field')
+          unless Selecto::API::ColumnLimits::selectable( $field->{metadata} );
+        _invalid() unless $field->{selectable};
         $association //= $field->{association};
         _invalid() unless $field->{association} eq $association;
         my $id = $alias // $path;
@@ -2169,6 +2189,9 @@ sub _aggregate_selection ( $self, $context, $plan, $entry ) {
         _invalid() unless _string( $entry->{field} );
         $field = $catalogue->{ $entry->{field} };
         _invalid() if $field->{kind} eq 'many';
+        _reject('invalid_field')
+          unless Selecto::API::ColumnLimits::aggregatable( $field->{metadata},
+            $function );
     }
     else {
         _invalid() unless $function eq 'count';
@@ -2389,6 +2412,8 @@ sub _filter_node ( $self, $context, $plan, $node, $depth, $leaves ) {
     my $field = $catalogue->{ $node->{field} };
     _reject('invalid_field') unless $field->{filterable};
     my $op = $node->{op};
+    _invalid()
+      unless Selecto::API::ColumnLimits::comparable( $field->{metadata}, $op );
     if ( exists $node->{format} ) {
         _invalid() if grep { !/\A(?:field|format|op|value)\z/ } keys %$node;
         _invalid()
@@ -2507,6 +2532,7 @@ sub _handler ( $self, $plan ) {
         filter_groups        => 1,
         aggregate_selections => 1,
         explorer_extensions  => 1,
+        _host_fields         => 1,
         explorer_retarget    => $plan->{retarget},
         today                => $plan->{today},
         explorer_timezone    => $plan->{zone},

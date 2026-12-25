@@ -59,8 +59,33 @@ writes => {operations => {
 ```
 
 Where the operation lists `fields`, a request may assign only those
-(`write_field_not_writable`). Where a column lists `comparators` (or `operators`), a filter of
-a write may use only those (`invalid_field`).
+(`write_field_not_writable`).
+
+## Limits of a column
+
+A column can limit what callers do with it:
+
+```perl
+columns => {
+    pay  => {type => 'integer', detail_selectable => 0, aggregate_functions => ['avg']},
+    note => {type => 'string', aggregatable => 0, comparators => ['eq', 'is_null']},
+}
+```
+
+| Setting | Refused | Code |
+| --- | --- | --- |
+| `selectable` or `detail_selectable` false | the column in `select` | `invalid_field` |
+| `aggregatable` false | every aggregate of the column | `invalid_field` |
+| `aggregate_functions` | an aggregate that the list does not name | `invalid_field` |
+| `comparators` | a filter with an operator that the list does not name, also in a public write | `invalid_field`; `invalid_query` in the Explorer |
+
+They hold for the query and resource routes, the Explorer, the SPA routes (where
+each is `invalid_query`), nested detail and the filters of a public write. A column
+without a setting is free. Names of one operator, such as `ne` and `neq`, count as
+one; `on` and `date_shortcut` need `between`, or `gte` with `lt` or `lte`. A count of
+rows names no column and is always allowed. Host code that queries through the
+engine, the domain's own filters and the segments of the query library are not
+limited.
 
 ## Domain publication
 

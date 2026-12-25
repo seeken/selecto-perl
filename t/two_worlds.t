@@ -328,10 +328,7 @@ for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresq
                 my @closed = $o{withheld} eq 'closed' ? grep { measured($_) } @shown : ();
                 @shown = grep { !measured($_) } @shown if @closed;
                 ok !@shown, "$name: a withheld field is refused in each clause of each route" or diag join "\n", map { TwoWorlds::text_of($_) } @shown;
-              TODO: {
-                    local $TODO = 'the query route and the Explorer do not know aggregatable: false';
-                    ok !@closed, "$name: nor is it aggregated" if $o{withheld} eq 'closed';
-                }
+                ok !@closed, "$name: nor is it aggregated" if $o{withheld} eq 'closed';
             }
             if ( $references eq 'wrong' && ( $scenario->{native} // 1 ) && ( $scenario->{paths} || $ENV{SELECTO_TWO_WORLDS_CASES} ) ) {
                 my $run = run( $scenario, $answers, [ each_path($words) ] );

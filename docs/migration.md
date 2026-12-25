@@ -755,6 +755,27 @@ The filters of a public write ignored `filterable: false`, so a caller could pro
 such a column with the count of affected rows. They are refused in the same way. If callers are to
 use the column, remove the flag. Host code that reads and writes through the engine is not affected.
 
+## Column settings that public reads ignored
+
+Breaking in 0.6.0. The query routes, the Explorer and the SPA routes did not read four settings of a
+column. They do now, and so do the filters of a public write (`comparators`):
+
+| Column | Request | Before | Now |
+| --- | --- | --- | --- |
+| `detail_selectable: false` | `select: ["pay"]` | the values | `invalid_field` |
+| `aggregatable: false` | the `max` of `pay` | the value | `invalid_field` |
+| `aggregate_functions: ["avg"]` | the `max` of `pay` | the value | `invalid_field` |
+| `comparators: ["eq"]` | `pay` greater than 100 | the rows | `invalid_field`; `invalid_query` in the Explorer |
+
+If callers are to have the answer, remove the setting or add the name to the list. A column without
+the settings, and host code, are as before. Also:
+
+- The Explorer refuses a column with `selectable: false` with `invalid_field`; it was `invalid_query`.
+- A handler made with `explorer_extensions` refuses to select such a column too.
+- An SPA descriptor cannot offer more than the column permits.
+
+See [Limits of a column](http-api.md#limits-of-a-column).
+
 ## Writes under a limit that names no tenant
 
 Breaking in 0.6.0, for a domain with a `tenant_field` (or a
