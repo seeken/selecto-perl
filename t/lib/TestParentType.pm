@@ -30,7 +30,9 @@ sub cases { return @{ $CASES->{cases} }; }
 
 # The tables have names of their own, as a database server keeps them, and each
 # process has its own, as two test files may run at the same time.
-sub table { return "pt$$\_$_[0]"; }
+# The process that loads this names the tables, also in the children that it forks.
+my $PID = $$;
+sub table { return "pt${PID}_$_[0]"; }
 
 my %BACKENDS = (
     sqlite => sub { DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0 } ) },
