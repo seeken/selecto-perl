@@ -93,7 +93,13 @@ sub rendered_operand {
         return sqlite_text($sql) if $backend eq 'sqlite';
         return "CAST($sql AS DATETIME(6))" unless $numbered;
         push @$params, $zone;
-        return "(CAST($sql AS TIMESTAMP) AT TIME ZONE \$" . scalar(@$params) . ')';
+        my $in_zone = 'AT TIME ZONE $' . scalar(@$params);
+        my $local   = "CAST($sql AS TIMESTAMP)";
+        return "($local $in_zone)" unless $field eq 'day_on';
+
+        # A date is the first of two midnights.
+        return "LEAST(($local $in_zone), ((CAST($local - INTERVAL '1 microsecond' AS TIMESTAMP) $in_zone)"
+          . " + INTERVAL '1 microsecond'))";
     }
     # The cast is the author's.
     my $cast = 'CAST(' . stored($backend, 'naive') . ' AS ' . ($backend eq 'sqlite' ? 'TEXT' : 'TIMESTAMPTZ') . ')';

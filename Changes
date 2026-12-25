@@ -17,6 +17,14 @@ Revision history for Selecto
       or its step to a tenant, or each to another, is refused with
       missing_tenant_scope on an engine without a tenant. It returned rows of
       other tenants.
+    - A day starts at the first midnight where a clock change repeats it (Havana,
+      2 November 2025), on PostgreSQL and DuckDB. hours_between and
+      fractional_days_between gave 25 and 24 hours for the day before and the day
+      itself, now 24 and 25; a date compared with an instant left out the first
+      hour of the day. date_trunc is as before.
+    - DuckDB: hours_between and fractional_days_between count the time that passed.
+      They followed the zone of the session, where each day had 24 hours.
+
     - Domain checks accept database_schema at the top level.
     - Security, BREAKING: limits that a domain declares and that a write did not
       read now hold, or the write is refused. Reads and loading are as before.

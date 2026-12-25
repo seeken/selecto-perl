@@ -251,7 +251,9 @@ second counts there as well, and is shown without trailing zeros.
 
 A local time that comes twice in autumn is its second pass, in standard time, and
 one that spring skips goes by the offset before the change. Give an offset to say
-which is meant, or use `on` for the whole period.
+which is meant, or use `on` for the whole period. A date is the start of its day:
+where a clock change repeats midnight, the first of the two. `date_trunc` is the
+exception, for the database gives the second.
 
 A computed field, `coalesce` or `case` made of fields shows the local time of the
 read, as a field does. One with a typed literal or a cast to `utc_datetime` in it

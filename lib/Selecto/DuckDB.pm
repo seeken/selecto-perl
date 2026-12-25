@@ -125,6 +125,13 @@ sub _date_trunc_instant_sql {
       : "($start AT TIME ZONE $zone)";
 }
 
+# DuckDB subtracts two instants by the calendar of the session's zone, where a day
+# always has 24 hours. Elapsed time is the difference of their microseconds.
+sub _elapsed_between_sql {
+    my ( $self, $start, $end, $divisor ) = @_;
+    return "((EPOCH_US($end) - EPOCH_US($start)) / ${divisor}000000.0)";
+}
+
 sub _values_cast_types {
     return {
         integer => 'BIGINT',

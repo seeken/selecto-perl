@@ -233,6 +233,33 @@ sub day_start_instant {
       ->strftime('%Y-%m-%dT%H:%M:%SZ');
 }
 
+# The same, for a date whose midnight occurs twice; undef for any other text and
+# where a database reads the midnight right by itself.
+sub first_midnight {
+    my ( $class, $date, $timezone ) = @_;
+    return undef
+      if !defined($date) || ref($date) || uc("$timezone") eq 'UTC'
+      || $date !~ /\A(\d{4})-(\d{2})-(\d{2})\z/;
+    my ( $year, $month, $day ) = ( $1, $2, $3 );
+    require DateTime;
+    my $midnight = eval {
+        DateTime->new(
+            year      => $year,
+            month     => $month,
+            day       => $day,
+            time_zone => "$timezone"
+        );
+    } or return undef;
+
+    # DateTime gives the later one, a second before which it is that day too.
+    return undef
+      if DateTime->from_epoch(
+        epoch     => $midnight->epoch - 1,
+        time_zone => "$timezone"
+    )->ymd ne $date;
+    return $class->day_start_instant( $date, $timezone );
+}
+
 sub _day_start {
     my ( $class, $year, $month, $day, $timezone ) = @_;
     require DateTime;

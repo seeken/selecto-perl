@@ -1703,6 +1703,9 @@ sub _compile_truncated_bound {
     my ( $self, $domain, $truncated, $value, $params ) = @_;
     local $self->{_timezone} = $truncated->arguments->[2]
       // $self->_read_timezone;
+
+    # The database truncates to the later of two midnights.
+    local $self->{_selecto_truncated_bound} = 1;
     return $self->_compile_instant_bound( $domain,
         $self->_truncated_instant( $domain, $truncated ),
         $value, $params );
@@ -1899,10 +1902,12 @@ sub _compile_literal_instant {
 # stored and compared as UTC.
 sub _zoned_timestamps { return 0; }
 
-# The instant that a wall time (or the start of a date) is in the read's zone.
+# The instant that a wall time (or, for the form 'date', the start of a date) is
+# in the read's zone.
 sub _wall_instant_sql {
-    my ( $self, $sql, $params ) = @_;
-    return $self->_duration_instant_sql( $sql, 'date', $params );
+    my ( $self, $sql, $params, $form ) = @_;
+    return $self->_duration_instant_sql( $sql,
+        ( $form // '' ) eq 'date' ? 'date' : 'wall', $params );
 }
 
 # The stored instant of a zoned column, in the form that others compare with.
@@ -1963,7 +1968,7 @@ sub _compile_instant_sql {
     return $self->_instant_field_sql( $domain, $field->arguments->[0], $params )
       if $field->kind eq 'field';
     return $self->_wall_instant_sql(
-        $self->_compile_expression( $domain, $expression, $params ), $params );
+        $self->_compile_expression( $domain, $expression, $params ), $params, $form );
 }
 
 # A grouped query can use only the grouped value of its keys. One that is
@@ -1976,7 +1981,7 @@ sub _grouped_instant_sql {
       && $self->{_group_expression_params} == $params;
     my $sql = $self->{_group_expression_sql}
       { $self->_group_expression_key( $domain, $expression ) } // return undef;
-    return $form eq 'instant' ? $sql : $self->_wall_instant_sql( $sql, $params );
+    return $form eq 'instant' ? $sql : $self->_wall_instant_sql( $sql, $params, $form );
 }
 
 sub _instant_field_sql {
@@ -1990,7 +1995,7 @@ sub _instant_field_sql {
     return $grouped if defined $grouped;
     if ( $form ne 'instant' && $form ne 'local' ) {
         return $self->_wall_instant_sql( $self->_field_sql( $domain, $path, $params ),
-            $params );
+            $params, $form );
     }
     if ( my $source = $self->_source_column($path) ) {
         return $self->_qualified( split /\./, $path );
@@ -2043,7 +2048,7 @@ sub _compile_instant_value {
     local $self->{_selecto_on_raw}          = 0;
     if ( $operator eq 'current_timestamp' ) {
         return $self->_as_of_timestamp_sql($params) if defined $self->{_selecto_as_of};
-        return $self->_wall_instant_sql( $self->_read_date_sql($params), $params );
+        return $self->_wall_instant_sql( $self->_read_date_sql($params), $params, 'date' );
     }
     return $self->_qualified( $self->{_previous}{alias}, $arguments[0] )
       if $operator eq 'previous'
@@ -2070,7 +2075,8 @@ sub _compile_instant_value {
           . ' AS ' . $self->_value_type_sql('utc_datetime') . ')';
     }
     return $self->_wall_instant_sql(
-        $self->_compile_value_expression( $domain, $node, $params ), $params );
+        $self->_compile_value_expression( $domain, $node, $params ), $params,
+        $self->_value_form( $domain, $node ) );
 }
 
 sub _value_category {
@@ -2366,6 +2372,11 @@ sub _compile_zoned_instant_bound {
         # offsets with seconds and a whitespace-separated UTC designator.
         my ($dt, undef, $fraction) = _parse_instant_bound($value);
         $value = $dt->strftime('%Y-%m-%d %H:%M:%S') . $fraction . '+00:00';
+    }
+    elsif ( defined( $self->_read_timezone ) && !$self->{_selecto_truncated_bound} ) {
+        require Selecto::DateShortcut;
+        $value = Selecto::DateShortcut->first_midnight( $value,
+            $self->_read_timezone ) // $value;
     }
     push @$params, $value;
     my $bound = $self->placeholder( scalar @$params );
@@ -6829,7 +6840,7 @@ sub _compile_temporal_operand {
           unless !$elapsed && defined( $self->_read_timezone );
     }
     return $elapsed
-      ? $self->_duration_instant_sql( $sql, ( $form // '' ) eq 'wall' ? 'date' : $type, $params )
+      ? $self->_duration_instant_sql( $sql, ( $form // '' ) eq 'wall' ? 'wall' : $type, $params )
       : $sql;
 }
 
@@ -6914,13 +6925,18 @@ sub _epoch_instant_sql { return "TO_TIMESTAMP($_[1])"; }
 
 sub _duration_instant_sql {
     my ( $self, $sql, $type, $params ) = @_;
-    if ( ( $type // '' ) eq 'date' && defined( $self->_read_timezone ) ) {
+    if ( ( $type // '' ) =~ /\A(?:date|wall)\z/ && defined( $self->_read_timezone ) ) {
         push @$params, $self->_read_timezone;
-        return
-            '(CAST('
-          . $sql
-          . ' AS TIMESTAMP) AT TIME ZONE '
-          . $self->placeholder( scalar @$params ) . ')';
+        my $zone  = $self->placeholder( scalar @$params );
+        my $local = "CAST($sql AS TIMESTAMP)";
+        return "($local AT TIME ZONE $zone)" if $type eq 'wall';
+
+        # The database reads a midnight that a clock change repeats as the later
+        # one. A day starts at the first, where the day before ends; but not a
+        # day after one that the zone left out, which its own midnight tells.
+        return "LEAST(($local AT TIME ZONE $zone), "
+          . "((CAST($local - INTERVAL '1 microsecond' AS TIMESTAMP) AT TIME ZONE $zone)"
+          . " + INTERVAL '1 microsecond'))";
     }
     return "CAST($sql AS TIMESTAMPTZ)";
 }

@@ -804,6 +804,21 @@ step => {select => ['id']},   # before: children of other tenants too;  after: r
 Write the same condition in both, or in neither and give the engine the tenant. With a tenant on the
 engine, which limits both, nothing changes.
 
+## Days with two midnights
+
+In 0.6.0 a day starts at the first midnight where a clock change repeats it, as in Havana on 2 November
+2025. `hours_between`, `fractional_days_between` and a date beside an instant took the second on
+PostgreSQL and DuckDB:
+
+| Zone `America/Havana` | Before | Now |
+| --- | --- | --- |
+| hours from 1 to 2 November 2025 | 25 | 24 |
+| hours from 2 to 3 November 2025 | 24 | 25 |
+| `created_at >= '2025-11-02'` | from 05:00Z | from 04:00Z |
+
+Only zones that change the clock at midnight are affected. A time of day, `2025-11-02 00:00:00`, is
+read as before, and so is `date_trunc`, which the database computes.
+
 ## Writes under a limit that names no tenant
 
 Breaking in 0.6.0, for a domain with a `tenant_field` (or a
