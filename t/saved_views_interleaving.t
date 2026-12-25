@@ -28,7 +28,7 @@ for my $backend (TestSavedViews->backends) {
             my $domain = Selecto::Domain->parse({name => 'RacePanels', source => {source_table => 'sv_race', primary_key => 'id',
                 fields => [qw(id name version)], columns => {id => {type => 'integer'}, name => {type => 'string'}, version => {type => 'integer'}}, associations => {}},
                 schemas => {}, writes => {row_revision => $kind eq 'column' ? {column => 'version'} : {columns => [qw(name version)]},
-                    operations => {update => {enabled => JSON::PP::true}},
+                    operations => {update => {enabled => JSON::PP::true, bulk => JSON::PP::true}},
                     fields => {name => {updatable => JSON::PP::true}, version => {updatable => JSON::PP::true}}}});
             my ($ea, $eb) = map { Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($name => (dbh => $_))) } ($a, $b);
             my $read = sub { my ($engine) = @_; $engine->all($engine->query->select('name'))-> {row_revisions}[0] };
@@ -88,7 +88,7 @@ for my $backend (grep { $_->[0] ne 'sqlite' } TestSavedViews->backends) {
             $a->do("INSERT INTO sv_host VALUES (1, 'original', 1)");
             my $domain = Selecto::Domain->parse({name => 'HostPanels', source => {source_table => 'sv_host', primary_key => 'id',
                 fields => [qw(id name version)], columns => {id => {type => 'integer'}, name => {type => 'string'}, version => {type => 'integer'}}, associations => {}},
-                schemas => {}, writes => {row_revision => {column => 'version'}, operations => {update => {enabled => JSON::PP::true}},
+                schemas => {}, writes => {row_revision => {column => 'version'}, operations => {update => {enabled => JSON::PP::true, bulk => JSON::PP::true}},
                     fields => {name => {updatable => JSON::PP::true}, version => {updatable => JSON::PP::true}}}});
             my ($ea, $eb) = map { Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($name => (dbh => $_))) } ($a, $b);
             my $token = $ea->all($ea->query->select('name'))->{row_revisions}[0];

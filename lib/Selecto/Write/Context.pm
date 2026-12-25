@@ -443,19 +443,25 @@ sub foreign_key_guards {
                 $schema->{source_table} // $schema->{table} // $key, $relation );
         }
         my ( $tenant_field, $shared );
-        if ( exists $target->{tenant_field} ) {
-            my $declared = $target->{tenant_field};
+        my %fields = map {
+            defined( $_->[1] ) ? ( $class->identifier( $_->[1] ) => 1 ) : ()
+        } @candidates;
+        if ( defined( my $declared = $target->{tenant_field} ) ) {
             $shared = 1
-              if !defined($declared)
-              || ref($declared) eq 'JSON::PP::Boolean' && !$$declared;
+              if ref($declared) eq 'JSON::PP::Boolean' && !$$declared;
+            _fail(
+                'invalid_domain',
+                'a reference calls a table shared whose tenant field is declared',
+                {
+                    code  => 'foreign_key_tenant_field_conflict',
+                    field => $field
+                }
+            ) if $shared && %fields;
             $tenant_field =
               Selecto::Identifier::checked( $class->identifier($declared) )
               unless $shared;
         }
         else {
-            my %fields = map {
-                defined( $_->[1] ) ? ( $class->identifier( $_->[1] ) => 1 ) : ()
-            } @candidates;
             _fail(
                 'invalid_domain',
                 'foreign-key tenant scope is ambiguous',

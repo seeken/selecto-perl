@@ -43,6 +43,7 @@ lib/Selecto/Domain/Projection.pm
 t/api_query_boolean_columns.t
 t/association_named_like_the_root.t
 t/declared_write_limits.t
+t/command_row_limit.t
 t/recursive_source_tenant.t
 t/api_spa_review.t
 t/api_write_scope_without_tenant_field.t

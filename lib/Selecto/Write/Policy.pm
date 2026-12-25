@@ -334,6 +334,20 @@ sub _apply {
             :                                                 undef
         );
     }
+    # A limit that nobody declares is one row, and any number with bulk. The rows
+    # that a complete set leaves out are not counted.
+    elsif ( $operation =~ /\A(?:update|delete)\z/
+        && !$options{any_count}
+        && !_true( $spec->{bulk} ) )
+    {
+        my $count = $command->expected_count;
+        _fail(
+            'expected_cardinality_policy_violation',
+            'a write of more than one row needs bulk on the operation',
+            domain_expected_cardinality    => [ 'exactly', 1 ],
+            requested_expected_cardinality => $count // 'many'
+        ) unless defined($count) && !ref($count) && "$count" =~ /\A0*[01]\z/;
+    }
     if ( exists $spec->{returning} ) {
         my $requested = $metadata->{returning};
         $requested = 'none'

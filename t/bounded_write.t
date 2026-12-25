@@ -17,7 +17,7 @@ sub command {
 sub exercise {
     my ($name,$dbh,$trigger_count) = @_;
     my $engine=Selecto::Engine->new(domain=>TestSelecto::writable_domain(
-        name=>'Bounded items',table=>'bounded_items',fields=>{id=>'integer',name=>'string'}),
+        bulk=>1,name=>'Bounded items',table=>'bounded_items',fields=>{id=>'integer',name=>'string'}),
         adapter=>Selecto->adapter($name=>(temporary_relations => 1,dbh=>$dbh)));
     for my $op(qw(update delete)) {
         my $ok=eval{$engine->execute_write(command(1,$op));1};
@@ -50,7 +50,7 @@ subtest 'SQLite preflight refuses before triggers' => sub {
     for my $op(qw(update delete)) {
         for my $expected(1,2) {
             my $engine=Selecto::Engine->new(domain=>TestSelecto::writable_domain(
-                name=>'Bounded items',table=>'bounded_items',fields=>{id=>'integer',name=>'string'}),
+                bulk=>1,name=>'Bounded items',table=>'bounded_items',fields=>{id=>'integer',name=>'string'}),
                 adapter=>Selecto->adapter(sqlite=>(temporary_relations => 1,dbh=>$dbh)));
             eval {$engine->execute_write(command($expected,$op))};
             is $@->code,'required_data_rule_pending','trigger target needs physical mutation authority';
@@ -138,7 +138,7 @@ subtest 'PostgreSQL fixes the selected keys and restores timeout after refusal' 
     $dbh->do("INSERT INTO $table VALUES(1,'one'),(2,'two')");
     my $adapter=Local::BoundedPostgreSQL->new(temporary_relations => 1,dbh=>$dbh);
     my $engine=Selecto::Engine->new(domain=>TestSelecto::writable_domain(
-        name=>'Concurrent bounded',table=>$table,fields=>{id=>'integer',name=>'string'}),adapter=>$adapter);
+        bulk=>1,name=>'Concurrent bounded',table=>$table,fields=>{id=>'integer',name=>'string'}),adapter=>$adapter);
     $peer->do(q{SET lock_timeout='20ms'});
     $adapter->after_probe(sub {
         $peer->do("INSERT INTO $table VALUES(3,'new match')");

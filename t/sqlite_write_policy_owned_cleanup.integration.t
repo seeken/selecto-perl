@@ -53,7 +53,7 @@ for my $tenant_owner (0, 1) {
         is_deeply $db->selectall_arrayref('SELECT id,name FROM parents ORDER BY id'), [[1,'accepted'],[2,'two']],
             'root result and other parent remain exact';
         my $unscoped_child = domain('children', [qw(id parent_id name)]);
-        $unscoped_child->{writes} = {operations => {delete => {enabled => 1, require_filter => 1}}};
+        $unscoped_child->{writes} = {operations => {delete => {enabled => 1, bulk => 1, require_filter => 1}}};
         my $ordinary = Selecto::Engine->new(domain => Selecto::Domain->parse($unscoped_child), adapter => $adapter);
         my $before = $db->selectall_arrayref('SELECT * FROM children ORDER BY id');
         my $ok = eval {$ordinary->execute_write(Selecto::Write::Command->new(operation => 'delete', relation => 'children', expected_count => undef));1};

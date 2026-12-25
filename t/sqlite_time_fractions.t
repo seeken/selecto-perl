@@ -23,7 +23,7 @@ my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Ticks', schem
             other => {type => 'utc_datetime', storage => 'naive_utc'}, ep => {type => 'epoch_datetime'},
             val => {type => 'integer'}},
         associations => {}},
-    writes => {operations => {update => {enabled => $YES}}, fields => {val => {updatable => $YES}}}});
+    writes => {operations => {update => {enabled => $YES, bulk => $YES}}, fields => {val => {updatable => $YES}}}});
 
 # id => [seconds after 12:00:00, the forms of its text on SQLite]
 my @ROWS = (
@@ -135,7 +135,7 @@ subtest 'SQLite: just below a second' => sub {
             columns => {id => {type => 'integer'}, at => {type => 'utc_datetime'}, day => {type => 'date'}, val => {type => 'integer'},
                 days => {type => 'integer', computed => {kind => 'temporal_delta', from => 'day', to => 'at'}}},
             associations => {}},
-        writes => {operations => {update => {enabled => $YES}}, fields => {val => {updatable => $YES}}}});
+        writes => {operations => {update => {enabled => $YES, bulk => $YES}}, fields => {val => {updatable => $YES}}}});
     my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
     $dbh->do('CREATE TABLE selecto_near (id INTEGER PRIMARY KEY, at TEXT, day TEXT, val INTEGER)');
     $dbh->do('INSERT INTO selecto_near VALUES (?, ?, ?, 0)', undef, $_ + 1, $near[$_][0], '2026-12-01') for 0 .. $#near;

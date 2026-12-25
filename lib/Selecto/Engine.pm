@@ -1963,7 +1963,7 @@ sub _govern_owned_sets {
             $limits ? _stored_limits( $limits, owned_set => $set->{relationship} ) : undef
         );
         # The parent row and the kept rows choose what is deleted, so the
-        # child's require_filter is met.
+        # child's require_filter and its limit of one row do not apply.
         my $cleanup = $child_engine->_governed_write(
             Selecto::Write::Command->new(
                 operation       => 'delete',
@@ -1971,7 +1971,7 @@ sub _govern_owned_sets {
                 expected_count  => undef,
                 scope_predicate => $ownership_scope
             ),
-            _filtered => 1
+            _owned_set => 1
         );
         ($cleanup) =
           $self->_confine_child_tenants( $cleanup,
@@ -2240,7 +2240,7 @@ sub governed_write {
       if $SIG{__DIE__};
     my ($self, $command, %details) = @_;
     Selecto::Error->throw('invalid_write', 'graph governance is derived from a graph')
-        if grep { exists $details{$_} } qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results _graph_node _filtered);
+        if grep { exists $details{$_} } qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results _graph_node _owned_set);
     return $self->_governed_write($command, %details);
 }
 
@@ -2265,7 +2265,7 @@ sub _refuse_readonly_source {
 sub _governed_write {
     my ( $self, $command, %details ) = @_;
     my $graph_node = delete $details{_graph_node};
-    my $filtered   = delete $details{_filtered};
+    my $owned_set  = delete $details{_owned_set};
     $details{graph_node} = $graph_node->{id} if $graph_node;
     $self->assert_domain_identity;
     $self->_ensure_write_context;
@@ -2356,8 +2356,9 @@ sub _governed_write {
         $command,
         $writes,
         _returning_fields( $self->{domain} ),
-        trusted_field => $trusted,
-        filtered       => $filtered,
+        trusted_field  => $trusted,
+        filtered       => $owned_set,
+        any_count      => $owned_set,
         reference_only => $graph_node && $graph_node->{reference_only}
     );
     $self->_validate_write_command( $command, trusted_field => $trusted,
@@ -5035,9 +5036,10 @@ sub _assert_reference_agreement {
     return;
 }
 
-# references.tenant_field when declared (a field, or false/null for a shared
-# relation); otherwise the tenant field the domain records for the
-# referenced relation: the root for a self-reference, or its schemas.
+# references.tenant_field when declared: a field, or false for a relation that all
+# tenants share, which the domain may not contradict. Otherwise (null declares
+# nothing) the tenant field the domain records for the referenced relation: the
+# root for a self-reference, or its schemas.
 sub _declared_tenancy {
     my ( $references, $target ) = @_;
     my $relation   = "$target->{relation}";
@@ -5055,16 +5057,17 @@ sub _declared_tenancy {
         grep { Selecto::Identifier::same_table( $_->{table}, $relation ) }
           @{ $references->{schemas} },
     );
-    if ( exists $target->{tenant_field} ) {
-        my $field = $target->{tenant_field};
-        return ['shared']
-          if !defined($field) || ( JSON::PP::is_bool($field) && !$field );
+    my %fields = map { ( "$_->{tenant_field}" => 1 ) }
+      grep { defined $_->{tenant_field} } @candidates;
+    if ( defined( my $field = $target->{tenant_field} ) ) {
+        return %fields
+          ? [ 'error', 'foreign_key_tenant_field_conflict' ]
+          : ['shared']
+          if JSON::PP::is_bool($field) && !$field;
         return [ 'error', 'invalid_foreign_key_tenant_field' ]
           if ref($field) || "$field" !~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
         return [ 'tenant', "$field" ];
     }
-    my %fields = map { ( "$_->{tenant_field}" => 1 ) }
-      grep { defined $_->{tenant_field} } @candidates;
     my @fields = sort keys %fields;
     return ['undeclared'] unless @fields;
     return [ 'error',  'ambiguous_foreign_key_tenant_field' ] if @fields > 1;
@@ -7211,7 +7214,7 @@ any clause and at any depth. The engine it was asked of reads on as before.
       assignments    => {name => 'Anvil'},
       filter         => ['eq', 'id', 42],  # filter AST, or
       predicate      => $expression,       # a Selecto::Expression, not both
-      expected_count => 1,                 # default 1; undef disables the check
+      expected_count => 1,                 # default 1; undef: any number, needs bulk
       metadata       => {returning => ['id']},
   );
 
@@ -7595,7 +7598,7 @@ tenant, never the association's own C<where> or C<conditions>. Where a
 C<foreign_keys> entry declares the field, only the entry applies, not an
 association with C<where> or C<conditions> on it. Without an entry, a value that
 would be checked, for a field whose associations name different relations, is
-refused with C<invalid_domain>. The referenced tenant column is C<references.tenant_field> (C<false> or C<undef>: a relation every tenant
+refused with C<invalid_domain>. The referenced tenant column is C<references.tenant_field> (C<false>: a relation every tenant
 shares, left unguarded), else the association's C<target_scope_key>, else
 the C<tenant_field> of the domain relation backed by the referenced table
 (the root's for a self-reference). Every assigned, non-null reference to

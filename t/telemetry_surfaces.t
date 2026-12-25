@@ -21,7 +21,8 @@ q{INSERT INTO sample VALUES (1,'private-row'),(2,'private-row'),(3,'private-row'
 my $domain = TestSelecto::writable_domain(
     name   => 'sample',
     table  => 'sample',
-    fields => { id => 'integer', name => 'string' }
+    fields => { id => 'integer', name => 'string' },
+    bulk   => 1
 );
 $domain = Selecto::Domain->parse(
     {

@@ -174,12 +174,11 @@ for my $backend (@backends) {
         is_deeply($orders->(), [[1, 51]], 'only the own-tenant order was written');
         $dbh->do("DELETE FROM $t{orders}");
 
-        # AWF003: an explicit shared FK (tenant_field false) is authoritative
-        # beside a tenant-scoped association to the same relation.
+        # A reference cannot call a table shared whose tenant column the domain declares.
         my $shared = $engine->(fk => {relation => 'customers', tenant_field => JSON::PP::false},
             association => [[person => 'person']]);
-        is($insert->($shared, 2, 50, tenant_id => 1), 'ok', 'an explicit shared reference stays usable');
-        is_deeply($orders->(), [[2, 50]], 'the shared reference was written');
+        is($insert->($shared, 2, $_, tenant_id => 1), 'invalid_domain', "a shared reference to a tenant's customers is refused, customer $_") for 50, 51;
+        is_deeply($orders->(), [], 'and nothing is written');
         $dbh->do("DROP TABLE $_") for values %t;
         $dbh->disconnect;
     };

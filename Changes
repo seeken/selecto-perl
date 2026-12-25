@@ -26,6 +26,20 @@ Revision history for Selecto
       They followed the zone of the session, where each day had 24 hours.
 
     - Domain checks accept database_schema at the top level.
+    - Security, BREAKING: a reference whose tenant_field is null or false no longer
+      overrules the tenant column that the same domain declares for that table;
+      an insert or update could store the id of another tenant's row. Null
+      declares nothing, so the declared column holds, and without one the write is
+      invalid_domain (foreign_key_tenant_scope_undeclared). False says that all
+      tenants share the table; where the domain declares its tenant column, a
+      value for the reference is invalid_domain
+      (foreign_key_tenant_field_conflict). Domains load as before.
+    - BREAKING: a Selecto::Write::Command that updates or deletes more than one row
+      needs bulk, or a wider expected_cardinality, on the operation, as a write of
+      the builder does. An expected_count of 2 or undef changed every matching row
+      in execute_write, batches, graphs and transactions; it is now
+      expected_cardinality_policy_violation. See "Commands keep the row limit" in
+      docs/migration.md.
     - Security, BREAKING: limits that a domain declares and that a write did not
       read now hold, or the write is refused. Reads and loading are as before.
       writes.operations.<op>.fields: any granted field was stored; one that the

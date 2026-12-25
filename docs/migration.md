@@ -1312,6 +1312,32 @@ numbers its own profiles, say so with `source_scope_key` and `target_scope_key` 
 association; the key is then not compared. For the last, declare the `tenant_field` of the
 relation, or `references.tenant_field => JSON::PP::false` for a table that all tenants share.
 
+`references.tenant_field` cannot contradict the domain, which declares `customers.tenant_id`
+here. Before, both writes stored the id of another tenant's customer:
+
+| `references.tenant_field` | Now |
+| --- | --- |
+| `undef` | the same as leaving it out: another tenant's customer is `cardinality_mismatch` |
+| `JSON::PP::false` | any customer is `invalid_domain`, `foreign_key_tenant_field_conflict` |
+
+## Commands keep the row limit
+
+Breaking in 0.6.0. An update or a delete changes one row unless its operation declares `bulk`
+or a wider `expected_cardinality`. A `Selecto::Write::Command` could do more:
+
+    my $close = $engine->write_command(
+        operation      => 'update',
+        assignments    => { status => 'closed' },
+        filter         => [ 'eq', 'status', 'open' ],
+        expected_count => undef,                    # or 2
+    );
+    $engine->execute_write($close);
+    # before: every open row was closed
+    # now:    expected_cardinality_policy_violation
+
+This holds in batches, graphs and transactions too. For more rows, declare
+`update => { enabled => 1, bulk => 1 }`.
+
 ## A parent that another field chooses
 
 Breaking in 0.6.0. A domain may take one key to different tables by the conditions of its

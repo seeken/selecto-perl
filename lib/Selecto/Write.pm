@@ -654,7 +654,7 @@ L<Selecto::Write::Expression>.
       relation       => 'orders',       # the domain's table
       assignments    => {status => 'closed'},
       predicate      => Selecto::Expression->eq('id', 42),
-      expected_count => 1,              # default 1; pass undef to skip the check
+      expected_count => 1,              # default 1; undef: any number, see bulk
       metadata       => {returning => ['id', 'status']},
   );
 
@@ -695,7 +695,9 @@ reported together as C<missing_required_write_fields>.
 
 =item *
 
-An C<expected_count> above one needs C<bulk> on the operation.
+An C<expected_count> above one, or C<undef>, on an update or a delete needs
+C<bulk> or a wider C<expected_cardinality> on the operation. Otherwise the write is
+refused with C<expected_cardinality_policy_violation>.
 
 =item *
 

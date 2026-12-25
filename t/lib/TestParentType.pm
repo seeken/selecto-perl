@@ -153,6 +153,7 @@ sub contract {
         $_->{source} //= 'input' for values %{ ( $node->{constraints} // {} )->{foreign_keys} // {} };
         if ( my $tenant = $node->{operations} && ( $node->{scope} // {} )->{tenant} ) {
             $tenant->{required} = JSON::PP::true;
+            $node->{operations}{update}{bulk} = JSON::PP::true if $node->{operations}{update};
             if ( $self->tenantless ) {
                 delete $node->{scope};
                 $node->{fields}{tenant_id} = { insertable => JSON::PP::true };

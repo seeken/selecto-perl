@@ -255,8 +255,10 @@ for my $backend (@backends) {
         }
 
         for my $operation (qw(insert update graph)) {
-            is $attempt->( $operation, $_, %several, fk => { tenant_field => JSON::PP::false } ), 'ok',
+            is $attempt->( $operation, $_, %several, tenancy => 0, fk => { tenant_field => JSON::PP::false } ), 'ok',
               "$operation: declared shared, $_ is stored unchecked" for 60, 70, 90;
+            is $attempt->( $operation, $_, %several, fk => { tenant_field => JSON::PP::false } ), 'foreign_key_tenant_field_conflict',
+              "$operation: declared shared beside its tenant column, $_ is refused" for 60, 70, 90;
             my %declared = ( %several, fk => { tenant_field => 'tenant_id' } );
             is $attempt->( $operation, 70, %declared ), 'ok', "$operation: declared as a customer, this tenant's is accepted";
             is $attempt->( $operation, $_, %declared ), 'cardinality_mismatch', "$operation: and $_ is refused" for 60, 90;

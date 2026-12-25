@@ -44,6 +44,7 @@ sub writable_domain {
         joins => {},
         writes => {
             operations => {map { ($_ => {enabled => $true,
+                ($args{bulk} && /\A(?:update|delete)\z/ ? (bulk => $true) : ()),
                 ($_ eq 'upsert' ? (conflict_targets => $args{conflict_targets} // [[$args{primary_key} // 'id']]) : ())}) }
                 qw(insert update upsert delete)},
             fields => {map { ($_ => {insertable => $true, updatable => $true}) } @names},

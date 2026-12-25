@@ -183,6 +183,11 @@ sub run {
     return builder( $engine, $run )->execute;
 }
 
+sub cardinality {
+    my ($count) = @_;
+    return ref($count) || $count eq 'many' ? $count : [ 'exactly', $count ];
+}
+
 sub builder {
     my ( $engine, $run ) = @_;
     my $operation = $run->{operation};
@@ -192,8 +197,7 @@ sub builder {
         my $value = $run->{where}{$field};
         $write->filter( ref($value) ? Selecto::Expression->gt( $field, $value->{gt} ) : Selecto::Expression->eq( $field, $value ) );
     }
-    $write->expected_cardinality( ref( $run->{count} ) || $run->{count} eq 'many' ? $run->{count} : [ 'exactly', $run->{count} ] )
-      if defined $run->{count};
+    $write->expected_cardinality( cardinality( $run->{count} ) ) if defined $run->{count};
     $write->conflict_target( $run->{conflict} )    if $run->{conflict};
     $write->upsert_update_fields( $run->{update} ) if $run->{update};
     return $write;
@@ -211,7 +215,7 @@ sub nested {
     my $kind      = $run->{operation};
     my $operation = Selecto::Write::Operation->new( $engine->domain->as_contract )->$kind( $run->{set} // {} );
     $operation = $operation->filter( [ $_, $run->{where}{$_} ] ) for sort keys %{ $run->{where} // {} };
-    $operation = $operation->expected_cardinality( $run->{count} ) if defined $run->{count};
+    $operation = $operation->expected_cardinality( cardinality( $run->{count} ) ) if defined $run->{count};
     my $command = $operation->compile(
         context         => $engine->write_context,
         storage_backend => $engine->adapter->name
