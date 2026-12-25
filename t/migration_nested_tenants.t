@@ -270,8 +270,8 @@ for my $backend (@backends) {
     {
         local $public = $or_null;
         my $asked = $graph->( $change, $command->( notes => insert => { id => 20, v => 1 } ) );
-        is( $write->( $written[0], $ticket->(), $asked ), 'query_rule_not_evaluable', "$kind: before, a child insert without its tenant field" );
-        like( $@->message, qr/sets no tenant_id.*give the engine the tenant/, "$kind: the message mentions the tenant" );
+        is( $write->( $written[0], $ticket->(), $asked ), 'missing_tenant_scope', "$kind: before, a child insert without its tenant field" );
+        like( $@->message, qr/must name the tenant of its parent/, "$kind: the message mentions the tenant" );
         is( $write->( $written[1], $ticket->(), $asked ), 'ok', "$kind: after, a child insert without its tenant field" );
     }
     $dbh->do("DROP TABLE $_") for qw(mnt_customers mnt_orders mnt_regions mnt_tickets mnt_notes);

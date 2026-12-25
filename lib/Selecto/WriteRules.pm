@@ -15,6 +15,7 @@ use Selecto::Error                  ();
 use Selecto::Query                  ();
 use Selecto::Expression             ();
 use Selecto::QueryEnforcement       ();
+use Selecto::Write::ParentTenant    ();
 use Selecto::SQL                    ();
 our $HYDRATION;
 my $STORED_FAILURES;
@@ -1141,7 +1142,9 @@ sub _admit_graph {
                     Selecto::SQL::_key_comparison( $binding->{field}, $owner ) );
                 my $scope = Selecto::QueryEnforcement::combine( $held,
                     $command->operation =~ /\A(?:update|delete)\z/
-                    ? ( Selecto::SQL::_fixed_limits($node), map { Selecto::SQL::_graph_comparison( $_, $parent->{ $_->{key} } ) }
+                    ? ( Selecto::SQL::_fixed_limits($node),
+                      Selecto::Write::ParentTenant->scope( [ Selecto::Write::ParentTenant->of($command) ], $parent ),
+                      map { Selecto::SQL::_graph_comparison( $_, $parent->{ $_->{key} } ) }
                       @{ $node->{comparisons} // [] } )
                     : () );
                 if ($command->operation eq 'upsert') { $candidate_scope = $scope }
@@ -1415,17 +1418,20 @@ sub _admit_graph {
     return $prepared;
 }
 
-# What the association of a collection asks of its rows, for this parent. A row that
-# it leaves out is not counted.
+# What a collection asks of its rows, for this parent: the tenant of the parent's row,
+# and what the association asks. A row that it leaves out is not counted.
 sub _collection_limits {
     my ( $root, $owner, $name, $edge, $child, $parent ) = @_;
     my $limits = $root->_association_limits( $owner, $name, $child,
         $edge->{parent_key} // $owner->primary_key,
         $edge->{child_key}  // $edge->{foreign_key},
-        relationship => $name ) or return undef;
-    return Selecto::QueryEnforcement::combine( $limits->{read},
+        relationship => $name );
+    return Selecto::QueryEnforcement::combine(
+        Selecto::Write::ParentTenant->scope( [ $root->_parent_tenants( $owner, $child ) ], $parent ),
+        $limits ? $limits->{read} : (),
         map { Selecto::SQL::_graph_comparison( $_, $parent->{ $_->{key} } ) }
-          @{ $limits->{comparisons} } );
+          @{ $limits ? $limits->{comparisons} : [] }
+    );
 }
 
 # Every stored child row of one owner, as a write of this engine reaches them.

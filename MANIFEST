@@ -366,6 +366,8 @@ t/graph_child_two_tenants.t
 t/shared_rows.t
 t/graph_reference_revision.t
 t/graph_merge_parity_live.t
+t/graph_parent_tenant.t
+t/graph_parent_tenant_columns.t
 t/graph_merge_key_order.t
 t/graph_association_tenant_live.t
 t/graph_comparisons.t
@@ -468,6 +470,7 @@ t/fixtures/choice_sources_case_metadata.json
 lib/Selecto/Domain/WriteContract.pm
 lib/Selecto/Write/Capabilities.pm
 lib/Selecto/Write/Operation.pm
+lib/Selecto/Write/ParentTenant.pm
 lib/Selecto/Write/Policy.pm
 t/domain_write_contract.t
 t/portable_write_operation.t

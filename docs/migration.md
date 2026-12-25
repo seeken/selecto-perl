@@ -839,7 +839,7 @@ is sent:
 | insert, update or delete of a graph child that has the field, also with a new root | one condition names another field too: `tenant_id = 7 OR public = 1` | `missing_tenant_scope` |
 | the same for an owned set | the same | `missing_tenant_scope` |
 | a graph child for a tenant outside the limit | a range (`>`, `>=`, `<`, `<=`), `<>`, `NOT`, an `OR`, a test for NULL | an error, by the limit it breaks |
-| insert of a graph child without its tenant field | the same | `query_rule_not_evaluable` |
+| insert of a graph child without its tenant field | the same | `missing_tenant_scope` |
 | insert or move of a graph child to no tenant, NULL | `tenant_id = 7 OR tenant_id IS NULL` | an error, by the limit it breaks |
 | a reference to a tenant-scoped relation, declared as a to-one association | any of these | `missing_tenant_scope` |
 | a reference by an association to a relation that declares no `tenant_field` | any of these | `invalid_domain` |
@@ -1015,6 +1015,51 @@ to tenant 8, the graph now fails with `cardinality_mismatch`, or with
 `tenant_mismatch` where it stores the value, and an owned set leaves those rows.
 Leave the `tenant_field` out of the child's domain in that relationship, and limit
 the child in the `scope_predicate` of its own command.
+
+## The nested rows of a stored row have its tenant
+
+Breaking in 0.6.0, for a host that writes nested rows without an engine tenant. The children
+of a stored row are those of that row's own tenant, whatever the host's limit allows. Two
+tenants may use one id, so the key of the parent does not say whose child a row is. With
+order 1 of tenant 7, order 1 of tenant 8 and `tenant_id in (7, 8)` as the host's limit, or
+with none, a write below tenant 7's order did this:
+
+| Write | Before | Now |
+| --- | --- | --- |
+| an owned set with `delete_missing` | also deleted tenant 8's lines of order 1 | deletes tenant 7's lines |
+| a line of tenant 8 is changed or deleted | done | `cardinality_mismatch` or `ambiguous_candidate_identity` |
+| a new, saved or moved line that names tenant 8 | stored | `tenant_mismatch` |
+| a new line that names no tenant, without a limit to one | stored with null or the default of the column | `missing_tenant_scope` |
+| `max_items`, `unique_by` and other rules of the collection | also counted tenant 8's lines | count tenant 7's lines |
+| the row of the order has no tenant | done | `missing_tenant_scope` |
+| both tables declare tenants, but no column of the two pairs | also changed or deleted tenant 8's lines | `invalid_domain` |
+
+With one tenant column on each side, the two may have different names. With two, each is held
+by its own name. Where neither helps, for example `org` above `tenant_id` and `site_id`, name
+one of the columns alike; only a tenant of the engine that holds both needs no name. A child table without a tenant column is held by the key of the parent only,
+so that key must be unique by itself. An order can no longer move to another tenant in one
+write with its lines: write the two tables one by one.
+
+## Nested rows with two tenants
+
+Breaking in 0.6.0. Orders declare `org` as their tenant. Their lines declare `site_id`, and
+also have a column `org` that they do not declare. Below an order, a line was held to the
+tenant on `org` only, although `site_id` is what its domain calls its tenant. Read alone, the
+same line belonged to the tenant in `site_id`. Now it is held on both columns, whether the
+engine, a required predicate, the scope of the command or the row of the order says the
+tenant.
+
+| Write below an order of `org` 8 | Before | Now |
+| --- | --- | --- |
+| a line with `org` 8 and `site_id` 3 is changed or deleted | done | `cardinality_mismatch` |
+| an owned set with `delete_missing` | deleted that line | leaves it |
+| a new line with `org` 8 and `site_id` 3 | stored | `tenant_mismatch` |
+| a new line that names only `org`, with an engine of tenant 8 | stored without a `site_id` | stored with `site_id` 8 |
+| a line with `site_id` 8, where the host limits `site_id` to 8 | `missing_tenant_scope` | done, if its `org` is 8 too |
+
+If `site_id` is the tenant, give both columns its value. If it is something else, such as a
+place, do not declare it as the `tenant_field`: write such lines through a domain that
+declares `org` only. Reads are as before.
 
 ## Children that declare another tenant column
 

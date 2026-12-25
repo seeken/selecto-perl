@@ -81,20 +81,20 @@ sub outcome {
 }
 
 # name => [the relationship's check, the write of a line (or a part), whether it
-# passes if the tenant's own rows count, and if all rows do]
+# passes, as the tenant's own rows count]
 my $insert = sub { my ($sku) = @_; return sub { [ 'insert', { id => 20, t => $_[0], sku => $sku } ] } };
 my $update = sub { [ 'update', { sku => 'a2' }, 10 ] };
 my $delete = sub { [ 'delete', {}, 10 ] };
 my @CHECKS = (
-    [ 'max_items 2, an insert',     { max_items => 2 }, $insert->('n'), 1, 0 ],
-    [ 'max_items 1, an insert',     { max_items => 1 }, $insert->('n'), 0, 0 ],
-    [ 'min_items 2, an update',     { min_items => 2 }, $update, 0, 1 ],
-    [ 'min_items 1, a delete',      { min_items => 1 }, $delete, 0, 1 ],
-    [ 'unique_by, a foreign sku',   { unique_by => [ ['sku'] ] }, $insert->('b'), 1, 0 ],
-    [ 'unique_by, an own sku',      { unique_by => [ ['sku'] ] }, $insert->('a'), 0, 0 ],
-    [ 'a rule of 2 to 9, an update', { rules => [ { count => { min => 2, max => 9 } } ] }, $update, 0, 1 ],
-    [ 'a rule of 1 to 2, an insert', { rules => [ { count => { min => 1, max => 2 } } ] }, $insert->('n'), 1, 0 ],
-    [ 'a unique rule, a foreign sku', { rules => [ { unique_by => ['sku'] } ] }, $insert->('b'), 1, 0 ],
+    [ 'max_items 2, an insert',     { max_items => 2 }, $insert->('n'), 1 ],
+    [ 'max_items 1, an insert',     { max_items => 1 }, $insert->('n'), 0 ],
+    [ 'min_items 2, an update',     { min_items => 2 }, $update, 0 ],
+    [ 'min_items 1, a delete',      { min_items => 1 }, $delete, 0 ],
+    [ 'unique_by, a foreign sku',   { unique_by => [ ['sku'] ] }, $insert->('b'), 1 ],
+    [ 'unique_by, an own sku',      { unique_by => [ ['sku'] ] }, $insert->('a'), 0 ],
+    [ 'a rule of 2 to 9, an update', { rules => [ { count => { min => 2, max => 9 } } ] }, $update, 0 ],
+    [ 'a rule of 1 to 2, an insert', { rules => [ { count => { min => 1, max => 2 } } ] }, $insert->('n'), 1 ],
+    [ 'a unique rule, a foreign sku', { rules => [ { unique_by => ['sku'] } ] }, $insert->('b'), 1 ],
 );
 
 # name => what the host says, given its own tenant, a third one and the other. required: the
@@ -137,7 +137,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             my $check = sub {
                 my ( $label, $domains, $limit, $right, $deep ) = @_;
                 for my $case (@CHECKS) {
-                    my ( $what, $rule, $write, $of_own, $of_all ) = @$case;
+                    my ( $what, $rule, $write, $passes ) = @$case;
 
                     # These two read their collections only for data rules.
                     next if $family && !$rule->{rules};
@@ -167,8 +167,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                             { id => 'last', command => $last, bindings => [ { from => $deep ? 'line' : 'order', key => 'id', field => 'parent_id' } ] },
                         ] ) );
                     } );
-                    my $passes = $right eq 'all' ? $of_all : $of_own;
-                    my $wanted = $right =~ /\A(?:own|all)\z/ ? ( $passes ? qr/\Adone\z/ : qr/\A(?:invalid_graph|data_rule_failed)\z/ ) : qr/\A$right\z/;
+                    my $wanted = $right eq 'own' ? ( $passes ? qr/\Adone\z/ : qr/\A(?:invalid_graph|data_rule_failed)\z/ ) : qr/\A$right\z/;
                     like( $code, $wanted, "$name, $label: $what" );
                 }
             };
@@ -187,9 +186,9 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             }
             $check->( "the line's command, parts of a line", $parts->('t'), { middle => $E->eq( 't', $own ) }, 'own', 1 );
 
-            # Nothing says the tenant: all rows count.
-            $check->( 'no limit', $lines->('t'), {}, 'all' );
-            $check->( 'a limit on something else', $lines->('t'), { scope => $E->gt( 'id', 0 ) }, 'all' );
+            # The host says no tenant: the lines are those of the order's own tenant.
+            $check->( 'no limit', $lines->('t'), {}, 'own' );
+            $check->( 'a limit on something else', $lines->('t'), { scope => $E->gt( 'id', 0 ) }, 'own' );
 
             # The limit does not say which lines it admits.
             $check->( 'a column of the lines only',

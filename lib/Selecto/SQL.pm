@@ -26,6 +26,7 @@ use Selecto::SQL::Keywords       ();
 use Selecto::Statement            ();
 use Selecto::Stream               ();
 use Selecto::Write                ();
+use Selecto::Write::ParentTenant   ();
 use Selecto::Write::Expression    ();
 use Selecto::Write::Authorization ();
 use Selecto::Write::Capabilities  ();
@@ -4457,6 +4458,14 @@ sub execute_graph_unsafe {
               map { _graph_comparison( $_, $results{ $_->{from} }->values->{ $_->{key} } ) }
               @{ $node->{comparisons} // [] }
               if $operation =~ /\A(?:update|delete)\z/;
+            if ( my @tenants = Selecto::Write::ParentTenant->of( $node->{command} ) ) {
+                my $parent = sub { $results{ $_[0] }->values };
+                Selecto::Write::ParentTenant->check( $node->{command}, \@tenants, $parent );
+                push @scopes, Selecto::Write::ParentTenant->scope( \@tenants, $parent )
+                  if $operation =~ /\A(?:update|delete)\z/;
+                push @upsert_owners, grep { exists $assignments->{$_} } map { $_->{field} } @tenants
+                  if $operation eq 'upsert' && $self->name =~ /\A(?:sqlite|postgresql)\z/;
+            }
             my $command = _with_bound_guards(
                 $node->{command}->with_assignments($assignments) );
             $command = $command->with_scope_predicate(
@@ -4605,7 +4614,8 @@ sub execute_graph_unsafe {
             my ( $result, $ok );
             $ok = eval {
                 $self->_check_conflicting_child( $graph, $node, $command, \%results )
-                  if $command->operation eq 'upsert' && _checks_association($node);
+                  if $command->operation eq 'upsert'
+                  && ( _checks_association($node) || _checks_stored_tenant($node) );
                 $result =
                   $self->_execute_compiled_write_in_transaction( $command,
                     $compiled, );
@@ -4670,6 +4680,9 @@ sub execute_graph_unsafe {
                 $predicate = Selecto::Expression->all( $predicate,
                     map { _graph_comparison( $_, $owner->{ $_->{key} } ) } @{ $set->{limits}{comparisons} } )
                   if $set->{limits} && @{ $set->{limits}{comparisons} };
+                $predicate = Selecto::Expression->all( $predicate,
+                    Selecto::Write::ParentTenant->scope( $set->{tenants}, $owner ) )
+                  if @{ $set->{tenants} };
                 my $command = $set->{cleanup}->_with( predicate => $predicate );
                 push @cleanup,
                   $self->_execute_compiled_write_in_transaction( $command,
@@ -4745,6 +4758,14 @@ sub _checks_association {
     return ( grep { $compared{$_} } keys %{ $command->assignments } ) ? 1 : 0;
 }
 
+# Whether an upsert could find a stored row of another tenant than that of the
+# parent's row: its conflict target does not name the tenant.
+sub _checks_stored_tenant {
+    my ($node) = @_;
+    my %target = map { ( $_ => 1 ) } @{ $node->{command}->metadata->{conflict_target} // [] };
+    return grep { !$target{ $_->{field} } } Selecto::Write::ParentTenant->of( $node->{command} );
+}
+
 # What the association asks of a stored row by itself, as a condition of its write.
 sub _fixed_limits {
     my ($node) = @_;
@@ -4767,6 +4788,10 @@ sub _association_scope {
     my $limits = $node->{command}->metadata->{__selecto_association_limits};
     return Selecto::QueryEnforcement::combine(
         $limits ? $limits->{read} : undef,
+        Selecto::Write::ParentTenant->scope(
+            [ Selecto::Write::ParentTenant->of( $node->{command} ) ],
+            sub { $results->{ $_[0] }->values }
+        ),
         map { _graph_comparison( $_, $results->{ $_->{from} }->values->{ $_->{key} } ) }
           @{ $node->{comparisons} // [] }
     );

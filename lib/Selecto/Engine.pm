@@ -21,6 +21,7 @@ use Selecto::QueryEnforcement       ();
 use Selecto::TenantLimits           ();
 use Selecto::QueryLibrary           ();
 use Selecto::Write                  ();
+use Selecto::Write::ParentTenant   ();
 use Selecto::Write::Expression      ();
 use Selecto::Write::Scope           ();
 use Selecto::Write::Limits          ();
@@ -1815,9 +1816,14 @@ sub _return_checked_keys {
         $add->( $node, @{ $contexts->{ $node->{id} }{domain}->primary_keys } )
           if Selecto::SQL::_checks_association($node);
     }
+    for my $node ( @{ $graph->{nodes} } ) {
+        $add->( $nodes{ $_->{from} }, $_->{key} )
+          for Selecto::Write::ParentTenant->of( $node->{command} );
+    }
     for my $set ( @{ $graph->{_governed_owned_sets} } ) {
         $add->( $nodes{ $set->{parent} }, map { $_->{key} } @{ $set->{limits}{comparisons} } )
           if $set->{limits} && @{ $set->{limits}{comparisons} };
+        $add->( $nodes{ $set->{parent} }, map { $_->{key} } @{ $set->{tenants} } );
     }
     return;
 }
@@ -1993,6 +1999,7 @@ sub _govern_owned_sets {
             child_key       => $child_key,
             identity_fields => [@$identity],
             cleanup         => $cleanup,
+            tenants => [ $self->_parent_tenants( $parent->{domain}, $child ) ],
             ( $limits ? ( limits => $limits ) : () )
           };
     }
@@ -3465,7 +3472,8 @@ sub _child_conditions {
 # A root tenant column reaches the child's column of that name, and where the
 # child has none the column the child declares as its tenant_field. Where the
 # host also limits a root column of that name, the child's tenants must lie
-# within it (_require_within_limit). A child that declares its own
+# within it (_require_within_limit). A child that has both, the root's column and a
+# tenant_field of another name, is held on both. A child that declares its own
 # writes.scope.tenant is governed by that scope instead, and is not passed here.
 sub _confine_child_tenants {
     my ( $self, $command, $sets, $child, %details ) = @_;
@@ -3485,7 +3493,6 @@ sub _confine_child_tenants {
     my $role    = $self->{domain}->tenant_field // $roots->[0];
     my $renamed = defined($own)
       && defined($role)
-      && !exists( $fields->{$role} )
       && !exists( $columns{$own} ) ? $role : undef;
 
     # a child insert omitting the column the engine tenant binds
@@ -3493,10 +3500,12 @@ sub _confine_child_tenants {
     my $tenant = $self->{scope}{tenant};
     my $bound  = defined($tenant) ? $self->_write_tenant_column : undef;
     my ( @scopes, @filled, %held );
-    for my $root ( sort keys %columns ) {
+    my @held =
+      map { ( [ $_, $_ ], defined($renamed) && $_ eq $renamed ? [ $_, $own ] : () ) }
+      sort keys %columns;
+    for my $pair (@held) {
+        my ( $root, $column ) = @$pair;
         my $set = $columns{$root};
-        my $column =
-          defined($renamed) && $root eq $renamed ? $own : $root;
         next unless exists $fields->{$column};
         my %where =
           ( relation => $command->relation, field => $column, %details );
@@ -6680,6 +6689,11 @@ sub _validate_graph_node {
             map { { %$_, from => $bindings->[0]{from} } } @{ $limits->{comparisons} }
         ];
     }
+    my @tenants = map {
+        my $from = $_->{from};
+        map { { %$_, from => $from } }
+          $self->_parent_tenants( $contexts->{$from}{domain}, $nested_domain )
+    } @$bindings;
     for my $comparison ( @{ $node->{comparisons} // [] } ) {
         for ( [ $nested_domain, $comparison->{field} ],
             [ $contexts->{ $comparison->{from} }{domain}, $comparison->{key} ] )
@@ -6857,6 +6871,7 @@ sub _validate_graph_node {
                 : ()
             ),
             ( $limits ? ( __selecto_association_limits => $limits ) : () ),
+            ( @tenants ? ( __selecto_parent_tenants => \@tenants ) : () ),
             $nested_engine->_tenant_fields_metadata(
                 grep { exists $edge->{fields}{$_} } @{
                     _root_tenant_fields(
@@ -7038,6 +7053,20 @@ sub _association_limits {
         comparisons => \@comparisons,
         fields      => \%fields,
     };
+}
+
+# The tenant columns by which a child is held to its parent's row
+# (Selecto::Write::ParentTenant). Where each has one only, the tenant of this engine
+# holds both.
+sub _parent_tenants {
+    my ( $self, $parent, $child ) = @_;
+    my $tenant = defined( $self->{scope}{tenant} );
+    my @pairs  = Selecto::Write::ParentTenant->pairs( $self->{domain}, $parent, $child,
+        $tenant && !grep { !defined $_->tenant_field } $parent, $child );
+    return if $tenant && @pairs == 1
+      && @{ Selecto::Write::ParentTenant::_columns($parent) } == 1
+      && @{ Selecto::Write::ParentTenant::_columns($child) } == 1;
+    return @pairs;
 }
 
 # These limits as the condition of a write on stored rows, which cannot compare two

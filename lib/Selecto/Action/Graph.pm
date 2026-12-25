@@ -10,6 +10,7 @@ use Selecto::InsertAdmission ();
 use Selecto::Error           ();
 use Selecto::SQL             ();
 use Selecto::Write           ();
+use Selecto::Write::ParentTenant ();
 
 sub build {
     my ( $class, $engine, $plan, %options ) = @_;
@@ -235,6 +236,21 @@ sub preview {
                 );
             }
             else { push @bindings, { node => $node->{id}, %$comparison } }
+        }
+        for my $tenant ( Selecto::Write::ParentTenant->of($command) ) {
+            my $owner = $owners{ $tenant->{from} };
+            if ( defined $owner->{ $tenant->{key} } ) {
+                Selecto::Write::ParentTenant->check( $command, [$tenant], $owner );
+                $command = $command->with_scope_predicate(
+                    Selecto::QueryEnforcement::combine(
+                        $command->scope_predicate,
+                        Selecto::Write::ParentTenant->scope( [$tenant], $owner )
+                    )
+                ) if $stored;
+            }
+            else {
+                push @bindings, { node => $node->{id}, map { ( $_ => $tenant->{$_} ) } qw(from key field) };
+            }
         }
         my $child =
           $engine->_derive_engine( $contexts->{ $node->{id} }{domain} );

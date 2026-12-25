@@ -14,8 +14,9 @@ use Selecto::Write      ();
 # A graph has an engine of tenant 8, and its tables have a tenant t and a site s.
 # The engine's tenant belongs to the column that the root binds. A child, or a
 # grandchild below a table that declares nothing, that declares t, s or both is
-# held to it there, and to what the host requires of the other column. Where
-# neither can be told the write is refused, and never reaches other rows.
+# held to it there, to what the host requires of the other column, and to the values
+# in the row of its parent. Where neither can be told the write is refused, and never
+# reaches other rows.
 my $E   = 'Selecto::Expression';
 my $yes = JSON::PP::true;
 
@@ -58,10 +59,11 @@ sub allowed {
     }
     my ($only) = keys %declared;
 
-    # The child has the root's column, but declares the other.
+    # The child has the root's column, but declares the other: it is held on both.
     if ( defined($engine) && !defined $child->[1] ) {
-        return undef if $sets{$only} && !$root{$only};
-        return { %sets, $engine => [8] };
+        return { %sets, $engine => [8] } if $root{$only};
+        return undef if $sets{$only} && !grep { $_ == 8 } @{ $sets{$only} };
+        return { %sets, $engine => [8], $only => [8] };
     }
     return $sets{$only} ? \%sets : undef if $root{$only};
     return undef if $sets{$only} && !grep { $_ == 8 } @{ $sets{$only} };
@@ -174,6 +176,14 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                         $sets = undef if @$root == 2 && ( $column // '' ) ne $root->[1];
                         my $refused = !$sets || @$root == 2 && @$child == 1;
                         $sets = { %$sets, $column => \@values } if $refused && $sets && $limit;
+
+                        # A child has the tenant and the site of its parent's row, by
+                        # name, also where it declares only one of them.
+                        if ( $sets && !$deep ) {
+                            my %row = ( t => 8, s => $root_name =~ /\As/ ? 8 : 5 );
+                            my %own = map { ( $_ => 1 ) } grep { defined } @$child;
+                            $sets = { %$sets, map { ( $_ => [ $row{$_} ] ) } grep { @$root == 2 || $own{$_} || @$child == 1 || !defined $child->[0] } @$root };
+                        }
                         my %held;
                         for my $id (@IDS) {
                             my %row = ( t => $ROWS{$id}[0], s => $ROWS{$id}[1] );
@@ -299,10 +309,12 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                 ) );
             } );
             my @sites = $filters ? map { ref($_) ? @$_ : $_ } $filters->[0][2] : ();
+
+            # The root's row has site 5, so its lines are of that site.
             my $name  = 'an empty owned set of lines with ' . ( @sites ? 'site ' . join( ' or ', @sites ) : 'any site' );
             is( $code, $filters ? 'done' : 'missing_tenant_scope', $name );
             is( join( ' ', @{ $dbh->selectcol_arrayref('SELECT id FROM gctt_lines ORDER BY id') } ),
-                join( ' ', grep { my $row = $ROWS{$_}; !grep { $_ == $row->[1] } @sites } @IDS ), "$name: the rows that are left" );
+                join( ' ', grep { my $row = $ROWS{$_}; !grep { $_ == 5 && $_ == $row->[1] } @sites } @IDS ), "$name: the rows that are left" );
         }
         $drop->();
         $dbh->disconnect;

@@ -221,3 +221,29 @@ my $external = Selecto->adapter(postgresql => (
 
 [Connections, streams and interruption](ownership.md) covers
 `$engine->transaction`, stream cleanup and which side owns the handle.
+
+## A server that does not answer
+
+A connection can be gone without an error, for example behind a firewall that
+forgot it. The driver then waits without limit, and Selecto sets none for it. Set
+one when you connect:
+
+```perl
+DBI->connect('dbi:Pg:dbname=app;host=db'
+    . ';keepalives_idle=10;keepalives_interval=5;tcp_user_timeout=30000', ...);
+DBI->connect('dbi:MariaDB:database=app;host=db', $user, $password,
+    {RaiseError => 1, mariadb_read_timeout => 60});
+```
+
+- **PostgreSQL** (`DBD::Pg`): on Linux these settings end the wait for a server that
+  is gone after 30 seconds. `tcp_user_timeout` alone does not end the wait for a query
+  that the server had received, and the keepalives alone do not end the wait for one
+  that it had not. A slow query goes on. A server that is alive but never answers is
+  not found.
+- **MySQL and MariaDB** (`DBD::MariaDB`): `mariadb_read_timeout` ends every wait
+  after that many seconds, also the wait for a slow query. Choose more than your
+  slowest statement takes.
+
+A read then fails with `query_error`. A write whose `COMMIT` got no answer fails with
+`transaction_outcome_unknown`, as above. A time limit of a statement, such as
+`begin_query_budget`, does not help here: the server applies it.

@@ -357,11 +357,13 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
         $refused->( "a limit with another column, $_", $mixed{$_}, 't', ['t'] ) for sort keys %mixed;
         my %describes = ( 'no limit' => [$domain], $ways->( $domain, $E->gt( 'total', 5 ) ) );
         for my $way ( sort keys %describes ) {
+            my $name = "no tenant named, $way";
             fill( $dbh, 't' );
-            is( $write->( $describes{$way}, [ $reaches{'an update'}->() ] ), 'done', "no tenant named, $way: an update reaches all lines" );
+            is( $write->( $describes{$way}, [ $reaches{'an update'}->() ] ), 'cardinality_mismatch', "$name: an update leaves the line of another tenant than the order's" );
+            is( $write->( $describes{$way}, [ $line_10->() ] ), 'done', "$name: an update reaches the order's own line" );
             next unless %syncs;
-            is( $write->( $describes{$way}, [], $keeps{'an empty sync'}[1] ), 'done', "no tenant named, $way: a sync is done" );
-            is( $dbh->selectrow_array('SELECT COUNT(*) FROM gchl_lines'), 0, "no tenant named, $way: it holds for all lines" );
+            is( $write->( $describes{$way}, [], $keeps{'an empty sync'}[1] ), 'done', "$name: a sync is done" );
+            is_deeply( $dbh->selectcol_arrayref('SELECT id FROM gchl_lines'), [11], "$name: it leaves the other tenant's line" );
         }
 
         # Two orders in one graph, each limited by its own command.
@@ -459,19 +461,30 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
         $refused->( "children with a scope, $_", $unbound{$_}, 't', ['t'] ) for sort keys %unbound;
 
         # A child with the root's column and a tenant of its own name is limited
-        # on the root's column, as under the engine's tenant. Only that one is
-        # compared here, so the other holds another value.
+        # on both, so a line whose own tenant is another one is not reached.
         create( $dbh, qw(org org site) );
         my $both = orders( 'org', 'org', 'site', qw(org site) );
-        my %both = ( 'the engine' => [ $both, undef, 8 ], $ways->( $both, $E->eq( 'org', 8 ) ) );
+        my $listed = sub {
+            my %way = $ways->( $_[0], $E->in( 'org', [ 8, 9 ] ) );
+            return map { ( "$_, a list" => $way{$_} ) } keys %way;
+        };
+        my %both = ( 'the engine' => [ $both, undef, 8 ], $ways->( $both, $E->eq( 'org', 8 ) ), $listed->($both) );
         for my $way ( sort keys %both ) {
             fill( $dbh, qw(org site) );
-            $dbh->do('UPDATE gchl_lines SET site = 3');
             is( $write->( $both{$way}, [ $line_10->() ] ), 'done', "both columns, $way: its own line is updated" );
             is( $write->( $both{$way}, [ $reaches{'an update'}->() ] ), 'cardinality_mismatch', "both columns, $way: another tenant's is not" );
-            next unless %syncs;
-            is( $write->( $both{$way}, [], $keeps{'an empty sync'}[1] ), 'done', "both columns, $way: a sync is done" );
-            is_deeply( $dbh->selectcol_arrayref('SELECT id FROM gchl_lines ORDER BY id'), [11], "both columns, $way: it follows the root's column" );
+            for my $column (qw(org site)) {
+                fill( $dbh, qw(org site) );
+                $dbh->do("UPDATE gchl_lines SET $column = 3");
+                my $stored = $dbh->selectall_arrayref('SELECT * FROM gchl_lines ORDER BY id');
+                my $label  = "both columns, $way, $column of another tenant";
+                is( $write->( $both{$way}, [ $line_10->() ] ), 'cardinality_mismatch', "$label: not updated" );
+                is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'delete', {}, 10 ) ) ] ), 'cardinality_mismatch', "$label: not deleted" );
+                my %new = ( id => 20, sku => 'new', org => 8, site => 8, $column => 3 );
+                is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'insert', \%new ) ) ] ), 'tenant_mismatch', "$label: not inserted" );
+                is( $write->( $both{$way}, [], $keeps{'an empty sync'}[1] ), 'done', "$label: a sync is done" ) if %syncs;
+                is_deeply( $dbh->selectall_arrayref('SELECT * FROM gchl_lines ORDER BY id'), $stored, "$label: the lines are as before" );
+            }
         }
 
         # Root and child pin a second column with writes.scope.tenant. A limit of
