@@ -13,8 +13,13 @@ Revision history for Selecto
     - Security, BREAKING: an update of only the field that chooses between two
       parents, such as parent_type, is refused with invalid_domain if the domain
       does not say which tenant one of the two tables has, or if one association has
-      no conditions and no foreign key is declared. A note could take another
-      tenant's vendor as its parent.
+      no conditions. A note could take another tenant's vendor as its parent.
+    - Security, BREAKING: a write that gives such a key, where it is a declared foreign
+      key, has to leave a row that one of the associations finds in the tenant, or it
+      is cardinality_mismatch. Only the table of the foreign key was asked, and a note
+      could name another tenant's vendor. An association with only a where that takes
+      the key to another table refuses the write with invalid_domain, as one without
+      any did. See "A parent that another field chooses" in docs/migration.md.
     - Security, BREAKING: an undeclared reference of a row that has a tenant column is
       refused for every host, also one that gives no tenant.
     - Security, BREAKING: a row of a relationship whose own domain has two tenant

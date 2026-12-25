@@ -3883,14 +3883,18 @@ sub _contract_references {
 # to different tables, as with a note that belongs to a customer or to a vendor
 # by its type, each with the to-one associations between it and the primary key
 # of their target. A key that leads to one table is no choice, whatever its
-# conditions, and a where reads no field of the row.
+# conditions, and a where reads no field of the row. The table of a declared foreign
+# key counts too.
 sub _with_parent_choices {
     my ($references) = @_;
     my @associations = @{ $references->{associations} };
     my %chosen =
       map  { ( $_->{owner_key} => 1 ) }
-      grep { defined( $_->{owner_key} ) && @{ $_->{conditions} // [] } }
-      @associations;
+      grep {
+        defined( $_->{owner_key} )
+          && ( @{ $_->{conditions} // [] }
+            || _foreign_key_target( $references, $_->{owner_key} ) )
+      } @associations;
     my @choices;
     for my $field ( sort keys %chosen ) {
         my @parents = grep {
@@ -3906,8 +3910,15 @@ sub _with_parent_choices {
               )
         } @associations;
         my %tables = map { ( $_->{table} => 1 ) } @parents;
+        my $target = _foreign_key_target( $references, $field );
+        $tables{ $target->{relation} } = 1
+          if $target
+          && !grep {
+            Selecto::Identifier::same_table( $_, $target->{relation} )
+          } keys %tables;
         push @choices, { field => $field, parents => \@parents }
-          if keys(%tables) > 1 && grep { @{ $_->{conditions} // [] } } @parents;
+          if @parents && keys(%tables) > 1
+          && ( $target || grep { @{ $_->{conditions} // [] } } @parents );
     }
     $references->{parent_choices} = \@choices;
     return $references;
@@ -4393,8 +4404,11 @@ sub _agreed_type {
 #    needs a row of any of the tables that has the stored key and fits. A key of
 #    NULL names no parent, and a primary key that the tables share may be the key
 #    of no other row.
-# One that gives the key is held to the guards above. A write that gives no field of
-# the conditions is not checked. A value that is not known before the write (left out
+#  - A write of the row alone that gives a declared foreign key needs such a row too,
+#    with the key that it gives. The guards above ask for a row of the key's own
+#    table only, and the conditions may take the same value to another one.
+# Any other key that is given is held to the guards above. A write that gives neither
+# such a key nor a field of the conditions is not checked. A value that is not known before the write (left out
 # of a new row, or an expression) leaves its condition out.
 #
 # "parents" lists the associations: any one is enough. Each of their conditions says
@@ -4426,23 +4440,28 @@ sub _parent_choice_guards {
         my @read =
           map { $_->{left} } map { @{ $_->{conditions} // [] } } @parents;
         my $add = sub {
-            my ( $stored, $given, @flags ) = @_;
-            return unless grep { $given->{$_} } @read;
+            my ( $stored, $given, %flags ) = @_;
+            return unless $flags{new_key} || grep { $given->{$_} } @read;
 
             # A row that an association without conditions finds says nothing of the
             # others: which table the new values name is not known, as for a new key.
             my $own_key = $field eq ( $references->{primary_key} // '' );
-            _assert_reference_agreement( $references, $field,
-                %{ $scoped // {} } )
-              if !$source
-              && !$own_key
-              && ( grep { !@{ $_->{conditions} // [] } } @parents )
-              && ( $scoped
-                || grep { $_->[0] eq 'tenant' && $bounded->( $_->[1] ) }
-                map { _association_tenancy( $references, $_ ) } @parents );
-            push @guards, {
+            if (   !$source
+                && !$own_key
+                && ( grep { !@{ $_->{conditions} // [] } } @parents )
+                && ( $scoped
+                    || grep { $_->[0] eq 'tenant' && $bounded->( $_->[1] ) }
+                    map { _parent_tenancy( $references, $field, $_ ) } @parents ) )
+            {
+                _assert_reference_agreement( $references, $field,
+                    %{ $scoped // {} } );
+                _refuse_unconditional_parent( $references, $field, \@parents,
+                    %{ $scoped // {} } );
+            }
+            return unless grep { @{ $_->{conditions} // [] } } @parents;
+            my $guard = {
                 field   => $field,
-                @flags,
+                %flags,
                 parents => [
                     map {
                         _parent_of_choice( $references, $field, $_, $stored,
@@ -4454,28 +4473,101 @@ sub _parent_choice_guards {
                 ? ( may_be_absent => 1 )
                 : (),
             };
+
+            # Without a known value of its conditions an association would take any
+            # row that has the key.
+            return if $flags{new_key} && grep {
+                my @conditions = @{ $_->{conditions} // [] };
+                @conditions && !grep {
+                    $given->{ $_->{left} } || $stored && $stored->{ $_->{left} }
+                } @conditions
+            } @parents;
+            push @guards, $guard;
         };
+
+        # A declared foreign key to which the write gives a value of its own. NULL
+        # names no parent.
+        my $new_key =
+             !$source
+          && $known{$field}
+          && $field ne ( $references->{primary_key} // '' )
+          && exists( ( $references->{foreign_keys} // {} )->{$field} )
+          && !_null_value( $assignments->{$field} );
         if ( $operation ne 'update' ) {
             my %given = ( %known, map { ( $_ => 1 ) } keys %$below );
-            $add->( undef, \%given ) if $source;
+            $add->( undef, \%given, $new_key ? ( new_key => 1 ) : () )
+              if $source || $new_key;
             next if $operation eq 'insert';
             my %updated = map { ( $_ => 1 ) } grep { !ref }
               @{ $command->metadata->{upsert_update_fields} // [] };
             $add->(
                 { map { ( $_ => 1 ) } grep { !$updated{$_} } @read, @own },
                 { map { ( $_ => 1 ) } grep { $updated{$_} } keys %known },
-                conflict => 1
-            ) unless $updated{$field};
+                conflict => 1,
+                $new_key && $updated{$field} ? ( new_key => 1 ) : ()
+            ) if $new_key || !$updated{$field};
         }
-        elsif ( !exists $assignments->{$field} ) {
+        elsif ( $new_key || !exists $assignments->{$field} ) {
             $add->(
                 { map { ( $_ => 1 ) } grep { !exists $assignments->{$_} } @read,
                     @own },
-                \%known
+                \%known,
+                $new_key ? ( new_key => 1 ) : ()
             );
         }
     }
     return @guards;
+}
+
+# Where the schema of an association says nothing, the declared foreign key to the same
+# table says which tenant that has, or that all tenants share it.
+sub _parent_tenancy {
+    my ( $references, $field, $association ) = @_;
+    my $tenancy = _association_tenancy( $references, $association );
+    my $target  = _foreign_key_target( $references, $field );
+    return $tenancy
+      unless $tenancy->[0] eq 'undeclared'
+      && $target
+      && Selecto::Identifier::same_table( $association->{table}, $target->{relation} );
+    my $declared = _declared_tenancy( $references, $target );
+    return
+        $declared->[0] eq 'tenant' ? [ @$declared, _paired_root( $references, $declared->[1] ) ]
+      : $declared->[0] eq 'shared' ? $declared
+      :                              $tenancy;
+}
+
+# What a declared foreign key references, when it names a table.
+sub _foreign_key_target {
+    my ( $references, $field ) = @_;
+    my $spec   = ( $references->{foreign_keys} // {} )->{$field};
+    my $target = ref($spec) eq 'HASH' ? $spec->{references} : undef;
+    return ref($target) eq 'HASH'
+      && defined( $target->{relation} )
+      && !ref( $target->{relation} ) ? $target : undef;
+}
+
+# An association without conditions takes every row that has the key, so beside one
+# with conditions that leads to another table it says nothing of the row's parent.
+# The key's own declaration does not say either which table a row means.
+sub _refuse_unconditional_parent {
+    my ( $references, $field, $parents, %details ) = @_;
+    my $target = _foreign_key_target( $references, $field );
+    my %tables = map { ( $_ => 1 ) } $target ? "$target->{relation}" : (),
+      grep { !$target || !Selecto::Identifier::same_table( $_, $target->{relation} ) }
+      map  { $_->{table} } @$parents;
+    return if keys(%tables) < 2;
+    Selecto::Error->throw(
+        'invalid_domain',
+        'a reference with conditions names several relations; declare conditions for each association',
+        {
+            code       => 'foreign_key_tenant_scope_undeclared',
+            field      => $field,
+            reason     => 'different_relations',
+            relation   => $references->{table},
+            referenced => [ sort keys %tables ],
+            %details
+        }
+    );
 }
 
 # One association of such a guard: its table and key, the tenants of the row, and
@@ -4487,7 +4579,7 @@ sub _parent_of_choice {
     my $candidate = {
         field       => $field,
         relation    => $association->{table},
-        tenancy     => _association_tenancy( $references, $association ),
+        tenancy     => _parent_tenancy( $references, $field, $association ),
         association => $association,
     };
     my ( $kind, $tenant_field, $root ) = @{ $candidate->{tenancy} };

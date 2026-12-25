@@ -255,13 +255,14 @@ for my $backend (@backends) {
         }
 
         for my $operation (qw(insert update graph)) {
-            is $attempt->( $operation, $_, %several, tenancy => 0, fk => { tenant_field => JSON::PP::false } ), 'ok',
-              "$operation: declared shared, $_ is stored unchecked" for 60, 70, 90;
             is $attempt->( $operation, $_, %several, fk => { tenant_field => JSON::PP::false } ), 'foreign_key_tenant_field_conflict',
               "$operation: declared shared beside its tenant column, $_ is refused" for 60, 70, 90;
-            my %declared = ( %several, fk => { tenant_field => 'tenant_id' } );
-            is $attempt->( $operation, 70, %declared ), 'ok', "$operation: declared as a customer, this tenant's is accepted";
-            is $attempt->( $operation, $_, %declared ), 'cardinality_mismatch', "$operation: and $_ is refused" for 60, 90;
+
+            # A where of the targets does not say which of them a row names, and the
+            # foreign key asks for a row of its own table only.
+            is $attempt->( $operation, $_, %several, fk => { tenant_field => 'tenant_id' } ), 'foreign_key_tenant_scope_undeclared',
+              "$operation: with a declared foreign key, $_ is refused"
+              for 60, 70, 90;
         }
         is $attempt->( 'nested', 60, %several, fk => { tenant_field => JSON::PP::false } ), 'foreign_key_tenant_scope_undeclared',
           'a nested insert does not take a shared declaration';

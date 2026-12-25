@@ -14,6 +14,10 @@ plan skip_all => 'no database driver is installed' unless @backends;
 # What a database refuses for another reason, before any reference is checked.
 sub unavailable {
     my ( $test, $case, $way ) = @_;
+
+    # A key that its declaration and an association without conditions take to two tables
+    # refuses the domain in every write.
+    return 'invalid_domain' if $case->{id} eq 'd-fk-vendor-plain-23-body';
     return undef if $test->{kind} =~ /\A(?:sqlite|postgresql)\z/;
     return 'write_capability_missing' if $way eq 'sync';
     return 'required_data_rule_pending' if $way =~ /\Anested/ && $test->{kind} ne 'duckdb';

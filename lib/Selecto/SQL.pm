@@ -8265,7 +8265,9 @@ sub _compile_parent_choice {
       $self->_sql_name( Selecto::Identifier::checked( $command->relation ) );
     if ( $command->operation eq 'update' ) {
         return $self->_parent_choice_sql( $command, $guard, $table,
-            "$table." . $self->_sql_name( $guard->{field} ), $params );
+            $guard->{new_key}
+            ? undef
+            : "$table." . $self->_sql_name( $guard->{field} ), $params );
     }
     return $self->_parent_choice_sql( $command, $guard, $table, undef,
         $params );
@@ -8276,7 +8278,8 @@ sub _compile_conflict_guards {
     my ( $self, $command, $row, $params ) = @_;
     my @sql = map {
         $self->_parent_choice_sql( $command, $_, $row,
-            "$row." . $self->_sql_name( $_->{field} ), $params )
+            $_->{new_key} ? undef : "$row." . $self->_sql_name( $_->{field} ),
+            $params )
       }
       grep { ref($_) eq 'HASH' && $_->{conflict} }
       @{ $command->foreign_key_guards };
@@ -8285,7 +8288,8 @@ sub _compile_conflict_guards {
 
 # True when one of the associations has a row with the key that meets its conditions,
 # as a read joins the two rows, with the values that the write assigns. $row names
-# the stored row and $stored_key its key, undef where the write assigns the key.
+# the stored row and $stored_key its key, undef where the write assigns the key
+# (new_key in the guard).
 # With $assigned an assigned value is the SQL that it gives for the field, as in a
 # MERGE, whose rows are a table. The result is never NULL.
 sub _parent_choice_sql {
@@ -9226,6 +9230,7 @@ sub _check_written_parents {
     my @fits = map {
         my $guard = {
             %$_,
+            new_key => 0,
             parents => [
                 map {
                     { %$_, conditions => [ map { { %$_, from => 'stored' } } @{ $_->{conditions} } ] }

@@ -227,6 +227,7 @@ sub alone {
         expected_count => $exact ? 1 : undef,
         ( $write->{op} eq 'update'
             ? ( predicate => @ids == 1 ? Selecto::Expression->eq( id => $ids[0] ) : Selecto::Expression->in( id => \@ids ) )
+            : $write->{op} eq 'insert' ? ()
             : ( metadata => { conflict_target => $write->{conflict}, upsert_update_fields => $write->{update_fields} } ) ),
     ) );
 }

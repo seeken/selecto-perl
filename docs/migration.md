@@ -1412,10 +1412,23 @@ vendor 3 exist, vendor 1 does not, and note 10 belongs to customer 1:
 | update of another field of a note that does not fit | stored | stored |
 | update of `parent_type` with an expression | stored | stored, not checked |
 | an update of `parent_type` where the domain does not say which tenant the customers or the vendors have | stored | `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
-| the same where one association has no conditions and `parent_id` has no declared foreign key | stored | the same |
+| the same where one association has no conditions | stored | the same |
+
+`parent_id` may have a declared foreign key, to the customers. Customer 5 is the tenant's own and
+vendor 5 another tenant's; note 23 is of the type `vendor`:
+
+| Write of a declared foreign key | Before | Now |
+| --- | --- | --- |
+| note 23 gets `parent_id` 5, alone or with its type; also as a new note or by an upsert | stored | `cardinality_mismatch` |
+| the same with a vendor of the tenant whose number a customer of the tenant has too | stored | stored |
+| the same with a vendor whose number no customer has | `cardinality_mismatch` | the same |
+| a new note with a `parent_id` and no `parent_type`, which the database may fill | stored | stored, not checked |
+| the domain has an association to the vendors only, and the note is of the type `customer` | stored | `cardinality_mismatch`: declare the one to the customers |
+| an association to another table has no conditions, only a `where` for example, or the domain does not say which tenant a table has | stored | `invalid_domain`, `foreign_key_tenant_scope_undeclared` |
 
 To move a note to another kind of parent, write `parent_id` and `parent_type` together. That
-needs a declared foreign key for `parent_id` where the tables have tenants, as before.
+needs a declared foreign key for `parent_id` where the tables have tenants, as before. The
+foreign key asks for a row of its own table, so the new number has to be in both tables.
 
 Where a parent may be a row of the same table, an update that changes notes together with
 their parents is checked against the notes as it leaves them. Such an update cannot change

@@ -592,7 +592,9 @@ sub compile_run {
             my @sql    = map {
                 $adapter->_parent_choice_sql(
                     $prepared_nodes->[ $choice->{row} ]{command},
-                    $_, $row, "$row." . $adapter->_sql_name( $_->{field} ),
+                    $_, $row,
+                    ( $_->{new_key} ? 'source.' : "$row." )
+                      . $adapter->_sql_name( $_->{field} ),
                     \@params, sub { 'source.' . $adapter->_sql_name( $_[0] ) } );
             } @{ $choice->{guards} };
             $any = 1 if @sql;
