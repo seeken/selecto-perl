@@ -1,6 +1,7 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Domain checks accept database_schema at the top level.
     - Security, BREAKING: limits that a domain declares and that a write did not
       read now hold, or the write is refused. Reads and loading are as before.
       writes.operations.<op>.fields: any granted field was stored; one that the

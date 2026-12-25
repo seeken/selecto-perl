@@ -21,6 +21,23 @@ sub document {
         joins   => {}
     };
 }
+subtest 'database_schema belongs on the domain only' => sub {
+    my $doc = document();
+    $doc->{database_schema} = 'warehouse';
+    my $check = Selecto::Domain->check($doc);
+    is_deeply $check->{errors}, [], 'domain accepts the schema';
+    is_deeply $check->{warnings}, [], 'no warning';
+    $doc->{source}{database_schema} = 'warehouse';
+    is_deeply [ map { [ $_->{code}, $_->{pointer} ] }
+          @{ Selecto::Domain->check($doc)->{errors} } ],
+      [ [ 'unknown_domain_key', '/source/database_schema' ] ], 'source refuses the key';
+    delete $doc->{source}{database_schema};
+    my $parent = document();
+    $parent->{writes}{relationships}{items}{domain} = $doc;
+    is_deeply [ map { $_->{pointer} } @{ Selecto::Domain->check($parent)->{errors} } ],
+      ['/writes/relationships/items/domain/database_schema'], 'child cannot change the schema';
+};
+
 my $good   = document();
 my $result = Selecto::Domain->check($good);
 ok $result->{valid}, 'canonical domain valid';

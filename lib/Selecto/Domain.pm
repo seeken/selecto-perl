@@ -54,7 +54,7 @@ use Selecto::PathAliases      ();
 
 our $DERIVED_TENANT_FAMILY;
 
-my %TOP_LEVEL = map { $_ => 1 } qw(
+my %DOMAIN_KEYS = map { $_ => 1 } qw(
   schema_version domain_version domain_fingerprint name source schemas joins associations
   default_selected required_selected required_order_by required_group_by required_filters
   filters functions query_members published_views detail_actions capabilities
@@ -63,6 +63,7 @@ my %TOP_LEVEL = map { $_ => 1 } qw(
   query_library ratio_measures co_domains domain_dependencies operations experiences rules tenant_required require_tenant
   domain_data events json_schemas synonyms path_aliases
 );
+my %TOP_LEVEL = ( %DOMAIN_KEYS, database_schema => 1 );
 my %SIMPLE_SOURCE = map { $_ => 1 } qw(table fields fts5_index);
 my $HIDDEN_FIELDS =
   ': hidden_fields is not supported, list the fields in redact_fields';
@@ -130,7 +131,7 @@ my %EDITOR_COLLECTION_FIELD = map { $_ => 1 } qw(field label);
 # Copies: callers cannot change the parser's admission tables.
 sub contract_keys {
     return {
-        top_level   => [ sort keys %TOP_LEVEL ],
+        top_level   => [ sort keys %DOMAIN_KEYS ],
         source      => [ sort keys %ROOT_SOURCE ],
         relation    => [ sort keys %RELATION ],
         association => [ sort keys %ASSOCIATION ],
@@ -794,7 +795,7 @@ sub _parse {
         Selecto::ConfiguredDomain->admit_library( $raw->{query_library} );
     }
     _reject_unknown( $strict ? $raw : _hidden_fields($raw),
-        \%TOP_LEVEL, 'domain' );
+        $options{_nested} ? \%DOMAIN_KEYS : \%TOP_LEVEL, 'domain' );
 
     # Relation source_kind/readonly and event payload schemas are checked in
     # every mode, exactly as validate_schema checks them.

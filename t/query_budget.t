@@ -6,6 +6,7 @@ use lib 't/lib';
 use TestPostgreSQL ();
 use Scalar::Util qw(blessed);
 use Selecto;
+use Selecto::QueryBudget ();
 use Selecto::Statement;
 
 subtest 'SQLite enforces execution time and restores host settings' => sub {
@@ -55,12 +56,18 @@ subtest 'PostgreSQL server timeout bounds blocking execution' => sub {
     is(($dbh->selectrow_array(q{SHOW statement_timeout}))[0], '5ms', 'stricter host deadline is preserved');
     $guard->close;
     $dbh->do(q{SET statement_timeout=0});
-    $guard=$adapter->begin_query_budget(timeout_ms=>150);
-    $dbh->do('SELECT pg_sleep(0.10)');
+    # Advance the wall clock between statements. PostgreSQL still times out
+    # the blocking statement, even if the test process was slow to resume.
+    no warnings 'redefine';
+    my $now = 0;
+    local *Selecto::QueryBudget::_now = sub { $now };
+    $guard=$adapter->begin_query_budget(timeout_ms=>1000);
+    $dbh->do('SELECT 1');
+    $now += 0.75;
     $guard->check;
     my ($remaining)=$dbh->selectrow_array(q{SELECT setting::bigint FROM pg_settings WHERE name='statement_timeout'});
-    cmp_ok $remaining,'<',100,'later operations get remaining wall budget';
-    $ok=eval{$dbh->do('SELECT pg_sleep(0.10)');1};
+    is $remaining,250,'later operations get remaining wall budget';
+    $ok=eval{$dbh->do('SELECT pg_sleep(0.50)');1};
     ok !$ok,'second blocking operation cannot restart the original budget';
     $guard->close;
 
@@ -73,7 +80,7 @@ subtest 'PostgreSQL server timeout bounds blocking execution' => sub {
     my $stream=$adapter->stream_query(Selecto::Statement->new(sql=>'SELECT n FROM generate_series(1,6) n',params=>[],
         columns=>['n'],adapter_name=>'postgresql'),bounded=>1,fetch_size=>3);
     is_deeply $stream->next,[1],'first row of the first batch';
-    select undef,undef,undef,0.05;
+    $now += 0.25;
     ok $guard->check(defer_rearm=>1),'deferred check passes the wall deadline';
     is $timeout->(),$armed,'deferred check leaves the server timeout untouched';
     $stream->next for 1..2;
@@ -88,7 +95,7 @@ subtest 'PostgreSQL server timeout bounds blocking execution' => sub {
         columns=>['n'],adapter_name=>'postgresql'),bounded=>1,fetch_size=>2);
     $stream->next;
     $guard->check(defer_rearm=>1);
-    select undef,undef,undef,0.08;
+    $now += 0.08;
     $stream->next;
     $ok=eval{$stream->next;1};
     is $ok ? 'ok' : $@->code,'query_budget_exceeded','an expired deadline stops the next FETCH';
