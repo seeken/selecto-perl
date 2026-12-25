@@ -58,6 +58,11 @@ writes => {operations => {
 }},
 ```
 
+`require_filter => 1` on `update` or `delete` asks the caller for a filter. The
+tenant, the domain's `required_filters` and a scope that the host adds limit the
+write, but do not count as that filter: without one the write is refused with
+`missing_predicate`. It holds for host code too.
+
 Where the operation lists `fields`, a request may assign only those
 (`write_field_not_writable`).
 

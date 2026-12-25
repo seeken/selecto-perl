@@ -302,6 +302,7 @@ t/redact_field_paths.t
 t/reference_host_limits.t
 t/reference_limits_guarded.t
 t/reference_tenant_agreement.t
+t/require_filter_caller.t
 t/required_filter_exactness_live.t
 t/required_predicate_depth.t
 t/required_predicate_write_guard.t

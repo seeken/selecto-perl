@@ -9,6 +9,10 @@ Revision history for Selecto
       Host code and columns without these settings are as before. The Explorer
       refuses a column with selectable: false with invalid_field, no longer
       invalid_query. See "Limits of a column" in docs/http-api.md.
+    - BREAKING: require_filter asks for a filter from the caller. The tenant, the
+      domain's required filters and a scope of the host no longer satisfy it: the
+      update or delete is refused with missing_predicate. See "require_filter
+      asks the caller" in docs/migration.md.
     - Domain checks accept database_schema at the top level.
     - Security, BREAKING: limits that a domain declares and that a write did not
       read now hold, or the write is refused. Reads and loading are as before.

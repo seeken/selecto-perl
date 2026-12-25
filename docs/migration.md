@@ -776,6 +776,20 @@ the settings, and host code, are as before. Also:
 
 See [Limits of a column](http-api.md#limits-of-a-column).
 
+## `require_filter` asks the caller
+
+Breaking in 0.6.0. An update or delete with `require_filter: true` passed without a filter if there was
+a tenant, a required filter of the domain or a scope of the host, and changed every row within them:
+
+```perl
+$engine->execute_write(Selecto::Write::Command->new(
+    operation => 'delete', relation => 'orders', assignments => {}));
+# before: every order of the tenant is deleted;  after: missing_predicate
+```
+
+Add a filter to the command or to the query that guards it. If a write of all rows is meant, leave
+`require_filter` out of the domain. The cleanup of an owned set is as before.
+
 ## Writes under a limit that names no tenant
 
 Breaking in 0.6.0, for a domain with a `tenant_field` (or a

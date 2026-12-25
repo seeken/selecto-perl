@@ -1056,6 +1056,10 @@ sub _compile_flat {
         },
         $fields,
         bound_fields => $GRAPH_BOUND_FIELDS // [],
+
+        # The command's filter holds the host's conditions as well by now.
+        filtered => scalar( @{ $state->{filters} // [] } )
+          || defined($caller_predicate) || 0,
         trusted_field =>
           [ $tenant_field, keys %{ $contract->{host_bound_fields} } ]
     );

@@ -1962,13 +1962,16 @@ sub _govern_owned_sets {
             ),
             $limits ? _stored_limits( $limits, owned_set => $set->{relationship} ) : undef
         );
-        my $cleanup = $child_engine->governed_write(
+        # The parent row and the kept rows choose what is deleted, so the
+        # child's require_filter is met.
+        my $cleanup = $child_engine->_governed_write(
             Selecto::Write::Command->new(
                 operation       => 'delete',
                 relation        => $child->table,
                 expected_count  => undef,
                 scope_predicate => $ownership_scope
-            )
+            ),
+            _filtered => 1
         );
         ($cleanup) =
           $self->_confine_child_tenants( $cleanup,
@@ -2237,7 +2240,7 @@ sub governed_write {
       if $SIG{__DIE__};
     my ($self, $command, %details) = @_;
     Selecto::Error->throw('invalid_write', 'graph governance is derived from a graph')
-        if grep { exists $details{$_} } qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results _graph_node);
+        if grep { exists $details{$_} } qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results _graph_node _filtered);
     return $self->_governed_write($command, %details);
 }
 
@@ -2262,6 +2265,7 @@ sub _refuse_readonly_source {
 sub _governed_write {
     my ( $self, $command, %details ) = @_;
     my $graph_node = delete $details{_graph_node};
+    my $filtered   = delete $details{_filtered};
     $details{graph_node} = $graph_node->{id} if $graph_node;
     $self->assert_domain_identity;
     $self->_ensure_write_context;
@@ -2353,6 +2357,7 @@ sub _governed_write {
         $writes,
         _returning_fields( $self->{domain} ),
         trusted_field => $trusted,
+        filtered       => $filtered,
         reference_only => $graph_node && $graph_node->{reference_only}
     );
     $self->_validate_write_command( $command, trusted_field => $trusted,

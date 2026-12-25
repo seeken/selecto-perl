@@ -288,6 +288,10 @@ sub _apply {
     # still apply to children whose operation grant comes from their edge.
     $spec = {} unless ref($spec) eq 'HASH';
     my $metadata = $command->metadata;
+
+    # Asked before a write-once guard joins the command's own filter.
+    my $filtered = _true( $spec->{require_filter} )
+      && ( $options{filtered} // _caller_filtered($command) );
     if (   exists( $spec->{expected_cardinality} )
         || exists( $metadata->{expected_cardinality} ) )
     {
@@ -420,12 +424,25 @@ sub _apply {
         && ( $operation eq 'update' || $operation eq 'delete' ) )
     {
         _fail( 'missing_predicate',
-            'write operation requires a governed filter' )
-          unless defined( $command->predicate )
-          || defined( $command->scope_predicate )
-          || defined( $command->query_enforcement );
+            'write operation requires a filter from the caller' )
+          unless $filtered;
     }
     return $command->with_metadata($metadata);
+}
+
+# Whether the caller chose the rows: with a filter of the command, or with one
+# of the query that guards it. The tenant, the scope and the domain's required
+# filters are the host's and do not count.
+sub _caller_filtered {
+    my ($command) = @_;
+    return 1 if Selecto::QueryEnforcement::_conjuncts( $command->predicate );
+    my $guard = $command->query_enforcement // return 0;
+    my %host =
+      map { ( Selecto::QueryEnforcement::predicate_fingerprint_value($_) => 1 ) }
+      map { Selecto::QueryEnforcement::_conjuncts($_) } @{ $guard->{required} };
+    return scalar grep {
+        !$host{ Selecto::QueryEnforcement::predicate_fingerprint_value($_) }
+    } Selecto::QueryEnforcement::_conjuncts( $guard->{query_predicate} );
 }
 
 # The fields the engine assigns from trusted scope: one name or a list.
