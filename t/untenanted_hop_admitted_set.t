@@ -152,8 +152,10 @@ for my $backend (@backends) {
             'and still reads the shared hop itself');
 
         my $open = $engine->();
-        is_deeply($paths{'join path'}->($open), ['note eight', 'note nine', 'note seven'],
-            'a root with no boundary still reads every tenant');
+        # Without a limit each customer has the notes of its own tenant.
+        is_deeply([sort { $a->[0] <=> $b->[0] } @{$open->all($open->query->select('id', 'bin.notes.body'))->{rows}}],
+            [[1, 'note seven'], [2, 'note eight'], [3, 'note nine']],
+            'a root with no boundary reads every tenant, each with its own notes');
 
         $dbh->do("DROP TABLE $t{$_}") for sort keys %t;
     };

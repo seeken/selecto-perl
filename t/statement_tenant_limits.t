@@ -13,9 +13,9 @@ use Selecto::Query      ();
 
 # One tenant rule for a whole statement. Where the host limits any query in it
 # to a tenant, every other query in it that reads a tenant relation must be
-# limited to that tenant itself: beside it, below it or in another operand. Only
-# the outermost root is not held to what it nests. Nothing takes a tenant over
-# from another part.
+# limited to that tenant itself: beside it, below it or in another operand. And
+# where nothing says that two of them have one tenant, their rows never stand
+# beside each other. Nothing takes a tenant over from another part.
 my $E = 'Selecto::Expression';
 my $Q = 'Selecto::Query';
 
@@ -99,18 +99,18 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
                     is $read->( $outer->[1], $two->( [],   [10] ) ), $MISSING, "$name: none and tenant 10";
                     is $read->( $outer->[1], $two->( [10], [20] ) ), $MIXED,   "$name: tenants 10 and 20";
                     is $read->( $outer->[1], $two->( [10], [ 10, 20 ] ) ), $MIXED, "$name: tenant 10 and both";
-                    is $read->( $outer->[1], $two->( [10], [10] ) ), '1|a|a 2|b|b 3|-|- 4|-|-', "$name: tenant 10 in each";
-                    is $read->( $outer->[1], $two->( [],   [] ) ),   '1|a|a 2|b|b 3|c|c 4|d|d', "$name: no tenant at all";
+                    is $read->( $outer->[1], $two->( [10], [10] ) ), $outer->[0] eq 'labels' ? '1|a|a 2|b|b 3|-|- 4|-|-' : $MISSING, "$name: tenant 10 in each";
+                    is $read->( $outer->[1], $two->( [],   [] ) ),   $MISSING, "$name: no tenant at all";
                 }
                 is $read->( items(10), $two->( [10], [10] ) ), '1|a|a 2|b|b', "items of tenant 10, $first and $second";
             }
 
             my $one = sub { my ( $query, @tenants ) = @_; return $nest{$first}->( $query, 'a', items(@tenants) ) };
-            is $read->( items(), sub { $one->( $_[0], 10 )->select( 'id', 'a.name' ) } ), '1|a 2|b 3|- 4|-', "$first: one limited body leaves the root open";
-            is $read->( items(), sub { $one->( $_[0], $E->gt( 'tenant_id', 10 ) )->select( 'id', 'a.name' ) } ), '1|- 2|- 3|c 4|d', "$first: also a body limited by a range"
+            is $read->( items(), sub { $one->( $_[0], 10 )->select( 'id', 'a.name' ) } ), $MISSING, "$first: a limited body beside an open root";
+            is $read->( items(), sub { $one->( $_[0], $E->gt( 'tenant_id', 10 ) )->select( 'id', 'a.name' ) } ), $MISSING, "$first: also a body limited by a range"
               if $kind ne 'duckdb';    # it cannot run a range on a tenant field, nested or not
-            is $read->( items(), sub { $nest{$first}->( $one->( $_[0], 10 ), 'b', labels() )->select( 'id', 'a.name', 'b.name' ) } ),
-              '1|a|l1 2|b|l2 3|-|l3 4|-|l4', "$first: a table without a tenant needs none";
+            is $read->( items(10), sub { $nest{$first}->( $one->( $_[0], 10 ), 'b', labels() )->select( 'id', 'a.name', 'b.name' ) } ),
+              '1|a|l1 2|b|l2', "$first: a table without a tenant needs none";
 
             # Two levels down.
             my $deep = sub { my ( $query, $around, @tenants ) = @_;
@@ -133,7 +133,7 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
             is $read->( labels(), sub { $one->( $_[0] )->select('a.name')->union( $operand->( labels(), 10 ) ) } ), $MISSING, "$first in both operands, the first free";
             is $read->( labels(), sub { $one->( $_[0], 10 )->select('a.name')->union( $operand->( labels(), 20 ) ) } ), $MIXED, "$first in both operands, of two tenants";
             is $read->( labels(), sub { $one->( $_[0], 10 )->select('a.name')->union( $plain->( items(10) ) ) } ), '- a b', "$first in the first operand, a second of its tenant";
-            is $read->( items(), sub { $one->( $_[0], 10 )->select('a.name')->union( $plain->( labels() ) ) } ), '- a b l1 l2 l3 l4', "$first: the root of the operand that nests it stays open";
+            is $read->( items(), sub { $one->( $_[0], 10 )->select('a.name')->union( $plain->( labels() ) ) } ), $MISSING, "$first: the root of the operand that nests it is open";
             is $read->( items(), sub { my ( $query, $engine ) = @_; $one->( $query, 10 )->select('a.name')->union( $engine->query->select('name') ) } ), $MISSING, "$first: an operand on the same domain";
             is $read->( items(), sub { my ( $query, $engine ) = @_; $query->select('name')->union( $one->( $engine->query, 10 )->select('a.name') ) } ), $MISSING, "$first: and in the other order";
             is $read->( labels(), sub { $_[0]->select('name')->union( labels(), $Q->new->select('name')->union( $operand->( labels(), 10 ) ) )->union( $plain->( items() ) ) } ),
@@ -151,11 +151,11 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
               if $first ne 'with_recursive_cte';
 
             # A member that the domain declares takes the tenant in force.
-            is $read->( items(), sub { $one->( $_[0], 10 )->with_member('declared')->select( 'id', 'declared.name' ) } ), '1|a 2|b 3|- 4|-', "$first: a declared member";
+            is $read->( items(10), sub { $one->( $_[0], 10 )->with_member('declared')->select( 'id', 'declared.name' ) } ), '1|a 2|b', "$first: a declared member";
 
             # A filter of the caller is no limit.
             is $read->( items(), sub { $nest{$first}->( $nest{$first}->( $_[0], 'a', items(), body()->where( $E->eq( 'tenant_id', 10 ) ) ), 'b', items() )->select( 'id', 'a.name', 'b.name' ) } ),
-              '1|a|a 2|b|b 3|-|c 4|-|d', "$first: a filter on the tenant column binds nothing"
+              $MISSING, "$first: a filter on the tenant column binds nothing"
               if $first ne 'with_recursive_cte';
         }
 
@@ -168,8 +168,8 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
             is $read->( $outer->[1], sub { $nest{with_cte}->( $_[0], 'a', items() )->select('id')->where( $names->(10) ) } ), $MISSING, "$outer->[0]: one beside a free CTE";
             is $read->( $outer->[1], sub { $nest{with_cte}->( $_[0], 'a', items(10) )->select('id')->where( $names->() ) } ), $MISSING, "$outer->[0]: a free one beside a CTE";
         }
-        is $read->( items(), sub { $_[0]->select('id')->where( $names->(10) ) } ), '1 2', 'one quantified subquery leaves the root open' if $quantified;
-        is $read->( items(), sub { $nest{with_cte}->( $_[0], 'a', items(10) )->select( 'id', 'a.name' )->where( $names->(10) ) } ), '1|a 2|b', 'and with a CTE of its tenant' if $quantified;
+        is $read->( items(), sub { $_[0]->select('id')->where( $names->(10) ) } ), $MISSING, 'a quantified subquery of one tenant beside an open root' if $quantified;
+        is $read->( items(10), sub { $nest{with_cte}->( $_[0], 'a', items(10) )->select( 'id', 'a.name' )->where( $names->(10) ) } ), '1|a 2|b', 'and with a CTE of its tenant' if $quantified;
 
         # Plain operands.
         for my $case ( [ [10], [], $MISSING ], [ [], [10], $MISSING ], [ [10], [20], $MIXED ], [ [10], [10], 'a b' ], [ [], [], 'a b c d' ] ) {

@@ -3408,8 +3408,10 @@ sub _reused_group_sql {
       unless ref($byte_groups) eq 'HASH'
       && $byte_groups->{all}
       && blessed($expression);
-    return "(($sql)::pg_catalog.text COLLATE pg_catalog.\"C\"), $sql";
+    return $self->_exact_text_sql($sql) . ", $sql";
 }
+
+sub _exact_text_sql { return "(($_[1])::pg_catalog.text COLLATE pg_catalog.\"C\")" }
 
 # In the host's transaction nothing stops a write, so a hand-built read that would
 # write refuses by its words first (this stops honest mistakes, not evasion):

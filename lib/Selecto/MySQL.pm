@@ -5,6 +5,8 @@ use Mojo::Base 'Selecto::MySQLFamily';
 sub name    { return 'mysql'; }
 sub dialect { return __PACKAGE__; }
 
+sub _exact_collation { return 'utf8mb4_0900_bin'; }
+
 1;
 
 __END__

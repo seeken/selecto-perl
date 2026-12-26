@@ -209,6 +209,24 @@ tags => {
 `$order_tags` declares the `tenant_field` of the link table. Shared rows are written by
 their own domain. If the rows belong to the parent after all, say `owned`.
 
+## Related rows keep the tenant of their root
+
+`orders` and `items` have a tenant, `lines` between them has none. Line 2 of order 1, of
+tenant 1, points to an item of tenant 2. Code that reads without a tenant, or with a list
+such as `in (1, 2)`, got that item beside order 1. Now it does not:
+
+| Read | Before | Now |
+| --- | --- | --- |
+| `select('id', 'lines.item.name')` | order 1 beside the item | order 1 beside NULL |
+| a filter or `exists` on the item's name | finds order 1 | does not |
+| "no line with this item" | leaves order 1 out | finds order 1 |
+| a count or `max` over the items | counts the item | does not |
+| a collection of the items of a line | holds the item | is empty |
+| `retarget('lines.item')` | returns the item | does not, unless an order of its own tenant leads to it |
+
+Queries limited to one tenant return what they did. To find such rows, read the two tables
+in queries of their own and compare the tenants.
+
 ## Queries stay on their domain
 
 Breaking in 0.6.0. `$engine->query` gives a query that belongs to the domain of

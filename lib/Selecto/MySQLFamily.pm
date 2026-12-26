@@ -661,6 +661,11 @@ sub _identity_bytes_sql {
     return "CAST(CONVERT($_[1] USING utf8mb4) AS BINARY)";
 }
 
+sub _exact_text_sql {
+    my ( $self, $sql ) = @_;
+    return "(CONVERT($sql USING utf8mb4) COLLATE " . $self->_exact_collation . ')';
+}
+
 # An undeclared column ($exact == 2) compares its bytes only when it holds
 # text: COLLATION() is 'binary' for numbers, temporal values and binary
 # strings, which compare exactly (or as PostgreSQL does) without it.

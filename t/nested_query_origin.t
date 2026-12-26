@@ -57,6 +57,7 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
         my $adapter = Selecto->adapter( $kind => ( dbh => $dbh ) );
         my $engine  = sub { my ( $domain, %options ) = @_; return Selecto::Engine->new( domain => $domain, adapter => $adapter, %options ) };
         my ( $p, $b ) = ( $engine->($premium), $engine->($blocked) );
+        my ( $main, $inside ) = ( $p, $blocked );
         my $sent = 0;
 
         # Reading the version of a server is no query of the caller's.
@@ -71,15 +72,15 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
             'with an operand of another domain' => [ [qw(mixed_query_domains)], $blocked, $Q->new->select('id')->union( $p->query->select('id') ) ],
         );
         for my $place ( grep { !$needs{$_} || $adapter->supports( $needs{$_} ) } sort keys %place ) {
-            for my $outer ( [ 'an engine' => sub { $p->query->select('id') } ], [ 'no engine' => sub { $Q->new->select('id') } ] ) {
+            for my $outer ( [ 'an engine' => sub { $main->query->select('id') } ], [ 'no engine' => sub { $Q->new->select('id') } ] ) {
                 my $deep = sub {    # below a query that is itself nested
                     my ( $query, $name, @body ) = @_;
-                    return $place{with_cte}->( $query, 'around', $blocked, $place{$place}->( $Q->new->select('id'), $name, @body ) );
+                    return $place{with_cte}->( $query, 'around', $inside, $place{$place}->( $Q->new->select('id'), $name, @body ) );
                 };
                 for my $nest ( [ $place => $place{$place} ], [ "$place in a CTE" => $deep ] ) {
                     my $run = sub {
                         my @body = @_;
-                        my $rows = eval { $p->all( $nest->[1]->( $outer->[1]->(), 'x', @body ) )->{rows} };
+                        my $rows = eval { $main->all( $nest->[1]->( $outer->[1]->(), 'x', @body ) )->{rows} };
                         return $rows ? 'ran' : blessed($@) && $@->can('code') ? $@->code : "died: $@";
                     };
                     for my $case ( sort keys %foreign ) {
@@ -92,8 +93,12 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
                         is $sent, 0, '... and nothing is sent';
                     }
                     next if $place eq 'recursive step';
-                    is $run->( $blocked, $b->query->select('id') ), 'ran', "$nest->[0], outer query of $outer->[0]: its own domain and policy"
+
+                    # The rows of one tenant may stand beside each other.
+                    ( $main, $inside ) = ( $engine->( $premium->with_required_predicate( $E->eq( 'tenant_id', 7 ) ) ), $blocked->with_required_predicate( $E->eq( 'tenant_id', 7 ) ) );
+                    is $run->( $inside, $engine->($inside)->query->select('id') ), 'ran', "$nest->[0], outer query of $outer->[0]: its own domain and policy"
                       or diag $@;
+                    ( $main, $inside ) = ( $p, $blocked );
                 }
             }
         }

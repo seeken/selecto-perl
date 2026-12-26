@@ -533,8 +533,8 @@ subtest 'aggregate admission validates relationship-only EXISTS' => sub {
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
           ->{rows},
-        [ [ 1, 3 ], [ 2, undef ], [ 3, undef ] ],
-        'to-many paths stay inside the aggregate condition EXISTS'
+        [ [ 1, 1 ], [ 2, undef ], [ 3, undef ] ],
+        'to-many paths stay inside the aggregate condition EXISTS, and in the tenant of the counted order'
     );
 
 };

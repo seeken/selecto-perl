@@ -2263,6 +2263,27 @@ sub _identity_bytes_sql {
     return "CAST($_[1] AS BLOB)";
 }
 
+sub _exact_text_sql { return "($_[1] COLLATE BINARY)" }
+
+# A member's groups that a tenant is joined to do not put "a" and "A" together.
+sub _compile_group_expression {
+    my ( $self, $domain, $expression, $params, $byte_groups ) = @_;
+    my $bound = @$params;
+    my $sql = $self->SUPER::_compile_group_expression( $domain, $expression, $params );
+
+    # The text below would need the values of an expression twice.
+    return @$params == $bound ? $self->_reused_group_sql( $sql, $expression, $byte_groups ) : $sql;
+}
+
+sub _reused_group_sql {
+    my ( $self, $sql, $expression, $byte_groups ) = @_;
+    return $sql
+      unless ref($byte_groups) eq 'HASH'
+      && $byte_groups->{all}
+      && blessed($expression);
+    return $self->_exact_text_sql($sql) . ", $sql";
+}
+
 sub _identity_text_guard {
     my ( $self, $column, $exact, $bytes ) = @_;
     return $bytes unless ( $exact // 0 ) == 2;

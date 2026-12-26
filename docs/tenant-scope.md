@@ -153,6 +153,38 @@ letter case, which SQLite, DuckDB and some MySQL servers read as the same table.
 through the join table `orders` is refused if it is limited or joins rows that have a tenant:
 `invalid_domain`, with the code `ambiguous_join_table_tenant` in its details. Declare the one that is meant.
 
+### Tables without a tenant on the way
+
+A table with a tenant that a path reaches through tables without one is compared with
+the nearest row before it that has a tenant, whether or not the query has a tenant. If a
+line of an order of tenant 1 points to an item of tenant 2, the order shows no item, also
+to host code that lists the orders of all tenants. This holds for joined fields, filters,
+`exists`, collections, association aggregates and after `retarget`. A root without a
+`tenant_field` has nothing to compare with.
+
+A right or full join also returns the joined rows that no root row leads to. Without a
+tenant these are the rows of all tenants, each as a row of its own and never beside the
+order of another tenant.
+
+### Two tenant columns
+
+A domain may have two tenant columns: its `tenant_field`, and another one in
+`writes.scope.tenant`, such as a site. Where the host limits a read on one of them, every
+joined table and join table with a `tenant_field` that stores that column is held to the row
+that the query starts from, whichever of the two the table declares. A read limited to a
+tenant and a site shows the customer, the lines and the tags of that site only. This holds
+for joined fields, filters, `exists`, collections, association aggregates and what follows a
+retarget.
+
+- A column that the host does not limit stays free: limited to the tenant alone, the read
+  shows the rows of every site.
+- A joined table without the other column is held to the one that it declares.
+- A joined table that declares no `tenant_field` is shared by all tenants, whatever its
+  columns are called.
+- A table's own key is no tenant column: an order may name another site as its destination.
+- The limits are the host's: `required_filters`, a required predicate and the engine's
+  tenant. A filter of the caller on the site limits the query's own rows only.
+
 ### Reading from a shared table
 
 A shared table may join tables that have a tenant. A public surface (the HTTP API, the Explorer, the
@@ -324,6 +356,67 @@ There are two ways to move a row on purpose, both for the host's own maintenance
 - Your own SQL, together with every row that belongs to the row.
 - A domain of its own that does not declare the tenant. There the column is a field like any
   other. Such a domain has no tenant limit at all, so never use it for a public route.
+
+## The host's own queries
+
+The host can write a query inside another one itself, with `with_cte`, `with_recursive_cte`,
+`subquery_join`, `lateral_join`, `compare_any`, `compare_all` or a set operation. It keeps to the
+same rule. Rows of two tenants never stand beside each other or decide about each other, and no
+setting of a domain permits it. A query over a tenant's table inside a query over a tenant's table
+needs one of these:
+
+- One tenant, the same, in the limits of both.
+- A comparison of the tenant columns, in the join, in the correlation or as the compared value.
+
+```perl
+# Refused: a maker of another tenant could have the same id.
+$query->subquery_join( maker => $makers, $names, columns => [qw(id code)],
+    on => [ { left => 'maker_id', right => 'id' } ] );
+
+# Right for every tenant of the list. $names selects tenant_id too.
+$query->subquery_join( maker => $makers, $names, columns => [qw(id tenant_id code)],
+    on => [ { left => 'maker_id', right => 'id' }, { left => 'tenant_id', right => 'tenant_id' } ] );
+```
+
+Anything else is refused with `missing_tenant_scope`: by a key only, where the host lists several
+tenants or none. A CTE joins on one pair, so there take a `subquery_join`. Also:
+
+- A table that all tenants share is no way around it. A query over products that a tenant's makers
+  decide counts as a query over makers. Two tenants' tables beside one shared table are compared
+  with each other through it, so they need one tenant.
+- `intersect` and `except` compare the rows of all parts. Select the tenant column at the same
+  place in each. A union compares nothing.
+- The step of a recursive query joins the rows found before it, by one pair, so it needs one tenant.
+- A total over the whole inner query, without groups and correlations, is free, and so is a query
+  over a table that all tenants share.
+- Tenants compare as in a join of the domain: byte for byte, but on PostgreSQL under the collation
+  of the column. See the [database notes](databases.md).
+
+## Rows that belong to a parent
+
+A table without a tenant column can still hold a tenant's rows: the lines of an order. The
+domain says so on the association, with `ownership => 'owned'`. A query inside another one on
+such a table is held to the tenant by its parent only. This holds for a named query,
+`with_cte`, `subquery_join`, `lateral_join`, `compare_any`, `compare_all` and the parts of a set
+operation. Two forms do it.
+
+- Start the inner query on the parent, with its tenant, and reach the rows through the association.
+- Compare the rows with the key of the parent's row beside them:
+
+```perl
+my $lines = Selecto::Query->new->select('order_id')->where( $E->eq( item => 'pen' ) );
+$engine->query->where( $E->compare_any( eq => 'id', $lines_domain, $lines ) )->select('id');
+```
+
+The second form also holds for a chain: an order, its lines, and the notes of a line. Where the
+association has scope keys, compare those too.
+
+Any other comparison is refused with `missing_tenant_scope`, also where the engine has one tenant.
+`item_id` of an order and of a line may be equal in two tenants, and the line could be the other
+tenant's. A part of a union stands beside nothing, so there only the first form works.
+
+A table without a tenant column that no association declares as owned counts as shared by all
+tenants. The domains that count are those of the inner query and of the queries around it.
 
 ## Self-joins
 

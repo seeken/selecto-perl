@@ -7,6 +7,7 @@ use Selecto;
 use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
+use Selecto::NestedRows;
 use Selecto::Query;
 
 # Random queries of tenant 7 over shared and tenant-scoped tables, with
@@ -273,6 +274,10 @@ for my $world (
         push @leaks, "$run: $text" if rows( $engine, $query ) ne $rows;
         my $next = $state;
         ( $state, $bare ) = ( $start, 1 );
+
+        # Without its limits the query pairs rows of any tenants, and is refused for it.
+        no warnings 'redefine';
+        local *Selecto::NestedRows::hold = sub { return };
         ( undef, $query, undef, $engine ) = build( 2, undef, @$names );
         my $all = rows( $engine, $query );
         push @wrong, "$run: $text: $rows, not $all" if $all ne $rows;

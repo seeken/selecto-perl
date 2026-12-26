@@ -12,6 +12,8 @@ sub _spelling_sql {
 }
 sub _spelled_sql { return $_[1]; }
 
+sub _exact_collation { return 'utf8mb4_nopad_bin'; }
+
 # MariaDB rounds the statistics of exact numbers to their scale plus four
 # digits, so a small variance would read as zero.
 sub _statistical_sql {

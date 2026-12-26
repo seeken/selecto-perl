@@ -83,7 +83,7 @@ sub bridges {
     my ( $class, $root, $association, $parent ) = @_;
     my $table  = $association->through->{table};
     my $tables = $root->_derived( bridge_tenants => sub { _bridge_tenants($root) } );
-    my ( $found, $differ ) =
+    my ( $found, $differ, $stored ) =
       @{ $tables->{ Selecto::Identifier::bare_table($table) } // return };
     my $family = $root->{_tenant_family};
     my $role   = sub { $family && $_[0] eq $family->{site} ? 'site' : 'tenant' };
@@ -101,7 +101,7 @@ sub bridges {
         } \@before, \@after;
         bless {
             name                => $table,
-            fields              => { $field => $found->{$field} },
+            fields              => { %$stored, $field => $found->{$field} },
             source_tenant_field => $source,
             target_tenant_field => $field,
             after               => $target,
@@ -111,13 +111,14 @@ sub bridges {
     } sort keys %$found;
 }
 
-# Every table with a tenant, as {bare name => [{tenant field => its type}, names]}.
+# Every table with a tenant, as {bare name => [{tenant field => its type}, names,
+# {tenant column of the domain that it stores => its type}]}.
 # The names are there where schemas write the table in more than one way, such as
 # sales.orders and archive.orders, and do not declare the same tenant for it: then
 # nothing tells which of them a bare name means.
 sub _bridge_tenants {
     my ($domain) = @_;
-    my ( %tables, %names );
+    my ( %tables, %names, %stored );
     my $schemas = ( $domain->{contract} // {} )->{schemas};
     for my $relation ( ref($schemas) eq 'HASH' ? values(%$schemas) : () ) {
         next unless ref($relation) eq 'HASH';
@@ -126,8 +127,16 @@ sub _bridge_tenants {
         my $bare = Selecto::Identifier::bare_table($table);
         $names{$bare}{$table}{ $field // '' } = 1;
         next unless defined $field;
-        my $column = ( $relation->{columns} // {} )->{$field};
-        $tables{$bare}{$field} = ref($column) eq 'HASH' ? $column->{type} : undef;
+        my $columns = $relation->{columns} // {};
+        my $type    = sub {
+            my $column = $columns->{ $_[0] };
+            return ref($column) eq 'HASH' ? $column->{type} : undef;
+        };
+        $tables{$bare}{$field} = $type->($field);
+        my @key = map { ref($_) eq 'ARRAY' ? @$_ : $_ // () } $relation->{primary_key};
+        for my $name ( grep { $columns->{$_} } _family_names($domain) ) {
+            $stored{$bare}{$name} = $type->($name) unless @key == 1 && $key[0] eq $name;
+        }
     }
     for my $limit ( @{ $domain->{_tenant_carry} // [] },
         _limit( $domain, [ _columns($domain) ] ) )
@@ -141,7 +150,13 @@ sub _bridge_tenants {
         map {
             my $name = $_;
             my %said = map { ( join( "\0", sort keys %$_ ) => 1 ) } values %{ $names{$name} };
-            ( $name => [ $tables{$name}, keys(%said) > 1 ? [ sort keys %{ $names{$name} } ] : undef ] );
+            (
+                $name => [
+                    $tables{$name},
+                    keys(%said) > 1 ? [ sort keys %{ $names{$name} } ] : undef,
+                    $stored{$name} // {}
+                ]
+            );
         } keys %tables
     };
 }
@@ -348,6 +363,62 @@ sub limited {
     return $engine{bound} || $class->limits($domain) ? 1 : 0;
 }
 
+# The tenant columns by which a read of Selecto::NestedRows may stand beside another:
+# [ column of $root, column of $source, whether both have one and the same tenant ].
+# Those that $root is limited on, or its first if that is none or $source has none
+# of them.
+sub beside {
+    my ( $class, $root, $source ) = @_;
+    my $table = _table( $source->{domain} );
+    my ( @pairs, %seen );
+    for my $limit ( @{ $root->{limits} } ) {
+        push @pairs, grep { !$seen{"@$_"}++ } _held( $limit, $table );
+    }
+    if ( !@pairs ) {
+        my ($first) = _columns( $root->{domain} );
+        my $limit = _limit( $root->{domain}, [$first] );
+        $limit->{entries} = { $first->[0] => {} };
+        @pairs = _held( $limit, $table );
+        @pairs = [ $table->{columns}[0][0], $first->[0] ] unless @pairs;
+    }
+    return map {
+        my ( $own, $outer ) = @$_;
+        my ( $left, $right ) =
+          ( _one( $root, $outer ), _one( $source, $own ) );
+        [ $outer, $own, defined($left) && defined($right) && _same( $left, $right ) ]
+    } @pairs;
+}
+
+# Whether $field is a tenant column of the domain.
+sub names {
+    my ( $class, $domain, $field ) = @_;
+    return defined($field) && scalar grep { $_->[0] eq $field } _columns($domain);
+}
+
+# Whether a read has one tenant in its column.
+sub one { return defined _one( @_[ 1, 2 ] ) }
+
+sub _one {
+    my ( $read, $column ) = @_;
+    my $table = _table( $read->{domain} );
+    for my $limit ( @{ $read->{limits} } ) {
+        my ($held) = grep { $_->[0] eq $column } _held( $limit, $table );
+        my $name = $held ? $held->[1] : $column;
+        my $sets = ( $limit->{entries}{$name} // next )->{sets} or next;
+        my $type = $limit->{types}{$name};
+        my ( $key, @more ) = keys %{ _common( $sets, $type ) };
+        return [ $key, $type, $sets->[0] ] if defined($key) && !@more;
+    }
+    return undef;
+}
+
+sub _same {
+    my ( $left, $right ) = @_;
+    return $left->[0] eq $right->[0]
+      if _category( $left->[1] ) eq _category( $right->[1] );
+    return scalar %{ _common( [ $left->[2], $right->[2] ], undef ) };
+}
+
 # Whether the host limited the domain to a tenant that every part of a statement
 # is held to. A predicate on a table without a tenant says nothing of one, unless
 # it names that of a joined relation.
@@ -357,6 +428,19 @@ sub binds {
         grep { $_->{named} && ( !$_->{undeclared} || $_->{joined} ) }
           $class->of($domain)
     ) ? 1 : 0;
+}
+
+# The tenant columns of a two-column domain that the host or the engine limits its
+# reads on. Every table with a tenant that stores one is held to it, whichever of the
+# two it declares; a column that nothing limits stays free.
+sub held_columns {
+    my ( $class, $domain, %engine ) = @_;
+    my ( $tenant, $site ) = _family_names($domain) or return;
+    my @limits = $class->of( $domain, @engine{qw(tenant bound)} );
+    return grep {
+        my $name = $_;
+        $engine{bound} && $name eq $tenant || grep { $_->{entries}{$name} } @limits
+    } ( $tenant, $site );
 }
 
 # The limits for the domain that a retarget of $domain compiles on. They still

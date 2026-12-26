@@ -1,6 +1,42 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Security, BREAKING: a query that the host writes inside another one never compares or
+      joins rows of two tenants. This concerns with_cte, with_recursive_cte, subquery_join,
+      lateral_join, compare_any, compare_all, intersect and except between tables with a
+      tenant. Limit both queries to the same one tenant, or compare the tenant columns
+      too; else it is refused with missing_tenant_scope. An engine with one tenant was not
+      affected. A host that lists several tenants or names none could join an order to the
+      maker of another tenant with the same id. See "The host's own queries" in
+      docs/tenant-scope.md, which says what stays free.
+    - Security: "a" and "A" stay two tenants on SQLite, DuckDB, MySQL and MariaDB where a set
+      operation or a quantified comparison compares the tenant, and on SQLite in the groups
+      of a query that is joined by it.
+    - Security, BREAKING: a query inside another one on a table whose rows belong to a
+      tenant's row and that has no tenant column, as the association says with
+      ownership "owned", must be held to that row. This concerns a named query,
+      with_cte, subquery_join, lateral_join, compare_any, compare_all and the parts of
+      a set operation. Compare it with its parent by the key of the parent, or start it
+      on the parent with its tenant. Else it is refused with missing_tenant_scope.
+      Before, it read the rows of every tenant, also under an engine with a tenant: a
+      line of another tenant could stand beside an order, or decide whether the order
+      was shown. See "Rows that belong to a parent" in docs/tenant-scope.md.
+    - Security, BREAKING: in a domain with two tenant columns, such as tenant_id
+      and a site in writes.scope.tenant, a host's limit on either one holds for
+      every joined table and join table with a tenant_field that stores the
+      column. Only the one that the table declares was compared: a read limited to
+      a tenant and a site showed joined rows of the tenant's other sites, in
+      joined fields, filters, exists, collections, association aggregates and
+      after retarget. A read that the host limits to the tenant alone shows every
+      site, as before. See "Two tenant columns" in docs/tenant-scope.md.
+    - Security, BREAKING: a query without a tenant, or with a list of tenants,
+      shows the related rows of each root row's own tenant only. An order of
+      tenant 1 showed an item of tenant 2 when one of its lines pointed to it: in
+      joined fields, filters, exists, collections, association aggregates and
+      after retarget. The same holds for a second tenant column, and for keys
+      that repeat for each tenant. Queries limited to one tenant return what they
+      did. See "Related rows keep the tenant of their root" in docs/migration.md.
+
     - Fixed: count_query counts the rows that its query reads. It dropped the
       joins of the selections and orders that it replaces, and an INNER or a
       to-many join decides which rows there are. With four orders, of which one

@@ -20,6 +20,7 @@ sub compile {
       { %{ $sql->{_join_aliases} // {} }, $name => $alias };
     local $sql->{_selecto_field_prefix};
     local $sql->{_exists_base_path} = $name;
+    $sql->_own_tenant( $edge, $outer, $alias );
     local $sql->{_selecto_pair_parent_types} =
         $sql->_exact_identity_compare
       ? $sql->_association_parent_types( $domain, $name )
@@ -71,6 +72,8 @@ sub compile {
 
     # _prefix_fields is a plain recursive function, not an adapter method.
     # Build every to-one path required by the filter before binding WHERE.
+    my $anchor = $sql->_tenant_anchor( "${alias}_anchor", $alias );
+    local $sql->{_selecto_tenant_anchor} = $anchor;
     my %paths;
     $paths{$_} = 1
       for $condition
@@ -92,6 +95,7 @@ sub compile {
           || $nested->join_type !~ /\A(?:left|inner)\z/;
         my $na = 'aa_' . ( $p =~ s/\./_/gr );
         $sql->{_join_aliases}{$p} = $na;
+        $anchor->{inner}{$na}     = 1 if $anchor;
         my $parent = $p =~ s/\.[^.]+$//r;
         my $pa     = $sql->{_join_aliases}{$parent};
         local $sql->{_selecto_pair_parent_types} =
@@ -119,7 +123,7 @@ sub compile {
           $sql->_constant_join_predicates(
             $na, $nested->_pins, $params, $nested->fields
           ),
-          $sql->_tenant_pair_sql( $nested, $pa, $na ),
+          $sql->_tenant_pair_sql( $nested, $pa, $na, $params ),
           $sql->_tenant_bound_sql( $nested, $na, $params );
         push @joins,
             ( $nested->join_type eq 'inner' ? ' INNER JOIN ' : ' LEFT JOIN ' )
@@ -127,6 +131,9 @@ sub compile {
           . $sql->_sql_name($na) . ' ON '
           . join( ' AND ', @on );
     }
+    $sql->{_selecto_tenant_anchor} = undef;
+    my $anchor_sql = $sql->_tenant_anchor_sql($anchor);
+    $from = "$anchor_sql CROSS JOIN $from" if defined $anchor_sql;
     if ($bridge) {
         my $ba   = 'aat_' . $name;
         my @keys = @{ $spec->{through_owner_keys} // [ $bridge->{owner_key} ] };
@@ -151,7 +158,7 @@ sub compile {
         }
         push @where,
           $sql->_constant_join_predicates( $ba, $bridge->{where}, $params ),
-          @$bridge_pair;
+          map { $_->($params) } @$bridge_pair;
     }
     else {
         push @where,
@@ -174,7 +181,7 @@ sub compile {
           ),
           $sql->_tenant_bound_sql( $edge, $alias, $params );
     }
-    push @where, $sql->_tenant_pair_sql( $edge, $outer, $alias );
+    push @where, $sql->_tenant_pair_sql( $edge, $outer, $alias, $params );
     # In brackets: an OR in the condition must not lift the owner or the tenant.
     push @where, '(' . $sql->_compile_expression( $domain, $condition, $params ) . ')'
       if $condition;

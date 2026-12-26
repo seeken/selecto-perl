@@ -84,6 +84,9 @@ sub normalize_type {
     }->{ lc "$name" } // 'unknown';
 }
 
+# DuckDB: "Non-inner join on correlated columns not supported".
+sub _joins_outer_columns { return 0; }
+
 sub _days_between_sql {
     my ( $self, $start, $end ) = @_;
     return "date_diff('day', CAST($start AS DATE), CAST($end AS DATE))";
@@ -455,6 +458,7 @@ sub _exact_identity_compare { return 1; }
 
 sub _spelling_sql { return "(CAST($_[1] AS VARCHAR) COLLATE posix)"; }
 sub _identity_bytes_sql { return "encode(CAST($_[1] AS VARCHAR))"; }
+sub _exact_text_sql     { return "decode(encode(CAST($_[1] AS VARCHAR)))"; }
 
 # Declared types decide nothing here: the column's catalog type does, in the
 # statement. Every identity comparison is classified 2 (decided by the

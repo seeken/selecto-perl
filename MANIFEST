@@ -47,6 +47,7 @@ t/api_query_boolean_columns.t
 t/association_named_like_the_root.t
 t/declared_write_limits.t
 t/command_row_limit.t
+t/owned_pairing.t
 t/duckdb_extension_downloads.t
 t/public_read_timeout_live.t
 t/recursive_source_tenant.t
@@ -59,6 +60,8 @@ t/join_right_full.t
 t/domain_projection.t
 t/domain_schema_v2.t
 t/domain_compose_schema_v2.t
+t/query_tenant_pairs.t
+t/fixtures/query_tenant_pair_cases.json
 t/tenant_bytes.t
 t/sqlite_text_rank_tenant.t
 t/write_nested_schema_v2.t
@@ -68,6 +71,7 @@ t/execute_query_recording_handle.t
 t/fixtures/declared_limit_cases.json
 t/fixtures/declared_write_limits.json
 t/fixtures/tenant_bytes_cases.json
+t/fixtures/owned_pairing_cases.json
 t/fixtures/two_tenant_columns.json
 t/fixtures/domain_projection.json
 t/fixtures/write_safety/cases.v1.json
@@ -356,6 +360,7 @@ xt/changes.t
 xt/pod.t
 lib/Selecto/Limits.pm
 t/scope_key_tenant_guard.t
+t/second_tenant.t
 t/two_column_scope_pairing.t
 t/two_column_site_pins.t
 t/two_column_write_binding.t
@@ -456,6 +461,7 @@ t/sqlite_fts_external.integration.t
 t/sqlite_projection_fts.integration.t
 t/sqlite_prefix_fts.integration.t
 lib/Selecto/Tenant/Context.pm
+lib/Selecto/NestedRows.pm
 lib/Selecto/TenantLimits.pm
 t/sqlite_query_safety.t
 t/sqlite_required_boolean.integration.t
@@ -465,6 +471,7 @@ t/domain_schema_query_boundary.t
 t/fixtures/schema_query_boundary.json
 t/fixtures/schema_query_boundary_expected.json
 t/field_policy_boundaries.t
+t/fixtures/second_tenant_cases.json
 t/fixtures/source_relationships.json
 t/source_relationships.t
 lib/Selecto/Domain/SourceRelationships.pm

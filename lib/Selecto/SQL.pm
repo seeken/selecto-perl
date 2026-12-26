@@ -297,6 +297,10 @@ sub compile {
       $top ? undef : $self->{_selecto_statement_limits};
     local $self->{_selecto_kept_limits} = $top ? {} : undef;
 
+    # One compilation holds the rows of all that the statement nests, once.
+    my $holds = !$self->{_selecto_rows_held};
+    local $self->{_selecto_rows_held} = 1;
+
     # An engine has compared the query's domain with its own already.
     Selecto::QueryBinding->assert_direct_domain( $domain, $query )
       if $top && !$self->{_selecto_compile_engine};
@@ -318,12 +322,32 @@ sub compile {
         unless ( defined( $query->timezone // $self->default_timezone ) ) {
             my $statement =
               $self->_compile_without_clock( $domain, $query, $top );
-            return $statement if $statement;
+            if ($statement) {
+                $self->_hold_nested_rows( $domain, $query ) if $holds;
+                return $statement;
+            }
         }
         %{ $self->{_selecto_read_clock} } =
           %{ $self->read_clock( timezone => $query->timezone ) };
     }
-    return $self->_compile_with_clock( $domain, $query, $top );
+    my $statement = $self->_compile_with_clock( $domain, $query, $top );
+    $self->_hold_nested_rows( $domain, $query ) if $holds;
+    return $statement;
+}
+
+# After the compilation, so that a query that is refused for another reason too keeps
+# that refusal.
+sub _hold_nested_rows {
+    my ( $self, $domain, $query ) = @_;
+    $query = $self->_expand_query( $domain, $query );
+    my $spec = $query->retarget_spec;
+    return
+      unless @{ $query->set_operations }
+      || $query->_nests
+      || $spec && Selecto::Expression->quantified_sources( $spec->{context} );
+    require Selecto::NestedRows;
+    Selecto::NestedRows->hold( $self, $domain, $query );
+    return;
 }
 
 # Compiles under a placeholder clock and reports what the compiler consulted:
@@ -600,6 +624,23 @@ sub _compile_query {
           if $index == 0
           && $sql =~ /\AWITH\b/
           && $self->_cte_names_reach_operand( $domain, $query, $operation );
+        if ( !( $operation->{operation} eq 'union' && $operation->{all} ) ) {
+            require Selecto::NestedRows;
+            my @tenants = Selecto::NestedRows->compared_tenants(
+                $self,
+                [
+                    [ $domain, $query->_set_base_query ],
+                    map { [ $_->{domain} // $domain, $_->{query} ] }
+                      @{$operations}[ 0 .. $index - 1 ]
+                ],
+                [ $operand_domain, $operation->{query} ]
+            );
+            if (@tenants) {
+                $sql = $self->_exact_operand_sql( $sql, $columns, 'left', $index + 1, @tenants );
+                $right_sql = $self->_exact_operand_sql( $right_sql, $right->columns, 'right',
+                    $index + 1, @tenants );
+            }
+        }
         my $keyword =
           uc( $operation->{operation} ) . ( $operation->{all} ? ' ALL' : '' );
         $sql .= " $keyword " . $right_sql;
@@ -659,6 +700,22 @@ sub _compile_query {
     $statement->{_selecto_collections} = $collections if $collections;
     return $statement;
 }
+
+# An operand whose columns at @positions compare by their bytes.
+sub _exact_operand_sql {
+    my ( $self, $sql, $columns, $side, $number, @positions ) = @_;
+    my $name    = "__selecto_set_exact_${side}_$number";
+    my %exact   = map { ( $_ => 1 ) } @positions;
+    my @columns = map {
+        my $column = $self->_qualified( $name, $columns->[$_] );
+        ( $exact{$_} ? $self->_exact_text_sql($column) : $column ) . ' AS '
+          . $self->_sql_name( $columns->[$_] )
+    } 0 .. $#$columns;
+    return 'SELECT ' . join( ', ', @columns ) . " FROM ($sql) AS " . $self->_sql_name($name);
+}
+
+# A text that compares by its bytes, whatever the collation of its column is.
+sub _exact_text_sql { return $_[1] }
 
 sub _derived_operand_sql {
     my ( $self, $sql, $name ) = @_;
@@ -813,6 +870,12 @@ sub _compile_single {
     }
     local $self->{_root_alias}  = $options{root_alias} // 's0';
     local $self->{_tenant_root} = $domain;
+    local $self->{_selecto_tenant_anchor};
+    local $self->{_selecto_tenant_owners} =
+      { $self->{_root_alias} => $options{tenant_owner}
+          // _root_tenant_owner( $domain, $self->{_root_alias} ) };
+    local $self->{_selecto_held_columns} = [
+        Selecto::TenantLimits->held_columns( $domain, $self->_engine_tenant ) ];
     local $self->{_selecto_enclosing} =
       [ @{ $self->{_selecto_enclosing} // [] }, $domain ];
     $self->_assert_public_field( $domain->tenant_field );
@@ -1018,7 +1081,12 @@ sub _compile_single {
     push @predicates, map {
         ref($_) eq 'HASH'
           ? $self->_identity_correlation_sql(
-            $self->_qualified( $self->_join_alias( $_->{path} ), $_->{column} ),
+            $self->_qualified(
+                defined( $_->{path} )
+                ? $self->_join_alias( $_->{path} )
+                : $self->_root_alias,
+                $_->{column}
+            ),
             $_->{outer},
             $_->{exact}
           )
@@ -1315,9 +1383,9 @@ sub _association_joins {
                     $exact
                   );
             }
-            push @bridge_on, @$bridge_pair,
+            push @bridge_on, ( map { $_->($params) } @$bridge_pair ),
               $self->_tenant_pair_sql( $association, $parent_alias,
-                $target_alias );
+                $target_alias, $params );
             push @joins,
                 $keyword . ' ('
               . $self->_physical_source_sql( $through->{table} ) . ' AS '
@@ -1331,6 +1399,11 @@ sub _association_joins {
         else {
             my $preserves_target =
               $join_type eq 'right' || $join_type eq 'full';
+
+            # The rows that the target of a retarget is reached from are a
+            # subquery, which such a database does not take in an outer join.
+            my ($owner) = $self->_tenant_owner( $association, $parent_alias );
+            my $reached = $owner && $owner->{reached} && !$self->_joins_outer_columns;
             my $compile_owner = sub {
                 my $owner_sql =
                   $self->_association_owner_sql( $domain, $path, $params );
@@ -1378,7 +1451,22 @@ sub _association_joins {
               $self->_constant_join_predicates( $lookup_alias,
                 $association->_pins, $params, $association->fields,
                 $association->table );
-            push @target_on, @target_only unless $preserves_target;
+            if ($preserves_target) {
+
+                # The tenant pair is in ON, which a preserved row escapes, so the
+                # limits it would carry are bound here too. The derived table stands
+                # before ON, so its parameters are bound first.
+                push @target_only,
+                  $self->_tenant_bound_sql( $association, $lookup_alias,
+                    $params, preserved => 1 );
+                $target_on[0] =
+                    $compile_owner->() . ' = '
+                  . $self->_qualified( $lookup_alias,
+                    $association->related_key );
+            }
+            else {
+                push @target_on, @target_only;
+            }
             if ( defined $association->source_scope_key ) {
                 push @target_on,
                   $self->_identity_equal_sql(
@@ -1397,25 +1485,30 @@ sub _association_joins {
             }
             push @target_on,
               $self->_tenant_pair_sql( $association, $parent_alias,
-                $lookup_alias );
-            if ($preserves_target) {
-                # The tenant pair is in ON, which a preserved row escapes, so the
-                # limits it would carry are bound here too.
-                push @target_only,
-                  $self->_tenant_bound_sql( $association, $lookup_alias,
-                    $params, preserved => 1 );
-            }
-            else {
-                push @target_on,
-                  $self->_tenant_bound_sql( $association, $lookup_alias,
-                    $params );
-            }
-            $target_on[0] =
-                $compile_owner->() . ' = '
-              . $self->_qualified( $lookup_alias, $association->related_key )
-              if $preserves_target;
+                $lookup_alias, $params );
+            $self->_own_tenant( $association, $parent_alias, $target_alias );
+            push @target_on,
+              $self->_tenant_bound_sql( $association, $lookup_alias, $params )
+              unless $preserves_target;
             @target_only = grep { defined && length } @target_only;
-            if ( $preserves_target && @target_only ) {
+            if ( $reached && $join_type ne 'inner' ) {
+
+                # The rows of the root are limited to the context, so none that a
+                # RIGHT or FULL join keeps without a row of the root is left.
+                push @joins,
+                    ( $join_type eq 'right' ? 'JOIN' : 'LEFT JOIN' )
+                  . ' LATERAL (SELECT * FROM '
+                  . $self->_association_source_sql($association) . ' AS '
+                  . $self->_sql_name($target_alias)
+                  . ' WHERE '
+                  . join( ' AND ',
+                    ( $preserves_target ? @target_only : () ),
+                    grep { defined && length } @target_on )
+                  . ') AS '
+                  . $self->_sql_name($target_alias)
+                  . ' ON TRUE';
+            }
+            elsif ( $preserves_target && @target_only ) {
                 push @joins,
                     $keyword
                   . ' (SELECT * FROM '
@@ -1520,8 +1613,11 @@ sub _compile_exists {
     local $self->{_exists_base_path} = $path;
     local $self->{_selecto_field_prefix};
     my ( $joins, $condition );
+    my $anchor =
+      $self->_tenant_anchor( "rrf${depth}_anchor", values %$aliases );
     $ok = eval {
         local $self->{_exists_condition_joins} = 1;
+        local $self->{_selecto_tenant_anchor}  = $anchor;
         $joins = join( ' ',
             $self->_association_joins( $domain, \@paths, $params, \%required )
         );
@@ -1540,8 +1636,13 @@ sub _compile_exists {
         die $error;
     }
     return
-        'EXISTS (SELECT 1 FROM (SELECT 1 AS anchor) AS '
-      . $self->_sql_name("rrf${depth}_anchor") . ' '
+        'EXISTS (SELECT 1 FROM '
+      . (
+        $self->_tenant_anchor_sql($anchor)
+          // '(SELECT 1 AS anchor) AS '
+          . $self->_sql_name("rrf${depth}_anchor")
+      )
+      . ' '
       . $joins
       . ( defined($condition) ? " WHERE $condition" : '' ) . ')';
 }
@@ -2218,6 +2319,13 @@ sub _compile_quantified {
       unless @{ $statement->columns } == 1;
     my $sql = $self->_shift_placeholders( $statement->sql, scalar @$params );
     push @$params, @{ $statement->params };
+    require Selecto::NestedRows;
+    if ( ( $operator eq 'eq' || $operator eq 'ne' )
+        && Selecto::NestedRows->compares_tenants( $self, $domain, $left, $source_domain, $query ) )
+    {
+        $left_sql = $self->_exact_text_sql($left_sql);
+        $sql = $self->_exact_operand_sql( $sql, $statement->columns, 'any', 1, 0 );
+    }
     return
         "$left_sql $SQL_COMPARISON{$operator} "
       . uc($quantifier) . ' ('
@@ -2533,8 +2641,8 @@ sub _compile_retargeted {
 
     # The context stands where the query does, not inside the target's query.
     my $around            = $self->{_selecto_enclosing};
-    my $context_predicate = sub {
-        my ($params) = @_;
+    my $context_sql = sub {
+        my ( $params, $exists, @more ) = @_;
         local $self->{_selecto_enclosing} = $around;
         my $statement = $self->_compile_single(
             $domain, $context,
@@ -2542,7 +2650,7 @@ sub _compile_retargeted {
             (
                 $exists
                 ? ( correlations =>
-                      [ [ $key, $outer_key ], @identity_correlations ] )
+                      [ [ $key, $outer_key ], @identity_correlations, @more ] )
                 : ()
             ),
         );
@@ -2553,6 +2661,14 @@ sub _compile_retargeted {
           ? "EXISTS ($sql)"
           : $self->_in_subquery_sql( $outer_key, $sql );
     };
+    my $context_predicate = sub { return $context_sql->( $_[0], $exists ) };
+
+    # What the target joins may have a tenant where the target has none. It is
+    # compared with the rows that the target is reached from.
+    my $owner =
+      defined( $target_domain->tenant_field ) && !$domain->{_tenant_family}
+      ? undef
+      : $self->_retarget_owner( $domain, $target, $context_sql );
 
     # The last hop's fixed where policy confines which of the target's rows
     # the association reaches, and the key alone does not identify them
@@ -2579,10 +2695,59 @@ sub _compile_retargeted {
         $target_domain,
         $query->_copy( retarget => undef ),
         %options,
+        ( $owner ? ( tenant_owner => $owner ) : () ),
         extra_predicates => [
             @{ $options{extra_predicates} // [] }, @policy, $context_predicate
         ],
     );
+}
+
+# The owner of the tenant (see _root_tenant_owner) for a target without one: the
+# nearest relation with a tenant on the path to it, or the root.
+sub _retarget_owner {
+    my ( $self, $domain, $target, $context_sql ) = @_;
+    my $owner = _root_tenant_owner( $domain, 'r0' );
+    my ( $path, @walked );
+    my @segments = split /\./, $target->{path};
+    pop @segments;
+    if ( !$owner || $owner->{columns}{''} ) {
+        for my $segment (@segments) {
+            push @walked, $segment;
+            my $walked = join '.', @walked;
+            my $association =
+              $domain->resolve_association($walked)->{association};
+            my $field = $association->target_tenant_field // next;
+            $path  = $walked;
+            $owner = {
+                columns => {
+                    '' => {
+                        field => "$field",
+                        type  => $association->fields->{$field}
+                    }
+                }
+            };
+        }
+    }
+    return undef unless $owner;
+
+    # One tenant that both are limited to is the same tenant.
+    my @listed = Selecto::TenantLimits->listed($domain);
+    return undef if $owner->{columns}{''} && @listed == 1;
+    return {
+        columns => $owner->{columns},
+        reached => sub {
+            my ( $column, $sql, $exact, $params ) = @_;
+            return $context_sql->(
+                $params, 1,
+                {
+                    path   => $path,
+                    column => $column->{field},
+                    outer  => $sql,
+                    exact  => $exact
+                }
+            );
+        }
+    };
 }
 
 sub _association_source_sql {
@@ -5720,6 +5885,9 @@ sub _compile_related_collection_at {
     my $association_fields = $association->fields;
     my @collection_fields;
 
+    # The nested collections are compiled first and may need it.
+    $self->_own_tenant( $association, $parent_alias, $alias );
+
     for my $field (@$fields) {
         if ( !ref($field) ) {
             Selecto::Error->throw( 'invalid_query',
@@ -5873,8 +6041,9 @@ sub _compile_related_collection_at {
         push @predicates,
           $self->_constant_join_predicates( $bridge_alias, $through->{where},
             $params, undef, $through->{table} );
-        push @predicates, @$bridge_pair,
-          $self->_tenant_pair_sql( $association, $parent_alias, $alias );
+        push @predicates, ( map { $_->($params) } @$bridge_pair ),
+          $self->_tenant_pair_sql( $association, $parent_alias, $alias,
+            $params );
         $from =
 "$bridge_table AS $quoted_bridge_alias INNER JOIN $table AS $quoted_alias ON "
           . join( ' AND ', @target_on );
@@ -5884,7 +6053,8 @@ sub _compile_related_collection_at {
           $self->_constant_join_predicates( $alias, $association->_pins,
             $params, $association_fields, $association->table );
         push @predicates,
-          $self->_tenant_pair_sql( $association, $parent_alias, $alias ),
+          $self->_tenant_pair_sql( $association, $parent_alias, $alias,
+            $params ),
           $self->_tenant_bound_sql( $association, $alias, $params );
     }
     my $filters = $options->{filters} // [];
@@ -6646,7 +6816,8 @@ sub _compile_computed_field {
       $self->_constant_join_predicates( $alias, $association->_pins, $params,
         $association->fields, $association->table );
     push @predicates,
-      $self->_tenant_pair_sql( $association, $self->_root_alias, $alias ),
+      $self->_tenant_pair_sql( $association, $self->_root_alias, $alias,
+        $params ),
       $self->_tenant_bound_sql( $association, $alias, $params );
     return
         'EXISTS (SELECT 1 FROM '
@@ -7236,12 +7407,62 @@ sub _join_target_key {
 # a join between two relations that both declare tenant_field
 # pairs their tenant fields, even when authored scope keys pair another
 # column or the join runs through a bridge. An authored pair that already is
-# that tenant pair is not repeated.
+# that tenant pair is not repeated. Past a relation without a tenant, the target
+# is compared with the row before it that has one (see _own_tenant). The other
+# tenant column of the target is held as well where the host limits it.
 sub _tenant_pair_sql {
-    my ( $self, $association, $parent_alias, $target_alias ) = @_;
+    my ( $self, @arguments ) = @_;
+    return ( $self->_declared_pair_sql(@arguments),
+        $self->_held_columns_sql(@arguments) );
+}
+
+# The tenant columns that a relation with a tenant stores beside the one it declares,
+# each compared with that of the root's row (see TenantLimits::held_columns). A
+# table's own key is no tenant.
+sub _held_columns_sql {
+    my ( $self, $association, $parent_alias, $target_alias, $params ) = @_;
+    my $held = $self->{_selecto_held_columns};
+    my $own  = $association->target_tenant_field;
+    return () unless $held && @$held && defined $own;
+    my $fields = $association->fields;
+    my @key    = $association->can('_target_primary_keys')
+      ? $association->_target_primary_keys
+      : ();
+    my $root = $self->{_tenant_root};
+    my %root = map { ( $_ => 1 ) } $root->primary_keys;
+    return map {
+        my $name   = $_;
+        my $stored = $root->fields;
+        my $owner  = ( $self->{_selecto_tenant_owners} // {} )->{$parent_alias};
+        $owner = { alias => $self->_root_alias,
+            columns => { $name => { field => $name, type => $stored->{$name} } } }
+          if exists( $stored->{$name} ) && !( keys(%root) == 1 && $root{$name} );
+        my $column = $owner ? $owner->{columns}{$name} : undef;
+        Selecto::Error->throw(
+            'missing_tenant_scope',
+            'relation ' . $association->name . " cannot be confined to the $name that the"
+              . ' query is limited on, which the table it starts from does not store',
+            { association => $association->name, field => $name }
+        ) unless $column;
+        $self->_owner_column_sql( $owner, $column, $association, $name,
+            $target_alias, $params );
+      }
+      grep {
+             $_ ne $own
+          && exists( $fields->{$_} )
+          && !( @key == 1 && $key[0] eq $_ )
+      } @$held;
+}
+
+sub _declared_pair_sql {
+    my ( $self, $association, $parent_alias, $target_alias, $params ) = @_;
     my ( $source, $target ) =
       ( $association->source_tenant_field, $association->target_tenant_field );
-    return () unless defined($source) && defined($target);
+    $self->_own_tenant( $association, $parent_alias, $target_alias );
+    return () unless defined($target);
+    return $self->_owner_tenant_sql( $association, $parent_alias,
+        $target_alias, $params )
+      unless defined $source;
     my $authored = $association->through // {
         source_scope_key => $association->source_scope_key,
         target_scope_key => $association->target_scope_key
@@ -7256,6 +7477,115 @@ sub _tenant_pair_sql {
         $self->_qualified( $target_alias, $target ),
         $self->_association_identity_exact( $association, $target, $source )
     );
+}
+
+# The row whose tenant a relation must have that is reached from a root:
+# {alias, columns => {column it is compared on => its type}}, with one column
+# named '' where a domain has one tenant column, and the names of both where it
+# has two. The target of a retarget has {reached => a code reference that writes
+# the comparison with the rows it is reached from} instead.
+sub _root_tenant_owner {
+    my ( $domain, $alias ) = @_;
+    my $fields = eval { $domain->fields } // {};
+    my $family = $domain->{_tenant_family};
+    my @names =
+        $family && $family->{root}
+      ? @{$family}{qw(tenant site)}
+      : $domain->tenant_field // return undef;
+    return {
+        alias   => $alias,
+        columns => {
+            map {
+                (
+                    ( $family ? "$_" : '' ) =>
+                      { field => "$_", type => $fields->{$_} }
+                )
+            } @names
+        }
+    };
+}
+
+# Notes the owner of the tenant for what is joined to $target_alias: the
+# nearest row with a tenant, or the root where that has two tenant columns.
+sub _own_tenant {
+    my ( $self, $association, $parent_alias, $target_alias ) = @_;
+    my $owners = $self->{_selecto_tenant_owners} // return;
+    my $owner  = $owners->{$parent_alias};
+    my $field  = $association->target_tenant_field;
+    $owner = {
+        alias   => $target_alias,
+        columns => {
+            '' => { field => "$field", type => $association->fields->{$field} }
+        }
+      }
+      if defined($field) && !( $owner && !$owner->{columns}{''} );
+    $owners->{$target_alias} = $owner;
+    return;
+}
+
+# The owner of a relation that is joined to a row without a tenant, if there is
+# one, and the column to compare with.
+sub _tenant_owner {
+    my ( $self, $association, $parent_alias ) = @_;
+    return if defined $association->source_tenant_field;
+    my $field = $association->target_tenant_field // return;
+    my $owner = ( $self->{_selecto_tenant_owners} // {} )->{$parent_alias}
+      // return;
+    my $column = $owner->{columns}{''} // $owner->{columns}{$field} // return;
+    return ( $owner, $column );
+}
+
+sub _owner_tenant_sql {
+    my ( $self, $association, $parent_alias, $target_alias, $params ) = @_;
+    my ( $owner, $column ) =
+      $self->_tenant_owner( $association, $parent_alias )
+      or return ();
+    return $self->_owner_column_sql( $owner, $column, $association,
+        $association->target_tenant_field, $target_alias, $params );
+}
+
+# The comparison of $field of a relation with $column of its owner.
+sub _owner_column_sql {
+    my ( $self, $owner, $column, $association, $field, $target_alias, $params ) = @_;
+    local $self->{_selecto_pair_parent_types} =
+      { $column->{field} => $column->{type} };
+    my $target = $self->_qualified( $target_alias, $field );
+    my $exact =
+      $self->_association_identity_exact( $association, $field,
+        $column->{field} );
+    return $owner->{reached}->( $column, $target, $exact, $params )
+      if $owner->{reached};
+    my $own    = $self->_qualified( $owner->{alias}, $column->{field} );
+    my $anchor = $self->{_selecto_tenant_anchor};
+    if ( $anchor && !$anchor->{inner}{ $owner->{alias} } ) {
+        my $columns = $anchor->{columns};
+        my ($known) = grep { $columns->[$_] eq $own } 0 .. $#$columns;
+        push @$columns, $own unless defined $known;
+        $own = $self->_qualified( $anchor->{alias}, 't' . ( $known // $#$columns ) );
+    }
+    return $self->_identity_equal_sql( $own, $target, $exact );
+}
+
+# Whether an outer join in a correlated subquery may compare with a column of the
+# query around it. Where it may not, the subquery's first row source selects that
+# column.
+sub _joins_outer_columns { return 1; }
+
+sub _tenant_anchor {
+    my ( $self, $alias, @inner ) = @_;
+    return undef if $self->_joins_outer_columns;
+    return { alias => $alias, inner => { map { ( $_ => 1 ) } @inner }, columns => [] };
+}
+
+sub _tenant_anchor_sql {
+    my ( $self, $anchor ) = @_;
+    return undef unless $anchor && @{ $anchor->{columns} };
+    my $columns = $anchor->{columns};
+    return '(SELECT '
+      . join( ', ',
+        map { "$columns->[$_] AS " . $self->_sql_name("t$_") } 0 .. $#$columns )
+      . ') AS '
+      . $self->_sql_name( $anchor->{alias} );
 }
 
 # Comparisons that decide tenant or site identity (tenant pairs and bounds,
@@ -7689,7 +8019,8 @@ sub _tenant_bound_sql {
 
 # The conditions that a join table with a tenant needs, as two lists: those that
 # only read that table and its target, for the ON of the inner join, and those
-# that pair it with the row before it. It is held to the tenant like any joined
+# that pair it with the row before it, as code references that take the
+# parameter list where the SQL stands. It is held to the tenant like any joined
 # relation (see _tenant_bound_sql). The pairs, of the three tenant columns, need
 # no limit, just like the pair of a direct join (see _tenant_pair_sql). Every form
 # of a read asks here for its join table, so one that the domain does not describe
@@ -7763,10 +8094,28 @@ sub _bridge_bound_sql {
         push @inner,
           $pair->( $target_alias, $bridge->{after},
             $through->{target_scope_key}, $association->fields );
-        push @outer,
-          $pair->( $parent_alias, $bridge->source_tenant_field,
-            $through->{source_scope_key},
-            $self->_association_parent_types( $domain, $path ) );
+        my $types = $self->_association_parent_types( $domain, $path );
+        push @outer, sub {
+            my ($params) = @_;
+            my @held = $self->_held_columns_sql( $bridge, $parent_alias, $bridge_alias,
+                $params );
+            return (
+                $pair->(
+                    $parent_alias, $bridge->source_tenant_field,
+                    $through->{source_scope_key}, $types
+                ),
+                @held
+            ) if defined $bridge->source_tenant_field;
+
+            # The pair with a target that has a tenant does that already.
+            return @held if defined $bridge->{after};
+            return (
+                $self->_owner_tenant_sql(
+                    $bridge, $parent_alias, $bridge_alias, $params
+                ),
+                @held
+            );
+        };
     }
     return ( \@inner, \@outer );
 }

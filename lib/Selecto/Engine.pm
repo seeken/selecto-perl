@@ -7738,6 +7738,7 @@ require Selecto::Domain::QueryMembers;
 require Selecto::Domain::Schema;
 require Selecto::Domain::Synthetic;
 require Selecto::FieldRules;
+require Selecto::NestedRows;
 require Selecto::QueryBudget;
 require Selecto::QueryLibrary::Contract;
 require Selecto::RatioMeasures;

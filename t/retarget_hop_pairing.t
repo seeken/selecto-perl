@@ -211,10 +211,10 @@ for my $backend (@backends) {
             'a nested retarget to a tenant_id relation');
         is($read_in->($whole, $orders, Selecto::Query->new->retarget('account.lines')->select('order_id', 'id')), 'missing_tenant_scope',
             'a nested retarget to an unchained site_id relation');
-        # Nothing limits the outermost query; the one between reads tenant 7 at
+        # The outermost query has no site; the one between reads tenant 7 at
         # site 5 and is retargeted to a relation without a site.
         my $both    = $orders->with_required_predicate($x->all($x->eq('tenant_id', 7), $x->eq('site_id', 5)));
-        my $open    = Selecto::Engine->new(domain => $noted, adapter => $adapter);
+        my $open    = Selecto::Engine->new(domain => $bound->($noted, 7), adapter => $adapter);
         my $between = sub {
             return $read_in->($open, $both, Selecto::Query->new->retarget('account')->with_cte('u', $_[0], $ids->('account_id'), columns => ['k', 'v'],
                 join => {owner_key => 'id', related_key => 'k', type => 'left'})->select('id', 'u.v'));
@@ -253,8 +253,14 @@ for my $backend (@backends) {
                 "$label: retarget bin, then a filter on notes.body");
             is_deeply(collected($e->all($bin->()->select('id', $x->related_collection('notes', ['body'])->as('n')))->{rows}, 'body'),
                 $allowed, "$label: retarget bin, then a notes collection");
-            is_deeply(values_of($e->all($source->($bin->(), $notes->with_required_predicate($tenant)))->{rows}, 1), $allowed,
-                "$label: retarget bin, then an inline source over the same tenants' notes");
+            my $beside = sub { $e->all($source->($bin->(), $notes->with_required_predicate($tenant))) };
+            # The bin is that of a customer, and the note could be another tenant's.
+            if (@$allowed > 1) {
+                is(code_of($beside), 'missing_tenant_scope', "$label: retarget bin, then an inline source over the same tenants' notes");
+            }
+            else {
+                is_deeply(values_of($beside->()->{rows}, 1), $allowed, "$label: retarget bin, then an inline source over the same tenant's notes");
+            }
             is(code_of(sub { $e->all($source->($bin->(), $notes->with_required_predicate($x->in('tenant_id', [7, 9])))) }),
                 'mixed_tenant_scopes', "$label: retarget bin, then an inline source with a tenant outside them is refused");
             is(code_of(sub { $e->all($source->(Selecto::Query->new->retarget('bin'), $notes)) }),

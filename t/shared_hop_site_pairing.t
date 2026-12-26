@@ -130,7 +130,8 @@ for my $backend (@backends) {
         isnt($response->{status}, 200, 'the API route refuses the join');
         unlike($response->{body}, qr/tenant 8 site 7 line/, 'and never returns tenant 8\'s line');
 
-        is(scalar @{$paths{'join path'}->($engine->())}, 4, 'a root with no boundary still reads every site');
+        is_deeply([sort { $a->[0] <=> $b->[0] } @{$paths{'join path'}->($engine->())}],
+            [[1, 'site 5 line'], [2, 'tenant 8 site 7 line']], 'a root with no boundary reads the lines of each root row\'s own site');
 
         $dbh->do("DROP TABLE $t{$_}") for sort keys %t;
     };

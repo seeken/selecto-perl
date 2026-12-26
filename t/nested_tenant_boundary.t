@@ -432,7 +432,7 @@ for my $backend (@backends) {
             }
             my $null  = $E->is_null('tenant_id');
             my $range = $E->between( 'tenant_id', 7, 7 );
-            is_deeply( $read->( $outer->( $E->in( 'tenant_id', [ 7, 8 ] ) ), $child->( $is->(7) ) ), [ [ 1, 15 ], [ 2, undef ] ], 'outer IN (7, 8)' );
+            is_deeply( $read->( $outer->( $E->in( 'tenant_id', [ 7, 8 ] ) ), $child->( $is->(7) ) ), 'missing_tenant_scope', 'outer IN (7, 8)' );
             is_deeply( $read->( $outer->( $is->(7) ), $child->( $E->all( $is->(7), $E->gt( 'total', 5 ) ) ) ), [ [ 1, 10 ] ], 'nested = 7 AND more' );
 
             is( $read->( $outer->( $is->(7) ), $child->( $is->(8) ) ), 'mixed_tenant_scopes', 'another tenant' );
