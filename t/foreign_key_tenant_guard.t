@@ -10,6 +10,7 @@ use lib 't/lib';
 use TestSelecto;
 use Selecto;
 use Selecto::API::EngineHandler ();
+use RefusedOnLoad ();
 
 # TW-05: on a tenant-scoped write, a foreign key or the owner key of a to-one
 # association may only reference a parent row of the trusted tenant. The
@@ -84,8 +85,9 @@ sub contract {
                 qw(id code title customer_id country_id parent_id site_id)},
             constraints => {foreign_keys => \%constraints},
             ($o{scoped} ? (scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}}) : ()),
-            relationships => {notes => {
-                writable => 1, table => $tables->{notes}, parent_key => 'id', child_key => 'order_id',
+            # The notes declare the tenant of a customer, so the orders have to as well.
+            $customer !~ /\A(?:association|constraint)\z/ ? () : (relationships => {notes => {
+                writable => 1, ownership => 'owned', table => $tables->{notes}, parent_key => 'id', child_key => 'order_id',
                 allowed_ops => ['insert'],
                 domain => {
                     name => 'Notes',
@@ -107,7 +109,7 @@ sub contract {
                         scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}},
                     },
                 },
-            }},
+            }}),
         },
     };
 }
@@ -160,7 +162,8 @@ for my $backend (@backends) {
         };
         my $scoped = sub {
             my (%o) = @_;
-            return Selecto::Engine->new(domain => Selecto::Domain->parse(contract(\%tables, %o, scoped => 1)),
+            return Selecto::Engine->new(domain => RefusedOnLoad::parse(($o{customer} // '') eq 'explicit' ? 'invalid_tenant_field' : undef,
+                    contract(\%tables, %o, scoped => 1)),
                 adapter => $adapter, scope => {tenant => 10});
         };
         my $insert = sub {
@@ -281,7 +284,7 @@ for my $backend (@backends) {
         is($update->($engine, 1, customer_id => $W->field('parent_id')), 'invalid_write',
             'a computed reference cannot be guarded and is refused');
         my $plain = Selecto::Engine->new(adapter => $adapter, domain => do {
-            my $c = contract(\%tables, customer => 'constraint'); delete $c->{source}{tenant_field};
+            my $c = contract(\%tables, customer => 'constraint'); delete $c->{source}{tenant_field}; delete $c->{writes}{relationships};
             Selecto::Domain->parse($c) });
         is($insert->($plain, customer_id => 1, site_id => 10), 'missing_tenant_scope',
             'a declared reference to tenant data needs a trusted tenant, as in the Elixir core');

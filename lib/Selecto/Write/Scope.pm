@@ -8,6 +8,7 @@ use Scalar::Util        qw(blessed);
 use Selecto::Error      ();
 use Selecto::Identifier ();
 use Selecto::Expression ();
+use Selecto::Validation::Collector ();
 
 # Canonical write scope: writes.scope.tenant.
 #
@@ -44,6 +45,19 @@ my %SOURCES         = map { $_ => 1 } qw(trusted_context prefix filter payload);
 my @DEFAULT_SOURCES = qw(trusted_context prefix);
 my $IDENTIFIER      = qr/\A[A-Za-z_][A-Za-z0-9_]*\z/;
 
+sub _unknown {
+    my ( $at, @keys ) = @_;
+
+    # The check of a document names such a key itself.
+    return if !@keys || Selecto::Validation::Collector->current;
+    my @path = ( 'writes', @$at );
+    return Selecto::Error->throw(
+        'unknown_domain_key',
+        join( '.', @path ) . ' contains keys that are not known: ' . join( ', ', @keys ),
+        { path => [ @path, $keys[0] ], keys => \@keys }
+    );
+}
+
 # Returns the normalized tenant scope {field, satisfied_by} or undef.
 # $fields is a hash of declared root fields when known.
 sub parse_tenant {
@@ -51,17 +65,14 @@ sub parse_tenant {
     return undef unless ref($writes) eq 'HASH' && defined( $writes->{scope} );
     my $scope = $writes->{scope};
     _invalid('writes.scope must be an object') unless ref($scope) eq 'HASH';
-    my @unknown = sort grep { !$SCOPE_KEYS{$_} } keys %$scope;
-    _invalid( 'writes.scope contains unsupported keys', { keys => \@unknown } )
-      if @unknown;
+    my @unknown = sort grep { !$SCOPE_KEYS{$_} && !/\Ax-/ } keys %$scope;
+    _unknown( ['scope'], @unknown );
     my $tenant = $scope->{tenant};
     return undef unless defined $tenant;
     _invalid('writes.scope.tenant must be an object')
       unless ref($tenant) eq 'HASH';
-    @unknown = sort grep { !$TENANT_KEYS{$_} } keys %$tenant;
-    _invalid( 'writes.scope.tenant contains unsupported keys',
-        { keys => \@unknown } )
-      if @unknown;
+    @unknown = sort grep { !$TENANT_KEYS{$_} && !/\Ax-/ } keys %$tenant;
+    _unknown( [qw(scope tenant)], @unknown );
 
     if ( exists $tenant->{required} ) {
         my $required = $tenant->{required};

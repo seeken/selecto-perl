@@ -20,18 +20,18 @@ open my $in, '<:encoding(UTF-8)', $page or plan skip_all => 'docs/migration.md i
 my $text = do { local $/; <$in> };
 my ($section) = $text =~ /^## Nested queries name their tenant\n(.*?)(?=^## |\z)/ms
   or BAIL_OUT('the section is missing');
-my ($limited) = $text =~ /^## A limited domain declares its tenant\n(.*?)(?=^## |\z)/ms
-  or BAIL_OUT('the section on limited domains is missing');
-my ($finder) = $limited =~ /```perl\n(sub tenant_relations .*?)```/s;
+my ($unsafe) = $text =~ /^## Unsafe domains do not load\n(.*?)(?=^## |\z)/ms
+  or BAIL_OUT('the section on unsafe domains is missing');
 my ($writes) = $text =~ /^## Writes under a limit that names no tenant\n(.*?)(?=^## |\z)/ms
   or BAIL_OUT('the section on writes is missing');
 our $public;
 my @written;
 ( $public, @written ) = $writes =~ /```perl\n(.*?)\# before\n(.*?)\# after\n(.*?)```/s;
 is( scalar(@written), 2, 'the writes have a before and an after' );
-my @limited;
-push @limited, [ $1, $2, $3 ] while $limited =~ /^### ([^\n]+)\n(?:(?!^###|```).)*```perl\n\# before\n(.*?)\# after\n(.*?)```/msg;
-is( scalar(@limited), 3, 'and so has every case of a limited domain' );
+my ($shop) = $unsafe =~ /```perl\n(sub table .*?)```/s;
+my @unsafe;
+push @unsafe, [ $1, $2, $3, $4 ] while $unsafe =~ /^### ([^\n]+)\n(?:(?!^###|```).)*```perl\n\# before: (\w+)\n(.*?)\# after\n(.*?)```/msg;
+is( scalar(@unsafe), 13, 'and so has every kind of unsafe domain' );
 my ($bind) = $section =~ /```perl\n(my \$orders7 = .*?)```/s;
 my @cases;
 push @cases, [ $1, $2, $3 ] while $section =~ /^### ([^\n]+)\n(?:(?!^###|```).)*```perl\n\# before\n(.*?)\# after\n(.*?)```/msg;
@@ -52,6 +52,19 @@ sub relation {
     my ( $table, $fields, %options ) = @_;
     return { source_table => $table, primary_key => 'id', fields => $fields,
         columns => { map { ( $_ => { type => 'integer' } ) } @$fields }, associations => {}, %options };
+}
+
+# "Unsafe domains do not load": each before is refused with the code that it names,
+# and loads after the change.
+for my $case (@unsafe) {
+    my ( $name, $code, $before, $after ) = @$case;
+    my $load = sub {
+        my $result = eval "no warnings 'redefine'; $shop $_[0]; Selecto::Domain->parse(\$shop); 'loads'";
+        return $result // ( ref($@) ? $@->code : $@ );
+    };
+    is( $load->(''), 'loads', 'the shop loads' );
+    is( $load->($before),        $code,   "before, $name" );
+    is( $load->("$before;$after"), 'loads', "after, $name" );
 }
 
 my @backends;
@@ -138,74 +151,6 @@ for my $backend (@backends) {
         is_deeply( $rows, $want, "$kind: after, $name" ) or diag ref($@) ? $@->message : $@;
     }
 
-    # "A limited domain declares its tenant".
-    $dbh->do("ALTER TABLE mnt_customers ADD COLUMN status VARCHAR(10) DEFAULT 'active'");
-    my $person = $customers->contract;
-    $person->{name} = 'people';
-    delete $person->{source}{tenant_field};
-    push @{ $person->{source}{fields} }, 'status';
-    $person->{source}{columns}{status} = { type => 'string' };
-    my $people     = Selecto::Domain->parse($person);
-    my $engine_for = sub { return Selecto::Engine->new( adapter => $adapter, domain => @_ ) };
-    my $link    = sub { return ( associations => { $_[0] => { queryable => $_[1], owner_key => 'id', related_key => $_[2] } } ) };
-    my $region  = sub { my ( $name, $associations, %more ) = @_; return $parse->( $name => relation( mnt_regions => ['id'], @$associations ), %more ) };
-    my $depots  = $region->( 'depots', [] );
-    my $routes  = $region->( routes => [ $link->( orders => 'order', 'id' ) ], schemas => { order => $order }, joins => { orders => { type => 'left' } } );
-    my $totals  = Selecto::Query->new->select( 'id', Selecto::Expression->field('orders.total')->as('v') );
-    for my $case (@limited) {
-        my ( $name, $before, $after ) = @$case;
-        my $read = sub {
-            my ( $on, $query ) = eval "my \$query; { $_[0]; (\$engine, \$query) }" or return "$@";
-            $query = $query ? $query->select( 'id', 't.v' )
-              : $on->query->select( 'orders.id', 'orders.total' )->where( Selecto::Expression->not_null('orders.id') )->order_by('orders.id');
-            my $rows = eval { $on->all($query)->{rows} };
-            return $rows ? [ map { [ map { $_ + 0 } @$_ ] } @$rows ] : $@->code;
-        };
-        is( $read->($before), 'missing_tenant_scope', "$kind: before, $name" );
-        is_deeply( $read->($after), [ [ 1, 10 ], $name =~ /nested/ ? () : [ 2, 5 ] ], "$kind: after, $name" );
-    }
-
-    # The search prints what is refused: on a root of regions, with an unjoined
-    # relation, one past a shared one, limits of the host and a member.
-    my $one     = Selecto::Expression->eq( 'id', 1 );
-    my $bare    = $region->( 'bare', [] );
-    my $near    = $region->( near => [ $link->( orders => 'order', 'id' ) ], schemas => { order => $order } );
-    my $beyond  = $region->( beyond => [ $link->( home => 'region', 'id' ) ], joins => { home => { type => 'left' } },
-        schemas => { region => relation( mnt_regions => ['id'], $link->( orders => 'order', 'id' ) ), order => $order } );
-    my $member  = $region->( member => [], schemas => { order => $order }, query_members => { ctes => { sums => { source => 'order',
-        query => { select => ['id'] }, join => { owner_key => 'id', related_key => 'id', type => 'left' } } } } );
-    my $written = $parse->( written => relation( mnt_orders => \@order_fields, $link->( customers => 'customer', 'id' ), tenant_field => 'tenant_id' ),
-        schemas => { customer => relation( mnt_customers => [qw(id v tenant_id)], tenant_field => 'tenant_id' ) },
-        writes => { operations => { update => { enabled => 1 } }, fields => { total => { updatable => 1 } }, scope => { tenant => { field => 'tenant_id' } } } );
-    for my $case (
-        [ 'a joined relation', $people, 'orders', "people: orders\n" ], [ 'one that is not joined', $near, 'orders', "near: orders\n" ],
-        [ 'one past a shared relation', $beyond, 'home.orders', "beyond: home.orders\n" ], [ 'a member', $member, undef, "member: member sums\n" ],
-        [ 'no tenant-scoped relation', $bare, undef, '' ], [ 'a declared tenant field', $customers, 'orders', '' ],
-        [ 'the write scope as well', $written, 'customers', '' ],
-      )
-    {
-        my ( $label, $domain, $path, $want ) = @$case;
-        my $limited = $domain->with_required_predicate($one);
-        my %on      = (
-            'a predicate' => [ $engine_for->($limited), $want ], 'a filter' => [ $engine_for->($domain)->require_tenant_filter( id => 1 ), $want ],
-            'no limit' => [ $engine_for->($domain), '' ], 'a tenant' => [ $engine_for->( $limited, scope => { tenant => 7 } ), '' ],
-        );
-        for my $by ( sort keys %on ) {
-            my ( $engine, $prints ) = @{ $on{$by} };
-            my $printed = '';
-            open my $out, '>', \$printed or die $!;
-            my $screen = select $out;
-            my $ran    = eval "no warnings 'redefine'; $finder; 1";
-            select $screen;
-            diag $@ unless $ran;
-            is( $printed, $prints, "$kind: the search, $label under $by" );
-            my $query = $domain == $member ? eval { $engine->query->with_member('sums')->select( 'id', 'sums.id' ) } : $engine->query->select('id');
-            $query = $query->where( Selecto::Expression->exists($path) ) if $query && defined $path;
-            my $read = eval { $engine->all($query); 1 };
-            is( $read ? 'ok' : $@->code, $prints ? 'missing_tenant_scope' : 'ok', "$kind: and the read is as it says" );
-        }
-    }
-
     # "Writes under a limit that names no tenant": every write of its table.
     $dbh->do("DROP TABLE IF EXISTS $_") for qw(mnt_tickets mnt_notes);
     $dbh->do('CREATE TABLE mnt_tickets (id INTEGER PRIMARY KEY, customer_id INTEGER, v INTEGER, public INTEGER, tenant_id INTEGER)');
@@ -225,7 +170,7 @@ for my $backend (@backends) {
             schemas => { customer => relation( mnt_customers => [qw(id v tenant_id)], $to && $to eq 'undeclared' ? () : ( tenant_field => 'tenant_id' ) ) },
             writes => { $writable->(@ticket), relationships => { notes => { writable => 1, parent_key => 'id', child_key => 'ticket_id',
                     allowed_ops => [qw(insert update delete)], domain => $notes,
-                    $owned ? ( ownership => 'owned', strategy => 'sync', identity_fields => ['id'], delete_missing => 1 ) : () } } } );
+                    ownership => 'owned', $owned ? ( strategy => 'sync', identity_fields => ['id'], delete_missing => 1 ) : () } } } );
     };
     my $command = sub { my ( $table, $operation, $values, $id ) = @_;
         return Selecto::Write::Command->new( relation => "mnt_$table", operation => $operation, expected_count => 1,

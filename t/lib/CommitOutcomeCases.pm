@@ -31,7 +31,7 @@ sub contract {
             scope => $scope,
             operations => {insert => {enabled => 1}, update => {enabled => 1}},
             fields => {(map { ($_ => {insertable => 1}) } qw(id kind_id code)), name => {insertable => 1, updatable => 1}},
-            relationships => {notes => {writable => 1, parent_key => 'id', child_key => 'item_id', allowed_ops => ['insert'],
+            relationships => {notes => {writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'item_id', allowed_ops => ['insert'],
                 domain => {schema_version => 1, name => 'Notes', source => $relation{co_notes}, schemas => {}, joins => {},
                     writes => {scope => $scope, operations => {insert => {enabled => 1}}, fields => {id => {insertable => 1}}}}}},
         },

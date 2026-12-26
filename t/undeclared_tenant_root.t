@@ -12,11 +12,14 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # A domain that declares no tenant_field and is limited by a required predicate
 # may not reach a relation that declares one: nothing says that the predicate
 # names a tenant, or which. "people" is such a domain, over orders of tenants 7
-# and 8 and shared regions. Every way to reach the orders is tried, and each
+# and 8 and shared regions. It is refused on load already; this is the line
+# behind that refusal. Every way to reach the orders is tried, and each
 # but the Explorer must read them once the engine has the tenant.
 
 my ( $E, $Q ) = ( 'Selecto::Expression', 'Selecto::Query' );
@@ -97,12 +100,12 @@ my %apart = (
 
 my $tenant = $E->eq( 'tenant_id', 7 );
 my %limited = (
-    'a tenant predicate'     => sub { Selecto::Domain->parse( document(@_) )->with_required_predicate($tenant) },
-    'a status predicate'     => sub { Selecto::Domain->parse( document(@_) )->with_required_predicate( $E->eq( 'status', 'active' ) ) },
+    'a tenant predicate'     => sub { RefusedOnLoad::parse( shared_to_tenant => document(@_) )->with_required_predicate($tenant) },
+    'a status predicate'     => sub { RefusedOnLoad::parse( shared_to_tenant => document(@_) )->with_required_predicate( $E->eq( 'status', 'active' ) ) },
 
     # Members over orders are refused when such a domain loads.
-    'declared required_filters' => sub { Selecto::Domain->parse( document( @_, required_filters => [ [ 'tenant_id', 7 ] ], query_members => {} ) ) },
-    'a predicate on the relation' => sub { Selecto::Domain->parse( document(@_) )->with_required_predicate( $E->eq( 'orders.tenant_id', 7 ) ) },
+    'declared required_filters' => sub { RefusedOnLoad::parse( shared_to_tenant => document( @_, required_filters => [ [ 'tenant_id', 7 ] ], query_members => {} ) ) },
+    'a predicate on the relation' => sub { RefusedOnLoad::parse( shared_to_tenant => document(@_) )->with_required_predicate( $E->eq( 'orders.tenant_id', 7 ) ) },
 );
 
 for my $backend (@backends) {
@@ -158,20 +161,19 @@ for my $backend (@backends) {
         }
 
         for my $type (qw(left inner right full)) {
-            my $open = $read->( $engine->( Selecto::Domain->parse( document( join => $type ) ) ), $reach{'a selected field'} );
+            my $open = $read->( $engine->( RefusedOnLoad::parse( shared_to_tenant => document( join => $type ) ) ), $reach{'a selected field'} );
             next unless $open =~ /\A\[/;    # not every database has all of them
             my $on = $engine->( $limited{'a tenant predicate'}->( join => $type ) );
             is( $read->( $on, $reach{$_} ), 'missing_tenant_scope', "a $type join: $_" ) for 'a selected field', 'a field of a deeper join';
         }
 
-        is( eval { Selecto::Domain->parse( document( required_filters => [ [ 'tenant_id', 7 ] ] ) ); 'loaded' } // $@->code,
+        is( eval { Selecto::Domain->_parse_part( document( required_filters => [ [ 'tenant_id', 7 ] ] ) ); 'loaded' } // $@->code,
             'missing_tenant_scope', 'required_filters beside a member over the relation do not load' );
 
         # Declaring the field is the other way out, for a predicate that names
-        # the tenant. A domain without a predicate is not limited at all.
-        my $declared = Selecto::Domain->parse( document( source => relation( people => tenant_field => 'tenant_id', associations => document()->{source}{associations} ) ) );
+        # the tenant. The shared regions still lead to orders, so it is refused on load too.
+        my $declared = RefusedOnLoad::parse( shared_to_tenant => document( source => relation( people => tenant_field => 'tenant_id', associations => document()->{source}{associations} ) ) );
         is( $read->( $engine->( $declared->with_required_predicate($tenant) ), $reach{'a selected field'} ), '[[1,10]]', 'a declared tenant field' );
-        like( $read->( $engine->( Selecto::Domain->parse( document() ) ), $reach{'a selected field'} ), qr/1000/, 'without a predicate every tenant is read, as before' );
 
         my $on    = $engine->( $limited{'a tenant predicate'}->() );
         my $seven = $engine->( $limited{'a tenant predicate'}->(), scope => { tenant => 7 } );

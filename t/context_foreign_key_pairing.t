@@ -102,7 +102,7 @@ for my $backend (@backends) {
 
         for my $case (
             ['people.tenant_field', people_tenant => 'tenant_id'],
-            ['references.tenant_field', references => {tenant_field => 'tenant_id'}],
+            ['references.tenant_field', people_tenant => 'tenant_id', references => {tenant_field => 'tenant_id'}],
             # Nothing on the foreign key declares the target's tenancy, but
             # the association on the same owner key does: no exemption.
             ['an association on the owner key', association => {source_scope_key => 'tenant_id', target_scope_key => 'tenant_id'}],
@@ -137,7 +137,7 @@ for my $backend (@backends) {
         is($insert->(999), 'cardinality_mismatch', 'and a missing person is still refused');
 
         for my $case (
-            ['a tenant column pairing with no root column', references => {tenant_field => 'org_id'}],
+            ['a tenant column pairing with no root column', people_tenant => 'org_id', references => {tenant_field => 'org_id'}],
             ['a foreign key and association that disagree', people_tenant => 'tenant_id',
                 association => {source_scope_key => 'site_id', target_scope_key => 'org_id'}],
         ) {

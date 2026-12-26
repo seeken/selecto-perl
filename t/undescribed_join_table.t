@@ -13,6 +13,7 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Query ();
 use Selecto::Write ();
+use RefusedOnLoad ();
 
 # Products and buyers belong to no tenant and are joined through a table that the
 # domain does not describe. It has the rows of two tenants, and nothing says so: a
@@ -62,7 +63,7 @@ sub products {
     push @{$source->{fields}}, 'bought';
     $source->{columns}{bought} = {type => 'integer', computed => {kind => 'association_aggregate',
         association => 'buyers', function => 'count', field => 'id'}};
-    return Selecto::Domain->parse({
+    return RefusedOnLoad::any({
         schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:ujt', name => 'Products',
         source => $source, schemas => {buyers => $buyers->(), ($links ? (links => $links) : ())},
         joins  => {buyers => {type => 'left'}, buyer => {type => 'left'}},
@@ -73,7 +74,7 @@ sub products {
 
 # A tenant's orders. An order has its buyers, and its product has all of its own.
 sub orders {
-    return Selecto::Domain->parse({
+    return RefusedOnLoad::any({
         schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:ujt-orders', name => 'Orders',
         source => relation('ujt_orders', {id => 'integer', product_id => 'integer', tenant_id => 'integer'},
             tenant_field => 'tenant_id', associations => {
@@ -101,7 +102,7 @@ sub sales {
         $source->{columns}{"count_of_$_"} = {type => 'integer', computed => {kind => 'association_aggregate',
             association => $_, function => 'count', field => 'id'}};
     }
-    return Selecto::Domain->parse({
+    return RefusedOnLoad::any({
         schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:ujt-sales', name => 'Sales', source => $source, ($o{writes} ? (writes => $o{writes}) : ()),
         schemas => {buyers => $buyers->(), ($o{guests} ? (guests => $o{guests}) : ()),
             people => relation('ujt_people', {id => 'integer', tenant_id => 'integer', name => 'string', score => 'integer'}, tenant_field => 'tenant_id')},
@@ -378,7 +379,7 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
     # not taken for a tenant: the table between is refused until it is described.
     subtest "$name: below a child without a tenant" => sub {
         my $tagged = sub {
-            return $open->(Selecto::Domain->parse({
+            return $open->(RefusedOnLoad::any({
                 schema_version => 1, name => 'Orders',
                 source => relation('ujt_orders', {id => 'integer', tenant_id => 'integer'}, tenant_field => 'tenant_id', associations => {
                     lines => {queryable => 'lines', owner_key => 'id', related_key => 'order_id', cardinality => 'many'}}),
@@ -407,7 +408,7 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
     };
 
     subtest "$name: a join table that is the root" => sub {
-        my $links = Selecto::Domain->parse({
+        my $links = RefusedOnLoad::any({
             schema_version => 1, name => 'Links',
             source => relation('ujt_links', \%link, tenant_field => 'tenant_id', associations => {
                 product => {queryable => 'products', owner_key => 'product_id', related_key => 'id', cardinality => 'one'}}),

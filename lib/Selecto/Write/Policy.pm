@@ -235,6 +235,7 @@ sub flat_relationships {
     for my $spec (values %{ $writes->{relationships} // {} }) {
         next unless ref($spec) eq 'HASH';
         next if _true($spec->{host_persisted});
+        Selecto::Write::Limits->refuse_unreadable_bounds($spec);
         _fail('invalid_graph', 'creation requires its declared child collection')
             if $class->relationship_required($spec) || ((($spec->{write} // {})->{min_items} // $spec->{min_items} // 0) > 0);
     }
@@ -242,6 +243,7 @@ sub flat_relationships {
 
 sub collection {
     my ($class, $spec, $rows, $domain) = @_;
+    Selecto::Write::Limits->refuse_unreadable_bounds($spec);
     my $min = ($spec->{write} // {})->{min_items} // $spec->{min_items} // 0;
     $min = 1 if $class->relationship_required($spec) && $min < 1;
     my $max = ($spec->{write} // {})->{max_items} // $spec->{max_items};

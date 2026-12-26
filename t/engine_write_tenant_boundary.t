@@ -80,9 +80,9 @@ sub contract {
                 code => {insertable => 1}, total => {insertable => 1, updatable => 1},
                 state => {insertable => 1, updatable => 1}},
             transitions => {state => {open => ['closed']}},
-            relationships => {lines => {writable => 1, parent_key => 'id', child_key => 'order_id',
+            relationships => {lines => {writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'order_id',
                 allowed_ops => [qw(insert update delete)], domain => lines_contract($t),
-                ($o{owned} ? (ownership => 'owned', strategy => 'sync', identity_fields => ['id'], delete_missing => 1) : ())}},
+                ($o{owned} ? (strategy => 'sync', identity_fields => ['id'], delete_missing => 1) : ())}},
             ($o{scoped} ? (scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}}) : ()),
         },
         actions => {

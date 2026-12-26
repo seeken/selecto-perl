@@ -94,17 +94,18 @@ ok !Selecto::Domain->check( contract( lines => { ownership => 'mine' } ) )->{val
     my @pair    = ( source_scope_key => 'tenant_id', target_scope_key => 'tenant_id' );
     my @site    = ( source_scope_key => 'site_id',   target_scope_key => 'site_id' );
     my $refused = [ 'invalid_domain', \@LINES ];
+    my $unlike  = [ 'invalid_relationship_ownership', [ @LINES[ 0 .. 2 ] ] ];    # with a tenant, the paths are judged first
     my @both    = ( parent => 1, child => 'tenant_id' );
     ok $load->( {}, @both )->_owns_child('lines'), 'the tenant that both relations declare completes the key';
     ok $load->( {@pair} )->_owns_child('lines'), 'so do scope keys';
     ok $load->( {@site}, @both, key => [qw(tenant_id site_id id)] )->_owns_child('lines'), 'and both together';
-    is_deeply( refusal( sub { $load->( {}, parent => 1 ) } ), $refused, 'lines without a tenant do not name one order' );
-    is_deeply( refusal( sub { $load->( {}, child => 'tenant_id' ) } ), $refused, 'nor does an order that declares none' );
+    is_deeply( refusal( sub { $load->( {}, parent => 1 ) } ), $unlike, 'lines without a tenant do not name one order' );
+    is_deeply( refusal( sub { $load->( {}, child => 'tenant_id' ) } ), [ 'shared_to_tenant', [ @LINES[ 0 .. 2 ] ] ], 'nor does an order that declares none' );
     is_deeply( refusal( sub { $load->( {@site} ) } ), $refused, 'nor scope keys of another column' );
-    is_deeply( refusal( sub { $load->( {}, @both, key => [qw(tenant_id site_id id)] ) } ), $refused, 'nor the tenant without the site' );
-    is_deeply( refusal( sub { $load->( { owner_key => 'number' }, @both ) } ), $refused, 'and the owner key is a column of it' );
+    is_deeply( refusal( sub { $load->( {}, @both, key => [qw(tenant_id site_id id)] ) } ), $unlike, 'nor the tenant without the site' );
+    is_deeply( refusal( sub { $load->( { owner_key => 'number' }, @both ) } ), $unlike, 'and the owner key is a column of it' );
     ok $load->( {}, parent => 1, family => 1, child => 'site_id', key => [qw(site_id id)] )->_owns_child('lines'), 'a tenant and a site: the column that the join compares';
-    is_deeply( refusal( sub { $load->( {}, parent => 1, family => 1, child => 'site_id' ) } ), $refused, 'counts, and no other' );
+    is_deeply( refusal( sub { $load->( {}, parent => 1, family => 1, child => 'site_id' ) } ), $unlike, 'counts, and no other' );
     my $sql = Selecto::Engine->new( domain => $load->( {}, @both ), adapter => Selecto->adapter( sqlite => ( dbh => bless( {}, 'NoDatabase' ) ) ) );
     like $sql->compile( $sql->query->select( 'id', 'lines.id' ) )->sql, qr{LEFT JOIN lines .*\btenant_id = \w+\.tenant_id}, 'the join does compare the tenant';
 }

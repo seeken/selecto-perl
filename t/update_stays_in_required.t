@@ -82,7 +82,7 @@ subtest 'the declaration' => sub {
     }
     my $scope = { tenant => { field => 'region' }, may_leave => ['region'] };
     is code_of( sub { my $raw = jobs(); delete $raw->{source}{tenant_field}; $raw->{writes}{scope} = $scope; Selecto::Domain->parse($raw) } ),
-      'invalid_domain', 'the tenant field of writes.scope is refused';
+      'invalid_tenant_field', 'the tenant field of writes.scope is refused';
     my $domain = $parse->( { may_leave => [qw(status region)] } );
     is_deeply $domain->write_may_leave, [qw(status region)], 'a list without a tenant scope is accepted';
     is_deeply $domain->as_contract->{writes}{scope}, { may_leave => [qw(status region)] }, 'the contract contains it';

@@ -207,6 +207,9 @@ sub _source {
     my ($spec) = @_;
     _fail( 'invalid_domain', 'foreign key must have a declaration' )
       unless ref($spec) eq 'HASH';
+
+    # Without a source the value comes from the input.
+    return ('input') if !exists $spec->{source};
     my $source = $spec->{source};
     return ('input') if defined($source) && !ref($source) && $source eq 'input';
     return ( 'context', __PACKAGE__->identifier( $source->[1] ) )

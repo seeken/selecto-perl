@@ -8,6 +8,8 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # Organisations are their own tenants: the tenant_field of "orgs" is its id. The
 # id of every other table says nothing about the tenant, so it is never limited
@@ -57,7 +59,9 @@ sub relation {
 sub domain {
     my ( $name, @limits ) = @_;
     my %total  = ( select => [ 'org_id', { as => 's', aggregate => 'sum', field => 'total' } ], group_by => ['org_id'] );
-    my $domain = Selecto::Domain->parse( {
+
+    # The notes and ranks have no tenant field and lead to tables that have one.
+    my $domain = RefusedOnLoad::any( {
         schema_version => 1, name => $name, source => relation( $name, $tenant{$name} ),
         schemas => { map { ( $_ => relation( $_, $tenant{$_} ) ) } keys %fields },
         joins   => { map { ( $_ => { type => 'left' } ) } keys %{ $reaches{$name} // {} } },

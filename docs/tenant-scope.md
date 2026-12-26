@@ -67,8 +67,15 @@ This holds at any depth. The message names the setting and each line to add, suc
 with a `tenant_field` may name another of its columns in its own `writes.scope.tenant`.
 Its reads go by the `tenant_field` alone, and its writes keep to both.
 
-A join table (`through`) between two relations is limited to the tenant as well, if a schema of the
-domain declares its `tenant_field`. Declare one for every join table that has a tenant column.
+Joins go from a tenant's table to other tables of the tenant and to shared tables, never from a shared
+table to a tenant's. A domain with such a path does not load (`shared_to_tenant`). Rows without a
+tenant column that belong to a tenant's row, such as order lines, say so with `"ownership": "owned"`
+on the association from the order. If the key is a text, they also need `"key_compare": "same"` there, or a
+tenant column ([why](unsafe-domains.md#owned-rows-joined-by-a-text-key)). [The migration notes](migration.md#unsafe-domains-do-not-load) have
+an example of every refusal.
+
+A join table (`through`) between two relations is limited to the tenant as well. In a domain with a
+tenant, a schema describes every join table, with its `tenant_field` if it has one.
 Its tenant must be that of the rows it joins, also where the engine has no tenant.
 See [describe every join table](#describe-every-join-table).
 
@@ -89,9 +96,8 @@ Put the tenant, or the parent's key, into every unique key and conflict target.
 
 Domains that express the boundary as a required predicate instead are covered
 under `with_required_predicate` in `perldoc Selecto::Domain`. Such a domain
-declares its `tenant_field` too: without it, any required predicate makes a read
-of a relation that declares one `missing_tenant_scope`, unless the engine has the
-tenant ([migration notes](migration.md#a-limited-domain-declares-its-tenant)).
+declares its `tenant_field` too: without it, a domain that reaches a relation that
+declares one does not load ([migration notes](migration.md#unsafe-domains-do-not-load)).
 
 The [security checklist](security-checklist.md) lists what to check before a
 tenant-scoped domain is exposed: where the tenant comes from, references to
@@ -155,7 +161,7 @@ through the join table `orders` is refused if it is limited or joins rows that h
 
 ### Tables without a tenant on the way
 
-A table with a tenant that a path reaches through tables without one is compared with
+A table with a tenant that a path reaches through owned rows without one is compared with
 the nearest row before it that has a tenant, whether or not the query has a tenant. If a
 line of an order of tenant 1 points to an item of tenant 2, the order shows no item, also
 to host code that lists the orders of all tenants. This holds for joined fields, filters,
@@ -187,24 +193,15 @@ retarget.
 
 ### Reading from a shared table
 
-A shared table may join tables that have a tenant. A public surface (the HTTP API, the Explorer, the
-SPA, canned pages, co-domain lookups) needs the tenant on the engine for a read that reaches one:
+A domain may start on a shared table, such as a list of all products, and join other shared tables. It
+needs no tenant. It cannot join a table that has one: such a domain does not load, for host code
+either. To see what a tenant ordered, start on `orders` and join `products`, or retarget to it:
 
 ```perl
-# products has no tenant_field, orders has one
-my $open = Selecto::Engine->new(domain => $products, adapter => $adapter);
-$handler->query($open, {select => ['id', 'name']});            # every product
-$handler->query($open, {select => ['id', 'orders.total']});    # missing_tenant_scope (403)
-
-my $engine = $open->with_scope(tenant => 7);
-$handler->query($engine, {select => ['id', 'orders.total']});  # the orders of tenant 7
+my $engine = Selecto::Engine->new(domain => $orders, adapter => $adapter, scope => {tenant => 7});
+$engine->all($engine->query->select('id', 'product.name'));
+$engine->all($engine->query->retarget('product')->select('id', 'name'));    # what tenant 7 ordered
 ```
-
-The read is refused before any SQL is sent, wherever the statement names the table: in a selected
-field, a filter, an order, a group, an aggregate, a collection, a segment, a required condition of
-the domain, or as the bridge between two shared tables. A request for no rows is refused too. An
-engine that your own code reads through directly (`$open->all(...)`) reads every tenant, as before.
-
 
 ### Describe every join table
 
@@ -229,7 +226,8 @@ schemas => {
 
 - With its `tenant_field` the join table is limited to the tenant.
 - A schema without a `tenant_field` says that all tenants share the rows. Selecto takes that as given:
-  leave it out only where the table has no tenant column.
+  leave it out only where the table has no tenant column. `"tenant_field": false` says the same in so many
+  words, on any joined table, and [the check](domain-check.md) lists the tables that say nothing.
 - That the association starts from a row of a tenant says nothing about the join table. Two tenants may
   have an order 1, and a link row of another tenant may name an order of this one.
 - Scope keys do without a schema, if they pair the `tenant_field` of the table that the association
@@ -312,8 +310,9 @@ tenant's. A new row, or another key for a stored one, is then refused with
   column. If the table declares its tenant, its rows say whose they are: `owned` changes
   nothing then, and the key of another tenant's row is refused.
 - `tenant_field` on the schema of the other table: it has a tenant column.
-- A foreign key on the primary key with `"tenant_field": false` all tenants share the
-  other table. The row that it names must exist before this one.
+- `"tenant_field": false` on the schema of the other table: all tenants share it.
+- A foreign key on the primary key with `"tenant_field": false`: all tenants share the
+  other table, and the row that it names must exist before this one.
 
 These writes need no such statement:
 

@@ -9,8 +9,8 @@ use Selecto::Domain;
 
 my $json = Cpanel::JSON::XS->new->canonical;
 
-# What the domain check says about tables, tenants and unknown keys, and that
-# loading and SQL never use it.
+# What the domain check says about tables, tenants and unknown keys. What is unsafe is
+# an error, and loading refuses it by the same code.
 
 sub slurp {
     open my $in, '<:raw', $_[0] or die "$_[0]: $!";
@@ -24,9 +24,16 @@ sub columns {
     return { map { ( $_ => { type => 'integer', description => $_ } ) } @_ };
 }
 
-sub warned {
+sub said { return [ map { "$_->{code} $_->{pointer}" } @{ $_[0] } ] }
+sub warned { return said( Selecto::Domain->check( $_[0] )->{warnings} ) }
+
+# The errors of the check. Loading refuses the domain if there are any.
+sub refused {
     my ($document) = @_;
-    return [ map { "$_->{code} $_->{pointer}" } @{ Selecto::Domain->check($document)->{warnings} } ];
+    my $errors = said( Selecto::Domain->check($document)->{errors} );
+    my $loaded = eval { Selecto::Domain->parse($document); 1 };
+    is $loaded ? 1 : 0, @$errors ? 0 : 1, 'loading agrees with the check' or diag $@;
+    return $errors;
 }
 
 # Orders own lines, and a line leads to an item of the same tenant.
@@ -61,30 +68,6 @@ sub orders {
         },
     };
 }
-
-subtest 'loading and compiling do without the report' => sub {
-    my $program = <<'PERL';
-use Cpanel::JSON::XS; use Selecto::Domain; use Selecto::Query; use Selecto::Engine; use Selecto::SQLite;
-use lib 't/lib'; use TestSelecto;
-my $document = Cpanel::JSON::XS->new->decode( do { local $/; <STDIN> } );
-my $domain = Selecto::Domain->parse($document);
-my $sql    = Selecto::Engine->new( domain => $domain, adapter => Selecto::SQLite->new( dbh => TestSelecto::DBH->new ), scope => { tenant => 7 } )
-  ->compile( Selecto::Query->new->select( 'id', 'lines.item.id' ) )->sql;
-print $sql, "\n", $INC{'Selecto/Domain/Check/Paths.pm'} ? 'loaded' : 'not loaded', "\n";
-Selecto::Domain->check($document);
-print $INC{'Selecto/Domain/Check/Paths.pm'} ? 'loaded' : 'not loaded', "\n";
-PERL
-    my $dir = tempdir( CLEANUP => 1 );
-    open my $out, '>', "$dir/domain.json" or die $!;
-    print $out $json->encode( orders() );
-    close $out;
-    open $out, '>', "$dir/run.pl" or die $!;
-    print $out $program;
-    close $out;
-    my @said = split /\n/, `$^X -Ilib $dir/run.pl < $dir/domain.json`;
-    like $said[0], qr/order_lines/, 'the query compiles';
-    is_deeply [ @said[ 1, 2 ] ], [ 'not loaded', 'loaded' ], 'only the check loads it';
-};
 
 subtest 'possible tenant columns' => sub {
     my $fixture = $json->decode( slurp('t/fixtures/tenant-advice.json') );
@@ -134,49 +117,63 @@ subtest 'shared cases' => sub {
 
     # Where Perl loads more or less than the cases expect, warnings or not: it loads
     # a primary key of several columns and refuses an owned child that does not match
-    # all of it. It refuses an unknown key of writes.scope, and a join table that is
+    # all of it. It refuses a join table that is
     # the table of the root when no schema describes it.
-    my $refused   = { code => 'invalid_domain', path => [] };
-    my @unmatched = ( $refused, { code => 'invalid_domain', path => [qw(source associations lines ownership)] } );
+    my @unmatched = ( 'invalid_domain ', 'invalid_domain /source/associations/lines/ownership' );
     my %errors    = (
-        'composite-tenant-pair'      => [],
-        'composite-scope-pair'       => [],
+        'composite-tenant-pair'        => [],
+        'composite-scope-pair'         => [],
         'composite-second-tenant-pair' => [],
-        'composite-unmatched-column' => \@unmatched,
-        'composite-missing-pair'     => \@unmatched,
-        'unknown-write-scope-key'    => [$refused],
-        'root-as-tenant-join-table'  =>
-          [ { code => 'invalid_tenant_field', path => [qw(writes scope tenant field)] } ],
+        'composite-unmatched-column'   => \@unmatched,
+        'composite-missing-pair'       => \@unmatched,
+        'root-as-tenant-join-table'    => ['invalid_tenant_field /writes/scope/tenant/field'],
+
+        # The cases expect only what follows from it.
+        'writable-child-undeclared' => ['invalid_relationship_ownership /writes/relationships/lines'],
     );
+
+    # The cases are the same for every runtime and call each finding a warning. What is
+    # unsafe is an error here. Without a tenant a join table hides nothing.
+    my %stays = ( 'undefined-join-table' => 1 );
+    my %refused;
     for my $case (@$cases) {
         my $id       = $case->{id};
         my $document = $case->{document};
         my $before   = $json->encode($document);
         my $result   = Selecto::Domain->check($document);
-        my $errors   = $errors{$id} // $case->{expected_errors};
-        is_deeply signature( $result->{errors} ), $errors, "$id: errors";
         # This corpus predates the separate tenant column cases.
-        my @paths = grep { $_->{code} ne 'possible_tenant_field' } @{ $result->{warnings} };
-        is_deeply signature( \@paths ), $case->{expected_warnings}, "$id: warnings";
+        my ( @errors, @warnings );
+        my $pointer = sub { join '', map { "/$_" } @{ $_[0]{path} } };
+        for my $finding ( @{ $case->{expected_warnings} } ) {
+            my $unsafe = $id =~ /\Aunknown-write/ && $finding->{code} eq 'unknown_domain_key' || !$stays{$id} && $finding->{code} =~
+              /\A(?:shared_to_tenant|invalid_relationship_ownership|invalid_tenant_field|foreign_key_tenant_scope_undeclared)\z/;
+            push @{ $unsafe ? \@errors : \@warnings }, "$finding->{code} " . $pointer->($finding);
+        }
+        @errors = () if $id eq 'owned-join-table-to-tenant';    # allowed since
+        $refused{$_}++ for do { my %of = map { ( /\A(\S+)/ => 1 ) } @errors; keys %of };
+        push @errors, @{ $errors{$id} // [ map { "$_->{code} " . $pointer->($_) } @{ $case->{expected_errors} } ] };
+        is_deeply [ sort @{ said( $result->{errors} ) } ], [ sort @errors ], "$id: errors";
+        is_deeply [ grep { !/^(?:possible_tenant_field|tenant_undeclared) / } @{ said( $result->{warnings} ) } ], \@warnings, "$id: warnings";
         ok !( grep { $_->{severity} ne 'warning' } @{ $result->{warnings} } ), "$id: severity";
         is $result->{domain},         $case->{expected_domain},         "$id: name";
         is $result->{schema_version}, $case->{expected_schema_version}, "$id: version";
-        is $result->{fingerprint}, $case->{expected_fingerprint}, "$id: fingerprint"
+        is $result->{fingerprint}, @errors ? undef : $case->{expected_fingerprint}, "$id: fingerprint"
           unless $errors{$id};
         is_deeply( Selecto::Domain->check($before), $result, "$id: the same from text" );
         is $json->encode($document), $before, "$id: the document is untouched";
         my $loaded = eval { Selecto::Domain->parse($document) };
-        is $loaded ? 1 : 0, @$errors ? 0 : 1, "$id: loading does not look at warnings";
+        is $loaded ? 1 : 0, @errors ? 0 : 1, "$id: loading agrees with the check";
         is $loaded->fingerprint, $result->{fingerprint}, "$id: fingerprint as loaded"
           if $loaded && $result->{fingerprint};
     }
+    note join ', ', map { "$_: $refused{$_}" } sort keys %refused;
 };
 
 subtest 'messages' => sub {
     my $document = orders();
     delete $document->{source}{associations}{lines}{ownership};
-    my ( $finding, @more ) = @{ Selecto::Domain->check($document)->{warnings} };
-    is @more, 0, 'one warning';
+    my ( $finding, @more ) = @{ Selecto::Domain->check($document)->{errors} };
+    is @more, 0, 'one error';
     is $finding->{message},
       'At "/schemas/line/associations/item", path "lines.item" leads from shared table order_lines'
       . ' to tenant table items. Start from items, declare the tenant column of order_lines, or'
@@ -194,9 +191,9 @@ subtest 'associations in a circle' => sub {
     my $document = orders();
     $document->{schemas}{item}{associations}{lines} =
       { queryable => 'line', owner_key => 'id', related_key => 'item_id', cardinality => 'many', ownership => 'owned' };
-    is_deeply warned($document), [], 'a line belongs to both';
+    is_deeply refused($document), [], 'a line belongs to both';
     delete $document->{schemas}{item}{associations}{lines}{ownership};
-    is_deeply warned($document),
+    is_deeply refused($document),
       [
         'invalid_relationship_ownership /schemas/item/associations/lines',
         'shared_to_tenant /schemas/line/associations/item'
@@ -214,15 +211,16 @@ subtest 'domains in write relationships' => sub {
     my $document = orders();
     $document->{writes}{relationships}{lines} =
       { ownership => 'owned', cardinality => 'many', domain => $line };
-    is_deeply warned($document), [], 'the domain of an owned child is that child, not a shared table';
+    is_deeply refused($document), [], 'the domain of an owned child is that child, not a shared table';
 
     delete $document->{source}{associations}{lines}{ownership};
-    is_deeply warned($document), [], 'the write relationship alone declares it';
+    is_deeply refused($document), [], 'the write relationship alone declares it';
 
     delete $document->{writes}{relationships}{lines}{ownership};
-    is_deeply warned($document),
+    is_deeply refused($document),
       [
         'shared_to_tenant /schemas/line/associations/item',
+        'invalid_relationship_ownership /writes/relationships/lines',
         'shared_to_tenant /writes/relationships/lines/domain/source/associations/item'
       ],
       'a write relationship that says nothing is no declaration';
@@ -233,12 +231,12 @@ subtest 'domains in write relationships' => sub {
     $document->{schemas} = {};
     $document->{writes}{relationships}{lines} =
       { ownership => 'owned', cardinality => 'many', parent_key => 'id', child_key => 'order_id', domain => $line };
-    is_deeply warned($document), [], 'needs no association';
+    is_deeply refused($document), [], 'needs no association';
     my $leads = ['shared_to_tenant /writes/relationships/lines/domain/source/associations/item'];
     for my $change ( [ parent_key => 'org_id' ], [ ownership => 'shared_association' ] ) {
         my ( $key, $value ) = @$change;
         local $document->{writes}{relationships}{lines}{$key} = $value;
-        is_deeply warned($document), $leads, "but a child: $key";
+        is_deeply refused($document), $leads, "but a child: $key";
     }
 
     # The parts of a line, declared where the domain of the lines writes them.
@@ -257,9 +255,9 @@ subtest 'domains in write relationships' => sub {
     $line->{writes}{relationships}{parts} = { ownership => 'owned', cardinality => 'many' };
     $document->{writes}{relationships}{lines} =
       { ownership => 'owned', cardinality => 'many', domain => $line };
-    is_deeply warned($document), [], 'also for the child of a child';
+    is_deeply refused($document), [], 'also for the child of a child';
     delete $line->{writes};
-    is_deeply warned($document),
+    is_deeply refused($document),
       [
         'shared_to_tenant /schemas/part/associations/item',
         'shared_to_tenant /writes/relationships/lines/domain/schemas/part/associations/item'
@@ -276,25 +274,18 @@ subtest 'query members' => sub {
     );
     my $document = orders();
     $document->{query_members} = \%members;
-    is_deeply warned($document), [], 'a tenant root may read a table of the tenant';
-    ok eval { Selecto::Domain->parse($document) }, 'and loads' or diag $@;
+    is_deeply refused($document), [], 'a tenant root may read a table of the tenant';
 
     delete $document->{tenant};
     $document->{source}{source_table} = 'products';
     delete $document->{source}{associations};
     delete $document->{schemas}{line};
     my @leads = map { "shared_to_tenant /query_members/$_/source" } qw(ctes/stock laterals/latest subqueries/some);
-    push @leads, 'possible_tenant_field /source/columns/org_id';
-    is_deeply warned($document), \@leads, 'a shared root may not';
+    is_deeply refused($document), \@leads, 'a shared root may not';
     my $result = Selecto::Domain->check($document);
-    ok $result->{valid}, 'a report only';
-    like $result->{warnings}[0]{message}, qr/"stock" leads from shared table products to tenant table items/, 'with both tables';
-    ok eval { Selecto::Domain->parse($document) }, 'the domain still loads' or diag $@;
-
+    like $result->{errors}[0]{message}, qr/"stock" leads from shared table products to tenant table items/, 'with both tables';
     delete $document->{schemas}{item}{tenant_field};
-    is_deeply warned($document),
-      [ 'possible_tenant_field /schemas/item/columns/org_id', 'possible_tenant_field /source/columns/org_id' ],
-      'two possible tenant columns, no path warning';
+    is_deeply refused($document), [], 'a shared table may read a shared table';
 
     # In the domain of an owned child, and of one that is not declared as owned.
     my $line = {
@@ -306,12 +297,13 @@ subtest 'query members' => sub {
     };
     $document = orders();
     $document->{writes}{relationships}{lines} = { ownership => 'owned', cardinality => 'many', domain => $line };
-    is_deeply warned($document), [], 'an owned child may read a table of the tenant';
+    is_deeply refused($document), [], 'an owned child may read a table of the tenant';
     delete $document->{source}{associations}{lines}{ownership};
     delete $document->{writes}{relationships}{lines}{ownership};
-    is_deeply warned($document),
+    is_deeply refused($document),
       [
         'shared_to_tenant /schemas/line/associations/item',
+        'invalid_relationship_ownership /writes/relationships/lines',
         'shared_to_tenant /writes/relationships/lines/domain/query_members/ctes/stock/source'
       ],
       'a shared one may not';
@@ -348,7 +340,7 @@ subtest 'known keys' => sub {
         operations    => { update => { enabled => JSON::PP::true(), feilds => [] } },
         relationships => { lines => { ownership => 'owned', cardinality => 'many', host_persisted => JSON::PP::true(), writeable => 1 } },
     };
-    is_deeply warned($document),
+    is_deeply said( Selecto::Domain->check($document)->{errors} ),
       [
         'unknown_domain_key /writes/operations/update/feilds',
         'unknown_domain_key /writes/relationships/lines/writeable'
@@ -367,32 +359,9 @@ subtest 'work and output stay small' => sub {
     my ($start) = times;
     my $result = Selecto::Domain->check($document);
     my ($end) = times;
-    is scalar( grep { $_->{code} eq 'shared_to_tenant' } @{ $result->{warnings} } ), 301, 'each step is reported';
-    ok !( grep { length $_->{message} > 3000 } @{ $result->{warnings} } ), 'with a short name';
+    is scalar( grep { $_->{code} eq 'shared_to_tenant' } @{ $result->{errors} } ), 301, 'each step is reported';
+    ok !( grep { length $_->{message} > 3000 } @{ $result->{errors} } ), 'with a short name';
     cmp_ok $end - $start, '<', 20, 'many schemas of one table are not compared with each other';
-};
-
-subtest 'a loaded domain as a document' => sub {
-    my $document = orders();
-    delete $document->{tenant};
-    my $write = sub {
-        my ($domain) = @_;
-        my $contract = $domain->contract_json;
-        $contract->{source}{tenant_field} = $domain->tenant_field if defined $domain->tenant_field;
-        return $contract;
-    };
-    delete $document->{source}{associations}{lines}{ownership};
-    my $domain = Selecto::Domain->parse($document);
-    my $paths  = sub { [ grep { !/deprecated|missing_field|unused/ } @{ warned( $_[0] ) } ] };
-    is_deeply $paths->( $write->($domain) ), [ 'shared_to_tenant /schemas/line/associations/item', 'possible_tenant_field /source/columns/org_id' ], 'as loaded';
-    $document->{source}{associations}{items} = { queryable => 'item', owner_key => 'id', related_key => 'id' };
-    $domain = Selecto::Domain->parse($document);
-    is_deeply $paths->( $write->($domain) ),
-      [ 'shared_to_tenant /schemas/line/associations/item', 'shared_to_tenant /source/associations/items',
-        'possible_tenant_field /source/columns/org_id' ],
-      'a root without a tenant';
-    is_deeply $paths->( $write->( $domain->with_tenant_field('org_id') ) ),
-      ['shared_to_tenant /schemas/line/associations/item'], 'and with the one that the host adds';
 };
 
 subtest 'command line' => sub {
@@ -408,15 +377,13 @@ subtest 'command line' => sub {
         close $out;
     }
     my $text = `$^X -Ilib bin/selecto-domain check --tenant-paths $dir/bad.json $dir/good.json`;
-    is $?, 0, 'a report';
-    is scalar( () = $text =~ /^WARNING /mg ), 1, 'without the other advice';
-    like $text, qr{^\Q$dir\E/bad\.json: valid\nWARNING /schemas/line/associations/item \[shared_to_tenant\]},
+    is $? >> 8, 1, 'an unsafe domain is an error';
+    is_deeply [ $text =~ /^(?:WARNING|ERROR) \S+ \[(\w+)\]/mg ], [qw(shared_to_tenant tenant_undeclared)], 'without the other advice';
+    like $text, qr{^\Q$dir\E/bad\.json: invalid\nERROR /schemas/line/associations/item \[shared_to_tenant\]},
       'by file';
     like $text, qr{^\Q$dir\E/good\.json: valid\n\z}m, 'every file is named';
     system "$^X -Ilib bin/selecto-domain check --strict --tenant-paths $dir/good.json > $dir/out";
     is $? >> 8, 0, 'strict looks at these findings only';
-    system "$^X -Ilib bin/selecto-domain check --strict --tenant-paths $dir/bad.json > $dir/out";
-    is $? >> 8, 1, 'and fails on one';
 };
 
 done_testing;

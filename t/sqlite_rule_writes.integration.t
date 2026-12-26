@@ -124,7 +124,7 @@ subtest 'implicit sync deletions enforce child rules before the root mutates' =>
 })};
 subtest 'action targets must be owned with a supported relationship strategy' => sub {memory(sub {
     my($db,$a)=@_;seed($db);
-    for my$change(['ownership','shared'],['strategy','append_only']) {my$d=patch_domain();$d->{writes}{relationships}{items}{$change->[0]}=$change->[1];my$e=engine($d,$a);my$p=$e->plan_action({action=>'patch',target=>42,inputs=>{items=>[{op=>'update',id=>11,quantity=>4}]}});eval {$e->execute_action($p)};is $@->code,'invalid_action_collection_patch','undeclared collection ownership or strategy refused';}
+    for my$change(['ownership','join_only'],['strategy','append_only']) {my$d=patch_domain();$d->{writes}{relationships}{items}{$change->[0]}=$change->[1];my$e=engine($d,$a);my$p=$e->plan_action({action=>'patch',target=>42,inputs=>{items=>[{op=>'update',id=>11,quantity=>4}]}});eval {$e->execute_action($p)};is $@->code,'invalid_action_collection_patch','undeclared collection ownership or strategy refused';}
     is $a->{dispatches}//0,0,'ownership refusals cause no mutation';
 })};
 subtest 'flat parent updates load complete governed collections for required rules' => sub {memory(sub {

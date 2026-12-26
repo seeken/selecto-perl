@@ -76,7 +76,7 @@ subtest 'an overlay tenant deep-merges' => sub {
         {field => 'org_id', pins => [['org_id', 7]], satisfied_by => ['trusted_context']}, 'field and pins kept');
     is_deeply($domain->contract->{writes}{scope}{tenant}{satisfied_by}, ['trusted_context'], 'and it reaches the write scope');
     my $error = error_of(sub { Selecto::Domain->compose(base(), {tenant => {field => 'missing'}}) });
-    is(blessed($error) && $error->details->{reason}, 'invalid_tenant_field', 'a tenant on no column refuses as schema 2 does');
+    is(blessed($error) && $error->code, 'invalid_tenant_field', 'a tenant on no column is refused');
 };
 
 subtest 'schema 1 shaped overlays' => sub {

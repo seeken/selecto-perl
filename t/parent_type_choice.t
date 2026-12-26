@@ -121,7 +121,7 @@ for my $kind (@backends) {
           "note $_: beside an association without conditions no type names one table"
           for 13, 10;
         is $run->( $test->engine( 'choice', 'notes', change => sub { $_[0]{schemas}{vendor}{primary_key} = [qw(tenant_id id)];
-            $_[0]{schemas}{vendor}{tenant_field} = 'tenant_id' } ), update( { parent_type => 'vendor' }, $id->(10) ) ), 'cardinality_mismatch',
+            $_->{tenant_field} = 'tenant_id' for $_[0]{source}, values %{ $_[0]{schemas} } } ), update( { parent_type => 'vendor' }, $id->(10) ) ), 'cardinality_mismatch',
           'the tenant beside the key of a table';
     };
 

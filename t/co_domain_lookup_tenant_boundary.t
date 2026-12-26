@@ -8,6 +8,8 @@ use Selecto;
 use Selecto::CoDomain ();
 use Selecto::Engine ();
 use Selecto::Expression ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # a co-domain lookup into a tenant-scoped target runs under the
 # target engine's read boundary: the engine tenant, or the required tenant
@@ -106,7 +108,8 @@ for my $backend (@backends) {
         is(code_of(sub { $look->(Selecto::Engine->new(domain => $parse->(required => [['id', 1]]), adapter => $adapter)) }),
             'missing_tenant_scope', 'a required predicate without a tenant condition is refused');
 
-        # The items without a tenant field, beside prices that have one.
+        # The items without a tenant field, beside prices that have one. Such a domain does
+        # not load; this is the second line behind that.
         $dbh->do("CREATE TABLE ${table}_prices (id integer primary key, item_id integer, tenant_id integer, price integer)");
         $dbh->do("INSERT INTO ${table}_prices VALUES (1, 1, 7, 10), (2, 1, 8, 9999)");
         my $shared = sub {
@@ -118,7 +121,7 @@ for my $backend (@backends) {
                 columns => {map { ($_ => {type => 'integer'}) } qw(id item_id tenant_id price)}}};
             $contract->{joins} = {price => {type => 'left'}};
             $contract->{query_library}{projections}{lookup}{fields} = ['id', 'title', @_];
-            return Selecto::Domain->parse($contract);
+            return RefusedOnLoad::parse(shared_to_tenant => $contract);
         };
         is_deeply($look->(Selecto::Engine->new(domain => $shared->(), adapter => $adapter)), ['1', '2', '3'],
             'a target that all tenants share is searched without a tenant');

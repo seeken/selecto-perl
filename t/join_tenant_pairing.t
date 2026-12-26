@@ -62,8 +62,8 @@ sub contract {
                 tenant_field => 'tenant_id'},
             tag => {%{relation($t->{tags}, id => 'integer', tenant_id => 'integer', region_id => 'integer', label => 'string')},
                 tenant_field => 'tenant_id'},
-            # Without a tenant column.
-            order_tag => relation($t->{order_tags}, map { ($_ => 'integer') } qw(id order_id tag_id region_id)),
+            order_tag => {%{relation($t->{order_tags}, order_id => 'integer', tag_id => 'integer', tenant_id => 'integer', region_id => 'integer')},
+                primary_key => 'order_id', tenant_field => 'tenant_id'},
         },
         joins => {account => {type => 'left'}, tags => {type => 'left'}},
         ($o{required} ? (required_filters => [['tenant_id', 7]]) : ())};
@@ -80,11 +80,11 @@ for my $backend (@backends) {
         # tenant 7's region 1.
         $dbh->do("CREATE TABLE $t{orders} (id integer primary key, tenant_id integer, region_id integer, account_id integer)");
         $dbh->do("CREATE TABLE $t{accounts} (row_id integer primary key, id integer, tenant_id integer, region_id integer, name text)");
-        $dbh->do("CREATE TABLE $t{order_tags} (id integer primary key, order_id integer, tag_id integer, region_id integer)");
+        $dbh->do("CREATE TABLE $t{order_tags} (row_id integer primary key, order_id integer, tag_id integer, tenant_id integer, region_id integer)");
         $dbh->do("CREATE TABLE $t{tags} (row_id integer primary key, id integer, tenant_id integer, region_id integer, label text)");
         $dbh->do("INSERT INTO $t{orders} VALUES (1, 7, 1, 1), (2, 8, 1, 1)");
         $dbh->do("INSERT INTO $t{accounts} VALUES (1, 1, 7, 1, 'tenant-7 name'), (2, 1, 8, 1, 'tenant-8 secret')");
-        $dbh->do("INSERT INTO $t{order_tags} VALUES (1, 1, 5, 1), (2, 2, 5, 1)");
+        $dbh->do("INSERT INTO $t{order_tags} VALUES (1, 1, 5, 7, 1), (2, 2, 5, 8, 1)");
         $dbh->do("INSERT INTO $t{tags} VALUES (1, 5, 7, 1, 'tag-7'), (2, 5, 8, 1, 'tag-8 secret')");
         my $adapter = Selecto->adapter(($name eq 'sqlite' ? 'sqlite' : 'postgresql') => (dbh => $dbh));
 
@@ -119,7 +119,7 @@ for my $backend (@backends) {
 
         my $unpairable = contract(\%t);
         $unpairable->{schemas}{account}{tenant_field} = 'owner_tenant';
-        is(code_of(sub { Selecto::Domain->parse($unpairable) }), 'invalid_domain',
+        is(code_of(sub { Selecto::Domain->parse($unpairable) }), 'foreign_key_tenant_scope_undeclared',
             'a tenant field the target relation does not have is refused');
 
         $dbh->do("DROP TABLE $t{$_}") for qw(orders accounts order_tags tags);

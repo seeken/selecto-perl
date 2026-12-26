@@ -10,6 +10,8 @@ use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Write ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # DuckDB identity checks.
 # A column deciding tenant, trusted or host-scope identity must be an
@@ -104,7 +106,8 @@ sub people {
         associations => {account => {queryable => 'account', owner_key => 'account_id', related_key => 'id', cardinality => 'one',
             ($o{where} ? (where => $o{where}) : ())}}};
     $source->{tenant_field} = 'tenant_id' if $o{root_tenant} // 1;
-    return Selecto::Domain->parse({schema_version => 1, name => 'People', source => $source,
+    # People without a tenant field lead to the accounts of one: such a domain does not load.
+    return RefusedOnLoad::parse($o{root_tenant} // 1 ? undef : 'shared_to_tenant', {schema_version => 1, name => 'People', source => $source,
         schemas => {account => {source_table => 'selecto_duck_accounts', primary_key => 'id', tenant_field => 'tenant_id',
             fields => [qw(id name tenant_id)],
             columns => {id => {type => 'integer'}, tenant_id => {type => $o{atype} // 'string'}, name => {type => 'string'}},

@@ -16,6 +16,7 @@ use Selecto::Query      ();
 use Selecto::Write      ();
 use Selecto::Write::Multi;
 use Selecto::Write::Operation;
+use RefusedOnLoad ();
 use TestPostgreSQL;
 
 # Runs the shared write-safety cases (fixtures/write_safety): every way into a
@@ -91,10 +92,34 @@ my %WAY = (
 );
 
 my %DOMAIN;
+
+# These have no tenant field and lead to the accounts of a tenant, so they do not load.
+sub unsafe { return $_[0] =~ /\A(?:rates|orders_no_tenant)/ }
+
+# The cases that are about such a domain keep it, as a second line behind the refusal.
+sub about_unsafe {
+    my ($case) = @_;
+    return $case->{domain} =~ /\Aorders_no_tenant/
+      || $case->{id} =~ m{\Ashared/(?:no_tenant/(?:insert|upsert)|engine_tenant/(?:insert|update)_reference)\z};
+}
+
+# The document of a domain, without its way to the accounts where it is unsafe.
+sub safe {
+    my ($name) = @_;
+    my $given = $document->{domains}{$name};
+    return $given unless unsafe($name);
+    my $copy = $json->decode( $json->encode($given) );
+    delete $copy->{schemas}{account};
+    delete $copy->{source}{associations}{account};
+    return $copy;
+}
+
 sub engine {
     my ( $run, $name, $limits ) = @_;
     my %limits    = map { ( $_->{kind} => $_ ) } @$limits;
-    my $domain    = $DOMAIN{$name} //= Selecto::Domain->parse( $document->{domains}{$name} );
+    my $domain    = $DOMAIN{ $run->{as_written} ? "$name as written" : $name } //=
+        $run->{as_written} ? RefusedOnLoad::parse( shared_to_tenant => $document->{domains}{$name} )
+      :                      Selecto::Domain->parse( safe($name) );
     my $predicate = $limits{required_predicate};
     $domain = $domain->with_required_predicate( $E->eq( @$predicate{qw(field value)} ) ) if $predicate;
     my $context = $limits{context_filter};
@@ -168,7 +193,7 @@ sub run_batch {
 
 sub operation {
     my ( $run, $domain, $guard, $write ) = @_;
-    my $operation = Selecto::Write::Operation->new( $document->{domains}{$domain} )
+    my $operation = Selecto::Write::Operation->new( $run->{as_written} ? $document->{domains}{$domain} : safe($domain) )
       ->operation( $write->{operation}, $write->{set} // {} );
     $operation = $operation->filters( [ map { [ $_ => $write->{key}{$_} ] } sort keys %{ $write->{key} } ] )
       if $write->{key};
@@ -414,11 +439,20 @@ sub run_cases {
         my %settings = $binding && defined $binding->{tenant} ? ( $binding->{setting} => "$binding->{tenant}" ) : ( 'app.other' => 'x' );
         local $run->{bound}   = $binding ? $bound : undef;
         local $run->{context} = $binding ? [ db_context => { role => $ROLE, settings => \%settings } ] : undef;
+        local $run->{as_written} = about_unsafe($case);
         local $run->{claim}   = $request ? { $request->{place} => $request->{value} } : undef;
         my $ways = $WAY{ $case->{way} };
         ok 0, "$case->{id} is neither run nor stated absent" and next unless $ways;
         for my $name ( sort keys %$ways ) {
             next if $name eq 'portable' && !portable($case);
+            if ( $run->{as_written} && $case->{way} eq 'multi' ) {
+
+                # The members of a multi load their domains.
+                my @outcomes = map { outcome( $run, $case, $ways->{$name}, $_ ) } @{ $case->{writes} };
+                ok( !( grep { ( $_->{refusal} // {} )->{code} ne 'shared_to_tenant' || row_differences( {}, $_->{rows} ) } @outcomes ),
+                    "$backend $name $case->{id}: the domain does not load" );
+                next;
+            }
             my @outcomes = map { outcome( $run, $case, $ways->{$name}, $_ ) } @{ $case->{writes} };
             my @found    = faults( $case->{expect}, @outcomes );
             if ( my ($issue) = grep { $case->{id} =~ $EXPECTED_TO_FAIL{$_} } sort keys %EXPECTED_TO_FAIL ) {
@@ -503,7 +537,7 @@ my %CHECK = (
 for my $case ( @{ $shared->{domain_cases} } ) {
     my $check = $CHECK{ $case->{check} };
     ok 0, "$case->{id} is neither run nor stated absent" and next unless $check;
-    my $value = eval { $check->( $document->{domains}{ $case->{domain} }, $case->{change} ) };
+    my $value = eval { $check->( safe( $case->{domain} ), $case->{change} ) };
     my $code  = blessed($@) && $@->can('code') ? $@->code : $@;
     if ( $case->{expect}{outcome} eq 'allowed' ) { ok $value, $case->{id} or diag $code }
     else { ok scalar( grep { $_ eq $code } map { @{ $CLASS{$_} } } @{ $case->{expect}{error} } ), $case->{id} or diag $code || 'allowed' }

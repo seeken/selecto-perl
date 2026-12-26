@@ -8,6 +8,8 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # A query limited to a tenant holds every query nested in it to that tenant,
 # on every relation the nested query reads (docs/query-features.md, "Nested
@@ -99,7 +101,9 @@ sub domain {
         people    => { orders => { type => 'left' }, home => { type => 'left' } },
         regions   => { orders => { type => 'left', joins => { lines => { type => 'left' } } } },
     );
-    return Selecto::Domain->parse( {
+
+    # The regions and the people have no tenant field and lead to the orders.
+    return RefusedOnLoad::parse( $name =~ /\A(?:regions|people)\z/ ? 'shared_to_tenant' : undef, {
         schema_version => 1, name => $name, source => $source{$name},
         schemas => \%schemas, joins => $joins{$name} // {}, %options
     } );
@@ -196,11 +200,6 @@ for my $backend (@backends) {
                     [], "$outer: quantified subquery"
                 );
             }
-            my $open = $engine->( domain('places') );
-            is_deeply(
-                $rows->( sub { $open->all( $open->query->with_cte( 't', $regions, $nested{join}[1]->(), join => { owner_key => 'id', related_key => 'id', type => 'left' } )->select( 'id', 't.v' ) ) } ),
-                [ [ 1, 1515 ] ], 'a query without a tenant reads every tenant, as before'
-            );
         };
 
         subtest 'an outer limit in any form holds a nested query' => sub {

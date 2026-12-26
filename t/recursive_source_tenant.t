@@ -10,6 +10,8 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::SQLite;
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # The two queries of a recursive source read one table, and their rows end up in one
 # result. Row 1 of tenant 7 has a child of tenant 8, and row 4 of tenant 8 has a child
@@ -61,7 +63,9 @@ sub trees {
     my $arm = sub {
         return { select => ['id'], defined $_[0] ? ( filter => ref $_[0] ? $_[0] : [ 'eq', 'tenant_id', $_[0] ] ) : () };
     };
-    return Selecto::Domain->parse(
+    # A tree of a tenant's rows on a shared root does not load.
+    return RefusedOnLoad::parse(
+        $root->{tenant_field} ? undef : 'shared_to_tenant',
         {
             schema_version => 1,
             name           => 'Trees',

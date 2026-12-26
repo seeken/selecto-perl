@@ -91,7 +91,7 @@ sub work_order_contract {
                 satisfied_by => ['trusted_context']}},
             relationships => {
                 steps => {
-                    writable => 1, table => 'work_order_steps',
+                    writable => 1, ownership => 'owned', table => 'work_order_steps',
                     parent_key => 'id', child_key => 'work_order_id',
                     allowed_ops => ['insert'],
                     domain => step_contract(%options),
@@ -152,7 +152,7 @@ for my $label (sort keys %bad_scope) {
     my $contract = work_order_contract();
     $contract->{writes}{scope} = $bad_scope{$label};
     is(code_of(sub { Selecto::Domain->parse($contract) }),
-        $label eq 'unknown field' ? 'invalid_tenant_field' : 'invalid_domain',
+        {'unknown field' => 'invalid_tenant_field', 'unknown key' => 'unknown_domain_key'}->{$label} // 'invalid_domain',
         "writes.scope.tenant rejects $label");
 }
 {

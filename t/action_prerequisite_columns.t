@@ -181,6 +181,17 @@ is_deeply $null_guard->contract->{source}{columns}{can_finish}{computed}{express
     ['and', [['is_null', 'priority'], ['not_null', 'priority']]],
     'a NULL guard never matches, so its column is always false';
 
+my $exported = Selecto::Domain->parse($base)->as_document;
+is $exported->{source}{columns}{can_archive}{action_prerequisites}, 'archive', 'an exported domain names the action';
+my $unknown = sub {
+    my $checked = Selecto::Domain->check($exported);
+    return [ map { $_->{pointer} } grep { $_->{code} eq 'unknown_domain_key' }
+          @{ $checked->{errors} }, @{ $checked->{warnings} } ];
+};
+is_deeply $unknown->(), [], 'and the check knows the key';
+$exported->{source}{columns}{can_archive}{action_prerequisite} = 'archive';
+is_deeply $unknown->(), ['/source/columns/can_archive/action_prerequisite'], 'a misspelt one gets the only warning';
+
 my $empty = parse_with { delete $_[0]{actions} };
 is_deeply $empty->action_prerequisite_fields, {}, 'domains without actions are unchanged';
 is_deeply [sort keys %{$empty->fields}], [sort qw(id state priority eligible owner_id)],

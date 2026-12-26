@@ -209,7 +209,8 @@ immutable metadata; use accessors and derivation methods instead of modifying
 its implementation storage. See `perldoc Selecto::Domain` for the full format, including
 computed columns, many-to-many "through" associations and inline value lists.
 `selecto-domain check` validates an authored document offline with the same
-rules; see [check an authored domain](docs/domain-check.md).
+rules; see [check an authored domain](docs/domain-check.md)
+and [check your domains before an update](docs/check-your-domains.md).
 
 ### Queries and expressions
 

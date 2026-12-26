@@ -92,7 +92,7 @@ sub project_contract {
             ($o{tenant} ? (scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}}) : ()),
             relationships => {
                 tasks => {
-                    writable => 1, table => $TASKS,
+                    writable => 1, ownership => 'owned', table => $TASKS,
                     parent_key => 'id', child_key => 'project_id',
                     allowed_ops => ['insert', 'update'],
                     domain => task_contract(),

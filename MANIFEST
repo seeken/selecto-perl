@@ -46,6 +46,8 @@ lib/Selecto/Domain/Projection.pm
 t/api_query_boolean_columns.t
 t/association_named_like_the_root.t
 t/declared_write_limits.t
+t/shared_table_write.t
+t/unreadable_relationship_bounds.t
 t/command_row_limit.t
 t/owned_pairing.t
 t/duckdb_extension_downloads.t
@@ -323,6 +325,8 @@ t/reference_host_limits.t
 t/reference_limits_guarded.t
 t/reference_tenant_agreement.t
 t/require_filter_caller.t
+t/refused_on_load.t
+t/domain_check_command.t
 t/required_filter_exactness_live.t
 t/required_predicate_depth.t
 t/required_predicate_write_guard.t
@@ -397,6 +401,7 @@ lib/Selecto/PostgreSQL/Stream.pm
 t/bounded_stream.t
 t/bounded_transaction_session.t
 docs/typed-insert-admission.md
+docs/unsafe-domains.md
 lib/Selecto/API/ResponsePolicy.pm
 lib/Selecto/API/RemoteQuery.pm
 lib/Selecto/API/SharedPaths.pm
@@ -414,6 +419,7 @@ t/lib/NestedProjectionCases.pm
 t/lib/NestedRulesFuzz.pm
 t/lib/NestedTreeCases.pm
 t/lib/ReadonlySourceCases.pm
+t/lib/RefusedOnLoad.pm
 lib/Selecto/BoundedQuery.pm
 lib/Selecto/InsertAdmission.pm
 lib/Selecto/OperationBudget.pm
@@ -518,6 +524,10 @@ t/path_aliases.t
 t/fixtures/path_aliases.json
 t/sqlite_query_members_composition.t
 t/fixtures/query_members.json
+t/fixtures/owner_key_compare_cases.json
+t/fixtures/shared_table_write_cases.json
+t/fixtures/tenant_undeclared_cases.json
+t/fixtures/refused_on_load.json
 t/fixtures/query_members_expected.json
 t/query_member_metadata.t
 t/query_member_authored_identity.t
@@ -665,6 +675,7 @@ t/fixtures/tenant_stays_cases.json
 t/tenant_stays_cases.t
 t/fixtures/several_tenants_cases.json
 t/several_tenants_cases.t
+t/tenant_undeclared.t
 xt/author-policy.t
 t/interruption_cleanup.t
 t/hidden_fields_refused.t
@@ -756,6 +767,7 @@ t/domain_column_marks.t
 t/domain_check_nested.t
 bin/selecto-domain
 docs/domain-check.md
+docs/check-your-domains.md
 script/domain-check-bench
 script/domain-check-observe
 t/domain_check_review.t

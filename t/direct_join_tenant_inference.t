@@ -7,6 +7,7 @@ use Storable qw(dclone);
 use DBI ();
 use lib 't/lib';
 use TestSelecto;
+use RefusedOnLoad ();
 use Selecto;
 use Selecto::Domain;
 use Selecto::Engine;
@@ -42,7 +43,8 @@ subtest 'canonical direct edges infer only complete declared relation tenancy' =
         my $raw = contract();
         delete $raw->{source}{tenant_field} if $missing eq 'source';
         delete $raw->{schemas}{account}{tenant_field} if $missing eq 'target';
-        my $plain = Selecto::Domain->parse($raw, strict => 1)->associations->{account};
+        # Both lead from a table without a tenant to one with a tenant.
+        my $plain = RefusedOnLoad::parse(shared_to_tenant => $raw, strict => 1)->associations->{account};
         ok(!defined($plain->source_scope_key) && !defined($plain->target_scope_key), "no inference without declared $missing tenancy");
     }
     my $explicit = contract();
@@ -68,7 +70,7 @@ subtest 'canonical direct edges infer only complete declared relation tenancy' =
     for my $bad (JSON::PP::false, 'missing') {
         my $raw = contract();
         $raw->{schemas}{account}{tenant_field} = $bad;
-        is(error_code(sub {Selecto::Domain->parse($raw, strict => 1)}), 'invalid_domain',
+        is(error_code(sub {Selecto::Domain->parse($raw, strict => 1)}), $bad ? 'foreign_key_tenant_scope_undeclared' : 'shared_to_tenant',
             'inferred tenant metadata must identify an actual target relation field');
     }
     my $roundtrip = Selecto::Domain->parse($domain->as_contract, strict => 1);
@@ -89,6 +91,8 @@ subtest 'legacy explicit scope and through contracts retain their existing polic
     }
     my $raw = contract();
     $raw->{source}{associations}{account}{through} = {table => 'bridges', owner_key => 'person_id', related_key => 'account_id'};
+    $raw->{schemas}{bridge} = {source_table => 'bridges', primary_key => 'person_id', tenant_field => 'tenant_id', associations => {},
+        fields => [qw(person_id account_id tenant_id)], columns => {map { ($_ => {type => 'integer'}) } qw(person_id account_id tenant_id)}};
     my $through = Selecto::Domain->parse($raw, strict => 1)->associations->{account};
     ok(!defined($through->source_scope_key) && !defined($through->target_scope_key), 'through tenancy cannot be inferred from two endpoints');
 };

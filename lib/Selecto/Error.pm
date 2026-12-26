@@ -86,6 +86,7 @@ BEGIN {
       domain_input_too_large
       domain_string_too_long
       missing_field_description
+      shared_to_tenant
       unused_join
       unused_schema
       domain_composition_collision
@@ -239,9 +240,11 @@ BEGIN {
       invalid_query_members
       invalid_query_policy
       invalid_registered_domain
+      invalid_relationship_bounds
       invalid_registry_context
       invalid_registry_result
       invalid_related_value_rule
+      invalid_relationship_ownership
       invalid_request
       invalid_resource_value
       invalid_response_filename
@@ -259,6 +262,7 @@ BEGIN {
       invalid_static_filter
       invalid_stream
       invalid_tenant_context
+      invalid_tenant_field
       invalid_tenant_scope
       invalid_text_pattern
       invalid_transaction

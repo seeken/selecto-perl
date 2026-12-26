@@ -72,7 +72,7 @@ sub contract {
             fields => {id => {insertable => 1}, site_id => {insertable => 1, updatable => 1}, code => {insertable => 1},
                 total => {insertable => 1, updatable => 1}},
             scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}},
-            relationships => {lines => {writable => 1, parent_key => 'id', child_key => 'order_id',
+            relationships => {lines => {writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'order_id',
                 allowed_ops => [qw(insert update delete)], domain => $lines,
                 ($o{owned} ? (ownership => 'owned', strategy => 'sync', identity_fields => ['id'], delete_missing => 1) : ())}},
         },

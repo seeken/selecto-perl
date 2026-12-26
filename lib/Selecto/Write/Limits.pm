@@ -10,11 +10,9 @@ use Selecto::Write::Scope ();
 # The limits of a write that a domain states in more than one place, or in a place
 # that a write did not read. A limit that cannot be told refuses the write.
 
-my $JSON = JSON::PP->new->canonical->allow_nonref;
 
 # The tenant scope that a write of a domain is held to. writes.scopes is another
-# spelling of writes.scope. A domain that has both and does not say the same in them
-# loads, and its writes are refused.
+# spelling of writes.scope. A domain that has both does not load.
 sub tenant_scope {
     my ( $class, $writes, %args ) = @_;
     return undef unless ref($writes) eq 'HASH';
@@ -27,30 +25,12 @@ sub tenant_scope {
 sub refuse_two_scopes {
     my ( $class, $writes ) = @_;
     return unless ref($writes) eq 'HASH';
-    my @given = grep { defined } @{$writes}{qw(scope scopes)};
-    return if @given < 2 || _plain( $given[0] ) eq _plain( $given[1] );
+    return unless defined $writes->{scope} && defined $writes->{scopes};
     return Selecto::Error->throw(
         'conflicting_write_scope',
-        'writes.scope and writes.scopes declare different limits',
+        'writes.scope and writes.scopes both limit the writes of the domain',
         { path => [qw(writes scopes)] }
     );
-}
-
-# One text for equal declarations: true is 1 in a domain written in Perl.
-sub _plain {
-    my ($value) = @_;
-    my $copy;
-    $copy = sub {
-        my ($given) = @_;
-        return $given ? '1' : '0' if JSON::PP::is_bool($given);
-        return { map { ( $_ => $copy->( $given->{$_} ) ) } keys %$given }
-          if ref($given) eq 'HASH';
-        return [ map { $copy->($_) } @$given ] if ref($given) eq 'ARRAY';
-        return defined($given) ? "$given" : undef;
-    };
-    my $text = $JSON->encode( $copy->($value) );
-    undef $copy;
-    return $text;
 }
 
 # Whether the field lists of writes.operations let $operation assign $field. An
@@ -156,18 +136,37 @@ sub row_operations {
     return \%allowed;
 }
 
+# A bound of a relationship that is there and is not a whole number is an unknown
+# limit: no write goes through the relationship. undef is such a value too.
+sub refuse_unreadable_bounds {
+    my ( $class, $spec, $fail ) = @_;
+    return unless ref($spec) eq 'HASH';
+    my $write = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : {};
+    $fail //= sub { Selecto::Error->throw( 'invalid_graph', $_[0] ) };
+    for my $bound (
+        ( map { ( [ $spec, $_, 0 ], [ $write, $_, 0 ] ) } qw(min_items max_items) ),
+        [ $spec, 'max_rows', 1 ], [ $write, 'max_mutations', 1 ] )
+    {
+        my ( $from, $name, $least ) = @$bound;
+        next unless exists $from->{$name};
+        my $value = $from->{$name};
+        $fail->("nested relationship $name is invalid")
+          unless defined($value) && !ref($value) && $value =~ /\A[0-9]+\z/ && $value >= $least;
+    }
+    return;
+}
+
 # The bounds of a nested write by its rows. max_rows counts all rows of a parent, so
 # it can be told only where the write names them all ($all).
 sub check_row_bounds {
     my ( $class, $spec, $entries, $all, $fail ) = @_;
+    $class->refuse_unreadable_bounds( $spec, $fail );
     my $write = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : {};
     for my $bound ( [ max_mutations => $write->{max_mutations} ],
         [ max_rows => $spec->{max_rows} ] )
     {
         my ( $name, $maximum ) = @$bound;
         next unless defined $maximum;
-        $fail->("nested relationship $name is invalid")
-          if ref($maximum) || $maximum !~ /\A[1-9][0-9]*\z/;
         if ( $name eq 'max_rows' && !$all ) {
             $fail->('nested mutation cannot be checked against max_rows')
               if grep { $_->{operation} !~ /\A(?:update|delete|unlink)\z/ } @$entries;

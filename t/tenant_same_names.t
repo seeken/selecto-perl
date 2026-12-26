@@ -8,6 +8,8 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # One name, two meanings. The company_id of customers is their tenant; that of
 # shipments is the carrier, and their tenant is owner_id. A relation is limited on
@@ -55,7 +57,9 @@ sub domain {
     my $source = relation($name);
     my %joins  = map { ( $_ => $left ) } keys %{ $source->{associations} };
     $joins{notes} = { type => 'left', joins => { map { ( $_ => $left ) } qw(shipments depots ledgers sites) } } if $joins{notes};
-    my $domain = Selecto::Domain->parse( {
+
+    # The notes have no tenant and lead to the shipments, which do.
+    my $domain = RefusedOnLoad::any( {
         schema_version => 1, name => $name, source => $source, joins => \%joins, %more,
         schemas => { map { ( $_ => relation($_) ) } keys %fields },
     } );

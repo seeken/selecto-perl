@@ -11,6 +11,7 @@ use Selecto::Engine           ();
 use Selecto::Write            ();
 use Selecto::Write::Operation ();
 use TestParentType            ();
+use RefusedOnLoad             ();
 
 # Orders have a tenant; their lines and the marks of a line have no tenant column. A
 # line or mark refers to a vendor: vendor 1 is of tenant 7, vendor 2 of tenant 8. It
@@ -145,7 +146,7 @@ for my $kind (@backends) {
             $dbh->do("INSERT INTO $table VALUES $ROWS{$table}");
         }
         delete $contract->{writes}{scope} unless $tenant;
-        my $engine = Selecto::Engine->new( domain => Selecto::Domain->parse($contract), adapter => $adapter );
+        my $engine = Selecto::Engine->new( domain => RefusedOnLoad::any($contract), adapter => $adapter );
         $engine = $engine->with_tenant($tenant) if $tenant;
         return 'stored' if eval {
             my $command = Selecto::Write::Operation->new( $engine->domain->as_contract )->update($set)->filter( [ id => $id ] )

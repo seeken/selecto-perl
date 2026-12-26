@@ -47,9 +47,10 @@ sub domain {
         local_day => {type => 'integer', computed => {kind => 'temporal_delta', from => 'naive', to => 'instant'}});
     my $relation = {source_table => 'pf_clock', primary_key => 'id',
         fields => [sort keys %columns], columns => \%columns, associations => {}};
-    my @peer = qw(id peer_id day naive instant);
+    my @peer = qw(id tenant_id peer_id day naive instant);
+    my @tenant = $options{tenant} ? (tenant_field => 'tenant_id') : ();
     return Selecto::Domain->parse({schema_version => 1, name => 'Clock proof',
-        source => {%$relation, ($options{tenant} ? (tenant_field => 'tenant_id') : ()),
+        source => {%$relation, @tenant,
             associations => {
                 peer => {queryable => 'peer', owner_key => 'peer_id', related_key => 'id'},
                 followers => {queryable => 'peer', owner_key => 'id', related_key => 'peer_id', cardinality => 'many'},
@@ -58,10 +59,10 @@ sub domain {
                 pinned => {queryable => 'peer', owner_key => 'id', related_key => 'id', where => {instant => '2026-03-15 05:30:00'}},
                 undated => {queryable => 'peer', owner_key => 'id', related_key => 'id', where => {instant => undef}}}},
         schemas => {
-            peer => {%$relation, fields => \@peer, columns => {map {$_ => $columns{$_}} @peer}},
+            peer => {%$relation, @tenant, fields => \@peer, columns => {map {$_ => $columns{$_}} @peer}},
             label => {values => [{id => 1, name => 'one', since => '2026-03-15 05:30:00'}], primary_key => 'id', fields => [qw(id name since)],
                 columns => {id => {type => 'integer'}, name => {type => 'string'}, since => {type => 'utc_datetime'}}, associations => {}},
-            stored => {%$relation, fields => [qw(id instant)], columns => {id => {type => 'integer'}, instant => {type => 'timestamptz'}}}},
+            stored => {%$relation, @tenant, fields => [qw(id tenant_id instant)], columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'}, instant => {type => 'timestamptz'}}}},
         joins => {map {$_ => {type => 'left'}} qw(peer followers label stored pinned undated)}});
 }
 

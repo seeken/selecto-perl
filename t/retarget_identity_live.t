@@ -11,6 +11,8 @@ use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Statement;
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # A retarget rebinds its target row on the target relation's full identity:
 # its key, its declared tenant_field and the scope column the last hop pairs
@@ -64,8 +66,11 @@ for my $backend (@backends) {
         for my $item (@$index) {
             for my $bound (@{$item->{bounds}}) {
                 my $contract = $json->decode(slurp("$dir/$item->{v}.json"));
+                $contract->{schemas}{bridge} = {source_table => 'th_bridge', primary_key => 'item_id', tenant_field => 'org_key', associations => {},
+                    fields => [qw(item_id acc_id org_key)], columns => {item_id => {type => 'integer'}, acc_id => {type => 'integer'}, org_key => {type => 'string'}}}
+                    if $item->{v} eq 'th';
                 push @{$contract->{required_filters} //= []}, @{$bound->{required}} if $bound->{required};
-                my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $adapter,
+                my $engine = Selecto::Engine->new(domain => RefusedOnLoad::parse($item->{v} eq 'v6' ? 'shared_to_tenant' : undef, $contract), adapter => $adapter,
                     ($bound->{tenant} ? (scope => {tenant => $bound->{tenant}}) : ()));
                 for my $path (@{$item->{paths}}) {
                     my $query = $engine->query;
@@ -105,7 +110,7 @@ for my $backend (@backends) {
         my $source = $relation->('rn_items', id => 'integer', account_id => 'integer');
         $source->{associations} = {a => {queryable => 'acc', owner_key => 'account_id', related_key => 'id', cardinality => 'one'}};
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($kind => (dbh => $dbh)),
-            domain => Selecto::Domain->parse({schema_version => 1, name => 'Shared', source => $source,
+            domain => RefusedOnLoad::parse(shared_to_tenant => {schema_version => 1, name => 'Shared', source => $source,
                 schemas => {acc => {%{$relation->('rn_acc', id => 'integer', org_key => 'string', label => 'string')},
                     tenant_field => 'org_key'}}, joins => {}}));
         for my $strategy (qw(in exists)) {

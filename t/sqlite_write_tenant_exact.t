@@ -93,7 +93,7 @@ sub domain {
                 %{ relation( 'items', $type, qw(id t s code qty account_id) ) },
                 tenant_field => 't'
             },
-            schemas => {},
+            schemas => { account => { %{ relation( 'accounts', $type, qw(id t) ) }, tenant_field => 't' } },
             joins   => {},
             writes  => {
                 writes(qw(id t s code qty account_id)),

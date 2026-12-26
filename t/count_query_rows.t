@@ -113,10 +113,9 @@ for my $policy (
 my $defaults = engine( 7, default_selected => [ 'id', 'product.name' ] );
 is counted( $defaults, $defaults->query->select('id') ), 4, 'a query with a selection of its own has no joins of the default one';
 
-# A host's filter limits products, which name no tenant. So a list of their orders
-# is refused, and so is its count.
-my $shared = Selecto::Engine->new(
-    domain => Selecto::Domain->parse(
+# Products are shared by all tenants, so a list of them that leads to their orders does not load.
+ok !eval {
+    Selecto::Domain->parse(
         {
             schema_version     => 1,
             domain_version     => '1.0.0',
@@ -133,15 +132,8 @@ my $shared = Selecto::Engine->new(
             joins            => { orders => { type => 'left' } },
             required_filters => [ [ 'name', 'cup' ] ],
         }
-    ),
-    adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),
-);
-for my $selected ( $E->related_collection( 'orders', ['id'] )->as('orders'), 'orders.id' ) {
-    my $query = $shared->query->select( 'id', $selected );
-    for my $refused ( $query, $query->count_query( $E->count->as('n') ) ) {
-        my $rows = eval { $shared->all($refused) };
-        is $rows ? 'rows' : $@->code, 'missing_tenant_scope', 'no tenant: refused';
-    }
-}
+    );
+}, 'a shared table that leads to orders does not load';
+is $@->code, 'shared_to_tenant', 'the refusal names the path';
 
 done_testing;

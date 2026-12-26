@@ -16,7 +16,10 @@ sub raw_domain {
     my ($table,%options)=@_;
     return {name=>'Context authority',source=>{source_table=>$table,primary_key=>'id',tenant_field=>'tenant_id',
         fields=>[qw(id tenant_id account_id name)],columns=>{
-            id=>{type=>'integer'},tenant_id=>{type=>'string'},account_id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},schemas=>{},
+            id=>{type=>'integer'},tenant_id=>{type=>'string'},account_id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},
+        # What the foreign key names as the tenant column, the table declares.
+        schemas=>{$options{tenant_field} ? (account=>{source_table=>'accounts',primary_key=>'id',tenant_field=>$options{tenant_field},
+            fields=>[qw(id tenant_id name)],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'string'},name=>{type=>'string'}},associations=>{}}) : ()},
         writes=>{operations=>{map{$_=>{enabled=>JSON::PP::true,($_ eq 'update' ? (bulk=>JSON::PP::true) : ())}}qw(insert update delete)},
             fields=>{map{$_=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true}}qw(id tenant_id account_id name)},
             scope=>{tenant=>{required=>JSON::PP::true,field=>'tenant_id',satisfied_by=>['trusted_context']}},
@@ -35,6 +38,13 @@ is(error_code(sub{$C->resolve({}, {context=>[['tenant_id','a'],[{'$atom'=>'tenan
     'tenant_mismatch','conflicting duplicate keys are refused');
 is(error_code(sub{$C->resolve({}, {execution_scope=>{},context=>{tenant=>{tenant_id=>'a',tenant_field=>'account_id'},tenant_field=>'tenant_id'}})}),
     'tenant_mismatch','nested tenant field conflicts are refused');
+{
+    # A foreign key without a source takes the value of the caller.
+    my $raw=raw_domain('items');delete $raw->{writes}{constraints}{foreign_keys}{account_id}{source};
+    my $contract={source=>$raw->{source},constraints=>$raw->{writes}{constraints}};
+    is($C->materialize($contract,{account_id=>7},'insert',{})->{account_id},7,'a foreign key without a source takes the value of the caller');
+    is(error_code(sub{$C->materialize($contract,{},'insert',{account_id=>7})}),'missing_foreign_key','and asks for it');
+}
 my $calls=0;
 isnt(error_code(sub{$C->resolve({}, {context=>{account_id=>sub{++$calls}}})}),'ok','callbacks refuse before context extraction');
 is($calls,0,'context callback did not run');
@@ -151,7 +161,7 @@ subtest 'native trusted authority and atomic references' => sub {
     push @{$child->{source}{fields}},'parent_id';$child->{source}{columns}{parent_id}={type=>'integer'};
     $child->{writes}{fields}{parent_id}={insertable=>1};
     my $parent_raw=raw_domain('items');
-    $parent_raw->{writes}{relationships}{children}={writable=>1,table=>'children',parent_key=>'id',child_key=>'parent_id',allowed_ops=>['insert'],domain=>$child};
+    $parent_raw->{writes}{relationships}{children}={writable=>1,ownership=>'owned',table=>'children',parent_key=>'id',child_key=>'parent_id',allowed_ops=>['insert'],domain=>$child};
     my $parent_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($parent_raw),adapter=>$adapter,write_context=>$engine->write_context);
     my $graph=sub{my($account)=@_;Selecto::Write::Graph->new(nodes=>[
         {id=>'root',command=>command('items',id=>30,name=>'graph')},
@@ -172,7 +182,7 @@ subtest 'native trusted authority and atomic references' => sub {
                 definitions=>{actual=>{version=>1,test=>{op=>'value.eq',value=>$value}}},
                 bindings=>{actual=>{subject=>{scope=>'candidate',path=>[$field]},operations=>['insert'],rule=>{id=>'actual',version=>1}}}};
         }
-        $protected->{writes}{relationships}{children}={writable=>1,table=>'children',parent_key=>'id',child_key=>'parent_id',allowed_ops=>['insert'],domain=>$protected_child};
+        $protected->{writes}{relationships}{children}={writable=>1,ownership=>'owned',table=>'children',parent_key=>'id',child_key=>'parent_id',allowed_ops=>['insert'],domain=>$protected_child};
         $protected->{rules}{definitions}{one_child}={version=>1,test=>{op=>'collection.count',exact=>1}};
         $protected->{rules}{bindings}{one_child}={subject=>{scope=>'candidate',path=>['children']},operations=>['insert'],rule=>{id=>'one_child',version=>1}};
         my $protected_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($protected),adapter=>$adapter,write_context=>$engine->write_context);

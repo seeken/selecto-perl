@@ -32,7 +32,7 @@ my $grandchild = {schema_version => 1, name => 'GC', source => relation('selecto
 my $child = {schema_version => 1, name => 'C', source => relation('selecto_gb_c', id => 'integer', parent_id => 'integer', note => 'string'),
     schemas => {}, joins => {}, writes => {operations => {delete => {enabled => 1}, update => {enabled => 1}, insert => {enabled => 1}},
         fields => {id => {insertable => 1}, note => {updatable => 1, insertable => 1}},
-        relationships => {gcs => {writable => 1, table => 'selecto_gb_gc', parent_key => 'id', child_key => 'child_id', allowed_ops => ['delete'],
+        relationships => {gcs => {writable => 1, ownership => 'owned', table => 'selecto_gb_gc', parent_key => 'id', child_key => 'child_id', allowed_ops => ['delete'],
             domain => $grandchild}}}};
 my $link = {schema_version => 1, name => 'L', source => relation('selecto_gb_link', id => 'integer', parent_id => 'integer', tag_id => 'integer'),
     schemas => {}, joins => {}, writes => {operations => {delete => {enabled => 1}}, fields => {}}};
@@ -43,8 +43,8 @@ my $root = sub {
         schemas => {}, joins => {},
         writes => {operations => {update => {enabled => 1}}, fields => {title => {updatable => 1}},
             relationships => {
-                cs => {writable => 1, table => 'selecto_gb_c', parent_key => 'id', child_key => 'parent_id', allowed_ops => ['delete', 'update', 'insert'], domain => $child},
-                links => {writable => 1, table => 'selecto_gb_link', parent_key => 'id', child_key => 'parent_id', allowed_ops => ['delete'], domain => $link}}},
+                cs => {writable => 1, ownership => 'owned', table => 'selecto_gb_c', parent_key => 'id', child_key => 'parent_id', allowed_ops => ['delete', 'update', 'insert'], domain => $child},
+                links => {writable => 1, ownership => 'owned', table => 'selecto_gb_link', parent_key => 'id', child_key => 'parent_id', allowed_ops => ['delete'], domain => $link}}},
         ($o{required} ? (required_filters => $o{required}) : ())};
 };
 my %roots = (

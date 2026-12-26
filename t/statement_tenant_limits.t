@@ -10,12 +10,14 @@ use Selecto::Domain     ();
 use Selecto::Engine     ();
 use Selecto::Expression ();
 use Selecto::Query      ();
+use RefusedOnLoad ();
 
 # One tenant rule for a whole statement. Where the host limits any query in it
 # to a tenant, every other query in it that reads a tenant relation must be
 # limited to that tenant itself: beside it, below it or in another operand. And
 # where nothing says that two of them have one tenant, their rows never stand
-# beside each other. Nothing takes a tenant over from another part.
+# beside each other. The labels are shared and lead back to items, which is
+# refused on load too. Nothing takes a tenant over from another part.
 my $E = 'Selecto::Expression';
 my $Q = 'Selecto::Query';
 
@@ -37,10 +39,10 @@ my %members = (
         join => { owner_key => 'id', related_key => 'id', type => 'left' } } } }
 );
 my %domain = (
-    items => Selecto::Domain->parse( { schema_version => 1, name => 'items', schemas => \%schemas, %members,
+    items => RefusedOnLoad::parse( shared_to_tenant => { schema_version => 1, name => 'items', schemas => \%schemas, %members,
         source => relation( 'stl_items', tenant_field => 'tenant_id', associations => $label ),
         joins => { label => { type => 'left', joins => { items => { type => 'left' } } } } } ),
-    labels => Selecto::Domain->parse( { schema_version => 1, name => 'labels', schemas => \%schemas,
+    labels => RefusedOnLoad::parse( shared_to_tenant => { schema_version => 1, name => 'labels', schemas => \%schemas,
         source => relation( 'stl_labels', associations => $items ), joins => { items => { type => 'left' } } } ),
 );
 

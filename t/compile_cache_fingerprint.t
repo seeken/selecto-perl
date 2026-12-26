@@ -11,6 +11,8 @@ sub declaration {
     return (name=>'fp',table=>'items',fields=>{id=>'integer',tenant=>'integer',label=>'string'},
         tenant_field=>'tenant',associations=>{related=>{table=>'related',fields=>{id=>'integer',label=>'string'},owner_key=>'id',related_key=>'id'}});
 }
+# A join table says whether it has a tenant column by an association of its own.
+my %bridge=(bridge=>{table=>'bridge',fields=>{owner=>'integer',related=>'integer'},owner_key=>'id',related_key=>'owner'});
 my $base=Selecto::Domain->new(declaration());
 for my $change (
     [table=>'other'], [fields=>{id=>'integer',tenant=>'integer',label=>'integer'}],
@@ -20,7 +22,7 @@ for my $change (
     [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'label',related_key=>'id'}}],
     [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'id',related_key=>'id',join_type=>'inner'}}],
     [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'id',related_key=>'id',where=>{id=>2}}}],
-    [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'id',related_key=>'id',through=>{table=>'bridge',owner_key=>'owner',related_key=>'related'}}}],
+    [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'id',related_key=>'id',through=>{table=>'bridge',owner_key=>'owner',related_key=>'related'}},%bridge}],
 ) {
     my $d=Selecto::Domain->new(declaration(),@$change);
     isnt($d->fingerprint,$base->fingerprint,"$change->[0] changes generation");

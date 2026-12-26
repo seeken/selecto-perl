@@ -63,7 +63,7 @@ sub contract {
             operations => {insert => {enabled => 1}, update => {enabled => 1, bulk => 1, expected_cardinality => 'many'},
                 delete => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
             fields => {map { ($_ => {insertable => 1, updatable => 1}) } qw(id tenant_id code total customer_id)},
-            relationships => {lines => {writable => 1, parent_key => 'id', child_key => 'order_id',
+            relationships => {lines => {writable => 1, ownership => 'owned', cardinality => 'many', parent_key => 'id', child_key => 'order_id',
                 allowed_ops => [qw(insert update delete)],
                 domain => {schema_version => 1, name => 'Lines', source => $line, schemas => {}, joins => {},
                     writes => {operations => {map { ($_ => {enabled => 1}) } qw(insert update delete)},

@@ -166,7 +166,7 @@ SKIP: {
         schemas => {acc => {source_table => 'r49_acc', primary_key => 'id', fields => [qw(id org label)],
             columns => {id => {type => 'integer'}, org => {type => 'string'}, label => {type => 'string'}}, associations => {}},
             lk => {source_table => 'r49_lk', primary_key => 'item_id', fields => [qw(item_id acc_id site)],
-            columns => {item_id => {type => 'integer'}, acc_id => {type => 'integer'}, site => {type => 'string'}}, associations => {}}},
+                columns => {item_id => {type => 'integer'}, acc_id => {type => 'integer'}, site => {type => 'string'}}, associations => {}}},
         joins => {accs => {type => 'left'}}});
     my $native_accs = join ',', @{$admin->selectcol_arrayref(q{SELECT a.id FROM r49_acc a WHERE a.id IN
         (SELECT l.acc_id FROM r49_it i JOIN r49_lk l ON i.id = l.item_id AND l.site = 's1' WHERE i.org = 't1') ORDER BY 1})};

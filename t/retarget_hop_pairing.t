@@ -9,6 +9,8 @@ use Selecto;
 use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Query ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # every hop pairs tenant columns by name in a two-column domain
 # (source.tenant_field tenant_id, writes.scope.tenant site_id), not only the
@@ -246,7 +248,7 @@ for my $backend (@backends) {
             my $source = sub {
                 return $_[0]->subquery_join('sq', $_[1], Selecto::Query->new->select('bin_id', 'body'),
                     on => [{left => 'id', right => 'bin_id'}])->select('id', 'sq.body') };
-            my $e = Selecto::Engine->new(domain => Selecto::Domain->parse(shared_hop(\%t, required => $required)), adapter => $adapter);
+            my $e = Selecto::Engine->new(domain => RefusedOnLoad::parse(shared_to_tenant => shared_hop(\%t, required => $required)), adapter => $adapter);
             my $bin = sub { $e->query->retarget('bin') };
             is_deeply(values_of($e->all($bin->()->select('id', 'notes.body'))->{rows}, 1), $allowed, "$label: retarget bin, then notes.body");
             is_deeply($e->all($bin->()->select('id')->where($x->eq('notes.body', 'note 9')))->{rows}, [],

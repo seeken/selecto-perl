@@ -8,6 +8,7 @@ use JSON::PP      ();
 use Selecto;
 use Selecto::Engine     ();
 use Selecto::Expression ();
+use RefusedOnLoad       ();
 use TwoWorlds           ();
 
 # One random request runs on databases that differ only in what the caller may
@@ -18,6 +19,8 @@ use TwoWorlds           ();
 #
 # SELECTO_TWO_WORLDS_CASES runs more requests in each scenario, _SEED others, and
 # _SCENARIO those whose name matches. A failure prints the smallest request found.
+# Some roots here are shared and lead to a tenant's rows. Such a domain does not load;
+# its limits are tested all the same.
 # SQLite always runs, the other databases where their variables are set.
 
 my $E     = 'Selecto::Expression';
@@ -215,7 +218,7 @@ sub each_tenant {
     TwoWorlds::seed($seed);
     my $adapter = Selecto->adapter( $kind => ( dbh => $dbh->[0], temporary_relations => $kind eq 'sqlite' ? 0 : 1 ) );
     my ( %wrong, %seen );
-    my %domain = map { ( $_ => Selecto::Domain->parse( TwoWorlds::contract($_) ) ) } qw(orders products);
+    my %domain = map { ( $_ => RefusedOnLoad::any( TwoWorlds::contract($_) ) ) } qw(orders products);
     my %words  = map { ( $_ => TwoWorlds::vocabulary( $_, {} ) ) } sort keys %domain;
     for my $references (qw(right wrong) x 3) {
         my $rows = TwoWorlds::merged( TwoWorlds::common_rows(7), TwoWorlds::hidden_rows( 8, 8 ) );
@@ -247,7 +250,7 @@ sub undeclared {
     TwoWorlds::seed($seed);
     my %o        = ( undeclared => 1 );
     my $words    = TwoWorlds::vocabulary( 'products', \%o );
-    my %scenario = ( %others, words => $words, engine => $seven, domain => Selecto::Domain->parse( TwoWorlds::contract( 'products', %o ) ) );
+    my %scenario = ( %others, words => $words, engine => $seven, domain => RefusedOnLoad::any( TwoWorlds::contract( 'products', %o ) ) );
     my @adapters = map { Selecto->adapter( $kind => ( dbh => $_, temporary_relations => $kind eq 'sqlite' ? 0 : 1 ) ) } @$dbh;
     TwoWorlds::fill( $dbh->[$_], $kind, world( \%scenario, $_ ) ) for 0 .. $#$dbh;
     my ( $asked, $leaked ) = ( 0, 0 );
@@ -279,9 +282,9 @@ for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresq
         my $words    = $scenario->{words} = TwoWorlds::vocabulary( $scenario->{root}, \%o );
         $words->{apart}  = $scenario->{apart};
         $words->{public} = $scenario->{public};
-        $scenario->{domain} = Selecto::Domain->parse( TwoWorlds::contract( $scenario->{root}, %o ) );
+        $scenario->{domain} = RefusedOnLoad::any( TwoWorlds::contract( $scenario->{root}, %o ) );
         $scenario->{domain} = $scenario->{domain_of}->( $scenario->{domain} ) if $scenario->{domain_of};
-        $scenario->{children} = { map { ( $_ => Selecto::Domain->parse( TwoWorlds::contract( $_, %o, required_filters => undef, two => 0, search => undef ) ) ) } qw(orders products brands deals) };
+        $scenario->{children} = { map { ( $_ => RefusedOnLoad::any( TwoWorlds::contract( $_, %o, required_filters => undef, two => 0, search => undef ) ) ) } qw(orders products brands deals) };
         my @ways  = ( ( $scenario->{native} // 1 ) ? (@NATIVE) x 2 : (), @TwoWorlds::ROUTES );
         my @given = map {
             my $way = TwoWorlds::pick(@ways);

@@ -200,7 +200,7 @@ sub _reuse_input {
     # This is actual native-domain parsing, at dispatch rather than pure
     # compilation. Its full identity includes derived source/relationship and
     # rule records, without relying on a caller-supplied fingerprint.
-    my $domain = Selecto::Domain->parse($expected);
+    my $domain = Selecto::Domain->_parse_part($expected);
     _input_mismatch('domain_changed')
       unless Selecto::ConfiguredDomain->digest( $domain, {} ) eq
       Selecto::ConfiguredDomain->digest( $engine->domain, {} );
@@ -274,7 +274,7 @@ sub _protected_upsert_record {
     my $expected = _copy( $record->{domain} );
     $expected->{name} //= $expected->{source}{source_table}
       // $expected->{source}{table};
-    my $domain = Selecto::Domain->parse($expected);
+    my $domain = Selecto::Domain->_parse_part($expected);
     _upsert_mismatch('domain_changed')
       unless Selecto::ConfiguredDomain->digest( $domain, {} ) eq
       Selecto::ConfiguredDomain->digest( $engine->domain, {} );

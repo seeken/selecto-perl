@@ -1765,6 +1765,7 @@ sub _prepare_graph {
         $contexts{ $node->{id} }{rule_input} = $rule_inputs{ $node->{id} };
     };
     $govern->($_) for @nodes[ 1 .. $#nodes ];
+    _check_row_bounds( \@nodes, \%contexts, $graph->owned_sets );
     for my $node ( $options{submitted_prepared} ? () : @nodes ) {
         next if $node->{reference_only};
         my $engine = $self->_graph_engine( $contexts{ $node->{id} }{domain} );
@@ -1814,6 +1815,30 @@ sub _prepare_graph {
             _native_relationship_domain( $edge->{domain} ), 'delete' );
     }
     return ( $prepared, \%contexts );
+}
+
+# max_rows and max_mutations of the relationships that the nodes are written through. A
+# new parent and an owned set name every row of the parent.
+sub _check_row_bounds {
+    my ( $nodes, $contexts, $sets ) = @_;
+    my %group;
+    for my $node (@$nodes) {
+        my $from = ( $node->{bindings}[0] // next )->{from};
+        push @{ $group{$from}{$_} }, { operation => $node->{command}->operation }
+          for @{ $contexts->{ $node->{id} }{through} // [] };
+    }
+    my %all = map { ( "$_->{parent}/$_->{relationship}" => 1 ) } @{ $sets // [] };
+    for my $from ( sort keys %group ) {
+        for my $name ( sort keys %{ $group{$from} } ) {
+            Selecto::Write::Limits->check_row_bounds(
+                $contexts->{$from}{relationships}{$name},
+                $group{$from}{$name},
+                $all{"$from/$name"} || ( $contexts->{$from}{operation} // '' ) eq 'insert',
+                sub { Selecto::Error->throw( 'invalid_graph', $_[0], { relationship => $name, %{ $_[1] // {} } } ) }
+            );
+        }
+    }
+    return;
 }
 
 # A child that its association limits is read again by its key once it is stored, so
@@ -1889,6 +1914,7 @@ sub _govern_owned_sets {
         my $parent = $contexts->{ $set->{parent} };
         my $edge   = $parent->{relationships}{ $set->{relationship} };
         my $policy = _relationship_policy( $edge, $relationship_work );
+        Selecto::Write::Limits->refuse_unreadable_bounds($edge);
         Selecto::Error->throw( 'write_relation_mismatch',
             'owned sync requires a declared writable relationship' )
           unless $policy->{writable} && ref( $edge->{domain} ) eq 'HASH';
@@ -3843,6 +3869,7 @@ sub _build_domain_references {
         tenant_data  => $scope || defined( $domain->tenant_field ) ? 1 : 0,
         root_tenant_fields =>
           _root_tenant_fields( $domain->tenant_field, $scope ),
+        shared_tables => $domain->_shared_table_names,
         foreign_keys => _declared_foreign_keys( $contract->{writes} ),
         defaults     => _declared_defaults( $contract->{writes} ),
         schemas      => _schema_tenancy($schemas),
@@ -4286,7 +4313,8 @@ sub _foreign_key_guards {
           && ( !exists( $assignments->{$field} ) || _names_same_row( $references, $command ) );
         my $tenancy = _association_tenancy( $references, $association );
         _unsaid_owner( $association, field => $field, relation => $relation, %details )
-          if $tenancy->[0] eq 'undeclared' && $tenant_scoped && !$association->{owned};
+          if $tenancy->[0] eq 'undeclared' && $tenant_scoped && !$association->{owned}
+          && _unrecorded_tenancy( $references, $association->{table} )->[0] eq 'undeclared';
         next unless $tenancy->[0] eq 'tenant';
         push @candidates,
           {
@@ -4298,6 +4326,9 @@ sub _foreign_key_guards {
             outside      => 1,
           };
     }
+
+    $_->{tenancy} = _unrecorded_tenancy( $references, $_->{relation} )
+      for grep { $_->{tenancy}[0] eq 'undeclared' } @candidates;
 
     # A bound value names the row that it comes from. Beside a declaration of
     # that reference, an association with conditions is another reading of the
@@ -5043,6 +5074,8 @@ sub _parent_of_choice {
         tenancy     => _parent_tenancy( $references, $field, $association ),
         association => $association,
     };
+    $candidate->{tenancy} = _unrecorded_tenancy( $references, $association->{table} )
+      if $candidate->{tenancy}[0] eq 'undeclared';
     my ( $kind, $tenant_field, $root ) = @{ $candidate->{tenancy} };
     _undeclared_reference( $candidate, %$scoped )
       if $scoped && $kind eq 'undeclared';
@@ -5801,6 +5834,14 @@ sub _declared_tenancy {
     return ['undeclared'] unless @fields;
     return [ 'error',  'ambiguous_foreign_key_tenant_field' ] if @fields > 1;
     return [ 'tenant', $fields[0] ];
+}
+
+# The tenancy of a table for which neither the domain nor the reference names a tenant.
+# "tenant_field": false on the table, in any domain of the write, says as much as on the
+# reference. A domain in which another one gives that table a tenant does not load.
+sub _unrecorded_tenancy {
+    my ( $references, $table ) = @_;
+    return [ ( grep { Selecto::Identifier::same_table( $_, $table ) } @{ $references->{shared_tables} // [] } ) ? 'shared' : 'undeclared' ];
 }
 
 # The tenant columns that a domain and those of the relationships below it declare,
@@ -7154,6 +7195,7 @@ sub _validate_graph_node {
     # A bound field takes its value from a row that this graph wrote, so it is
     # guarded only where it refers to another table too.
     my $references = _contract_references( $edge->{contract}, $edge->{table} );
+    $references->{shared_tables} = $self->{domain}->_shared_table_names;
     my %below      = map {
         (
             $_->{field} => {
@@ -7271,6 +7313,7 @@ sub _validate_graph_node {
             lineage       => @{ $references->{root_tenant_fields} }
             ? { columns => $references->{root_tenant_fields}, steps => [] }
             : $lineage,
+            through       => $edge->{names},
         },
         $command
     );
@@ -7281,7 +7324,7 @@ sub _validate_graph_node {
 # without modifying the authored domain or inventing a relation/grant.
 sub _native_relationship_domain {
     my ($raw) = @_;
-    return Selecto::Domain->parse($raw)
+    return Selecto::Domain->_parse_part($raw)
       if ref($raw) eq 'HASH' && exists( $raw->{name} );
     my $copy =
       Selecto::Domain::QueryContract->copy_declaration( { domain => $raw } )
@@ -7294,7 +7337,7 @@ sub _native_relationship_domain {
       && !ref( $copy->{source}{source_table} );
     $copy->{name} =
       Selecto::Identifier::checked( $copy->{source}{source_table} );
-    return Selecto::Domain->parse($copy);
+    return Selecto::Domain->_parse_part($copy);
 }
 
 sub _match_relationship {
@@ -7328,6 +7371,7 @@ sub _match_relationship {
           ? "$spec->{parent_key}"
           : $parent_context->{primary_key};
         next unless defined($parent_key) && "$binding->{key}" eq $parent_key;
+        Selecto::Write::Limits->refuse_unreadable_bounds($spec);
         $self->_require_own_parent_key( $parent_context, $parent_key, $spec,
             relationship => $name );
         Selecto::Error->throw( 'write_operation_not_enabled',
@@ -8628,7 +8672,8 @@ share the other table, and its row must exist before this one.
 On a write to tenant data, a reference whose tenancy the domain does not
 record fails closed with C<invalid_domain> (details C<code>
 C<foreign_key_tenant_scope_undeclared>); declare
-C<references.tenant_field>, a C<tenant_field> on the target schema, or
+C<references.tenant_field>, a C<tenant_field> on the target schema (either may be
+C<false>: all tenants share it), or
 association scope keys. A declared foreign key to tenant data without
 trusted tenants fails with C<missing_tenant_scope>, and a computed reference
 value cannot be guarded (C<invalid_write>).

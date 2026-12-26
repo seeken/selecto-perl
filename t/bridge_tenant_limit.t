@@ -11,11 +11,12 @@ use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Query ();
+use RefusedOnLoad ();
 
 # Products and buyers belong to no tenant and are joined through orders, which
 # does. The engine's tenant limits that join table like a joined relation, in
-# every clause. Without a tenant nothing limits it, and between two shared tables
-# there is no tenant to compare: the SQL is the authored join.
+# every clause. Where products are shared the domain does not load; this is the line
+# behind that refusal.
 
 my $E    = 'Selecto::Expression';
 my $json = JSON::PP->new->utf8->canonical->allow_nonref;
@@ -88,38 +89,38 @@ sub code_of {
 my $q  = sub { Selecto::Query->new->select(@_) };
 my $by = sub { my $query = $q->(@_); $query = $query->order_by($_) for grep { !ref } @_; return $query };
 
-# Per query: the query, its rows for tenant 7, and those without a tenant.
+# Per query: the query, and its rows for tenant 7.
 my %queries = (
     'select'          => [sub { $by->('id', 'buyers.name') },
-        [[1, 'own'], [1, 'third'], [2, undef]], [[1, 'own'], [1, 'secret'], [1, 'third'], [2, 'secret']]],
+        [[1, 'own'], [1, 'third'], [2, undef]]],
     'select with where on the bridge' => [sub { $by->('id', 'web_buyers.name') },
-        [[1, 'own'], [2, undef]], [[1, 'own'], [1, 'secret'], [2, 'secret']]],
+        [[1, 'own'], [2, undef]]],
     'inner join'      => [sub { $by->('id', 'inner_buyers.name') },
-        [[1, 'own'], [1, 'third']], [[1, 'own'], [1, 'secret'], [1, 'third'], [2, 'secret']]],
-    'filter'          => [sub { $by->('id')->where($E->gt('buyers.score', 100)) }, [], [[1], [2]]],
-    'filter for none' => [sub { $by->('id')->where($E->is_null('buyers.id')) }, [[2]], []],
+        [[1, 'own'], [1, 'third']]],
+    'filter'          => [sub { $by->('id')->where($E->gt('buyers.score', 100)) }, []],
+    'filter for none' => [sub { $by->('id')->where($E->is_null('buyers.id')) }, [[2]]],
     'order'           => [sub { $q->('id')->order_by('buyers.score', 'desc')->where($E->not_null('buyers.id')) },
-        [[1], [1]], [[1], [2], [1], [1]]],
+        [[1], [1]]],
     'group'           => [sub { $q->('buyers.name', $E->count->as('n'))->group_by('buyers.name')->order_by('buyers.name')
-        ->where($E->not_null('buyers.id')) }, [['own', 1], ['third', 1]], [['own', 1], ['secret', 2], ['third', 1]]],
-    'aggregate'       => [sub { $q->($E->max('buyers.score')->as('n')) }, [[30]], [[9999]]],
-    'exists'          => [sub { $by->('id')->where($E->exists('buyers')) }, [[1]], [[1], [2]]],
-    'exists where'    => [sub { $by->('id')->where($E->exists('buyers', $E->gt('score', 100))) }, [], [[1], [2]]],
-    'not exists'      => [sub { $by->('id')->where($E->not($E->exists('buyers'))) }, [[2]], []],
-    'related sum'     => [sub { $by->('id', $E->related_sum('buyers', 'score')->as('n')) }, [[1, 40], [2, 0]], [[1, 10039], [2, 9999]]],
-    'related count'   => [sub { $by->('id', $E->related_count('web_buyers', 'id')->as('n')) }, [[1, 1], [2, 0]], [[1, 2], [2, 1]]],
-    'computed max'    => [sub { $by->('id', 'best') }, [[1, 30], [2, undef]], [[1, 9999], [2, 9999]]],
-    'computed count'  => [sub { $by->('id', 'buyer_count') }, [[1, 1], [2, undef]], [[1, 2], [2, 1]]],
-    'computed filter' => [sub { $by->('id')->where($E->gt('best', 100)) }, [], [[1], [2]]],
+        ->where($E->not_null('buyers.id')) }, [['own', 1], ['third', 1]]],
+    'aggregate'       => [sub { $q->($E->max('buyers.score')->as('n')) }, [[30]]],
+    'exists'          => [sub { $by->('id')->where($E->exists('buyers')) }, [[1]]],
+    'exists where'    => [sub { $by->('id')->where($E->exists('buyers', $E->gt('score', 100))) }, []],
+    'not exists'      => [sub { $by->('id')->where($E->not($E->exists('buyers'))) }, [[2]]],
+    'related sum'     => [sub { $by->('id', $E->related_sum('buyers', 'score')->as('n')) }, [[1, 40], [2, 0]]],
+    'related count'   => [sub { $by->('id', $E->related_count('web_buyers', 'id')->as('n')) }, [[1, 1], [2, 0]]],
+    'computed max'    => [sub { $by->('id', 'best') }, [[1, 30], [2, undef]]],
+    'computed count'  => [sub { $by->('id', 'buyer_count') }, [[1, 1], [2, undef]]],
+    'computed filter' => [sub { $by->('id')->where($E->gt('best', 100)) }, []],
     'past a shared table' => [sub { $by->('id', 'brand.products.buyers.name')->where($E->eq('id', 1)) },
-        [[1, 'own'], [1, 'third'], [1, undef]], [[1, 'own'], [1, 'secret'], [1, 'secret'], [1, 'third']]],
+        [[1, 'own'], [1, 'third'], [1, undef]]],
     'retarget to'     => [sub { $q->()->retarget('buyers')->select('name')->order_by('name') },
-        [['own'], ['third']], [['own'], ['secret'], ['third']]],
+        [['own'], ['third']]],
     'retarget from'   => [sub { $q->()->retarget('buyers')->select('id', 'products.name')->order_by('id')->order_by('products.name') },
-        [[1, 'widget'], [3, 'widget']], [[1, 'widget'], [2, 'gadget'], [2, 'widget'], [3, 'widget']]],
-    'retarget context' => [sub { $q->()->where($E->gt('buyers.score', 100))->retarget('brand')->select('name') }, [], [['Acme']]],
+        [[1, 'widget'], [3, 'widget']]],
+    'retarget context' => [sub { $q->()->where($E->gt('buyers.score', 100))->retarget('brand')->select('name') }, []],
     'set operand'     => [sub { my ($e) = @_; $e->query->select('buyers.name')->where($E->eq('id', 1))->union(
-        $e->query->select('buyers.name')->where($E->eq('id', 2))) }, [[undef], ['own'], ['third']], [['own'], ['secret'], ['third']]],
+        $e->query->select('buyers.name')->where($E->eq('id', 2))) }, [[undef], ['own'], ['third']]],
 );
 
 my $sorted = sub { my ($rows) = @_; return [sort { $json->encode($a) cmp $json->encode($b) } map { [map { defined($_) && /\A[0-9.]+\z/ ? $_ + 0 : $_ } @$_] } @$rows] };
@@ -135,19 +136,17 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
     if ($mysql) { $dbh->do("DROP TABLE IF EXISTS $_") for @names }
     $dbh->do($mysql ? $_ : s/\ACREATE TABLE/CREATE TEMP TABLE/r) for @tables;
     my $adapter = Selecto->adapter($name => (dbh => $dbh, temporary_relations => 1));
-    my $open    = sub { my ($raw, @scope) = @_; my $domain = ref($raw) eq 'HASH' ? Selecto::Domain->parse($raw) : $raw;
+    my $open    = sub { my ($raw, @scope) = @_; my $domain = ref($raw) eq 'HASH' ? RefusedOnLoad::any($raw) : $raw;
         return Selecto::Engine->new(domain => $domain, adapter => $adapter, @scope) };
     my $seven = sub { return $open->($_[0], scope => {tenant => 7}) };
 
     # The same data, whether or not the relations beside the bridge have a tenant.
     for my $case (['shared root', {}], ['a target with a tenant', {buyers => 1}]) {
         my ($label, $tenants) = @$case;
-        my ($all, $own) = map { $_->(contract($tenants)) } $open, $seven;
+        my $own = $seven->(contract($tenants));
         for my $key (grep { !$mysql || !/computed/ } sort keys %queries) {
-            my ($make, $limited, $every) = @{$queries{$key}};
+            my ($make, $limited) = @{$queries{$key}};
             is_deeply $sorted->($own->all($make->($own))->{rows}), $sorted->($limited), "$name, $label: $key keeps to the tenant";
-            is_deeply $sorted->($all->all($make->($all))->{rows}), $sorted->($every), "$name, $label: $key without a tenant reads all"
-                unless $tenants->{buyers};
         }
         my $rows = $own->all($by->('id', $E->related_collection('buyers', ['name'])->as('b')))->{rows};
         is_deeply [map { $tree->($_->[1]) } @$rows], [[qw(own third)], []], "$name, $label: a collection keeps to the tenant";
@@ -156,7 +155,7 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
     # The rows of a root with a tenant are limited, and the bridge agrees with them.
     my $rooted = $seven->(contract({products => 1}));
     is_deeply $sorted->($rooted->all($by->('id', 'buyers.name'))->{rows}), [[1, 'own'], [1, 'third']], "$name: a root with a tenant";
-    my $both = $open->(Selecto::Domain->parse(contract({products => 1}))->with_required_predicate($E->in('tenant_id', [7, 8])));
+    my $both = $open->(RefusedOnLoad::any(contract({products => 1}))->with_required_predicate($E->in('tenant_id', [7, 8])));
     is_deeply $sorted->($both->all($by->('id', 'buyers.name'))->{rows}), [[1, 'own'], [1, 'third'], [2, 'secret']],
         "$name: the bridge has the tenant of its row, not another one of the list";
     is_deeply $sorted->($open->(contract({}), scope => {tenant => 8})->all($by->('id', 'buyers.name'))->{rows}),
@@ -196,18 +195,10 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
     is_deeply $sorted->($rows->{rows}), [[1, 'own'], [1, 'third'], [2, undef]], "$name: a nested query keeps to the tenant";
 
     # A limit that cannot be put on the bridge refuses, as for a joined relation.
-    my $named = Selecto::Domain->parse(contract({}))->with_required_predicate($E->eq('name', 'widget'));
+    my $named = RefusedOnLoad::any(contract({}))->with_required_predicate($E->eq('name', 'widget'));
     is code_of(sub { $open->($named)->all($by->('id', 'buyers.name')) }), 'missing_tenant_scope', "$name: a limit that names no tenant";
     is_deeply $sorted->($seven->($named)->all($by->('id', 'buyers.name'))->{rows}), [[1, 'own'], [1, 'third']], "$name: with the tenant on the engine";
     is code_of(sub { $open->($named)->all($by->('id', 'brand.name')) }), 'ok', "$name: other relations need none";
-
-    # Without a limit the SQL is the authored join.
-    my $undeclared = contract({});
-    delete $undeclared->{schemas}{orders};
-    for my $key (grep { $_ ne 'set operand' && !($mysql && /computed/) } sort keys %queries) {
-        my @sql = map { my $e = $open->($_); $e->compile($queries{$key}[0]->($e))->sql } contract({}), $undeclared;
-        is $sql[0], $sql[1], "$name: $key sends the same SQL without a tenant";
-    }
 
     my $handler = Selecto::API::EngineHandler->new(aggregate_selections => 1);
     is_deeply $sorted->($handler->query($own, {select => ['id', 'buyers.name']})->{rows}), $sorted->([[1, 'own'], [1, 'third'], [2, undef]]),
@@ -228,7 +219,7 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
             $contract->{schemas}{$table} = { %{ $contract->{schemas}{orders} }, source_table => $table };
             delete $contract->{schemas}{$table}{tenant_field} unless $other{$table};
         }
-        return Selecto::Domain->parse($contract);
+        return RefusedOnLoad::any($contract);
     };
     my $bare = Selecto->adapter( sqlite => ( dbh => bless( {}, 'NoDatabase' ) ) );
     my $sql  = sub {

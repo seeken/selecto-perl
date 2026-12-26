@@ -9,6 +9,8 @@ use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::NestedRows;
 use Selecto::Query;
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # Random queries of tenant 7 over shared and tenant-scoped tables, with
 # retargets, sources and set operands nested up to two levels and limited (or
@@ -117,7 +119,7 @@ sub domain {
     my ( $name, $kind, %options ) = @_;
     my $source = relation( $kind, %options );
     delete $source->{tenant_field} if $options{source_table};
-    return Selecto::Domain->parse( { schema_version => 1, name => $name, source => $source,
+    return RefusedOnLoad::any( { schema_version => 1, name => $name, source => $source,
             schemas => { map { ( $_ => relation($_) ) } keys %links }, joins => joins( $kind, 2 ) } );
 }
 
@@ -363,7 +365,7 @@ my %declared = (
 );
 my %two = map {
     my ( $name, $tenant, $scope ) = @{ $declared{$_} };
-    ( $_ => Selecto::Domain->parse( {
+    ( $_ => RefusedOnLoad::any( {
         schema_version => 1, name => $_, source => table( $name, $tenant ), joins => reached( $name, 2 ),
         schemas => { map { ( $_ => table( $_, $tenant_of{$_} ) ) } keys %columns },
         ( $scope ? ( writes => { operations => { update => { enabled => 1 } }, fields => { v => { updatable => 1 } },

@@ -56,9 +56,9 @@ sub domain {
         writes => {
             operations => {update => {enabled => 1}},
             fields => {label => {updatable => 1}},
-            relationships => {children => {writable => 1, parent_key => 'id', child_key => 'parent_id',
+            relationships => {children => {writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'parent_id',
                 allowed_ops => [qw(insert update delete)], domain => $child,
-                ($owned ? (ownership => 'owned', strategy => 'sync', identity_fields => ['id'], delete_missing => 1) : ())}},
+                ($owned ? (strategy => 'sync', identity_fields => ['id'], delete_missing => 1) : ())}},
         }})->with_required_predicate(Selecto::Expression->eq('tenant_id', 7));
 }
 

@@ -158,9 +158,11 @@ subtest 'policy denials and duplicate actual identities are atomic' => sub {
                     sub {$_[0]{writes}{relationships}{children}{delete_missing}=0},
                     sub {$_[0]{writes}{relationships}{children}{domain}{writes}{operations}{delete}{enabled}=0}) {
         my $contract = contract(); $change->($contract);
-        my $denied = Selecto::Engine->new(domain=>Selecto::Domain->parse($contract),
-            adapter=>$engine->adapter,scope=>{tenant=>7});
-        isnt(code_of(sub {$denied->execute_graph(graph())}), 'ok', 'undeclared cleanup refuses');
+        # 'shared' is no ownership: such a domain does not even load.
+        isnt(code_of(sub {
+            Selecto::Engine->new(domain=>Selecto::Domain->parse($contract),
+                adapter=>$engine->adapter,scope=>{tenant=>7})->execute_graph(graph());
+        }), 'ok', 'undeclared cleanup refuses');
         is($dbh->selectrow_array('SELECT label FROM parents WHERE id=1'), 'first', 'denial precedes mutation');
     }
     is(code_of(sub {$engine->execute_graph(graph(command('update','children',{note=>'first'},10),

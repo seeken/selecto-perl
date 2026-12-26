@@ -11,6 +11,7 @@ use TestSelecto;
 use Selecto::API                ();
 use Selecto::API::EngineHandler ();
 use Selecto::QueryLibrary       ();
+use RefusedOnLoad ();
 
 my $E = 'Selecto::Expression';
 
@@ -41,6 +42,7 @@ sub document {
         source         => relation(
             'rr_people',
             { id => 'integer', name => 'string', tenant_id => 'integer' },
+            tenant_field => 'tenant_id',
             associations => {
                 orders => {
                     queryable   => 'order',
@@ -77,6 +79,7 @@ sub document {
             person => relation(
                 'rr_people',
                 { id => 'integer', name => 'string', tenant_id => 'integer' },
+                tenant_field => 'tenant_id',
                 associations => {
                     orders => {
                         queryable   => 'order',
@@ -94,11 +97,11 @@ sub document {
     };
 }
 
-# The same with orders that belong to no tenant: a required predicate on a root
+# The same without any tenant: a required predicate on a root
 # without a tenant field may not read a tenant's.
 sub shared_document {
     my $document = document();
-    delete $document->{schemas}{order}{tenant_field};
+    delete $_->{tenant_field} for $document->{source}, values %{ $document->{schemas} };
     return $document;
 }
 my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '',
@@ -110,7 +113,7 @@ $dbh->do(
 $dbh->do(
     "INSERT INTO rr_people VALUES (1,'Ada',1),(2,'Grace',2),(3,'Empty',1)");
 $dbh->do(
-"INSERT INTO rr_orders VALUES (101,1,12.5,'open',1),(102,1,7.5,'closed',1),(103,2,20,'open',2),(104,1,100,'closed',2)"
+"INSERT INTO rr_orders VALUES (101,1,12.5,'open',1),(102,1,7.5,'closed',1),(103,2,20,'open',2),(104,1,100,'closed',1)"
 );
 
 sub engine {
@@ -191,14 +194,17 @@ is_deeply(
 is_deeply(
     rows(
         [ 'exists', 'orders', [ 'gt', 'total', 50 ] ],
-        engine( undef, scope => { tenant => 1 } )
+        engine( undef, scope => { tenant => 2 } )
     ),
     [],
-    'engine bounds a tenant-scoped target even with an unscoped root'
+    'the tenant of the engine bounds the root and the target'
 );
 is_deeply( rows( [ 'exists', 'open_orders', [ 'gt', 'total', 50 ] ] ),
     [], 'fixed association policy confines the inner rows' );
-my $unnamed = engine()->domain->with_required_predicate( $E->exists('orders') );
+my $shared_people = document();
+delete $_->{tenant_field} for $shared_people->{source}, $shared_people->{schemas}{person};
+my $unnamed = RefusedOnLoad::parse( shared_to_tenant => $shared_people )
+  ->with_required_predicate( $E->exists('orders') );
 is(
     code_of(
         sub {
@@ -501,7 +507,7 @@ subtest
 'CREATE TABLE rr_scope_target (id INTEGER, tenant_id INTEGER, site_id INTEGER, name TEXT)'
     );
     $dbh->do(
-'CREATE TABLE rr_scope_bridge (owner_id INTEGER, target_id INTEGER, site_id INTEGER, enabled INTEGER)'
+'CREATE TABLE rr_scope_bridge (owner_id INTEGER, target_id INTEGER, site_id INTEGER, enabled INTEGER, tenant_id INTEGER)'
     );
     $dbh->do(
 'INSERT INTO rr_scope_root VALUES (1,1,10,7),(1,2,10,7),(2,1,20,7),(3,1,10,NULL)'
@@ -510,7 +516,7 @@ subtest
 "INSERT INTO rr_scope_target VALUES (7,1,10,'allowed'),(7,2,10,'other'),(7,1,20,'elsewhere'),(8,1,10,'allowed'),(9,1,10,'blocked')"
     );
     $dbh->do(
-'INSERT INTO rr_scope_bridge VALUES (1,7,10,1),(1,8,10,0),(1,9,10,1),(2,7,10,1)'
+'INSERT INTO rr_scope_bridge VALUES (1,7,10,1,1),(1,8,10,0,1),(1,9,10,1,1),(2,7,10,1,1)'
     );
     my $doc = {
         schema_version => 1,
@@ -561,16 +567,11 @@ subtest
                 },
                 tenant_field => 'tenant_id'
             ),
-            # The bridge has no tenant column.
             bridge => relation(
                 'rr_scope_bridge',
-                {
-                    owner_id  => 'integer',
-                    target_id => 'integer',
-                    site_id   => 'integer',
-                    enabled   => 'integer'
-                },
-                primary_key => 'owner_id'
+                { map { ( $_ => 'integer' ) } qw(owner_id target_id site_id enabled tenant_id) },
+                primary_key  => 'owner_id',
+                tenant_field => 'tenant_id'
             )
         },
         joins => {},

@@ -37,6 +37,25 @@ Revision history for Selecto
       that repeat for each tenant. Queries limited to one tenant return what they
       did. See "Related rows keep the tenant of their root" in docs/migration.md.
 
+    - "tenant_field": false on a joined table or a join table says that all tenants share it.
+      It changes no query. A write that refers to such a table needs no
+      references.tenant_field false any more. It is refused with invalid_tenant_field where the domain says
+      otherwise and on the table that the domain starts on.
+    - Domain check: the warning tenant_undeclared lists each table that a tenant's rows
+      lead to and that does not say whose rows it holds. The domain loads as before.
+    - Domain check: notes says for a domain without any tenant column that its tenant
+      paths were not checked, and selecto-domain prints it. The exit status is as before.
+    - Domain check: action_prerequisites on a column, which Selecto writes itself on a
+      derived can_<action> column, is a known key and gets no warning.
+    - Security, BREAKING: execute_graph holds a graph that a host builds to max_rows
+      and write.max_mutations of a relationship, as a nested write is. Before, it did
+      not count either limit.
+    - Security, BREAKING: a max_rows or write.max_mutations of a relationship that is
+      there and is not a whole number, undef too, is a limit that cannot be told. Every
+      write through the relationship, and a new parent, is refused with invalid_graph.
+      undef was no limit, and execute_graph did not count either limit: a graph that a
+      host builds is now held to both, as a nested write is. Leave the key
+      out where there is no limit. An odd min_items or max_items does not load, as before.
     - Fixed: count_query counts the rows that its query reads. It dropped the
       joins of the selections and orders that it replaces, and an INNER or a
       to-many join decides which rows there are. With four orders, of which one
@@ -373,13 +392,88 @@ Revision history for Selecto
       list leaves out is now write_field_not_writable. "write" on a column with
       updatable or insertable false: the public API stored it; now
       write_field_not_writable. writes.scopes: not read; now it limits writes as
-      writes.scope does, and where a domain has both and they differ every write
-      is conflicting_write_scope. A second tenant column, such as a site, in
+      writes.scope does. A second tenant column, such as a site, in
       writes.scope.tenant.field: an update or delete without a site changed the
       rows of every site of the tenant; now missing_tenant_scope, unless a limit
       of the host names the site. See "Writes keep what the domain declares" in
       docs/migration.md for all of them, with foreign keys, relationships and
       the filters of published writes.
+    - Security, BREAKING: a domain in which a shared table leads to a tenant's
+      table does not load: shared_to_tenant. This holds for Domain->parse, new and
+      compose, with strict => 0 too, and also if no join uses the association.
+      Before, only the domain check warned. The error names the path and both
+      tables. A host must do one of these: start the domain on the tenant's table,
+      declare the tenant_field of the first table, or, for rows that belong to their
+      parent, put "ownership": "owned" on the association from the parent. A domain
+      without any tenant loads as before. For this and the next entries see "Unsafe
+      domains do not load" in docs/migration.md.
+    - BREAKING: in a domain with a tenant, a join table (through) that no schema
+      describes, or whose schemas disagree, is foreign_key_tenant_scope_undeclared on
+      load. A host must add a schema for the join table, with its tenant_field if it
+      has one. In Domain->new an association to that table describes it, or the
+      through_scope_key of the join table.
+    - Security, BREAKING: two definitions of one table, those of nested domains and
+      names that differ only by case included, that name different tenant columns, or
+      of which only one names it, are invalid_tenant_field on load. A self join is
+      the usual case: it read the rows of every tenant. A host must declare the same
+      tenant_field on both. with_tenant_field on a domain without a tenant_field
+      checks the paths too, with the column that it adds.
+    - BREAKING: a tenant column that only a foreign key names, in
+      writes.constraints.foreign_keys.<field>.references.tenant_field, is
+      invalid_tenant_field on load: the domain describes that table without a
+      tenant_field, or not at all. A host must add the line that the error gives; for
+      a table that is not described, a schema with its key and its tenant_field.
+    - BREAKING: in a domain with a tenant, ownership that cannot hold is
+      invalid_relationship_ownership on load: a shared table that owns rows, and a
+      table that is owned on one path and shared on another. A host must declare the
+      tenant of the parent, say "ownership": "owned" on every association to the
+      child, or remove it.
+    - BREAKING, security: in a domain with a tenant, owned rows without a tenant
+      column that are joined by a text key, or by one without a declared type, are
+      owner_key_compare_undeclared on load, unless the association says
+      "key_compare": "same". If the two key columns are not of one kind (two integers,
+      two texts, or the same type), the code is owner_key_types_differ. A host must say "key_compare": "same" if both columns
+      have the same collation, or declare the tenant_field of the rows, and declare
+      the types of both columns.
+    - BREAKING: in a domain with a tenant, a relationship in the write settings that
+      says no ownership, or an unknown word, is invalid_relationship_ownership on
+      load, unless its association says owned. A host must add "ownership": "owned",
+      "join_only" or "shared_reference".
+    - BREAKING: a relationship that says join_only or join_association is
+      invalid_relationship_ownership on load if its table is no join table: the child
+      domain is marked "shared" below a tenant's table, or its child_key is its own
+      primary key. Linking and unlinking would insert and delete rows that all tenants
+      share. A host must describe the join table as the child.
+    - Rows that a tenant's row owns may be the join table to another tenant's table:
+      order lines, declared "ownership": "owned", lead to items when through uses the
+      same columns. The domain check no longer warns about it.
+    - BREAKING: a domain with both writes.scope and writes.scopes is
+      conflicting_write_scope on load, also if they are equal. A host must keep
+      writes.scope. In a version 2 document tenant beside writes.scopes.tenant is
+      refused in the same way: keep tenant.
+    - Security, BREAKING: a table whose tenant_field is not in its fields and columns
+      is refused on load, with invalid_tenant_field, or at an association to it with
+      foreign_key_tenant_scope_undeclared. A host must list the column. A tenant_field
+      that names no column, such as false or an empty text, is invalid_tenant_field:
+      write the name, or remove the key if all tenants share the table.
+    - Fixed: a write to a table with a foreign key that says no "source" was refused
+      with invalid_domain. The value comes from the input, as in the other runtimes.
+    - docs/unsafe-domains.md lists what no longer loads, with the code and the cure.
+    - BREAKING: a key of the write settings or of through that nothing reads is
+      unknown_domain_key on load, with strict => 0 too: a misspelt limit limited
+      nothing. A host must correct or remove it, or begin a key of its own in the
+      write settings with "x-". hidden_fields, which hid nothing, is refused in every
+      table: write redact_fields. "where" inside "references" of a foreign key is such a
+      key: it was never applied.
+    - BREAKING: an expected_cardinality that is no clear count (undef, a bare number, a
+      number above 999999999, text in JSON), and a bulk that is not true or false, are
+      invalid_expected_cardinality on load.
+    - Security, BREAKING: a min_items, max_items, max_rows or write.max_mutations of a
+      relationship that is no whole number, undef too, is invalid_relationship_bounds on
+      load, and so is a max_items below min_items (before: invalid_field_rules, or no
+      limit at all). A host must write the number or leave the key out.
+    - selecto-domain check --tenant-paths finds all of these in a document, with the
+      place and the cure, and needs no database. See docs/check-your-domains.md.
     - The preview of a write on SQLite has logical_params, as on MySQL and
       MariaDB, where a tenant or host limit binds a value twice: each value once.
       sql and params are as before.
@@ -402,18 +496,13 @@ Revision history for Selecto
       A graph, nested write or preview is now refused with
       write_operation_not_enabled before any statement. A join_association
       (join_only) adds and removes link rows; the older form refuses update and
-      upsert there too, as the write map did. A relationship that states no
-      ownership is as before. See "Writes leave shared rows alone" in
+      upsert there too, as the write map did. See "Writes leave shared rows alone" in
       docs/migration.md.
-    - Selecto::Domain->check and "selecto-domain check" warn about tables that a
-      domain reaches without a tenant's limits: a shared table that leads to a
-      tenant's table, also through a join table or a query member; a join table
-      that no schema describes; two definitions of one table with different tenant
-      columns; a tenant column that only a foreign key names; and ownership that
-      does not hold. They also name keys of columns and of writes that nothing
-      reads. These are warnings: loading, SQL and fingerprints are as before. With
-      --tenant-paths the command shows only these. See "Tenant paths and unknown
-      keys" in docs/domain-check.md.
+    - Selecto::Domain->check and "selecto-domain check" find what the entries above
+      refuse, name every place with its fix, and load nothing. They also warn of
+      keys of columns and of writes that nothing reads. With --tenant-paths the
+      command shows only these. See "Tenant paths and unknown keys" in
+      docs/domain-check.md.
 
     - Security, BREAKING: an upsert follows the data rules that name insert or
       update, beside those that name upsert or no operation. It skipped them, and
@@ -524,7 +613,7 @@ Revision history for Selecto
       too: a row of the join table connects no rows of another tenant. See "Join
       tables keep to the tenant" in docs/migration.md.
 
-          # products and buyers are shared, orders between them has a tenant
+          # products and orders have a tenant, buyers are shared
           $engine_of_7->all($engine_of_7->query->select('id', 'buyers.name'))
           # before: the buyers of all orders;  after: those of the orders of 7
 
@@ -549,20 +638,6 @@ Revision history for Selecto
           # notes has writes => {scope => {tenant => {field => 'shop_id'}}}
           # before: loads, and tenant 7 reads the notes of every shop
           # after:  Add "tenant_field": "shop_id" to source
-
-    - Security, BREAKING: a public read that starts at a table shared by all
-      tenants and reaches a table with a tenant_field needs a tenant on the
-      engine. It answered with the rows of every tenant; it is refused with
-      missing_tenant_scope (403) now, before any SQL is sent. This holds for the
-      query and resource routes, the Explorer, the SPA, nested detail, canned
-      pages and co-domain lookups. Reads of shared tables alone, reads with a
-      tenant and reads through the engine in host code are as before. See
-      "Public reads from a shared table" in docs/migration.md.
-
-          # products has no tenant_field, orders has one; no tenant on the engine
-          {select => ['id', 'orders.total']}
-          # before: the orders of all tenants
-          # after:  missing_tenant_scope
 
     - Security, BREAKING: the query and resource routes respect selectable:
       false, as the Explorer does, and the filters of a public write respect
@@ -1002,26 +1077,8 @@ Revision history for Selecto
       A nested query of another tenant, or of more than the outer one, is
       refused with mixed_tenant_scopes; it used to be narrowed. Each call has
       a before and after in docs/migration.md, "Nested queries name their
-      tenant".
-    - BREAKING: a domain with a required predicate (with_required_predicate or
-      required_filters) and no tenant_field can no longer read a relation that
-      declares a tenant_field, by a join, exists, a related read, a member, a
-      retarget or a set operand. It is refused with missing_tenant_scope. The
-      predicate limited the domain's own rows only, and the relation's rows of
-      every tenant were read. Any predicate counts, status = 'active' as well
-      as tenant_id = 7: which column names the tenant is not guessed.
-
-          # before
-          $people->with_required_predicate($tenant_is_7);
-          # after
-          $people->with_tenant_field('tenant_id')
-              ->with_required_predicate($tenant_is_7);
-
-      Or give the engine scope => {tenant => 7}. Reads that stay on the root or
-      on shared tables, and writes, are unchanged. docs/migration.md, "A limited
-      domain declares its tenant", has tested examples and a search for
-      affected domains. "What 0.6.0 refuses to read", there, lists every
-      refusal of this release with its fix.
+      tenant". "What 0.6.0 refuses to read", there, lists every refusal of this
+      release with its fix.
     - Security: a query limited to a tenant only by a required predicate,
       required_filters or a tenant filter did not limit a nested query on a
       table without a tenant field that reaches a tenant-scoped relation. The

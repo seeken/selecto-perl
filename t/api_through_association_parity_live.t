@@ -28,7 +28,11 @@ my $domain = Selecto::Domain->parse({
                 source_scope_key => 'tenant_id', through_scope_key => 'tenant_id', target_scope_key => 'tenant_id',
                 target_key_cast => 'string', where => {active => 1, deleted_at => undef}}}}},
     schemas => {tags => {source_table => 'tags', primary_key => 'id', fields => [qw(id tenant_id label active)],
-        columns => {id => {type => 'integer'}, tenant_id => {type => 'integer', internal => 1}, label => {type => 'string'}, active => {type => 'integer'}}, associations => {}}},
+        columns => {id => {type => 'integer'}, tenant_id => {type => 'integer', internal => 1}, label => {type => 'string'}, active => {type => 'integer'}}, associations => {}},
+        record_tags => {source_table => 'record_tags', primary_key => 'record_id', tenant_field => 'tenant_id',
+            fields => [qw(record_id tag_id tenant_id active deleted_at)], associations => {},
+            columns => {record_id => {type => 'integer'}, tag_id => {type => 'string'}, tenant_id => {type => 'integer', internal => 1},
+                active => {type => 'integer'}, deleted_at => {type => 'string'}}}},
     joins => {tags => {type => 'left'}},
 })->with_required_predicate(Selecto::Expression->eq('tenant_id',7));
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto::PostgreSQL->new(temporary_relations => 1,dbh => $dbh));

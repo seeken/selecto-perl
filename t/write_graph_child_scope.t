@@ -66,7 +66,7 @@ sub work_order_domain {
             scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}},
             relationships => {
                 steps => {
-                    writable => 1, table => 'work_order_steps', parent_key => 'id', child_key => 'work_order_id',
+                    writable => 1, ownership => 'owned', table => 'work_order_steps', parent_key => 'id', child_key => 'work_order_id',
                     allowed_ops => [qw(insert update upsert delete)],
                     ($o{bare_child} ? () : (domain => step_domain())),
                 },

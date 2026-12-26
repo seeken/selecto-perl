@@ -119,7 +119,9 @@ for my $kind (TestDatabases::names()) {
                         for my $tenant ( 1, 0 ) {
                             $refused->( "$form $ownership, $operation of $table" . ( $tenant ? '' : ', no tenant' ),
                                 sub { $engine->( $domain, $tenant )->execute_graph($graph) },
-                                $tenant ? () : 'missing_tenant_scope' );
+                                # Tags are no link table: such a domain does not load.
+                                $table eq 'tags' && $ownership =~ /\Ajoin/ ? 'invalid_relationship_ownership'
+                                : $tenant ? () : 'missing_tenant_scope' );
                         }
                     }
                 }

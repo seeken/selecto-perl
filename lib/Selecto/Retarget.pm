@@ -162,13 +162,13 @@ sub relation_domain {
 
         # The target's hops pair by name in the root's tenant family.
         local $Selecto::Domain::DERIVED_TENANT_FAMILY = $domain->tenant_family;
-        return Selecto::Domain->parse( \%document );
+        return Selecto::Domain->_parse_part( \%document );
     }
 
     # Directly constructed domains carry their relationships as nested
     # associations and declare no tenant field on related relations, so the
     # context (which always carries the root scope) bounds the target.
-    return Selecto::Domain->new(
+    return Selecto::Domain->_new_part(
         name         => $domain->name,
         table        => $association->table,
         fields       => $association->fields,

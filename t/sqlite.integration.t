@@ -257,6 +257,11 @@ my $through_domain = Selecto::Domain->new(
                 target_scope_key => 'tenant_id',
             },
         },
+        invoice_tags => {
+            table => 'selecto_perl_test_invoice_tags', target_tenant_field => 'tenant_id',
+            fields => {invoice_id => 'integer', tag_id => 'integer', tenant_id => 'integer'},
+            owner_key => 'id', related_key => 'invoice_id', cardinality => 'many', join_type => 'left',
+        },
         notes => {
             table => 'selecto_perl_test_invoice_notes',
             fields => {

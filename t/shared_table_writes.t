@@ -14,6 +14,7 @@ use Selecto::Expression         ();
 use Selecto::Write              ();
 use Selecto::Write::Multi       ();
 use Selecto::Write::Operation   ();
+use RefusedOnLoad               ();
 use TestSavedViews              ();
 
 # writes.scope.shared: a domain says that all tenants share its table, which has
@@ -52,15 +53,15 @@ sub parts {
         writes => { writes( $shared && { shared => $T }, 'id', $key, 'label' ) } };
 }
 
-# Rates have steps without a tenant column and notes with one, and may name a
-# region, which belongs to a tenant. %o: scope (writes.scope), tenant, region,
-# steps and parts (marked as shared), top (more keys of the domain).
+# Rates have steps without a tenant column. %o: scope (writes.scope), tenant, steps and
+# parts (marked as shared), top (more keys of the domain), tenants (adds the notes and
+# the region of a tenant: such a domain does not load, see RefusedOnLoad).
 sub rates {
     my (%o) = @_;
     return { schema_version => 1, name => 'rates', joins => {},
-        schemas => { regions => relation( 'sh_regions', 'tenant_id', {}, id => 'integer', tenant_id => 'integer' ) },
+        schemas => { $o{tenants} ? ( regions => relation( 'sh_regions', 'tenant_id', {}, id => 'integer', tenant_id => 'integer' ) ) : () },
         source  => relation( 'sh_rates', $o{tenant},
-            { region => { queryable => 'regions', field => 'region', owner_key => 'region_id', related_key => 'id' } },
+            { $o{tenants} ? ( region => { queryable => 'regions', field => 'region', owner_key => 'region_id', related_key => 'id' } ) : () },
             id => 'integer', region_id => 'integer', status => 'string', name => 'string' ),
         actions => { rename => { type => 'transition', scope => 'row', transition => { field => 'name', from => 'old', to => 'new' },
             execution => { kind => 'updato', operation => 'update', set => { name => 'new' } } } },
@@ -70,10 +71,10 @@ sub rates {
                     source => relation( 'sh_steps', undef, {}, id => 'integer', rate_id => 'integer', label => 'string' ),
                     writes => { writes( $o{steps} && { shared => $T }, qw(id rate_id label) ),
                         relationships => { parts => owned( 'sh_parts', 'step_id', parts( 'step_id', $o{parts} ) ) } } } ),
-                notes => owned( 'sh_notes', 'rate_id', { schema_version => 1, name => 'notes', schemas => {}, joins => {},
+                $o{tenants} ? ( notes => owned( 'sh_notes', 'rate_id', { schema_version => 1, name => 'notes', schemas => {}, joins => {},
                     source => relation( 'sh_notes', 'tenant_id', {}, id => 'integer', rate_id => 'integer', tenant_id => 'integer', label => 'string' ),
                     writes => { writes( undef, qw(id rate_id label) ),
-                        relationships => { parts => owned( 'sh_parts', 'note_id', parts( 'note_id', $o{parts} ) ) } } } ) } },
+                        relationships => { parts => owned( 'sh_parts', 'note_id', parts( 'note_id', $o{parts} ) ) } } } ) ) : () } },
         %{ $o{top} // {} } };
 }
 my %SHARED = ( scope => { shared => $T } );
@@ -179,6 +180,7 @@ for my $backend ( TestSavedViews->backends ) {
             $contract = Selecto::Domain->parse($contract) if ref($contract) eq 'HASH';
             return Selecto::Engine->new( domain => $contract, adapter => $adapter, scope => { tenant => 7 }, %o );
         };
+        my $tenants = sub { return $engine->( RefusedOnLoad::parse( shared_to_tenant => rates( %SHARED, tenants => 1 ) ) ) };
         $reset->();
         my $before = $stored->();
         my $shared = $engine->( rates(%SHARED) );
@@ -201,9 +203,9 @@ for my $backend ( TestSavedViews->backends ) {
         is code_of( sub { $open->execute_write( command( update => { status => 'closed' } ) ) } ), 'query_rule_violation', 'and holds them';
         is code_of( sub { $shared->execute_write( command( update => { name => 'x' }, scope => $E->eq( status => 'closed' ) ) ) } ), 'cardinality_mismatch', 'the scope of a command limits it';
         is code_of( sub { $shared->execute_write( command( update => { name => 'x' }, id => 9 ) ) } ), 'cardinality_mismatch', 'the expected count holds';
-        is code_of( sub { $shared->execute_write( command( update => { region_id => 80 } ) ) } ), 'cardinality_mismatch', 'a reference to a row of another tenant is refused';
+        is code_of( sub { $tenants->()->execute_write( command( update => { region_id => 80 } ) ) } ), 'cardinality_mismatch', 'a reference to a row of another tenant is refused';
         is $stored->(), $before, 'nothing is written by these';
-        is code_of( sub { $shared->execute_write( command( update => { region_id => 70 } ) ) } ), 'written', 'one to a row of the tenant is written';
+        is code_of( sub { $tenants->()->execute_write( command( update => { region_id => 70 } ) ) } ), 'written', 'one to a row of the tenant is written';
         $reset->();
 
         # Nothing but the domain can say it.
@@ -241,11 +243,11 @@ for my $backend ( TestSavedViews->backends ) {
         # Graphs. MySQL and MariaDB refuse a graph with a collection of this kind.
         if ( $kind !~ /\A(?:mysql|mariadb)\z/ ) {
             my $under = 'below a shared root,';
-            is code_of( sub { $shared->execute_graph( graph($note) ) } ), 'written', "$under a child with a tenant column";
+            is code_of( sub { $tenants->()->execute_graph( graph($note) ) } ), 'written', "$under a child with a tenant column";
             is $stored->('notes'), 'notes 1:1:7:old 2:1:8:old 5:1:7:x', 'gets the tenant';
             $reset->();
             my $rename = sub { child( 'note', 'sh_notes', 'rate_id', 'rate', command( update => { label => 'x' }, table => 'sh_notes', id => $_[0] ) ) };
-            is code_of( sub { $shared->execute_graph( graph( $rename->(2) ) ) } ), 'ambiguous_candidate_identity', 'and is not reached in another tenant';
+            is code_of( sub { $tenants->()->execute_graph( graph( $rename->(2) ) ) } ), 'ambiguous_candidate_identity', 'and is not reached in another tenant';
             is $stored->(), $before, 'nothing is written';
 
             my $cleanup = Selecto::Write::Graph->new( nodes => [ { id => 'rate', command => command( update => { name => 'x' } ) } ],
@@ -271,9 +273,9 @@ for my $backend ( TestSavedViews->backends ) {
                 isnt $stored->(), $before, "$under $name whose domain is marked: and stored";
                 $reset->();
             }
-            is code_of( sub { $shared->execute_graph( graph( $note, part('note') ) ) } ), 'written', "$under a grandchild of a child that is limited";
+            is code_of( sub { $tenants->()->execute_graph( graph( $note, part('note') ) ) } ), 'written', "$under a grandchild of a child that is limited";
             $reset->();
-            is code_of( sub { $shared->execute_graph($notes) } ), 'written', "$under an owned set with a tenant column";
+            is code_of( sub { $tenants->()->execute_graph($notes) } ), 'written', "$under an owned set with a tenant column";
             is $stored->('notes'), 'notes 2:1:8:old', 'removes the rows of the tenant only';
             $reset->();
             for my $marked ( 0, 1 ) {

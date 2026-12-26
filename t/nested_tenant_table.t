@@ -8,6 +8,8 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # The tenant check of a nested query, one case at a time: the kind of table it
 # touches, where it touches it, the limits it brings, what the outer query is
@@ -68,7 +70,9 @@ sub domain {
     my ( $name, @conditions ) = @_;
     my %more = ref( $conditions[0] ) eq 'HASH' ? %{ shift @conditions } : ();
     my ( $source, $joins ) = @{ $source{$name} };
-    my $domain = Selecto::Domain->parse( {
+
+    # Each of them reaches the places, which lead to the assets, notes and meters.
+    my $domain = RefusedOnLoad::parse( shared_to_tenant => {
         schema_version => 1, name => $name, source => $source, schemas => \%schemas, joins => $joins, %more,
         (
             $name eq 'asset'

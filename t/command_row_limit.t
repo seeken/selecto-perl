@@ -90,7 +90,7 @@ sub outcome {
 }
 
 my $UNCHANGED = '1/7/open 2/8/open 3/7/open';
-for my $limit ( {}, { bulk => JSON::PP::false }, { bulk => 'yes' }, { expected_cardinality => [ 'exactly', 1 ] } ) {
+for my $limit ( {}, { bulk => JSON::PP::false }, { expected_cardinality => [ 'exactly', 1 ] } ) {
     my $label = JSON::PP->new->canonical->encode($limit);
     for my $way ( sort keys %RUN ) {
         for my $case ( [ update => undef ], [ update => 2 ], [ delete => undef ], [ delete => 2 ] ) {
@@ -101,6 +101,7 @@ for my $limit ( {}, { bulk => JSON::PP::false }, { bulk => 'yes' }, { expected_c
         }
     }
 }
+is( eval { engine( bulk => 'yes' ); 1 } ? 'loads' : $@->code, 'invalid_expected_cardinality', 'bulk is true or false' );
 
 for my $way ( grep { $_ ne 'preview_write' } sort keys %RUN ) {
     my ( $code, $rows ) = outcome( {}, $way, command( 'update', 1, $E->eq( id => 1 ) ) );

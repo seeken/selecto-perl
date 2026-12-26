@@ -42,7 +42,7 @@ sub choices {
             tenant_id => 'integer', label => 'string', price_cents => 'integer',
             locked => 'string', stamp => 'string', vendor_id => 'integer', served_on => 'date',
             internal_note => { type => 'string', internal => $T } ),
-        schemas => {}, joins => {},
+        schemas => { vendor => source_of( 'delta_vendors', id => 'integer', tenant_id => 'integer' ) }, joins => {},
         writes  => {
             operations => { map { ( $_ => { enabled => $T } ) } @{ $o{child_ops} // [qw(insert update delete)] } },
             scope      => $SCOPE,

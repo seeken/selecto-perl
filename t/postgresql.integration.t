@@ -482,7 +482,7 @@ my $scoped_contract = sub {
 };
 my $scoped_orders = Selecto::Domain->parse($scoped_contract->(
     'selecto_perl_test_scope_orders', [qw(id site_id title)], ['title'],
-    relationships => {steps => {writable => 1, table => 'selecto_perl_test_scope_steps',
+    relationships => {steps => {writable => 1, ownership => 'owned', table => 'selecto_perl_test_scope_steps',
         parent_key => 'id', child_key => 'order_id', allowed_ops => ['insert'],
         domain => $scoped_contract->('selecto_perl_test_scope_steps',
             [qw(id site_id order_id instruction)], ['instruction'])}},

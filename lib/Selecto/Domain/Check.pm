@@ -441,11 +441,14 @@ sub rule_references {
 }
 
 my %SUGGESTION = (
-    invalid_tenant_field       => 'Name a column declared in source.columns.',
+    invalid_tenant_field       =>
+      'List the tenant column in the fields and columns of its table.',
     invalid_tenant_write_field =>
       'Name a distinct column declared in source.columns.',
     invalid_tenant_pin =>
       'Use a declared root column and a scalar equality value.',
+    unknown_domain_key =>
+      'Correct the spelling or remove the key. For hidden_fields, write redact_fields.',
     writes_scope_tenant_removed =>
       'Move tenancy to the top-level tenant declaration.',
     fields_removed =>
@@ -478,9 +481,8 @@ sub diagnostic {
         severity => $severity,
         path     => $path,
         pointer  => $pointer,
-        message  => $severity eq 'error'
-        ? "Domain validation failed: $code."
-        : defined $finding->{reason} ? qq{At "$pointer", $finding->{reason}}
+        message  => defined $finding->{reason} ? qq{At "$pointer", $finding->{reason}}
+        : $severity eq 'error' ? "Domain validation failed: $code."
         : "Domain authoring advice: $code.",
         suggestion => $finding->{fix} // ( defined $finding->{add} ? "Add $finding->{add}." : undef )
           // $SUGGESTION{$code}
@@ -661,7 +663,7 @@ sub _collect_warnings {
 
 sub check {
     my ( $class, $domain_class, $document, %options ) = @_;
-    my ( @errors, @warnings, $raw, $loaded );
+    my ( @errors, @warnings, @notes, $raw, $loaded );
     eval { $raw = $class->input($document); 1 }
       or push @errors, @{ $class->findings( $@, [] ) };
     if ($raw) {
@@ -684,7 +686,11 @@ sub check {
         );
         $class->_collect_warnings( $raw, [], \@warnings );
         require Selecto::Domain::Check::Paths;
-        push @warnings, @{ Selecto::Domain::Check::Paths->findings($raw) };
+        my $paths = Selecto::Domain::Check::Paths->findings( $raw, text => !ref($document), tenants => \my $tenants );
+        push @notes, 'No table of this domain declares a tenant column, so its tenant paths were not checked.'
+          unless $tenants;
+        push @errors,   grep { $_->{refused} } @$paths;
+        push @warnings, grep { !$_->{refused} } @$paths;
     }
     my @adapter_errors =
       exists $options{adapter_config}
@@ -718,6 +724,7 @@ sub check {
         errors   => [ map { $class->diagnostic( $_, 'error' ) } @errors ],
         warnings => [ map { $class->diagnostic( $_, 'warning' ) } @warnings ]
     };
+    $result->{notes} = \@notes if @notes;
     $result->{adapter_errors} = [
         map  { $class->diagnostic( $_, 'error' ) }
         sort { _compare( $a, $b ) } @adapter_errors

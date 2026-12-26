@@ -114,7 +114,7 @@ sub check {
     $expected = 'operation_forbidden' if $published && ( $expected // '' ) eq 'write_field_not_writable';
     my $loaded = eval { Selecto::Domain->parse($domain) };
 
-    if ( $limited && !$loaded && refused_on_load($case) ) {
+    if ( !$loaded && refused_on_load($case) && ( $limited || $case->{name} =~ /\Aa shared table whose/ ) ) {
         pass("$label: the domain does not load");
     }
     else {
@@ -136,11 +136,12 @@ sub check {
     $dbh->do("DROP TABLE IF EXISTS $_") for @{ $file->{tables} };
 }
 
-# In that case of the shared file the child names a column that it does not have.
+# In one case of the shared file the child names a column that it does not have. In the
+# other a table has two write scopes.
 sub refused_on_load {
     my ($case) = @_;
     return grep { $_ eq 'perl' } @{ $case->{refused_on_load} // [] },
-      $case->{name} eq 'writes.scopes of a child' ? 'perl' : ();
+      $case->{name} =~ /\A(?:writes\.scopes (?:of a child|beside an equal scope)|where in references|cardinality of an operation|a shared table whose tenant column an association names)\z/ ? 'perl' : ();
 }
 
 # A reference in a published write of children names the tenant column of its table.

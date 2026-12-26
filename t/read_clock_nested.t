@@ -203,7 +203,7 @@ subtest 'an adapter compile in a member builder keeps the engine tenant' => sub 
     my $domain = Selecto::Domain->parse({schema_version => 1, name => 'HostPeers',
         joins => {peer => {type => 'left'}},
         schemas => {peer => $source->(associations => {}, tenant_field => 'tenant_id')},
-        source => $source->(associations => {peer => {queryable => 'peer', owner_key => 'peer_id', related_key => 'id'}}),
+        source => $source->(associations => {peer => {queryable => 'peer', owner_key => 'peer_id', related_key => 'id'}}, tenant_field => 'tenant_id'),
         query_members => {ctes => {o => {query => {kind => 'declared_callback'},
             join => {owner_key => 'id', related_key => 'id', type => 'inner'}}}}});
     my $adapter = Selecto->adapter(sqlite => dbh => $db);
@@ -217,9 +217,9 @@ subtest 'an adapter compile in a member builder keeps the engine tenant' => sub 
             $seen{rows} = [$db->selectall_array($statement->sql, undef, @{$statement->params})];
             return $scoped->query->select('id');
         }});
-    is_deeply $engine->all($engine->query->select('id')->with_member('o'))->{rows}, [[1], [2], [3]], 'the outer read';
-    is_deeply $seen{params}, [7], 'the peer join binds the tenant';
-    is_deeply $seen{rows}, [[1, undef, undef], [2, 1, 7], [3, 1, 7]], 'and no other tenant\'s peer is joined';
+    is_deeply $engine->all($engine->query->select('id')->with_member('o'))->{rows}, [[1], [3]], 'the outer read';
+    is_deeply $seen{params}, [7], 'the tenant is bound, and the peer has the tenant of its row';
+    is_deeply $seen{rows}, [[1, undef, undef], [3, 1, 7]], 'and no other tenant\'s peer is joined';
 };
 
 done_testing;

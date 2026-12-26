@@ -230,7 +230,7 @@ is( $r->{outcomes}[0]{disposition}, 'failed', 'advisory failure reported' );
 for my $bad (
     [ { validations => [] }, qr/writes.validations.*field rules/ ],
     [ { constraints => [] }, qr/list writes.constraints.*field rules/ ],
-    [ { constraints => { unknown => {} } }, qr/unenforced writes constraint/ ],
+    [ { constraints => { unknown => {} } }, qr/constraints\.unknown: this key of the write settings is not known/ ],
     [
         {
             fields =>

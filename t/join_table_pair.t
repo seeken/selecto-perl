@@ -9,6 +9,7 @@ use Selecto;
 use Selecto::Engine     ();
 use Selecto::Expression ();
 use Selecto::Query      ();
+use RefusedOnLoad ();
 
 # Orders have labels through a join table; all three have a tenant. A row of the
 # join table that names the order of one tenant and the tenant of another joins
@@ -77,13 +78,14 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
 }
 
 # Where nothing tells the tenant column of the join table, a row with a tenant
-# cannot be compared with it. A row without one has nothing to compare.
+# cannot be compared with it. A row without one has nothing to compare. These domains
+# do not load.
 my $sql = sub {
-    my $engine = Selecto::Engine->new( domain => Selecto::Domain->parse( contract(@_) ), adapter => Selecto->adapter( sqlite => ( dbh => bless( {}, 'NoDatabase' ) ) ) );
+    my $engine = Selecto::Engine->new( domain => RefusedOnLoad::parse( shift, contract(@_) ), adapter => Selecto->adapter( sqlite => ( dbh => bless( {}, 'NoDatabase' ) ) ) );
     return $engine->compile( $q->( 'id', 'labels.name' ) )->sql;
 };
-ok !eval { $sql->( other => 1 ); 1 }, 'two declarations that disagree';
+ok !eval { $sql->( invalid_tenant_field => other => 1 ); 1 }, 'two declarations that disagree';
 is blessed($@) && $@->details->{code}, 'ambiguous_join_table_tenant', 'refuse the read without a tenant too';
-is $sql->( other => 1, shared => 1 ), $sql->( shared => 1 ), 'unless the row before has no tenant';
+is $sql->( shared_to_tenant => other => 1, shared => 1 ), $sql->( shared_to_tenant => shared => 1 ), 'unless the row before has no tenant';
 
 done_testing;

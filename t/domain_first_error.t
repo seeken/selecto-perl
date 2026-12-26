@@ -70,7 +70,7 @@ my @cases = (
     ],
     [
         ['components_bad', 'unknown_key'],
-        {class => 'Selecto::Error', code => 'unknown_domain_key', details => {keys => ['surprise']}, message => 'unknown keys in domain'},
+        {class => 'Selecto::Error', code => 'unknown_domain_key', details => {keys => ['surprise'], path => ['surprise']}, message => 'unknown keys in domain'},
         ['components', 'surprise'],
     ],
     [

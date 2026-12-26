@@ -10,6 +10,8 @@ use Selecto::API ();
 use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # on a two-column root (source.tenant_field tenant_id,
 # writes.scope.tenant site_id) a relation tenanted on site_id pairs by name
@@ -19,7 +21,8 @@ use Selecto::Expression ();
 # at site 7) -> lines on site_id returned tenant 8's site 7 line by join,
 # filter, retarget('bin.lines'), retarget('bin') plus lines.code and a
 # collection after retarget('bin'); it is now refused with
-# missing_tenant_scope, under an engine tenant or a required predicate.
+# missing_tenant_scope, under an engine tenant or a required predicate. Such a
+# domain does not load; this is the second line behind that.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
@@ -51,7 +54,7 @@ sub relation {
 
 sub contract {
     my ($t, %o) = @_;
-    return {schema_version => 1, name => 'Customers', domain_version => '1', domain_fingerprint => 'sha256:shared-hop-site-pairing',
+    my $contract = {schema_version => 1, name => 'Customers', domain_version => '1', domain_fingerprint => 'sha256:shared-hop-site-pairing',
         source => {%{relation($t->{customers}, id => 'integer', tenant_id => 'integer', site_id => 'integer', bin_id => 'integer')},
             tenant_field => 'tenant_id', associations => {
                 bin => {queryable => 'bin', owner_key => 'bin_id', related_key => 'id'},
@@ -68,6 +71,11 @@ sub contract {
         writes => {operations => {update => {enabled => 1}}, fields => {bin_id => {updatable => 1}},
             scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}}},
         ($o{required} ? (required_filters => $o{required}) : ())};
+    if ($o{safe}) {
+        delete $contract->{schemas}{bin}{associations}{lines};
+        delete $contract->{joins}{bin}{joins};
+    }
+    return $contract;
 }
 
 my $handler = Selecto::API::EngineHandler->new;
@@ -88,7 +96,9 @@ for my $backend (@backends) {
         $dbh->do("INSERT INTO $t{lines} VALUES (1, 1, 7, 'tenant 8 site 7 line'), (2, 1, 5, 'site 5 line')");
         my $engine = sub {
             my (%o) = @_;
-            return Selecto::Engine->new(domain => Selecto::Domain->parse(contract(\%t, %o)), adapter => $adapter,
+            my $contract = contract(\%t, %o);
+            my $domain = $o{safe} ? Selecto::Domain->parse($contract) : RefusedOnLoad::parse(shared_to_tenant => $contract);
+            return Selecto::Engine->new(domain => $domain, adapter => $adapter,
                 ($o{tenant} ? (scope => {tenant => $o{tenant}}) : ()));
         };
         my %paths = (
@@ -117,21 +127,21 @@ for my $backend (@backends) {
                 is($code, 'missing_tenant_scope', "$label: $path is refused")
                     or diag(JSON::PP->new->canonical->encode($rows));
             }
-            # The root's own site rows still pair by name with the root.
+            # A domain without the way from the bins to the lines loads. The root's own
+            # site rows pair by name with the root.
+            next if $label =~ /authored/;
+            $e = $engine->(@options, safe => 1);
             is_deeply($e->all($e->query->select('id', 'own_lines.code')->where($x->eq('id', 1)))->{rows}, [[1, 'site 5 line']],
                 "$label: a site_id relation paired with the root returns the caller's own site rows");
             is_deeply($e->all($e->query->select('id', 'bin.label')->where($x->eq('id', 1)))->{rows}, [[1, 'bin at site 7']],
                 "$label: the shared hop itself is still read");
         }
-        my $api = Selecto::API->new(domain => Selecto::Domain->parse(contract(\%t)), base_path => '/api');
+        my $api = Selecto::API->new(domain => RefusedOnLoad::parse(shared_to_tenant => contract(\%t)), base_path => '/api');
         my $scoped = $engine->(tenant => 7);
         my $response = $api->request({method => 'POST', path => '/api/query', body => {select => ['id', 'bin.lines.code']}},
             {query => sub { ['ok', $handler->query($scoped, $_[0])] }});
         isnt($response->{status}, 200, 'the API route refuses the join');
         unlike($response->{body}, qr/tenant 8 site 7 line/, 'and never returns tenant 8\'s line');
-
-        is_deeply([sort { $a->[0] <=> $b->[0] } @{$paths{'join path'}->($engine->())}],
-            [[1, 'site 5 line'], [2, 'tenant 8 site 7 line']], 'a root with no boundary reads the lines of each root row\'s own site');
 
         $dbh->do("DROP TABLE $t{$_}") for sort keys %t;
     };

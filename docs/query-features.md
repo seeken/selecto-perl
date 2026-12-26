@@ -88,8 +88,9 @@ tenant-scoped relation is refused, bound or not. So is a tenant-scoped
 relation that the outer query reaches itself, by a join, `exists`, a related
 read, a member or a retarget. Any required predicate counts, also one such as
 `status = 'active'` that names no tenant: nothing tells the two apart. Declare
-the field, or give the engine the tenant; see
-[migration notes](migration.md#a-limited-domain-declares-its-tenant).
+the field, or give the engine the tenant. A domain without the field that reaches such a
+relation does not load; see
+[migration notes](migration.md#unsafe-domains-do-not-load).
 
 Everything the nested query names counts: its root, also when `retarget` moves
 the result elsewhere, and its own nested queries. What only its domain reaches

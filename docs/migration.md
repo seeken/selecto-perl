@@ -20,9 +20,6 @@ the predicate, or pass both: `$domain->with_required_predicate(Selecto::Expressi
 | --- | --- |
 | `with_cte`, `with_recursive_cte`, `subquery_join` or `lateral_join` on a tenant domain without its tenant | pass `$domain->with_required_predicate($tenant_is_7)`; for a domain that has a predicate, pass both or use an engine with the tenant, as above |
 | a nested query on more tenants than the query around it | the same |
-| a limited domain without a `tenant_field` that joins, counts or checks a tenant relation; API, Explorer and SPA handlers answer 403 | `->with_tenant_field('tenant_id')`, or `scope => {tenant => 7}` on its engine |
-| an Explorer field, computed field, retarget or segment that leads from a table all tenants share, or a shared join table, to a tenant's table, also under an engine tenant: 422 `invalid_field`, 403 `hidden_field` or 403 `operation_forbidden` | start the domain on the tenant's table, or declare the `tenant_field` that the source or the join table has |
-| such a domain that nests an unlimited shared domain which reads a tenant relation | `scope => {tenant => 7}` on its engine |
 | a tenant limit that is a range, `<>`, `NOT`, an `OR` or a test for NULL, on the nested query or on the one around it | write it as `eq` or `in` |
 | two or more tenants and another condition on the field, `in (7, 8)` and `<> 9`, where a query is nested or a shared table lies in between | keep only the `eq` or `in` |
 | a limit that leaves no tenant, `eq 7` and `eq 8`, in the same places; it gave no rows | limit the query to the tenant it should read |
@@ -45,11 +42,11 @@ These are refused with or without a tenant:
 [Writes under a limit that names no tenant](#writes-under-a-limit-that-names-no-tenant)
 has the table for writes.
 
+A domain in which a shared table leads to a tenant's table does not load at all: see
+[unsafe domains do not load](#unsafe-domains-do-not-load).
+
 A read through a join table that the domain does not describe is refused with a tenant, and as a
 public read without one: see [join tables are described](#join-tables-are-described).
-
-A public read without any tenant, from a shared table to a table that has one, is refused as well:
-see [public reads from a shared table](#public-reads-from-a-shared-table).
 
 The last three rows of the first table are not about a primary key of that name,
 unless it is that of the limited table itself, nor about a table that declares its
@@ -139,14 +136,14 @@ an `input` rule, which runs before the lookup.
 ## Writes keep what the domain declares
 
 A write did not read each of these limits. Now it holds, or the write is refused before any
-statement. Queries, and which domains load, are as before.
+statement. Queries are as before.
 
 | Declared | Before | Now |
 | --- | --- | --- |
 | `writes.operations.<op>.fields` | any field that `writes.fields` grants was stored | a field that the list leaves out is `write_field_not_writable`, in an action `action_field_not_writable` |
 | `write => {updatable => false}` or `insertable` on a column | `Selecto::API::EngineHandler` stored it when `writes.fields` granted it | `write_field_not_writable` |
 | `writes.scopes` alone | not read: a write needed no tenant | its tenant limits writes as that of `writes.scope` does (`missing_tenant_scope`) |
-| `writes.scope` and `writes.scopes` that differ | `scopes` was not read | every write is `conflicting_write_scope` |
+| `writes.scope` beside `writes.scopes` | `scopes` was not read | the domain does not load: `conflicting_write_scope` |
 | a second tenant column (a site) in `writes.scope.tenant.field` | an update or delete without a site changed the rows of every site of the tenant, also as a row of a relationship | `missing_tenant_scope` |
 | a foreign key whose `source` is a key of the context | a value of the caller was stored when the host gave none or the same one | `foreign_key_source_mismatch` for every value of the caller |
 | a foreign key with `required` | `undef` was stored | `missing_foreign_key`, or `missing_foreign_key_context` if the host gives `undef` |
@@ -174,6 +171,8 @@ statement. Queries, and which domains load, are as before.
 - `max_rows` counts all rows of a parent. A new parent, or a full set that deletes missing rows,
   may have that many. A nested write that adds rows to a stored parent in another way is
   refused with `invalid_graph`, as the stored rows are not counted.
+- A `max_rows` or `max_mutations` that is there and is no whole number, `undef` too, does not
+  load, see [row bounds](#row-bounds-that-cannot-be-read). Leave the key out for no limit.
 - `max_mutations` counts the rows that a write names. Rows that a full set removes by leaving
   them out are not counted.
 - Of `writes.scopes` only `tenant` is read. Say `shared` and `may_leave` in `writes.scope`.
@@ -211,8 +210,8 @@ their own domain. If the rows belong to the parent after all, say `owned`.
 
 ## Related rows keep the tenant of their root
 
-`orders` and `items` have a tenant, `lines` between them has none. Line 2 of order 1, of
-tenant 1, points to an item of tenant 2. Code that reads without a tenant, or with a list
+`orders` and `items` have a tenant. `lines` between them has none: the association says
+`"ownership": "owned"`. Line 2 of order 1, of tenant 1, points to an item of tenant 2. Code that reads without a tenant, or with a list
 such as `in (1, 2)`, got that item beside order 1. Now it does not:
 
 | Read | Before | Now |
@@ -551,167 +550,240 @@ their names. Values may be spelled in any way that the column's type makes equal
 (`7` and `'07'` on an integer). See
 [nested queries and tenants](query-features.md#nested-queries-and-tenants).
 
-## A limited domain declares its tenant
+## Unsafe domains do not load
 
-Breaking in 0.6.0. A domain that has a required predicate and declares no
-`tenant_field` can no longer read a relation that declares one. The read is
-refused with `missing_tenant_scope` before any SQL is sent. It used to limit the
-domain's own rows only: people of tenant 7, joined to orders, read every
-tenant's orders.
+Breaking in 0.6.0. A join from a table that all tenants share to a table with a tenant shows the rows
+of one tenant to another. A domain with such a join, or with one of the gaps below, does not load. This
+holds for `Selecto::Domain->parse`, `new` and `compose`, for JSON and Perl data, with `strict => 0`
+too, and also where no `joins` entry uses the association. There is no option that turns it off.
 
-The rule does not look at what the predicate says. `tenant_id = 7` and
-`status = 'active'` are refused alike, because nothing in the domain says which
-column names a tenant, and it is not guessed. `required_filters` in the domain
-are a required predicate too.
+A table is a tenant's if it declares `tenant_field`. A domain that names no tenant anywhere loads as
+before, but for the last case. Joins from a tenant's table to shared tables are as before, and so is
+`retarget` from `orders` to the shared `products`.
 
-Affected, when the domain reaches the relation: joins of every type; its fields
-in select, where, group and order; `exists`; `related_count`, `related_sum`,
-`related_values` and `related_collection`; query members; retargets to it, through it
-or away from it; set operands and nested queries on such a domain; and the same
-reads through the API, Explorer and SPA handlers. The Explorer and SPA handlers
-answer 403 and leave the domain, the relation and the fix out of the message,
-because it goes to the client: run the same read on the engine to see them. A predicate
-that itself reads the relation refuses every read of the domain. Not affected:
-reads of the root and of relations without a tenant field, domains without a
-required predicate, engines that have the tenant, engines with a pinned schema,
-and writes.
+To find the domains before you update, follow [check your domains](check-your-domains.md): run `selecto-domain check --tenant-paths` of this version on
+each document, or `Selecto::Domain->check($contract)` on Perl data. They name every place and load
+nothing. The error on load has the same: `code`, a message with the path and the fix, and all places in
+`details->{errors}`. A `Selecto::Domain::Registry` answers `invalid_registered_domain`, with the code
+in `details->{reason}`.
 
-To find them before you upgrade, run this on every engine your host makes, after
-it has added its predicate, filters and tenant. Make an engine for each domain
-that you only nest, too. It prints the relations that a read will be refused,
-joined or not, each once by the shortest path to it, and query members that read
-others:
+[Domains that no longer load](unsafe-domains.md) lists every case with its code and its cure, for JSON
+documents and for every language that Selecto has. Below are the same rules for Perl data.
+
+The examples change `$shop`, a domain of orders that joins the shared products:
 
 ```perl
-sub tenant_relations {
-    my ($contract) = @_;
-    my $schemas = $contract->{schemas};
-    my %members = map {
-        my $group = $_;
-        map { ( "member $_" => { queryable => $group->{$_}{source} } ) } keys %$group;
-    } values %{ $contract->{query_members} // {} };
-    my @pending = ([ '', $contract->{source} ], [ '', { associations => \%members } ]);
-    my ( %seen, @found );
-    while (my $next = shift @pending) {
-        my ( $path, $relation ) = @$next;
-        my $associations = $relation->{associations} // {};
-        for my $name (sort keys %$associations) {
-            my $schema = $associations->{$name}{queryable} // next;
-            next if !$schemas->{$schema} || $seen{$schema}++;
-            push @found, "$path$name" if defined $schemas->{$schema}{tenant_field};
-            push @pending, [ "$path$name.", $schemas->{$schema} ];
-        }
-    }
-    return @found;
+sub table {
+    my ($name, $columns, %more) = @_;
+    return {source_table => $name, primary_key => 'id', fields => $columns, associations => {},
+        columns => {map { ($_ => {type => 'integer'}) } @$columns}, %more};
 }
-
-sub report {
-    my ($engine) = @_;
-    my $domain = $engine->read_domain;
-    return if defined $engine->scope->{tenant} || !defined $domain->required_predicate
-        || defined $domain->tenant_field || $domain->write_tenant_scope;
-    my $contract = $domain->contract;
-    my @found = $contract ? tenant_relations($contract)
-        : 'built without a contract, check its associations by hand';
-    print $domain->name, ': ', join(', ', @found), "\n" if @found;
-}
-report($engine);
+my @order = qw(id tenant_id product_id parent_id account_id);
+my $shop = {
+    schema_version => 1, name => 'Shop', joins => {},
+    source => table(orders => \@order, tenant_field => 'tenant_id', associations => {
+        product => {queryable => 'product', owner_key => 'product_id', related_key => 'id'}}),
+    schemas => {
+        product => table(products => ['id']),
+        order   => table(orders => \@order, tenant_field => 'tenant_id'),
+        item    => table(items => [qw(id tenant_id)], tenant_field => 'tenant_id'),
+        line    => table(lines => [qw(id order_id item_id)], associations => {
+            item => {queryable => 'item', owner_key => 'item_id', related_key => 'id'}}),
+    },
+};
 ```
 
-An engine with a pinned schema may be printed, and is not affected. A domain
-whose only tenant is its `writes.scope.tenant` field is not printed: it does not
-load (see [the table declares its tenant column](#the-table-declares-its-tenant-column)).
+### A shared table leads to a tenant's table
 
-The search reads one domain at a time, so it prints nothing for a limited domain
-without a tenant relation of its own that nests a domain without a limit, when
-only the nested one reads such a relation. That is refused as well: see
-[a nested query reads the relation](#a-nested-query-reads-the-relation). To find
-it, search for `with_cte`, `with_recursive_cte`, `subquery_join` and
-`lateral_join` in queries of limited domains without a `tenant_field`.
-
-In the examples `$people` is such a domain, which joins `orders`, and
-`$engine_for` makes an engine of a domain and engine options. `with_tenant` needs
-a declared tenant field, so an engine of such a domain takes the tenant as
-`scope => {tenant => 7}` in `Selecto::Engine->new` or `with_scope`.
-
-### The predicate names the tenant
-
-Declare the field, in the domain or where the predicate is added.
+Read it the other way round: start the domain on the tenant's table. A list of all products is a domain
+of its own, which joins shared tables only. If the first table has a tenant column that the domain does
+not name, declare it. The same holds for the `source` of a CTE, lateral or subquery in `query_members`.
 
 ```perl
-# before
-my $engine = $engine_for->($people->with_required_predicate(
-    Selecto::Expression->eq('tenant_id', 7)));
+# before: shared_to_tenant
+$shop->{schemas}{product}{associations}{orders} =
+    {queryable => 'order', owner_key => 'id', related_key => 'product_id', cardinality => 'many'};
 # after
-my $engine = $engine_for->($people->with_tenant_field('tenant_id')
-    ->with_required_predicate(Selecto::Expression->eq('tenant_id', 7)));
+delete $shop->{schemas}{product}{associations}{orders};    # orders.product is still there
 ```
 
-A declared tenant field also counts for writes: see
-[tenant scope](tenant-scope.md). To leave them as they are, give the engine the
-tenant instead.
+### Rows that belong to a tenant's row
 
-### The predicate is another condition
-
-Give the engine the tenant. The condition stays, and the relation is limited to
-the tenant.
+Order lines without a tenant column look shared. Say that they belong to their order. A domain that
+starts on such lines cannot say it, and does not load if they lead to a tenant's table: start on the
+orders.
 
 ```perl
-# before
-my $engine = $engine_for->($people->with_required_predicate(
-    Selecto::Expression->eq('status', 'active')));
+# before: shared_to_tenant
+$shop->{source}{associations}{lines} =
+    {queryable => 'line', owner_key => 'id', related_key => 'order_id', cardinality => 'many'};
 # after
-my $engine = $engine_for->($people->with_required_predicate(
-    Selecto::Expression->eq('status', 'active')), scope => {tenant => 7});
+$shop->{source}{associations}{lines}{ownership} = 'owned';
 ```
 
-A trusted report that reads every tenant on purpose uses the domain without the
-predicate, and puts the condition in the query's `where`.
+### A join table that nothing describes
 
-### A nested query reads the relation
-
-Neither domain declares a tenant field: `$depots` has the limit, and `$routes`
-joins `orders`. `$totals` is
-`Selecto::Query->new->select('id', Selecto::Expression->field('orders.total')->as('v'))`.
-Give the engine of the outer query the tenant. The relation is limited to it.
+Add a schema for the table, with its `tenant_field` if it has one. Between two tenants' tables the
+code is `shared_to_tenant`, and such a join table is also refused if it has no tenant column, unless
+its rows belong to the first of them.
 
 ```perl
-# before
-my $engine = $engine_for->($depots->with_required_predicate(
-    Selecto::Expression->eq('id', 1)));
-my $query = $engine->query->with_cte('t', $routes, $totals, join => $by_id);
+# before: foreign_key_tenant_scope_undeclared
+$shop->{source}{associations}{products} = {queryable => 'product', owner_key => 'id', related_key => 'id',
+    cardinality => 'many', through => {table => 'order_products', owner_key => 'order_id', related_key => 'product_id'}};
 # after
-my $engine = $engine_for->($depots->with_required_predicate(
-    Selecto::Expression->eq('id', 1)), scope => {tenant => 7});
-my $query = $engine->query->with_cte('t', $routes, $totals, join => $by_id);
+$shop->{schemas}{order_product} =
+    table(order_products => [qw(id tenant_id order_id product_id)], tenant_field => 'tenant_id');
 ```
 
-## Public reads from a shared table
+`Selecto::Domain->new` has no schemas. There, an association of its own to the join table describes it:
+`order_products => {table => 'order_products', target_tenant_field => 'tenant_id', ...}`.
 
-Breaking in 0.6.0. A public read that starts at a table without a `tenant_field` and reaches a table
-with one is refused with `missing_tenant_scope` (403) if the engine has no tenant. It used to answer
-with the rows of every tenant:
+### Two definitions of one table
+
+All of them name the same tenant column, those in nested domains too. Names that differ only by case
+are one table. A self join is the usual case.
 
 ```perl
-# products has no tenant_field, orders has one; the engine has no scope
-{select => ['id', 'orders.total']}
-# before: the orders of tenants 7 and 8;  after: missing_tenant_scope
+# before: invalid_tenant_field
+$shop->{schemas}{parent} = table(orders => \@order);
+$shop->{source}{associations}{parent} = {queryable => 'parent', owner_key => 'parent_id', related_key => 'id'};
+# after
+$shop->{schemas}{parent}{tenant_field} = 'tenant_id';
 ```
 
-This holds for the query and resource routes, the Explorer, the SPA, nested detail, canned pages and
-co-domain lookups. Open the engine of a request with the tenant of its session, for the shared
-domains too:
+### A tenant column that only a foreign key names
+
+The table declares it.
 
 ```perl
-my $engine = Selecto::Engine->new(
-    domain => $products, adapter => $adapter, scope => {tenant => $session->{tenant_id}});
+# before: invalid_tenant_field
+$shop->{writes}{constraints}{foreign_keys}{account_id} =
+    {source => 'input', references => {relation => 'accounts', field => 'id', tenant_field => 'tenant_id'}};
+# after
+$shop->{schemas}{account} = table(accounts => [qw(id tenant_id)], tenant_field => 'tenant_id');
 ```
 
-If the related table is meant for every tenant, remove its `tenant_field`. For a report across
-tenants, read through the engine in your own code. Reads that stay on shared tables, reads with a
-tenant and reads of your own code do not change. A custom adapter that is no `Selecto::SQL` cannot
-say which tables a statement reads: without a tenant it is refused for every public read of a domain
-that has such a table.
+### A write relationship that does not say whose rows it writes
+
+Say `owned` (or `composition`) for rows that belong to the parent, `join_only` for the rows of a join
+table, `shared_reference` for rows that others use, which it does not write. Any other word is refused.
+An association to the same table that says `owned` is enough.
+
+```perl
+# before: invalid_relationship_ownership
+$shop->{writes}{relationships}{lines} = {writable => 1, parent_key => 'id', child_key => 'order_id',
+    allowed_ops => ['insert'], domain => {schema_version => 1, name => 'Lines', schemas => {}, joins => {},
+        source => table(lines => [qw(id order_id item_id)])}};
+# after
+$shop->{writes}{relationships}{lines}{ownership} = 'owned';
+```
+
+### Ownership that cannot hold
+
+A shared table owns nothing in a domain with a tenant. Neither may one table be owned on one path and
+shared on another: then say `owned` on both, or on neither. Rows that a join table leads to do
+not belong to the parent either: say `shared_reference` for them.
+
+```perl
+# before: invalid_relationship_ownership
+$shop->{schemas}{price} = table(prices => [qw(id product_id)]);
+$shop->{schemas}{product}{associations}{prices} = {queryable => 'price', owner_key => 'id',
+    related_key => 'product_id', cardinality => 'many', ownership => 'owned'};
+# after
+delete $shop->{schemas}{product}{associations}{prices}{ownership};
+```
+
+### A link that is no join table
+
+`join_only` inserts and deletes rows of its table. On a table that all tenants share, or by the primary
+key of the child, that would be the shared row itself. Describe the join table as the child.
+
+```perl
+# before: invalid_relationship_ownership
+$shop->{writes}{relationships}{products} = {ownership => 'join_only', writable => 1, parent_key => 'id',
+    child_key => 'order_id', allowed_ops => [qw(insert delete)], domain => {schema_version => 1,
+        name => 'Products', schemas => {}, joins => {}, source => table(products => [qw(id order_id)]),
+        writes => {scope => {shared => JSON::PP::true}}}};
+# after
+$shop->{writes}{relationships}{products}{domain} = {schema_version => 1, name => 'Links', schemas => {},
+    joins => {}, source => table(order_products => [qw(id tenant_id order_id product_id)], tenant_field => 'tenant_id')};
+```
+
+### Two write scopes
+
+Keep `writes.scope`. This holds in a domain without a tenant too, and if both say the same.
+
+```perl
+# before: conflicting_write_scope
+$shop->{writes}{scope}  = {tenant => {field => 'tenant_id'}};
+$shop->{writes}{scopes} = {tenant => {field => 'tenant_id'}};
+# after
+delete $shop->{writes}{scopes};
+```
+
+In version 2 the same holds for `tenant` beside a tenant in `writes.scopes`: keep `tenant`.
+
+### A tenant column that the table does not list
+
+A `tenant_field` is in the `fields` and `columns` of its table, also of a table that only a `through`
+names. Before, a query failed when it needed the column.
+
+```perl
+# before: invalid_tenant_field
+$shop->{schemas}{tag} = table(tags => ['id'], tenant_field => 'tenant_id');
+# after
+$shop->{schemas}{tag} = table(tags => [qw(id tenant_id)], tenant_field => 'tenant_id');
+```
+
+If an association leads to the table, the code is `foreign_key_tenant_scope_undeclared`, at the association.
+
+### Keys of the write settings that nothing reads
+
+A misspelt limit limits nothing, so a key of `writes` that no runtime knows is refused, with
+`strict => 0` and in a domain without a tenant too. A key of your own begins with `x-`. A key that only
+Selecto for another language reads is allowed, and the check warns about it.
+
+```perl
+# before: unknown_domain_key
+$shop->{writes}{operations}{update} = {enabled => 1, filter_required => 1};
+# after
+$shop->{writes}{operations}{update} = {enabled => 1, require_filter => 1};
+```
+
+### Odd counts
+
+`expected_cardinality` of an operation is `'many'`, `['exactly', 1]`, `['at_most', 2]`, `['at_least', 1]`
+or `['between', 1, 3]`, with whole numbers up to 999999999. Anything else, `undef` included, is refused
+in a domain without a tenant too. In JSON text the numbers are numbers, not `"2"`, and `bulk` is `true`
+or `false`. In Perl data `'2'`, `1` and `0` are fine.
+
+```perl
+# before: invalid_expected_cardinality
+$shop->{writes}{operations}{delete} = {enabled => 1, expected_cardinality => undef};
+# after
+$shop->{writes}{operations}{delete} = {enabled => 1, expected_cardinality => ['exactly', 1]};
+```
+
+### Row bounds that cannot be read
+
+`min_items` and `max_items` of a relationship, beside its `write` or in it, are whole numbers from 0 to
+999999999. `max_rows` beside `write` and `max_mutations` in it start at 1. Anything else, `undef`
+included, is a limit that nobody can tell, and is refused in a domain without a tenant too. Leave the
+key out where there is no limit.
+
+```perl
+# before: invalid_relationship_bounds
+$shop->{writes}{relationships}{lines} = {ownership => 'owned', max_rows => undef};
+# after
+$shop->{writes}{relationships}{lines} = {ownership => 'owned'};
+```
+
+### Tenant columns that the host adds
+
+`with_tenant_field` comes after loading, so it cannot make an unsafe domain load. Declare the
+`tenant_field` in the domain if one of its other tables declares one. On a domain that names none, it is
+checked with the column that it adds, and throws the errors above.
 
 ## Join tables keep to the tenant
 
@@ -739,8 +811,8 @@ $engine->all($engine->query->select('id', 'products.name'));
   itself is. Give the engine the tenant.
 - An engine without any limit sends the same SQL as before where the rows on both sides have no
   tenant.
-- A join table that no schema declares is not limited, for nothing tells that it has a tenant. Add a
-  schema with its `tenant_field`. The schema may write the table as `public.orders`, and
+- A join table that no schema declares is refused on load in a domain with a tenant
+  ([unsafe domains](#unsafe-domains-do-not-load)). Add a schema with its `tenant_field`. The schema may write the table as `public.orders`, and
   [other names of it](tenant-scope.md#names-of-a-table) count as well.
 
 This lists the associations of a domain's root that change:
@@ -1464,7 +1536,7 @@ Breaking in 0.6.0. Two references that a write did not check:
 The first holds for an engine with a tenant, or another limit on it. If each tenant
 numbers its own profiles, say so with `source_scope_key` and `target_scope_key` on the
 association; the key is then not compared. For the last, declare the `tenant_field` of the
-relation, or `references.tenant_field => JSON::PP::false` for a table that all tenants share.
+relation, or `tenant_field => JSON::PP::false` on it or in `references` for a table that all tenants share.
 
 `references.tenant_field` cannot contradict the domain, which declares `customers.tenant_id`
 here. Before, both writes stored the id of another tenant's customer:
@@ -1489,7 +1561,8 @@ tenant's:
 | the same, and no domain declares one | stored | stored: all tenants share the table |
 
 This refuses lines that refer to a shared table, such as countries, until their domain says
-so: declare a foreign key with `references.tenant_field => JSON::PP::false`. It holds for
+so: write `tenant_field => JSON::PP::false` on the table in `schemas`, or in the `references` of a
+foreign key. It holds for
 insert and update, at every depth, and for every host, also one that gives the engine no
 tenant.
 

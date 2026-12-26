@@ -644,6 +644,11 @@ my $through_domain = Selecto::Domain->new(
                 target_key_cast => 'string',
             },
         },
+        invoice_tags => {
+            table => 'invoice_tags', target_tenant_field => 'tenant_id',
+            fields => {invoice_id => 'integer', tag_id => 'string', tenant_id => 'integer', type => 'string'},
+            owner_key => 'id', related_key => 'invoice_id', cardinality => 'many', join_type => 'left',
+        },
         notes => {
             table => 'invoice_notes',
             fields => {

@@ -76,8 +76,7 @@
      "manager_id": {"type": "integer"}
     },
     "associations": {
-     "country": {"queryable": "countries", "owner_key": "country_id", "related_key": "id", "cardinality": "one"},
-     "manager": {"queryable": "employees", "owner_key": "manager_id", "related_key": "id", "cardinality": "one"}
+     "country": {"queryable": "countries", "owner_key": "country_id", "related_key": "id", "cardinality": "one"}
     },
     "redact_fields": ["tax"]
    },
@@ -160,7 +159,7 @@
     "joins": {
      "region": {
       "type": "left",
-      "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}, "manager": {"type": "left"}}
+      "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}}
      },
      "contacts": {"type": "left"},
      "orders": {"type": "left"}
@@ -171,7 +170,7 @@
     "joins": {
      "region": {
       "type": "left",
-      "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}, "manager": {"type": "left"}}
+      "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}}
      }
     }
    },
@@ -189,7 +188,7 @@
       "joins": {
        "region": {
         "type": "left",
-        "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}, "manager": {"type": "left"}}
+        "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}}
        }
       }
      }
@@ -199,7 +198,7 @@
   },
   "redact_fields": ["customer.region.country.code"],
   "path_aliases": {"area": "customer.region"},
-  "retarget": {"targets": {"customer": {}, "customer.region": {}, "customer.region.manager": {}, "lines": {}}}
+  "retarget": {"targets": {"customer": {}, "customer.region": {}, "lines": {}}}
  },
  "tables": {
   "ep_orders": "id integer, tenant_id integer, customer_id integer, product_id integer, rep_id integer, total integer",

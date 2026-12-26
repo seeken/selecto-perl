@@ -59,7 +59,7 @@ sub domain {
             operations => {update => {enabled => 1}},
             fields => {title => {insertable => 1, updatable => 1}},
             scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}},
-            relationships => {lines => {writable => 1, table => $t->{lines}, parent_key => 'id',
+            relationships => {lines => {writable => 1, ownership => 'owned', table => $t->{lines}, parent_key => 'id',
                 child_key => 'order_id', allowed_ops => [qw(insert update delete)], domain => $lines}},
         },
     });

@@ -17,6 +17,8 @@ use Selecto::CoDomain ();
 use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Query ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # A root that all tenants share, joined to relations that have a tenant field.
 # Only the engine's trusted tenant limits these relations. A public route
@@ -150,10 +152,6 @@ my %queries = (
     'count query'     => sub { $id->()->where($E->gt('best.total', 1))->count_query },
     'no rows'         => sub { $id->('best.total')->limit(0) },
 );
-# The rows of these hold no value of a tenant.
-my %value_free = map { ($_ => 1) } 'declared join', 'filter', 'order', 'group', 'exists', 'not exists', 'exists past a shared table',
-    'exists over a bridge', 'related count', 'retarget context', 'count query', 'no rows';
-
 # Bodies of the public query route; the second item is the row under tenant 7.
 my %bodies = (
     'to-one'     => [{select => ['id', 'best.total']}, [[1, undef]]],
@@ -177,7 +175,7 @@ for my $backend (@backends) {
     my $dbh = $connect->();
     $dbh->do($_) for @tables;
     my $adapter = Selecto->adapter($name => (dbh => $dbh, temporary_relations => 1));
-    my $domain  = Selecto::Domain->parse(contract());
+    my $domain  = RefusedOnLoad::parse(shared_to_tenant => contract());
     my $open    = sub {
         my (%o) = @_;
         return Selecto::Engine->new(domain => delete($o{domain}) // $domain, adapter => $adapter, %o);
@@ -202,9 +200,6 @@ for my $backend (@backends) {
         for my $label (sort keys %queries) {
             my $query = $queries{$label};
             $refused->($label, sub { code_of(sub { $native->assert_tenant_boundary(access => 'read')->all($query->($native)) }) });
-            my $rows = eval { $native->all($query->($native))->{rows} };
-            is $@, '', "$label: a native engine without a tenant reads";
-            like $json->encode($rows), qr/9999|10009/, "$label: every tenant" unless $value_free{$label};
             my $own    = eval { $seven->all($query->($seven))->{rows} };
             is $@, '', "$label: a tenant reads" or next;
             my $public = $seven->assert_tenant_boundary(access => 'read');
@@ -217,7 +212,6 @@ for my $backend (@backends) {
         $native->all($twice->()) for 1, 2;
         $refused->('after native reads of the same query',
             sub { code_of(sub { $native->assert_tenant_boundary(access => 'read')->all($twice->()) }) });
-        is_deeply $native->all($twice->())->{rows}, [[1, 9999]], 'and a native read after it is unchanged';
         $refused->('bounded query', sub { code_of(sub { Selecto::BoundedQuery->all($native, $twice->()) }) });
         $refused->('prepared bounded query', sub { code_of(sub { Selecto::BoundedQuery->prepare($native, $twice->()) }) });
         # A nested query on a domain that the host limited to a tenant is bounded.
@@ -237,7 +231,7 @@ for my $backend (@backends) {
 
     subtest "$name: conditions of the host" => sub {
         for my $case (
-            ['required filter', sub { $open->(domain => Selecto::Domain->parse(contract(required_filters => [['name', 'widget']], query_members => {}))) }, 'ok'],
+            ['required filter', sub { $open->(domain => RefusedOnLoad::parse(shared_to_tenant => contract(required_filters => [['name', 'widget']], query_members => {}))) }, 'ok'],
             ['required predicate on a relation', sub {
                 $open->(domain => $domain->with_required_predicate($E->exists('orders'))) }, 'missing_tenant_scope'],
         ) {
@@ -379,7 +373,7 @@ for my $backend (@backends) {
             my ($path, $request) = @{$cases{$label}};
             @sent = ();
             my $denied  = $call->($native, $path, $request);
-            my $as_root = $call->($open->(domain => Selecto::Domain->parse(contract(source => {%{contract()->{source}},
+            my $as_root = $call->($open->(domain => RefusedOnLoad::parse(shared_to_tenant => contract(source => {%{contract()->{source}},
                 tenant_field => 'brand_id', associations => {best => {queryable => 'orders', owner_key => 'order_id',
                     related_key => 'id', cardinality => 'one'}, brand => contract()->{source}{associations}{brand}},
                 fields => [qw(id name order_id brand_id)], columns => relation('p', {id => 'integer', name => 'string',

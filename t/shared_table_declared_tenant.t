@@ -13,6 +13,7 @@ use Selecto::Expression   ();
 use Selecto::Write        ();
 use Selecto::Write::Scope ();
 use TestPostgreSQL        ();
+use RefusedOnLoad         ();
 
 # A table that one part of a domain marks as shared by all tenants has no tenant
 # column in another part: such a domain does not load. Synthetic data only.
@@ -30,7 +31,7 @@ sub relation {
 sub to { my ( $schema, %o ) = @_; return { queryable => $schema, owner_key => 'parent_id', related_key => 'id', cardinality => 'one', %o } }
 sub keyed { my ( $table, $tenant ) = @_; return { foreign_keys => { parent_id => { source => 'input', references => { relation => $table, field => 'id', tenant_field => $tenant } } } } }
 
-# %o: shared, table, tenant, to, schemas, scope, constraints, children.
+# %o: shared, table, tenant, to, schemas, scope, constraints, children, ownership (of the children).
 sub domain {
     my (%o) = @_;
     my %scope = ( ( $o{shared} ? ( shared => $T ) : () ), %{ $o{scope} // {} } );
@@ -38,11 +39,11 @@ sub domain {
         source => relation( $o{table} // 'rates', tenant => $o{tenant}, to => $o{to} ),
         writes => { operations => { update => { enabled => $T } }, fields => { label => { updatable => $T }, parent_id => { updatable => $T } },
             ( %scope ? ( scope => \%scope ) : () ), ( $o{constraints} ? ( constraints => $o{constraints} ) : () ),
-            ( $o{children} ? ( relationships => { map { ( $_ => child( $o{children}{$_} ) ) } keys %{ $o{children} } } ) : () ) } };
+            ( $o{children} ? ( relationships => { map { ( $_ => child( $o{children}{$_}, $o{ownership} ) ) } keys %{ $o{children} } } ) : () ) } };
 }
 sub child {
-    my ($domain) = @_;
-    return { writable => $T, ownership => 'composition', cardinality => 'many', table => $domain->{source}{source_table}, child_key => 'parent_id',
+    my ( $domain, $ownership ) = @_;
+    return { writable => $T, ownership => $ownership // 'composition', cardinality => 'many', table => $domain->{source}{source_table}, child_key => 'parent_id',
         parent_key => 'id', identity_fields => ['id'], allowed_ops => [qw(insert update delete)], domain => $domain };
 }
 sub refusal {
@@ -72,12 +73,12 @@ my %CASE = (
         domain( table => 'orders', tenant => 1, schemas => {%plain}, to => { rates => to( 'rates', source_scope_key => 'tenant_id', target_scope_key => 'tenant_id' ) },
             children => { lines => domain( table => 'rates', shared => 1 ) } ),
         "$nested.$marked", 'source.associations.rates.target_scope_key',
-        domain( table => 'orders', tenant => 1, schemas => {%plain}, to => { rates => to( 'rates', source_scope_key => 'label', target_scope_key => 'label' ) },
+        domain( table => 'orders', tenant => 1, schemas => {%plain}, to => { rates => to( 'rates', source_scope_key => 'label', target_scope_key => 'label' ) }, ownership => 'shared_reference',
             children => { lines => domain( table => 'rates', shared => 1 ) } ) ],
     'the scope keys of an association from it' => [
         domain( shared => 1, schemas => { regions => relation( 'regions', tenant => 1 ) }, to => { region => to( 'regions', source_scope_key => 'tenant_id', target_scope_key => 'tenant_id' ) } ),
         $marked, 'source.associations.region.source_scope_key',
-        domain( shared => 1, schemas => { regions => relation( 'regions', tenant => 1 ) }, to => { region => to('regions') } ) ],
+        domain( shared => 1, schemas => { regions => relation('regions') }, to => { region => to('regions') } ) ],
     'the bridge of an association' => [
         domain( table => 'orders', tenant => 1, schemas => { tags => relation( 'tags', tenant => 1 ) },
             to => { tags => to( 'tags', cardinality => 'many', through => { table => 'rates', owner_key => 'parent_id', related_key => 'id',
@@ -110,10 +111,14 @@ for my $name ( sort keys %CASE ) {
     is refusal( sub { Selecto::Domain->parse($valid) } ), undef, "$name: loads without the contradiction" if $valid;
 }
 
-# Without the mark each of them loads as before, unless the settings for writes name a
-# tenant column that a definition of the table does not declare.
-my %undeclared = map { ( $_ => 1 ) } 'a child domain', 'a grandchild', 'two child domains',
-  'the write scope of a child domain', 'the write scope, for the mark of a child domain';
+# Without the mark none of them loads either: the parts of the domain still disagree
+# about the table, or lead from it to a table of tenants.
+my %without = (
+    'a schema that an association joins'          => 'shared_to_tenant',
+    'the bridge of an association'                => 'shared_to_tenant',
+    'the scope keys of an association from it'    => 'shared_to_tenant',
+    'the scope keys of an association to it'      => 'invalid_relationship_ownership',
+);
 my $unmark = sub {
     my ( $self, $node ) = @_;
     return [ map { $self->( $self, $_ ) } @$node ] if ref($node) eq 'ARRAY';
@@ -122,7 +127,7 @@ my $unmark = sub {
 };
 for my $name ( sort keys %CASE ) {
     my $error = refusal( sub { Selecto::Domain->parse( $unmark->( $unmark, $CASE{$name}[0] ) ) } );
-    is $error && $error->code, $undeclared{$name} ? 'invalid_tenant_field' : undef, "$name: without the mark";
+    is $error && $error->code, $without{$name} // 'invalid_tenant_field', "$name: without the mark";
 }
 
 # The written table has a plain name, never one with a schema. It may be the table
@@ -130,12 +135,12 @@ for my $name ( sort keys %CASE ) {
 is refusal( sub { Selecto::Domain->parse( domain( table => 'app.rates', shared => 1 ) ) } )->code, 'invalid_identifier', 'a marked table with a schema in its name does not load at all';
 is refusal( sub { Selecto::Domain->parse( domain( shared => 1, constraints => keyed( $_, 'tenant_id' ) ) ) } )->code, 'invalid_domain', "$_ may be the marked table" for 'app.rates', 'Rates';
 is refusal( sub { Selecto::Domain->parse( domain( shared => 1, schemas => { rates => relation( 'app.rates', tenant => 1 ) } ) ) } )->code, 'invalid_domain', 'so may the one of a schema';
-is refusal( sub { Selecto::Domain->parse( domain( shared => 1, constraints => keyed( 'app.old_rates', 'tenant_id' ) ) ) } ), undef, 'another table loads';
+is refusal( sub { Selecto::Domain->parse( domain( shared => 1, constraints => keyed( 'app.old_rates', 'tenant_id' ), schemas => { old => relation( 'app.old_rates', tenant => 1 ) } ) ) } ), undef, 'another table loads';
 
 my $valid = domain( shared => 1, schemas => {%plain} );
 my $overlay = { schemas => { rates => { tenant_field => 'tenant_id' } } };
 is refusal( sub { Selecto::Domain->compose( $valid, $overlay ) } )->code, 'invalid_domain', 'an overlay cannot add the tenant column';
-is refusal( sub { Selecto::Domain->compose( domain( schemas => {%rates} ), { writes => { scope => { shared => $T } } } ) } )->code, 'invalid_domain', 'nor the mark';
+is refusal( sub { Selecto::Domain->compose( domain( tenant => 1, schemas => {%rates} ), { writes => { scope => { shared => $T } } } ) } )->code, 'invalid_domain', 'nor the mark';
 
 my $tree = Selecto::Domain->parse( domain( children => { lines => domain( shared => 1 ) } ) );
 like refusal( sub { $tree->with_tenant_field('tenant_id') } )->message, qr/^\Q$nested.$marked\E says .* and with_tenant_field declares/, 'nor can the host name one later';
@@ -148,7 +153,8 @@ $second->{schemas}{rates}{tenant_field} = 'tenant_id';
 is refusal( sub { Selecto::Domain->parse($second) } )->code, 'invalid_domain', 'and is held to the same';
 my $found = Selecto::Domain->check( $CASE{'a schema'}[0] );
 ok !$found->{valid}, 'the check finds it';
-is_deeply [ map { "$_->{code} $_->{pointer}" } @{ $found->{errors} } ], ['invalid_domain /writes/scope/shared'], 'at the mark';
+is_deeply [ sort map { "$_->{code} $_->{pointer}" } @{ $found->{errors} } ],
+  [ 'invalid_domain /writes/scope/shared', 'invalid_tenant_field /schemas/rates/tenant_field' ], 'at the mark, and at the definition that disagrees';
 
 # What the refusal prevents.
 for my $backend (
@@ -161,7 +167,7 @@ for my $backend (
     my $loaded = do {
         no warnings 'redefine';
         local *Selecto::Write::Scope::check_shared_tables = sub { };
-        Selecto::Domain->parse( $CASE{'a schema'}[0] );
+        RefusedOnLoad::parse( invalid_tenant_field => $CASE{'a schema'}[0] );
     };
     Selecto::Engine->new( domain => $loaded, adapter => Selecto->adapter( $kind => dbh => $db ), scope => { tenant => 7 } )
       ->execute_write( Selecto::Write::Command->new( operation => 'update', relation => 'rates', assignments => { label => 'changed' }, predicate => $E->eq( id => 2 ), expected_count => 1 ) );

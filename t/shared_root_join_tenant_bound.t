@@ -9,6 +9,8 @@ use Selecto::API ();
 use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # under a trusted engine tenant, a read from a shared root (one
 # that declares no tenant_field) binds every joined or through relation that
@@ -16,7 +18,8 @@ use Selecto::Expression ();
 # join keeps the shared row without another tenant's. Before, the boundary
 # applied only to domains that themselves declare tenant_field, so a products
 # root under tenant 7 returned tenant 8's orders.total through Engine reads
-# and the public query route (200).
+# and the public query route (200). Such a domain does not load; this is the second
+# line behind that.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
@@ -78,7 +81,7 @@ for my $backend (@backends) {
 
         for my $variant (['left join'], ($name eq 'postgresql' ? (['lateral lookup', lateral => 1]) : ())) {
             my ($label, @options) = @$variant;
-            my $domain = Selecto::Domain->parse(contract(\%t, @options));
+            my $domain = RefusedOnLoad::parse(shared_to_tenant => contract(\%t, @options));
             my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 7});
             is_deeply($engine->all($engine->query->select('id', 'orders.total')->order_by('id'))->{rows},
                 [[1, 10], [2, undef]], "$label: only tenant 7's orders join, and the shared rows stay");
@@ -93,10 +96,6 @@ for my $backend (@backends) {
                 {query => sub { ['ok', $handler->query($engine, $_[0])] }});
             is($response->{status}, 200, "$label: the API route answers");
             unlike($response->{body}, qr/999|555|tag-8/, "$label: the API route never returns tenant 8's rows");
-
-            my $open = Selecto::Engine->new(domain => $domain, adapter => $adapter);
-            is(scalar @{$open->all($open->query->select('id', 'orders.total'))->{rows}}, 3,
-                "$label: an engine without a tenant is unchanged");
         }
 
         $dbh->do("DROP TABLE $t{$_}") for qw(products orders product_tags tags);

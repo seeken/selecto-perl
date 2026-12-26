@@ -119,7 +119,12 @@ sub domain {
         {
             schema_version => 1,
             name           => 'Orders',
-            schemas        => {},
+            schemas        => {
+                account => {
+                    %{ relation( $tables->{accounts}, 'id', $kind eq 'site' ? 's' : 't' ) },
+                    tenant_field => $kind eq 'site' ? 's' : 't'
+                }
+            },
             joins          => {},
             source         => {
                 %{ relation( $tables->{orders}, qw(id t s total account_id) ) },
@@ -141,6 +146,7 @@ sub domain {
                 relationships => {
                     lines => {
                         writable    => 1,
+                        ownership   => 'owned',
                         parent_key  => 'id',
                         child_key   => 'order_id',
                         allowed_ops => [qw(insert update delete)],
@@ -148,7 +154,6 @@ sub domain {
                         (
                             $options{owned}
                             ? (
-                                ownership       => 'owned',
                                 strategy        => 'sync',
                                 identity_fields => ['id'],
                                 delete_missing  => 1

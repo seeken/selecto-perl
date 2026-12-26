@@ -2,10 +2,10 @@ use strict; use warnings; use Test::More;
 
 # A guarding query keeps the host's required predicate for references, and
 # where the limit does not name the column of a scope-key pair, the row's own value counts.
- use DBI; use JSON::PP(); use Scalar::Util 'blessed'; use Selecto; use Selecto::Domain(); use Selecto::Engine(); use Selecto::Expression(); use Selecto::Write(); my $E='Selecto::Expression'; my $y=JSON::PP::true;
+ use DBI; use JSON::PP(); use Scalar::Util 'blessed'; use Selecto; use Selecto::Domain(); use Selecto::Engine(); use Selecto::Expression(); use Selecto::Write(); use lib 't/lib'; use RefusedOnLoad(); my $E='Selecto::Expression'; my $y=JSON::PP::true;
 my $db=DBI->connect('dbi:SQLite:dbname=:memory:','','',{RaiseError=>1,PrintError=>0}); my $ad=Selecto->adapter(sqlite=>(dbh=>$db));
 $db->do("CREATE TABLE c(id INTEGER PRIMARY KEY,tenant_id INTEGER)"); $db->do("INSERT INTO c VALUES(1,1),(2,2)"); $db->do("CREATE TABLE o(id INTEGER PRIMARY KEY,tenant_id INTEGER,site_id INTEGER,contact_id INTEGER)");
-sub dom{my($tf,$pair)=@_;Selecto::Domain->parse({schema_version=>1,name=>'o',joins=>{},schemas=>{contact=>{source_table=>'c',primary_key=>'id',tenant_field=>'tenant_id',fields=>['id','tenant_id'],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'integer'}},associations=>{}}},
+sub dom{my($tf,$pair)=@_;RefusedOnLoad::parse($tf?undef:'shared_to_tenant',{schema_version=>1,name=>'o',joins=>{},schemas=>{contact=>{source_table=>'c',primary_key=>'id',tenant_field=>'tenant_id',fields=>['id','tenant_id'],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'integer'}},associations=>{}}},
  source=>{source_table=>'o',primary_key=>'id',$tf?(tenant_field=>$tf):(),fields=>[qw(id tenant_id site_id contact_id)],columns=>{map{($_=>{type=>'integer'})}qw(id tenant_id site_id contact_id)},associations=>{contact=>{queryable=>'contact',owner_key=>'contact_id',related_key=>'id',$pair?(source_scope_key=>'site_id',target_scope_key=>'tenant_id'):()}}},
  writes=>{operations=>{map{($_=>{enabled=>$y})}qw(insert update)},fields=>{map{($_=>{insertable=>$y,updatable=>$y})}qw(id tenant_id site_id contact_id)}}})}
 my %want=('guarded, required tenant_id=2, contact 1'=>'cardinality_mismatch','guarded, required tenant_id=2, contact 2'=>'stored','unguarded, contact 1'=>'cardinality_mismatch','unguarded, contact 2'=>'stored',map{("pair site->tenant, required $_, contact 1"=>'cardinality_mismatch',"pair site->tenant, required $_, contact 2"=>'stored')}qw(in or eq));

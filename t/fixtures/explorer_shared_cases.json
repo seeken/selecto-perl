@@ -1,5 +1,5 @@
 {
- "about": "What the Explorer offers where a domain leads from a table that all tenants share to a tenant's table: nothing. Tenants 7 and 8 both have an order of product 1, a person 1 or 2 and a request for tag 2. open says whether the domain is also asked without a tenant, with the same answers. Rows are in any order. deep marks a case whose allowed path has more than one association, which not every server takes. Servers in other languages run the same cases.",
+ "about": "What the Explorer offers of a list of products that all tenants share, and of the orders of a tenant that lead to it. Tenants 7 and 8 both have an order of product 1, and a person 1 or 2. A domain that led back from a shared table to a tenant's table does not load, so its fields are not found. open says whether the domain is also asked without a tenant, with the same answers. Rows are in any order. deep marks a case whose allowed path has more than one association, which not every server takes.",
  "tables": {
   "sf_brands": "id INTEGER PRIMARY KEY, name VARCHAR(40)",
   "sf_products": "id INTEGER PRIMARY KEY, brand_id INTEGER, best_id INTEGER, name VARCHAR(40)",
@@ -34,43 +34,23 @@
     "source": {
      "source_table": "sf_products",
      "primary_key": "id",
-     "fields": ["id", "brand_id", "best_id", "name", "sold", "wanted", "tagged", "acme", "busy", "rated", "longed"],
+     "fields": ["id", "brand_id", "best_id", "name", "tagged", "acme"],
      "columns": {
       "id": {"type": "integer", "nullable": false},
       "brand_id": {"type": "integer"},
       "best_id": {"type": "integer"},
       "name": {"type": "string"},
-      "sold": {"type": "integer", "computed": {"kind": "association_aggregate", "association": "orders", "function": "count", "field": "id"}},
-      "wanted": {"type": "integer", "computed": {"kind": "association_aggregate", "association": "requested", "function": "count", "field": "id"}},
       "tagged": {"type": "integer", "computed": {"kind": "association_aggregate", "association": "tags", "function": "count", "field": "id"}},
-      "acme": {"type": "boolean", "computed": {"kind": "predicate", "expression": ["exists", "brand", ["eq", "name", "Acme"]]}},
-      "busy": {"type": "boolean", "computed": {"kind": "predicate", "expression": ["exists", "orders", ["gt", "total", 1]]}},
-      "rated": {
-       "type": "integer",
-       "computed": {"kind": "expression", "expression": ["case", [["exists", "orders"], ["literal", 1]], ["else", ["literal", 0]]]}
-      },
-      "longed": {
-       "type": "integer",
-       "computed": {"kind": "association_aggregate", "association": "tags", "function": "count", "field": "id", "where": ["exists", "requests"]}
-      }
+      "acme": {"type": "boolean", "computed": {"kind": "predicate", "expression": ["exists", "brand", ["eq", "name", "Acme"]]}}
      },
      "associations": {
       "brand": {"queryable": "brands", "owner_key": "brand_id", "related_key": "id", "cardinality": "one"},
-      "best": {"queryable": "orders", "owner_key": "best_id", "related_key": "id", "cardinality": "one"},
-      "orders": {"queryable": "orders", "owner_key": "id", "related_key": "product_id", "cardinality": "many"},
       "tags": {
        "queryable": "tags",
        "owner_key": "id",
        "related_key": "id",
        "cardinality": "many",
        "through": {"table": "sf_product_tags", "owner_key": "product_id", "related_key": "tag_id"}
-      },
-      "requested": {
-       "queryable": "tags",
-       "owner_key": "id",
-       "related_key": "id",
-       "cardinality": "many",
-       "through": {"table": "sf_requests", "owner_key": "product_id", "related_key": "tag_id"}
       }
      }
     },
@@ -87,7 +67,7 @@
       "primary_key": "id",
       "fields": ["id", "name"],
       "columns": {"id": {"type": "integer", "nullable": false}, "name": {"type": "string"}},
-      "associations": {"requests": {"queryable": "requests", "owner_key": "id", "related_key": "tag_id", "cardinality": "many"}}
+      "associations": {}
      },
      "people": {
       "source_table": "sf_people",
@@ -116,13 +96,6 @@
       },
       "associations": {},
       "tenant_field": "tenant_id"
-     },
-     "contacts": {
-      "source_table": "sf_contacts",
-      "primary_key": "id",
-      "fields": ["id", "order_id", "person_id"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "order_id": {"type": "integer"}, "person_id": {"type": "integer"}},
-      "associations": {}
      },
      "order_people": {
       "source_table": "sf_order_people",
@@ -151,25 +124,21 @@
       "tenant_field": "tenant_id"
      }
     },
-    "joins": {"brand": {"type": "left"}, "best": {"type": "left"}, "orders": {"type": "left"}, "tags": {"type": "left"}, "requested": {"type": "left"}},
-    "retarget": {"targets": {"brand": {}, "orders": {}}},
+    "joins": {"brand": {"type": "left"}, "tags": {"type": "left"}},
+    "retarget": {"targets": {"brand": {}}},
     "query_library": {
      "segments": {
       "named": {"filters": [["eq", "name", "pen"]]},
-      "branded": {"filters": [["exists", "brand"]]},
-      "sold_once": {"filters": [["exists", "orders"]]},
-      "dear": {"filters": [["gt", "best.total", 1]]},
-      "counted": {"filters": [["gt", "sold", 0]]},
-      "asked": {"filters": [["not", ["exists", "requested", ["eq", "name", "x"]]]]},
-      "nested": {"segments": ["sold_once"]}
+      "inked": {"filters": [["eq", "name", "ink"]]},
+      "branded": {"filters": [["exists", "brand"]]}
      },
-     "segment_picker_groups": {"kind": {"label": "Kind", "choices": [{"segment": "named", "label": "named"}, {"segment": "sold_once", "label": "sold_once"}]}}
+     "segment_picker_groups": {"kind": {"label": "Kind", "choices": [{"segment": "named", "label": "named"}, {"segment": "inked", "label": "inked"}]}}
     }
    },
    "listed": ["acme", "best_id", "brand.id", "brand.name", "brand_id", "id", "name", "tagged", "tags.id", "tags.name"],
    "retargets": ["brand"],
-   "segments": ["branded", "named"],
-   "choices": ["named"],
+   "segments": ["branded", "inked", "named"],
+   "choices": ["named", "inked"],
    "cases": [
     {"query": {"select": ["id", "name", "brand.name"]}, "rows": [[1, "pen", "Acme"], [2, "ink", "Acme"]]},
     {"query": {"select": ["id", "tagged"], "filters": [{"field": "id", "op": "eq", "value": 1}]}, "rows": [[1, 1]]},
@@ -197,16 +166,7 @@
     {"query": {"select": ["id"], "filters": [{"field": "sold", "op": "gt", "value": 0}]}, "refused": [422, "invalid_field"]},
     {"query": {"select": ["id"], "order_by": [{"field": "best.total"}]}, "refused": [422, "invalid_field"]},
     {"query": {"select": ["best.total", {"aggregate": "count", "alias": "n"}], "group_by": ["best.total"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": [{"aggregate": "max", "field": "best.total", "alias": "n"}]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id"], "segments": ["sold_once"]}, "refused": [403, "hidden_field"]},
-    {"query": {"select": ["id"], "segments": ["dear"]}, "refused": [403, "hidden_field"]},
-    {"query": {"select": ["id"], "segments": ["counted"]}, "refused": [403, "hidden_field"]},
-    {"query": {"select": ["id"], "segments": ["asked"]}, "refused": [403, "hidden_field"]},
-    {"query": {"select": ["id"], "segments": ["nested"]}, "refused": [403, "hidden_field"]},
-    {
-     "query": {"retarget": "orders", "select": ["orders.total", {"aggregate": "count", "alias": "n"}], "group_by": ["orders.total"]},
-     "refused": [403, "operation_forbidden"]
-    }
+    {"query": {"select": [{"aggregate": "max", "field": "best.total", "alias": "n"}]}, "refused": [422, "invalid_field"]}
    ]
   },
   {
@@ -220,14 +180,13 @@
     "source": {
      "source_table": "sf_orders",
      "primary_key": "id",
-     "fields": ["id", "tenant_id", "product_id", "total", "met", "known"],
+     "fields": ["id", "tenant_id", "product_id", "total", "met"],
      "columns": {
       "id": {"type": "integer", "nullable": false},
       "tenant_id": {"type": "integer"},
       "product_id": {"type": "integer"},
       "total": {"type": "integer"},
-      "met": {"type": "integer", "computed": {"kind": "association_aggregate", "association": "people", "function": "count", "field": "id"}},
-      "known": {"type": "integer", "computed": {"kind": "association_aggregate", "association": "contacts", "function": "count", "field": "id"}}
+      "met": {"type": "integer", "computed": {"kind": "association_aggregate", "association": "people", "function": "count", "field": "id"}}
      },
      "associations": {
       "product": {"queryable": "products", "owner_key": "product_id", "related_key": "id", "cardinality": "one"},
@@ -244,13 +203,6 @@
        "related_key": "id",
        "cardinality": "many",
        "through": {"table": "sf_order_people", "owner_key": "order_id", "related_key": "person_id"}
-      },
-      "contacts": {
-       "queryable": "people",
-       "owner_key": "id",
-       "related_key": "id",
-       "cardinality": "many",
-       "through": {"table": "sf_contacts", "owner_key": "order_id", "related_key": "person_id"}
       }
      },
      "tenant_field": "tenant_id"
@@ -268,7 +220,7 @@
       "primary_key": "id",
       "fields": ["id", "name"],
       "columns": {"id": {"type": "integer", "nullable": false}, "name": {"type": "string"}},
-      "associations": {"requests": {"queryable": "requests", "owner_key": "id", "related_key": "tag_id", "cardinality": "many"}}
+      "associations": {}
      },
      "people": {
       "source_table": "sf_people",
@@ -298,13 +250,6 @@
       "associations": {},
       "tenant_field": "tenant_id"
      },
-     "contacts": {
-      "source_table": "sf_contacts",
-      "primary_key": "id",
-      "fields": ["id", "order_id", "person_id"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "order_id": {"type": "integer"}, "person_id": {"type": "integer"}},
-      "associations": {}
-     },
      "order_people": {
       "source_table": "sf_order_people",
       "primary_key": "id",
@@ -324,39 +269,23 @@
       "fields": ["id", "brand_id", "best_id", "name"],
       "columns": {"id": {"type": "integer", "nullable": false}, "brand_id": {"type": "integer"}, "best_id": {"type": "integer"}, "name": {"type": "string"}},
       "associations": {
-       "brand": {"queryable": "brands", "owner_key": "brand_id", "related_key": "id", "cardinality": "one"},
-       "best": {"queryable": "later", "owner_key": "best_id", "related_key": "id", "cardinality": "one"}
+       "brand": {"queryable": "brands", "owner_key": "brand_id", "related_key": "id", "cardinality": "one"}
       }
-     },
-     "later": {
-      "source_table": "sf_orders",
-      "primary_key": "id",
-      "fields": ["id", "tenant_id", "product_id", "total"],
-      "columns": {
-       "id": {"type": "integer", "nullable": false},
-       "tenant_id": {"type": "integer"},
-       "product_id": {"type": "integer"},
-       "total": {"type": "integer"}
-      },
-      "associations": {},
-      "tenant_field": "tenant_id"
      }
     },
     "joins": {
-     "product": {"type": "left", "joins": {"brand": {"type": "left"}, "best": {"type": "left"}}},
+     "product": {"type": "left", "joins": {"brand": {"type": "left"}}},
      "tags": {"type": "left"},
-     "people": {"type": "left"},
-     "contacts": {"type": "left"}
+     "people": {"type": "left"}
     },
-    "retarget": {"targets": {"product": {}, "contacts": {}}},
+    "retarget": {"targets": {"product": {}}},
     "query_library": {
      "segments": {
       "pens": {"filters": [["eq", "product.name", "pen"]]},
-      "met": {"filters": [["exists", "people"]]},
-      "known": {"filters": [["exists", "contacts"]]},
-      "best": {"filters": [["gt", "product.best.total", 1]]}
+      "cheap": {"filters": [["lt", "total", 15]]},
+      "met": {"filters": [["exists", "people"]]}
      },
-     "segment_picker_groups": {"kind": {"label": "Kind", "choices": [{"segment": "pens", "label": "pens"}, {"segment": "known", "label": "known"}]}}
+     "segment_picker_groups": {"kind": {"label": "Kind", "choices": [{"segment": "pens", "label": "pens"}, {"segment": "cheap", "label": "cheap"}]}}
     }
    },
    "listed": [
@@ -378,8 +307,8 @@
     "total"
    ],
    "retargets": ["product"],
-   "segments": ["met", "pens"],
-   "choices": ["pens"],
+   "segments": ["cheap", "met", "pens"],
+   "choices": ["pens", "cheap"],
    "cases": [
     {"query": {"select": ["id", "product.name"]}, "rows": [[1, "pen"], [2, "ink"]]},
     {"query": {"select": ["id", "product.brand.name"]}, "rows": [[1, "Acme"], [2, "Acme"]], "deep": true},
@@ -393,13 +322,7 @@
     },
     {"query": {"select": ["id", "product.best.total"]}, "refused": [422, "invalid_field"]},
     {"query": {"select": ["id", ["contacts.name"]]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "known"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id"], "segments": ["known"]}, "refused": [403, "hidden_field"]},
-    {"query": {"select": ["id"], "segments": ["best"]}, "refused": [403, "hidden_field"]},
-    {
-     "query": {"retarget": "contacts", "select": ["contacts.name", {"aggregate": "count", "alias": "n"}], "group_by": ["contacts.name"]},
-     "refused": [403, "operation_forbidden"]
-    }
+    {"query": {"select": ["id", "known"]}, "refused": [422, "invalid_field"]}
    ]
   }
  ]

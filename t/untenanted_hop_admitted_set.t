@@ -10,6 +10,8 @@ use Selecto::API ();
 use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # a tenant-scoped relation reached past an untenanted
 # (shared) hop, root(tenant) -> shared bin -> tenant notes, is bounded by
@@ -19,7 +21,8 @@ use Selecto::Expression ();
 # a join path, a filter, the public query route and a retarget to the
 # shared bin returned tenant 9's notes. The admitted set is now carried past
 # untenanted hops onto later tenant joins, collections, retarget targets and
-# members (as IN), and a bounded root whose boundary has no tenant set to
+# members (as IN). Such a domain is refused on load; this is the line behind
+# that refusal. A bounded root whose boundary has no tenant set to
 # carry refuses them with missing_tenant_scope.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
@@ -100,7 +103,7 @@ for my $backend (@backends) {
         $dbh->do("INSERT INTO $t{tags} VALUES (1, 7, 'tag seven'), (2, 8, 'tag eight'), (3, 9, 'tag nine')");
         my $engine = sub {
             my (%o) = @_;
-            return Selecto::Engine->new(domain => Selecto::Domain->parse(contract(\%t, %o)), adapter => $adapter,
+            return Selecto::Engine->new(domain => RefusedOnLoad::parse(shared_to_tenant => contract(\%t, %o)), adapter => $adapter,
                 ($o{tenant} ? (scope => {tenant => $o{tenant}}) : ()));
         };
         my %paths = (
@@ -137,7 +140,7 @@ for my $backend (@backends) {
                 is_deeply(\@leaked, [], "$case: $path returns only the admitted tenants' rows");
             }
         }
-        my $api = Selecto::API->new(domain => Selecto::Domain->parse(contract(\%t, required => [['tenant_id', ['in', [7, 8]]]])), base_path => '/api');
+        my $api = Selecto::API->new(domain => RefusedOnLoad::parse(shared_to_tenant => contract(\%t, required => [['tenant_id', ['in', [7, 8]]]])), base_path => '/api');
         my $bounded = $engine->(required => [['tenant_id', ['in', [7, 8]]]]);
         my $response = $api->request({method => 'POST', path => '/api/query', body => {select => ['id', 'bin.notes.body', 'bin.tags.label']}},
             {query => sub { ['ok', $handler->query($bounded, $_[0])] }});
@@ -150,12 +153,6 @@ for my $backend (@backends) {
             for 'join path', 'retarget to the shared bin', 'retarget through the shared bin';
         is_deeply($by_name->all($by_name->query->select('id', 'bin.label'))->{rows}, [[1, 'shared bin']],
             'and still reads the shared hop itself');
-
-        my $open = $engine->();
-        # Without a limit each customer has the notes of its own tenant.
-        is_deeply([sort { $a->[0] <=> $b->[0] } @{$open->all($open->query->select('id', 'bin.notes.body'))->{rows}}],
-            [[1, 'note seven'], [2, 'note eight'], [3, 'note nine']],
-            'a root with no boundary reads every tenant, each with its own notes');
 
         $dbh->do("DROP TABLE $t{$_}") for sort keys %t;
     };

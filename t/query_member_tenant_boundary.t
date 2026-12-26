@@ -8,6 +8,8 @@ use Selecto;
 use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Query ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # a query member reads its own relation, so the root's trusted
 # tenant boundary never reaches it through a join. Every member over a
@@ -97,7 +99,8 @@ for my $backend (@backends) {
                 ($o{members} ? (query_members => \%members) : ()),
                 ($o{required} ? (required_filters => $o{required}) : ())};
         };
-        my $parse = sub { Selecto::Domain->parse($contract->(@_)) };
+        # The regions, which all tenants share, lead to the orders and may name them in a member.
+        my $parse = sub { my %o = @_; RefusedOnLoad::parse($o{global} ? 'shared_to_tenant' : undef, $contract->(%o)) };
         my $orders_domain = Selecto::Domain->parse({schema_version => 1, name => 'Orders', source => $orders, schemas => {}, joins => {}});
         my ($orders7, $orders8) = map { $orders_domain->with_required_predicate($E->eq('tenant_id', $_)) } 7, 8;
         my $rows = sub { my ($engine, $query) = @_; return $engine->all($query)->{rows} };

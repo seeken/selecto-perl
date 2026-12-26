@@ -9,6 +9,8 @@ use Selecto::Domain     ();
 use Selecto::Engine     ();
 use Selecto::Expression ();
 use Selecto::Query      ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # How the limits of a query on its tenant columns hold what is nested in it and
 # what it reaches: every condition on a column counts, columns pair by the role
@@ -121,7 +123,7 @@ sub joins {
 # tenant_field and site the writes.scope.tenant column, alone it is both.
 sub domain {
     my ( $name, $declared, @conditions ) = @_;
-    my $domain = Selecto::Domain->parse(
+    my $domain = RefusedOnLoad::any(
         {
             schema_version => 1,
             name           => $name,

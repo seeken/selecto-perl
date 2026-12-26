@@ -8,6 +8,8 @@ use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Limits ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # the engine tenant survives every domain rebuild. From a shared
 # products root through a shared categories hop to tenant-scoped notes, a
@@ -51,7 +53,7 @@ for my $backend (@backends) {
         $dbh->do("INSERT INTO $t{products} VALUES (1, 'Widget', 1)");
         $dbh->do("INSERT INTO $t{categories} VALUES (1, 'Tools')");
         $dbh->do("INSERT INTO $t{notes} VALUES (1, 1, 7, 'note 7'), (2, 1, 8, 'note 8')");
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Products',
+        my $domain = RefusedOnLoad::parse(shared_to_tenant => {schema_version => 1, name => 'Products',
             source => {%{relation($t{products}, id => 'integer', name => 'string', category_id => 'integer')},
                 associations => {cat => {queryable => 'category', owner_key => 'category_id', related_key => 'id'}}},
             schemas => {
@@ -76,19 +78,19 @@ for my $backend (@backends) {
         is_deeply($handler->query($engine, {select => ['id', 'cat.notes.body']})->{rows}, [[1, 'note 7']], 'public query handler');
         $check->('with_scope copy', Selecto::Engine->new(domain => $domain, adapter => $adapter)->with_scope(tenant => 7));
         $check->('with_limits copy', $engine->with_limits(Selecto::Limits->new));
-        $check->('as_contract rebuild', Selecto::Engine->new(domain => Selecto::Domain->parse($domain->as_contract),
+        $check->('as_contract rebuild', Selecto::Engine->new(domain => RefusedOnLoad::parse(shared_to_tenant => $domain->as_contract),
             adapter => $adapter, scope => {tenant => 7}));
         $check->('with_required_predicate rebuild', Selecto::Engine->new(
             domain => $domain->with_required_predicate(Selecto::Expression->eq('name', 'Widget')), adapter => $adapter, scope => {tenant => 7}));
 
-        my $direct = Selecto::Domain->new(name => 'Products', table => $t{products}, primary_key => 'id',
+        my $direct = RefusedOnLoad::new(shared_to_tenant => name => 'Products', table => $t{products}, primary_key => 'id',
             fields => {id => 'integer', name => 'string', category_id => 'integer'},
             associations => {cat => {table => $t{categories}, fields => {id => 'integer', name => 'string'},
                 owner_key => 'category_id', related_key => 'id',
                 associations => {notes => {table => $t{notes},
                     fields => {id => 'integer', category_id => 'integer', tenant_id => 'integer', body => 'string'},
                     owner_key => 'id', related_key => 'category_id', cardinality => 'many', target_tenant_field => 'tenant_id'}}}});
-        for my $case (['directly constructed', $direct], ['directly constructed, as_contract rebuild', Selecto::Domain->parse($direct->as_contract)]) {
+        for my $case (['directly constructed', $direct], ['directly constructed, as_contract rebuild', RefusedOnLoad::parse(shared_to_tenant => $direct->as_contract)]) {
             my ($label, $d) = @$case;
             my $e = Selecto::Engine->new(domain => $d, adapter => $adapter, scope => {tenant => 7});
             is_deeply($e->all($e->query->select('id', 'cat.notes.body'))->{rows}, [[1, 'note 7']], "$label: two-hop join");

@@ -433,6 +433,8 @@ sub migrate {
     my $tenant_field = delete $source->{tenant_field};
     my $writes       = ref( $doc->{writes} ) eq 'HASH' ? $doc->{writes} : undef;
     my $scope_tenant;
+    $writes->{scope} = delete $writes->{scopes}
+      if $writes && defined $writes->{scopes} && !defined $writes->{scope};
     if ( $writes && ref( $writes->{scope} ) eq 'HASH' ) {
         $scope_tenant = delete $writes->{scope}{tenant};
         delete $writes->{scope} unless %{ $writes->{scope} };

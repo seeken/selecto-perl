@@ -74,6 +74,8 @@ sub _relation {
     };
 }
 
+# What the foreign keys of a work order and of a step refer to.
+my $EQUIPMENT = _relation( 'ni_equipment', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string', name => 'string' );
 my $SCOPE = { tenant => { required => $T, field => 'tenant_id',
         satisfied_by => ['trusted_context'] } };
 
@@ -85,7 +87,7 @@ sub steps_domain {
             position => 'integer', note => 'string', due_on => 'date',
             tool_id => 'integer', secret => { type => 'string', internal => $T },
             managed => 'string', reviewed => 'string', inspector => 'string' ),
-        schemas => {}, joins => {},
+        schemas => { equipment => dclone($EQUIPMENT) }, joins => {},
         writes => {
             operations => { insert => { enabled => $T } },
             fields => {
@@ -152,7 +154,7 @@ sub orders_domain {
         domain_fingerprint => 'sha256:nested-insert-cases',
         source => _relation( 'ni_work_orders', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
             reference => 'string', equipment_id => 'integer', priority => 'integer' ),
-        schemas => {}, joins => {},
+        schemas => { equipment => dclone($EQUIPMENT) }, joins => {},
         writes => {
             operations => {
                 insert => { enabled => $T, returning => [qw(id reference)] },
@@ -602,13 +604,18 @@ sub run {
         details => { field => 'steps', minimum => 1 } );
     for my $case (
         [ 'a root reference without a tenant field', sub {
-            delete $_[0]{writes}{constraints}{foreign_keys}{equipment_id}{references}{tenant_field} },
+            delete $_[0]{writes}{constraints}{foreign_keys}{equipment_id}{references}{tenant_field};
+            delete $_[0]{schemas}{equipment} },
           { equipment_id => $press, steps => [ { position => 1 } ] }, 'equipment_id' ],
         [ 'a root reference to a shared relation', sub {
-            $_[0]{writes}{constraints}{foreign_keys}{equipment_id}{references}{tenant_field} = JSON::PP::false },
+            $_[0]{writes}{constraints}{foreign_keys}{equipment_id}{references}{tenant_field} = JSON::PP::false;
+            delete $_[0]{schemas}{equipment} },
           { equipment_id => $press, steps => [ { position => 1 } ] }, 'equipment_id' ],
         [ 'a root to-one association key without a declared reference', sub {
+            my $steps = $_[0]{writes}{relationships}{steps}{domain};
             delete $_[0]{writes}{constraints};
+            delete $steps->{writes}{constraints};
+            delete $steps->{schemas}{equipment};
             $_[0]{source}{associations}{equipment} = { queryable => 'equipment',
                 owner_key => 'equipment_id', related_key => 'id', cardinality => 'one' };
             $_[0]{schemas}{equipment} = _relation( 'ni_equipment', id => 'integer',
@@ -616,7 +623,8 @@ sub run {
           { equipment_id => $press, steps => [ { position => 1 } ] }, 'equipment_id' ],
         [ 'a child reference without a tenant field', sub {
             delete $_[0]{writes}{relationships}{steps}{domain}{writes}{constraints}
-              {foreign_keys}{tool_id}{references}{tenant_field} },
+              {foreign_keys}{tool_id}{references}{tenant_field};
+            delete $_[0]{writes}{relationships}{steps}{domain}{schemas}{equipment} },
           { steps => [ { position => 1, tool_id => $press } ] }, 'tool_id' ],
       )
     {

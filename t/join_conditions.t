@@ -175,6 +175,8 @@ subtest 'domain refusals' => sub {
     $error = caught(sub { Selecto::Domain->parse($top) });
     like($error && $error->message, qr/redacted/, 'a redacted owner field refuses');
     my $through = domain(association => {through => {table => 'jc_links', owner_key => 'order_id', related_key => 'price_id'}});
+    $through->{schemas}{links} = {source_table => 'jc_links', primary_key => 'id', fields => [qw(id order_id price_id tenant_id)], tenant_field => 'tenant_id',
+        columns => {map { ($_ => {type => 'integer'}) } qw(id order_id price_id tenant_id)}};
     $error = caught(sub { Selecto::Domain->parse($through) });
     like($error && $error->message, qr/through/, 'conditions with through refuse');
 };

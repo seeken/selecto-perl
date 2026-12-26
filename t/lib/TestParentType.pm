@@ -7,6 +7,7 @@ use DBI                         ();
 use JSON::PP                    ();
 use Scalar::Util                qw(blessed);
 use Selecto;
+use RefusedOnLoad ();
 use Selecto::API::EngineHandler ();
 use Selecto::Domain             ();
 use Selecto::Engine             ();
@@ -179,7 +180,7 @@ sub engine {
     my ( $self, $domain, $root, %o ) = @_;
     my $contract = $self->contract( $domain, $root, %o );
     $o{change}->($contract) if $o{change};
-    return Selecto::Engine->new( domain => Selecto::Domain->parse($contract),
+    return Selecto::Engine->new( domain => RefusedOnLoad::any($contract),
         adapter => $self->adapter, ( $self->tenantless ? () : ( scope => { tenant => 7 } ) ) );
 }
 

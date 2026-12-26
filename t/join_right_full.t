@@ -115,6 +115,8 @@ subtest 'an adapter without the join refuses before SQL' => sub {
 subtest 'domain refusals' => sub {
     my $through = domain(type => 'right');
     $through->{source}{associations}{customer}{through} = {table => 'oj_links', owner_key => 'order_id', related_key => 'customer_id'};
+    $through->{schemas}{links} = {source_table => 'oj_links', primary_key => 'id', fields => [qw(id order_id customer_id tenant_id)], tenant_field => 'tenant_id',
+        columns => {map { ($_ => {type => 'integer'}) } qw(id order_id customer_id tenant_id)}};
     delete $through->{source}{associations}{customer}{where};
     like(caught(sub { Selecto::Domain->parse($through) })->message, qr/direct association/, 'a right join through a bridge refuses');
     my $lateral = domain(type => 'full');

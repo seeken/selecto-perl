@@ -212,17 +212,17 @@ for my $backend (@backends) {
     unless ($lite) {
         $reset->(1);
         $dbh->do('DROP TABLE IF EXISTS selecto_pin_parent');
-        $dbh->do('CREATE TABLE selecto_pin_parent (id INT NOT NULL PRIMARY KEY, title VARCHAR(16))' . ($pg ? '' : ' ENGINE=InnoDB'));
-        $dbh->do(q{INSERT INTO selecto_pin_parent VALUES (1, 'p')});
+        $dbh->do('CREATE TABLE selecto_pin_parent (id INT NOT NULL PRIMARY KEY, org_key VARCHAR(16), title VARCHAR(16))' . ($pg ? '' : ' ENGINE=InnoDB'));
+        $dbh->do(q{INSERT INTO selecto_pin_parent VALUES (1, 't1', 'p')});
         $dbh->do('ALTER TABLE selecto_pin_rows ADD COLUMN parent_id INT');
         $dbh->do('UPDATE selecto_pin_rows SET parent_id = 1');
         my $child = document(tenant_field => 1, required => [['org_key', 't1']]);
         push @{$child->{source}{fields}}, 'parent_id';
         $child->{source}{columns}{parent_id} = {type => 'integer'};
         my $parent = Selecto::Domain->parse({schema_version => 1, name => 'PinParent',
-            source => relation('selecto_pin_parent', id => 'integer', title => 'string'), schemas => {}, joins => {},
+            source => {%{relation('selecto_pin_parent', id => 'integer', org_key => 'string', title => 'string')}, tenant_field => 'org_key'}, schemas => {}, joins => {},
             writes => {operations => {update => {enabled => 1}}, fields => {title => {updatable => 1}},
-                relationships => {rows => {writable => 1, table => 'selecto_pin_rows', parent_key => 'id', child_key => 'parent_id',
+                relationships => {rows => {writable => 1, ownership => 'owned', table => 'selecto_pin_rows', parent_key => 'id', child_key => 'parent_id',
                     allowed_ops => ['update'], domain => $child}}}});
         my $engine = Selecto::Engine->new(adapter => $adapter, domain => $parent);
         my $graph = sub {

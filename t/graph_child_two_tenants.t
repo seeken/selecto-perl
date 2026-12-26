@@ -116,8 +116,8 @@ sub owned {
     my ( $key, $domain, $sync ) = @_;
     return {
         parent_key => 'id', child_key => $key, cardinality => 'many', identity_fields => ['id'],
-        writable => $yes, allowed_ops => [qw(insert update delete)], domain => $domain,
-        $sync ? ( ownership => 'owned', strategy => 'sync', delete_missing => $yes ) : (),
+        writable => $yes, ownership => 'owned', allowed_ops => [qw(insert update delete)], domain => $domain,
+        $sync ? ( strategy => 'sync', delete_missing => $yes ) : (),
     };
 }
 
@@ -254,7 +254,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
         my $tenant = $E->eq( 't', 8 );
         for my $root ( [], ['t'] ) {
             my ( $middle, $document ) = $domains->($root);
-            my $engine = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse($document) );
+            my $engine = Selecto::Engine->new( adapter => $adapter, domain => Selecto::Domain->parse( $document ) );
             my $limited = Selecto::Domain->parse($middle);
             my $guards  = Selecto::Engine->new( adapter => $adapter, domain => $limited->with_required_predicate($tenant) );
             my %middles = (

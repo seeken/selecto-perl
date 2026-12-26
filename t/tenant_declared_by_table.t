@@ -47,17 +47,17 @@ my %place = (
         tables   => { source => sub { $_[0]{source} } },
     },
     'the tenant_field of a relationship' => {
-        contract => do { my $child = child(); contract( writes => { relationships => { lines => { tenant_field => 'tenant_id', domain => $child } } } ) },
+        contract => do { my $child = child(); contract( writes => { relationships => { lines => { ownership => 'owned', tenant_field => 'tenant_id', domain => $child } } } ) },
         path     => [qw(writes relationships lines tenant_field)],
         tables   => { 'schemas.line' => sub { $_[0]{schemas}{line} }, 'writes.relationships.lines.domain.source' => sub { $_[0]{writes}{relationships}{lines}{domain}{source} } },
     },
     'the source of its domain' => {
-        contract => contract( writes => { relationships => { lines => { domain => child() } } } ),
+        contract => contract( writes => { relationships => { lines => { ownership => 'owned', domain => child() } } } ),
         path     => [qw(writes relationships lines domain source tenant_field)],
         tables   => { 'schemas.line' => sub { $_[0]{schemas}{line} } },
     },
     'the writes.scope.tenant of its domain' => {
-        contract => contract( writes => { relationships => { lines => { domain => child( scope('tenant_id') ) } } } ),
+        contract => contract( writes => { relationships => { lines => { ownership => 'owned', domain => child( scope('tenant_id') ) } } } ),
         path     => [qw(writes relationships lines domain writes scope tenant field)],
         tables   => { 'schemas.line' => sub { $_[0]{schemas}{line} }, 'writes.relationships.lines.domain.source' => sub { $_[0]{writes}{relationships}{lines}{domain}{source} } },
     },
@@ -103,14 +103,14 @@ $again->{schemas}{earlier}{tenant_field} = 'tenant_id';
 is refusal($again), undef, 'which loads when it declares the column';
 
 # Deeper, all in one message.
-my $deep = contract( writes => { relationships => { lines => { domain => child( relationships => { parts => { tenant_field => 'tenant_id', domain => { schema_version => 1, name => 'Parts', schemas => {}, joins => {}, source => relation( 'parts', [qw(id tenant_id line_id)] ) } } } ) } } } );
+my $deep = contract( writes => { relationships => { lines => { ownership => 'owned', domain => child( relationships => { parts => { ownership => 'owned', tenant_field => 'tenant_id', domain => { schema_version => 1, name => 'Parts', schemas => {}, joins => {}, source => relation( 'parts', [qw(id tenant_id line_id)] ) } } } ) } } } );
 $deep->{schemas}{part} = relation( 'parts', [qw(id tenant_id line_id)] );
 my $all = refusal($deep);
 like $all->message, qr/"tenant_id" to schemas\.part\b/, 'a relationship of a relationship';
 like $all->message, qr/"tenant_id" to writes\.relationships\.lines\.domain\.writes\.relationships\.parts\.domain\.source/, 'and every line to add is said at once';
 
 # A join table is limited by the schema that describes it, so it needs one.
-my $over = contract( writes => { relationships => { marks => { domain => { schema_version => 1, name => 'Marks', schemas => {}, joins => {}, source => relation( 'order_labels', [qw(id tenant_id order_id label_id)], tenant_field => 'tenant_id' ) } } } } );
+my $over = contract( writes => { relationships => { marks => { ownership => 'owned', domain => { schema_version => 1, name => 'Marks', schemas => {}, joins => {}, source => relation( 'order_labels', [qw(id tenant_id order_id label_id)], tenant_field => 'tenant_id' ) } } } } );
 $over->{schemas}{label} = relation( 'labels', [qw(id body)] );
 $over->{source}{associations}{labels} = { queryable => 'label', owner_key => 'id', related_key => 'id', cardinality => 'many', through => { table => 'order_labels', owner_key => 'order_id', related_key => 'label_id' } };
 my $bridge = refusal($over);
@@ -128,10 +128,10 @@ delete $self->{source}{columns}{site_id};
 @{ $self->{source}{fields} } = qw(id tenant_id);
 is refusal($self)->code, 'invalid_tenant_field', 'but the root itself has to list it';
 # So may the domain of a relationship, at every level: lines of a tenant and a site.
-my $sited = sub { return contract( writes => { scope('site_id'), relationships => { lines => { domain => child( scope('site_id') ), @_ } } } ) };
+my $sited = sub { return contract( writes => { scope('site_id'), relationships => { lines => { ownership => 'owned', domain => child( scope('site_id') ), @_ } } } ) };
 is refusal( $sited->() ), undef, 'a second column of a child for its writes';
 is refusal( $sited->( tenant_field => 'tenant_id' ) ), undef, 'also when the relationship names the first';
-is refusal( contract( writes => { relationships => { lines => { domain => child( scope('site_id') ) } } } ) ), undef, 'and below a root with one column';
+is refusal( contract( writes => { relationships => { lines => { ownership => 'owned', domain => child( scope('site_id') ) } } } ) ), undef, 'and below a root with one column';
 my $schema = $sited->();
 delete $schema->{schemas}{line}{columns}{site_id};
 $schema->{schemas}{line}{fields} = [qw(id tenant_id order_id body)];
@@ -158,13 +158,13 @@ for my $case (
 
 # A setting for a table that nothing describes, and the write block of an association,
 # which only a load that is not strict accepts.
-my $nowhere = contract( writes => { relationships => { extras => { tenant_field => 'tenant_id' } } } );
+my $nowhere = contract( writes => { relationships => { extras => { ownership => 'owned', tenant_field => 'tenant_id' } } } );
 for my $strict ( 1, 0 ) {
     my $error = refusal( $nowhere, strict => $strict );
     is $error && $error->code, 'invalid_tenant_field', "a relationship without a known table, strict $strict";
     like $error->message, qr/Add writes\.relationships\.extras\.domain with its source, or remove the setting/, 'and what to do';
 }
-for my $block ( [ { tenant_field => 'tenant_id' }, 'tenant_field' ], [ { domain => child() }, 'domain.source.tenant_field' ] ) {
+for my $block ( [ { ownership => 'owned', tenant_field => 'tenant_id' }, 'tenant_field' ], [ { ownership => 'owned', domain => child() }, 'domain.source.tenant_field' ] ) {
     my $edge = contract();
     $edge->{source}{associations}{lines}{write} = $block->[0];
     is refusal( $edge, strict => 0 ), undef, "the write block of an association, $block->[1]: loads where the table declares the column";
@@ -173,9 +173,9 @@ for my $block ( [ { tenant_field => 'tenant_id' }, 'tenant_field' ], [ { domain 
 }
 
 # Without a name in the settings for writes nothing is asked for.
-my $shared = contract( writes => { relationships => { lines => { domain => do { my $child = child(); delete $child->{source}{tenant_field}; $child } } } } );
+my $shared = contract( writes => { relationships => { lines => { ownership => 'owned', domain => do { my $child = child(); delete $child->{source}{tenant_field}; $child } } } } );
 delete $shared->{schemas}{line}{tenant_field};
-is refusal($shared), undef, 'a table for which no tenant is named loads as before';
+is refusal($shared), undef, 'a table for which no tenant is named loads';
 
 SKIP: {
     skip 'DBD::SQLite is not installed', 1 unless eval { require DBI; require DBD::SQLite; 1 };

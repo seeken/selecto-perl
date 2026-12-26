@@ -9,6 +9,8 @@ use Selecto::Domain     ();
 use Selecto::Engine     ();
 use Selecto::Expression ();
 use Selecto::Write      ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # An order, or a line below it, names a contact. The contact's tenant lies within
 # every limit of the host on the contact's tenant column: in the required
@@ -121,7 +123,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
         my $adapter = Selecto->adapter( $kind => ( dbh => $dbh ) );
         my $engine  = sub {
             my ( $document, $limits ) = @_;
-            my $domain = Selecto::Domain->parse($document);
+            my $domain = RefusedOnLoad::parse( defined $document->{source}{tenant_field} ? undef : 'shared_to_tenant', $document );
             $domain = $domain->with_required_predicate( $limits->{required} ) if $limits->{required};
             return Selecto::Engine->new( adapter => $adapter, domain => $domain, $limits->{tenant} ? ( scope => { tenant => $limits->{tenant} } ) : () );
         };
@@ -167,14 +169,14 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             $check->( "$name, a foreign key", domain( 'orders', [$tenant_field], 'a foreign key' ), $limits, $may );
 
             # A line of the order, with the tenant column of the order.
-            my $lines = { writable => $yes, parent_key => 'id', child_key => 'order_id', allowed_ops => ['update'],
+            my $lines = { writable => $yes, ownership => 'owned', parent_key => 'id', child_key => 'order_id', allowed_ops => ['update'],
                 domain => domain( 'lines', [$tenant_field], 'an association' ) };
             $check->( "$name, a line", domain( 'orders', [$tenant_field], 'an association', relationships => { lines => $lines } ), $limits, $may, line => 1 )
               unless $tenant_field eq 'site_id';
         }
 
         # The line's own command is narrower than the order.
-        my $lines = { writable => $yes, parent_key => 'id', child_key => 'order_id', allowed_ops => ['update'],
+        my $lines = { writable => $yes, ownership => 'owned', parent_key => 'id', child_key => 'order_id', allowed_ops => ['update'],
             domain => domain( 'lines', ['tenant_id'], 'an association' ) };
         $check->( "the line's command", domain( 'orders', ['tenant_id'], 'an association', relationships => { lines => $lines } ),
             { required => $either }, [ 2, 4 ], line => 1, line_scope => $tenant2 );

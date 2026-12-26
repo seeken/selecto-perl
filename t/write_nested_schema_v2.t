@@ -121,8 +121,9 @@ subtest 'an invalid nested domain refuses as a top-level one does' => sub {
         my $child = child_v2();
         $bad{$reason}->($child);
         my $error = eval { Selecto::Domain->parse(parent_v2($child)); 1 } ? undef : $@;
-        is(blessed($error) && $error->code, 'invalid_domain', "$reason refuses");
-        is(blessed($error) && $error->details->{reason}, $reason, "with reason $reason");
+        my $own = $reason eq 'invalid_tenant_field';
+        is(blessed($error) && $error->code, $own ? $reason : 'invalid_domain', "$reason refuses");
+        is(blessed($error) && $error->details->{reason}, $reason, "with reason $reason") unless $own;
         is_deeply(blessed($error) ? [@{$error->details->{path}}[0 .. 3]] : undef, [qw(writes relationships notes domain)],
             'at the nested domain');
         ok(!Selecto::Domain->validate_write_contract(parent_v2($child))->{valid}, "$reason: the write contract validator refuses too");
@@ -136,7 +137,7 @@ subtest 'an invalid nested domain refuses as a top-level one does' => sub {
             "a top-level tenant on a nested schema_version $version domain refuses");
     }
     my $deeper = child_v2();
-    $deeper->{writes}{relationships}{tags} = {writable => JSON::PP::true, parent_key => 'id', child_key => 'note_id',
+    $deeper->{writes}{relationships}{tags} = {writable => JSON::PP::true, ownership => 'owned', parent_key => 'id', child_key => 'note_id',
         domain => {%{child_v2()}, tenant => {field => 'nope'}}};
     my $error = eval { Selecto::Domain->parse(parent_v2($deeper)); 1 } ? undef : $@;
     is_deeply(blessed($error) && $error->details->{path}, [qw(writes relationships notes domain writes relationships tags domain tenant field)],

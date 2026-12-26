@@ -77,7 +77,7 @@ my %RELATION      = map { $_ => 1 } qw(
 my %ROOT_SOURCE = ( %RELATION, fts5_index => 1 );
 my %ASSOCIATION = map { $_ => 1 } qw(
   queryable field owner_key related_key cardinality through source_scope_key target_scope_key where
-  join_strategy conditions synonyms ownership
+  join_strategy conditions synonyms ownership key_compare
 );
 
 # Join conditions: each compares an owner field with a target field after the
@@ -234,6 +234,9 @@ sub _contract_json_booleans {
     _json_booleans( $writes->{row_revision}, 'required' );
     for my $operation ( _contract_objects( $writes->{operations} ) ) {
         _json_booleans( $operation, qw(enabled bulk require_filter) );
+        my $count = ref($operation) eq 'HASH' ? $operation->{expected_cardinality} : undef;
+        $operation->{expected_cardinality} = [ $count->[0], map { 0 + $_ } @$count[ 1 .. $#$count ] ]
+          if ref($count) eq 'ARRAY' && !grep { !defined || ref || !/\A[0-9]+\z/ } @$count[ 1 .. $#$count ];
     }
     for my $field ( _contract_objects( $writes->{fields} ) ) {
         _json_booleans( $field, qw(insertable updatable required write_once) );
@@ -259,10 +262,19 @@ sub contract_json {
         delete $copy->{required_predicate};
         $contract = $copy->as_contract;
     }
+    $self->_restore_shared_tables($contract);
     return _contract_json_booleans($contract);
 }
 
 sub new {
+    my ( $class, %args ) = @_;
+    my $self = $class->_new_part(%args) // return;
+    _validation( sub { $self->_refuse_unsafe_paths }, [] );
+    return $self;
+}
+
+# A part of a loaded domain: its paths were judged with the whole.
+sub _new_part {
     my ( $class, %args ) = @_;
     Selecto::Error->throw( 'invalid_field_rules',
 'writes/actions authoring requires Domain->parse with canonical source.source_table'
@@ -400,7 +412,8 @@ sub _construct {
           _identifier( $self->{tenant_field}, 'tenant field' );
         Selecto::Error->throw( 'invalid_domain',
             'tenant field must be a root field' )
-          unless exists $fields->{ $self->{tenant_field} };
+          unless exists $fields->{ $self->{tenant_field} }
+          || _collector();    # The check names the table that lacks it.
     }
     for my $association ( values %associations ) {
         Selecto::Error->throw(
@@ -608,7 +621,55 @@ sub with_tenant_field {
       if $self->{contract};
     my $copy = bless {%$self}, ref($self);
     $copy->{tenant_field} = $field;
+
+    # A tenant column that the document leaves out: its paths are judged with it.
+    # One host names few fields, so each is judged once for each loaded domain.
+    _derived(
+        $self,
+        "paths of $field",
+        sub { $copy->_refuse_unsafe_paths; return 1 }
+    ) unless defined $self->{tenant_field};
     return _loaded( $copy->_refresh_fingerprint );
+}
+
+# Refuses a domain that code gives, by the rules for a document. Its paths are named
+# as Domain->new takes them.
+sub _refuse_unsafe_paths {
+    my ($self) = @_;
+    require Selecto::Domain::Check::Paths;
+    if ( defined $self->{contract} ) {
+        my $contract = $self->_restore_shared_tables( _clone_with_rules( $self->{contract} ) );
+        $contract->{source}{tenant_field} = $self->{tenant_field};
+        return Selecto::Domain::Check::Paths->refuse($contract);
+    }
+    my ( %schemas, %joins, %at );
+    my $associations = _portable_associations( $self->{associations}, [], \%schemas, \%joins );
+    my @paths        = map { [$_] } keys %{ $self->{associations} };
+    while ( my $path = shift @paths ) {
+        my $in = $self->{associations};
+        $in = $in->{$_}->associations for @$path;
+        $at{ _portable_schema_name(@$path) } = [ map { ( 'associations', $_ ) } @$path ];
+        $at{ _portable_schema_name( @$path, 'through' ) } = [ ( map { ( 'associations', $_ ) } @$path ), 'through' ];
+        push @paths, map { [ @$path, $_ ] } keys %$in;
+    }
+    return Selecto::Domain::Check::Paths->refuse(
+        {
+            source => {
+                source_table => $self->{table},
+                primary_key  => $self->primary_key,
+                tenant_field => $self->{tenant_field},
+                columns      => $self->{fields},
+                associations => $associations,
+            },
+            schemas => \%schemas,
+        },
+        sub {
+            my ( $kind, @rest ) = @{ $_[0] };
+            return \@rest unless $kind eq 'schemas';
+            my $at = $at{ shift @rest };
+            return [ @$at, map { $_ eq 'tenant_field' ? 'target_tenant_field' : $_ } @rest ];
+        }
+    );
 }
 
 # Action prerequisite columns (can_<action>) a host must not show this request,
@@ -688,11 +749,34 @@ sub check {
 
 sub parse {
     my ( $class, $document, %options ) = @_;
+    return $class->_load( $document, 1, %options );
+}
+
+# A part of a loaded domain: a relation that a query starts on, or the domain of a
+# write relationship. Its paths were judged with the whole.
+sub _parse_part {
+    my ( $class, $document, %options ) = @_;
+    return $class->_load( $document, 0, %options );
+}
+
+sub _load {
+    my ( $class, $document, $whole, %options ) = @_;
     my $nested = $BUILDING;
     local $BUILDING = 1;
     require Selecto::Domain::Check;
+    my $text = !ref($document);
     $document = Selecto::Domain::Check->input( $document, native => 1 )
       unless $nested;
+
+    # First, as the parser may meet the same fault later and name it less exactly.
+    if ( $whole && !$nested ) {
+        require Selecto::Domain::Check::Paths;
+        if ( ref($document) eq 'HASH' && !ref( $document->{tenant} ) ) {
+            Selecto::Write::Scope->check_shared_tables($document);
+            Selecto::Write::Scope->check_declared_tenants($document);
+        }
+        Selecto::Domain::Check::Paths->refuse( $document, undef, text => $text );
+    }
     my $domain = $class->_parse( $document, %options );
     unless ($nested) {
         my $errors = Selecto::Domain::Check->declarations($document);
@@ -944,6 +1028,7 @@ sub _parse_canonical {
       = @_;
     $source_path //= ['source'];
     $raw = _clone_with_rules($raw);
+    my $shared_tables = $nested_domain ? [] : _take_shared_tables($raw);
 
     # Domains nested in write relationships may be schema 2: they load here,
     # once, into the schema 1 form every write path reads.
@@ -1084,6 +1169,7 @@ sub _parse_canonical {
           if %host_persisted;
     }
     $domain->{contract} = _clone_with_rules($raw);
+    $domain->{shared_tables} = $shared_tables if @$shared_tables;
 
     if ( ref( $raw->{writes} ) eq 'HASH'
         && grep { exists( $raw->{writes}{$_} ) }
@@ -1302,7 +1388,7 @@ sub _validate_ownership {
         );
     };
     my %at = map { ( refaddr( $schemas->{$_} ) => [ 'schemas', $_ ] ) }
-      keys %$schemas;
+      grep { ref $schemas->{$_} } keys %$schemas;
     my $associations = sub {
         my ($relation) = @_;
         my $all = ref($relation) eq 'HASH' ? $relation->{associations} : undef;
@@ -2126,6 +2212,11 @@ sub _canonical_associations {
                         (
                             exists( $association->{ownership} )
                             ? ( ownership => $association->{ownership} )
+                            : ()
+                        ),
+                        (
+                            exists( $association->{key_compare} )
+                            ? ( key_compare => $association->{key_compare} )
                             : ()
                         ),
                         (
@@ -3435,15 +3526,47 @@ sub compose {
     return Selecto::Domain::Overlay->compose( $base, @overlays );
 }
 
+# "tenant_field": false on a joined table says that all tenants share it. The queries
+# and writes of a domain take that as no tenant column, so the word is kept beside the
+# contract, as the places in it, and is written again where the document is asked for.
+sub _take_shared_tables {
+    my ($raw) = @_;
+    my @places;
+    for my $entry ( Selecto::Write::Scope::_domains($raw) ) {
+        my ( $domain, $path ) = @$entry;
+        my $schemas = ref( $domain->{schemas} ) eq 'HASH' ? $domain->{schemas} : {};
+        for my $id ( sort keys %$schemas ) {
+            my $relation = $schemas->{$id};
+            next unless ref($relation) eq 'HASH' && JSON::PP::is_bool( $relation->{tenant_field} ) && !$relation->{tenant_field};
+            delete $relation->{tenant_field};
+            push @places, { at => [ @$path, 'schemas', $id ], table => $relation->{source_table} // $id };
+        }
+    }
+    return \@places;
+}
+
+sub _restore_shared_tables {
+    my ( $self, $contract ) = @_;
+    for my $place ( @{ $self->{shared_tables} // [] } ) {
+        my $relation = $contract;
+        $relation = ref($relation) eq 'HASH' ? $relation->{$_} : undef for @{ $place->{at} };
+        $relation->{tenant_field} = JSON::PP::false if ref($relation) eq 'HASH' && !exists $relation->{tenant_field};
+    }
+    return $contract;
+}
+
+# A write asks for them where a reference does not say whose rows it names.
+sub _shared_table_names { return [ map { $_->{table} } @{ $_[0]{shared_tables} // [] } ] }
+
 # The domain's own document: the schema 2 document of a schema 2 domain
 # (without a declared fingerprint; it is computed), else as_contract.
 sub as_document {
     my ($self) = @_;
-    return $self->as_contract unless $self->schema_version == 2;
+    return $self->_restore_shared_tables( $self->as_contract ) unless $self->schema_version == 2;
     require Selecto::Domain::SchemaV2;
     return Selecto::Domain::SchemaV2->copy( $self->{schema_v2_document} )
       if ref( $self->{schema_v2_document} ) eq 'HASH';
-    my $migrated = Selecto::Domain::SchemaV2->migrate( $self->as_contract );
+    my $migrated = Selecto::Domain::SchemaV2->migrate( $self->_restore_shared_tables( $self->as_contract ) );
     Selecto::Error->throw(
         'invalid_domain',
         'domain has no schema 2 document',
@@ -3544,6 +3667,21 @@ sub _portable_associations {
                 \@path, $schemas, $joins,
             ),
         };
+
+        # Code cannot describe a join table. The scope key of one names its tenant column.
+        my $through = $association->through;
+        if ( ref($through) eq 'HASH' && defined( $through->{through_scope_key} ) ) {
+            my %keys = map { ( $_ => 1 ) }
+              grep { defined && !ref } @{$through}{qw(through_scope_key owner_key related_key)};
+            $schemas->{ _portable_schema_name( @path, 'through' ) } = {
+                source_table => $through->{table},
+                primary_key  => [ sort keys %keys ],
+                fields       => [ sort keys %keys ],
+                columns      => { map { ( $_ => { type => 'string' } ) } keys %keys },
+                tenant_field => $through->{through_scope_key},
+                associations => {},
+            };
+        }
         $references{$name} = {
             queryable   => $schema_name,
             owner_key   => $association->owner_key,
@@ -3552,6 +3690,11 @@ sub _portable_associations {
             (
                 defined( $association->ownership )
                 ? ( ownership => $association->ownership )
+                : ()
+            ),
+            (
+                defined( $association->key_compare )
+                ? ( key_compare => $association->key_compare )
                 : ()
             ),
             (
@@ -5383,12 +5526,13 @@ sub _constant_predicates {
 sub _reject_unknown {
     my ( $value, $allowed, $location, $diagnostic_path ) = @_;
     my @unknown = sort grep { !$allowed->{$_} } keys %$value;
+    $diagnostic_path //=
+        $location eq 'domain'           ? []
+      : $location eq 'source'           ? ['source']
+      : $location =~ /\Aschema (\w+)\z/ ? [ 'schemas', $1 ]
+      :                                   undef;
     if ( @unknown && _collector() ) {
-        my $path = $diagnostic_path // (
-            $location eq 'domain'           ? []
-          : $location eq 'source'           ? ['source']
-          : $location =~ /\Aschema (\w+)\z/ ? [ 'schemas', $1 ]
-          :                                   _collector()->path // [] );
+        my $path = $diagnostic_path // _collector()->path // [];
         push @{ _collector()->errors },
           map { { code => 'unknown_domain_key', path => [ @$path, $_ ] } }
           @unknown;
@@ -5400,7 +5544,7 @@ sub _reject_unknown {
           . (
             ( grep { $_ eq 'hidden_fields' } @unknown ) ? $HIDDEN_FIELDS : ''
           ),
-        { keys => \@unknown }
+        { keys => \@unknown, ( $diagnostic_path ? ( path => [ @$diagnostic_path, $unknown[0] ] ) : () ) }
     ) if @unknown;
 }
 
@@ -5736,7 +5880,7 @@ sub _write_limit_scope {
       // ( $self->{write_limit_scope} // {} )->{scope};
 }
 
-# Refuses a write where the two spellings differ, or writes.scopes cannot be read.
+# Refuses a write where writes.scopes cannot be read, or stands beside writes.scope.
 sub _check_write_scopes {
     my ($self) = @_;
     Selecto::Write::Limits->refuse_two_scopes( $self->_writes_view );
@@ -6072,6 +6216,15 @@ sub new {
             { association => $args{name} } )
           if defined $why;
     }
+
+    # Whether the association owns rows is known where it is built into a domain.
+    Selecto::Error->throw(
+        'invalid_domain',
+        'key_compare of an association must be "same"',
+        { association => $args{name} }
+      )
+      if exists( $value->{key_compare} )
+      && ( ref( $value->{key_compare} ) || ( $value->{key_compare} // '' ) ne 'same' );
     my $target_primary_key;
     if ( defined $value->{target_primary_key} ) {
         my $key  = $value->{target_primary_key};
@@ -6144,8 +6297,11 @@ sub new {
         Selecto::Error->throw( 'invalid_domain',
             'association through must be an object' )
           unless ref($through) eq 'HASH';
+
+        # The check of a document names such a key itself.
         Selecto::Domain::_reject_unknown( $through, \%THROUGH,
-            "association $args{name} through" );
+            "association $args{name} through" )
+          unless Selecto::Domain::_collector();
         for my $key (qw(table owner_key related_key)) {
             Selecto::Domain::_required_key( $through, $key,
                 "association $args{name} through" );
@@ -6232,6 +6388,7 @@ sub new {
         ( defined($alias)         ? ( alias         => $alias )         : () ),
         ( defined($join_strategy) ? ( join_strategy => $join_strategy ) : () ),
         ( exists( $value->{ownership} ) ? ( ownership => 'composition' ) : () ),
+        ( exists( $value->{key_compare} ) ? ( key_compare => 'same' ) : () ),
         ( defined($conditions)    ? ( conditions    => $conditions )    : () ),
         (
             map {
@@ -6320,6 +6477,11 @@ sub fingerprint_value {
             : ()
         ),
         (
+            defined( $self->{key_compare} )
+            ? ( key_compare => $self->{key_compare} )
+            : ()
+        ),
+        (
             defined( $self->{target_primary_key} )
               && $self->{cardinality} eq 'many'
             ? ( target_primary_key => $self->target_primary_key )
@@ -6386,6 +6548,7 @@ sub alias              { return $_[0]->{alias}; }
 sub join_strategy      { return $_[0]->{join_strategy}; }
 sub cardinality        { return $_[0]->{cardinality}; }
 sub ownership          { return $_[0]->{ownership}; }
+sub key_compare        { return $_[0]->{key_compare}; }
 
 # The key as the domain gives it: a field, or a list of the fields of a
 # compound key.
@@ -6595,6 +6758,14 @@ is not schema 2, and C<hidden_fields> in the domain, its source or a schema (the
 key is C<redact_fields>), which always refuse. Other problems throw C<invalid_domain> with
 a message and details describing the first one found.
 
+An unsafe domain does not load, whatever the options, here and in L</new> and
+L</compose>. In C<docs/migration.md>, "Unsafe domains do not load" has an example of
+each code: C<shared_to_tenant>, C<foreign_key_tenant_scope_undeclared>,
+C<invalid_tenant_field>, C<invalid_relationship_ownership> and
+C<conflicting_write_scope>. C<docs/unsafe-domains.md> has those of a text key to owned
+rows, C<owner_key_compare_undeclared> and C<owner_key_types_differ>. The details have the C<path> of the first place and all
+of them in C<errors>.
+
 Both domain schema versions parse. Schema 2 (certification specification 3.0)
 declares tenancy once in a top-level C<tenant> (C<field>, C<write_field>,
 C<satisfied_by>, equality C<pins>), lists a relation's fields as its C<columns>
@@ -6638,6 +6809,9 @@ $schema_2_document}>.
   );
 
 Builds a domain directly. Associations may nest their own C<associations>.
+An association to a tenant's table names its column in C<target_tenant_field>. In a
+domain with a tenant, the table of a C<through> needs an association of its own that
+describes it so.
 C<components>, C<query_library>, C<co_domains>, C<detail_actions> and C<rules>
 are also accepted and validated as in the canonical form.
 
@@ -6764,9 +6938,9 @@ An engine's tenant (C<< scope => {tenant => 7} >>) is added to the predicate
 and replaces nothing.
 
 On a domain without a C<tenant_field>, the predicate is not known to name a
-tenant, whatever it says. A read that reaches a relation with a C<tenant_field>
-is then refused with C<missing_tenant_scope>, unless the engine has the tenant.
-Add L</with_tenant_field> when the predicate names it.
+tenant, whatever it says. Declare the field when the predicate names it, or add
+L</with_tenant_field>. A domain without the field that reaches a relation with one
+does not load.
 
 Every required predicate guards writes made through L<Selecto::Engine>
 (C<execute_write>, C<execute_batch>, the root of C<execute_graph>,
@@ -6860,7 +7034,9 @@ the contract, and says nothing about reads.
 
 Returns a copy that treats another root field as the tenant field. This is
 for role-dependent ownership where the trusted host picks the boundary per
-request. It never changes the shared domain.
+request. It never changes the shared domain. On a domain that declares no
+C<tenant_field>, the paths of the domain are checked with the column that is added,
+and the errors of L</parse> are thrown for unsafe ones.
 
 =head2 action_prerequisite_fields
 
@@ -7168,7 +7344,10 @@ Relationships from this relation; see L</Associations>.
 =item C<tenant_field>
 
 The column holding the tenant key. Declare it on every relation that stores
-tenant data.
+tenant data. On a joined relation, JSON false says that all tenants share the table.
+Queries treat it as a relation without the key, and the check no longer lists it.
+C<as_document> and C<contract_json> keep the false; C<contract>, C<contract_view> and
+C<as_contract> leave the key out.
 
 =item C<redact_fields>
 
@@ -7709,8 +7888,8 @@ target has a compound key.
 C<invalid_domain> for malformed or inconsistent domains; C<unknown_domain_key>
 for unknown keys in strict mode; C<unknown_field>,
 C<unknown_association> and C<invalid_field> from path resolution;
-C<invalid_domain_overlay> from composition. All are L<Selecto::Error>
-objects.
+C<invalid_domain_overlay> from composition; for unsafe domains the codes under
+L</parse>. All are L<Selecto::Error> objects.
 
 =head1 SEE ALSO
 

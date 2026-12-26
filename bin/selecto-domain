@@ -102,6 +102,7 @@ for my $path (@args) {
     if ( $format eq 'text' ) {
         print printable($label), ': ', $result->{valid} ? 'valid' : 'invalid',
           "\n";
+        print "NOTE $_\n" for @{ $result->{notes} // [] };
         for my $kind (qw(errors warnings)) {
             for my $finding ( @{ $result->{$kind} } ) {
                 print uc( $finding->{severity} ), ' ',

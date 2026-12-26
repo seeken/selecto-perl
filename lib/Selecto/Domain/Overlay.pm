@@ -34,8 +34,7 @@ sub compose {
 
     # A schema 2 base composes as its schema 2 document and stays schema 2.
     my $schema_2 = $base_domain->schema_version == 2;
-    my $contract =
-      $schema_2 ? $base_domain->as_document : $base_domain->as_contract;
+    my $contract = $base_domain->as_document;
     _validate_section_shapes( $contract, undef );
     my @warnings;
 

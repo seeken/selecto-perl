@@ -9,6 +9,8 @@ use Selecto;
 use Selecto::API::EngineHandler ();
 use Selecto::Engine ();
 use Selecto::Expression ();
+use lib 't/lib';
+use RefusedOnLoad ();
 
 # A public write on a table that all tenants share cannot ask about the rows of a
 # relation that has a tenant: neither its own filter nor a condition of the
@@ -59,7 +61,8 @@ my %reaching = (
     'a field of the relation'  => {field => 'orders.total', op => 'gt', value => 100},
     'an exists of it'          => {op => 'exists', association => 'orders'},
 );
-my $plain = Selecto::Domain->parse(raw());
+# Such a domain does not load. The write settings hold without that refusal too.
+my $plain = RefusedOnLoad::parse(shared_to_tenant => raw());
 for my $label (sort keys %reaching) {
     for my $scope ([], [scope => {tenant => 7}]) {
         isnt code_of($plain, [$reaching{$label}], @$scope), 'ok', "$label is refused as a filter" . (@$scope ? ', with a tenant too' : '');

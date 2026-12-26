@@ -76,17 +76,4 @@ for my $run (map { my $backend = $_; map { [$backend, $_] } $cases, $further } @
     }
 }
 
-# The query handler adds the default of a picker group.
-subtest 'a withheld default' => sub {
-    my %document = %{$cases->{domains}[0]{domain}};
-    $document{query_library} = {%{$document{query_library}}, segment_picker_groups => {kind => {label => 'Kind',
-        default => 'dear', choices => [map { +{segment => $_, label => $_} } qw(named dear)]}}};
-    my $dbh    = $backends[0][1]->();
-    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(\%document),
-        adapter => Selecto->adapter(sqlite => (dbh => $dbh)), scope => {tenant => 7});
-    my $response = $explorer->request($engine, {method => 'POST', path => '/x/explorer-query', content_type => 'application/json',
-        body => {format => 'selecto.explorer-query', format_version => 1, query => {select => ['id']}}});
-    is $response->{status}, 403, 'is refused';
-};
-
 done_testing;

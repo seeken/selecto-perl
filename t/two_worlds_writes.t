@@ -90,7 +90,7 @@ sub contract {
         joins  => { map { ( $_ => { type => 'left' } ) } qw(product buyer lines) },
         writes => writes( 'orders', relationships => { lines => {
             writable => $T, enabled => $T, cardinality => 'many', parent_key => 'id', child_key => 'order_id', allowed_ops => [qw(insert update delete)], max_items => 5, identity_fields => ['id'], domain => $lines,
-            ( $o{plain} ? ( ownership => 'join' ) : ( ownership => 'owned', strategy => 'sync', delete_missing => $T ) ),
+            ownership => 'owned', ( $o{plain} ? () : ( strategy => 'sync', delete_missing => $T ) ),
         } } ),
         actions => {
             close => { type => 'transition', scope => 'row', transition => { field => 'kind', from => 'open', to => 'closed' }, execution => { kind => 'updato', operation => 'update', set => { kind => 'closed' } } },

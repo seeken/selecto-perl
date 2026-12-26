@@ -41,6 +41,7 @@ sub document {
         source         => relation(
             'rr_people',
             { id => 'integer', name => 'string', tenant_id => 'integer' },
+            tenant_field => 'tenant_id',
             associations => {
                 orders => {
                     queryable   => 'order',
@@ -77,6 +78,7 @@ sub document {
             person => relation(
                 'rr_people',
                 { id => 'integer', name => 'string', tenant_id => 'integer' },
+                tenant_field => 'tenant_id',
                 associations => {
                     orders => {
                         queryable   => 'order',
@@ -111,7 +113,7 @@ $dbh->do( ( $backend eq 'postgresql' ? 'CREATE TEMP TABLE' : 'CREATE TABLE' )
 $dbh->do(
     "INSERT INTO rr_people VALUES (1,'Ada',1),(2,'Grace',2),(3,'Empty',1)");
 $dbh->do(
-"INSERT INTO rr_orders VALUES (101,1,12.5,'open',1),(102,1,7.5,'closed',1),(103,2,20,'open',2),(104,1,100,'closed',2)"
+"INSERT INTO rr_orders VALUES (101,1,12.5,'open',1),(102,1,7.5,'closed',1),(103,2,20,'open',2),(104,1,100,'closed',1)"
 );
 
 sub engine {
@@ -244,7 +246,7 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
 subtest 'public dotted fields cannot traverse withheld hops' => sub {
     my $doc = document();
     $doc->{schemas}{person}{redact_fields} = [qw(id name tenant_id)];
-    my $eng     = engine($doc);
+    my $eng     = engine( $doc, scope => { tenant => 1 } );
     my $handler = Selecto::API::EngineHandler->new( engine => $eng );
     for my $ast (
         [ 'exists', 'orders.person.orders', [ 'gt', 'total', 50 ] ],
@@ -460,10 +462,10 @@ subtest 'other compilation contexts keep independent bases' => sub {
         initial_state => { view => 'list', filters => {} }
     );
 
-    # People are shared by all tenants and order 104, the large one, is tenant
-    # 2's: a public surface reads it for that tenant alone.
+    # Order 104, the large one, is tenant 1's: a public surface reads it for that
+    # tenant alone.
     is_deeply(
-        $page->run( $eng->with_scope( tenant => 2 ), {} )->{rows},
+        $page->run( $eng->with_scope( tenant => 1 ), {} )->{rows},
         [ [ 1, 'Ada' ] ],
         'canned-page dataset retains its root'
     );
@@ -480,7 +482,7 @@ subtest 'other compilation contexts keep independent bases' => sub {
         $doc->{source}{fts5_index} =
           { table => 'rr_people_search', key => 'id' };
     }
-    $eng = engine( $doc, scope => { tenant => 2 } );
+    $eng = engine( $doc, scope => { tenant => 1 } );
     my $source = document();
     $source->{co_domains} = {
         people => {
@@ -533,8 +535,15 @@ subtest 'aggregate admission validates relationship-only EXISTS' => sub {
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
           ->{rows},
-        [ [ 1, 1 ], [ 2, undef ], [ 3, undef ] ],
-        'to-many paths stay inside the aggregate condition EXISTS, and in the tenant of the counted order'
+        [ [ 1, 3 ], [ 2, undef ], [ 3, undef ] ],
+        'to-many paths stay inside the aggregate condition EXISTS'
+    );
+    $dbh->do('UPDATE rr_orders SET tenant_id = 2 WHERE id = 104');
+    is_deeply(
+        $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
+          ->{rows},
+        [ [ 1, undef ], [ 2, undef ], [ 3, undef ] ],
+        'and in the tenant of the person and of the counted order'
     );
 
 };

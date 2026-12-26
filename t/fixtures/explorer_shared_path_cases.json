@@ -1,5 +1,5 @@
 {
- "about": "Fields further away together with the rule that nothing leads from a table that all tenants share to a tenant's table. A tenant's order leads to its customer's region and to a product's maker and region, but not to the product's supplier, whose table is a tenant's. Tenants 7 and 8 both have orders of product 1 and customers in region 1. open says whether the domain is also asked without a tenant, with the same answers; the others are also asked with a host's limit to tenant 7 instead of a tenant, with the same answers. Rows are in any order. Servers in other languages run the same cases.",
+ "about": "Fields further away together with the rule that nothing leads from a table that all tenants share to a tenant's table. A tenant's order leads to its customer's region and to a product's maker and region. A domain in which the product led to its supplier, whose table is a tenant's, does not load, so its fields are not found. Tenants 7 and 8 both have orders of product 1 and customers in region 1. open says whether the domain is also asked without a tenant, with the same answers; the others are also asked with a host's limit to tenant 7 instead of a tenant, with the same answers. Rows are in any order. Servers in other languages run the same cases.",
  "tables": {
   "sp_orders": "id INTEGER PRIMARY KEY, tenant_id INTEGER, product_id INTEGER, customer_id INTEGER, total INTEGER",
   "sp_customers": "id INTEGER PRIMARY KEY, tenant_id INTEGER, region_id INTEGER, name VARCHAR(40)",
@@ -15,18 +15,154 @@
   "sp_slips": "id INTEGER PRIMARY KEY, order_id INTEGER, customer_id INTEGER, text VARCHAR(40)"
  },
  "rows": {
-  "sp_orders": [[1, 7, 1, 1, 10], [2, 7, 2, 1, 20], [3, 8, 1, 2, 8000]],
-  "sp_customers": [[1, 7, 1, "Ann"], [2, 8, 1, "secret"]],
-  "sp_regions": [[1, 2, "North"], [2, 1, "South"]],
-  "sp_offices": [[1, 7, "Ours"], [2, 8, "secret"]],
-  "sp_products": [[1, 1, 2, "pen"], [2, 1, 1, "ink"]],
-  "sp_makers": [[1, 2, 2, "Acme"]],
-  "sp_suppliers": [[1, 7, 1, "Mine"], [2, 8, 1, "secret"]],
-  "sp_clubs": [[1, "Chess"], [2, "Rowing"]],
-  "sp_members": [[1, 1, 1], [2, 2, 2]],
-  "sp_visits": [[1, 8, 1, 2]],
-  "sp_links": [[1, 1, 2]],
-  "sp_slips": [[1, 1, 1, "signed"], [2, 3, 2, "secret"]]
+  "sp_orders": [
+   [
+    1,
+    7,
+    1,
+    1,
+    10
+   ],
+   [
+    2,
+    7,
+    2,
+    1,
+    20
+   ],
+   [
+    3,
+    8,
+    1,
+    2,
+    8000
+   ]
+  ],
+  "sp_customers": [
+   [
+    1,
+    7,
+    1,
+    "Ann"
+   ],
+   [
+    2,
+    8,
+    1,
+    "secret"
+   ]
+  ],
+  "sp_regions": [
+   [
+    1,
+    2,
+    "North"
+   ],
+   [
+    2,
+    1,
+    "South"
+   ]
+  ],
+  "sp_offices": [
+   [
+    1,
+    7,
+    "Ours"
+   ],
+   [
+    2,
+    8,
+    "secret"
+   ]
+  ],
+  "sp_products": [
+   [
+    1,
+    1,
+    2,
+    "pen"
+   ],
+   [
+    2,
+    1,
+    1,
+    "ink"
+   ]
+  ],
+  "sp_makers": [
+   [
+    1,
+    2,
+    2,
+    "Acme"
+   ]
+  ],
+  "sp_suppliers": [
+   [
+    1,
+    7,
+    1,
+    "Mine"
+   ],
+   [
+    2,
+    8,
+    1,
+    "secret"
+   ]
+  ],
+  "sp_clubs": [
+   [
+    1,
+    "Chess"
+   ],
+   [
+    2,
+    "Rowing"
+   ]
+  ],
+  "sp_members": [
+   [
+    1,
+    1,
+    1
+   ],
+   [
+    2,
+    2,
+    2
+   ]
+  ],
+  "sp_visits": [
+   [
+    1,
+    8,
+    1,
+    2
+   ]
+  ],
+  "sp_links": [
+   [
+    1,
+    1,
+    2
+   ]
+  ],
+  "sp_slips": [
+   [
+    1,
+    1,
+    1,
+    "signed"
+   ],
+   [
+    2,
+    3,
+    2,
+    "secret"
+   ]
+  ]
  },
  "domains": [
   {
@@ -40,18 +176,51 @@
     "source": {
      "source_table": "sp_orders",
      "primary_key": "id",
-     "fields": ["id", "tenant_id", "product_id", "customer_id", "total"],
+     "fields": [
+      "id",
+      "tenant_id",
+      "product_id",
+      "customer_id",
+      "total"
+     ],
      "columns": {
-      "id": {"type": "integer", "nullable": false},
-      "tenant_id": {"type": "integer"},
-      "product_id": {"type": "integer"},
-      "customer_id": {"type": "integer"},
-      "total": {"type": "integer"}
+      "id": {
+       "type": "integer",
+       "nullable": false
+      },
+      "tenant_id": {
+       "type": "integer"
+      },
+      "product_id": {
+       "type": "integer"
+      },
+      "customer_id": {
+       "type": "integer"
+      },
+      "total": {
+       "type": "integer"
+      }
      },
      "associations": {
-      "customer": {"queryable": "customers", "owner_key": "customer_id", "related_key": "id", "cardinality": "one"},
-      "product": {"queryable": "products", "owner_key": "product_id", "related_key": "id", "cardinality": "one"},
-      "slip": {"queryable": "slips", "owner_key": "id", "related_key": "order_id", "cardinality": "one", "ownership": "owned"}
+      "customer": {
+       "queryable": "customers",
+       "owner_key": "customer_id",
+       "related_key": "id",
+       "cardinality": "one"
+      },
+      "product": {
+       "queryable": "products",
+       "owner_key": "product_id",
+       "related_key": "id",
+       "cardinality": "one"
+      },
+      "slip": {
+       "queryable": "slips",
+       "owner_key": "id",
+       "related_key": "order_id",
+       "cardinality": "one",
+       "ownership": "owned"
+      }
      },
      "tenant_field": "tenant_id"
     },
@@ -59,26 +228,66 @@
      "clubs": {
       "source_table": "sp_clubs",
       "primary_key": "id",
-      "fields": ["id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "name": {"type": "string"}},
+      "fields": [
+       "id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "name": {
+        "type": "string"
+       }
+      },
       "associations": {}
      },
      "members": {
       "source_table": "sp_members",
       "primary_key": "id",
-      "fields": ["id", "customer_id", "club_id"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "customer_id": {"type": "integer"}, "club_id": {"type": "integer"}},
+      "fields": [
+       "id",
+       "customer_id",
+       "club_id"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "customer_id": {
+        "type": "integer"
+       },
+       "club_id": {
+        "type": "integer"
+       }
+      },
       "associations": {}
      },
      "visits": {
       "source_table": "sp_visits",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "region_id", "club_id"],
+      "fields": [
+       "id",
+       "tenant_id",
+       "region_id",
+       "club_id"
+      ],
       "columns": {
-       "id": {"type": "integer", "nullable": false},
-       "tenant_id": {"type": "integer"},
-       "region_id": {"type": "integer"},
-       "club_id": {"type": "integer"}
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "region_id": {
+        "type": "integer"
+       },
+       "club_id": {
+        "type": "integer"
+       }
       },
       "associations": {},
       "tenant_field": "tenant_id"
@@ -86,23 +295,44 @@
      "customers": {
       "source_table": "sp_customers",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "region_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "region_id": {"type": "integer"}, "name": {"type": "string"}},
+      "fields": [
+       "id",
+       "tenant_id",
+       "region_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "region_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
       "associations": {
-       "region": {"queryable": "regions", "owner_key": "region_id", "related_key": "id", "cardinality": "one"},
+       "region": {
+        "queryable": "regions",
+        "owner_key": "region_id",
+        "related_key": "id",
+        "cardinality": "one"
+       },
        "club": {
         "queryable": "clubs",
         "owner_key": "id",
         "related_key": "id",
         "cardinality": "one",
-        "through": {"table": "sp_members", "owner_key": "customer_id", "related_key": "club_id"}
-       },
-       "mentor": {
-        "queryable": "offices",
-        "owner_key": "id",
-        "related_key": "id",
-        "cardinality": "one",
-        "through": {"table": "sp_members", "owner_key": "customer_id", "related_key": "club_id"}
+        "through": {
+         "table": "sp_members",
+         "owner_key": "customer_id",
+         "related_key": "club_id"
+        }
        }
       },
       "tenant_field": "tenant_id"
@@ -110,68 +340,171 @@
      "regions": {
       "source_table": "sp_regions",
       "primary_key": "id",
-      "fields": ["id", "office_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "office_id": {"type": "integer"}, "name": {"type": "string"}},
-      "associations": {
-       "office": {"queryable": "offices", "owner_key": "office_id", "related_key": "id", "cardinality": "one"},
-       "visited": {
-        "queryable": "clubs",
-        "owner_key": "id",
-        "related_key": "id",
-        "cardinality": "one",
-        "through": {"table": "sp_visits", "owner_key": "region_id", "related_key": "club_id"}
+      "fields": [
+       "id",
+       "office_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
        },
-       "unknown": {
-        "queryable": "clubs",
-        "owner_key": "id",
-        "related_key": "id",
-        "cardinality": "one",
-        "through": {"table": "sp_links", "owner_key": "region_id", "related_key": "club_id"}
+       "office_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
        }
-      }
+      },
+      "associations": {}
      },
      "offices": {
       "source_table": "sp_offices",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}},
+      "fields": [
+       "id",
+       "tenant_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
       "associations": {},
       "tenant_field": "tenant_id"
      },
      "makers": {
       "source_table": "sp_makers",
       "primary_key": "id",
-      "fields": ["id", "region_id", "agent_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "region_id": {"type": "integer"}, "agent_id": {"type": "integer"}, "name": {"type": "string"}},
+      "fields": [
+       "id",
+       "region_id",
+       "agent_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "region_id": {
+        "type": "integer"
+       },
+       "agent_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
       "associations": {
-       "region": {"queryable": "regions", "owner_key": "region_id", "related_key": "id", "cardinality": "one"},
-       "agent": {"queryable": "suppliers", "owner_key": "agent_id", "related_key": "id", "cardinality": "one"}
+       "region": {
+        "queryable": "regions",
+        "owner_key": "region_id",
+        "related_key": "id",
+        "cardinality": "one"
+       }
       }
      },
      "suppliers": {
       "source_table": "sp_suppliers",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "region_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "region_id": {"type": "integer"}, "name": {"type": "string"}},
-      "associations": {"region": {"queryable": "regions", "owner_key": "region_id", "related_key": "id", "cardinality": "one"}},
+      "fields": [
+       "id",
+       "tenant_id",
+       "region_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "region_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "associations": {
+       "region": {
+        "queryable": "regions",
+        "owner_key": "region_id",
+        "related_key": "id",
+        "cardinality": "one"
+       }
+      },
       "tenant_field": "tenant_id"
      },
      "slips": {
       "source_table": "sp_slips",
       "primary_key": "id",
-      "fields": ["id", "order_id", "customer_id", "text"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "order_id": {"type": "integer"}, "customer_id": {"type": "integer"}, "text": {"type": "string"}},
-      "associations": {"signer": {"queryable": "customers", "owner_key": "customer_id", "related_key": "id", "cardinality": "one"}}
+      "fields": [
+       "id",
+       "order_id",
+       "customer_id",
+       "text"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "order_id": {
+        "type": "integer"
+       },
+       "customer_id": {
+        "type": "integer"
+       },
+       "text": {
+        "type": "string"
+       }
+      },
+      "associations": {
+       "signer": {
+        "queryable": "customers",
+        "owner_key": "customer_id",
+        "related_key": "id",
+        "cardinality": "one"
+       }
+      }
      },
      "sales": {
       "source_table": "sp_orders",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "product_id", "customer_id"],
+      "fields": [
+       "id",
+       "tenant_id",
+       "product_id",
+       "customer_id"
+      ],
       "columns": {
-       "id": {"type": "integer", "nullable": false},
-       "tenant_id": {"type": "integer"},
-       "product_id": {"type": "integer"},
-       "customer_id": {"type": "integer"}
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "product_id": {
+        "type": "integer"
+       },
+       "customer_id": {
+        "type": "integer"
+       }
       },
       "associations": {},
       "tenant_field": "tenant_id"
@@ -179,26 +512,34 @@
      "products": {
       "source_table": "sp_products",
       "primary_key": "id",
-      "fields": ["id", "maker_id", "supplier_id", "name", "sold", "supplied"],
+      "fields": [
+       "id",
+       "maker_id",
+       "supplier_id",
+       "name"
+      ],
       "columns": {
-       "id": {"type": "integer", "nullable": false},
-       "maker_id": {"type": "integer"},
-       "supplier_id": {"type": "integer"},
-       "name": {"type": "string"},
-       "sold": {"type": "integer", "computed": {"kind": "association_aggregate", "association": "sales", "function": "count", "field": "id"}},
-       "supplied": {"type": "boolean", "computed": {"kind": "predicate", "expression": ["exists", "supplier"]}}
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "maker_id": {
+        "type": "integer"
+       },
+       "supplier_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
       },
       "associations": {
-       "maker": {"queryable": "makers", "owner_key": "maker_id", "related_key": "id", "cardinality": "one"},
-       "supplier": {"queryable": "suppliers", "owner_key": "supplier_id", "related_key": "id", "cardinality": "one"},
-       "buyers": {
-        "queryable": "customers",
-        "owner_key": "id",
+       "maker": {
+        "queryable": "makers",
+        "owner_key": "maker_id",
         "related_key": "id",
-        "cardinality": "many",
-        "through": {"table": "sp_orders", "owner_key": "product_id", "related_key": "customer_id"}
-       },
-       "sales": {"queryable": "sales", "owner_key": "id", "related_key": "product_id", "cardinality": "many"}
+        "cardinality": "one"
+       }
       }
      }
     },
@@ -206,9 +547,12 @@
      "customer": {
       "type": "left",
       "joins": {
-       "region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}},
-       "club": {"type": "left"},
-       "mentor": {"type": "left"}
+       "region": {
+        "type": "left"
+       },
+       "club": {
+        "type": "left"
+       }
       }
      },
      "product": {
@@ -217,23 +561,11 @@
        "maker": {
         "type": "left",
         "joins": {
-         "region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}},
-         "agent": {"type": "left", "joins": {"region": {"type": "left"}}}
+         "region": {
+          "type": "left"
+         }
         }
-       },
-       "supplier": {
-        "type": "left",
-        "joins": {"region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}}}
-       },
-       "buyers": {
-        "type": "left",
-        "joins": {
-         "region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}},
-         "club": {"type": "left"},
-         "mentor": {"type": "left"}
-        }
-       },
-       "sales": {"type": "left"}
+       }
       }
      },
      "slip": {
@@ -242,24 +574,38 @@
        "signer": {
         "type": "left",
         "joins": {
-         "region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}},
-         "club": {"type": "left"},
-         "mentor": {"type": "left"}
+         "region": {
+          "type": "left"
+         },
+         "club": {
+          "type": "left"
+         }
         }
        }
       }
      }
     },
-    "path_aliases": {"area": "customer.region", "vendor": "product.supplier"},
-    "retarget": {"targets": {"product": {}, "customer.region": {}, "product.supplier": {}, "customer.region.office": {}}},
+    "path_aliases": {
+     "area": "customer.region"
+    },
+    "retarget": {
+     "targets": {
+      "product": {},
+      "customer.region": {}
+     }
+    },
     "query_library": {
      "segments": {
-      "north": {"filters": [["eq", "customer.region.name", "North"]]},
-      "supplied": {"filters": [["eq", "product.supplier.name", "Mine"]]},
-      "agented": {"filters": [["exists", "product.maker.agent"]]},
-      "sold": {"filters": [["gt", "product.sold", 0]]}
-     },
-     "segment_picker_groups": {"kind": {"label": "Kind", "choices": [{"segment": "north", "label": "north"}, {"segment": "supplied", "label": "supplied"}]}}
+      "north": {
+       "filters": [
+        [
+         "eq",
+         "customer.region.name",
+         "North"
+        ]
+       ]
+      }
+     }
     }
    },
    "listed": [
@@ -302,85 +648,471 @@
     "tenant_id",
     "total"
    ],
-   "retargets": ["customer.region", "product"],
-   "segments": ["north"],
-   "choices": ["north"],
+   "retargets": [
+    "customer.region",
+    "product"
+   ],
+   "segments": [
+    "north"
+   ],
+   "choices": [
+    "north"
+   ],
    "cases": [
-    {"query": {"select": ["id", "customer.region.name"]}, "rows": [[1, "North"], [2, "North"]]},
-    {"query": {"select": ["id", "product.maker.region.name"]}, "rows": [[1, "South"], [2, "South"]]},
-    {"query": {"select": ["id", "area.name"]}, "rows": [[1, "North"], [2, "North"]]},
-    {"query": {"select": ["id", "customer.club.name"]}, "rows": [[1, "Chess"], [2, "Chess"]]},
-    {"query": {"select": ["id", "slip.signer.name"]}, "rows": [[1, "Ann"], [2, null]]},
     {
      "query": {
-      "select": ["customer.region.name", {"aggregate": "count", "alias": "n"}],
-      "group_by": ["customer.region.name"],
-      "filters": [{"field": "product.maker.region.name", "op": "eq", "value": "South"}]
+      "select": [
+       "id",
+       "customer.region.name"
+      ]
      },
-     "rows": [["North", 2]]
+     "rows": [
+      [
+       1,
+       "North"
+      ],
+      [
+       2,
+       "North"
+      ]
+     ]
     },
-    {"query": {"select": ["id"], "segments": ["north"]}, "rows": [[1], [2]]},
+    {
+     "query": {
+      "select": [
+       "id",
+       "product.maker.region.name"
+      ]
+     },
+     "rows": [
+      [
+       1,
+       "South"
+      ],
+      [
+       2,
+       "South"
+      ]
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "area.name"
+      ]
+     },
+     "rows": [
+      [
+       1,
+       "North"
+      ],
+      [
+       2,
+       "North"
+      ]
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "customer.club.name"
+      ]
+     },
+     "rows": [
+      [
+       1,
+       "Chess"
+      ],
+      [
+       2,
+       "Chess"
+      ]
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "slip.signer.name"
+      ]
+     },
+     "rows": [
+      [
+       1,
+       "Ann"
+      ],
+      [
+       2,
+       null
+      ]
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "customer.region.name",
+       {
+        "aggregate": "count",
+        "alias": "n"
+       }
+      ],
+      "group_by": [
+       "customer.region.name"
+      ],
+      "filters": [
+       {
+        "field": "product.maker.region.name",
+        "op": "eq",
+        "value": "South"
+       }
+      ]
+     },
+     "rows": [
+      [
+       "North",
+       2
+      ]
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id"
+      ],
+      "segments": [
+       "north"
+      ]
+     },
+     "rows": [
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ]
+    },
     {
      "query": {
       "retarget": "product",
-      "select": ["product.name", "product.maker.region.name", {"aggregate": "count", "alias": "n"}],
-      "group_by": ["product.name", "product.maker.region.name"]
+      "select": [
+       "product.name",
+       "product.maker.region.name",
+       {
+        "aggregate": "count",
+        "alias": "n"
+       }
+      ],
+      "group_by": [
+       "product.name",
+       "product.maker.region.name"
+      ]
      },
-     "rows": [["pen", "South", 1], ["ink", "South", 1]]
-    },
-    {
-     "query": {"retarget": "customer.region", "select": ["customer.region.name", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.name"]},
-     "rows": [["North", 1]]
-    },
-    {"query": {"select": ["id", "product.supplier.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "vendor.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "product.supplier.region.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "product.maker.agent.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "customer.region.office.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "slip.signer.region.office.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "customer.mentor.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "customer.region.visited.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "customer.region.unknown.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", ["product.buyers.name"]]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "product.sold"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "product.supplied"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id"], "filters": [{"field": "product.supplier.name", "op": "eq", "value": "Mine"}]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id"], "order_by": [{"field": "product.supplier.name"}]}, "refused": [422, "invalid_field"]},
-    {
-     "query": {"select": ["product.supplier.name", {"aggregate": "count", "alias": "n"}], "group_by": ["product.supplier.name"]},
-     "refused": [422, "invalid_field"]
-    },
-    {"query": {"select": [{"aggregate": "max", "field": "product.supplier.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id"], "segments": ["supplied"]}, "refused": [403, "hidden_field"]},
-    {"query": {"select": ["id"], "segments": ["agented"]}, "refused": [403, "hidden_field"]},
-    {"query": {"select": ["id"], "segments": ["sold"]}, "refused": [403, "hidden_field"]},
-    {
-     "query": {"retarget": "product", "select": ["product.supplier.name", {"aggregate": "count", "alias": "n"}], "group_by": ["product.supplier.name"]},
-     "refused": [422, "invalid_field"]
-    },
-    {
-     "query": {"retarget": "product", "select": ["product.maker.agent.name", {"aggregate": "count", "alias": "n"}], "group_by": ["product.maker.agent.name"]},
-     "refused": [422, "invalid_field"]
-    },
-    {
-     "query": {"retarget": "product", "select": ["product.sold", {"aggregate": "count", "alias": "n"}], "group_by": ["product.sold"]},
-     "refused": [422, "invalid_field"]
+     "rows": [
+      [
+       "pen",
+       "South",
+       1
+      ],
+      [
+       "ink",
+       "South",
+       1
+      ]
+     ]
     },
     {
      "query": {
-      "retarget": "product.supplier",
-      "select": ["product.supplier.name", {"aggregate": "count", "alias": "n"}],
-      "group_by": ["product.supplier.name"]
+      "retarget": "customer.region",
+      "select": [
+       "customer.region.name",
+       {
+        "aggregate": "count",
+        "alias": "n"
+       }
+      ],
+      "group_by": [
+       "customer.region.name"
+      ]
      },
-     "refused": [403, "operation_forbidden"]
+     "rows": [
+      [
+       "North",
+       1
+      ]
+     ]
     },
     {
      "query": {
-      "retarget": "customer.region.office",
-      "select": ["customer.region.office.name", {"aggregate": "count", "alias": "n"}],
-      "group_by": ["customer.region.office.name"]
+      "select": [
+       "id",
+       "product.supplier.name"
+      ]
      },
-     "refused": [403, "operation_forbidden"]
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "vendor.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "product.supplier.region.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "product.maker.agent.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "customer.region.office.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "slip.signer.region.office.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "customer.mentor.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "customer.region.visited.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "customer.region.unknown.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       [
+        "product.buyers.name"
+       ]
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "product.sold"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "product.supplied"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id"
+      ],
+      "filters": [
+       {
+        "field": "product.supplier.name",
+        "op": "eq",
+        "value": "Mine"
+       }
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id"
+      ],
+      "order_by": [
+       {
+        "field": "product.supplier.name"
+       }
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "product.supplier.name",
+       {
+        "aggregate": "count",
+        "alias": "n"
+       }
+      ],
+      "group_by": [
+       "product.supplier.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       {
+        "aggregate": "max",
+        "field": "product.supplier.name",
+        "alias": "n"
+       }
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "retarget": "product",
+      "select": [
+       "product.supplier.name",
+       {
+        "aggregate": "count",
+        "alias": "n"
+       }
+      ],
+      "group_by": [
+       "product.supplier.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "retarget": "product",
+      "select": [
+       "product.maker.agent.name",
+       {
+        "aggregate": "count",
+        "alias": "n"
+       }
+      ],
+      "group_by": [
+       "product.maker.agent.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "retarget": "product",
+      "select": [
+       "product.sold",
+       {
+        "aggregate": "count",
+        "alias": "n"
+       }
+      ],
+      "group_by": [
+       "product.sold"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
     }
    ]
   },
@@ -395,52 +1127,100 @@
     "source": {
      "source_table": "sp_products",
      "primary_key": "id",
-     "fields": ["id", "maker_id", "supplier_id", "name", "sold", "supplied"],
+     "fields": [
+      "id",
+      "maker_id",
+      "supplier_id",
+      "name"
+     ],
      "columns": {
-      "id": {"type": "integer", "nullable": false},
-      "maker_id": {"type": "integer"},
-      "supplier_id": {"type": "integer"},
-      "name": {"type": "string"},
-      "sold": {"type": "integer", "computed": {"kind": "association_aggregate", "association": "sales", "function": "count", "field": "id"}},
-      "supplied": {"type": "boolean", "computed": {"kind": "predicate", "expression": ["exists", "supplier"]}}
+      "id": {
+       "type": "integer",
+       "nullable": false
+      },
+      "maker_id": {
+       "type": "integer"
+      },
+      "supplier_id": {
+       "type": "integer"
+      },
+      "name": {
+       "type": "string"
+      }
      },
      "associations": {
-      "maker": {"queryable": "makers", "owner_key": "maker_id", "related_key": "id", "cardinality": "one"},
-      "supplier": {"queryable": "suppliers", "owner_key": "supplier_id", "related_key": "id", "cardinality": "one"},
-      "buyers": {
-       "queryable": "customers",
-       "owner_key": "id",
+      "maker": {
+       "queryable": "makers",
+       "owner_key": "maker_id",
        "related_key": "id",
-       "cardinality": "many",
-       "through": {"table": "sp_orders", "owner_key": "product_id", "related_key": "customer_id"}
-      },
-      "sales": {"queryable": "sales", "owner_key": "id", "related_key": "product_id", "cardinality": "many"}
+       "cardinality": "one"
+      }
      }
     },
     "schemas": {
      "clubs": {
       "source_table": "sp_clubs",
       "primary_key": "id",
-      "fields": ["id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "name": {"type": "string"}},
+      "fields": [
+       "id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "name": {
+        "type": "string"
+       }
+      },
       "associations": {}
      },
      "members": {
       "source_table": "sp_members",
       "primary_key": "id",
-      "fields": ["id", "customer_id", "club_id"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "customer_id": {"type": "integer"}, "club_id": {"type": "integer"}},
+      "fields": [
+       "id",
+       "customer_id",
+       "club_id"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "customer_id": {
+        "type": "integer"
+       },
+       "club_id": {
+        "type": "integer"
+       }
+      },
       "associations": {}
      },
      "visits": {
       "source_table": "sp_visits",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "region_id", "club_id"],
+      "fields": [
+       "id",
+       "tenant_id",
+       "region_id",
+       "club_id"
+      ],
       "columns": {
-       "id": {"type": "integer", "nullable": false},
-       "tenant_id": {"type": "integer"},
-       "region_id": {"type": "integer"},
-       "club_id": {"type": "integer"}
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "region_id": {
+        "type": "integer"
+       },
+       "club_id": {
+        "type": "integer"
+       }
       },
       "associations": {},
       "tenant_field": "tenant_id"
@@ -448,23 +1228,44 @@
      "customers": {
       "source_table": "sp_customers",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "region_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "region_id": {"type": "integer"}, "name": {"type": "string"}},
+      "fields": [
+       "id",
+       "tenant_id",
+       "region_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "region_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
       "associations": {
-       "region": {"queryable": "regions", "owner_key": "region_id", "related_key": "id", "cardinality": "one"},
+       "region": {
+        "queryable": "regions",
+        "owner_key": "region_id",
+        "related_key": "id",
+        "cardinality": "one"
+       },
        "club": {
         "queryable": "clubs",
         "owner_key": "id",
         "related_key": "id",
         "cardinality": "one",
-        "through": {"table": "sp_members", "owner_key": "customer_id", "related_key": "club_id"}
-       },
-       "mentor": {
-        "queryable": "offices",
-        "owner_key": "id",
-        "related_key": "id",
-        "cardinality": "one",
-        "through": {"table": "sp_members", "owner_key": "customer_id", "related_key": "club_id"}
+        "through": {
+         "table": "sp_members",
+         "owner_key": "customer_id",
+         "related_key": "club_id"
+        }
        }
       },
       "tenant_field": "tenant_id"
@@ -472,68 +1273,171 @@
      "regions": {
       "source_table": "sp_regions",
       "primary_key": "id",
-      "fields": ["id", "office_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "office_id": {"type": "integer"}, "name": {"type": "string"}},
-      "associations": {
-       "office": {"queryable": "offices", "owner_key": "office_id", "related_key": "id", "cardinality": "one"},
-       "visited": {
-        "queryable": "clubs",
-        "owner_key": "id",
-        "related_key": "id",
-        "cardinality": "one",
-        "through": {"table": "sp_visits", "owner_key": "region_id", "related_key": "club_id"}
+      "fields": [
+       "id",
+       "office_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
        },
-       "unknown": {
-        "queryable": "clubs",
-        "owner_key": "id",
-        "related_key": "id",
-        "cardinality": "one",
-        "through": {"table": "sp_links", "owner_key": "region_id", "related_key": "club_id"}
+       "office_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
        }
-      }
+      },
+      "associations": {}
      },
      "offices": {
       "source_table": "sp_offices",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "name": {"type": "string"}},
+      "fields": [
+       "id",
+       "tenant_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
       "associations": {},
       "tenant_field": "tenant_id"
      },
      "makers": {
       "source_table": "sp_makers",
       "primary_key": "id",
-      "fields": ["id", "region_id", "agent_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "region_id": {"type": "integer"}, "agent_id": {"type": "integer"}, "name": {"type": "string"}},
+      "fields": [
+       "id",
+       "region_id",
+       "agent_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "region_id": {
+        "type": "integer"
+       },
+       "agent_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
       "associations": {
-       "region": {"queryable": "regions", "owner_key": "region_id", "related_key": "id", "cardinality": "one"},
-       "agent": {"queryable": "suppliers", "owner_key": "agent_id", "related_key": "id", "cardinality": "one"}
+       "region": {
+        "queryable": "regions",
+        "owner_key": "region_id",
+        "related_key": "id",
+        "cardinality": "one"
+       }
       }
      },
      "suppliers": {
       "source_table": "sp_suppliers",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "region_id", "name"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "region_id": {"type": "integer"}, "name": {"type": "string"}},
-      "associations": {"region": {"queryable": "regions", "owner_key": "region_id", "related_key": "id", "cardinality": "one"}},
+      "fields": [
+       "id",
+       "tenant_id",
+       "region_id",
+       "name"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "region_id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "associations": {
+       "region": {
+        "queryable": "regions",
+        "owner_key": "region_id",
+        "related_key": "id",
+        "cardinality": "one"
+       }
+      },
       "tenant_field": "tenant_id"
      },
      "slips": {
       "source_table": "sp_slips",
       "primary_key": "id",
-      "fields": ["id", "order_id", "customer_id", "text"],
-      "columns": {"id": {"type": "integer", "nullable": false}, "order_id": {"type": "integer"}, "customer_id": {"type": "integer"}, "text": {"type": "string"}},
-      "associations": {"signer": {"queryable": "customers", "owner_key": "customer_id", "related_key": "id", "cardinality": "one"}}
+      "fields": [
+       "id",
+       "order_id",
+       "customer_id",
+       "text"
+      ],
+      "columns": {
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "order_id": {
+        "type": "integer"
+       },
+       "customer_id": {
+        "type": "integer"
+       },
+       "text": {
+        "type": "string"
+       }
+      },
+      "associations": {
+       "signer": {
+        "queryable": "customers",
+        "owner_key": "customer_id",
+        "related_key": "id",
+        "cardinality": "one"
+       }
+      }
      },
      "sales": {
       "source_table": "sp_orders",
       "primary_key": "id",
-      "fields": ["id", "tenant_id", "product_id", "customer_id"],
+      "fields": [
+       "id",
+       "tenant_id",
+       "product_id",
+       "customer_id"
+      ],
       "columns": {
-       "id": {"type": "integer", "nullable": false},
-       "tenant_id": {"type": "integer"},
-       "product_id": {"type": "integer"},
-       "customer_id": {"type": "integer"}
+       "id": {
+        "type": "integer",
+        "nullable": false
+       },
+       "tenant_id": {
+        "type": "integer"
+       },
+       "product_id": {
+        "type": "integer"
+       },
+       "customer_id": {
+        "type": "integer"
+       }
       },
       "associations": {},
       "tenant_field": "tenant_id"
@@ -543,31 +1447,29 @@
      "maker": {
       "type": "left",
       "joins": {
-       "region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}},
-       "agent": {
-        "type": "left",
-        "joins": {"region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}}}
+       "region": {
+        "type": "left"
        }
       }
-     },
-     "supplier": {
-      "type": "left",
-      "joins": {"region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}}}
-     },
-     "buyers": {
-      "type": "left",
-      "joins": {
-       "region": {"type": "left", "joins": {"office": {"type": "left"}, "visited": {"type": "left"}, "unknown": {"type": "left"}}},
-       "club": {"type": "left"},
-       "mentor": {"type": "left"}
-      }
-     },
-     "sales": {"type": "left"}
+     }
     },
-    "retarget": {"targets": {"maker.region": {}, "maker.agent": {}}},
+    "retarget": {
+     "targets": {
+      "maker.region": {}
+     }
+    },
     "query_library": {
-     "segments": {"north": {"filters": [["eq", "maker.region.name", "North"]]}, "agented": {"filters": [["exists", "maker.agent"]]}},
-     "segment_picker_groups": {"kind": {"label": "Kind", "choices": [{"segment": "north", "label": "north"}, {"segment": "agented", "label": "agented"}]}}
+     "segments": {
+      "north": {
+       "filters": [
+        [
+         "eq",
+         "maker.region.name",
+         "North"
+        ]
+       ]
+      }
+     }
     }
    },
    "listed": [
@@ -583,25 +1485,128 @@
     "name",
     "supplier_id"
    ],
-   "retargets": ["maker.region"],
-   "segments": ["north"],
-   "choices": ["north"],
+   "retargets": [
+    "maker.region"
+   ],
+   "segments": [
+    "north"
+   ],
+   "choices": [
+    "north"
+   ],
    "cases": [
-    {"query": {"select": ["id", "maker.region.name"]}, "rows": [[1, "South"], [2, "South"]]},
     {
-     "query": {"retarget": "maker.region", "select": ["maker.region.name", {"aggregate": "count", "alias": "n"}], "group_by": ["maker.region.name"]},
-     "rows": [["South", 1]]
+     "query": {
+      "select": [
+       "id",
+       "maker.region.name"
+      ]
+     },
+     "rows": [
+      [
+       1,
+       "South"
+      ],
+      [
+       2,
+       "South"
+      ]
+     ]
     },
-    {"query": {"select": ["id", "supplier.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "supplier.region.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "maker.agent.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "maker.region.office.name"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", ["buyers.name"]]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id", "sold"]}, "refused": [422, "invalid_field"]},
-    {"query": {"select": ["id"], "segments": ["agented"]}, "refused": [403, "hidden_field"]},
     {
-     "query": {"retarget": "maker.agent", "select": ["maker.agent.name", {"aggregate": "count", "alias": "n"}], "group_by": ["maker.agent.name"]},
-     "refused": [403, "operation_forbidden"]
+     "query": {
+      "retarget": "maker.region",
+      "select": [
+       "maker.region.name",
+       {
+        "aggregate": "count",
+        "alias": "n"
+       }
+      ],
+      "group_by": [
+       "maker.region.name"
+      ]
+     },
+     "rows": [
+      [
+       "South",
+       1
+      ]
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "supplier.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "supplier.region.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "maker.agent.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "maker.region.office.name"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       [
+        "buyers.name"
+       ]
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
+    },
+    {
+     "query": {
+      "select": [
+       "id",
+       "sold"
+      ]
+     },
+     "refused": [
+      422,
+      "invalid_field"
+     ]
     }
    ]
   }
