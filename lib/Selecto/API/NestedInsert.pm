@@ -109,8 +109,7 @@ sub _relationship {
     return undef if _true( $spec->{host_persisted} );
     my $write = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : undef;
     return undef
-      unless _true( $spec->{writable} )
-      || _true( $spec->{enabled} );
+      unless Selecto::Write::Limits->writes_rows( $spec, \&_true );
     my $ownership = $spec->{ownership} // '';
     return undef unless $ownership eq 'owned' || $ownership eq 'composition';
     return undef unless ( $spec->{cardinality} // '' ) eq 'many';

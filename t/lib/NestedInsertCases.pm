@@ -21,7 +21,7 @@ use Selecto::Engine             ();
 use Selecto::Expression         ();
 
 my $T = JSON::PP::true;
-my @SIDE = ( qw(shared unbounded single frozen closed noinsert enabled collide),
+my @SIDE = ( qw(shared unbounded single frozen closed off noinsert enabled collide),
     map { "lane$_" } 1 .. 9 );
 my @TABLES = ( qw(ni_equipment ni_work_orders ni_steps ni_readings ni_boards ni_pins ni_vault ni_slips),
     map { "ni_$_" } @SIDE );
@@ -182,6 +182,8 @@ sub orders_domain {
                     allowed_ops => ['update'] },
                 closed    => { %rel, domain => side_domain('closed'), max_items => 3,
                     writable => JSON::PP::false },
+                off       => { %rel, domain => side_domain('off'), max_items => 3,
+                    enabled => JSON::PP::false },
                 # The child domain itself does not allow insert.
                 noinsert  => { %rel, max_items => 3, domain => {
                     %{ side_domain('noinsert') },
@@ -649,7 +651,7 @@ sub run {
         my ( $unknown_status, $unknown ) = $http->( $insert->( { nosuch => [ { position => 1 } ] } ) );
         my $unknown_error = _error( sub { $handler->write( $engine, $insert->( { nosuch => [ { position => 1 } ] } ) ) } );
         is( $unknown_status, 422, 'an unknown field is 422' );
-        for my $name (qw(shared unbounded single frozen closed noinsert)) {
+        for my $name (qw(shared unbounded single frozen closed off noinsert)) {
             my $body = $insert->( { $name => [ { position => 1 } ] } );
             my ( $status, $response ) = $http->($body);
             is( $status, $unknown_status, "$name: same status" );
@@ -1129,7 +1131,7 @@ sub run {
         $handler->describe_openapi($api);
         my $assignments = $api->openapi_document->{components}{schemas}{SelectoWrite}{properties}{assignments};
         is_deeply( [ sort keys %{ $assignments->{properties} } ], [qw(enabled readings steps)],
-            'steps, readings and enabled; never shared, unbounded, single, frozen, closed or noinsert' );
+            'steps, readings and enabled; never shared, unbounded, single, frozen, closed, off or noinsert' );
         my $steps = $assignments->{properties}{steps};
         is( $steps->{type}, 'array', 'an array' );
         is( $steps->{minItems}, 1, 'minItems' );

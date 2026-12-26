@@ -77,4 +77,19 @@ for my $label (sort keys %conditions) {
 }
 is code_of($plain, []), 'ok', 'a write of the shared table alone needs no tenant';
 
+# A computed field has no column whose value a write can assign or return.
+my $engine = Selecto::Engine->new(domain => $plain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
+my %row    = (relation => 'products', predicate => $E->eq('id', 2), expected_count => 1);
+for my $field (qw(sold any)) {
+    my %ways = (
+        assigned => {%row, operation => 'update', assignments => {name => Selecto::Write::Expression->field($field)}},
+        updated  => {%row, operation => 'update', assignments => {name => 'x'}, metadata => {returning => [$field]}},
+        deleted  => {%row, operation => 'delete', assignments => {}, metadata => {returning => [$field]}},
+    );
+    for my $way (sort keys %ways) {
+        eval { $engine->execute_write(Selecto::Write::Command->new(%{ $ways{$way} })); 1 };
+        is blessed($@) && $@->can('code') ? $@->code : "$@", 'unknown_field', "$field $way";
+    }
+}
+
 done_testing;

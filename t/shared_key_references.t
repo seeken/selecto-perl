@@ -190,6 +190,46 @@ for my $backend (@backends) {
     };
 }
 
+subtest 'a table with the same key says whose its rows are' => sub {
+    plan skip_all => 'DBD::SQLite is not installed' unless $backends[0][0] eq 'sqlite';
+    my $dbh = $backends[0][2]->();
+    $dbh->do("CREATE TABLE $_ (id INTEGER PRIMARY KEY, tenant_id integer, up integer, note integer)") for qw(sk_users sk_profiles);
+    my $users = relation( 'sk_users', qw(id tenant_id up) );
+    delete $users->{tenant_field};
+    my $to    = { queryable => 'other', owner_key => 'id', related_key => 'id', cardinality => 'one' };
+    my $other = sub { return { relationships => { other => { ownership => $_[0], cardinality => 'one' } } } };
+    my $why   = 'foreign_key_tenant_scope_undeclared';
+    for my $case (
+        [ 'nothing',               {},                           {}, $why ],
+        [ 'a shared relationship', {},                           $other->('shared_reference'), $why ],
+        [ 'an association',        { ownership => 'owned' },     {}, 'ok' ],
+        [ 'a relationship',        {},                           $other->('owned'), 'ok' ],
+        [ 'a foreign key', {}, { constraints => { foreign_keys => { id => { source => 'input',
+            references => { relation => 'sk_users', field => 'id', tenant_field => JSON::PP::false } } } } }, 'ok' ],
+      )
+    {
+        my ( $name, $association, $writes, $expected ) = @$case;
+        my $domain = Selecto::Domain->parse( contract( 'sk_profiles', schemas => { other => $users }, writes => $writes,
+            associations => { other => { %$to, %$association } } ) );
+        $dbh->do('DELETE FROM sk_profiles');
+        $dbh->do('INSERT INTO sk_users VALUES (3, 7, 0, 0)') if $name eq 'a foreign key';
+        $dbh->do('INSERT INTO sk_profiles VALUES (1, 7, 0, 0)');
+        my $engine = Selecto::Engine->new( domain => $domain, adapter => Selecto->adapter( sqlite => dbh => $dbh ), scope => { tenant => 7 } );
+        my $update = sub { return Selecto::Write::Command->new( operation => 'update', relation => 'sk_profiles', assignments => $_[0],
+            predicate => $E->eq( 'tenant_id', 7 ), expected_count => 1 ) };
+        is code_of( sub { $engine->execute_write( insert( 'sk_profiles', { up => 5 } ) ) } ), $expected, "$name: a generated key"
+          unless $name eq 'a foreign key';
+        $dbh->do('DELETE FROM sk_profiles WHERE up = 5');
+        is code_of( sub { $engine->execute_write( $update->( { note => 1 } ) ) } ), 'ok', "$name: another field";
+        my $error = code_of( sub { $engine->execute_write( $update->( { id => 3 } ) ) } );
+        is $error, $expected, "$name: another key";
+        $dbh->do('DELETE FROM sk_profiles');
+        is code_of( sub { $engine->execute_write( insert( 'sk_profiles', { id => 3, up => 5 } ) ) } ), $expected, "$name: a given key";
+        next if $expected eq 'ok';
+        like $@->message, qr/"ownership": "owned".*"tenant_field": false/, 'the message names both cures';
+    }
+};
+
 subtest 'PostgreSQL: concurrent writes of one shared key see each other' => sub {
     plan skip_all => 'a disposable PostgreSQL is not configured' unless TestPostgreSQL->configured;
     my $schema = "selecto_shared_key_$$";

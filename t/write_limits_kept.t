@@ -336,10 +336,12 @@ for my $backend (@backends) {
             $accepted->( 'an upsert, keyed per tenant', $before, sub { $per_tenant->execute_write( $upsert->(2) ) } ) unless $family;
             $refused->( 'scope keys on another column', 'cardinality_mismatch', sub { $paired->( 'bio', 'status' )->execute_write( $insert->(2) ) } );
 
-            $accepted->( 'a relation that declares no tenant', $before, sub {
-                $engine->( domain( profiles( shared => 1 ) ), scope => { tenant => 7 } )->execute_write( $insert->(2) ) } );
-            $accepted->( 'an engine without a tenant', $before, sub {
-                $engine->( domain( profiles() ) )->execute_write( command( insert => 'profiles', { id => 2, tenant_id => 7, bio => 'new' } ) ) } );
+            my $silent = sub { $engine->( domain( profiles( shared => 1, pair => {@_} ) ), scope => { tenant => 7 } )->execute_write( $insert->(2) ) };
+            $refused->( 'a relation that declares no tenant', 'invalid_domain', $silent );
+            $accepted->( 'the same, its rows owned', $before, sub { $silent->( ownership => 'owned' ) } );
+            my $any = sub { $engine->( domain( profiles() ) )->execute_write( command( insert => 'profiles', { id => $_[0], tenant_id => 7, bio => 'new' } ) ) };
+            $refused->( 'an engine without a tenant', 'cardinality_mismatch', sub { $any->(2) } );
+            $accepted->( 'the same, the key of an own row', $before, sub { $any->(1) } );
         };
         $db->do("DROP TABLE IF EXISTS $_") for @tables;
         $db->disconnect;

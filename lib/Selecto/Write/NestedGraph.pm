@@ -472,9 +472,8 @@ sub _policy {
       unless exists( $spec->{allowed_ops} ) || ref( $spec->{write} ) eq 'HASH';
     _fail( 'write_relation_mismatch', 'nested relationship is not writable',
         $path )
-      unless _true( $spec->{writable} )
-      || _true( $spec->{enabled} )
-      || ref( $spec->{write} ) eq 'HASH' && @{ $spec->{write}{modes} // [] };
+      unless Selecto::Write::Limits->writes_rows( $spec, \&_true,
+        ref( $spec->{write} ) eq 'HASH' ? $spec->{write}{modes} : undef );
     my $owner       = $spec->{ownership} // '';
     my $composition = $owner eq 'owned' || $owner eq 'composition';
     my $link        = $owner eq 'join_only' || $owner eq 'join_association';

@@ -342,6 +342,7 @@ sub compile_run {
           if grep { !$_->{parents} || $_->{conflict} || $_->{generated} } @guards;
         return undef
           if grep { $_->{relation} eq $relation } map { @{ $_->{parents} } } @guards;
+        return undef if grep { $_->{above} } map { @{ $_->{parents} } } @guards;
         $row_choices[$i] = \@guards if @guards;
         return undef if defined( $meta->{row_revision} ) || $meta->{__selecto_row_revision};
 
@@ -759,7 +760,7 @@ sub execute_run {
         next if exists $results{ $node->{id} };
         Selecto::Error->throw(
             'cardinality_mismatch',
-            'write affected an unexpected number of rows',
+            Selecto::SQL::_unexpected_rows( $node->{command} ),
             { expected => 1, graph_node => $node->{id} },
         );
     }

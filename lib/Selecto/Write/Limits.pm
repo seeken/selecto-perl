@@ -122,6 +122,16 @@ sub refuse_conditional_reference {
     );
 }
 
+# Whether a write may use a relationship at all: it says so, or $modes names a way. One
+# that is switched off writes nothing, whatever else it says.
+sub writes_rows {
+    my ( $class, $spec, $flag, $modes ) = @_;
+    $flag //= \&_true;
+    my $writable = $flag->( $spec->{writable} );
+    return $flag->( $spec->{enabled} ) ? 1 : 0 if defined $spec->{enabled};
+    return $writable || @{ $modes // [] } ? 1 : 0;
+}
+
 # What a relationship lets a nested write do with its rows, by name. Neither a false
 # flag of its write map nor an allowed_ops list may leave an operation out. $flag
 # reads one flag.

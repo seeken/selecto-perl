@@ -498,6 +498,7 @@ lib/Selecto/PathAliases.pm
 t/parent_type_cases.t
 t/parent_type_choice.t
 t/parent_type_order.t
+t/lib/TenantSpellings.pm
 t/lib/TestDatabases.pm
 t/lib/TestParentType.pm
 t/fixtures/parent_type_cases.json
@@ -621,6 +622,7 @@ t/shared_table_declared_tenant.t
 t/shared_table_writes.t
 t/shared_key_races.t
 t/shared_key_references.t
+t/shared_reference_exists.t
 t/saved_views_governance.t
 t/saved_views_timestamps.t
 t/lib/TestSavedViews.pm
@@ -652,6 +654,10 @@ t/optional_xlsx.t
 t/or_keeps_limits.t
 t/or_keeps_limits_each_place.t
 t/tenant_declared_by_table.t
+t/fixtures/tenant_stays_cases.json
+t/tenant_stays_cases.t
+t/fixtures/several_tenants_cases.json
+t/several_tenants_cases.t
 xt/author-policy.t
 t/interruption_cleanup.t
 t/hidden_fields_refused.t

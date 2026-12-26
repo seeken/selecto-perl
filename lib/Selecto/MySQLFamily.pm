@@ -3579,14 +3579,19 @@ sub _compile_read_anchor {
     return $statement->derive( sql => $statement->sql . ' LOCK IN SHARE MODE' );
 }
 
+# Holds the rows that a write refers to until it is committed: another transaction could
+# else move or delete one that the write has just found. MySQL asks for more than SELECT
+# under the older name, which is MariaDB's only one.
+sub _parent_lock { return $_[0]->name eq 'mysql' ? ' FOR SHARE' : ' LOCK IN SHARE MODE' }
+
 sub _foreign_key_exists_sql {
     my ( $self, $select ) = @_;
-    return "EXISTS ($select$self->{_selecto_shared_read})"
-      if $self->{_selecto_shared_read};
+    my $lock = $self->_parent_lock;
+    return "EXISTS ($select$lock)" if $self->{_selecto_shared_read};
     return
         'EXISTS (SELECT 1 FROM ('
       . $select
-      . ' LIMIT 1) AS '
+      . " LIMIT 1$lock) AS "
       . $self->quote_identifier('selecto_fk_check') . ')';
 }
 
@@ -3596,7 +3601,7 @@ sub _correlated_exists_sql {
     my ( $self, $select, $same ) = @_;
     return $same && $self->name eq 'mysql'
       ? $self->_foreign_key_exists_sql($select)
-      : "EXISTS ($select)";
+      : "EXISTS ($select" . $self->_parent_lock . ')';
 }
 
 # An upsert runs as an insert or an update (_execute_upsert), each with its guards.
@@ -3611,6 +3616,9 @@ sub _compile_upsert_clause {
     Selecto::Error->throw( 'invalid_write',
         'MySQL-family upserts require update fields' )
       unless @$updates;
+
+    # _execute_upsert puts them on the update.
+    delete $self->{_selecto_stored_tenants};
     return '';
 }
 
@@ -3720,6 +3728,17 @@ sub _execute_upsert {
         push @terms, Selecto::Expression->eq( $field, $value );
     }
     my $target = Selecto::QueryEnforcement::combine(@terms);
+
+    # The row that is found keeps its tenant.
+    my $kept = Selecto::QueryEnforcement::combine(
+        @terms,
+        map {
+            my $tenant = Selecto::Engine::_literal_value( $assignments->{$_} );
+            defined($tenant)
+              ? Selecto::Expression->eq( $_, $tenant )
+              : Selecto::Expression->is_null($_)
+        } @{ $metadata->{__selecto_stored_tenants} // [] }
+    );
     my $table  = $self->quote_identifier(
         Selecto::Identifier::checked( $command->relation ) );
     my %branch_metadata = %$metadata;
@@ -3771,7 +3790,7 @@ sub _execute_upsert {
             %shared,
             operation          => 'update',
             foreign_key_guards => \@updated,
-            predicate          => $target,
+            predicate          => $kept,
             assignments        => {
                 map { ( $_ => $assignments->{$_} ) }
                   @{ $metadata->{upsert_update_fields} }
@@ -4193,13 +4212,12 @@ sub _returns_generated_key { return 0 }
 
 # Of two writes of one key to two tables, neither sees the other's row before it is
 # committed. Each checks its key again once its own row is written: the later one
-# then waits for the other. MySQL asks for more than SELECT under the older name.
+# then waits for the other.
 sub _rechecks_shared_keys { return 1 }
 
 sub _shared_key_read {
     my ( $self, $compile ) = @_;
-    local $self->{_selecto_shared_read} =
-      $self->name eq 'mysql' ? ' FOR SHARE' : ' LOCK IN SHARE MODE';
+    local $self->{_selecto_shared_read} = 1;
     return $compile->();
 }
 

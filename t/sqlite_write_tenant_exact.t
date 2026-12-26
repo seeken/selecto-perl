@@ -318,7 +318,7 @@ for my $case (@columns) {
                 $same ? 'cardinality_mismatch' : 'ok',
                 $same ? 'one that conflicts with a row of the other tenant is refused'
                 : 'the other tenant is no conflict' );
-            like( $@, qr/outside its governed scope/, '... by that name' ) if $same && !defined $count;
+            like( $@, qr/the row belongs to another tenant/, '... by that name' ) if $same && !defined $count;
             is( ( $dbh->selectrow_array('SELECT qty FROM items WHERE id = 2') )[0], 1, '... and its row stays' );
         }
 

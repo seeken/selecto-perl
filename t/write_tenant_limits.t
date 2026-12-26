@@ -371,6 +371,9 @@ for my $backend (@backends) {
                     my $code = code($@);
                     my $qty  = $dbh->selectrow_array(
                         "SELECT qty FROM $tables{lines} WHERE id = 11");
+
+                    # Any number of rows may be none: no row has that tenant already.
+                    $done = 0 if $write eq 'a bulk update';
                     ok(
                         !$done && "@{ $outside->($c) }" eq '2 11' && ( $qty // 0 ) == 2,
                         "$kind, $label: $write is refused"

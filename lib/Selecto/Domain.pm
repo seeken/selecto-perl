@@ -1383,6 +1383,20 @@ sub _validate_ownership {
     return;
 }
 
+# Whether the rows of an association of the source belong to its row, by the word on the
+# association or on the write relationship of its name.
+sub _owned_rows {
+    my ( $word, $contract, $name ) = @_;
+    my $writes = $contract->{writes};
+    my $all    = ref($writes) eq 'HASH' ? $writes->{relationships} : undef;
+    my $spec   = ref($all) eq 'HASH'    ? $all->{$name}            : undef;
+    return (
+        grep { ( _ownership($_) // '' ) eq 'composition' }
+          grep { defined } $word,
+        ref($spec) eq 'HASH' ? $spec->{ownership} : undef
+    ) ? 1 : 0;
+}
+
 # Whether the rows at an association path belong to the row before them: the
 # association says so, or the write relationship of that name does. One that only
 # may be written says nothing.

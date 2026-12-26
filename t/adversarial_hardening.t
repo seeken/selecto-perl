@@ -353,9 +353,10 @@ subtest 'TW-02 (S2 analog): an update cannot move a row to another tenant' => su
     is($move->($guarded, 10), 'ok', 'a required tenant predicate accepts the tenant it names');
     my $listed = Selecto::Engine->new(adapter => $adapter,
         domain => order_domain(unscoped => 1)->with_required_predicate($E->in('site_id', [10, 11])));
-    is($move->($listed, 11), 'ok', 'a tenant the predicate lists is accepted');
+    is($move->($listed, 11), 'cardinality_mismatch', 'a row with a customer keeps its tenant, also for one that the predicate lists');
+    is($move->($listed, 10), 'ok', 'the tenant that the row has is accepted');
     is($move->($listed, 30), 'tenant_mismatch', 'a tenant outside the list is refused');
-    is_deeply(order_rows($dbh), [[1, 11, 'A', 'mine', 1], [2, 20, 'A', 'theirs', 2]],
+    is_deeply(order_rows($dbh), [[1, 10, 'A', 'mine', 1], [2, 20, 'A', 'theirs', 2]],
         'no row reached a tenant outside its boundary');
 };
 

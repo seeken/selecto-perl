@@ -2401,6 +2401,7 @@ sub _governed_write {
         reference_only => $graph_node && $graph_node->{reference_only} );
     $self->_require_tenant_column( $command, %details );
     $self->_check_required_tenant_assignment( $command, $required, %details );
+    $command = $self->_keep_stored_tenant( $command, %details );
 
     # Adapter bounded-write preflight must use the governing domain identity,
     # never a key supplied by the caller's command metadata.
@@ -3314,6 +3315,52 @@ sub _check_required_tenant_assignment {
     }
 }
 
+# Holds a write that gives a stored row its tenant to the rows that have that tenant
+# already. A row never moves to another one: a form may send the tenant back, and a
+# real move finds no row. A database may take two tenants for one, such as acme and ACME,
+# so a filter of the caller and the conflict target of an upsert do not say it. The
+# adapter puts the condition of an upsert on its update part.
+sub _keep_stored_tenant {
+    my ( $self, $command, %details ) = @_;
+    my $operation = $command->operation;
+    return $command unless $operation =~ /\A(?:update|upsert)\z/;
+    my $domain      = $self->{domain};
+    my $field       = $domain->tenant_field;
+    my $assignments = $command->assignments;
+    my $metadata    = $command->metadata;
+    my %kept        = defined($field) ? ( $field => 1 ) : ();
+    if ( $operation eq 'upsert' ) {
+        my %updated = map { ( $_ => 1 ) } @{ $metadata->{upsert_update_fields} // [] };
+        my %target  = map { ( $_ => 1 ) } @{ $metadata->{conflict_target}      // [] };
+        %kept = map { ( $_ => 1 ) } grep { $target{$_} || $kept{$_} && $updated{$_} }
+          @{ _root_tenant_fields( $field, $domain->_write_limit_scope ) };
+        return $command unless %updated;
+    }
+    my @fields = grep { exists $assignments->{$_} } sort keys %kept;
+    return $command unless @fields;
+    for (@fields) {
+        Selecto::Error->throw( 'tenant_mismatch', 'a tenant is assigned as a plain value',
+            { relation => $command->relation, field => $_, %details } )
+          unless _known_assignment( $assignments->{$_} );
+    }
+    $command =
+      $command->with_metadata( { %$metadata, __selecto_stored_tenants => \@fields } );
+    return $command if $operation eq 'upsert';
+
+    # One tenant is the one that the write gives, as checked before.
+    my $ids = $self->_required_tenants( $command->scope_predicate, $field );
+    return $command if $ids && @$ids == 1;
+    my $value = _literal_value( $assignments->{$field} );
+    return _scope_tenant( $command, $field, $value ) if defined $value;
+
+    # A row of no tenant stays one.
+    return $command->with_scope_predicate(
+        Selecto::QueryEnforcement::combine(
+            $command->scope_predicate, Selecto::Expression->is_null($field)
+        )
+    );
+}
+
 # TW-05: the trusted tenants a write is confined to: the engine tenant, or
 # the tenant values of the domain's required tenant predicate. Undef when the
 # write has no tenant boundary.
@@ -3811,6 +3858,9 @@ sub _build_domain_references {
                   || $association->conditions ? 1 : 0;
                 {
                     name        => $_,
+                    owned       => Selecto::Domain::_owned_rows(
+                        $association->ownership, $contract, $_
+                    ),
                     owner_key   => $association->owner_key,
                     related_key => $association->related_key,
                     cardinality => $association->cardinality,
@@ -3881,6 +3931,9 @@ sub _contract_references {
                 ref($spec) eq 'HASH'
                   ? {
                     name        => $_,
+                    owned       => Selecto::Domain::_owned_rows(
+                        $spec->{ownership}, $contract, $_
+                    ),
                     owner_key   => $spec->{owner_key},
                     related_key => $spec->{related_key},
                     cardinality => lc( $spec->{cardinality} // 'one' ),
@@ -4069,7 +4122,8 @@ sub _null_value {
 # TW-05: on a write with trusted tenants, every assigned reference to tenant
 # data gets a guard: the adapter writes only when the referenced row exists
 # in one of those tenants, inside the same statement, so another tenant's
-# parent and a missing one are refused alike. References are declared by
+# parent and a missing one are refused alike. A reference to a table that all tenants
+# share, or in a domain without tenants, needs an existing row. References are declared by
 # writes.constraints.foreign_keys (its references.tenant_field names the
 # referenced tenant column, or false for a relation every tenant shares) or
 # by the owner key of a direct to-one association. A tenant-scoped write that
@@ -4090,6 +4144,7 @@ sub _foreign_key_guards {
     my $below   = delete( $details{below} )   // {};
     my $graph   = delete $details{graph};
     my $above   = delete $details{tenanted};
+    my $lineage = delete $details{lineage};
     _assert_reference_agreement( $references, undef, %details );
     return [] if $command->operation eq 'delete';
 
@@ -4099,7 +4154,6 @@ sub _foreign_key_guards {
     my $assignments   = $command->assignments;
     my $tenant_scoped = $references->{tenant_data} || $above;
     my $relation      = $command->relation;
-    my $compiled      = Selecto::Write::Compiled->of($command);
     my ( @candidates, %declared );
     my $work   = Selecto::OperationBudget->new( code => 'invalid_domain' );
     my $output = Selecto::OperationBudget->new( code => 'invalid_write' );
@@ -4110,6 +4164,15 @@ sub _foreign_key_guards {
             relation => $relation, %details )
           if _held_choice( $references, $choice, $source, $tenant_scoped );
     }
+
+    # A host may admit several tenants, or any. The references of a row are then held to
+    # the tenant of that row.
+    my $any = _any_tenant( $references, $columns, $tenants, $limit, $lineage );
+    if ($any) {
+        my $limited = $limit;
+        $limit = sub { return $limited->(@_) // $any };
+    }
+    my $rows = _row_tenants( $references, $command, $columns, $tenants, $limit, $lineage, \%details );
 
     for my $field ( sort keys %$foreign_keys ) {
         $work->consume_count( 'max_expression_nodes', 1,
@@ -4191,14 +4254,24 @@ sub _foreign_key_guards {
         next
           if $declared{$field}
           || !exists( $assignments->{$field} ) && !$sources->{$field};
+        my $tenancy = _association_tenancy( $references, $association );
+
+        # The association names the row by another field than its key, and no foreign key
+        # is declared: there may be none. One of another tenant is refused.
+        my $optional = defined( $association->{related_key} )
+          && $association->{related_key} ne ( $association->{target_primary_key} // 'id' );
+        next
+          if $optional
+          && ( $tenancy->[0] eq 'shared' || _keyed_per_tenant( $references, $association ) );
         push @candidates,
           {
             field        => $field,
             relation     => $association->{table},
             target_field => $association->{related_key}
               // $association->{target_primary_key} // 'id',
-            tenancy      => _association_tenancy( $references, $association ),
+            tenancy      => $tenancy,
             association  => $association,
+            ( $optional ? ( outside => 1, optional => 1 ) : () ),
           };
     }
 
@@ -4210,8 +4283,10 @@ sub _foreign_key_guards {
         next
           if $declared{$field}
           || $command->operation eq 'update'
-          && !exists( $assignments->{$field} );
+          && ( !exists( $assignments->{$field} ) || _names_same_row( $references, $command ) );
         my $tenancy = _association_tenancy( $references, $association );
+        _unsaid_owner( $association, field => $field, relation => $relation, %details )
+          if $tenancy->[0] eq 'undeclared' && $tenant_scoped && !$association->{owned};
         next unless $tenancy->[0] eq 'tenant';
         push @candidates,
           {
@@ -4268,7 +4343,8 @@ sub _foreign_key_guards {
           : !$columns ? (
             map { defined( $_->[1] ) ? $_ : () } [
                 $tenant_field,
-                $limit->( $tenants, $tenant_field, $candidate->{tenancy}[2], $authored )
+                $limit->( $tenants, $tenant_field, $candidate->{tenancy}[2], $authored ),
+                _own_tenant( $references, $tenant_field, $candidate->{tenancy}[2] )
             ]
           )
           : map {
@@ -4282,7 +4358,7 @@ sub _foreign_key_guards {
                     tenant_field => $_->[0]
                 },
             ) unless $set;
-            [ $_->[0], $set ]
+            [ $_->[0], $set, $_->[1] ]
           } _tenant_pairs( $references, $candidate, [ sort keys %$columns ],
             %where );
         Selecto::Error->throw(
@@ -4320,6 +4396,30 @@ sub _foreign_key_guards {
             ( defined($type) ? ( tenant_type => $type ) : () )
         };
     };
+
+    # A new row may refer to itself, as a manager who has no other one: there is no
+    # stored row to look for, and it has its own tenant.
+    my $value_is_own = sub {
+        my ( $candidate, $value ) = @_;
+        my $key = $candidate->{target_field};
+        return 0
+          if $command->operation eq 'update'
+          || $candidate->{outside}
+          || ref($value)
+          || !defined($value)
+          || !Selecto::Identifier::same_table( $candidate->{relation}, $references->{table} )
+          || ( $candidate->{association} // {} )->{conditional}
+          || !_known_assignment( $assignments->{$key} );
+        my $own = _literal_value( $assignments->{$key} );
+        return 0 if !defined($own) || ref($own) || "$own" ne "$value";
+        my $paired = $candidate->{tenancy}[2];
+        return 0
+          if $candidate->{tenancy}[0] eq 'tenant'
+          && defined($paired)
+          && $paired ne $candidate->{tenancy}[1];
+        return $command->operation eq 'insert'
+          || grep { $_ eq $key } @{ $command->metadata->{conflict_target} // [] };
+    };
     my ( %seen, @guards );
     for my $candidate (@candidates) {
         $work->consume_count( 'max_expression_nodes', 1,
@@ -4335,6 +4435,7 @@ sub _foreign_key_guards {
         # checked when the row is written.
         my $generated =
              $candidate->{outside}
+          && !$candidate->{optional}
           && !$bound
           && $command->operation ne 'update'
           && ( !defined($value) || ref($value) && $value->kind eq 'default' )
@@ -4355,17 +4456,12 @@ sub _foreign_key_guards {
                 referenced => $candidate->{relation}
             },
         ) if $kind eq 'error';
-        my $existence = $candidate->{context_owned}
-          || $compiled;
-        next if $kind eq 'shared' && !$existence;
-
         if ( $kind eq 'undeclared' ) {
             _undeclared_reference( $candidate, %where )
               if $tenant_scoped && !$candidate->{context_owned};
 
             # Without a tenant an association with conditions stays unchecked.
-            next
-              if !$existence || ( $candidate->{association} // {} )->{conditional};
+            next if ( $candidate->{association} // {} )->{conditional};
         }
         if ( $kind eq 'tenant' && !$tenants ) {
             Selecto::Error->throw(
@@ -4376,7 +4472,7 @@ sub _foreign_key_guards {
                     referenced   => $candidate->{relation},
                     tenant_field => $tenant_field
                 },
-            ) if $candidate->{declared};
+            ) if $candidate->{declared} && !$bounded->($tenant_field);
 
             next unless $bounded->($tenant_field);
         }
@@ -4386,14 +4482,25 @@ sub _foreign_key_guards {
         _assert_reference_agreement( $references, $candidate->{field},
             %details );
         Selecto::Error->throw( 'invalid_write',
-            'a reference on a tenant-scoped write must be a literal value',
+            'a reference must be given as a literal value',
             \%where, )
           if ref($value);
 
         my @conditions = $held->($candidate);
+        my $itself     = $value_is_own->( $candidate, $value );
         my $key = join "\0", @{$candidate}{qw(field relation target_field)},
           $candidate->{outside} // 0, map { $_->[0] } @conditions;
         next if $seen{$key}++;
+        if ( grep { @{ $_->[1] } > 1 } @conditions ) {
+            my @of_row = $rows->{guard}->( $candidate, \@conditions, $within );
+            next if $itself;
+            $output->check_tree( $_, label => 'foreign-key guards' ) for @of_row;
+            push @guards, @of_row;
+            next if @of_row && !$candidate->{outside} && !grep { $_->{conflict} } @of_row;
+            @conditions = grep { !$any || $_->[1] != $any } $rows->{given}->(@conditions);
+            next unless @conditions;
+        }
+        next if $itself;
         my ( $first, @more ) = @conditions;
 
         my $guard = {
@@ -4402,6 +4509,7 @@ sub _foreign_key_guards {
             target_field => $candidate->{target_field},
             value        => $value,
             ( $candidate->{outside} ? ( outside   => 1 ) : () ),
+            ( $candidate->{optional} ? ( optional => 1 ) : () ),
             ( $generated            ? ( generated => 1 ) : () ),
             ( $bound                ? ( bound     => 1 ) : () ),
             ( $first ? %{ $within->( $candidate, $first ) } : () ),
@@ -4418,14 +4526,192 @@ sub _foreign_key_guards {
     for my $guard (
         @{ $references->{parent_choices} }
         ? _parent_choice_guards( $references, $command, $below, $bounded,
-            $held, $within, $tenant_scoped ? { relation => $relation, %details } : undef )
-        : ()
+            $held, $within, $tenant_scoped ? { relation => $relation, %details } : undef, $rows )
+        : (),
+        $rows->{below}->()
       )
     {
         $output->check_tree( $guard, label => 'foreign-key guards' );
         push @guards, $guard;
     }
     return \@guards;
+}
+
+# The tenant column of the writing relation that a referenced tenant column is compared
+# with: the one that its declaration pairs, else that of the same name, else the only one.
+sub _own_tenant {
+    my ( $references, $column, $paired ) = @_;
+    my @own = @{ $references->{root_tenant_fields} // [] };
+    my ($own) = grep { defined($paired) && $_ eq $paired } @own;
+    ($own) = grep { $_ eq $column } @own unless defined $own;
+    return $own // ( @own == 1 ? $own[0] : undef );
+}
+
+# The set of a tenant column that nothing limits, for a row that belongs to a tenant: it
+# has no values, and counts as several. Undefined where the host names any tenant.
+sub _any_tenant {
+    my ( $references, $columns, $tenants, $limit, $lineage ) = @_;
+    my @own = @{ $references->{root_tenant_fields} // [] };
+    return undef if !@own && !@{ ( $lineage // {} )->{columns} // [] };
+    return undef
+      if $tenants
+      || grep { defined $limit->( $columns ? $columns->{$_} : undef, $_ ) } @own;
+    return [ undef, undef ];
+}
+
+# What the guards of a write need of the tenant of the row that it writes, where the
+# host admits several:
+#   given    conditions on referenced tenant columns, with the one tenant that the write
+#            gives to a new row
+#   guard    the guards that compare a referenced row with the row itself
+#   below    those that hold a row of a graph to the tenant of the row above it
+#   lineage  the way up to a row with a tenant, for a row without a tenant column
+sub _row_tenants {
+    my ( $references, $command, $columns, $tenants, $limit, $lineage, $details ) = @_;
+    my $assignments = $command->assignments;
+    my $operation   = $command->operation;
+    my @own         = @{ $references->{root_tenant_fields} // [] };
+    my $edge = $lineage;
+    $lineage = undef if @own;
+    my %updated =
+      map { ( $_ => 1 ) }
+        $operation eq 'update' ? keys %$assignments
+      : $operation eq 'upsert' ? grep { !ref } @{ $command->metadata->{upsert_update_fields} // [] }
+      :                          ();
+    my %several = map {
+        my $set = $limit->( $columns ? $columns->{$_} : $tenants, $_ );
+        $set && @$set != 1 ? ( $_ => $set ) : ()
+    } @own;
+    my $refuse = sub {
+        my ( $relation, $column ) = @_;
+        Selecto::Error->throw(
+            'missing_tenant_scope',
+            'the write must name the tenant of this row: what it refers to may be of another one',
+            { %$details, relation => $references->{table}, referenced => $relation, tenant_field => $column }
+        );
+    };
+    my $literal = sub {
+        my $value = $assignments->{ $_[0] };
+        $value = $value->arguments->[0]
+          if blessed($value) && $value->isa('Selecto::Write::Expression') && $value->kind eq 'literal';
+        return defined($value) && !ref($value) ? $value : undef;
+    };
+    my $own = sub {
+        my ( $candidate, $condition, @known ) = @_;
+        my $column = $condition->[2];
+        undef $column if defined($column) && @known && !grep { $_ && $_->{$column} } @known;
+        return $column // $refuse->( $candidate->{relation}, $condition->[0] );
+    };
+    my $above = sub {
+        my ( $candidate, @conditions ) = @_;
+        return map {
+            my $column = $_->[0];
+            my $of     = _own_tenant( { root_tenant_fields => $lineage->{columns} }, $column )
+              // $refuse->( $candidate->{relation}, $column );
+            { column => $of, target => $column, steps => $lineage->{steps},
+              type => _agreed_type( $references, $candidate->{relation}, $column ) }
+        } @conditions;
+    };
+
+    # A new row has the tenant that the write gives it.
+    my $value = sub {
+        my ( $candidate, $condition ) = @_;
+        my $column = $own->( $candidate, $condition );
+        return $literal->($column) // $refuse->( $candidate->{relation}, $condition->[0] );
+    };
+    my %rows = (
+        own     => $own,
+        above   => $above,
+        lineage => $lineage,
+    );
+    $rows{given} = sub {
+        return map {
+            @{ $_->[1] } == 1 ? $_
+              : $_->[2] && defined( $literal->( $_->[2] ) ) ? [ $_->[0], [ $literal->( $_->[2] ) ], $_->[2] ]
+              : $_
+        } @_;
+    };
+    $rows{guard} = sub {
+        my ( $candidate, $conditions, $within ) = @_;
+        my @one     = grep { @{ $_->[1] } == 1 } @$conditions;
+        my @several = grep { @{ $_->[1] } > 1 } @$conditions;
+        my @above   = $lineage ? $above->( $candidate, @several ) : ();
+        my $guard   = sub {
+            my ( $new, %flags ) = @_;
+            return {
+                field => $candidate->{field},
+                %flags,
+                ( $candidate->{outside} ? ( may_be_absent => 1 ) : () ),
+                parents => [
+                    {
+                        relation => $candidate->{relation},
+                        key      => $candidate->{target_field},
+                        tenants  => [ map { $within->( $candidate, $_ ) } @one ],
+                        ( @above ? ( above => \@above ) : () ),
+                        conditions => [
+                            $lineage ? () : map {
+                                my $column = $own->( $candidate, $_ );
+                                my $given  = $new || $updated{$column};
+                                $value->( $candidate, $_ ) if $given;
+                                my $type = _agreed_type( $references, $candidate->{relation}, $_->[0] );
+                                {
+                                    from => $given ? 'given' : 'stored',
+                                    left => $column, right => $_->[0], op => 'eq', open => 0, tenant => 1,
+                                    ( defined($type) ? ( type => $type ) : () ),
+                                }
+                            } @several
+                        ],
+                    }
+                ],
+            };
+        };
+        return $guard->( 0, new_key => 1 ) if $operation eq 'update' && ( $lineage || grep { !$updated{ $own->( $candidate, $_ ) } } @several );
+        if ($lineage) {
+            return $guard->( 1, new_key => 1 ) if $operation eq 'insert';
+            return ( $guard->( 1, new_key => 1 ), $updated{ $candidate->{field} } ? $guard->( 0, conflict => 1, new_key => 1 ) : () );
+        }
+        $value->( $candidate, $_ ) for @several;
+        return () if $operation ne 'upsert' || !$updated{ $candidate->{field} };
+        return $guard->( 0, conflict => 1, new_key => 1 );
+    };
+
+    # A row with a tenant column below another one has the tenant of that one.
+    $rows{below} = sub {
+        my @held = grep { $several{$_} && ( $operation ne 'update' || $updated{$_} ) } @own;
+        return () unless $edge && @held;
+
+        # Nothing limits the write, and the row above belongs to no tenant.
+        return () if !@{ $edge->{columns} } && !grep { defined } map { @{ $several{$_} } } @held;
+        my $step  = $edge->{steps}[0];
+        my $guard = sub {
+            my ( $given, %flags ) = @_;
+            return {
+                field => $step->{child_key},
+                %flags,
+                parents => [
+                    {
+                        relation   => $step->{relation},
+                        key        => $step->{key},
+                        tenants    => [],
+                        conditions => [
+                            map {
+                                my $of = @{ $edge->{steps} } == 1
+                                  ? _own_tenant( { root_tenant_fields => $edge->{columns} }, $_ )
+                                  : undef;
+                                $refuse->( $step->{relation}, $_ )
+                                  if !defined($of) || $given->{$_} && !defined( $literal->($_) );
+                                { from => $given->{$_} ? 'given' : 'stored', left => $_, right => $of, op => 'eq', open => 0, tenant => 1 }
+                            } @held
+                        ],
+                    }
+                ],
+            };
+        };
+        return $guard->( \%updated ) if $operation eq 'update';
+        return ( $guard->( { map { ( $_ => 1 ) } @own }, new_key => 1 ),
+            $operation eq 'upsert' ? $guard->( \%updated, conflict => 1 ) : () );
+    };
+    return \%rows;
 }
 
 # The referenced row may be another tenant's, and nothing can tell.
@@ -4440,6 +4726,22 @@ sub _undeclared_reference {
             code       => 'foreign_key_tenant_scope_undeclared',
             referenced => $candidate->{relation},
             required   => [ 'references', 'tenant_field' ]
+        },
+    );
+}
+
+# The row's key may be that of another tenant's row in a table with the same key.
+sub _unsaid_owner {
+    my ( $association, %where ) = @_;
+    Selecto::Error->throw(
+        'invalid_domain',
+'another table has the same primary key, and the domain does not say whose its rows are: '
+          . 'write "ownership": "owned" on the association if each belongs to the written row, tenant_field if the table has one, '
+          . 'or a foreign key with "tenant_field": false if all tenants share it (its row must then exist before this one)',
+        {
+            %where,
+            code       => 'foreign_key_tenant_scope_undeclared',
+            referenced => $association->{table},
         },
     );
 }
@@ -4474,7 +4776,7 @@ sub _agreed_type {
 # of the row that an upsert changes. "scoped" has the error details of a write that
 # belongs to a tenant: its parent may be in no table without a declared tenant.
 sub _parent_choice_guards {
-    my ( $references, $command, $below, $bounded, $held, $within, $scoped ) = @_;
+    my ( $references, $command, $below, $bounded, $held, $within, $scoped, $rows ) = @_;
     my $assignments = $command->assignments;
     my $operation   = $command->operation;
     my @own         = @{ $references->{root_tenant_fields} // [] };
@@ -4519,7 +4821,7 @@ sub _parent_choice_guards {
                     map {
                         _parent_of_choice( $references, $field, $_, $stored,
                             $given, $bounded, $held, $within,
-                            $source || $own_key ? undef : $scoped )
+                            $source || $own_key ? undef : $scoped, $rows )
                     } @parents
                 ],
                 $own_key && !$source
@@ -4734,7 +5036,7 @@ sub _refuse_unconditional_parent {
 # holds its parent, as in the join of a read.
 sub _parent_of_choice {
     my ( $references, $field, $association, $stored, $given, $bounded, $held,
-        $within, $scoped ) = @_;
+        $within, $scoped, $rows ) = @_;
     my $candidate = {
         field       => $field,
         relation    => $association->{table},
@@ -4745,12 +5047,20 @@ sub _parent_of_choice {
     _undeclared_reference( $candidate, %$scoped )
       if $scoped && $kind eq 'undeclared';
     my @conditions = @{ $association->{conditions} // [] };
-    my @tenants;
+    my ( @tenants, @above );
     if ( $kind eq 'tenant' ) {
-        if    ( $bounded->($tenant_field) ) { @tenants = $held->($candidate) }
+        if ( $bounded->($tenant_field) ) {
+            @tenants = $held->($candidate);
+            my @several = grep { @{ $_->[1] } > 1 } @tenants;
+            @tenants = grep { @{ $_->[1] } == 1 } @tenants;
+            unshift @conditions,
+              map { { left => $rows->{own}->( $candidate, $_, $stored, $given ), op => 'eq', right => $_->[0], tenant => 1 } } @several
+              if @several && !$rows->{lineage};
+            @above = $rows->{above}->( $candidate, @several ) if @several && $rows->{lineage};
+        }
         elsif ( defined $root ) {
             unshift @conditions,
-              { left => $root, op => 'eq', right => $tenant_field };
+              { left => $root, op => 'eq', right => $tenant_field, tenant => 1 };
         }
     }
     return {
@@ -4763,6 +5073,7 @@ sub _parent_of_choice {
             ? ( per_tenant => 1 )
             : ()
         ),
+        ( @above ? ( above => \@above ) : () ),
         conditions => [
             map {
                 my ( $left, $right ) = @{$_}{qw(left right)};
@@ -4778,6 +5089,7 @@ sub _parent_of_choice {
                     right => $right,
                     op    => $_->{op},
                     open  => $_->{open} ? 1 : 0,
+                    ( $_->{tenant} ? ( tenant => 1 ) : () ),
                     ( defined($type) ? ( type => $type ) : () ),
                   }
                   : ()
@@ -4863,7 +5175,6 @@ sub _key_associations {
     return () if !defined($primary) || ref($primary);
     return grep {
              ( $_->{owner_key} // '' ) eq $primary
-          && $_->{cardinality} eq 'one'
           && !$_->{through}
           && !$_->{static}
           && defined( $_->{table} )
@@ -4872,6 +5183,25 @@ sub _key_associations {
           && ( $_->{related_key} // '' ) eq ( $_->{target_primary_key} // 'id' )
           && !_keyed_per_tenant( $references, $_ )
     } @{ $references->{associations} };
+}
+
+# Whether an update gives the row the key that its filter names. A text may be stored in
+# another spelling than the filter's, so only a number or a declared uuid is the same key.
+sub _names_same_row {
+    my ( $references, $command ) = @_;
+    my $key   = $references->{primary_key};
+    my $value = _literal_value( $command->assignments->{$key} );
+    return 0
+      if !defined($value)
+      || ref($value)
+      || lc( ( $references->{types} // {} )->{$key} // '' ) !~ /\A(?:integer|int|bigint|smallint|id|uuid)\z/;
+    for my $condition ( _conjuncts( $command->predicate ) ) {
+        next unless $condition->kind =~ /\A(?:eq|in)\z/ && _is_tenant_comparison( $condition, $key );
+        my $named = $condition->arguments->[1];
+        my @named = map { blessed($_) ? $_->arguments->[0] : $_ } ref($named) eq 'ARRAY' ? @$named : $named;
+        return 1 if @named == 1 && defined( $named[0] ) && !ref( $named[0] ) && "$named[0]" eq "$value";
+    }
+    return 0;
 }
 
 sub _keyed_per_tenant {
@@ -6412,9 +6742,11 @@ sub _validate_command_against_contract {
         for my $field ( _mutation_reference_fields( $assignments ) ) {
             Selecto::Error->throw(
                 'unknown_field',
-                "mutation expression field is not declared by $label",
+                "mutation expression field is not a stored field of $label",
                 { field => $field },
-            ) unless exists $domain_fields->{$field};
+              )
+              unless exists( $domain_fields->{$field} )
+              && !( $context{computed} && $context{computed}->($field) );
         }
     }
     _check_assigned_values( $command, $assignments, \%context )
@@ -6457,9 +6789,11 @@ sub _validate_command_against_contract {
               if ref($field);
             Selecto::Error->throw(
                 'unknown_field',
-                "$key field is not declared by $label",
+                "$key field is not a stored field of $label",
                 { field => "$field" }
-            ) unless exists $domain_fields->{"$field"};
+              )
+              unless exists( $domain_fields->{"$field"} )
+              && !( $context{computed} && $context{computed}->("$field") );
         }
     }
     if ( $operation eq 'upsert' ) {
@@ -6851,6 +7185,19 @@ sub _validate_graph_node {
         trusted_field => $trusted,
     );
 
+    # The way from this row up to one that has a tenant column.
+    my $parent  = $contexts->{ $bindings->[0]{from} };
+    my $lineage = {
+        columns => $parent->{lineage} ? $parent->{lineage}{columns}
+        : _root_tenant_fields( $parent->{domain}->tenant_field, $parent->{domain}->_write_limit_scope ),
+        steps => [
+            { relation => $parent->{table}, key => $bindings->[0]{key}, child_key => $bindings->[0]{field} },
+            @{ ( $parent->{lineage} // {} )->{steps} // [] }
+        ],
+    };
+
+    $command = $nested_engine->_keep_stored_tenant( $command,
+        graph_node => $node->{id} );
     my $guards = _foreign_key_guards(
         $references,
         $command,
@@ -6868,6 +7215,7 @@ sub _validate_graph_node {
         graph      => $self->{domain},
         tenanted   => $tenanted,
         below      => \%below,
+        lineage    => $lineage,
         (
             $command->operation =~ /\A(?:insert|upsert)\z/
             ? ( sources => \%below )
@@ -6920,6 +7268,9 @@ sub _validate_graph_node {
             operation     => $command->operation,
             tenant_held   => $tenant_held,
             tenanted      => $tenanted || $references->{tenant_data},
+            lineage       => @{ $references->{root_tenant_fields} }
+            ? { columns => $references->{root_tenant_fields}, steps => [] }
+            : $lineage,
         },
         $command
     );
@@ -7285,10 +7636,7 @@ sub _relationship_policy {
           unless $ownership =~ /\A(?:|composition|join_association)\z/;
         return {
             modern   => 0,
-            writable => (
-                     _relationship_flag( $spec->{writable} )
-                  || _relationship_flag( $spec->{enabled} )
-            ) ? 1 : 0,
+            writable => Selecto::Write::Limits->writes_rows( $spec, \&_relationship_flag ),
             allowed_ops => [ sort keys %legacy ],
             owned_sync  => (
                      $ownership eq 'composition'
@@ -7361,11 +7709,7 @@ sub _relationship_policy {
     my $owned_sync = !$shared && $full && $delete_missing && $semantic{delete};
     return {
         modern   => 1,
-        writable => (
-                 _relationship_flag( $spec->{writable} )
-              || _relationship_flag( $spec->{enabled} )
-              || %modes
-        ) ? 1 : 0,
+        writable => Selecto::Write::Limits->writes_rows( $spec, \&_relationship_flag, $modes ),
         allowed_ops        => [ sort keys %physical ],
         semantic           => \%semantic,
         ownership          => $ownership,
@@ -7499,7 +7843,8 @@ C<write> grants and mutation modes. Composition and membership operations are
 checked against their actual ownership, child relation and native operation;
 informational graph metadata grants nothing. The rows of a C<join_association>
 are links, which may only be added and removed. A C<shared_association> permits
-no write at all. The argument may be
+no write at all, and neither does a relationship with a false C<enabled>, also
+with C<writable> or C<modes>. The argument may be
 omitted or given as C<strict>; any other value, including the removed
 C<permissive> policy, throws C<invalid_write_policy>. There is no mode that
 writes a domain without a declared write policy.
@@ -8149,7 +8494,7 @@ C<foreign_keys> entry declares the field, only the entry applies, not an
 association with C<where> or C<conditions> on it. Without an entry, a value that
 would be checked, for a field whose associations name different relations, is
 refused with C<invalid_domain>. The referenced tenant column is C<references.tenant_field> (C<false>: a relation every tenant
-shares, left unguarded), else the association's C<target_scope_key>, else
+shares, where the row has only to exist), else the association's C<target_scope_key>, else
 the C<tenant_field> of the domain relation backed by the referenced table
 (the root's for a self-reference). Every assigned, non-null reference to
 tenant data is compiled into the write statement as
@@ -8164,6 +8509,39 @@ bound field is not checked against the row that it takes its value from, which
 the graph has just written, but its references to other tables are. Where an
 association names that row, one with C<where> or C<conditions> on the same field
 to another table is taken for another use of the field and is not checked.
+
+=head2 A row refers to its own tenant
+
+Each row refers only to rows of its own tenant: a row of tenant 7 never to one of
+tenant 8. With one tenant for the write, that follows from the limit. A host may also
+limit a write to several tenants, such as C<tenant_id> in 7 and 8, or set no limit.
+Then the row itself says its tenant:
+
+=over 4
+
+=item *
+
+A new row has the tenant that the write gives it.
+
+=item *
+
+An update compares the tenant column of the stored row in the statement. One update
+may change rows of both tenants, each with a reference of its own.
+
+=item *
+
+A child without a tenant column has the tenant of the nearest row above it that has
+one. A child with a tenant column must have the tenant of its parent.
+
+=back
+
+A reference to a row of another tenant is refused with C<cardinality_mismatch>, like
+one to a row that does not exist. If nothing says which tenant a row has, the write is
+refused with C<missing_tenant_scope>.
+
+A table that all tenants share has no tenant column, so a reference to it needs only
+an existing row. Rows of such a table have no tenant either: without a limit of the
+host, the tenant of their references is not checked.
 
 =head2 A parent that another field chooses
 
@@ -8205,7 +8583,7 @@ before the write, so its condition is left out. An adapter that cannot make the 
 C<write_capability_missing>.
 
 A row's primary key may also be the primary key of another table, as with a user
-and its profile, joined by a to-one association. Either row may come first, so
+and its profile, joined by an association, whatever its C<cardinality>. Either row may come first, so
 the other need not exist; if it does, the write's limits must admit it, or the
 write is refused with C<cardinality_mismatch>. A key that the database makes is
 checked with one more statement after the insert, in the same transaction, which
@@ -8217,7 +8595,34 @@ transaction of the host has to be C<READ COMMITTED>: a stricter one still reads
 its first snapshot. SQLite has one writer at a time. DuckDB, MySQL and MariaDB
 take no such lock. Where each tenant numbers its rows itself, give the
 association a C<source_scope_key> and C<target_scope_key> on the two tenant
-columns: the keys are then not compared.
+columns: the keys are then not compared. An update that sends back the key that its
+filter names is not checked, nor is an upsert that finds a stored row by its key.
+
+If the domain declares no tenant for the other table, its row of that key may be
+another tenant's. A new row, or another key for a stored one, is then refused
+with C<invalid_domain> (details C<code> C<foreign_key_tenant_scope_undeclared>),
+unless the domain says whose the rows are:
+
+=over 4
+
+=item *
+
+C<< ownership => 'owned' >> on the association, or on the write relationship of
+that name: each row of the other table belongs to the written row. This is for a
+table without a tenant column. If the table declares its tenant, its rows say
+whose they are: C<owned> changes nothing then, and the key of another tenant's
+row is refused.
+
+=item *
+
+C<tenant_field> on the schema of the other table: it has a tenant column.
+
+=item *
+
+A foreign key on the primary key with a false C<tenant_field>: all tenants
+share the other table, and its row must exist before this one.
+
+=back
 
 On a write to tenant data, a reference whose tenancy the domain does not
 record fails closed with C<invalid_domain> (details C<code>

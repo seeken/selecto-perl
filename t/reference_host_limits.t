@@ -95,13 +95,13 @@ my @CASES = (
     [ 'the command alone',                  'tenant_id', { scope => $tenant2 }, [ 2, 4 ] ],
     [ 'a guard from a limited engine',      'tenant_id', { required => $either, scope => $either, guard => $tenant2 }, [ 2, 4 ] ],
     [ 'a guard, nothing else',              undef,       { guard => $tenant2 }, [ 2, 4 ] ],
-    [ 'the filter of a guarding query',     'tenant_id', { required => $either, scope => $either, filter => $tenant2 }, [ 1, 2, 4 ] ],
+    [ 'the filter of a guarding query',     'tenant_id', { required => $either, scope => $either, filter => $tenant2 }, [ 2, 4 ] ],
     [ 'a root without a tenant',            undef,       { required => $tenant2 }, [ 2, 4 ] ],
     [ 'the same, limited by the command',   undef,       { scope => $tenant2 }, [ 2, 4 ] ],
     [ 'a limit that is not eq or in',       undef,       { required => $E->ne( 'tenant_id', 1 ) }, 'missing_tenant_scope' ],
     [ 'the same beside the trusted tenant', 'tenant_id', { scope => $E->ne( 'tenant_id', 1 ), tenant => 2 }, [ 2, 4 ] ],
     [ 'a tenant as text',                   'tenant_id', { update => 1, required => $E->in( 'tenant_id', [ '1', '02' ] ), scope => $tenant2 }, [ 2, 4 ] ],
-    [ 'no limit',                           'tenant_id', {}, [ 1, 2, 3, 4 ] ],
+    [ 'no limit',                           'tenant_id', {}, [ 2, 4 ] ],
     [ 'a limit on something else',          undef,       { required => $E->lt( 'val', 9 ) }, [ 1, 2, 3, 4 ] ],
 );
 

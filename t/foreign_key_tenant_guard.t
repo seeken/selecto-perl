@@ -246,13 +246,7 @@ for my $backend (@backends) {
 
         is($insert->($engine, country_id => 1), 'ok', 'a shared lookup (tenant_field false) is not tenant-guarded');
         $reset->();
-        my $missing_country = $insert->($engine, country_id => 77);
-        if ($foreign_keys) {
-            ok($missing_country ne 'ok' && $missing_country ne 'cardinality_mismatch',
-                "a shared lookup is left to the database constraint ($missing_country)");
-        } else {
-            is($missing_country, 'ok', 'a shared lookup is not guarded');
-        }
+        is($insert->($engine, country_id => 77), 'cardinality_mismatch', 'but its row has to exist');
         $reset->();
 
         my $undeclared = $scoped->(customer => 'undeclared');
@@ -279,7 +273,8 @@ for my $backend (@backends) {
         $reset->();
         my $listed = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(contract(\%tables))
             ->with_required_predicate($E->in('site_id', [10, 11])));
-        is($update->($listed, 1, customer_id => 3), 'ok', 'a customer of a tenant the predicate lists is accepted');
+        is($update->($listed, 1, customer_id => 1), 'ok', "a customer of the order's tenant is accepted");
+        is($update->($listed, 1, customer_id => 3), 'cardinality_mismatch', 'one of another tenant that the predicate lists is refused');
         is($update->($listed, 1, customer_id => 2), 'cardinality_mismatch', 'one outside the list is refused');
         $reset->();
 
@@ -326,8 +321,9 @@ subtest 'TW-05 guard SQL shapes' => sub {
     like($shape->(postgresql => $upsert)->{sql}, qr/SELECT .* WHERE EXISTS \(.*\) ON CONFLICT \(site_id, code\) DO UPDATE/,
         'PostgreSQL guards the upsert source row');
     like($shape->(sqlite => $upsert)->{sql}, qr/SELECT .* WHERE EXISTS \(.*\) ON CONFLICT/, 'SQLite guards the upsert source row');
+    my %lock = (mysql => 'FOR SHARE', mariadb => 'LOCK IN SHARE MODE');
     for my $name (qw(mysql mariadb)) {
-        like($shape->($name => $insert)->{sql}, qr/SELECT \?, \?, \?, \? FROM DUAL WHERE EXISTS \(SELECT 1 FROM \(SELECT 1 FROM `customers` AS `selecto_fk_parent` WHERE `selecto_fk_parent`\.`id` = \? AND `selecto_fk_parent`\.`site_id` = \? LIMIT 1\) AS `selecto_fk_check`\)\z/,
+        like($shape->($name => $insert)->{sql}, qr/SELECT \?, \?, \?, \? FROM DUAL WHERE EXISTS \(SELECT 1 FROM \(SELECT 1 FROM `customers` AS `selecto_fk_parent` WHERE `selecto_fk_parent`\.`id` = \? AND `selecto_fk_parent`\.`site_id` = \? LIMIT 1 $lock{$name}\) AS `selecto_fk_check`\)\z/,
             "$name inserts through a guarded SELECT FROM DUAL");
         like($shape->($name => $update)->{sql}, qr/AND EXISTS \(SELECT 1 FROM \(SELECT 1 FROM `customers`/,
             "$name guards an update through a derived table");
@@ -344,8 +340,8 @@ subtest 'TW-05 guard SQL shapes' => sub {
     unlike($shape->(postgresql => $injected)->{sql}, qr/secrets/, 'nor inject its own');
     my $listed = Selecto::Engine->new(adapter => Selecto->adapter(postgresql => (dbh => TestSelecto::DBH->new)),
         domain => Selecto::Domain->parse(contract(\%tables))->with_required_predicate($E->in('site_id', [10, 11])));
-    like($listed->preview_write($update)->{sql}, qr/(?<![\w"\$.])selecto_fk_parent\.site_id IN \(\$\d+, \$\d+\)\)/,
-        'a tenant set from the host predicate becomes IN');
+    like($listed->preview_write($update)->{sql}, qr/site_id IN \(\$\d+, \$\d+\).*orders\.site_id = selecto_fk_parent\.site_id/,
+        'with a tenant set from the host predicate the stored row decides');
 };
 
 done_testing;

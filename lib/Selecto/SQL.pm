@@ -7420,14 +7420,17 @@ sub _join_condition_sql {
 sub _exact_conditions { return $_[0]->_exact_identity_compare; }
 
 # One of them: $right is its target column of $type; $equal gives the equality of
-# the two sides, exact or not, and $left the other side of an order.
+# the two sides, exact or not, and $left the other side of an order. One that compares
+# the tenants of two rows (tenant) is as exact as a guard's.
 sub _condition_sql {
     my ( $self, $condition, $right, $type, $equal, $left ) = @_;
     my $op = $condition->{op};
     if ( $op eq 'eq' || $op eq 'ne' ) {
         my $exact =
-          $self->_exact_conditions && $self->_identity_type($type) == 1;
-        my $sql = $equal->( $exact ? 1 : 0 );
+            $condition->{tenant} ? $self->_guard_identity_exact( { tenant_type => $type } )
+          : $self->_exact_conditions && $self->_identity_type($type) == 1 ? 1
+          :                                                                 0;
+        my $sql = $equal->($exact);
         return $op eq 'eq' ? $sql : "NOT ($sql)";
     }
     my $compare = $left->() . " $CONDITION_OPERATOR{$op} $right";
@@ -8139,10 +8142,26 @@ sub _guarded_upsert_clause {
         $self->_sql_name( Selecto::Identifier::checked( $command->relation ) ),
         $params )
       : undef;
-    return $self->_compile_upsert_clause( $conflict, $updates )
-      unless defined $guard;
+    my $table = $self->_sql_name( Selecto::Identifier::checked( $command->relation ) );
+    my $types = $command->metadata->{__selecto_insert_types} // {};
+    my %target = map { ( $_ => 1 ) } @$conflict;
+    local $self->{_selecto_stored_tenants} = [
+        map {
+            my $field = $self->_sql_name( Selecto::Identifier::checked($_) );
+            my $exact = $self->_guard_identity_exact( { tenant_type => $types->{$_} } );
+            !defined( Selecto::Engine::_literal_value( $command->assignments->{$_} ) ) ? "$table.$field IS NULL"
+
+              # The conflict target found the row by it.
+              : !$exact && $target{$_} ? ()
+              : $self->_identity_equal_sql( "$table.$field", "EXCLUDED.$field", $exact )
+        } @{ $command->metadata->{__selecto_stored_tenants} // [] }
+    ];
     local $self->{_selecto_conflict_guard} = $guard;
     my $sql = $self->_compile_upsert_clause( $conflict, $updates );
+    Selecto::Error->throw( 'write_capability_missing',
+        'adapter cannot keep the tenant of the row that an upsert finds',
+        { relation => $command->relation } )
+      if @{ $self->{_selecto_stored_tenants} // [] };
     Selecto::Error->throw( 'write_capability_missing',
         'adapter cannot check a parent that a field of the row chooses',
         { relation => $command->relation } )
@@ -8207,7 +8226,7 @@ sub _shared_key_read      { return $_[1]->() }
 sub _shared_key_names {
     my ( $command, @guards ) = @_;
     my %names;
-    for my $guard ( grep { ref($_) eq 'HASH' && $_->{outside} } @guards ) {
+    for my $guard ( grep { ref($_) eq 'HASH' && $_->{outside} && !$_->{optional} } @guards ) {
         my $value = lc( $guard->{value} // '' );
         $value =~ s/\A\s+|\s+\z//g;
         $names{ join ' ', sort( $command->relation, $guard->{relation} ), $value } = 1;
@@ -8431,6 +8450,16 @@ sub _parent_choice_sql {
           ? @{ $parent->{tenants} }
           : ();
         my $reads_row = defined $stored_key;
+
+        # The tenant of a row that has no tenant column is that of a row above it.
+        for my $above ( $with_conditions ? @{ $parent->{above} // [] } : () ) {
+            my $field = $above->{steps}[0]{child_key};
+            my $value = $given->($field);
+            $reads_row = 1 unless defined $value;
+            push @where, $self->_tenant_above_sql( $above,
+                defined($value) ? $bind->($value) : "$row." . $self->_sql_name( Selecto::Identifier::checked($field) ),
+                $of->( $above->{target} ) );
+        }
         for my $condition ( $with_conditions ? @{ $parent->{conditions} } : () ) {
             my $right = $of->( $condition->{right} );
             if ( $assigned || $condition->{from} eq 'stored' ) {
@@ -8466,6 +8495,22 @@ sub _parent_choice_sql {
     push @any, 'NOT (' . join( ' OR ', map { $exists->( $_, 0 ) } @{ $guard->{parents} } ) . ')'
       if $guard->{may_be_absent};
     return '(' . join( ' OR ', @any ) . ')';
+}
+
+# Whether $tenant is that of the row above, which the written row names by $key, and on
+# from there where that row has no tenant column either.
+sub _tenant_above_sql {
+    my ( $self, $above, $key, $tenant ) = @_;
+    my @steps  = @{ $above->{steps} };
+    my $column = sub { $self->_sql_name("selecto_row_above_$_[0]") . '.' . $self->_sql_name( Selecto::Identifier::checked( $_[1] ) ) };
+    my @from   = map {
+        $self->_note_relation( $self->_relation_sql( undef, Selecto::Identifier::checked( $steps[$_]{relation} ) ) )
+          . ' AS ' . $self->_sql_name("selecto_row_above_$_")
+          . ( $_ ? ' ON ' . $column->( $_, $steps[$_]{key} ) . ' = ' . $column->( $_ - 1, $steps[$_]{child_key} ) : '' )
+    } 0 .. $#steps;
+    my $of = $column->( $#steps, $above->{column} );
+    return 'EXISTS (SELECT 1 FROM ' . join( ' JOIN ', @from ) . ' WHERE ' . $column->( 0, $steps[0]{key} ) . " = $key AND "
+      . $self->_condition_sql( { op => 'eq', tenant => 1 }, $tenant, $above->{type}, sub { $self->_identity_equal_sql( $of, $tenant, $_[0] ) }, sub { $of } ) . ')';
 }
 
 # Dialect hook: an EXISTS whose query names the row that the statement changes; with
@@ -9052,7 +9097,7 @@ sub _check_write_cardinality {
     $bounds //= $self->_validate_write_cardinality($command);
     Selecto::Error->throw(
         'cardinality_mismatch',
-        'write affected an unexpected number of rows',
+        _unexpected_rows($command),
         { expected => $bounds->{expected} }
       )
       if $affected < $bounds->{minimum}
@@ -9106,6 +9151,7 @@ sub _execute_compiled_write_in_transaction {
     my $counted = $chooses
       && !( defined( $bounds->{maximum} ) && $bounds->{minimum} == $bounds->{maximum} );
     my $row_guards = grep { !( $chooses || @after ) || !( ref($_) eq 'HASH' && $_->{parents} ) } @row_guards;
+    $row_guards ||= $command->operation eq 'upsert' && $command->metadata->{__selecto_stored_tenants};
     my @fits = $counted && $self->_returns_parent_choice($command)
       ? grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards
       : ();
@@ -9264,7 +9310,7 @@ sub _execute_compiled_write_in_transaction {
         delete $values{$field} unless grep { $_ eq $field } @$asked;
     }
     elsif ( $affected && $self->_rechecks_shared_keys ) {
-        my @shared = grep { ref($_) eq 'HASH' && $_->{outside} } @row_guards;
+        my @shared = grep { ref($_) eq 'HASH' && $_->{outside} && !$_->{optional} } @row_guards;
         $self->_check_shared_keys( $command, @shared ) if @shared;
     }
     return Selecto::Write::Result->new(
@@ -9864,11 +9910,25 @@ sub _write_identity_bound {
     return undef;
 }
 
+# A write that gives a stored row a tenant may have found no row for that reason, and one
+# whose key may be that of another tenant's row in a second table for this one.
+sub _unexpected_rows {
+    my ($command) = @_;
+    my $message = 'write affected an unexpected number of rows';
+    $message .= '; a row of another tenant may have this key in another table: '
+      . 'if each tenant numbers its own rows, name the tenant columns of the two tables as source_scope_key and target_scope_key on the association'
+      if grep { ref($_) eq 'HASH' && ( $_->{outside} || $_->{may_be_absent} ) } @{ $command->foreign_key_guards };
+    return $message
+      unless $command->metadata->{__selecto_stored_tenants};
+    return "$message; one possible reason is that the row belongs to another tenant:"
+      . ' a write never moves a row, the host does that with its own SQL, or with a domain that does not declare the tenant';
+}
+
 sub _guarded_cardinality {
     my ( $command, $affected ) = @_;
     Selecto::Error->throw(
         'cardinality_mismatch',
-        'write affected an unexpected number of rows',
+        _unexpected_rows($command),
         {
             expected => $command->expected_count // 'at least 1',
         }
@@ -10552,7 +10612,7 @@ sub _compile_upsert_clause {
 # What the stored row of a conflict has to meet for the upsert to change it.
 sub _upsert_conditions {
     my ( $self, $conflict ) = @_;
-    my @where;
+    my @where = @{ delete $self->{_selecto_stored_tenants} // [] };
     if ( my $owners = $self->{_selecto_graph_upsert_owners} ) {
         my $table = $self->_sql_name( Selecto::Identifier::checked( $owners->{relation} ) );
         push @where, map {
