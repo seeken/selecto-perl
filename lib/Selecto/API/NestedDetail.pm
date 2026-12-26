@@ -282,7 +282,8 @@ sub request ( $self, $engine, $request ) {
         missing_tenant_scope         => 403,
         operation_forbidden          => 403,
         invalid_query                => 422,
-        operation_unsupported        => 501
+        operation_unsupported        => 501,
+        query_timeout                => 504
     );
     $code = 'internal_failure' unless exists $status{$code};
     my $answer = {

@@ -510,6 +510,8 @@ sub error_status ( $code, $details = undef ) {
       if defined($code) && !ref($code) && $code eq 'row_revision_required';
     return 404
       if defined($code) && !ref($code) && $code eq 'resource_not_found';
+    return 504
+      if defined($code) && !ref($code) && $code eq 'query_timeout';
     return 501
       if defined($code)
       && !ref($code)

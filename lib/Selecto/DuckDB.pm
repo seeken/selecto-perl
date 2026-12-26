@@ -10,6 +10,44 @@ use Selecto::Expression       ();
 use Selecto::Identifier       ();
 use Selecto::QueryEnforcement ();
 
+# DuckDB fetches an extension that a statement needs from the network by itself. Here
+# only an extension that is installed serves, unless the host keeps the downloads.
+has extension_downloads => 0;
+
+sub _stop_extension_downloads {
+    my ($self) = @_;
+    return if $self->extension_downloads;
+    my $dbh = $self->dbh;
+    return unless eval { $dbh->isa('DBI::db') };
+    return if $dbh->{private_selecto_no_extension_downloads};
+    local $dbh->{PrintError} = 0;
+    my $off = eval {
+        defined $dbh->do('SET autoinstall_known_extensions = false');
+    };
+    if ( !$off ) {
+        my $error = $@;
+        die $error if defined blessed($error);
+
+        # A locked configuration cannot be changed, but may be off already.
+        my ($on) = eval {
+            $dbh->selectrow_array(
+q{SELECT CAST(current_setting('autoinstall_known_extensions') AS VARCHAR)}
+            );
+        };
+        my $failed = $@;
+        die $failed if defined blessed($failed);
+
+        # The statement itself says so in a failed transaction, and runs nothing.
+        return if "$failed" =~ /Current transaction is aborted/;
+        Selecto::Error->throw( 'invalid_connection',
+"DuckDB's automatic download of extensions could not be turned off",
+            { setting => 'autoinstall_known_extensions' }
+        ) unless defined($on) && lc("$on") eq 'false';
+    }
+    $dbh->{private_selecto_no_extension_downloads} = 1;
+    return;
+}
+
 sub read_timezones { return 'iana'; }
 
 sub name                       { return 'duckdb'; }
@@ -415,6 +453,7 @@ my $REFUSED_SCALE = _refusal_sql( 'decimal_scale',
 
 sub _exact_identity_compare { return 1; }
 
+sub _spelling_sql { return "(CAST($_[1] AS VARCHAR) COLLATE posix)"; }
 sub _identity_bytes_sql { return "encode(CAST($_[1] AS VARCHAR))"; }
 
 # Declared types decide nothing here: the column's catalog type does, in the
@@ -1737,7 +1776,9 @@ sub _read_transaction {
     my ( $self, $statement, $work ) = @_;
     $self->_assert_connection_usable;
     $self->_admit_hand_built($statement);
-    if ( $self->_read_inside_transaction ) {
+    my $inside = $self->_read_inside_transaction;
+    $self->_stop_extension_downloads;
+    if ($inside) {
         $self->_refuse_hand_built_write($statement);
         return $work->();
     }
@@ -2026,6 +2067,7 @@ sub execute_write_unsafe {
     $self->_assert_connection_usable;
     $self->_refuse_unverifiable_external($command)
       if blessed($command) && $command->isa('Selecto::Write::Command');
+    $self->_stop_extension_downloads;
     return $self->SUPER::execute_write_unsafe($command);
 }
 
@@ -2036,6 +2078,7 @@ sub execute_batch_unsafe {
     $self->_assert_connection_usable;
     $self->_refuse_unverifiable_external( @{ $batch->commands } )
       if blessed($batch) && $batch->can('commands');
+    $self->_stop_extension_downloads;
     return $self->SUPER::execute_batch_unsafe($batch);
 }
 
@@ -2058,6 +2101,7 @@ sub execute_graph_unsafe {
         ) if @nodes > 1;
         $self->_refuse_unverifiable_external( map { $_->{command} } @nodes );
     }
+    $self->_stop_extension_downloads;
     return $self->SUPER::execute_graph_unsafe($graph);
 }
 
@@ -2138,6 +2182,13 @@ A write graph whose domain bounds a collection (C<min_items>, C<max_items>,
 C<unique_by>) counts the stored rows and writes in one transaction. In external
 mode it is refused before any statement (C<transaction_unavailable>), as is every
 graph of more than one node.
+
+DuckDB downloads a missing extension by itself. The adapter turns that off
+(C<autoinstall_known_extensions>) for the whole database before its first
+statement, or refuses with C<invalid_connection> where it cannot. Install the
+extensions you need, or keep the downloads:
+
+  my $adapter = Selecto->adapter(duckdb => (dbh => $dbh, extension_downloads => 1));
 
 DuckDB has no savepoints. A managed write on a handle with C<AutoCommit> off
 fails with C<invalid_adapter> instead of committing or discarding the host's

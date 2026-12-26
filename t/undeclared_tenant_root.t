@@ -17,7 +17,7 @@ use Selecto::Query;
 # may not reach a relation that declares one: nothing says that the predicate
 # names a tenant, or which. "people" is such a domain, over orders of tenants 7
 # and 8 and shared regions. Every way to reach the orders is tried, and each
-# must read them once the engine has the tenant.
+# but the Explorer must read them once the engine has the tenant.
 
 my ( $E, $Q ) = ( 'Selecto::Expression', 'Selecto::Query' );
 my @backends;
@@ -205,10 +205,12 @@ for my $backend (@backends) {
             $answer = $body->{error}{message} if $body->{error};
             return $body->{error} ? $body->{error}{code} : $response->{status};
         };
-        is( $explored->( $on, 'id', ['orders.total'] ), 'missing_tenant_scope', 'an Explorer query' );
+        # A source that declares no tenant_field counts as shared, so the Explorer offers
+        # no path to the orders, also with the tenant.
+        is( $explored->( $on, 'id', ['orders.total'] ), 'invalid_field', 'an Explorer query' );
         unlike( $answer, qr/people|orders|tenant_field/, 'whose message names nothing of the host' );
         is( $explored->( $on,    'id', 'home.id' ), 200, 'an Explorer query of a shared table' );
-        is( $explored->( $seven, 'id', ['orders.total'] ), 200, 'an Explorer query with the tenant' );
+        is( $explored->( $seven, 'id', ['orders.total'] ), 'invalid_field', 'an Explorer query with the tenant' );
 
         my %flags = map { ( $_ => JSON::PP::true ) } qw(selectable sortable groupable aggregatable);
         my $shown = sub {

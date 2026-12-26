@@ -399,7 +399,8 @@ instead of falling back to something weaker.
   utf8mb4 and strict `sql_mode`, and refuses any other session with
   `invalid_connection`.
 - **DuckDB**: has no savepoints, so a managed write inside an open
-  transaction is refused.
+  transaction is refused. For a tenant, only deletes work for now: an insert,
+  update or upsert is refused.
 
 Every write, batch and graph is atomic, and Selecto never commits work it did
 not start. [Database notes](docs/databases.md) has the per-database detail,

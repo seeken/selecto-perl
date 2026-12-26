@@ -103,6 +103,8 @@ sub edit_transaction_identity {
 *_sql_name = Selecto::SQL::_name_speller( \&Selecto::SQL::quote_identifier, 1 );
 sub _reuses_parameter_identity { return 1; }
 
+sub _spelling_sql { return qq{(CAST($_[1] AS TEXT) COLLATE "C")}; }
+
 # PostgreSQL does not run grouping sets (GROUP BY ROLLUP) in parallel, so a
 # plain GROUP BY with in-memory additive subtotals is much faster on large
 # tables than a single-process MixedAggregate over a plain Seq Scan.

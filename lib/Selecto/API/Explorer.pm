@@ -20,6 +20,7 @@ use Selecto::API::RemoteQuery     ();
 use Selecto::API::NestedDetail    ();
 use Selecto::API::ResultFormatter ();
 use Selecto::API::ResponsePolicy  ();
+use Selecto::API::SharedPaths     ();
 use Selecto::DateShortcut         ();
 use Selecto::Error                ();
 use Selecto::PathAliases          ();
@@ -49,6 +50,10 @@ my @TEXT_OPS =
 my %TEXT_OP  = map { ( $_ => 1 ) } @TEXT_OPS;
 my %TEMPORAL = map { ( $_ => 1 ) } qw(date naive_datetime utc_datetime);
 my %NUMERIC  = map { ( $_ => 1 ) } qw(integer decimal);
+
+# How many associations a field may be away, and how many fields a list has
+# before those of more than one association are left out.
+my ( $DEPTH, $LISTED ) = ( 4, 1000 );
 my @LIMIT_NAMES =
   qw(max_limit max_offset max_select max_filters max_filter_depth max_filter_values
   max_orders max_group_by max_aggregates max_groups max_result_cells max_buckets max_export_rows
@@ -551,6 +556,8 @@ sub features ( $self, $engine ) {
     delete $limits{max_count_rows} unless $supports->{count_exact};
     my $library =
       eval { Selecto::QueryLibrary->definitions( $domain, 'segments' ) } // {};
+    $library = {map {$_ => $library->{$_}}
+        grep {!Selecto::API::SharedPaths->segment_leaves($domain,$_)} keys %$library};
     if (defined $self->field_policy) {
         $library = {map {$_ => $library->{$_}} grep {$self->_public_segment($domain,$library,$_)} keys %$library};
     }
@@ -698,41 +705,23 @@ sub _supports ( $self, $engine ) {
     return \%supports;
 }
 
-# The public fields a query may name: root fields, fields of to-one
-# associations one hop away, then fields of direct to-many associations.
-sub _catalogue ( $self, $domain, $supports, $path = undef ) {
+# The public fields a query may name: those of the root and of its associations,
+# and those that to-one associations reach from there, at most $DEPTH associations
+# away. With a retarget, first those that to-one associations reach from the target,
+# whose rows it reads. None leads from a table that all tenants share to a tenant's.
+# $only gives the entries of these paths instead of the whole list.
+sub _catalogue ( $self, $domain, $supports, $target = undef, $only = undef ) {
     my ( @root, @one, @many, %by_path, @collections );
-    my $fields       = $domain->fields;
-    my $associations = $domain->associations;
+    Selecto::Retarget->target( $domain, $target ) if defined $target;
     my @candidates =
-      map { [ $_, 'root', undef, $fields->{$_} ] } sort keys %$fields;
-    for my $name ( sort keys %$associations ) {
-        my $association = $associations->{$name};
-        my $kind        = $association->cardinality eq 'many' ? 'many' : 'one';
-        my $related     = $association->fields;
-        push @candidates, map { [ "$name.$_", $kind, $name, $related->{$_} ] }
-          sort keys %$related;
-    }
-    if ( defined $path ) {
-        my $target   = Selecto::Retarget->target( $domain, $path );
-        my $relation = Selecto::Retarget->relation_domain( $domain, $target );
-        push @candidates,
-          map { [ "$path.$_", 'root', undef, $relation->fields->{$_} ] }
-          sort keys %{ $relation->fields };
-        for my $name ( sort keys %{ $relation->associations } ) {
-            my $association = $relation->associations->{$name};
-            next if $association->cardinality eq 'many';
-            push @candidates, map {
-                [
-                    "$path.$name.$_", 'one',
-                    "$path.$name",    $association->fields->{$_}
-                ]
-              }
-              sort keys %{ $association->fields };
-        }
-    }
+      $only
+      ? map { _reach( $domain, $_, $target ) } @$only
+      : map { _reached( $domain, $_ ) } $target // (), '';
     for my $candidate (@candidates) {
         my ( $path, $kind, $association, $declared ) = @$candidate;
+        next if $by_path{$path};
+        next if $domain->_field_metadata_view($path)->{computed}
+          && Selecto::API::SharedPaths->leaves( $domain, $path );
         next unless $domain->field_is_public($path);
         next if defined($self->field_policy) && !exists($self->field_policy->{$path});
         my $type = _canonical_type($declared);
@@ -845,10 +834,74 @@ sub _catalogue ( $self, $domain, $supports, $path = undef ) {
           };
     }
     return {
-        list    => [ grep { $by_path{ $_->{path} } == $_ } @root, @one, @many ],
+        list    => [ @root, @one, @many ],
         by_path => \%by_path,
         collections => \@collections
     };
+}
+
+# The fields that a catalogue lists from the root (an empty path) or a retarget's
+# target, the nearest first, each as [path, root|one|many, association, type]. Those of
+# more than one association are listed while the list has no more than $LISTED; a query
+# may name the others too.
+sub _reached ( $domain, $start ) {
+    return if $start ne '' && Selecto::API::SharedPaths->relation_leaves( $domain, $start );
+    my $schemas = ( $domain->contract_view // {} )->{schemas} // {};
+    my $origin =
+      $start eq '' ? $domain : $domain->resolve_association($start)->{association};
+    my $prefix = $start eq '' ? '' : "$start.";
+    my $fields = sub ( $relation, $kind, $association ) {
+        my $types  = $relation->fields;
+        my $prefix = defined $association ? "$association." : '';
+        return map { [ "$prefix$_", $kind, $association, $types->{$_} ] } sort keys %$types;
+    };
+    my @listed = $fields->( $origin, 'root', $start eq '' ? undef : $start );
+    my @near   = ( [ $prefix, $origin ] );
+    for my $depth ( 1 .. $DEPTH ) {
+        my @far;
+        for my $from (@near) {
+            my ( $prefix, $relation ) = @$from;
+            my $schema = $relation == $domain ? undef
+              : $schemas->{ $relation->queryable // '' };
+            for my $name ( sort keys
+                %{ ( $schema // { associations => $relation->associations } )->{associations} // {} } )
+            {
+                # An association that the resolver refuses is not listed.
+                my $association =
+                  eval { $domain->resolve_association("$prefix$name")->{association} }
+                  or next;
+                my $many = $association->cardinality eq 'many';
+                next if $many && ( $depth > 1 || $start ne '' );
+                next if Selecto::API::SharedPaths->relation_leaves( $domain, "$prefix$name" );
+                my @fields =
+                  $fields->( $association, $many ? 'many' : 'one', "$prefix$name" );
+                return @listed if $depth > 1 && @listed + @fields > $LISTED;
+                push @listed, @fields;
+                push @far, [ "$prefix$name.", $association ] unless $many;
+            }
+        }
+        @near = @far;
+    }
+    return @listed;
+}
+
+# One field, as _reached gives it, that need not be listed. Nothing if there is no such
+# field, if it is too far away, if a to-many association leads to it that is not the
+# first one, or if the path leads from a shared table to a tenant's.
+sub _reach ( $domain, $path, $target ) {
+    my $resolved = eval { $domain->resolve($path) } or return;
+    my @steps    = @{ $resolved->{associations} };
+    my $inside   = defined($target) && index( $path, "$target." ) == 0;
+    splice @steps, 0, scalar( split /\./, $target ) if $inside;
+    my $many = grep { $_->cardinality eq 'many' } @steps;
+    return if @steps > $DEPTH || $many && ( $inside || @steps > 1 );
+    return
+      if @{ $resolved->{associations} }
+      && Selecto::API::SharedPaths->relation_leaves( $domain, $resolved->{association_path} );
+    return [
+        $path, $many ? 'many' : @steps ? 'one' : 'root',
+        $resolved->{association_path}, $resolved->{type}
+    ];
 }
 
 # Only explicitly published targets are remote capabilities, matching the
@@ -1026,6 +1079,7 @@ sub _prepare ( $self, $engine, $request ) {
         _reject('invalid_query') if grep {!$public{$_}} @{$query->{segments}};
     }
     my $plan = $self->_plan( $context, $query );
+    $self->_assert_segments( $engine->domain, $plan );
     my $format;
     if ( $plan->{export} ) {
         $format = eval {
@@ -1055,6 +1109,19 @@ sub _prepare ( $self, $engine, $request ) {
     $normalized->{features} = {revision => $features->{revision}};
     return {context => $context, plan => $plan, format => $format,
         request => $request, normalized_request => $normalized};
+}
+
+# No segment leads from a table that all tenants share to a tenant's, nor does the
+# default of a picker group, which the query handler adds.
+sub _assert_segments ( $self, $domain, $plan ) {
+    my $library  = Selecto::QueryLibrary->definitions( $domain, 'segments' );
+    my $resolved = eval {
+        Selecto::QueryLibrary->resolve_segment_choices( $domain, $plan->{segments}, {},
+            $plan->{mode} eq 'detail' ? 'detail' : 'aggregate' )->{segments};
+    } // $plan->{segments};
+    _reject('hidden_field')
+      if grep { $library->{$_} && Selecto::API::SharedPaths->segment_leaves( $domain, $_ ) } @$resolved;
+    return;
 }
 
 # The compiler refuses what a public read may not reach without a tenant. A plan
@@ -1214,7 +1281,10 @@ sub _field_prepass ( $self, $context, $query ) {
     my $domain    = $context->{engine}->domain;
     my $visit     = sub ($path) {
         return unless _string($path);
-        return if $catalogue->{by_path}{$path};
+        return
+          if $catalogue->{by_path}{$path} //=
+          $self->_catalogue( $domain, $context->{supports}, $context->{retarget},
+            [$path] )->{by_path}{$path};
         my $exists = eval { $domain->resolve($path); 1 };
         _reject(
             $exists && (!$domain->field_is_public($path) || defined($self->field_policy) && !exists($self->field_policy->{$path}))
@@ -1421,6 +1491,7 @@ sub _plan ( $self, $context, $query ) {
       && $plan->{offset} <= $limits->{max_offset};
     $plan->{limit}  += 0;
     $plan->{offset} += 0;
+    $plan->{paged} = 1 if exists( $query->{limit} ) || $plan->{offset};
 
     # Group entries.
     my %group_alias;
@@ -1882,6 +1953,7 @@ sub _axis_plan ( $plan, $kept ) {
     my %groups = map { ( $_->{id} => $_ ) } @groups;
     my $out =
       { %$plan, groups => \@groups, row_format => 'arrays', orders => [] };
+    $out->{joined_groups} //= $plan->{groups};
     delete @$out{qw(pivot sets)};
     $out->{columns} = [
         map {
@@ -1948,13 +2020,19 @@ sub _execute_pivot ( $self, $handler, $engine, $plan ) {
         [ grep { $_->{id} ne $axis->{id} } @{ $plan->{groups} } ] );
     my $axis_plan = _axis_plan( $plan, [$axis] );
     delete @$axis_plan{qw(sets grouping rollup cube export)};
+    $axis_plan->{identified} = 1;
     @$axis_plan{qw(limit offset count orders)} =
       ( $self->limits->{max_groups}, 0, 'none', [] );
     my $axis_rows =
       $self->_execute_grouped( $handler, $engine, $axis_plan )->{merged};
-    my %observed =
-      map { ( _pivot_value_key( $axis, $_->{keys}[0] ) => 1 ) } @$axis_rows;
     my @values;
+
+    # Without values or a top, each observed key is a column: refuse too many
+    # before any of them is sorted.
+    _reject('result_limit_exceeded')
+      if !$pivot->{values}
+      && !$pivot->{top}
+      && @$axis_rows + $pivot->{other} > $self->limits->{max_buckets};
 
     if ( $pivot->{values} ) {
         @values = @{ $pivot->{values} };
@@ -2011,7 +2089,6 @@ sub _execute_pivot ( $self, $handler, $engine, $plan ) {
     my @measures = grep { $_->{role} eq 'aggregate' } @{ $row_plan->{columns} };
     my @columns  = grep { $_->{role} eq 'group' } @{ $row_plan->{columns} };
     my %ids      = map  { ( $_->{id} => 1 ) } @columns;
-    my @cells;
     for my $i ( 0 .. @values - 1 + $pivot->{other} ) {
         my $other = $i == @values;
         my $value = $other ? undef   : $values[$i];
@@ -2033,12 +2110,6 @@ sub _execute_pivot ( $self, $handler, $engine, $plan ) {
                 }
               };
         }
-        push @cells,
-          {
-            group  => _group_entry($axis),
-            values => $other ? \@values : [$value],
-            other  => $other
-          };
     }
     if ( $pivot->{totals} ) {
         for my $measure (@measures) {
@@ -2068,36 +2139,36 @@ sub _execute_pivot ( $self, $handler, $engine, $plan ) {
           },
           ref($handler);
     }
+    $row_plan->{identified} = 1;
     my $page = $self->_execute_grouped( $row_handler, $engine, $row_plan );
     _reject('result_limit_exceeded')
       if @{ $page->{rows} } * @columns > $self->limits->{max_result_cells};
-    my $key = sub ($item) { $JSON->encode( [ $item->{set}, $item->{keys} ] ) };
-    my @lookups;
-    my %chosen    = map  { ( _pivot_value_key( $axis, $_ ) => 1 ) } @values;
-    my $has_other = grep { !$chosen{$_} } keys %observed;
-    for my $cell (@cells) {
-        if (
-            $cell->{other}
-            ? !$has_other
-            : !$observed{ _pivot_value_key( $axis, $cell->{values}[0] ) }
-          )
-        {
-            push @lookups, {};
-            next;
-        }
-        my $cell_handler = bless { %$handler, explorer_cell => $cell },
-          ref($handler);
+    my @lookups = map { {} } 0 .. @values - 1 + $pivot->{other};
+
+    # One query for each set gives the cells of all columns: the database decides
+    # which column a row belongs to, the first that has its value. It reads the
+    # same rows as the page, so its groups have the same names.
+    if ( @values && @measures && @{ $page->{merged} } ) {
         my $cell_plan = {
             %$row_plan,
             limit  => $self->limits->{max_groups},
             offset => 0,
-            count  => 'none'
+            count  => 'none',
+            cells  => { group => _group_entry($axis), values => \@values }
         };
         delete $cell_plan->{export};
+        my $most = $self->limits->{max_groups} * ( @values + 1 ) + 1;
+        my $cell_handler =
+          bless { %$row_handler,
+            max_limit => max( $row_handler->max_limit, $most ) },
+          ref($row_handler);
         my $result =
           $self->_execute_grouped( $cell_handler, $engine, $cell_plan );
-        push @lookups,
-          { map { ( $key->($_) => $_->{aggregates} ) } @{ $result->{merged} } };
+        for my $item ( @{ $result->{merged} } ) {
+            next if $item->{cell} > $#lookups;
+            $lookups[ $item->{cell} ]{ $item->{identity} } =
+              $item->{aggregates};
+        }
     }
     $plan->{columns} = \@columns;
     $plan->{groups}  = $row_plan->{groups};
@@ -2108,7 +2179,7 @@ sub _execute_pivot ( $self, $handler, $engine, $plan ) {
               grep { $_->{role} eq 'group' } @columns;
             for my $lookup (@lookups) {
                 push @values,
-                  map { ( $lookup->{ $key->($item) } // {} )->{ $_->{id} } }
+                  map { ( $lookup->{ $item->{identity} } // {} )->{ $_->{id} } }
                   @measures;
             }
             push @values, map { $item->{aggregates}{ $_->{id} } } @measures
@@ -2627,7 +2698,12 @@ sub _execute_detail ( $self, $handler, $engine, $plan ) {
             {
                 select => [ { field => $key, alias => 'k' } ],
                 $self->_base_body($plan), limit => $budget + 1
-            }
+            },
+            _joined => [
+                map { $_->{path} }
+                  ( grep { $_->{kind} ne 'collection' } @{ $plan->{selections} } ),
+                @{ $plan->{orders} }
+            ]
         );
         _reject('count_unavailable') if @{ $counted->{rows} } > $budget;
         $total = scalar @{ $counted->{rows} };
@@ -2854,16 +2930,35 @@ sub _group_entry ($group) {
 sub _execute_grouped ( $self, $handler, $engine, $plan ) {
     my @groups     = @{ $plan->{groups} };
     my $entries    = $self->_aggregate_entries($plan);
-    my $max_groups = $self->limits->{max_groups};
+    my $columns    = $plan->{cells};
+
+    # A pivot counts the groups of each of its columns, and of the other rows.
+    my $max_groups = $self->limits->{max_groups} *
+      ( $columns ? @{ $columns->{values} } + 1 : 1 );
 
     # One plain grouped query per grouping set, merged here, so every adapter
     # answers rollups, cubes and named sets alike.
+    # Every set totals the same rows, so each query keeps the joins of all groups,
+    # also of those that a pivot has set aside.
+    my @joined =
+      map { $_->{path} } @{ $plan->{joined_groups} // $plan->{groups} };
     my @sets = $plan->{sets} ? @{ $plan->{sets} } : ( [ 0 .. $#groups ] );
+
+    # A column's collation may take several spellings of a text as equal, and a
+    # query shows any of them. Here a group shows the least one, by its bytes, in
+    # each query, and groups are matched by it. Pages need it for their order.
+    my $identified = $plan->{identified} || $plan->{paged} || @sets > 1;
+    my $padded     = $engine->adapter->name eq 'postgresql';
     my @merged;
     for my $set (@sets) {
         my $level    = scalar @$set;
         my @present  = @groups[@$set];
         my %position = map { ( $set->[$_] => $_ ) } 0 .. $#$set;
+        my @spelled  = grep {
+                 $identified
+              && $groups[$_]{kind} eq 'plain'
+              && $groups[$_]{type} eq 'string'
+        } @$set;
         my @select   = (
             (
                 map {
@@ -2890,7 +2985,10 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
                         : ()
                     ),
                     limit => $max_groups + 1
-                }
+                },
+                _joined  => \@joined,
+                _spelled => [ map { $groups[$_]{path} } @spelled ],
+                ( $columns ? ( _cells => $columns ) : () )
             );
             $rows = $result->{rows};
         }
@@ -2906,16 +3004,36 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
                 ( $entries->[$_][0]{id} =>
                       _wire( $raw->[ $level + $_ ], $entries->[$_][0]{type} ) )
             } 0 .. $#$entries;
+            my @names = @$raw[ $level + @$entries .. $#$raw ];
+            my @identity = @keys[@$set];
+            for my $i ( 0 .. $#spelled ) {
+                my $at = $spelled[$i];
+                next unless defined $keys[$at];
+                $identity[ $position{$at} ] = $names[$i];
+
+                # PostgreSQL drops the padding of a CHAR when it casts it.
+                $keys[$at] = $names[$i]
+                  unless $padded && $keys[$at] =~ /\A\Q$names[$i]\E +\z/;
+            }
             push @merged,
               {
                 level      => $level,
                 set        => $set,
                 present    => \%position,
+                identity   => $JSON->encode( [ $set, \@identity ] ),
+                cell       => $columns ? 0 + $names[-1] : 0,
                 keys       => \@keys,
                 aggregates => \%aggregates
               };
         }
     }
+    return $self->_execute_grouped( $handler, $engine,
+        { %$plan, identified => 1 } )
+      if !$identified
+      && !$plan->{complete}
+      && !$plan->{export}
+      && @merged > $plan->{limit}
+      && grep { $_->{kind} eq 'plain' && $_->{type} eq 'string' } @groups;
     my $total = grep { $_->{level} == @groups } @merged;
     if ( $plan->{count} eq 'exact' && !$plan->{export} ) {
         _reject('count_unavailable')
@@ -3592,6 +3710,10 @@ Selecto::API::Explorer - remote_query.explorer.v1 over the canonical query handl
 
 An HTTP-neutral host for the explorer wire profile
 (C<docs/remote_query_explorer.md> in selecto_backend_certification):
+
+No field, retarget or segment leads from a table that all tenants share to a
+tenant's table, nor does either side of a join table, also for an engine with a
+tenant. A source without a C<tenant_field> counts as shared.
 
 =over 4
 

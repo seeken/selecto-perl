@@ -5,8 +5,8 @@ use Test::More;
 use DBI ();
 use POSIX ();
 use Scalar::Util qw(blessed);
-use Time::HiRes qw(sleep);
 use lib 't/lib';
+use TestWait ();
 use TestSelecto;
 use Selecto;
 use Selecto::Engine;
@@ -72,14 +72,17 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
                 # host as the deadlock victim.
                 $other->do('INSERT INTO selecto_ws_rows VALUES (?, ?, 0)', undef, 200 + $_, "f$_") for 1 .. 20;
                 $other->do(q{INSERT INTO selecto_ws_rows VALUES (100, 'k', 0)});
-                syswrite $writer, "ready\n";
+                TestWait::announce($writer, $other);
                 my $ok = eval { $other->do('UPDATE selecto_ws_rows SET hits = hits + 10 WHERE id = 1'); 1 };
                 eval { $ok ? $other->rollback : $other->rollback };
                 POSIX::_exit(0);
             }
             close $writer;
-            my $line = <$reader>;
-            sleep 0.5;
+            unless (ok(TestWait::blocked($reader, $dbh), 'the peer is waiting for row 1')) {
+                $dbh->rollback;
+                waitpid($pid, 0);
+                return;
+            }
             my $upsert = Selecto::Write::Command->new(operation => 'upsert', relation => 'selecto_ws_rows',
                 assignments => {id => 101, code => 'k', hits => 5},
                 metadata => {conflict_target => ['code'], upsert_update_fields => ['hits']});

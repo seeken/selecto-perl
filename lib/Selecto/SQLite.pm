@@ -1756,6 +1756,12 @@ sub text_search_rank_direction { return 'asc'; }
 sub _compile_text_search {
     my ( $self, $domain, $expression, $params ) = @_;
 
+    # BM25 weighs each word by the rows of the whole table that have it.
+    Selecto::Error->throw( 'unsupported_feature',
+'the rank of a text search on SQLite counts the rows of every tenant'
+      )
+      if $expression->kind eq 'text_rank' && defined $domain->tenant_field;
+
     # Both supported FTS shapes prove their catalog and index in main. A
     # prefixed root must not borrow those matches solely through equal rowids.
     my $read_prefix = $domain->{_read_prefix};
@@ -2248,6 +2254,8 @@ sub _savepoint_command {
     }
     return $self->SUPER::_savepoint_command( $action, $name );
 }
+
+sub _spelling_sql { return "($_[1] COLLATE BINARY)"; }
 
 # Exact byte-level text tenant/site identity comparison defends against SQLite
 # COLLATE NOCASE and COLLATE RTRIM columns while keeping integer keys numeric.

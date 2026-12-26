@@ -134,7 +134,7 @@ subtest 'host-owned transactions remain host-owned after read failure' => sub {
         my $error = caught(sub { read_value(Selecto::DuckDB->new(dbh => $dbh), $streaming) });
         is refaddr($error), refaddr($cause), 'host transaction keeps its read exception';
         ok $dbh->{Active}, 'read failure does not disconnect a host transaction';
-        is_deeply \@events, [], 'read failure neither rolls back nor closes host ownership';
+        is_deeply [grep { !/\ASET autoinstall_known_extensions/ } @events], [], 'read failure neither rolls back nor closes host ownership';
         $dbh->{Callbacks} = {};
         is $dbh->selectrow_array('SELECT txid_current()'), $identity, 'the host still owns the original transaction';
         $raw ? $dbh->do('ROLLBACK') : $dbh->rollback;

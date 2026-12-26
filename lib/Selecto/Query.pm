@@ -18,7 +18,7 @@ use Selecto::PathAliases  ();
 my %BUILD_KEYS = map { $_ => 1 } qw(
   selections predicate groups grouping_mode grouping_sets orders limit_value offset_value applied_query_library
   set_operations ctes lateral_joins json_rowsets array_rowsets members timezone as_of row_lock
-  retarget values_sources subqueries function_laterals
+  retarget values_sources subqueries function_laterals joined counts
 );
 
 our $RECURSION_DEPTH_COLUMN = 'selecto_depth';
@@ -158,6 +158,11 @@ sub _build {
           if $key ne 'subqueries' && ( @$plans || tied(@$plans) );
         $extra{$key} = [ map { _clone_source_plan($_) } @$plans ];
     }
+
+    # Only a query that has them carries these two, so that every other query
+    # keeps its size under the limits of nodes and bytes.
+    $extra{joined} = [ @{ $args{joined} } ] if @{ $args{joined} // [] };
+    $extra{counts} = $args{counts} if defined $args{counts};
     return bless {
         %extra,
         selections    => [ @{ $args{selections} // [] } ],
@@ -541,6 +546,8 @@ sub retarget {
         predicate     => undef,
         selections    => [],
         groups        => [],
+        joined        => [],
+        counts        => undef,
         grouping_mode => 'plain',
         grouping_sets => undef,
         orders        => [],
@@ -1271,6 +1278,21 @@ sub count_query {
         limit_value  => undef,
         offset_value => undef,
         row_lock     => undef,
+
+        # An inner or a to-many join decides which rows there are, so a count
+        # has the joins of what its rows select and order by. The rows of a set
+        # operation do not depend on its order.
+        joined => [
+            @{ $self->_joined },
+            @{ $self->{set_operations} }
+            ? ()
+            : (
+                ( @values ? @{ $self->{selections} } : () ),
+                map { $_->[0] } @{ $self->{orders} }
+            )
+        ],
+        counts => $self->{counts}
+          // ( @{ $self->{selections} } ? 'rows' : 'defaults' ),
     );
     if (@values) {
         $changes{selections} = [
@@ -1373,6 +1395,10 @@ sub _copy {
         (
             map { ( $_ => $self->{$_} ) }
               qw(values_sources subqueries function_laterals)
+        ),
+        (
+            map { defined( $self->{$_} ) ? ( $_ => $self->{$_} ) : () }
+              qw(joined counts)
         ),
         %changes,
     );
@@ -1491,6 +1517,21 @@ sub _validate_source_plans {
 
 sub selections    { return [ @{ $_[0]->{selections} } ]; }
 sub predicate     { return $_[0]->{predicate}; }
+# Expressions whose associations are joined although the query neither selects nor
+# groups them. An inner join decides which rows there are, so a query for a total
+# has to keep the joins of the rows that it totals.
+sub _joined { return [ @{ $_[0]->{joined} // [] } ]; }
+
+# Set on a count: of "rows" with their own selections, or with those that are the
+# "defaults" of the domain.
+sub _counts { return $_[0]->{counts}; }
+
+sub _with_joined {
+    my ( $self, @values ) = @_;
+    return $self->_copy( joined =>
+          [ @{ $self->_joined }, map { $self->_expression($_) } @values ] );
+}
+
 sub groups        { return [ @{ $_[0]->{groups} } ]; }
 sub grouping_mode { return $_[0]->{grouping_mode}; }
 
@@ -1882,7 +1923,9 @@ Other adapters reject the query before execution.
   my $count = $query->count_query(Selecto::Expression->count->as('total'));
 
 Returns a copy without ordering, pagination or row lock, optionally with new
-selections, for computing totals over the same filter.
+selections, for computing totals over the same rows: it keeps the joins and the
+limits of the query, also those of selections and orders that it leaves out, and
+it is refused where the query is.
 
 =head1 SET OPERATIONS
 

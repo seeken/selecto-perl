@@ -12,6 +12,7 @@ use Selecto::Expression;
 use Selecto::PostgreSQL ();
 use Selecto::Write ();
 use lib 't/lib';
+use TestWait ();
 use TestPostgreSQL ();
 
 # On a driver without a local transaction status, a single managed write asks
@@ -195,7 +196,7 @@ subtest 'lost and busy connections' => sub {
     $reset->();
     my ($dbh, $adapter, $engine) = $open->();
     $admin->do('SELECT pg_terminate_backend(?)', undef, $dbh->{pg_pid});
-    select(undef, undef, undef, 0.2);
+    ok(TestWait::gone($admin, $dbh->{pg_pid}), 'the terminated session has gone');
     my $error = failure(sub { $engine->execute_write($update->('lost')) });
     is($error && $error->code, 'query_error', 'a terminated backend fails the write');
     like($error && $error->details->{sqlstate} // '', qr/\A08/, 'as a connection failure');

@@ -56,6 +56,12 @@ sub supported {
     return 0;
 }
 
+# Whether a budget is open on the handle.
+sub active {
+    my ( $class, $dbh ) = @_;
+    return ref( $ACTIVE{ refaddr($dbh) // 0 } ) ? 1 : 0;
+}
+
 sub begin {
     return Selecto::DieScope::selecto(\&begin, [exists($_[1]{dbh}) ? $_[1]{dbh} : ()], @_)
       if $SIG{__DIE__};

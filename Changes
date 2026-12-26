@@ -1,6 +1,59 @@
 Revision history for Selecto
 
 0.6.0  2026-12-14
+    - Fixed: count_query counts the rows that its query reads. It dropped the
+      joins of the selections and orders that it replaces, and an INNER or a
+      to-many join decides which rows there are. With four orders, of which one
+      has no product, a list of orders with the product's name over an INNER
+      join has three rows, and its count was four. A query that is refused for a
+      related collection without a tenant now has its count refused too, with
+      missing_tenant_scope. Before, the count was answered. Queries whose joins
+      are all LEFT and to one row keep their count.
+
+    - Fixed: two pages of Explorer groups agree on the order. In a column whose
+      collation ignores case, accents or trailing spaces, pen and Pen are one
+      group. A query showed whichever the database read first and sorted by it,
+      so a group could be on two pages, or on none, if the rows were read in
+      another order for the second page. A group now shows the least of its
+      spellings, by the bytes, in a pivot, rollup, cube or grouping sets, with a
+      limit or an offset, and if there are more groups than the page takes.
+      Other requests and exports without totals answer as before.
+
+    - Fixed: the Explorer matches the groups of a pivot, rollup, cube or
+      grouping sets by what the database takes as equal, not by their spelling.
+      In a column whose collation ignores case, accents or trailing spaces, pen
+      and Pen are one group and a query may show either. Before, such a row of a
+      pivot could have empty cells beside a right total, and a subtotal could
+      stand away from its rows. This concerns COLLATE NOCASE and RTRIM on
+      SQLite, the default collations of MySQL and MariaDB, utf8mb4_bin with
+      trailing spaces, and citext and nondeterministic collations on PostgreSQL.
+      Other answers stay the same.
+
+    - Changed: the cells of a pivot come from one query for each grouping set,
+      not from one for each column and set. The database decides which column a
+      row belongs to: the first named value that it equals. If a request names
+      pen and Pen and the column takes them as equal, the second column is
+      empty.
+
+    - Fixed: an Explorer pivot with named values (values => ['PEN']) asks the
+      database which rows have the value. Before, the cells were null unless a
+      group showed that spelling, although a filter on PEN finds pen in a column
+      whose collation ignores case: COLLATE NOCASE on SQLite, and the default
+      collations of MySQL and MariaDB.
+
+    - Fixed: a total covers the rows that it stands below. An INNER, RIGHT or FULL
+      join decides which rows a query reads, and a total whose own columns did not
+      need the join left it out. With orders 1 and 2, of which only 1 has a
+      product, a rollup by product showed one order and the total 2. It is 1 now.
+      This was wrong in the Explorer's rollups, cubes, grouping sets and pivot row
+      totals on every database, and in its exact count (total_count); in totalRows
+      and the count of Selecto::API::Spa, and in its rollups that run one query
+      per level; and on SQLite, MySQL and MariaDB in a rollup, cube or grouping
+      sets of host code that does not select every group, and in its count_query.
+      Domains whose joins are all LEFT keep their totals, except that a detail
+      count now also counts the rows that a selected or sorted to-many field
+      repeats without preventDenormalization. The SQL of these totals names more
+      joins than before.
     - Security, BREAKING: the nested rows of a stored row have its tenant. Where both
       tables have a tenant column, a changed, deleted or saved child, an owned set
       with delete_missing and the stored rows that a rule reads are compared with the
@@ -133,6 +186,44 @@ Revision history for Selecto
       refused with invalid_domain (foreign_key_tenant_field_conflict).
     - A foreign key and an association that both name the second tenant column of
       a table with two agree. The domain was refused with invalid_domain.
+    - BREAKING: the Explorer lists and takes the fields that to-one associations
+      reach further away, such as customer.region.country.name, up to four
+      associations and, for these fields, 1,000 in the list. A path of more than
+      one association was refused with invalid_field. So does the list of a
+      retarget target, which went one association far. The limits of each column
+      hold on every path, and no path leads from a table that all tenants share
+      to a tenant's table (below). The revision of the features changes once for a
+      domain with such paths: a client that pins the old one gets
+      stale_explorer_features and reads the features again.
+      CHECK FIRST: a column that the domain hides on one path only, in its own
+      redact_fields or columns, can now be read on another path, such as
+      rep.manager.salary beside a hidden rep.salary. Mark it in its table to
+      hide it everywhere. An existing field_policy withholds the new paths until
+      it names them; a host without one that must not show them declares them
+      hidden or uses a field_policy.
+      See "Fields and their paths" in docs/explorer-query.md.
+    - Security, BREAKING: the Explorer offers no path from a table that all tenants
+      share to a tenant's table: not from the source, not from a table further
+      away, not under a retarget, and none from a shared join table to a tenant's
+      table. This holds if the engine has a tenant too. Computed fields, retargets,
+      segments and the default of a picker group that need such a path are left
+      out, and a query that names one is refused with invalid_field, hidden_field
+      or operation_forbidden. An engine with a tenant read its own rows on such a
+      path. Host queries and the query route answer as before. Start on the
+      tenant's table, declare the tenant_field that the source or the join table
+      has, or declare an association from the tenant's source to the table.
+    - Security, BREAKING: SQLite refuses the rank of a text search with
+      unsupported_feature where the domain has a tenant_field, and so a lookup
+      with a rank. bm25 weighs a word by the rows of every tenant, so a rank told
+      what others had written. The search itself is as before.
+    - BREAKING: on MySQL and MariaDB a read for a public caller ends after five
+      seconds with query_timeout (504). public_read_timeout_ms of the adapter
+      changes that, 0 switches it off. A stricter limit of the session holds.
+      The host's own reads, and other databases, are as before.
+    - Security, BREAKING: the DuckDB adapter turns DuckDB's automatic download of
+      extensions off for the whole database. Install the extensions you need, or
+      give the adapter extension_downloads => 1. See "Limits of public reads and
+      of extensions" in docs/migration.md.
     - BREAKING: public reads keep to detail_selectable, aggregatable,
       aggregate_functions and comparators of a column, which the query routes,
       the Explorer and the SPA routes ignored. A request beyond them is refused
@@ -156,6 +247,10 @@ Revision history for Selecto
       hour of the day. date_trunc is as before.
     - DuckDB: hours_between and fractional_days_between count the time that passed.
       They followed the zone of the session, where each day had 24 hours.
+    - BREAKING: MySQL and MariaDB refuse hours_between and fractional_days_between
+      from or to a date or a naive_datetime with unsupported_feature, if the query
+      has a timezone other than UTC. They ignored the zone, so a day with a clock
+      change had 24 hours.
     - Security: two tenants that write one key to two tables that share their
       keys, such as users and profiles, at the same moment can no longer both be
       stored. On MySQL and MariaDB an insert checks its key again after the row

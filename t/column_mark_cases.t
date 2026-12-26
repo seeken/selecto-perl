@@ -127,12 +127,7 @@ for my $case ( @{ $cases->{cases} } ) {
     ok( $domain, "$id: the domain loads" ) or diag $@;
     next if !$domain || $surface eq 'load';
     my $got = $answer->( $domain, $surface, $field );
-    if ( $surface =~ /\Aexplorer/ && $field =~ /\..*\./ ) {
-
-        # The Explorer offers the fields of direct associations only.
-        like( $got, $surface eq 'explorer.list' ? qr/\Anot_listed\z/ : qr/"code":"(?:invalid|hidden)_field"/, $id );
-    }
-    elsif ( $expected eq 'refused' ) {
+    if ( $expected eq 'refused' ) {
         my $listed = Selecto::Domain->parse(
             { %{ $document->('none') }, redact_fields => [$field] }, strict => 1 );
         is( $got, $answer->( $listed, $surface, $field ), "$id, as redact_fields answers" );

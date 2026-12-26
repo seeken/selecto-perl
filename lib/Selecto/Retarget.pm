@@ -192,6 +192,9 @@ sub reroot_query {
       if @{ $query->groups };
     $out = $out->order_by( _reroot_expression( $_->[0], $path ), $_->[1] )
       for @{ $query->orders };
+    $out = $out->_with_joined( map { _reroot_expression( $_, $path ) }
+          @{ $query->_joined } )
+      if @{ $query->_joined };
     return $out;
 }
 

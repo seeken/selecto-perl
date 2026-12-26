@@ -81,7 +81,7 @@ sub query {
         }
     }
     $keep->( $_, _value( $own, $query->{$_} ) )
-      for qw(selections groups orders);
+      for grep { defined $query->{$_} } qw(selections groups joined orders);
     if ( defined $query->{predicate} ) {
         $keep->( 'predicate', _value( $own, $query->{predicate} ) );
     }

@@ -346,6 +346,12 @@ sub parameterized_fields {
     return \@fields;
 }
 
+# The filters of a segment and of those that it takes in, before parameters.
+sub segment_filters {
+    my ( $class, $domain, $id ) = @_;
+    return _resolve_segment( $class->library($domain), $id, [], _resolution() )->{filters};
+}
+
 sub _parameterized_filter_fields {
     my ($filter) = @_;
     return () unless ref($filter) eq 'ARRAY' && @$filter;

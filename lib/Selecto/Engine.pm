@@ -916,6 +916,7 @@ sub _compile_admitted_query {
         _refuse_missing_tenant( $tables->{$table} ) if defined $table;
     }
     my $statement = $self->{adapter}->compile( $self->read_domain, $query );
+    $statement->{_selecto_public_read} = 1 if $self->{_public_caller};
     $self->{adapter}->admit_parameters(
         Selecto::OperationBudget->new(
             limits => $self->{limits},
@@ -1086,6 +1087,12 @@ sub read_domain {
 # host reads that deliberately span tenants.
 sub assert_tenant_boundary {
     my ( $self, %args ) = @_;
+    my $bounded = $self->_assert_tenant_boundary(%args);
+    return $args{access} eq 'read' ? $bounded->_for_public_caller : $bounded;
+}
+
+sub _assert_tenant_boundary {
+    my ( $self, %args ) = @_;
     $self->assert_domain_identity;
     my $access = $args{access} // '';
     Selecto::Error->throw( 'invalid_tenant_scope',
@@ -1139,6 +1146,20 @@ sub _for_public_reads {
     my ($self) = @_;
     return $self if $self->{_public_reads};
     my $copy = bless { %$self, _public_reads => 1 }, ref($self);
+    $CONFIGURED_DOMAIN{$copy} = { %{ $CONFIGURED_DOMAIN{$self} } };
+    return Selecto::QueryBinding->inherit_engine( $self, $copy,
+        flat_input => 1 );
+}
+
+# A copy whose reads end at the adapter's time limit for a public caller, where it has
+# one.
+sub _for_public_caller {
+    my ($self) = @_;
+    return $self
+      if $self->{_public_caller}
+      || !$self->{adapter}->can('public_read_timeout_ms')
+      || !$self->{adapter}->public_read_timeout_ms;
+    my $copy = bless { %$self, _public_caller => 1 }, ref($self);
     $CONFIGURED_DOMAIN{$copy} = { %{ $CONFIGURED_DOMAIN{$self} } };
     return Selecto::QueryBinding->inherit_engine( $self, $copy,
         flat_input => 1 );

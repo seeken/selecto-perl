@@ -13,7 +13,7 @@ use Selecto::Error        ();
 fieldhash my %CACHE;
 fieldhash my %DOMAINS;
 my %QUERY_KEYS = map { $_ => 1 }
-  qw(selections predicate groups grouping_mode grouping_sets orders
+  qw(selections predicate groups joined counts grouping_mode grouping_sets orders
   limit_value offset_value ctes lateral_joins values_sources function_laterals
   json_rowsets array_rowsets subqueries members set_operations timezone as_of row_lock
   retarget applied_query_library);
@@ -90,9 +90,10 @@ sub render {
     return
       unless _shape( $domain->{required_predicate}, \@values, \@shape, 0, 1 );
     return unless _shape( $query->{predicate}, \@values, \@shape, 0, 1 );
-    for my $part (qw(selections groups orders)) {
-        push @shape, $part, scalar @{ $query->{$part} };
-        for my $item ( @{ $query->{$part} } ) {
+    for my $part (qw(selections groups joined orders)) {
+        my @items = @{ $query->{$part} // [] };
+        push @shape, $part, scalar @items;
+        for my $item (@items) {
             my $expression = $part eq 'orders' ? $item->[0] : $item;
             return unless _shape( $expression, \@values, \@shape, 0, 0 );
             push @shape, _scalar( $item->[1] ) if $part eq 'orders';

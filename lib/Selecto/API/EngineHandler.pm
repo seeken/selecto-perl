@@ -1545,35 +1545,8 @@ sub _query ( $self, $engine, $body, %options ) {
     }
 
     if ( my $cell = $self->explorer_cell ) {
-        my $axis = $self->_explorer_groups( $domain, [ $cell->{group} ] )
-          ->{expressions}[0];
-        my @values = @{ $cell->{values} };
-        my $instant_path = ref($cell->{group}) eq 'HASH'
-          && ($cell->{group}{format} // '') eq 'iso8601'
-          ? $cell->{group}{field} : !ref($cell->{group}) ? $cell->{group} : undef;
-        if (defined($instant_path) && $domain->resolve($instant_path)->{type} eq 'utc_datetime') {
-            @values = map {
-                my $value = $_;
-                if (defined $value) {
-                    $value =~ s/ /T/;
-                    my ($instant) = Selecto::AsOf->_parse($value);
-                    $instant->set_time_zone($self->explorer_timezone // 'UTC');
-                    if (ref($cell->{group})) {
-                        my $offset = $instant->strftime('%z');
-                        $offset =~ s/(..)(..)\z/$1:$2/;
-                        $value = $instant->strftime('%Y-%m-%dT%H:%M:%S')
-                          . (($self->explorer_timezone // 'UTC') eq 'UTC' ? 'Z' : $offset);
-                    }
-                    else { $value = $instant->strftime('%Y-%m-%d %H:%M:%S'); }
-                }
-                $value;
-            } @values;
-        }
-        my @tests = map {
-            defined($_)
-              ? Selecto::Expression->eq( $axis, $_ )
-              : Selecto::Expression->is_null($axis)
-        } @values;
+        my ( $axis, $tests, @values ) = $self->_cell_tests( $domain, $cell );
+        my @tests = @$tests;
         my $match =
           @tests
           ? Selecto::Expression->any( \@tests )
@@ -1595,6 +1568,25 @@ sub _query ( $self, $engine, $body, %options ) {
         }
         $query = $query->where($match);
     }
+
+    # The Explorer reads the names of its groups and the number of the pivot
+    # column that a row belongs to after its own selections.
+    my @extra = map { Selecto::Expression->_group_spelling($_) }
+      @{ $options{_spelled} // [] };
+    if ( my $cells = $options{_cells} ) {
+        my ( undef, $tests ) = $self->_cell_tests( $domain, $cells );
+        push @extra, Selecto::Expression->_first_match(@$tests);
+        $query =
+          $query->_copy( groups => [ @{ $query->groups }, $extra[-1] ] );
+    }
+    $query = $query->_copy(
+        selections => [
+            @{ $query->selections },
+            map { $extra[$_]->as("selecto_extra_$_") } 0 .. $#extra
+        ]
+    ) if @extra;
+    $query = $query->_with_joined( @{ $options{_joined} } )
+      if @{ $options{_joined} // [] };
     if ( defined( my $path = $self->explorer_retarget ) ) {
         require Selecto::Retarget;
         $query = Selecto::Retarget->reroot_query( $domain, $query, $path );
@@ -1620,8 +1612,9 @@ sub _query ( $self, $engine, $body, %options ) {
     # it is not paged in SQL, which SQL Server permits only for an ordered
     # query, and limit and offset apply to that row here.
     my $summary =
-      !exists( $body->{group_by} ) && grep { _is_aggregate_expression($_) }
-      @{ $query->selections };
+      !exists( $body->{group_by} )
+      && !$options{_cells}
+      && grep { _is_aggregate_expression($_) } @{ $query->selections };
     $query = $query->limit($limit)->offset($offset) unless $summary;
     my $paged = sub ($rows) { $summary ? $query : $query->limit($rows) };
     if ( defined $timezone ) {
@@ -2900,6 +2893,41 @@ sub _formatted_field ( $self, $definition, $field, $format ) {
 # [[op, value], ...], label}], first match wins, else 'Other') or step with
 # kind numeric or year (the bucket increments).
 my %RANGE_OPERATOR = map { ( $_ => 1 ) } qw(eq gt gte lt lte);
+
+# The group expression of a pivot's column, a condition for each of its values,
+# and the values as they are bound.
+sub _cell_tests ( $self, $domain, $cell ) {
+    my $axis = $self->_explorer_groups( $domain, [ $cell->{group} ] )
+      ->{expressions}[0];
+    my @values = @{ $cell->{values} };
+    my $instant_path = ref($cell->{group}) eq 'HASH'
+      && ($cell->{group}{format} // '') eq 'iso8601'
+      ? $cell->{group}{field} : !ref($cell->{group}) ? $cell->{group} : undef;
+    if (defined($instant_path) && $domain->resolve($instant_path)->{type} eq 'utc_datetime') {
+        @values = map {
+            my $value = $_;
+            if (defined $value) {
+                $value =~ s/ /T/;
+                my ($instant) = Selecto::AsOf->_parse($value);
+                $instant->set_time_zone($self->explorer_timezone // 'UTC');
+                if (ref($cell->{group})) {
+                    my $offset = $instant->strftime('%z');
+                    $offset =~ s/(..)(..)\z/$1:$2/;
+                    $value = $instant->strftime('%Y-%m-%dT%H:%M:%S')
+                      . (($self->explorer_timezone // 'UTC') eq 'UTC' ? 'Z' : $offset);
+                }
+                else { $value = $instant->strftime('%Y-%m-%d %H:%M:%S'); }
+            }
+            $value;
+        } @values;
+    }
+    my @tests = map {
+        defined($_)
+          ? Selecto::Expression->eq( $axis, $_ )
+          : Selecto::Expression->is_null($axis)
+    } @values;
+    return ( $axis, \@tests, @values );
+}
 
 sub _explorer_groups ( $self, $domain, $entries ) {
     Selecto::Error->throw( 'invalid_api_query',

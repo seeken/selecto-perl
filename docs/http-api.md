@@ -92,6 +92,9 @@ rows names no column and is always allowed. Host code that queries through the
 engine, the domain's own filters and the segments of the query library are not
 limited.
 
+A read that runs out of time is `504 query_timeout`. On MySQL and MariaDB the limit is five
+seconds unless the adapter has another `public_read_timeout_ms`.
+
 ## Fields with a choice source
 
 A domain that names a `choice_source` for a field, its own or that of its `reference`,

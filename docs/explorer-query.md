@@ -99,6 +99,41 @@ It is a read clock, not historical database snapshot selection. As with native
 queries and Detail, explicit query timezones on SQLite, MySQL/MariaDB and
 DuckDB must be UTC; PostgreSQL accepts IANA zones.
 
+### Fields and their paths
+
+The list names public columns by the full path of their associations:
+
+- those of the source and of each of its associations, such as `customer.name`
+- those that to-one associations reach from there, such as `customer.region.country.name`
+
+A query may select, filter, sort, group and aggregate them, each as far as the
+column permits. These limits hold:
+
+- At most four associations lead to a field. They count from the source, or from the
+  target under a `retarget`. So a cycle, such as a manager's manager, ends.
+- The fields of the source and of its associations are always listed. Fields further
+  away are listed, the nearest first, while the list has no more than 1,000. A query
+  may name the others too.
+- Of a to-many association only the direct fields are listed, for collections. An
+  association that does not say its `cardinality` is followed further only if it
+  leads to the primary key.
+- No path leads from a table that all tenants share to a tenant's table: not from the
+  source, not further away, and on neither side of a join table. This holds for an
+  engine with a tenant too. A source without a `tenant_field` counts as shared, so declare
+  the column if it has one. Computed fields, retargets and segments that need such a
+  path are left out as well. Each tenant's table on a path is limited to the tenant.
+- A shorter name works only if the domain declares it in `path_aliases`.
+
+A path outside these limits is refused with `422 invalid_field`, and a hidden field with
+`403 hidden_field` at any depth.
+
+The domain's own `redact_fields` and `columns` hide a field on the one path that they
+name. The same column can be listed on another path, such as `rep.manager.salary`
+beside a hidden `rep.salary`. To hide it everywhere, mark the column in its own table.
+
+A `field_policy` withholds every path that it does not name, so name the paths further
+away that callers may use.
+
 ### Retarget
 
 ```json
@@ -216,6 +251,9 @@ Other uses `value: null, other: true`, distinct from a real null value's
 including empty chosen columns. Row arrays follow `data.columns`; object rows
 use its ids. Columns are independent of offset/limit. `row_meta` describes the
 remaining row axes, and page/count metadata describes that ordinary summary.
+The collation of a text column decides which texts are one group and which rows
+belong to a column. A row belongs to the first value that it equals, and a group
+shows one of its spellings.
 
 ### Subtotal placement, ordering and paging
 
@@ -238,7 +276,9 @@ even with measure ordering; with multiple axes, primary measure ordering can
 separate parents from children. Omitting placement retains the old refusal of
 caller ordering with grouping sets.
 
-Every grouping set is an ordinary bounded grouped query. The host compares
+Every grouping set is an ordinary bounded grouped query. Each keeps the joins of
+all groups, so an inner join leaves out the same rows in a total as above it. The
+exact count of detail rows keeps their joins too. The host compares
 normalized typed keys and grouping membership in Perl, then applies limit and
 offset to the merged sequence, independent of backend default NULL placement
 or unspecified database result order. Rows from all sets count toward

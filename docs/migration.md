@@ -21,6 +21,7 @@ the predicate, or pass both: `$domain->with_required_predicate(Selecto::Expressi
 | `with_cte`, `with_recursive_cte`, `subquery_join` or `lateral_join` on a tenant domain without its tenant | pass `$domain->with_required_predicate($tenant_is_7)`; for a domain that has a predicate, pass both or use an engine with the tenant, as above |
 | a nested query on more tenants than the query around it | the same |
 | a limited domain without a `tenant_field` that joins, counts or checks a tenant relation; API, Explorer and SPA handlers answer 403 | `->with_tenant_field('tenant_id')`, or `scope => {tenant => 7}` on its engine |
+| an Explorer field, computed field, retarget or segment that leads from a table all tenants share, or a shared join table, to a tenant's table, also under an engine tenant: 422 `invalid_field`, 403 `hidden_field` or 403 `operation_forbidden` | start the domain on the tenant's table, or declare the `tenant_field` that the source or the join table has |
 | such a domain that nests an unlimited shared domain which reads a tenant relation | `scope => {tenant => 7}` on its engine |
 | a tenant limit that is a range, `<>`, `NOT`, an `OR` or a test for NULL, on the nested query or on the one around it | write it as `eq` or `in` |
 | two or more tenants and another condition on the field, `in (7, 8)` and `<> 9`, where a query is nested or a shared table lies in between | keep only the `eq` or `in` |
@@ -855,6 +856,29 @@ step => {select => ['id']},   # before: children of other tenants too;  after: r
 Write the same condition in both, or in neither and give the engine the tenant. With a tenant on the
 engine, which limits both, nothing changes.
 
+## Limits of public reads and of extensions
+
+Breaking in 0.6.0.
+
+| Database | Request | Before | Now |
+| --- | --- | --- | --- |
+| SQLite | `text_rank` in a domain with a `tenant_field`, selected or in the order; a lookup with `rank` | an answer that depended on the rows of other tenants | `unsupported_feature` |
+| MySQL, MariaDB | a read of the API, Explorer, SPA, a canned page or a lookup that takes six seconds | the rows | `query_timeout`, HTTP 504 |
+| the same | one that a `max_execution_time` or `max_statement_time` of the session ends | `query_error`, HTTP 500 | `query_timeout`, HTTP 504 |
+| DuckDB | a statement that needs an extension that is not installed | DuckDB downloaded it | the error of DuckDB |
+| DuckDB | any statement, if `lock_configuration` is on and downloads are too | the answer | `invalid_connection` |
+
+A text search in a domain with a tenant is ordered by a column instead. The rest is for the host to set:
+
+```perl
+Selecto->adapter(mysql  => (dbh => $dbh, public_read_timeout_ms => 20_000));   # 0: no limit
+Selecto->adapter(duckdb => (dbh => $dbh, extension_downloads => 1));
+```
+
+A public read is one of an engine that `assert_tenant_boundary(access => 'read')` returned. The host's own
+reads have no limit. The setting of DuckDB is that of the whole database, so it holds for the host's
+other connections to it too. To install an extension once: `$dbh->do('INSTALL icu')`.
+
 ## Days with two midnights
 
 In 0.6.0 a day starts at the first midnight where a clock change repeats it, as in Havana on 2 November
@@ -869,6 +893,20 @@ PostgreSQL and DuckDB:
 
 Only zones that change the clock at midnight are affected. A time of day, `2025-11-02 00:00:00`, is
 read as before, and so is `date_trunc`, which the database computes.
+
+## Elapsed time in another zone on MySQL and MariaDB
+
+Breaking in 0.6.0. `hours_between` and `fractional_days_between`, and a `temporal_delta` with the unit
+`hour` or `fractional_day`, from or to a `date` or a `naive_datetime` are refused with
+`unsupported_feature` if the query has a timezone other than UTC. The zone was ignored:
+
+| `use_timezone('America/Denver')`, 8 to 9 March 2026 | Before | Now |
+| --- | --- | --- |
+| hours between the two dates | 24, although the day had 23 | refused |
+| hours between two `utc_datetime` values | the time that passed | as before |
+| `days_between` of two dates | 1 | as before |
+
+Leave out the timezone or use `UTC`, compare instants, or count the hours in Perl.
 
 ## Writes under a limit that names no tenant
 

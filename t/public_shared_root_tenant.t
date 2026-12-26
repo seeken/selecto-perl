@@ -303,8 +303,10 @@ for my $backend (@backends) {
             my $body = $json->decode($response->{body});
             return $response->{status} == 200 ? $body->{data}{rows} : "$response->{status} $body->{error}{code}";
         };
-        is code_of(sub { $explorer->prepare($native, {format => 'selecto.explorer-query', format_version => 1,
-            query => {select => ['id', 'best.total']}}) }), 'missing_tenant_scope', 'a prepared query';
+        # The Explorer offers nothing that a shared table leads to in a tenant's
+        # table, with a tenant or without one.
+        is code_of(sub { $explorer->prepare($_, {format => 'selecto.explorer-query', format_version => 1,
+            query => {select => ['id', 'best.total']}}) }), 'invalid_field', 'a prepared query' for $native, $seven;
         my %cases = (
             'detail'     => {select => ['id', 'best.total']},
             'collection' => {select => ['id', ['orders.total']]},
@@ -324,15 +326,17 @@ for my $backend (@backends) {
                 group_by => ['name', 'brand.name'], pivot => {column => 'brand.name'}},
             'retarget'   => {select => ['orders.total', {aggregate => 'count', alias => 'n'}], group_by => ['orders.total'], retarget => 'orders'},
         );
+        my %codes = (segment => '403 hidden_field', retarget => '403 operation_forbidden');
         for my $label (sort keys %cases) {
-            $refused->($label, sub { my $r = $post->($native, $cases{$label}); $r = $json->encode($r) if ref $r; $r =~ s/\A403 //; $r });
-            my $rows = $post->($seven, $cases{$label});
-            ok ref($rows), "$label: tenant 7" or diag $rows;
-            unlike $json->encode($rows), qr/9999|10009/, "$label: its own rows";
+            for my $case (['no tenant', $native], ['tenant 7', $seven]) {
+                @sent = ();
+                is $post->($case->[1], $cases{$label}), $codes{$label} // '422 invalid_field', "$label: $case->[0]";
+                is_deeply \@sent, [], "$label: $case->[0], no statement";
+            }
         }
         is_deeply $post->($native, {select => ['id', 'brand.name'], count => 'exact'}), [[1, 'Acme']], 'shared relations';
         my $export = $post->($native, {select => ['id', 'best.total']}, accept => 'text/csv', raw => 1);
-        is $export->{status}, 403, 'export';
+        is $export->{status}, 422, 'export';
         unlike $export->{body}, qr/9999/, 'and it holds no row';
     };
 

@@ -1,0 +1,551 @@
+{
+ "about": "Fields of the Explorer that associations lead to. Tenant 7 asks. Tenant 8 has rows with the same ids, and both use the shared regions, countries and products. listed has every field that the features list, and retargets every field of each target. rows gives the answer to a query, in any order unless it is ordered, and refused its status and code.",
+ "domain": {
+  "schema_version": 1,
+  "domain_version": "1.0.0",
+  "domain_fingerprint": "sha256:explorer-paths",
+  "name": "Orders",
+  "source": {
+   "source_table": "ep_orders",
+   "primary_key": "id",
+   "fields": ["id", "tenant_id", "customer_id", "product_id", "rep_id", "total"],
+   "columns": {
+    "id": {"type": "integer", "nullable": false},
+    "tenant_id": {"type": "integer"},
+    "customer_id": {"type": "integer"},
+    "product_id": {"type": "integer"},
+    "rep_id": {"type": "integer"},
+    "total": {"type": "integer"}
+   },
+   "associations": {
+    "customer": {"queryable": "customers", "owner_key": "customer_id", "related_key": "id", "cardinality": "one"},
+    "product": {"queryable": "products", "owner_key": "product_id", "related_key": "id", "cardinality": "one"},
+    "rep": {"queryable": "employees", "owner_key": "rep_id", "related_key": "id", "cardinality": "one"},
+    "lines": {"queryable": "lines", "owner_key": "id", "related_key": "order_id", "cardinality": "many", "ownership": "owned"},
+    "tags": {
+     "queryable": "tags",
+     "owner_key": "id",
+     "related_key": "id",
+     "cardinality": "many",
+     "through": {"table": "ep_order_tags", "owner_key": "order_id", "related_key": "tag_id"}
+    }
+   },
+   "tenant_field": "tenant_id"
+  },
+  "schemas": {
+   "customers": {
+    "source_table": "ep_customers",
+    "primary_key": "id",
+    "fields": ["id", "tenant_id", "region_id", "name", "ssn"],
+    "columns": {
+     "id": {"type": "integer", "nullable": false},
+     "tenant_id": {"type": "integer"},
+     "region_id": {"type": "integer"},
+     "name": {"type": "string"},
+     "ssn": {"type": "string", "internal": true}
+    },
+    "associations": {
+     "region": {"queryable": "regions", "owner_key": "region_id", "related_key": "id", "cardinality": "one"},
+     "contacts": {"queryable": "contacts", "owner_key": "id", "related_key": "customer_id", "cardinality": "many", "ownership": "owned"},
+     "orders": {"queryable": "later_orders", "owner_key": "id", "related_key": "customer_id"}
+    },
+    "tenant_field": "tenant_id"
+   },
+   "contacts": {
+    "source_table": "ep_contacts",
+    "primary_key": "id",
+    "fields": ["id", "tenant_id", "customer_id", "phone"],
+    "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "customer_id": {"type": "integer"}, "phone": {"type": "string"}},
+    "associations": {},
+    "tenant_field": "tenant_id"
+   },
+   "regions": {
+    "source_table": "ep_regions",
+    "primary_key": "id",
+    "fields": ["id", "country_id", "name", "budget", "tax", "size", "score", "note", "rank", "manager_id"],
+    "columns": {
+     "id": {"type": "integer", "nullable": false},
+     "country_id": {"type": "integer"},
+     "name": {"type": "string", "label": "Region", "description": "Where the customer is"},
+     "budget": {"type": "integer", "hidden": true},
+     "tax": {"type": "integer"},
+     "size": {"type": "integer", "filterable": false, "sortable": false, "groupable": false},
+     "score": {"type": "integer", "selectable": false, "aggregate_functions": ["max"], "comparators": ["eq"]},
+     "note": {"type": "string", "detail_selectable": false},
+     "rank": {"type": "integer", "aggregatable": false},
+     "manager_id": {"type": "integer"}
+    },
+    "associations": {
+     "country": {"queryable": "countries", "owner_key": "country_id", "related_key": "id", "cardinality": "one"},
+     "manager": {"queryable": "employees", "owner_key": "manager_id", "related_key": "id", "cardinality": "one"}
+    },
+    "redact_fields": ["tax"]
+   },
+   "countries": {
+    "source_table": "ep_countries",
+    "primary_key": "id",
+    "fields": ["id", "planet_id", "name", "code"],
+    "columns": {"id": {"type": "integer", "nullable": false}, "planet_id": {"type": "integer"}, "name": {"type": "string"}, "code": {"type": "string"}},
+    "associations": {"planet": {"queryable": "planets", "owner_key": "planet_id", "related_key": "id", "cardinality": "one"}}
+   },
+   "planets": {
+    "source_table": "ep_planets",
+    "primary_key": "id",
+    "fields": ["id", "galaxy_id", "name"],
+    "columns": {"id": {"type": "integer", "nullable": false}, "galaxy_id": {"type": "integer"}, "name": {"type": "string"}},
+    "associations": {"galaxy": {"queryable": "galaxies", "owner_key": "galaxy_id", "related_key": "id", "cardinality": "one"}}
+   },
+   "galaxies": {
+    "source_table": "ep_galaxies",
+    "primary_key": "id",
+    "fields": ["id", "name"],
+    "columns": {"id": {"type": "integer", "nullable": false}, "name": {"type": "string"}},
+    "associations": {}
+   },
+   "products": {
+    "source_table": "ep_products",
+    "primary_key": "id",
+    "fields": ["id", "region_id", "name"],
+    "columns": {"id": {"type": "integer", "nullable": false}, "region_id": {"type": "integer"}, "name": {"type": "string"}},
+    "associations": {"region": {"queryable": "regions", "owner_key": "region_id", "related_key": "id", "cardinality": "one"}}
+   },
+   "employees": {
+    "source_table": "ep_employees",
+    "primary_key": "id",
+    "fields": ["id", "tenant_id", "manager_id", "name"],
+    "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "manager_id": {"type": "integer"}, "name": {"type": "string"}},
+    "associations": {"manager": {"queryable": "employees", "owner_key": "manager_id", "related_key": "id", "cardinality": "one"}},
+    "tenant_field": "tenant_id"
+   },
+   "lines": {
+    "source_table": "ep_lines",
+    "primary_key": "id",
+    "fields": ["id", "tenant_id", "order_id", "product_id", "qty"],
+    "columns": {
+     "id": {"type": "integer", "nullable": false},
+     "tenant_id": {"type": "integer"},
+     "order_id": {"type": "integer"},
+     "product_id": {"type": "integer"},
+     "qty": {"type": "integer"}
+    },
+    "associations": {"product": {"queryable": "products", "owner_key": "product_id", "related_key": "id", "cardinality": "one"}},
+    "tenant_field": "tenant_id"
+   },
+   "order_tags": {
+    "source_table": "ep_order_tags",
+    "primary_key": "id",
+    "fields": ["id", "tenant_id", "order_id", "tag_id"],
+    "columns": {"id": {"type": "integer", "nullable": false}, "tenant_id": {"type": "integer"}, "order_id": {"type": "integer"}, "tag_id": {"type": "integer"}},
+    "associations": {},
+    "tenant_field": "tenant_id"
+   },
+   "tags": {
+    "source_table": "ep_tags",
+    "primary_key": "id",
+    "fields": ["id", "name"],
+    "columns": {"id": {"type": "integer", "nullable": false}, "name": {"type": "string"}},
+    "associations": {}
+   },
+   "later_orders": {
+    "source_table": "ep_orders",
+    "primary_key": "id",
+    "fields": ["id", "tenant_id", "customer_id", "total"],
+    "columns": {"id": {"type": "integer"}, "tenant_id": {"type": "integer"}, "customer_id": {"type": "integer"}, "total": {"type": "integer"}},
+    "tenant_field": "tenant_id"
+   }
+  },
+  "joins": {
+   "customer": {
+    "type": "left",
+    "joins": {
+     "region": {
+      "type": "left",
+      "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}, "manager": {"type": "left"}}
+     },
+     "contacts": {"type": "left"},
+     "orders": {"type": "left"}
+    }
+   },
+   "product": {
+    "type": "left",
+    "joins": {
+     "region": {
+      "type": "left",
+      "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}, "manager": {"type": "left"}}
+     }
+    }
+   },
+   "rep": {
+    "type": "left",
+    "joins": {
+     "manager": {"type": "left", "joins": {"manager": {"type": "left", "joins": {"manager": {"type": "left", "joins": {"manager": {"type": "left"}}}}}}}
+    }
+   },
+   "lines": {
+    "type": "left",
+    "joins": {
+     "product": {
+      "type": "left",
+      "joins": {
+       "region": {
+        "type": "left",
+        "joins": {"country": {"type": "left", "joins": {"planet": {"type": "left", "joins": {"galaxy": {"type": "left"}}}}}, "manager": {"type": "left"}}
+       }
+      }
+     }
+    }
+   },
+   "tags": {"type": "left"}
+  },
+  "redact_fields": ["customer.region.country.code"],
+  "path_aliases": {"area": "customer.region"},
+  "retarget": {"targets": {"customer": {}, "customer.region": {}, "customer.region.manager": {}, "lines": {}}}
+ },
+ "tables": {
+  "ep_orders": "id integer, tenant_id integer, customer_id integer, product_id integer, rep_id integer, total integer",
+  "ep_customers": "id integer, tenant_id integer, region_id integer, name text, ssn text",
+  "ep_contacts": "id integer, tenant_id integer, customer_id integer, phone text",
+  "ep_regions": "id integer, country_id integer, name text, budget integer, tax integer, size integer, score integer, note text, rank integer, manager_id integer",
+  "ep_countries": "id integer, planet_id integer, name text, code text",
+  "ep_planets": "id integer, galaxy_id integer, name text",
+  "ep_galaxies": "id integer, name text",
+  "ep_products": "id integer, region_id integer, name text",
+  "ep_employees": "id integer, tenant_id integer, manager_id integer, name text",
+  "ep_lines": "id integer, tenant_id integer, order_id integer, product_id integer, qty integer",
+  "ep_order_tags": "id integer, tenant_id integer, order_id integer, tag_id integer",
+  "ep_tags": "id integer, name text"
+ },
+ "rows": {
+  "ep_orders": [[1, 7, 1, 1, 3, 10], [2, 7, 2, 1, 2, 20], [3, 7, null, 2, null, 5], [1, 8, 1, 1, 3, 1000], [2, 8, 2, 2, 2, 2000], [4, 8, 1, 1, 1, 4000]],
+  "ep_customers": [[1, 7, 1, "Ann", "s1"], [2, 7, 2, "Bob", "s2"], [1, 8, 1, "their Ann", "s3"], [2, 8, 1, "their Bob", "s4"], [3, 8, 2, "their Cid", "s5"]],
+  "ep_contacts": [[1, 7, 1, "111"], [2, 7, 1, "222"], [1, 8, 1, "their 333"]],
+  "ep_regions": [[1, 1, "North", 901, 801, 3, 5, "n1", 1, 1], [2, 2, "South", 902, 802, 4, 6, "n2", 2, 2]],
+  "ep_countries": [[1, 1, "Norway", "NO"], [2, 1, "Chile", "CL"]],
+  "ep_planets": [[1, 1, "Earth"]],
+  "ep_galaxies": [[1, "Milky Way"]],
+  "ep_products": [[1, 1, "widget"], [2, 2, "bolt"]],
+  "ep_employees": [[1, 7, null, "Root"], [2, 7, 1, "Mid"], [3, 7, 2, "Leaf"], [1, 8, 2, "their Root"], [2, 8, 1, "their Mid"], [3, 8, 1, "their Leaf"]],
+  "ep_lines": [[1, 7, 1, 1, 1], [2, 7, 1, 2, 2], [1, 8, 1, 1, 9]],
+  "ep_order_tags": [[1, 7, 1, 1], [2, 7, 1, 2], [1, 8, 1, 2], [3, 8, 2, 1]],
+  "ep_tags": [[1, "red"], [2, "blue"]]
+ },
+ "listed": [
+  "customer.id", "customer.name", "customer.region.country.id", "customer.region.country.name", "customer.region.country.planet.galaxy_id",
+  "customer.region.country.planet.id", "customer.region.country.planet.name", "customer.region.country.planet_id", "customer.region.country_id",
+  "customer.region.id", "customer.region.manager_id", "customer.region.name", "customer.region.note", "customer.region.rank",
+  "customer.region.score", "customer.region.size", "customer.region_id", "customer.tenant_id", "customer_id", "id", "lines.id", "lines.order_id",
+  "lines.product_id", "lines.qty", "lines.tenant_id", "product.id", "product.name", "product.region.country.code", "product.region.country.id",
+  "product.region.country.name", "product.region.country.planet.galaxy_id", "product.region.country.planet.id", "product.region.country.planet.name",
+  "product.region.country.planet_id", "product.region.country_id", "product.region.id", "product.region.manager_id", "product.region.name",
+  "product.region.note", "product.region.rank", "product.region.score", "product.region.size", "product.region_id", "product_id", "rep.id",
+  "rep.manager.id", "rep.manager.manager.id", "rep.manager.manager.manager.id", "rep.manager.manager.manager.manager_id",
+  "rep.manager.manager.manager.name", "rep.manager.manager.manager.tenant_id", "rep.manager.manager.manager_id", "rep.manager.manager.name",
+  "rep.manager.manager.tenant_id", "rep.manager.manager_id", "rep.manager.name", "rep.manager.tenant_id", "rep.manager_id", "rep.name",
+  "rep.tenant_id", "rep_id", "tags.id", "tags.name", "tenant_id", "total"
+ ],
+ "retargets": {
+  "customer": [
+   "customer.id", "customer.name", "customer.region.country.id", "customer.region.country.name", "customer.region.country.planet.galaxy.id",
+   "customer.region.country.planet.galaxy.name", "customer.region.country.planet.galaxy_id", "customer.region.country.planet.id",
+   "customer.region.country.planet.name", "customer.region.country.planet_id", "customer.region.country_id", "customer.region.id",
+   "customer.region.manager_id", "customer.region.name", "customer.region.note", "customer.region.rank", "customer.region.score",
+   "customer.region.size", "customer.region_id", "customer.tenant_id"
+  ],
+  "customer.region": [
+   "customer.region.country.id", "customer.region.country.name", "customer.region.country.planet.galaxy.id",
+   "customer.region.country.planet.galaxy.name", "customer.region.country.planet.galaxy_id", "customer.region.country.planet.id",
+   "customer.region.country.planet.name", "customer.region.country.planet_id", "customer.region.country_id", "customer.region.id",
+   "customer.region.manager_id", "customer.region.name", "customer.region.note", "customer.region.rank", "customer.region.score",
+   "customer.region.size"
+  ],
+  "lines": [
+   "lines.id", "lines.order_id", "lines.product.id", "lines.product.name", "lines.product.region.country.code", "lines.product.region.country.id",
+   "lines.product.region.country.name", "lines.product.region.country.planet.galaxy_id", "lines.product.region.country.planet.id",
+   "lines.product.region.country.planet.name", "lines.product.region.country.planet_id", "lines.product.region.country_id",
+   "lines.product.region.id", "lines.product.region.manager_id", "lines.product.region.name", "lines.product.region.note",
+   "lines.product.region.rank", "lines.product.region.score", "lines.product.region.size", "lines.product.region_id", "lines.product_id",
+   "lines.qty", "lines.tenant_id"
+  ]
+ },
+ "cases": [
+  {"query": {"select": ["id", "customer.region.name"]}, "rows": [[1, "North"], [2, "South"], [3, null]]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.name", "op": "eq", "value": "South"}]}, "rows": [[2]]},
+  {
+   "query": {"select": ["customer.region.name", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.name"]},
+   "rows": [[null, 1], ["North", 1], ["South", 1]]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.name", "alias": "n"}]}, "rows": [["South"]]},
+  {"query": {"select": ["id", "customer.region.country.name"]}, "rows": [[1, "Norway"], [2, "Chile"], [3, null]]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.country.name", "op": "eq", "value": "Chile"}]}, "rows": [[2]]},
+  {
+   "query": {"select": ["customer.region.country.name", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.country.name"]},
+   "rows": [[null, 1], ["Chile", 1], ["Norway", 1]]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.country.name", "alias": "n"}]}, "rows": [["Norway"]]},
+  {"query": {"select": ["id", "customer.region.country.planet.name"]}, "rows": [[1, "Earth"], [2, "Earth"], [3, null]]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.country.planet.name", "op": "eq", "value": "Earth"}]}, "rows": [[1], [2]]},
+  {
+   "query": {"select": ["customer.region.country.planet.name", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.country.planet.name"]},
+   "rows": [[null, 1], ["Earth", 2]]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.country.planet.name", "alias": "n"}]}, "rows": [["Earth"]]},
+  {"query": {"select": ["id", "product.region.country.code"]}, "rows": [[1, "NO"], [2, "NO"], [3, "CL"]]},
+  {"query": {"select": ["id"], "filters": [{"field": "product.region.country.code", "op": "eq", "value": "NO"}]}, "rows": [[1], [2]]},
+  {
+   "query": {"select": ["product.region.country.code", {"aggregate": "count", "alias": "n"}], "group_by": ["product.region.country.code"]},
+   "rows": [["CL", 1], ["NO", 2]]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "product.region.country.code", "alias": "n"}]}, "rows": [["NO"]]},
+  {"query": {"select": ["id", "rep.manager.name"]}, "rows": [[1, "Mid"], [2, "Root"], [3, null]]},
+  {"query": {"select": ["id"], "filters": [{"field": "rep.manager.name", "op": "eq", "value": "Root"}]}, "rows": [[2]]},
+  {
+   "query": {"select": ["rep.manager.name", {"aggregate": "count", "alias": "n"}], "group_by": ["rep.manager.name"]},
+   "rows": [[null, 1], ["Mid", 1], ["Root", 1]]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "rep.manager.name", "alias": "n"}]}, "rows": [["Root"]]},
+  {"query": {"select": ["id", "rep.manager.manager.name"]}, "rows": [[1, "Root"], [2, null], [3, null]]},
+  {"query": {"select": ["id", "rep.manager.manager.manager.name"]}, "rows": [[1, null], [2, null], [3, null]]},
+  {
+   "query": {
+    "select": ["id"],
+    "filters": [{"field": "total", "op": "gte", "value": 10}],
+    "order_by": [{"field": "customer.region.country.name", "direction": "asc"}]
+   },
+   "rows": [[2], [1]],
+   "ordered": true
+  },
+  {
+   "query": {
+    "select": ["id"],
+    "filters": [{"field": "total", "op": "gte", "value": 10}],
+    "order_by": [{"field": "customer.region.country.name", "direction": "desc"}]
+   },
+   "rows": [[1], [2]],
+   "ordered": true
+  },
+  {"query": {"select": ["id", "customer.region.budget"]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.budget", "op": "eq", "value": 901}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "customer.region.budget", "direction": "asc"}]}, "refused": [403, "hidden_field"]},
+  {
+   "query": {"select": ["customer.region.budget", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.budget"]},
+   "refused": [403, "hidden_field"]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.budget", "alias": "n"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "customer.region.budget", "alias": "n"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id", "customer.region.tax"]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.tax", "op": "eq", "value": 801}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "customer.region.tax", "direction": "asc"}]}, "refused": [403, "hidden_field"]},
+  {
+   "query": {"select": ["customer.region.tax", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.tax"]},
+   "refused": [403, "hidden_field"]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.tax", "alias": "n"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "customer.region.tax", "alias": "n"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id", "customer.region.country.code"]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.country.code", "op": "eq", "value": "NO"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "customer.region.country.code", "direction": "asc"}]}, "refused": [403, "hidden_field"]},
+  {
+   "query": {"select": ["customer.region.country.code", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.country.code"]},
+   "refused": [403, "hidden_field"]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.country.code", "alias": "n"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "customer.region.country.code", "alias": "n"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id", "product.region.budget"]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "product.region.budget", "op": "eq", "value": 901}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "product.region.budget", "direction": "asc"}]}, "refused": [403, "hidden_field"]},
+  {
+   "query": {"select": ["product.region.budget", {"aggregate": "count", "alias": "n"}], "group_by": ["product.region.budget"]},
+   "refused": [403, "hidden_field"]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "product.region.budget", "alias": "n"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "product.region.budget", "alias": "n"}]}, "refused": [403, "hidden_field"]},
+  {"query": {"select": ["id", "customer.region.country.planet.galaxy.name"]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": ["id"], "filters": [{"field": "customer.region.country.planet.galaxy.name", "op": "eq", "value": "Milky Way"}]},
+   "refused": [422, "invalid_field"]
+  },
+  {
+   "query": {"select": ["id"], "order_by": [{"field": "customer.region.country.planet.galaxy.name", "direction": "asc"}]},
+   "refused": [422, "invalid_field"]
+  },
+  {
+   "query": {
+    "select": ["customer.region.country.planet.galaxy.name", {"aggregate": "count", "alias": "n"}],
+    "group_by": ["customer.region.country.planet.galaxy.name"]
+   },
+   "refused": [422, "invalid_field"]
+  },
+  {
+   "query": {"select": [{"aggregate": "max", "field": "customer.region.country.planet.galaxy.name", "alias": "n"}]},
+   "refused": [422, "invalid_field"]
+  },
+  {
+   "query": {"select": [{"aggregate": "count", "field": "customer.region.country.planet.galaxy.name", "alias": "n"}]},
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": ["id", "rep.manager.manager.manager.manager.name"]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": ["id"], "filters": [{"field": "rep.manager.manager.manager.manager.name", "op": "eq", "value": "Root"}]},
+   "refused": [422, "invalid_field"]
+  },
+  {
+   "query": {"select": ["id"], "order_by": [{"field": "rep.manager.manager.manager.manager.name", "direction": "asc"}]},
+   "refused": [422, "invalid_field"]
+  },
+  {
+   "query": {
+    "select": ["rep.manager.manager.manager.manager.name", {"aggregate": "count", "alias": "n"}],
+    "group_by": ["rep.manager.manager.manager.manager.name"]
+   },
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "rep.manager.manager.manager.manager.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": [{"aggregate": "count", "field": "rep.manager.manager.manager.manager.name", "alias": "n"}]},
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": ["id", "customer.region.manager.name"]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": ["id"], "filters": [{"field": "customer.region.manager.name", "op": "eq", "value": "Root"}]},
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": ["id"], "order_by": [{"field": "customer.region.manager.name", "direction": "asc"}]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": ["customer.region.manager.name", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.manager.name"]},
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.manager.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "customer.region.manager.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id", "customer.region.nothing"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.nothing", "op": "eq", "value": "x"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "customer.region.nothing", "direction": "asc"}]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": ["customer.region.nothing", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.nothing"]},
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.nothing", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "customer.region.nothing", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id", "region.name"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "region.name", "op": "eq", "value": "x"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "region.name", "direction": "asc"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["region.name", {"aggregate": "count", "alias": "n"}], "group_by": ["region.name"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "max", "field": "region.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "region.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id", "regions.name"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "regions.name", "op": "eq", "value": "x"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "regions.name", "direction": "asc"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["regions.name", {"aggregate": "count", "alias": "n"}], "group_by": ["regions.name"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "max", "field": "regions.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "regions.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id", "ep_regions.name"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "ep_regions.name", "op": "eq", "value": "x"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "ep_regions.name", "direction": "asc"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["ep_regions.name", {"aggregate": "count", "alias": "n"}], "group_by": ["ep_regions.name"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "max", "field": "ep_regions.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "ep_regions.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id", "customer.ep_regions.name"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.ep_regions.name", "op": "eq", "value": "x"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "customer.ep_regions.name", "direction": "asc"}]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": ["customer.ep_regions.name", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.ep_regions.name"]},
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": [{"aggregate": "max", "field": "customer.ep_regions.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "customer.ep_regions.name", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.size", "op": "eq", "value": 3}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id"], "order_by": [{"field": "customer.region.size", "direction": "asc"}]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": ["customer.region.size", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.size"]},
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": ["id", "customer.region.size"]}, "rows": [[1, 3], [2, 4], [3, null]]},
+  {"query": {"select": ["id", "customer.region.score"]}, "refused": [422, "invalid_field"]},
+  {
+   "query": {"select": ["customer.region.score", {"aggregate": "count", "alias": "n"}], "group_by": ["customer.region.score"]},
+   "refused": [422, "invalid_field"]
+  },
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.score", "op": "eq", "value": 5}]}, "rows": [[1]]},
+  {"query": {"select": ["id"], "filters": [{"field": "customer.region.score", "op": "gt", "value": 5}]}, "refused": [422, "invalid_query"]},
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.score", "alias": "n"}]}, "rows": [[6]]},
+  {"query": {"select": [{"aggregate": "count", "field": "customer.region.score", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id", "customer.region.note"]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "max", "field": "customer.region.rank", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": [{"aggregate": "count", "field": "customer.region.rank", "alias": "n"}]}, "refused": [422, "invalid_field"]},
+  {"query": {"select": ["id", "customer.region.rank"]}, "rows": [[1, 1], [2, 2], [3, null]]},
+  {"query": {"select": ["id", "area.name"]}, "rows": [[1, "North"], [2, "South"], [3, null]]},
+  {"query": {"select": ["id", "area.country.name"]}, "rows": [[1, "Norway"], [2, "Chile"], [3, null]]},
+  {
+   "query": {
+    "retarget": "customer",
+    "select": ["customer.region.country.name", {"aggregate": "count", "field": "customer.id", "alias": "n"}],
+    "group_by": ["customer.region.country.name"]
+   },
+   "rows": [["Chile", 1], ["Norway", 1]]
+  },
+  {
+   "query": {
+    "retarget": "customer",
+    "select": ["customer.region.country.planet.galaxy.name", {"aggregate": "count", "field": "customer.id", "alias": "n"}],
+    "group_by": ["customer.region.country.planet.galaxy.name"]
+   },
+   "rows": [["Milky Way", 2]]
+  },
+  {
+   "query": {
+    "retarget": "lines",
+    "select": ["lines.product.region.name", {"aggregate": "count", "field": "lines.id", "alias": "n"}],
+    "group_by": ["lines.product.region.name"]
+   },
+   "rows": [["North", 1], ["South", 1]]
+  },
+  {
+   "query": {
+    "retarget": "customer",
+    "select": ["customer.region.budget", {"aggregate": "count", "field": "customer.id", "alias": "n"}],
+    "group_by": ["customer.region.budget"]
+   },
+   "refused": [403, "hidden_field"]
+  },
+  {
+   "query": {
+    "retarget": "customer",
+    "select": ["customer.region.manager.name", {"aggregate": "count", "field": "customer.id", "alias": "n"}],
+    "group_by": ["customer.region.manager.name"]
+   },
+   "refused": [422, "invalid_field"]
+  },
+  {
+   "query": {
+    "retarget": "lines",
+    "select": ["lines.product.region.tax", {"aggregate": "count", "field": "lines.id", "alias": "n"}],
+    "group_by": ["lines.product.region.tax"]
+   },
+   "refused": [403, "hidden_field"]
+  },
+  {
+   "query": {
+    "retarget": "customer.region",
+    "select": ["customer.region.country.name", {"aggregate": "count", "field": "customer.region.id", "alias": "n"}],
+    "group_by": ["customer.region.country.name"]
+   },
+   "rows": [["Chile", 1], ["Norway", 1]]
+  },
+  {
+   "query": {
+    "retarget": "customer.region",
+    "select": ["customer.region.budget", {"aggregate": "count", "field": "customer.region.id", "alias": "n"}],
+    "group_by": ["customer.region.budget"]
+   },
+   "refused": [403, "hidden_field"]
+  },
+  {
+   "query": {
+    "retarget": "customer.region.manager",
+    "select": ["customer.region.manager.name", {"aggregate": "count", "field": "customer.region.manager.id", "alias": "n"}],
+    "group_by": ["customer.region.manager.name"]
+   },
+   "refused": [403, "operation_forbidden"]
+  },
+  {"query": {"retarget": "customer.region.manager", "select": [{"aggregate": "count", "alias": "n"}]}, "refused": [403, "operation_forbidden"]}
+ ]
+}

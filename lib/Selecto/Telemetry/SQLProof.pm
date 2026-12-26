@@ -17,7 +17,7 @@ sub compile {
       || defined( $q->{retarget} );
     return
       if grep { @{ $q->{$_} // [] } }
-      qw(groups orders ctes lateral_joins values_sources function_laterals json_rowsets array_rowsets subqueries members set_operations);
+      qw(groups joined orders ctes lateral_joins values_sources function_laterals json_rowsets array_rowsets subqueries members set_operations);
     return
       unless $domain->{table} eq $domain->{name}
       && $domain->{name} =~ /\A[a-z][a-z0-9_]*\z/;

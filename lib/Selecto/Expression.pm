@@ -309,6 +309,19 @@ sub lead {
     return $class->window( 'lead', \@arguments, %over );
 }
 
+# Names a group of a text field by one of its spellings, the same in every query
+# over the same rows, also where the collation takes several as equal.
+sub _group_spelling {
+    my ( $class, $field ) = @_;
+    return $class->new( 'group_spelling', $class->_operand($field) );
+}
+
+# The number of the first of these conditions that holds, or their count.
+sub _first_match {
+    my ( $class, @conditions ) = @_;
+    return $class->new( 'first_match', @conditions );
+}
+
 sub dimension_display {
     my ( $class, $display_field, $dimension_key ) = @_;
     return $class->new(

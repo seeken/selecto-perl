@@ -5,6 +5,7 @@ use Test::More;
 use DBI ();
 use Mojo::URL ();
 use lib 't/lib';
+use TestWait ();
 use CommitOutcomeCases ();
 use CommitProxy ();
 use Selecto ();
@@ -199,7 +200,7 @@ sub postgresql_refusals {
         my $error = caught(sub { $engine->transaction(sub {
             $_[0]->execute_write(CommitOutcomeCases::insert());
             $admin->do("SELECT pg_terminate_backend($dbh->{pg_pid})");
-            select undef, undef, undef, 0.3;
+            ok(TestWait::gone($admin, $dbh->{pg_pid}), 'the terminated session has gone');
         }) });
         is(eval { $error->code }, $UNKNOWN, 'leaves the outcome open');
         is($error->details->{commit_state}, 'unknown', 'commit_state too');

@@ -48,6 +48,8 @@ sub failure ($class, $spa, $error) {
             ($status, $code, $message) = (403, $native, 'Trusted tenant scope is required.');
         } elsif ($native eq 'hidden_field') {
             ($status, $code, $message) = (403, 'hidden_field', 'Field is not exposed.');
+        } elsif ($native eq 'query_timeout') {
+            ($status, $code, $message) = (504, $native, 'The query took too long.');
         } elsif ($native eq 'invalid_spa_host') {
             # Keep the fixed 500 envelope for a broken host configuration.
         } elsif ($native =~ /\A(?:invalid_|unknown_|unsupported_|field_|filter_|api_)/) {
@@ -160,6 +162,9 @@ sub nested_detail ($class, $spa, $entry, $run, $state, $orders, $page, $occurren
             $total = ($page->{number} - 1) * $page->{size} + scalar(@{$result->{rows}});
         }
     } else {
+        # An inner join leaves rows out, so the total needs the joins of the page.
+        local $run->{joined} = [(map { $_->{field} } grep { ref($_) eq 'HASH' } @select),
+            map { $entry->{fields}{$_->{field}}{selector} } @$orders];
         $total = $spa->_run($run, {select => [{aggregate => 'count_distinct', field => $entry->{domain}->primary_key, alias => 'total'}], limit => 1}, 'count')->{rows}[0][0];
     }
     my @rows = map {

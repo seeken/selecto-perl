@@ -14,6 +14,20 @@ use Selecto::InsertAdmission      ();
 use Selecto::SQL::RollupEmulation ();
 use Scalar::Util                  qw(blessed refaddr);
 
+# Milliseconds for a read of a public caller; 0 is no limit.
+has public_read_timeout_ms => 5000;
+
+sub new {
+    return Selecto::DieScope::selecto( \&new, [], @_ ) if $SIG{__DIE__};
+    my ( $class, @args ) = @_;
+    my $self = $class->SUPER::new(@args);
+    my $ms   = $self->public_read_timeout_ms;
+    Selecto::Error->throw( 'invalid_adapter',
+        'public_read_timeout_ms must be a whole number of milliseconds' )
+      unless defined($ms) && !ref($ms) && "$ms" =~ /\A(?:0|[1-9]\d{0,8})\z/;
+    return $self;
+}
+
 # MariaDB's subquery (expression) cache keys a correlated subquery's outer
 # references under their collation, so a byte-exact correlation reuses the
 # result computed for 't7' when the outer row holds 'T7' or 't7 '. Every
@@ -244,7 +258,24 @@ sub _compile_timezone_sql {
 }
 
 sub _epoch_instant_sql    { return "FROM_UNIXTIME($_[1])"; }
-sub _duration_instant_sql { return "CAST($_[1] AS DATETIME(6))"; }
+# A date or a time without a zone is an instant only in the zone of the query, and
+# neither server is asked about zones. Elapsed time from or to one is refused in
+# any zone other than UTC. Two instants are as far apart in every zone.
+sub _duration_instant_sql {
+    my ( $self, $sql, $type ) = @_;
+    Selecto::Error->throw( 'unsupported_feature',
+        'elapsed time from a date or a time without a zone requires UTC as the query timezone' )
+      if $self->{_elapsed_operand}
+      && ( $type // '' ) =~ /\A(?:date|wall)\z/
+      && ( $self->{_timezone} // 'UTC' ) ne 'UTC';
+    return "CAST($sql AS DATETIME(6))";
+}
+
+sub _compile_temporal_operand {
+    my ( $self, $domain, $node, $params, $elapsed ) = @_;
+    local $self->{_elapsed_operand} = $elapsed;
+    return $self->SUPER::_compile_temporal_operand( $domain, $node, $params, $elapsed );
+}
 
 # A cast ignores a Z, and in MariaDB an offset too. CONVERT_TZ leaves a time
 # outside the years of a TIMESTAMP as it is, so the offset is subtracted.
@@ -448,6 +479,37 @@ sub _apply_formatters {
     return $result;
 }
 
+# A read for a public caller (Selecto::Engine::assert_tenant_boundary) ends at the
+# host's limit, or at the session's own where that is stricter. A budget that is open
+# already is the limit. Whichever ends it, the caller gets one code.
+sub _within_public_limit {
+    my ( $self, $statement, $read ) = @_;
+    my $ms = $self->public_read_timeout_ms;
+    return $read->()
+      unless $ms && blessed($statement) && $statement->{_selecto_public_read};
+    require Selecto::QueryBudget;
+    my ( $budget, $result );
+    my $ok = eval {
+        $budget = $self->begin_query_budget( timeout_ms => $ms )
+          if !Selecto::QueryBudget->active( $self->dbh )
+          && $self->query_budget_supported;
+        $result = $read->();
+        1;
+    };
+    my $error = $@;
+    my $closed = eval { $budget->close if $budget; 1 };
+    my $failed = $@;
+    if ( !$ok ) {
+        Selecto::Error->throw( 'query_timeout', 'the query took too long' )
+          if blessed($error)
+          && $error->isa('Selecto::Error')
+          && ( $error->details->{category} // '' ) eq 'query_canceled';
+        die $error;
+    }
+    die $failed unless $closed;
+    return $result;
+}
+
 sub stream_query {
     return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
       if $SIG{__DIE__};
@@ -468,9 +530,11 @@ sub stream_query {
    # end there, whatever the handle's mariadb_use_result says.
     my $stream = do {
         local $self->{dbh}{mariadb_use_result} = 0;
-        $self->_read_transaction( $statement,
-            sub { $self->SUPER::stream_query( $statement, %options ) },
-            $state );
+        $self->_within_public_limit( $statement, sub {
+            $self->_read_transaction( $statement,
+                sub { $self->SUPER::stream_query( $statement, %options ) },
+                $state );
+        } );
     };
     return $stream;
 }
@@ -587,6 +651,11 @@ sub _compile_expression {
 # ucs2, utf16, utf16le, utf32 or latin1 column's own bytes would never equal
 # it. Numeric tenant columns compile as before.
 sub _exact_identity_compare { return 1; }
+
+sub _spelling_sql {
+    return "CAST(CONVERT($_[1] USING utf8mb4) AS BINARY)";
+}
+sub _spelled_sql { return "CONVERT($_[1] USING utf8mb4)"; }
 
 sub _identity_bytes_sql {
     return "CAST(CONVERT($_[1] USING utf8mb4) AS BINARY)";
@@ -3245,7 +3314,7 @@ sub _compile_text_search {
 
 my %AGGREGATE_KINDS = map { $_ => 1 } qw(
   count count_field count_distinct sum sum_zero avg min max true_count false_count true_percentage ratio_of_sums
-  count_bucket grouping dimension_display
+  count_bucket grouping dimension_display group_spelling
 );
 
 # MariaDB has no LATERAL (nor derived tables that read the outer row). A
@@ -4512,8 +4581,10 @@ sub execute_query {
     # session checks. A hand-built read's are always the driver's.
     local $self->{_selecto_driver_values} =
       $options{driver_values} || $hand ? 1 : 0;
-    my $result = $self->_read_transaction( $statement,
-        sub { $self->SUPER::execute_query($statement, %options) }, $state );
+    my $result = $self->_within_public_limit( $statement, sub {
+        $self->_read_transaction( $statement,
+            sub { $self->SUPER::execute_query($statement, %options) }, $state );
+    } );
     return $self->_apply_formatters( $statement, $result );
 }
 
@@ -5287,6 +5358,14 @@ rolled back to. What failed first is still what is raised; details
 C<connection_closed> and C<transaction_state> say so. Bound reads with
 C<max_execution_time>, not C<alarm>: a C<die> inside the driver can leave a reply
 unread on the connection, and Selecto does not detect that.
+
+A read for a public caller, of an engine that
+L<Selecto::Engine/assert_tenant_boundary> returned, ends after five seconds with
+C<query_timeout>, or earlier where the session's own limit is stricter:
+
+  my $adapter = Selecto->adapter(mysql => (dbh => $dbh, public_read_timeout_ms => 20_000));
+
+C<0> is no limit. The host's own reads have none.
 
 =head1 WHAT THE HOST MUST PROVIDE
 

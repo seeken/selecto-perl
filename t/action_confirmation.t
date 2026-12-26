@@ -15,6 +15,7 @@ use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Write ();
 use lib 't/lib';
+use TestWait ();
 use TestPostgreSQL ();
 
 # An action whose domain asks for a person's yes runs only with one, and only
@@ -369,17 +370,20 @@ for my $backend (qw(sqlite postgresql mysql mariadb)) {
             }
             else {
                 # The change is committed while the action waits for the row.
+                pipe(my $reader, my $writer) or die "pipe: $!";
                 my $pid = fork() // die "fork: $!";
                 if (!$pid) {
                     $_->{InactiveDestroy} = 1 for $dbh, $other;
+                    close $reader;
                     my $own = $OPEN{$backend}->();
+                    TestWait::announce($writer, $own);
                     my $mine = Selecto::Engine->new(domain => $orders->domain, adapter => $ADAPTER{$backend}->new(dbh => $own), scope => {tenant => 42});
                     my $code = outcome(sub { $run->($mine->plan_action({action => 'pay', target => 1, inputs => {why => 'due'}}), $yes, $mine) });
                     require POSIX;
                     POSIX::_exit($code eq 'action_confirmation_outdated' ? 0 : $code eq 'done' ? 3 : 4);
                 }
-                sleep 2;
-                is(waitpid($pid, POSIX::WNOHANG()), 0, 'the action waits');
+                close $writer;
+                ok(TestWait::blocked($reader, $other), 'the action waits for the changed row');
                 $other->do('COMMIT');
                 waitpid($pid, 0);
                 is($? >> 8, 0, 'and then finds the row changed');

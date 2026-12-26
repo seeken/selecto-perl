@@ -5,7 +5,7 @@ use Test::More;
 use DBI ();
 use Mojo::URL;
 use Scalar::Util qw(blessed);
-use Time::HiRes qw(time sleep);
+use Time::HiRes qw(time);
 use Selecto;
 use Selecto::Engine;
 use Selecto::Domain;
@@ -13,6 +13,7 @@ use Selecto::Expression;
 use Selecto::Write ();
 use Selecto::PostgreSQL ();
 use lib 't/lib';
+use TestWait ();
 use TestPostgreSQL ();
 
 # a read's protection must not weaken what the host's transaction
@@ -156,16 +157,20 @@ subtest postgresql => sub {
     my $child = fork // die;
     if (!$child) {
         my $killer = TestPostgreSQL->connect;
-        sleep 0.3;
-        $killer->do('SELECT pg_cancel_backend(?)', undef, $pid);
+        my $sleeping = TestWait::until_true(sub {
+            scalar $killer->selectrow_array(q{SELECT 1 FROM pg_stat_activity
+                WHERE pid = ? AND state = 'active' AND wait_event = 'PgSleep'}, undef, $pid);
+        });
+        my $sent = $sleeping && $killer->selectrow_array('SELECT pg_cancel_backend(?)', undef, $pid);
         $killer->{InactiveDestroy} = 0;
         $killer->disconnect;
         require POSIX;
-        POSIX::_exit(0);
+        POSIX::_exit($sent ? 0 : 1);
     }
     ok(!eval { $ea->all($query); 1 }, 'a read cancelled from outside fails');
     is($state->($@), '57014', 'with 57014');
     waitpid($child, 0);
+    is($?, 0, 'the cancellation reached the sleeping read');
     $a->disconnect;
 
     # This session waits last with the short deadlock_timeout, so it is the victim.
@@ -174,19 +179,24 @@ subtest postgresql => sub {
     if (eval { $p->do(q{SET deadlock_timeout = '100ms'}); 1 }) {
         $p->begin_work;
         $p->do('UPDATE r66_doctors SET oncall = 1 WHERE id = 1');
+        pipe(my $reader, my $writer) or die "pipe: $!";
         my $other = fork // die;
         if (!$other) {
             $_->{InactiveDestroy} = 1 for $p, $admin;
+            close $reader;
             my $peer = TestPostgreSQL->connect;
+            $peer->do(q{SET deadlock_timeout = '15s'});
             $peer->begin_work;
             $peer->do('UPDATE r66_doctors SET oncall = 1 WHERE id = 2');
+            TestWait::announce($writer, $peer);
             eval { $peer->do('UPDATE r66_doctors SET oncall = 1 WHERE id = 1') };
             eval { $peer->rollback };
             $peer->disconnect;
             require POSIX;
             POSIX::_exit(0);
         }
-        sleep 0.4;
+        close $writer;
+        ok(TestWait::blocked($reader, $p), 'the peer is waiting for row 1');
         my $read = eval { $ep->all($ep->query->select('id')->where($x->eq('id', 2))->for_share); 1 };
         my $error = $@;
         ok(!$read, 'a deadlock in a read fails');

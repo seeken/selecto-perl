@@ -545,18 +545,28 @@ sub _detail_count ( $self, $domain, $run, $state, $started ) {
     my $fields   = $domain->{fields};
     my $internal = $state->{_internal_fields} // {};
     my $selected = $state->{selected};
-    my $is_nested = 0;
-    if ((!exists($state->{preventDenormalization}) || $state->{preventDenormalization}) && ref($selected) eq 'ARRAY') {
-        for my $id (@$selected) {
-            my $f = _is_string($id) ? ($fields->{$id} // $internal->{$id}) : undef;
-            next unless $f;
-            my $resolved = $domain->{domain}->resolve($f->{selector});
-            if (grep { $_->cardinality eq 'many' } @{$resolved->{associations} // []}) {
-                $is_nested = 1;
-                last;
-            }
+    my $nest = !exists($state->{preventDenormalization}) || $state->{preventDenormalization};
+    my ( $is_nested, @joined ) = (0);
+    for my $entry (
+        ( map { [ $_, 'selectable' ] } ref($selected) eq 'ARRAY' ? @$selected : () ),
+        map { [ $_->{field}, 'sortable' ] } @{ $state->{orderBy} // [] } )
+    {
+        my ( $id, $role ) = @$entry;
+        my $f = _is_string($id) ? ( $fields->{$id} // $internal->{$id} ) : undef;
+        next unless $f;
+        if ( $nest && $role eq 'selectable'
+            && grep { $_->cardinality eq 'many' }
+            @{ $domain->{domain}->resolve( $f->{selector} )->{associations} // [] } )
+        {
+            $is_nested = 1;
+        }
+        elsif ( $internal->{$id} || _allows( $f, $role ) ) {
+            push @joined, $f->{selector};
         }
     }
+
+    # An inner join leaves rows out, so the total needs the joins of the page.
+    local $run->{joined} = \@joined;
     my $count_res = $self->_run(
         $run,
         {
@@ -710,6 +720,11 @@ sub _detail ( $self, $domain, $run, $state, $orders, $page ) {
             $total = ($page->{number} - 1) * $page->{size} + scalar(@{$result->{rows}});
         }
     } else {
+        # An inner join leaves rows out, so the total needs the joins of the page.
+        local $run->{joined} = [
+            ( map { $field_for->($_)->{selector} } @$selected ),
+            map { $_->{field} } @order_by
+        ];
         $total = $self->_run(
             $run,
             {
@@ -1034,6 +1049,9 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         # ROLLUP is unavailable and a non-additive aggregate is requested.
         my @levels =
           $rollup ? ( ( reverse 1 .. @$group_by ), 0 ) : ( scalar @$group_by );
+
+        # Every level totals the same rows, so each keeps the joins of all groups.
+        local $run->{joined} = \@all_groups;
         for my $level (@levels) {
             my @group_definitions =
               $level ? @all_group_definitions[ 0 .. $level - 1 ] : ();
@@ -1204,6 +1222,7 @@ sub _run ( $self, $run, $body, $role = 'data' ) {
         },
         ($run->{capture_sql} ? ( include_sql => 1 ) : ()),
         ($run->{allow_internal_select} ? ( allow_internal_select => $run->{allow_internal_select} ) : ()),
+        ($run->{joined} ? ( _joined => $run->{joined} ) : ()),
     );
     if ($run->{capture_sql} && ref($res->{_sql}) eq 'HASH') {
         if ($role eq 'count') {

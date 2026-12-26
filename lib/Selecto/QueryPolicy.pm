@@ -53,6 +53,18 @@ sub apply {
     my %seen;
     @groups = grep { !$seen{ _key($_) }++ } ( @groups, @{ $query->groups } );
 
+    # A count has the joins of its rows, also of the fields that are added here.
+    my @joined = @{ $query->_joined };
+    push @joined,
+      (
+        $query->_counts eq 'defaults'
+        ? map { _field( $domain, $_ ) }
+          @{ _list( $contract, 'default_selected' ) }
+        : ()
+      ),
+      @required, map { $_->[0] } @orders
+      if $query->_counts && !@groups && !grep { _aggregates($_) } @joined;
+
     # Required selected fields and orderings are per-row obligations. An
     # aggregate result has no single row value for an ungrouped field, so
     # adding one would be invalid SQL on PostgreSQL (and an arbitrary value on
@@ -71,14 +83,15 @@ sub apply {
     return $query->_copy(
         selections => \@selected,
         orders     => \@orders,
-        groups     => \@groups
+        groups     => \@groups,
+        joined     => \@joined
     );
 }
 
 my %AGGREGATE = map { $_ => 1 } qw(
   count count_field count_distinct sum sum_zero avg min max
   stddev_samp stddev_pop var_samp var_pop
-  true_count false_count true_percentage ratio_of_sums count_bucket grouping dimension_display
+  true_count false_count true_percentage ratio_of_sums count_bucket grouping dimension_display group_spelling
 );
 
 # True when an expression aggregates rows outside a window or correlated

@@ -113,6 +113,11 @@ sub write_capabilities {
 # happen to be equal. Dialects with reusable numbered parameters opt in.
 sub _reuses_parameter_identity { return 0; }
 
+# $sql in the order of its bytes, whatever the collation of the column, and the
+# text of a value that this gave.
+sub _spelling_sql { return $_[1]; }
+sub _spelled_sql  { return $_[1]; }
+
 sub quote_identifier {
     my ( $self, $identifier ) = @_;
     my $quoted = defined($identifier) ? "$identifier" : '';
@@ -759,7 +764,7 @@ sub _operand_class {
         return $class eq 'instant' ? 'instant' : 'naive';
     }
     return 'instant' if $kind eq 'epoch_datetime';
-    return 'string'  if $kind eq 'trim';
+    return 'string'  if $kind eq 'trim' || $kind eq 'group_spelling';
     return 'number'
       if $kind =~
 /\A(?:count(?:_field|_distinct|_bucket)?|sum|sum_zero|avg|(?:stddev|var)_(?:samp|pop)|true_count|false_count|true_percentage|ratio_of_sums)\z/;
@@ -971,6 +976,10 @@ sub _compile_single {
         $item
     } @$selections;
 
+    # A count is refused where a related collection of its rows would be.
+    $self->_compile_expression( $domain, $_, [] )
+      for grep { _collects($_) } @{ $query->_joined };
+
     # SELECT placeholders precede JOIN placeholders, including nested joins.
     push @joins,
       $self->_association_joins( $domain, \@association_paths, \@params );
@@ -1041,6 +1050,10 @@ sub _compile_single {
               && exists( $compiled_selections{$key} )
               ? $self->_reused_group_sql( $compiled_selections{$key},
                 $_, $byte_groups )
+
+              # Its bound values would not be recognized as those selected.
+              : $_->kind eq 'first_match' && $selection_positions{$key}
+              ? $selection_positions{$key}
               : $self->_compile_group_expression( $domain, $_, \@params,
                 $byte_groups )
         } @$groups
@@ -5320,6 +5333,32 @@ sub _compile_expression {
             } @$fields
         ) . ')';
     }
+    if ( $kind eq 'group_spelling' ) {
+        my $bound = @$params;
+        my $least = 'MIN('
+          . $self->_spelling_sql(
+            $self->_compile_expression( $domain, $arguments->[0], $params ) )
+          . ')';
+        return $self->_spelled_sql($least)
+          unless $self->supports('window_functions');
+
+        # A value bound again is not recognized as the one in GROUP BY, but MIN
+        # gives a value of the same group. SQLite's MIN has no collation and
+        # needs none.
+        my $group =
+          $self->_compile_expression( $domain, $arguments->[0], $params );
+        $group = "MIN($group)" if @$params > $bound && $self->name ne 'sqlite';
+        return $self->_spelled_sql(
+            "MIN($least) OVER (PARTITION BY $group)");
+    }
+    if ( $kind eq 'first_match' ) {
+        my @branches = map {
+            'WHEN '
+              . $self->_compile_expression( $domain, $arguments->[$_], $params )
+              . " THEN $_"
+        } 0 .. $#$arguments;
+        return "CASE @branches ELSE " . scalar(@$arguments) . ' END';
+    }
     if ( $kind eq 'dimension_display' ) {
         my $key_sql =
           $self->_compile_expression( $domain, $arguments->[1], $params );
@@ -7027,12 +7066,23 @@ sub _compile_json_text {
         'adapter does not support JSON text extraction' );
 }
 
+# Whether an expression reads a related collection, which has its own limits.
+sub _collects {
+    my ($value) = @_;
+    return scalar grep { _collects($_) } @$value if ref($value) eq 'ARRAY';
+    return 0
+      unless blessed($value) && $value->isa('Selecto::Expression');
+    return 1 if $value->kind =~ /\Arelated_(?:collection|rows)\z/;
+    return _collects( $value->arguments );
+}
+
 sub _referenced_associations {
     my ( $self, $query, $predicate, $domain ) = @_;
     local $self->{_association_domain} = $domain;
     my @expressions = ( @{ $query->selections } );
     push @expressions, $predicate if $predicate;
     push @expressions, @{ $query->groups };
+    push @expressions, @{ $query->_joined };
     push @expressions, map { $_->[0] } @{ $query->orders };
     push @expressions,
       map { Selecto::Expression->field( $_->{source_field} ) }

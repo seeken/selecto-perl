@@ -5,6 +5,13 @@ use Mojo::Base 'Selecto::MySQLFamily';
 sub name    { return 'mariadb'; }
 sub dialect { return __PACKAGE__; }
 
+# Beside a COUNT(DISTINCT), a function of a window over a MIN of binary or HEX text
+# is NULL. This window needs none.
+sub _spelling_sql {
+    return "CONVERT($_[1] USING utf8mb4) COLLATE utf8mb4_nopad_bin";
+}
+sub _spelled_sql { return $_[1]; }
+
 # MariaDB rounds the statistics of exact numbers to their scale plus four
 # digits, so a small variance would read as zero.
 sub _statistical_sql {

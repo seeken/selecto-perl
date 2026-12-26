@@ -2,6 +2,7 @@ use 5.034;
 use strict;
 use warnings;
 use Test::More;
+use DBI ();
 use JSON::PP ();
 use Selecto;
 use Selecto::Engine;

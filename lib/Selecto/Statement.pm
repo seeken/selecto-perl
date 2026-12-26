@@ -40,7 +40,7 @@ sub derive ( $self, %args ) {
     );
     for my $key (
         qw(_selecto_relations _selecto_row_lock _selecto_recursion_depth
-        _selecto_collections))
+        _selecto_collections _selecto_public_read))
     {
         $derived->{$key} =
           ref( $self->{$key} ) eq 'ARRAY'

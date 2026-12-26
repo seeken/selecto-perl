@@ -47,6 +47,8 @@ t/api_query_boolean_columns.t
 t/association_named_like_the_root.t
 t/declared_write_limits.t
 t/command_row_limit.t
+t/duckdb_extension_downloads.t
+t/public_read_timeout_live.t
 t/recursive_source_tenant.t
 t/api_spa_review.t
 t/api_write_scope_without_tenant_field.t
@@ -58,6 +60,7 @@ t/domain_projection.t
 t/domain_schema_v2.t
 t/domain_compose_schema_v2.t
 t/tenant_bytes.t
+t/sqlite_text_rank_tenant.t
 t/write_nested_schema_v2.t
 t/domain_writes_shared.t
 t/engine_write_admission_memo.t
@@ -182,8 +185,10 @@ t/api.t
 t/api_engine_handler.t
 t/api_engine_handler_extensions.t
 t/api_explorer.t
+t/explorer_paths.t
 t/api_optional_domain_pin.t
 t/api_hidden_field.t
+t/api_host_limits.t
 t/api_lazy_documents.t
 t/api_missing_tenant_scope.t
 t/api_query_library_parity_live.t
@@ -335,6 +340,8 @@ t/sqlstate.t
 t/stream.t
 t/temporal_format_bindings.t
 t/text_filters.t
+t/total_joins.t
+t/count_query_rows.t
 t/transaction_mode.t
 t/value_expression.t
 t/values_types.t
@@ -387,11 +394,13 @@ t/bounded_transaction_session.t
 docs/typed-insert-admission.md
 lib/Selecto/API/ResponsePolicy.pm
 lib/Selecto/API/RemoteQuery.pm
+lib/Selecto/API/SharedPaths.pm
 lib/Selecto/API/Spa.pm
 t/remote_query.t
 t/api_field_roles_adversarial.t
 t/direct_join_tenant_inference.t
 t/lib/TestPostgreSQL.pm
+t/lib/TestWait.pm
 t/lib/NestedInsertCases.pm
 t/lib/NestedLiftCases.pm
 t/lib/NestedLiftGuardCases.pm
@@ -558,12 +567,17 @@ lib/Selecto/API/NestedInsert.pm
 t/api_nested_detail.t
 t/fixtures/canonical_nested_detail_v1.json
 t/fixtures/column_mark_cases.json
+t/fixtures/explorer_shared_cases.json
+t/fixtures/explorer_shared_path_cases.json
+t/fixtures/explorer_path_cases.json
 t/pg_pipeline_available.t
 t/pg_pipeline_live.t
 t/query_composition.t
 t/mysql_write_key_metadata_live.t
 t/mysql_write_scope_nodes.t
 t/adapter_decimal_type.t
+t/explorer_pivot_collation.t
+t/explorer_group_spelling_live.t
 t/expression_composed_budget.t
 t/external_query_budget.t
 t/optional_sqlserver_boundary.t
@@ -716,6 +730,7 @@ t/related_row_filters.t
 t/api_explorer_export_limits.t
 t/read_clock.t
 t/first_midnight.t
+t/mysql_family_elapsed_zone_live.t
 t/read_clock_round2.t
 lib/Selecto/Domain/Check.pm
 lib/Selecto/Domain/Check/Paths.pm
@@ -812,6 +827,7 @@ t/text_search_refusals.t
 t/sqlite_time_fractions.t
 t/collection_structured_members.t
 t/column_mark_cases.t
+t/explorer_shared.t
 t/join_table_pair.t
 t/lib/TwoWorlds.pm
 t/two_worlds.t

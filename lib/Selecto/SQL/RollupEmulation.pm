@@ -108,6 +108,9 @@ sub compile {
             grouping_mode => 'plain',
             grouping_sets => undef,
             groups        => [ @$groups[@$set] ],
+
+            # Every level totals the same rows, also without a group's column.
+            joined        => [ @{ $query->_joined }, @$groups ],
             orders        => [],
             limit_value   => undef,
             offset_value  => undef,
