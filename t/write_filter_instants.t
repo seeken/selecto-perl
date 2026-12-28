@@ -58,25 +58,37 @@ sub instant {
 sub document {
     my ( $storage, %also ) = @_;
     return {
-        schema_version => 1, name => 'Visits', schemas => {}, joins => {},
+        schema_version => 3,
+        name => 'Visits',
         source => {
             source_table => 'wfi_visits',
-            primary_key  => 'id',
-            fields       => [qw(id due epoch val)],
-            columns      => {
-                id    => { type => 'integer' },
-                due   => { type => 'utc_datetime', $storage ? ( storage => $storage ) : () },
-                epoch => { type => 'epoch_datetime' },
-                val   => { type => 'integer' },
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id due epoch val)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                due => {
+                    type => 'utc_datetime',
+                    write => ['insert', 'update'],
+                    $storage ? ( storage => $storage ) : (),
+                },
+                epoch => {
+                    type => 'epoch_datetime',
+                    write => ['insert', 'update'],
+                },
+                val => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
             },
-            associations => {},
         },
         writes => {
-            operations => {
-                insert => { enabled => $yes },
-                map { $_ => { enabled => $yes, bulk => $yes, expected_cardinality => 'many' } } qw(update delete)
-            },
-            fields => { map { $_ => { insertable => $yes, updatable => $yes } } qw(id due epoch val) },
+            insert => {},
+            update => { bulk => $yes, expected_cardinality => 'many' },
+            delete => { bulk => $yes, expected_cardinality => 'many' },
         },
         %also,
     };
@@ -286,16 +298,26 @@ for my $kind (qw(sqlite duckdb postgresql mysql mariadb)) {
             $at =~ s/ (.*)/T$1Z/ if $text;
             $dbh->do("INSERT INTO wfi_notes VALUES (900, 9, '$at', 0)");
             my $root  = document( $columns[-1][1] );
-            my $child = document( $columns[-1][1], name => 'Notes' );
-            $child->{source}{source_table} = 'wfi_notes';
-            $child->{source}{fields}       = [qw(id visit_id due val)];
-            $child->{source}{columns}{visit_id} = { type => 'integer' };
-            delete $child->{source}{columns}{epoch};
-            $child->{writes}{fields} = { map { $_ => { updatable => $yes } } qw(due val) };
-            delete $child->{writes}{operations}{update}{expected_cardinality};
-            delete $root->{writes}{operations}{update}{expected_cardinality};
-            $root->{writes}{relationships}{notes} = { writable => $yes, cardinality => 'many', parent_key => 'id',
-                child_key => 'visit_id', allowed_ops => ['update'], domain => $child };
+            delete $root->{writes}{update}{expected_cardinality};
+            $root->{source}{associations}{notes} = {
+                to => {
+                    source_table => 'wfi_notes',
+                    rows         => 'shared',
+                    primary_key  => 'id',
+                    field_order  => [qw(id visit_id due val)],
+                    columns      => {
+                        id       => { type => 'integer' },
+                        visit_id => { type => 'integer' },
+                        due      => { type => 'utc_datetime', write => ['update'], ( $columns[-1][1] ? ( storage => $columns[-1][1] ) : () ) },
+                        val      => { type => 'integer', write => ['update'] },
+                    },
+                },
+                on          => { id => 'visit_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $yes,
+                write       => ['update'],
+            };
             my $graphs = Selecto::Engine->new( adapter => $adapter->(), domain => Selecto::Domain->parse($root) );
             my $graph  = sub {
                 my ($id) = @_;

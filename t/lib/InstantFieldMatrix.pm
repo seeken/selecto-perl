@@ -6,19 +6,58 @@ use Selecto;
 use InstantOracle ();
 our @FIELDS = qw(aware epoch naive local_at day_on naive_instant coalesced_instant);
 sub domain {
-    return Selecto::Domain->parse({schema_version => 1, name => 'instant field pairs',
-        source => {source_table => 'instant_field_pairs', primary_key => 'id',
-            fields => ['id', @FIELDS, qw(aware_peer epoch_peer naive_peer)], columns => {
-                aware_peer => {type => 'utc_datetime'}, epoch_peer => {type => 'epoch_datetime'},
-                naive_peer => {type => 'utc_datetime', storage => 'naive_utc'},
-                id => {type => 'integer'}, aware => {type => 'utc_datetime'},
-                epoch => {type => 'epoch_datetime'}, naive => {type => 'utc_datetime', storage => 'naive_utc'},
-                local_at => {type => 'datetime'}, day_on => {type => 'date'},
-                naive_instant => {type => 'utc_datetime', computed => {kind => 'expression',
-                    expression => ['cast', ['field', 'naive'], 'utc_datetime']}},
-                coalesced_instant => {type => 'utc_datetime', computed => {kind => 'expression',
-                    expression => ['coalesce', ['field', 'aware'], ['cast', ['field', 'naive'], 'utc_datetime']]}}
-            }}});
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'instant_field_pairs',
+        label => 'instant field pairs',
+        source => {
+            source_table => 'instant_field_pairs',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id', @FIELDS, qw(aware_peer epoch_peer naive_peer)],
+            columns => {
+                aware_peer => {
+                    type => 'utc_datetime',
+                },
+                epoch_peer => {
+                    type => 'epoch_datetime',
+                },
+                naive_peer => {
+                    type => 'utc_datetime',
+                    storage => 'naive_utc',
+                },
+                id => {
+                    type => 'integer',
+                },
+                aware => {
+                    type => 'utc_datetime',
+                },
+                epoch => {
+                    type => 'epoch_datetime',
+                },
+                naive => {
+                    type => 'utc_datetime',
+                    storage => 'naive_utc',
+                },
+                local_at => {
+                    type => 'naive_datetime',
+                },
+                day_on => {
+                    type => 'date',
+                },
+                naive_instant => {
+                    type => 'utc_datetime',
+                    computed => {kind => 'expression',
+                    expression => ['cast', ['field', 'naive'], 'utc_datetime']},
+                },
+                coalesced_instant => {
+                    type => 'utc_datetime',
+                    computed => {kind => 'expression',
+                    expression => ['coalesce', ['field', 'aware'], ['cast', ['field', 'naive'], 'utc_datetime']]},
+                },
+            },
+        },
+    });
 }
 sub setup {
     my ($backend, $dbh) = @_;

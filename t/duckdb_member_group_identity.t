@@ -22,8 +22,15 @@ my @backends = (['duckdb', sub { DBI->connect('dbi:DuckDB:dbname=:memory:','',''
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map { ($_ => {type => $columns{$_}}) } keys %columns,
+        },
+    };
 }
 
 my $grouped = {select => ['org_key', {as => 'total', aggregate => 'sum', field => 'amount'}], group_by => ['org_key']};
@@ -40,9 +47,13 @@ for my $backend (@backends) {
         my ($label, $tenant) = @$bound;
         my $source = relation('selecto_mg_root', id => 'integer', org_key => 'string');
         $source->{tenant_field} = 'org_key' if $tenant;
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'MemberGroups', source => $source,
-            schemas => {mem => relation('selecto_mg_mem', id => 'integer', parent_id => 'integer', org_key => 'string', amount => 'integer')},
-            joins => {},
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'MemberGroups',
+            source => $source,
+            schemas => {
+                mem => relation('selecto_mg_mem', id => 'integer', parent_id => 'integer', org_key => 'string', amount => 'integer'),
+            },
             query_members => {
                 ctes => {
                     tot => {source => 'mem', query => $grouped, join => {owner_key => 'org_key', related_key => 'org_key', type => 'left'}},
@@ -61,7 +72,8 @@ for my $backend (@backends) {
                         join => {owner_key => 'org_key', related_key => 'org_key', type => 'left'}},
                 },
                 subqueries => {stot => {source => 'mem', query => $grouped, on => [{left => 'org_key', right => 'org_key'}], type => 'left'}},
-            }});
+            },
+        });
         $domain = $domain->with_required_predicate($x->eq('org_key', 't1')) unless $tenant;
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain,
             ($tenant ? (scope => {tenant => 't1'}) : ()));

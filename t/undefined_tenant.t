@@ -19,12 +19,28 @@ my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1,
 $dbh->do('CREATE TABLE items (id INTEGER PRIMARY KEY, tenant_id INTEGER, note TEXT)');
 $dbh->do(q{INSERT INTO items VALUES (1, 8, 'a'), (2, 9, 'b')});
 my $domain = Selecto::Domain->parse( {
-    schema_version => 1, name => 'Items', schemas => {}, joins => {},
+    schema_version => 3,
+    name => 'Items',
     source => {
-        source_table => 'items', primary_key => 'id', tenant_field => 'tenant_id', fields => [qw(id tenant_id note)], associations => {},
-        columns => { id => { type => 'integer' }, tenant_id => { type => 'integer' }, note => { type => 'string' } }
+        source_table => 'items',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id note)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => 'integer',
+            },
+            note => {
+                type => 'string',
+            },
+        },
     },
-    writes => { operations => { update => { enabled => $yes } }, fields => { note => { updatable => $yes } } },
+    writes => {
+        update => {},
+    },
 } );
 my $engine = sub { Selecto::Engine->new( adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ), domain => $domain, @_ ) };
 my $read   = sub { my ($on) = @_; join ' ', map { $_->[0] } @{ $on->all( $on->query->select('id')->order_by('id') )->{rows} } };

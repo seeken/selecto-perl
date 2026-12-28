@@ -13,13 +13,33 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 my $E = 'Selecto::Expression';
 my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, AutoCommit => 1});
 $dbh->do('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, notes TEXT)');
-my $raw = {schema_version => 1, name => 'Items',
-    source => {source_table => 'items', primary_key => 'id', fields => [qw(id name notes)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}, notes => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1}, insert => {enabled => 1}},
-        fields => {name => {updatable => 1, insertable => 1}, notes => {updatable => 1, insertable => 1}},
-        constraints => {foreign_keys => {}}}};
+my $raw = {
+    schema_version => 3,
+    name => 'Items',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name notes)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+            notes => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+        },
+    },
+    writes => {
+        update => {},
+        insert => {},
+    },
+};
 my $domain = Selecto::Domain->parse($raw);
 
 is(refaddr($domain->_writes_view), refaddr($domain->_writes_view), '_writes_view is the same structure on every call');

@@ -40,26 +40,53 @@ sub code_of {
 
 sub domain {
     my ($t, $owned) = @_;
-    my $child = {schema_version => 1, name => 'Children',
-        source => {source_table => $t->{children}, primary_key => 'id', fields => [qw(id parent_id tenant_id note)],
-            columns => {map { ($_ => {type => $_ eq 'note' ? 'string' : 'integer'}) } qw(id parent_id tenant_id note)},
-            associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {map { ($_ => {enabled => 1}) } qw(insert update delete)},
-            fields => {id => {insertable => 1}, tenant_id => {insertable => 1, updatable => 1},
-                note => {insertable => 1, updatable => 1}}}};
-    return Selecto::Domain->parse({schema_version => 1, name => 'Parents',
-        source => {source_table => $t->{parents}, primary_key => 'id', fields => [qw(id tenant_id label)],
-            columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'}, label => {type => 'string'}},
-            associations => {}, tenant_field => 'tenant_id'},
-        schemas => {}, joins => {},
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Parents',
+        source => {
+            source_table => $t->{parents},
+            primary_key => 'id',
+            field_order => [qw(id tenant_id label)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                tenant_id => {
+                    type => 'integer',
+                },
+                label => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+            rows => { tenant => 'tenant_id' },
+            associations => {
+                children => {
+                    to => {
+                        source_table => $t->{children},
+                        rows => { tenant => 'tenant_id' },
+                        primary_key => 'id',
+                        field_order => [qw(id parent_id tenant_id note)],
+                        columns => {
+                            id => { type => 'integer', write => ['insert'] },
+                            parent_id => { type => 'integer' },
+                            tenant_id => { type => 'integer' },
+                            note => { type => 'string', write => ['insert', 'update'] },
+                        },
+                    },
+                    on => { id => 'parent_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => [qw(insert update delete)],
+                    ($owned ? (left_out => 'delete') : ()),
+                },
+            },
+        },
         writes => {
-            operations => {update => {enabled => 1}},
-            fields => {label => {updatable => 1}},
-            relationships => {children => {writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'parent_id',
-                allowed_ops => [qw(insert update delete)], domain => $child,
-                ($owned ? (strategy => 'sync', identity_fields => ['id'], delete_missing => 1) : ())}},
-        }})->with_required_predicate(Selecto::Expression->eq('tenant_id', 7));
+            update => {},
+        },
+    })->with_required_predicate(Selecto::Expression->eq('tenant_id', 7));
 }
 
 for my $backend (@backends) {
@@ -79,7 +106,7 @@ for my $backend (@backends) {
                 $dbh->do("INSERT INTO $t{children} VALUES (10, 1, 7, 'keep'), (13, 1, 8, 'foreign')");
             };
             my $children = sub { $dbh->selectall_arrayref("SELECT id, parent_id, tenant_id, note FROM $t{children} ORDER BY id") };
-            my $engine = Selecto::Engine->new(domain => domain(\%t, $owned), adapter => Selecto->adapter($name => (dbh => $dbh)));
+            my $engine = Selecto::Engine->new(domain => domain(\%t, $owned), adapter => Selecto->adapter($name => (dbh => $dbh)), scope => {tenant => 7});
             my $graph = sub {
                 my (@commands) = @_;
                 my @ids = map { "child$_" } 0 .. $#commands;

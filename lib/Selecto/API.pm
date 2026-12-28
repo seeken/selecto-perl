@@ -66,7 +66,7 @@ sub new ( $class, @args ) {
     ) unless defined $contract;
 
     my $base_path = _normalize_base_path( $self->base_path // $DEFAULT_PATH );
-    $self->{_identity}      = _domain_identity($contract);
+    $self->{_identity}      = _domain_identity( $contract, $domain );
     $self->{_source_domain} = $domain;
     canonical_json($contract);
     $self->domain($contract);
@@ -660,12 +660,26 @@ sub _response ( $status, $value, $content_type ) {
     };
 }
 
-sub _domain_identity ($domain) {
+sub _domain_identity ( $domain, $domain_obj = undef ) {
+    my $annotations =
+      ref( $domain->{annotations} ) eq 'HASH' ? $domain->{annotations} : {};
+    my $fingerprint =
+      $domain->{domain_fingerprint}
+      // (
+        defined($domain_obj) && $domain_obj->can('fingerprint')
+        ? $domain_obj->fingerprint
+        : undef
+      );
+    my $version =
+         $domain->{domain_version}
+      // $annotations->{domain_version}
+      // $annotations->{version}
+      // '1.0.0';
     my $identity = {
-        fingerprint    => $domain->{domain_fingerprint},
+        fingerprint    => $fingerprint,
         name           => $domain->{name},
         schema_version => $domain->{schema_version},
-        version        => $domain->{domain_version},
+        version        => $version,
     };
     Selecto::Error->throw(
         'canonical_api_requires_domain_identity',

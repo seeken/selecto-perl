@@ -5,15 +5,23 @@ use Test::More;
 use Scalar::Util qw(blessed);
 use Selecto::Write::Operation;
 
-my $domain = {source => {source_table => 'items', fields => ['id', 'name']},
-    writes => {operations => {insert => {enabled => 1}}, fields => {name => {insertable => 1}}}};
+my $domain = {
+    schema_version => 3,
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+    },
+    writes => {
+        insert => {},
+    },
+};
 my $base = Selecto::Write::Operation->new($domain);
 my $values = {name => 'one'};
 my $operation = $base->insert($values)->filter(['id', 7])->with_tenant({tenant_id => 'tenant-a'})
     ->returning(['id'])->expected_cardinality(['exactly', 1]);
-$domain->{writes}{operations}{insert}{enabled} = 0;
+$domain->{writes}{insert}{bulk} = 1;
 $values->{name} = 'changed';
-is $operation->snapshot->{domain}{writes}{operations}{insert}{enabled}, 1, 'domain is an independent authored snapshot';
+ok !exists($operation->snapshot->{domain}{writes}{insert}{bulk}), 'domain is an independent authored snapshot';
 is $operation->snapshot->{values}{name}, 'one', 'values are independent';
 ok !exists($base->snapshot->{type}), 'builders preserve prior operation';
 is_deeply $operation->snapshot->{filters}, [['id', 7]], 'filters preserve ordering';

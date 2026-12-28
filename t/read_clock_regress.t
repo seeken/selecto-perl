@@ -12,8 +12,14 @@ use Selecto::API::Explorer;
 sub engine {
     my ($adapter) = @_;
     return Selecto::Engine->new(adapter => $adapter,
-        domain => Selecto::Domain->new(name => 'Clock regression', table => 'clock_regress',
-            primary_key => 'id', fields => {id => 'integer', instant => 'utc_datetime'}));
+        domain => Selecto::Domain->new(
+    name => 'Clock_regression',
+    label => 'Clock regression',
+    table => 'clock_regress',
+    rows => 'shared',
+    primary_key => 'id',
+    fields => {id => 'integer', instant => 'utc_datetime'},
+));
 }
 sub explorer {
     return Selecto::API::Explorer->new(id => 'clock-regress', publication => 'clock-regress-v1',

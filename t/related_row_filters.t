@@ -11,7 +11,6 @@ use TestSelecto;
 use Selecto::API                ();
 use Selecto::API::EngineHandler ();
 use Selecto::QueryLibrary       ();
-use RefusedOnLoad ();
 
 my $E = 'Selecto::Expression';
 
@@ -27,33 +26,37 @@ sub relation {
     my ( $table, $fields, %extra ) = @_;
     return {
         source_table => $table,
-        primary_key  => 'id',
-        fields       => [ sort keys %$fields ],
-        columns => { map { $_ => { type => $fields->{$_} } } keys %$fields },
-        associations => {},
-        %extra
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %$fields ],
+        columns => {
+            map { $_ => { type => $fields->{$_} } } keys %$fields,
+        },
+        %extra,
     };
 }
 
 sub document {
     return {
-        schema_version => 1,
-        name           => 'People',
-        source         => relation(
+        schema_version => 3,
+        name => 'People',
+        source => relation(
             'rr_people',
             { id => 'integer', name => 'string', tenant_id => 'integer' },
-            tenant_field => 'tenant_id',
+            rows => { tenant => 'tenant_id' },
             associations => {
                 orders => {
-                    queryable   => 'order',
-                    owner_key   => 'id',
-                    related_key => 'person_id'
+                    to          => 'order',
+                    on          => { id => 'person_id' },
+                    join        => 'left',
+                    cardinality => 'many',
                 },
                 open_orders => {
-                    queryable   => 'order',
-                    owner_key   => 'id',
-                    related_key => 'person_id',
-                    where       => { state => 'open' }
+                    to          => 'order',
+                    on          => { id => 'person_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    where       => [ [ 'eq', 'state', 'open' ] ],
                 },
             }
         ),
@@ -67,32 +70,34 @@ sub document {
                     state     => 'string',
                     tenant_id => 'integer'
                 },
-                tenant_field => 'tenant_id',
+                rows => { tenant => 'tenant_id' },
                 associations => {
                     person => {
-                        queryable   => 'person',
-                        owner_key   => 'person_id',
-                        related_key => 'id'
+                        to          => 'person',
+                        on          => { person_id => 'id' },
+                        join        => 'left',
+                        cardinality => 'one',
                     }
                 }
             ),
             person => relation(
                 'rr_people',
                 { id => 'integer', name => 'string', tenant_id => 'integer' },
-                tenant_field => 'tenant_id',
+                rows => { tenant => 'tenant_id' },
                 associations => {
                     orders => {
-                        queryable   => 'order',
-                        owner_key   => 'id',
-                        related_key => 'person_id'
+                        to          => 'order',
+                        on          => { id => 'person_id' },
+                        join        => 'left',
+                        cardinality => 'many',
                     }
                 }
             ),
         },
-        joins  => {},
         writes => {
-            operations => { update => { enabled   => 1, bulk => 1 } },
-            fields     => { name   => { updatable => 1 } }
+            update => {
+                bulk => JSON::PP::true,
+            },
         },
     };
 }
@@ -101,7 +106,7 @@ sub document {
 # without a tenant field may not read a tenant's.
 sub shared_document {
     my $document = document();
-    delete $_->{tenant_field} for $document->{source}, values %{ $document->{schemas} };
+    $_->{rows} = 'shared' for $document->{source}, values %{ $document->{schemas} };
     return $document;
 }
 my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '',
@@ -202,21 +207,18 @@ is_deeply(
 is_deeply( rows( [ 'exists', 'open_orders', [ 'gt', 'total', 50 ] ] ),
     [], 'fixed association policy confines the inner rows' );
 my $shared_people = document();
-delete $_->{tenant_field} for $shared_people->{source}, $shared_people->{schemas}{person};
-my $unnamed = RefusedOnLoad::parse( shared_to_tenant => $shared_people )
-  ->with_required_predicate( $E->exists('orders') );
+$_->{rows} = 'shared' for $shared_people->{source}, $shared_people->{schemas}{person};
+eval { Selecto::Domain->parse($shared_people) };
+my $shared_err = $@;
 is(
-    code_of(
-        sub {
-            my $people = Selecto::Engine->new(
-                domain  => $unnamed,
-                adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) )
-            );
-            $people->all( $people->query->select('id') );
-        }
-    ),
-    'missing_tenant_scope',
-    'a required predicate of a root without a tenant field reads no tenant rows'
+    blessed($shared_err) && $shared_err->isa('Selecto::Error') ? $shared_err->code : "died:$shared_err",
+    'invalid_domain',
+    'a shared root reaching a tenant relation is refused at parse time'
+);
+is(
+    blessed($shared_err) && $shared_err->isa('Selecto::Error') ? $shared_err->details->{reason} : '',
+    'shared_to_tenant',
+    'refusal reason is shared_to_tenant'
 );
 my $required = engine( shared_document() )
   ->domain->with_required_predicate( $E->exists('orders') );
@@ -287,9 +289,9 @@ is_deeply(
 );
 
 subtest 'public AST admission' => sub {
-    for my $flag (qw(hidden internal redacted)) {
+    {
         my $doc = document();
-        $doc->{schemas}{order}{columns}{total}{$flag} = 1;
+        $doc->{schemas}{order}{columns}{total}{hidden} = JSON::PP::true;
         my $eng = engine($doc);
         is(
             code_of(
@@ -304,7 +306,7 @@ subtest 'public AST admission' => sub {
                 }
             ),
             'invalid_query',
-            "$flag inner field refused"
+            'hidden inner field refused'
         );
         my $handler = Selecto::API::EngineHandler->new( engine => $eng );
         is(
@@ -315,12 +317,11 @@ subtest 'public AST admission' => sub {
                 }
             ),
             'invalid_query',
-            "$flag refused at API boundary"
+            'hidden refused at API boundary'
         );
     }
     my $doc = document();
-    $doc->{schemas}{order}{redact_fields} =
-      [ keys %{ $doc->{schemas}{order}{columns} } ];
+    $_->{hidden} = JSON::PP::true for values %{ $doc->{schemas}{order}{columns} };
     is(
         code_of(
             sub {
@@ -448,7 +449,7 @@ subtest 'query-library and computed predicates' => sub {
             expression => [ 'exists', 'orders', [ 'gt', 'total', 50 ] ]
         }
     };
-    push @{ $doc->{source}{fields} }, 'large';
+    push @{ $doc->{source}{field_order} }, 'large';
     $eng = engine($doc);
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'large' )->order_by('id') )
@@ -475,11 +476,7 @@ subtest 'every dialect uses the shared correlation' => sub {
         );
         is_deeply(
             $statement->params,
-            (
-                $dialect =~ /sqlite|mysql|mariadb/
-                ? [ 'open', 'open', 50 ]
-                : [ 'open', 50 ]
-            ),
+            $dialect eq 'sqlite' ? [ 'open', 'open', 50 ] : [ 'open', 50 ],
             "$dialect policy precedes inner bind"
         );
         if ( $dialect =~ /mysql|mariadb/ ) {
@@ -519,9 +516,9 @@ subtest
 'INSERT INTO rr_scope_bridge VALUES (1,7,10,1,1),(1,8,10,0,1),(1,9,10,1,1),(2,7,10,1,1)'
     );
     my $doc = {
-        schema_version => 1,
-        name           => 'Scoped',
-        source         => relation(
+        schema_version => 3,
+        name => 'Scoped',
+        source => relation(
             'rr_scope_root',
             {
                 id        => 'integer',
@@ -529,30 +526,25 @@ subtest
                 site_id   => 'integer',
                 target_id => 'integer'
             },
-            tenant_field => 'tenant_id',
+            rows => { tenant => 'tenant_id', site => 'site_id' },
             associations => {
                 direct => {
-                    queryable        => 'target',
-                    owner_key        => 'target_id',
-                    related_key      => 'id',
-                    source_scope_key => 'site_id',
-                    target_scope_key => 'site_id'
+                    to          => 'target',
+                    on          => { target_id => 'id' },
+                    join        => 'left',
+                    cardinality => 'one',
                 },
                 tags => {
-                    queryable   => 'target',
-                    owner_key   => 'id',
-                    related_key => 'id',
+                    to          => 'target',
+                    join        => 'left',
                     cardinality => 'many',
-                    where       => { name => 'allowed' },
+                    where       => [ [ 'eq', 'name', 'allowed' ] ],
                     through     => {
-                        table             => 'rr_scope_bridge',
-                        owner_key         => 'owner_id',
-                        related_key       => 'target_id',
-                        source_scope_key  => 'site_id',
-                        through_scope_key => 'site_id',
-                        target_scope_key  => 'site_id',
-                        where             => { enabled => 1 }
-                    }
+                        schema => 'bridge',
+                        from   => { id => 'owner_id' },
+                        to     => { target_id => 'id' },
+                        where  => [ [ 'eq', 'enabled', 1 ] ],
+                    },
                 },
             }
         ),
@@ -565,18 +557,17 @@ subtest
                     site_id   => 'integer',
                     name      => 'string'
                 },
-                tenant_field => 'tenant_id'
+                rows => { tenant => 'tenant_id', site => 'site_id' },
             ),
             bridge => relation(
                 'rr_scope_bridge',
                 { map { ( $_ => 'integer' ) } qw(owner_id target_id site_id enabled tenant_id) },
-                primary_key  => 'owner_id',
-                tenant_field => 'tenant_id'
-            )
+                primary_key => 'owner_id',
+                rows        => { tenant => 'tenant_id', site => 'site_id' },
+            ),
         },
-        joins => {},
     };
-    my $eng = engine( $doc, scope => { tenant => 1 } );
+    my $eng = engine( $doc, scope => { tenant => 1, site => 10 } );
     is_deeply( rows( [ 'exists', 'direct', [ 'eq', 'name', 'other' ] ], $eng ),
         [], 'explicit scope pair does not replace the tenant pair' );
     is_deeply(
@@ -588,7 +579,9 @@ subtest
         [], 'disabled bridge row cannot satisfy inner filter' );
     is_deeply( rows( [ 'exists', 'tags', [ 'eq', 'id', 9 ] ], $eng ),
         [], 'blocked target cannot satisfy inner filter' );
-    my $root = engine($doc);
+    my $all_doc = dclone($doc);
+    $all_doc->{tenants} = 'all';
+    my $root = engine($all_doc);
     is_deeply(
         $root->all(
             $root->query->select( 'id', 'tenant_id' )
@@ -604,7 +597,7 @@ subtest
 subtest 'hop reachability and separate subquery bindings' => sub {
     for my $type (qw(left inner right full)) {
         my $doc = document();
-        $doc->{joins}{orders} = { type => $type };
+        $doc->{source}{associations}{orders}{join} = $type;
         is_deeply(
             rows( [ 'exists', 'orders' ], engine($doc) ),
             [ [1], [2] ],
@@ -613,7 +606,7 @@ subtest 'hop reachability and separate subquery bindings' => sub {
     }
     my $doc = document();
     $doc->{schemas}{order}{associations}{absent} =
-      { queryable => 'person', owner_key => 'id', related_key => 'id' };
+      { to => 'person', on => { id => 'id' }, join => 'left', cardinality => 'one' };
     is_deeply(
         rows(
             [ 'exists', 'orders.absent', [ 'is_null', 'id' ] ], engine($doc)

@@ -78,16 +78,49 @@ subtest 'native SQLite governance and atomic policy enforcement' => sub {
     is(($dbh->selectrow_array('PRAGMA database_list'))[2], '', 'SQLite main database is in memory');
     $dbh->do('CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT,code TEXT,once_value TEXT,managed TEXT)');
     $dbh->do(q{INSERT INTO items VALUES(1,'one','original',NULL,'host'),(2,'two','second',NULL,'host')});
-    my $raw = {name => 'Items', source => {source_table => 'items', primary_key => 'id',
-        fields => [qw(id name code once_value managed)], columns => {id => {type => 'integer'},
-            map {$_ => {type => 'string'}} qw(name code once_value managed)}, associations => {}}, schemas => {},
-        writes => {operations => {insert => {enabled => 1, returning => 'none'},
-            update => {enabled => 1, expected_cardinality => ['exactly', 1], require_filter => 1, returning => ['id', 'name']},
-            upsert => {enabled => 1, conflict_targets => [['id']]}},
-            fields => {id => {insertable => 1}, name => {insertable => 1, updatable => 1, required_on => ['insert']},
-                code => {insertable => 1, updatable => 1, immutable => 1},
-                once_value => {insertable => 1, updatable => 1, write_once => 1},
-                managed => {insertable => 1, updatable => 1, server_managed => 1}}}};
+    my $raw = {
+        schema_version => 3,
+        name => 'Items',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name code once_value managed)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                    required => JSON::PP::true,
+                },
+                code => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+                once_value => {
+                    type => 'string',
+                    write => ['fill'],
+                },
+                managed => {
+                    type => 'string',
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {
+                require_filter => JSON::PP::true,
+                expected_cardinality => ['exactly', 1],
+                returning => ['id', 'name'],
+            },
+            upsert => {
+                conflict_targets => [['id']],
+            },
+        },
+    };
     my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
     my $command = sub {
         my (%extra) = @_;
@@ -136,7 +169,8 @@ subtest 'native SQLite governance and atomic policy enforcement' => sub {
     is_deeply $dbh->selectrow_arrayref('SELECT name,code,once_value,managed FROM items WHERE id=1'),
         ['allowed','original','first','host'], 'allowed upsert preserves all protected fields';
     my $bulk_raw = JSON::PP->new->decode(JSON::PP->new->encode($raw));
-    $bulk_raw->{writes}{operations}{update}{expected_cardinality} = 'many';
+    $bulk_raw->{writes}{update}{expected_cardinality} = 'many';
+    $bulk_raw->{writes}{update}{bulk} = JSON::PP::true;
     my $bulk = Selecto::Engine->new(domain => Selecto::Domain->parse($bulk_raw), adapter => $engine->adapter);
     my $before_intersection = $dbh->selectall_arrayref('SELECT * FROM items ORDER BY id');
     refusal 'a permissive domain cannot erase the caller exact constraint', 'cardinality_mismatch', sub {

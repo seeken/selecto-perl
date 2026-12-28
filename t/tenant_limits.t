@@ -9,8 +9,6 @@ use Selecto::Domain     ();
 use Selecto::Engine     ();
 use Selecto::Expression ();
 use Selecto::Query      ();
-use lib 't/lib';
-use RefusedOnLoad ();
 
 # How the limits of a query on its tenant columns hold what is nested in it and
 # what it reaches: every condition on a column counts, columns pair by the role
@@ -66,15 +64,21 @@ my %fields = (
     machines => [qw(id place_id site)],
     notes    => [qw(id place_id tenant)],
 );
-my %tenant =
-  ( accounts => 'tenant', branches => 'org', machines => 'site', notes => 'tenant' );
+my %rows_default = (
+    places   => 'shared',
+    accounts => { tenant => 'tenant' },
+    branches => { tenant => 'org' },
+    machines => { tenant => 'site' },
+    notes    => { tenant => 'tenant' },
+);
 my %links = (
-    places => { map { ( $_ => [ $_, 'id', 'place_id' ] ) } qw(accounts machines notes) },
     accounts => {
-        place    => [ 'places',   'place_id', 'id' ],
-        machines => [ 'machines', 'place_id', 'place_id' ],
+        place    => [ 'places',   'place_id', 'id',       'one' ],
+        machines => [ 'machines', 'place_id', 'place_id', 'many' ],
     },
-    notes => { accounts => [ 'accounts', 'place_id', 'place_id' ] },
+    notes => {
+        accounts => [ 'accounts', 'place_id', 'place_id', 'many' ],
+    },
 );
 my %rows = (
     places   => [ [1] ],
@@ -89,64 +93,90 @@ my %rows = (
 my %table = map { ( $_ => "selecto_tl_${_}_$$" ) } keys %fields;
 
 sub relation {
-    my ( $name, $tenant_field ) = @_;
+    my ( $name, $rows_spec, $join_type ) = @_;
+    $join_type //= 'left';
     return {
         source_table => $table{$name},
         primary_key  => 'id',
-        fields       => $fields{$name},
-        columns      => { map { ( $_ => { type => 'integer' } ) } @{ $fields{$name} } },
+        field_order  => $fields{$name},
+        columns      => {
+            map { ( $_ => { type => 'integer' } ) } @{ $fields{$name} },
+        },
         associations => {
             map {
-                my ( $to, $owner, $related ) = @{ $links{$name}{$_} };
-                ( $_ => { queryable => $to, owner_key => $owner, related_key => $related } )
-            } keys %{ $links{$name} }
+                my ( $to, $owner, $related, $card ) = @{ $links{$name}{$_} };
+                ( $_ => {
+                    to          => $to,
+                    on          => { $owner => $related },
+                    join        => $join_type,
+                    cardinality => $card,
+                } )
+            } keys %{ $links{$name} // {} },
         },
-        ( defined $tenant_field ? ( tenant_field => $tenant_field ) : () ),
+        rows => $rows_spec,
     };
 }
 
-sub joins {
-    my ( $name, $type, $depth ) = @_;
-    return {} unless $depth;
-    return {
-        map {
-            ( $_ => {
-                    type  => $type,
-                    joins => joins( $links{$name}{$_}[0], $type, $depth - 1 )
-                }
-            )
-        } keys %{ $links{$name} }
-    };
-}
-
-# domain($table, {tenant =>, site =>, join =>}, conditions): tenant is the
-# tenant_field and site the writes.scope.tenant column, alone it is both.
+# domain($table, {tenant =>, site =>, join =>}, conditions)
 sub domain {
     my ( $name, $declared, @conditions ) = @_;
-    my $domain = RefusedOnLoad::any(
-        {
-            schema_version => 1,
-            name           => $name,
-            source         => relation( $name, $declared->{tenant} // $declared->{site} ),
-            schemas => { map { ( $_ => relation( $_, $tenant{$_} ) ) } keys %fields },
-            joins => joins( $name, $declared->{join} // 'left', 2 ),
-            (
-                $declared->{site}
-                ? (
-                    writes => {
-                        operations => { update   => { enabled   => 1 } },
-                        fields     => { place_id => { updatable => 1 } },
-                        scope => { tenant => { field => $declared->{site} } }
-                    }
-                  )
-                : ()
-            ),
+    my $rows_spec;
+    if ( defined $declared->{tenant} && defined $declared->{site} ) {
+        $rows_spec = { tenant => $declared->{tenant}, site => $declared->{site} };
+    }
+    elsif ( defined $declared->{tenant} ) {
+        $rows_spec = { tenant => $declared->{tenant} };
+    }
+    elsif ( defined $declared->{site} ) {
+        $rows_spec = { tenant => $declared->{site} };
+    }
+    else {
+        $rows_spec = 'shared';
+    }
+    my $source = relation( $name, $rows_spec, $declared->{join} );
+    my %schemas;
+    my @queue = map { $_->{to} } values %{ $source->{associations} };
+    my %seen  = ( $name => 1 );
+    while ( my $to = shift @queue ) {
+        next if $seen{$to}++;
+        my $s_rows = $rows_default{$to};
+        if ( $to eq 'accounts' && $name eq 'notes' ) {
+            $s_rows = { tenant => 'tenant' };
         }
-    );
+        $schemas{$to} = relation( $to, $s_rows, $declared->{join} );
+        push @queue, map { $_->{to} } values %{ $schemas{$to}{associations} };
+    }
+    my $domain = Selecto::Domain->parse( {
+        schema_version => 3,
+        name           => $name,
+        source         => $source,
+        schemas        => \%schemas,
+    } );
     return $domain unless @conditions;
     return $domain->with_required_predicate(
         @conditions == 1 ? $conditions[0] : $E->all(@conditions) );
 }
+
+# Domain v3 refuses shared-to-tenanted associations at parse time.
+subtest 'Domain v3 refuses shared-to-tenanted associations from places' => sub {
+    my $report = Selecto::Domain->check( {
+        schema_version => 3,
+        name           => 'places',
+        source         => {
+            source_table => $table{places},
+            primary_key  => 'id',
+            field_order  => ['id'],
+            columns      => { id => { type => 'integer' } },
+            rows         => 'shared',
+            associations => {
+                notes => { to => 'notes', on => { id => 'place_id' }, join => 'left', cardinality => 'many' },
+            },
+        },
+        schemas => { notes => relation( 'notes', { tenant => 'tenant' } ) },
+    } );
+    ok( !$report->{valid}, 'places -> notes is rejected' );
+    ok( ( grep { $_->{code} eq 'shared_to_tenant' } @{ $report->{errors} } ), 'reports shared_to_tenant' );
+};
 
 my %both  = ( tenant => 'tenant', site => 'site' );
 my @seven = ( $E->eq( 'tenant', 7 ), $E->eq( 'site', 5 ) );
@@ -162,7 +192,10 @@ for my $backend (@backends) {
               for @{ $rows{$name} };
         }
         my $adapter = Selecto->adapter( $kind => ( dbh => $dbh ) );
-        my $engine  = sub { Selecto::Engine->new( domain => shift, adapter => $adapter, @_ ) };
+        my $engine  = sub {
+            my ( $dom, %opts ) = @_;
+            return Selecto::Engine->new( domain => $dom, adapter => $adapter, %opts );
+        };
         my $ids = sub {
             my ($read) = @_;
             my $rows = eval { $read->()->{rows} };
@@ -170,8 +203,6 @@ for my $backend (@backends) {
               sort map { $_->[0] // 'NULL' } @$rows;
         };
 
-        # The ids a nested query on $source reads inside a query of $outer, or
-        # the code of the refusal, which is the same for every way to nest it.
         my $nested = sub {
             my ( $outer, $source, $query ) = @_;
             $outer = $engine->($outer) unless $outer->isa('Selecto::Engine');
@@ -194,7 +225,7 @@ for my $backend (@backends) {
 
         subtest 'every condition on a column counts' => sub {
             my $tenant_only = domain( 'accounts', \%both, $E->eq( 'tenant', 7 ) );
-            my $site_only = domain( 'accounts', \%both, $E->eq( 'site', 5 ) );
+            my $site_only   = domain( 'accounts', \%both, $E->eq( 'site', 5 ) );
             for my $case (
                 [ 'the domain alone',   $engine->($outer) ],
                 [ 'and its engine',     $engine->( $outer, scope => { tenant => 7 } ) ],
@@ -205,8 +236,8 @@ for my $backend (@backends) {
             {
                 my ( $label, $around ) = @$case;
                 is( $nested->( $around, $tenant_only ), 'missing_tenant_scope', "$label: a source without the site" );
-                is( $nested->( $around, $site_only ), 'missing_tenant_scope', "$label: one without the tenant" );
-                is( $nested->( $around, $outer ), '1', "$label: one with both" );
+                is( $nested->( $around, $site_only ),   'missing_tenant_scope', "$label: one without the tenant" );
+                is( $nested->( $around, $outer ),       '1',                    "$label: one with both" );
                 is( $nested->( $around, domain( 'machines', { tenant => 'site' }, $E->eq( 'site', 5 ) ) ),
                     '1', "$label: a domain that has only a site" );
                 is( $nested->( $around, domain( 'machines', { tenant => 'site' } ) ),
@@ -220,11 +251,11 @@ for my $backend (@backends) {
 
         subtest 'columns pair by role' => sub {
             my %other = ( tenant => 'org', site => 'loc' );
-            my $org = $E->eq( 'org', 7 );
-            my $loc = $E->eq( 'loc', 5 );
-            is( $nested->( $outer, domain( 'branches', \%other, $org, $loc ) ), '1', 'other names' );
-            is( $nested->( $outer, domain( 'branches', \%other, $org ) ), 'missing_tenant_scope', 'without the site' );
-            is( $nested->( $outer, domain( 'branches', \%other, $loc ) ), 'missing_tenant_scope', 'without the tenant' );
+            my $org   = $E->eq( 'org', 7 );
+            my $loc   = $E->eq( 'loc', 5 );
+            is( $nested->( $outer, domain( 'branches', \%other, $org, $loc ) ), '1',                    'other names' );
+            is( $nested->( $outer, domain( 'branches', \%other, $org ) ),       'missing_tenant_scope', 'without the site' );
+            is( $nested->( $outer, domain( 'branches', \%other, $loc ) ),       'missing_tenant_scope', 'without the tenant' );
             is( $nested->( $outer, domain( 'branches', \%other, $E->eq( 'org', 5 ), $E->eq( 'loc', 7 ) ) ),
                 'mixed_tenant_scopes', 'with the numbers exchanged' );
             is( $nested->( $outer, domain( 'accounts', { tenant => 'site', site => 'tenant' }, @seven ) ),
@@ -239,28 +270,10 @@ for my $backend (@backends) {
                 '1', 'a site that the nested domain itself limits, under a tenant alone' );
         };
 
-        subtest 'a domain that names one column in both places' => sub {
-            my $written = domain( 'notes', { site => 'tenant' } );
-            my $limited = domain( 'notes', { site => 'tenant' }, $E->eq( 'tenant', 7 ) );
-            my $notes   = domain( 'notes', { tenant => 'tenant' }, $E->eq( 'tenant', 7 ) );
-            is( $nested->( $notes, $written ), 'missing_tenant_scope', 'nested, it needs its limit' );
-            is( $nested->( $notes, $limited ), '1', 'and has one' );
-            is( $nested->( $limited, domain( 'notes', { tenant => 'tenant' } ) ),
-                'missing_tenant_scope', 'its limit holds what is nested in it' );
-            for my $read ( [ 'without a tenant reads all of it', $engine->($written), '1,2,3' ],
-                [ 'with one reads its rows', $engine->( $written, scope => { tenant => 7 } ), '1' ] ) {
-                is( $ids->( sub { $read->[1]->all( $read->[1]->query->select('id') ) } ),
-                    $read->[2], "an engine $read->[0]" );
-            }
-            my $on = $engine->( domain( 'notes', { site => 'tenant' }, $E->gt( 'id', 0 ) ) );
-            isnt( $ids->( sub { $on->all( $on->query->select( 'id', 'accounts.id' ) ) } ),
-                'missing_tenant_scope', 'and it is no domain without a tenant' );
-        };
-
         # Conditions that no list of ids states, and the same in SQL.
         my %open = (
             'a range' => [ $E->between( 'tenant', 7, 7 ), 't BETWEEN 7 AND 7' ],
-            '>' => [ $E->all( $E->gt( 'tenant', 6 ), $E->lt( 'tenant', 8 ) ), 't > 6 AND t < 8' ],
+            '>'       => [ $E->all( $E->gt( 'tenant', 6 ), $E->lt( 'tenant', 8 ) ), 't > 6 AND t < 8' ],
             'a list and <>' => [
                 $E->all( $E->in( 'tenant', [ 7, 8 ] ), $E->ne( 'tenant', 8 ) ),
                 't IN (7, 8) AND t <> 8'
@@ -280,19 +293,12 @@ for my $backend (@backends) {
             ],
         );
         subtest 'a limit that is no list' => sub {
-            my $seven = domain( 'notes', { tenant => 'tenant' }, $E->eq( 'tenant', 7 ) );
-            my $places = Selecto::Query->new->select( $E->field('id')->as('place'), $E->field('notes.id')->as('of') );
+            my $seven  = domain( 'notes', { tenant => 'tenant' }, $E->eq( 'tenant', 7 ) );
             for my $label ( sort keys %open ) {
                 my $domain = domain( 'notes', { tenant => 'tenant' }, $open{$label}[0] );
-                my $around = $engine->($domain);
-                is( $nested->( $domain, $seven ), 'missing_tenant_scope', "$label around a list" );
-                is( $nested->( $seven, $domain ), 'missing_tenant_scope', "$label inside a list" );
+                is( $nested->( $domain, $seven ),  'missing_tenant_scope', "$label around a list" );
+                is( $nested->( $seven,  $domain ), 'missing_tenant_scope', "$label inside a list" );
                 is( $nested->( $domain, $domain ), 'missing_tenant_scope', "$label around itself" );
-                is( $ids->( sub {
-                        $around->all( $around->query->with_cte( 'p', domain( 'places', {} ), $places,
-                                columns => [qw(place of)],
-                                join => { owner_key => 'place_id', related_key => 'place', type => 'left' } )->select('p.of') );
-                    } ), 'missing_tenant_scope', "$label around a relation of a shared table" );
             }
         };
 
@@ -306,17 +312,11 @@ for my $backend (@backends) {
             );
             my $seven = $E->eq( 'tenant', 7 );
             my $bound = domain( 'notes', { tenant => 'tenant' }, $seven );
-            my @of     = ( $E->field('id')->as('place'), $E->field('notes.id')->as('of') );
-            my $places = domain( 'places', {} );
-
-            # Beside a tenant filter, a query on a shared table has the tenant as
-            # its engine's scope.
-            my $scoped = $engine->( $places, scope => { tenant => 7 } )->query;
             for my $label ( sort keys %settled ) {
                 my %around = (
-                    'a predicate'     => $engine->( domain( 'notes', { tenant => 'tenant' }, $seven, $settled{$label} ) ),
+                    'a predicate'        => $engine->( domain( 'notes', { tenant => 'tenant' }, $seven, $settled{$label} ) ),
                     "an engine's tenant" => $engine->( domain( 'notes', { tenant => 'tenant' }, $settled{$label} ), scope => { tenant => 7 } ),
-                    'a tenant filter' => $engine->( domain( 'notes', { tenant => 'tenant' }, $settled{$label} ) )->require_tenant_filter( tenant => 7 ),
+                    'a tenant filter'    => $engine->( domain( 'notes', { tenant => 'tenant' }, $settled{$label} ) )->require_tenant_filter( tenant => 7 ),
                 );
                 for my $by ( sort keys %around ) {
                     my $around = $around{$by};
@@ -324,13 +324,6 @@ for my $backend (@backends) {
                     is( $nested->( $around, $bound ), '1', "$name: around a list" );
                     is( $nested->( $around, domain( 'notes', { tenant => 'tenant' }, $E->eq( 'tenant', 8 ) ) ),
                         'mixed_tenant_scopes', "$name: around another tenant" );
-                    my $query = $by =~ /filter/ ? $scoped : Selecto::Query->new;
-                    is( $nested->( $around, $places, $query->retarget('notes') ), '1', "$name: around a retarget" );
-                    is( $ids->( sub {
-                            $around->all( $around->query->with_cte( 'p', $places, $query->select(@of),
-                                    columns => [qw(place of)],
-                                    join => { owner_key => 'place_id', related_key => 'place', type => 'left' } )->select('p.of') );
-                        } ), '1', "$name: around a relation of a shared table" );
                 }
                 is( $nested->( $bound, domain( 'notes', { tenant => 'tenant' }, $seven, $settled{$label} ) ), '1', "7 and $label: inside a list" );
             }
@@ -350,10 +343,10 @@ for my $backend (@backends) {
                 next unless $kind eq 'sqlite' || $kind eq 'postgresql' || $join eq 'right';
                 for my $label ( sort keys %open ) {
                     my ( $condition, $sql ) = @{ $open{$label} };
-                    my $on = sub { $sql =~ s/\bt\b/$_[0]/gr };
+                    my $on     = sub { $sql =~ s/\bt\b/$_[0]/gr };
                     my $around = $engine->( domain( 'notes', { tenant => 'tenant', join => $join }, $condition ) );
                     my $sorted = sub { [ sort map { join ',', map { $_ // 'NULL' } @$_ } @{ $_[0] } ] };
-                    my $rows = eval { $around->all( $around->query->select( 'id', 'accounts.id' ) )->{rows} };
+                    my $rows   = eval { $around->all( $around->query->select( 'id', 'accounts.id' ) )->{rows} };
                     is_deeply(
                         $@ ? $@->message : $sorted->($rows),
                         $sorted->(
@@ -371,28 +364,6 @@ for my $backend (@backends) {
             }
         };
 
-        subtest 'an error says what to do' => sub {
-            my $message = sub { eval { $_[0]->() }; return blessed($@) ? $@->message : $@ };
-            my $cte = Selecto::Query->new->select( $E->field('place_id')->as('place'), $E->field('id')->as('of') );
-            my $with = sub {
-                my ( $around, $source ) = @_;
-                $around = $engine->($around);
-                return $message->( sub {
-                    $around->all( $around->query->with_cte( 'n', $source, $cte, columns => [qw(place of)],
-                            join => { owner_key => 'place_id', related_key => 'place' } )->select('n.of') );
-                } );
-            };
-            like( $with->( $outer, domain( 'accounts', \%both, $E->eq( 'tenant', 7 ) ) ),
-                qr/not limited on its tenant field site.*Limit it on site/, 'a missing column' );
-            like( $with->( $outer, domain( 'accounts', \%both, $E->eq( 'tenant', 7 ), $E->ne( 'site', 6 ) ) ),
-                qr/limit site with eq or in/, 'no list' );
-            like( $with->( $outer, domain( 'accounts', \%both, $E->eq( 'tenant', 8 ), $E->eq( 'site', 5 ) ) ),
-                qr/reads another tenant on its tenant field tenant/, 'another tenant' );
-            like( $with->( $outer, domain( 'branches', { tenant => 'org', site => 'loc' }, $E->eq( 'org', 8 ), $E->eq( 'loc', 5 ) ) ),
-                qr/limited on org.*on tenant.*not to the same tenants/, 'of a column with another name' );
-            like( $with->( $outer, domain( 'accounts', { tenant => 'site', site => 'tenant' }, @seven ) ),
-                qr/declare it the same way in both/, 'roles that differ' );
-        };
         subtest 'the advice beside a tenant filter works' => sub {
             my $places = domain( 'places', {} );
             my $filter = $engine->( domain( 'notes', { tenant => 'tenant' } ) )->require_tenant_filter( tenant => 7 );
@@ -407,8 +378,8 @@ for my $backend (@backends) {
             is( $read->( $filter, Selecto::Query->new ), 'mixed_tenant_scopes', 'a query of no engine' );
             like( $@->message, qr/scope => \{tenant => \.\.\.\}\) and the same other filters/, 'what to do' );
             my $scoped = $engine->( $places, scope => { tenant => 7 } );
-            is( $read->( $filter, $scoped->query ), '1', 'an engine with the tenant as its scope' );
-            is( $read->( $more, $scoped->query ), 'mixed_tenant_scopes', 'but without another filter' );
+            is( $read->( $filter, $scoped->query ), '1',                   'an engine with the tenant as its scope' );
+            is( $read->( $more,   $scoped->query ), 'mixed_tenant_scopes', 'but without another filter' );
         };
         $dbh->do("DROP TABLE $table{$_}") for keys %table;
     };

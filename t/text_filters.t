@@ -25,12 +25,27 @@ use Selecto::API::EngineHandler;
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'Text filters',
-    source => {source_table => 'records', primary_key => 'id',
-        fields => [qw(id name private_name)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'},
-            private_name => {type => 'string', internal => 1}}, associations => {}},
-    schemas => {}, joins => {},
+    schema_version => 3,
+    name => 'Text_filters',
+    label => 'Text filters',
+    source => {
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name private_name)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            private_name => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+        },
+    },
 });
 my $handler = Selecto::API::EngineHandler->new;
 for my $adapter_class (qw(TextFilters::PostgreSQL TextFilters::DuckDB)) {

@@ -181,9 +181,23 @@ for my $probe (@{$invalid->{cases}}) {
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'Orders',
-    source => {source_table => 'orders', primary_key => 'id', fields => [qw(id quantity)], columns => {id => {type => 'integer'}, quantity => {type => 'integer'}}, associations => {}},
-    schemas => {}, joins => {}, rules => {schema => 'selecto.data_rules.v1', definitions => {positive => {version => 1, test => {op => 'number.gt', bound => '0'}}}, normalizers => {}, bindings => {quantity => {subject => {scope => 'candidate', path => ['quantity']}, operations => ['insert'], rule => {id => 'positive', version => 1}}}},
+    schema_version => 3,
+    name => 'Orders',
+    source => {
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id quantity)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            quantity => {
+                type => 'integer',
+            },
+        },
+        rules => {schema => 'selecto.data_rules.v1', definitions => {positive => {version => 1, test => {op => 'number.gt', bound => '0'}}}, normalizers => {}, bindings => {quantity => {subject => {scope => 'candidate', path => ['quantity']}, operations => ['insert'], rule => {id => 'positive', version => 1}}}},
+    },
 }, strict => 1);
 is $domain->rules->evaluate(stage => 'candidate', operation => 'insert', subject => {quantity => 1})->{disposition}, 'passed', 'domain import exposes compiled portable rules';
 

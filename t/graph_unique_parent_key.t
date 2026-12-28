@@ -3,23 +3,22 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# under a tenant-bounded root, a graph or sync relationship's
-# parent_key must be the parent's primary key. Here parts bind to their item by a code that tenant
-# 7's and tenant 8's items share: through tenant 7's item, a two-hop graph
-# would reach tenant 8's part. Such a domain is refused when the engine is
-# built (invalid_domain, foreign_key_tenant_scope_undeclared). With a
-# single-column upsert conflict target on the code it loads, and the nested
-# write is refused in the same way. A parent
-# naming its child's primary key binds one child, and is accepted when the
-# child domain is tenant-bounded.
+# In Domain v3, an owned child association MUST bind on the parent's whole primary key
+# (`owned_key_not_primary` refused at load time otherwise), and under a tenant-bounded
+# root an owned child cannot declare `rows => 'shared'` (`ownership_contradiction`).
+# Binding on the parent's primary key (`id`) with `rows => 'owned'` or `{ tenant => 'tenant_id' }`
+# loads cleanly and keeps writes confined to the caller's tenant.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
+
+my $T = JSON::PP::true;
 
 my @backends = (['sqlite', sub {
     return DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
@@ -38,42 +37,82 @@ sub error_of {
     return undef if eval { $code->(); 1 };
     return $@;
 }
-sub relation {
-    my ($table, $types) = @_;
-    my @fields = sort keys %$types;
-    return {source_table => $table, primary_key => 'id', fields => \@fields,
-        columns => {map { ($_ => {type => $types->{$_}}) } @fields}, associations => {}};
-}
 
-sub domain {
+sub orders_doc {
     my ($t, %o) = @_;
-    my $parts = {schema_version => 1, name => 'Parts',
-        source => {%{relation($t->{parts}, {id => 'integer', item_code => $o{code} // 'string', note => 'string',
-            ($o{parts_tenant} ? (tenant_id => 'integer') : ())})},
-            ($o{parts_tenant} ? (tenant_field => 'tenant_id') : ())},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1}}, fields => {note => {updatable => 1}}}};
-    my $items = {schema_version => 1, name => 'Items',
-        source => relation($t->{items}, {id => 'integer', order_id => 'integer', code => 'string', status => 'string'}),
-        schemas => {}, joins => {},
+    my $parent_key = $o{parent_key} // 'code';
+    my $child_key  = $o{child_key}  // 'item_code';
+    my $parts_rows = $o{parts_rows} // 'owned';
+
+    my %parts_cols = (
+        id => { type => 'integer' },
+        $child_key => { type => $o{code_type} // 'string' },
+        note => { type => 'string', write => ['update'] },
+        ( ref($parts_rows) eq 'HASH' ? ( tenant_id => { type => 'integer' } ) : () ),
+    );
+
+    my %items_cols = (
+        id       => { type => 'integer' },
+        order_id => { type => 'integer' },
+        code     => { type => 'string' },
+        status   => { type => 'string', write => ['update'] },
+    );
+
+    return {
+        schema_version => 3,
+        name => 'Orders',
+        source => {
+            source_table => $t->{orders},
+            primary_key  => 'id',
+            rows         => { tenant => 'tenant_id' },
+            field_order  => [qw(id tenant_id title)],
+            columns      => {
+                id        => { type => 'integer' },
+                tenant_id => { type => 'integer' },
+                title     => { type => 'string', write => ['update'] },
+            },
+            associations => {
+                items => {
+                    to          => 'items',
+                    on          => { id => 'order_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => $T,
+                    write       => ['update'],
+                },
+            },
+        },
+        schemas => {
+            items => {
+                source_table => $t->{items},
+                primary_key  => 'id',
+                rows         => 'owned',
+                field_order  => [qw(id order_id code status)],
+                columns      => \%items_cols,
+                ( $o{unique_code} ? ( unique_keys => { by_code => ['code'] } ) : () ),
+                associations => {
+                    parts => {
+                        to          => 'parts',
+                        on          => { $parent_key => $child_key },
+                        join        => 'left',
+                        cardinality => 'many',
+                        owned       => $T,
+                        write       => ['update'],
+                    },
+                },
+            },
+            parts => {
+                source_table => $t->{parts},
+                primary_key  => 'id',
+                rows         => $parts_rows,
+                field_order  => [ sort keys %parts_cols ],
+                columns      => \%parts_cols,
+            },
+        },
         writes => {
-            operations => {update => {enabled => 1},
-                (defined($o{conflict_targets}) ? (upsert => {enabled => 1, conflict_targets => $o{conflict_targets}}) : ())},
-            fields => {status => {updatable => 1}},
-            relationships => {parts => {writable => 1, ownership => 'owned', table => $t->{parts}, parent_key => $o{parent_key} // 'code',
-                child_key => $o{child_key} // 'item_code', allowed_ops => ['update'], domain => $parts}},
-        }};
-    return Selecto::Domain->parse({schema_version => 1, name => 'Orders',
-        source => {%{relation($t->{orders}, {id => 'integer', tenant_id => 'integer', title => 'string'})},
-            tenant_field => 'tenant_id'},
-        schemas => {}, joins => {},
-        writes => {
-            operations => {update => {enabled => 1}},
-            fields => {title => {updatable => 1}},
-            scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}},
-            relationships => {items => {writable => 1, ownership => 'owned', table => $t->{items}, parent_key => 'id',
-                child_key => 'order_id', allowed_ops => ['update'], domain => $items}},
-        }});
+            update => {},
+        },
+    };
 }
 
 for my $backend (@backends) {
@@ -84,55 +123,69 @@ for my $backend (@backends) {
         my %t = map { ($_ => "selecto_upk_${_}_$suffix") } qw(orders items parts);
         $dbh->do("CREATE TABLE $t{orders} (id integer primary key, tenant_id integer, title text)");
         $dbh->do("CREATE TABLE $t{items} (id integer primary key, order_id integer, tenant_id integer, code text, status text)");
-        $dbh->do("CREATE TABLE $t{parts} (id integer primary key, item_code text, note text)");
+        $dbh->do("CREATE TABLE $t{parts} (id integer primary key, item_id integer, item_code text, tenant_id integer, note text)");
         $dbh->do("INSERT INTO $t{orders} VALUES (1, 7, 'mine'), (2, 8, 'theirs')");
         $dbh->do("INSERT INTO $t{items} VALUES (11, 1, 7, 'X', 'new'), (21, 2, 8, 'X', 'new')");
-        $dbh->do("INSERT INTO $t{parts} VALUES (90, 'X', 'their part')");
+        $dbh->do("INSERT INTO $t{parts} VALUES (80, 11, 'X', 7, 'my part'), (90, 21, 'X', 8, 'their part')");
         my $adapter = Selecto->adapter($name => (dbh => $dbh));
-        my $graph = Selecto::Write::Graph->new(nodes => [
-            {id => 'order', command => Selecto::Write::Command->new(operation => 'update', relation => $t{orders},
-                assignments => {title => 'touched'}, predicate => Selecto::Expression->eq('id', 1), expected_count => 1)},
-            {id => 'item', command => Selecto::Write::Command->new(operation => 'update', relation => $t{items},
-                assignments => {status => 'seen'}, predicate => Selecto::Expression->eq('id', 11), expected_count => 1,
-                metadata => {returning => [qw(id code)]}),
-                bindings => [{field => 'order_id', from => 'order', key => 'id'}]},
-            {id => 'part', command => Selecto::Write::Command->new(operation => 'update', relation => $t{parts},
-                assignments => {note => 'pwned'}, predicate => Selecto::Expression->eq('id', 90), expected_count => 1),
-                bindings => [{field => 'item_code', from => 'item', key => 'code'}]},
-        ]);
-        my $part = sub { ($dbh->selectrow_array("SELECT note FROM $t{parts} WHERE id = 90"))[0] };
+        my $part = sub { my ($id) = @_; ($dbh->selectrow_array("SELECT note FROM $t{parts} WHERE id = $id"))[0] };
 
-        for my $case (['a non-unique code', undef], ['a composite (order_id, code) conflict target', [[qw(order_id code)]]]) {
-            my ($label, $targets) = @$case;
-            my $error = error_of(sub {
-                my $engine = Selecto::Engine->new(domain => domain(\%t, conflict_targets => $targets),
-                    adapter => $adapter, scope => {tenant => 7});
-                $engine->execute_graph($graph);
+        # 1. Non-primary parent key is refused at load time even with unique_keys on code.
+        for my $case (['a non-unique code', 0], ['a code with unique_keys', 1]) {
+            my ($label, $uk) = @$case;
+            my $err = error_of(sub {
+                Selecto::Domain->parse(orders_doc(\%t, parent_key => 'code', child_key => 'item_code', unique_code => $uk));
             });
-            is($error && blessed($error) && $error->code, 'invalid_domain', "$label parent_key is refused");
-            is($error && blessed($error) && $error->details->{code}, 'foreign_key_tenant_scope_undeclared',
-                "$label: foreign_key_tenant_scope_undeclared");
-            is($error && blessed($error) && $error->details->{parent_key}, 'code', "$label: names the parent_key");
-            is($part->(), 'their part', "$label: tenant 8's part is untouched");
+            is($err && blessed($err) && $err->code, 'invalid_domain', "$label parent_key is refused at load time");
+            like($err && $err->message, qr/\bowned_key_not_primary\b/, "$label: reports owned_key_not_primary");
         }
-        is(error_of(sub { Selecto::Engine->new(domain => domain(\%t, conflict_targets => [['code']]),
-            adapter => $adapter, scope => {tenant => 7}) }), undef,
-            'a domain with a single-column conflict target on the parent key loads');
-        my $error = error_of(sub { Selecto::Engine->new(domain => domain(\%t, conflict_targets => [['code']]),
-            adapter => $adapter, scope => {tenant => 7})->execute_graph($graph) });
-        is($error && blessed($error) && $error->details->{code}, 'foreign_key_tenant_scope_undeclared',
-            '... and its nested write is refused');
-        is($part->(), 'their part', "... tenant 8's part is untouched");
-        is(error_of(sub { Selecto::Engine->new(domain => domain(\%t, parent_key => 'id', code => 'integer'),
-            adapter => $adapter, scope => {tenant => 7}) }), undef, 'the parent primary key is accepted');
-        # The parent holding its child's id (as a truck holds its trailer's) binds one child.
-        is(error_of(sub { Selecto::Engine->new(domain => domain(\%t, child_key => 'id', parts_tenant => 1),
-            adapter => $adapter, scope => {tenant => 7}) }), undef,
-            "a reference to a tenant-bounded child's primary key is accepted");
-        my $unbounded = error_of(sub { Selecto::Engine->new(domain => domain(\%t, child_key => 'id'),
-            adapter => $adapter, scope => {tenant => 7}) });
-        is($unbounded && blessed($unbounded) && $unbounded->details->{code}, 'foreign_key_tenant_scope_undeclared',
-            'a reference to the primary key of a child without a tenant boundary is refused');
+
+        # 2. Owned grandchild with rows => 'shared' under tenant hierarchy is refused at load time.
+        my $shared_err = error_of(sub {
+            Selecto::Domain->parse(orders_doc(\%t, parent_key => 'id', child_key => 'item_id', code_type => 'integer', parts_rows => 'shared'));
+        });
+        is($shared_err && blessed($shared_err) && $shared_err->code, 'invalid_domain',
+            'owned grandchild with rows => shared is refused at load time');
+        like($shared_err && $shared_err->message, qr/\bownership_contradiction\b/,
+            'reports ownership_contradiction');
+
+        # 3. Binding on parent primary key (`id`) with `rows => 'owned'` or `{ tenant => 'tenant_id' }` loads and confines writes.
+        for my $rows_spec (['owned', 'owned'], ['tenant-scoped', { tenant => 'tenant_id' }]) {
+            my ($label, $spec) = @$rows_spec;
+            my $dom = Selecto::Domain->parse(orders_doc(\%t, parent_key => 'id', child_key => 'item_id', code_type => 'integer', parts_rows => $spec));
+            my $engine = Selecto::Engine->new(domain => $dom, adapter => $adapter, scope => { tenant => 7 });
+
+            # Attempt to update tenant 8's part through tenant 7's item fails closed.
+            my $cross_graph = Selecto::Write::Graph->new(nodes => [
+                {id => 'order', command => Selecto::Write::Command->new(operation => 'update', relation => $t{orders},
+                    assignments => {title => 'touched'}, predicate => Selecto::Expression->eq('id', 1), expected_count => 1)},
+                {id => 'item', command => Selecto::Write::Command->new(operation => 'update', relation => $t{items},
+                    assignments => {status => 'seen'}, predicate => Selecto::Expression->eq('id', 11), expected_count => 1),
+                    bindings => [{field => 'order_id', from => 'order', key => 'id'}]},
+                {id => 'part', command => Selecto::Write::Command->new(operation => 'update', relation => $t{parts},
+                    assignments => {note => 'pwned'}, predicate => Selecto::Expression->eq('id', 90), expected_count => 1),
+                    bindings => [{field => 'item_id', from => 'item', key => 'id'}]},
+            ]);
+            my $err = error_of(sub { $engine->execute_graph($cross_graph) });
+            ok(defined($err) && blessed($err), "$label: cross-tenant grandchild update is refused");
+            is($part->(90), 'their part', "$label: tenant 8's part is untouched");
+
+            # Updating tenant 7's own part succeeds.
+            my $own_graph = Selecto::Write::Graph->new(nodes => [
+                {id => 'order', command => Selecto::Write::Command->new(operation => 'update', relation => $t{orders},
+                    assignments => {title => 'touched'}, predicate => Selecto::Expression->eq('id', 1), expected_count => 1)},
+                {id => 'item', command => Selecto::Write::Command->new(operation => 'update', relation => $t{items},
+                    assignments => {status => 'seen'}, predicate => Selecto::Expression->eq('id', 11), expected_count => 1),
+                    bindings => [{field => 'order_id', from => 'order', key => 'id'}]},
+                {id => 'part', command => Selecto::Write::Command->new(operation => 'update', relation => $t{parts},
+                    assignments => {note => "updated-$label"}, predicate => Selecto::Expression->eq('id', 80), expected_count => 1),
+                    bindings => [{field => 'item_id', from => 'item', key => 'id'}]},
+            ]);
+            is(error_of(sub { $engine->execute_graph($own_graph) }), undef, "$label: own grandchild update succeeds");
+            is($part->(80), "updated-$label", "$label: own part updated");
+            is($part->(90), 'their part', "$label: tenant 8's part still untouched");
+        }
+
         $dbh->do("DROP TABLE $t{$_}") for qw(parts items orders);
     };
 }

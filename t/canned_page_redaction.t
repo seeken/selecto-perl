@@ -5,6 +5,7 @@ use strict;
 use warnings;
 
 use Test::More;
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto::CannedPage ();
 use Selecto::Domain ();
@@ -20,37 +21,57 @@ my $E = 'Selecto::Expression';
 sub relation {
     my ($table, $columns, %extra) = @_;
     return {
-        source_table => $table, primary_key => 'id', fields => [sort keys %$columns],
-        columns => {map { ($_ => (ref $columns->{$_} ? $columns->{$_} : {type => $columns->{$_}})) } keys %$columns},
-        associations => {}, %extra,
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %$columns],
+        columns => {
+            map { ($_ => (ref $columns->{$_} ? $columns->{$_} : {type => $columns->{$_}})) } keys %$columns,
+        },
+        %extra,
     };
 }
 
 sub contract {
     my (%options) = @_;
+    my %extra_hidden = map { ($_ => 1) } @{$options{hide_root} // []};
+    my $T = JSON::PP::true;
     return {
-        schema_version => 1, name => 'Products',
+        schema_version => 3,
+        name => 'Products',
         source => {
             %{relation('products', {
-                id => 'integer', name => 'string', price => 'decimal', maker_id => 'integer',
-                secret_token => 'string', cost => 'integer',
-                shop_id => {type => 'integer', internal => 1},
-                private_label => {type => 'string', hidden => 1},
-            }, redact_fields => ['cost'])},
+                id => {type => 'integer', ($extra_hidden{id} ? (hidden => $T) : ())},
+                name => 'string', price => 'decimal', maker_id => 'integer',
+                secret_token => {type => 'string', hidden => $T},
+                cost => {type => 'integer', hidden => $T},
+                shop_id => {type => 'integer', hidden => $T},
+                private_label => {type => 'string', hidden => $T},
+            })},
             associations => {
-                notes => {queryable => 'note', owner_key => 'id', related_key => 'product_id', cardinality => 'many'},
-                maker => {queryable => 'maker', owner_key => 'maker_id', related_key => 'id'},
+                notes => {
+                    to => 'note',
+                    on => { id => 'product_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+                maker => {
+                    to => 'maker',
+                    on => { maker_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
             },
+            rows => 'shared',
         },
         schemas => {
             note => relation('notes', {id => 'integer', product_id => 'integer', body => 'string',
-                hidden_body => {type => 'string', hidden => 1},
-                private_body => 'string'}, redact_fields => ['private_body']),
+                hidden_body => {type => 'string', hidden => $T},
+                private_body => {type => 'string', hidden => $T}}),
             maker => relation('makers', {id => 'integer', name => 'string', code => 'string',
-                margin => 'decimal'}, redact_fields => ['margin']),
+                margin => {type => 'decimal', hidden => $T}}),
         },
-        joins => {},
-        redact_fields => ['secret_token', 'maker.code', @{$options{redact} // []}],
+        hidden_paths => ['maker.code'],
     };
 }
 
@@ -129,12 +150,12 @@ my @cases = (
             ->order_by($E->max('secret_token'), 'desc'))],
         'view names references redacted field secret_token', {field => 'secret_token', view => 'names'}],
     ['internal column', [views => view('list', 'detail', $query->select('id', 'shop_id'))],
-        'view list references internal field shop_id', {field => 'shop_id', view => 'list'}],
+        'view list references redacted field shop_id', {field => 'shop_id', view => 'list'}],
     ['hidden root column', [views => view('list', 'detail', $query->select('id', 'private_label'))],
-        'view list references hidden field private_label', {field => 'private_label', view => 'list'}],
+        'view list references redacted field private_label', {field => 'private_label', view => 'list'}],
     ['hidden collection child', [views => view('list', 'detail',
         $query->select('id', $E->related_collection('notes', ['body', 'hidden_body'])->as('notes')))],
-        'view list references hidden field notes.hidden_body', {field => 'notes.hidden_body', view => 'list'}],
+        'view list references redacted field notes.hidden_body', {field => 'notes.hidden_body', view => 'list'}],
     ['dataset predicate', [dataset => {query => $query->where($E->not_null('secret_token')), entity_key => ['id']}],
         'dataset query references redacted field secret_token', {field => 'secret_token', dataset => 'query'}],
     ['dataset field comparison', [dataset => {query => $query->where(
@@ -144,7 +165,7 @@ my @cases = (
         $E->eq($E->value(['upper', ['field', 'secret_token']]), 'X')), entity_key => ['id']}],
         'dataset query references redacted field secret_token', {field => 'secret_token', dataset => 'query'}],
     ['dataset internal predicate', [dataset => {query => $query->where($E->eq('shop_id', 1)), entity_key => ['id']}],
-        'dataset query references internal field shop_id', {field => 'shop_id', dataset => 'query'}],
+        'dataset query references redacted field shop_id', {field => 'shop_id', dataset => 'query'}],
     ['facet field', [controls => [{id => 'token', kind => 'facet', field => 'secret_token'}]],
         'control token references redacted field secret_token', {field => 'secret_token', control => 'token'}],
     ['facet label field', [controls => [{id => 'maker', kind => 'facet', field => 'maker_id', label_field => 'maker.code'}]],
@@ -156,7 +177,7 @@ my @cases = (
     ['text control', [controls => [{id => 'token', kind => 'text', field => 'secret_token'}]],
         'control token references redacted field secret_token', {field => 'secret_token', control => 'token'}],
     ['internal facet', [controls => [{id => 'shop', kind => 'facet', field => 'shop_id'}]],
-        'control shop references internal field shop_id', {field => 'shop_id', control => 'shop'}],
+        'control shop references redacted field shop_id', {field => 'shop_id', control => 'shop'}],
     ['dataset is checked before views', [
         dataset => {query => $query->where($E->not_null('cost')), entity_key => ['id']},
         views => view('list', 'detail', $query->select('id', 'secret_token'))],
@@ -168,7 +189,7 @@ for my $case (@cases) {
         {code => 'invalid_canned_page', message => $message, details => $details}, $label;
 }
 
-my $keyed = Selecto::Domain->parse(contract(redact => ['id']));
+my $keyed = Selecto::Domain->parse(contract(hide_root => ['id']));
 is_deeply refusal(definition(domain => $keyed)),
     {code => 'invalid_canned_page', message => 'dataset entity_key references redacted field id',
         details => {field => 'id', dataset => 'entity_key'}},
@@ -180,8 +201,12 @@ is refusal(definition(views => view('list', 'detail', $query->select('id', 'secr
     'control kind must be text, range, or facet', 'structural validation runs before the redaction check';
 
 # Constructor-form domains carry no redaction metadata.
-my $plain = Selecto::Domain->new(name => 'Plain', table => 'plain',
-    fields => {id => 'integer', secret_token => 'string'});
+my $plain = Selecto::Domain->new(
+    name => 'Plain',
+    rows => 'shared',
+    table => 'plain',
+    fields => {id => 'integer', secret_token => 'string'},
+);
 ok(Selecto::CannedPage->new(id => 'plain', domain => $plain,
     dataset => {query => Selecto::Query->new, entity_key => ['id']},
     views => view('list', 'detail', Selecto::Query->new->select('id', 'secret_token'))),

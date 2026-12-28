@@ -21,24 +21,40 @@ if (my $url = $ENV{SELECTO_COMMON_API_POSTGRES_URL}) {
 }
 $db->do('CREATE TABLE tasks(id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, name TEXT, state TEXT, reason TEXT)');
 my $raw = {
-    name => 'Tasks', source => {source_table => 'tasks', primary_key => 'id', tenant_field => 'org_id',
-        fields => [qw(id org_id name state reason)], associations => {},
-        columns => {map { $_ => {type => ($_ eq 'id' || $_ eq 'org_id') ? 'integer' : 'string'} } qw(id org_id name state reason)}},
-    schemas => {}, joins => {},
+    schema_version => 3,
+    name => 'Tasks',
+    source => {
+        source_table => 'tasks',
+        primary_key => 'id',
+        rows => { tenant => 'org_id' },
+        field_order => [qw(id org_id name state reason)],
+        columns => {
+            id     => { type => 'integer', write => ['insert'] },
+            org_id => { type => 'integer' },
+            name   => { type => 'string', write => [ 'insert', 'update' ] },
+            state  => { type => 'string', write => [ 'insert', 'update' ], transitions => { done => ['archived'] } },
+            reason => { type => 'string', write => [ 'insert', 'update' ] },
+        },
+    },
     writes => {
-        operations => {map { $_ => {enabled => JSON::PP::true, returning => 'all', bulk => JSON::PP::true,
-            ($_ eq 'upsert' ? (conflict_targets => [['id']]) : ())} } qw(insert update delete upsert)},
-        fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true, ($_ eq 'org_id' ? (required_on => ['insert']) : ())} } qw(id org_id name state reason)},
-        scope => {tenant => {field => 'org_id', required => JSON::PP::true, satisfied_by => ['trusted_context']}},
-        transitions => {state => {done => ['archived']}},
+        insert => { returning => 'all', bulk => JSON::PP::true },
+        update => { returning => 'all', bulk => JSON::PP::true },
+        delete => { returning => 'all', bulk => JSON::PP::true },
+        upsert => { returning => 'all', bulk => JSON::PP::true, conflict_targets => [ ['id'] ] },
     },
     actions => {
-        archive => {type => 'transition', scope => 'row', capability => 'tasks.archive',
-            transition => {field => 'state', from => 'done', to => 'archived'},
+        archive => {
+            capability => 'tasks.archive',
             inputs => {reason => {type => 'string', required => JSON::PP::true}},
-            execution => {kind => 'updato', operation => 'update', set => {state => 'archived', reason => ['input', 'reason']}}},
-        bulk_archive => {type => 'bulk_action', scope => 'bulk', capability => 'tasks.archive',
-            execution => {kind => 'updato', operation => 'update', set => {state => 'archived'}}},
+            targets => { min => 1, max => 1 },
+            update => {state => 'archived', reason => ['input', 'reason']},
+            if => [ ['eq', 'state', 'done'] ],
+        },
+        bulk_archive => {
+            capability => 'tasks.archive',
+            targets => { min => 1, max => 1000 },
+            update => {state => 'archived'},
+        },
     },
     capabilities => {'tasks.archive' => {operations => ['action', 'update']}},
 };
@@ -110,7 +126,7 @@ subtest 'legacy read context never becomes write authority' => sub {
     my $alias = $engine->with_tenant({tenant_id => 8, tenant_field => 'org_id'});
     is_deeply($alias->scope, {}, 'structured legacy alias does not grant trusted scope');
     my $unscoped = Selecto::Domain::QueryContract->copy_declaration($raw);
-    delete $unscoped->{source}{tenant_field}; delete $unscoped->{writes}{scope};
+    $unscoped->{source}{rows} = 'shared';
     refused('tenant_not_declared', sub { Selecto::Engine->new(domain => Selecto::Domain->parse($unscoped), adapter => $bound->adapter)->with_tenant(8) }, 'undeclared tenant refuses instead of guessing');
 };
 subtest 'required predicates and independent scope columns remain distinct' => sub {
@@ -119,10 +135,8 @@ subtest 'required predicates and independent scope columns remain distinct' => s
     $db->do('CREATE TABLE sites(id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, site_id INTEGER NOT NULL, name TEXT, state TEXT, reason TEXT)');
     my $two = Selecto::Domain::QueryContract->copy_declaration($raw);
     $two->{source}{source_table} = 'sites';
-    push @{$two->{source}{fields}}, 'site_id';
-    $two->{source}{columns}{site_id} = {type => 'integer'};
-    $two->{writes}{scope}{tenant}{field} = 'site_id';
-    $two->{writes}{fields}{site_id} = {insertable => JSON::PP::true, updatable => JSON::PP::true};
+    push @{$two->{source}{field_order}}, 'site_id';
+    $two->{source}{columns}{site_id} = {type => 'integer', write => ['insert', 'update']};
     my $domain = Selecto::Domain->parse($two)->with_required_predicate(Selecto::Expression->eq('site_id', 42));
     my $e = Selecto::Engine->new(domain => $domain, adapter => $bound->adapter)->with_tenant(8);
     $e->write->insert->assignments(id => 1, site_id => 42, name => 'Two scopes')->execute;
@@ -141,7 +155,6 @@ subtest 'source-only tenant needs no duplicate write-scope declaration' => sub {
     $db->do('CREATE TABLE root_only(id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, name TEXT, state TEXT, reason TEXT)');
     my $contract = Selecto::Domain::QueryContract->copy_declaration($raw);
     $contract->{source}{source_table} = 'root_only';
-    delete $contract->{writes}{scope};
     my $e = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $bound->adapter)->with_tenant(8);
     my $res = $e->write->insert->assignments(id => 1, name => 'Root')->returning(qw(id org_id))->execute;
     is_deeply($res->values, {id => 1, org_id => 8}, 'domain tenant field alone supplies omitted assignment');

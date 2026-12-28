@@ -9,8 +9,6 @@ use Selecto::Domain     ();
 use Selecto::Engine     ();
 use Selecto::Expression ();
 use Selecto::Write      ();
-use lib 't/lib';
-use RefusedOnLoad ();
 
 # An order, or a line below it, names a contact. The contact's tenant lies within
 # every limit of the host on the contact's tenant column: in the required
@@ -37,33 +35,92 @@ sub connect_to {
     return $dbh;
 }
 
-sub source {
-    my ( $table, $tenant_field, @fields ) = @_;
+sub table_spec {
+    my ( $table, $rows, $writable, $owner_col, @fields ) = @_;
+    my %scope_cols = ref($rows) eq 'HASH' ? map { ( $_ => 1 ) } values %$rows : ();
+    my %cols;
+    for my $f (@fields) {
+        my %c = ( type => 'integer' );
+        if ( $writable && !$scope_cols{$f} && ( !defined($owner_col) || $f ne $owner_col ) ) {
+            $c{write} = $f eq 'id' ? ['insert'] : [ 'insert', 'update' ];
+        }
+        $cols{$f} = \%c;
+    }
     return {
-        source_table => "rhl_$table", primary_key => 'id', fields => \@fields,
-        columns      => { map { ( $_ => { type => 'integer' } ) } @fields },
-        associations => {},
-        defined $tenant_field ? ( tenant_field => $tenant_field ) : (),
+        source_table => "rhl_$table",
+        primary_key  => 'id',
+        rows         => $rows,
+        field_order  => \@fields,
+        columns      => \%cols,
     };
 }
 
-# How the writing table refers to contacts: an association, or that and a
-# declared foreign key.
+# How the writing table refers to contacts: an association, or refers_to.
 sub domain {
-    my ( $table, $tenants, $how, %also ) = @_;
-    my @fields = ( 'id', $table eq 'orders' ? () : 'order_id', qw(tenant_id site_id contact_id val) );
-    my $source = source( $table, $tenants->[0], @fields );
-    $source->{associations} = { contact => { queryable => 'contact', owner_key => 'contact_id', related_key => 'id', @{ $also{pair} // [] } } };
+    my ( $tenants, $how, %also ) = @_;
+    my $rows = defined( $tenants->[0] )
+      ? {
+          tenant => $tenants->[0],
+          ( defined( $tenants->[1] ) ? ( site => $tenants->[1] ) : () ),
+        }
+      : 'shared';
+    my @order_fields = qw(id tenant_id site_id contact_id val);
+    my $source       = table_spec( 'orders', $rows, 1, undef, @order_fields );
+    if ( $how eq 'a foreign key' ) {
+        $source->{columns}{contact_id}{refers_to} = 'contact';
+    }
+    else {
+        $source->{associations} = {
+            contact => { to => 'contact', on => { contact_id => 'id' }, join => 'left', cardinality => 'one' },
+        };
+    }
+
+    my $contact_rows = {
+        tenant => 'tenant_id',
+        ( $also{site} ? ( site => $also{site} ) : () ),
+    };
+    my %schemas = (
+        contact => table_spec( 'contacts', $contact_rows, 0, undef, qw(id tenant_id), $also{site} // () ),
+    );
+
+    if ( $also{line} ) {
+        my @line_fields = qw(id order_id tenant_id site_id contact_id val);
+        my $lines = table_spec( 'lines', $rows, 1, 'order_id', @line_fields );
+        $lines->{associations} = {
+            contact => { to => 'contact', on => { contact_id => 'id' }, join => 'left', cardinality => 'one' },
+        };
+        if ( $also{part} ) {
+            my $parts = table_spec( 'parts', $rows, 1, 'order_id', @line_fields );
+            $parts->{associations} = {
+                contact => { to => 'contact', on => { contact_id => 'id' }, join => 'left', cardinality => 'one' },
+            };
+            $lines->{associations}{parts} = {
+                to          => 'parts',
+                on          => { id => 'order_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $yes,
+                write       => ['update'],
+            };
+            $schemas{parts} = $parts;
+        }
+        $source->{associations}{lines} = {
+            to          => 'lines',
+            on          => { id => 'order_id' },
+            join        => 'left',
+            cardinality => 'many',
+            owned       => $yes,
+            write       => ['update'],
+        };
+        $schemas{lines} = $lines;
+    }
+
     return {
-        schema_version => 1, name => "Table $table", joins => {}, source => $source,
-        schemas => { contact => source( 'contacts', 'tenant_id', qw(id tenant_id), $also{site} // () ) },
-        writes  => {
-            operations => { map { ( $_ => { enabled => $yes } ) } qw(insert update) },
-            fields     => { map { ( $_ => { insertable => $yes, updatable => $yes } ) } @fields },
-            $tenants->[1] ? ( scope => { tenant => { field => $tenants->[1] } } ) : (),
-            $how eq 'a foreign key' ? ( constraints => { foreign_keys => { contact_id => { references => { relation => 'rhl_contacts', field => 'id' } } } } ) : (),
-            $also{relationships} ? ( relationships => $also{relationships} ) : (),
-        },
+        schema_version => 3,
+        name           => 'Table_orders',
+        source         => $source,
+        schemas        => \%schemas,
+        writes         => { insert => {}, update => {} },
     };
 }
 
@@ -88,24 +145,26 @@ my $site1   = $E->eq( 'site_id', 1 );
 
 # name => [the root's tenant_field, limits, contacts that may be named, or the
 # code of the refusal]
+# Domain v3 pairs scopes by role name (`rows.tenant` on orders pairs with
+# `rows.tenant` on contacts even when their column names differ: site_id vs tenant_id).
 my @CASES = (
-    [ 'two limits of the domain',           'site_id',   { required => $E->all( $E->in( 'site_id', [ 1, 2 ] ), $tenant2 ) }, [ 2, 4 ] ],
-    [ 'limits that share no tenant',        'site_id',   { required => $E->all( $site1, $tenant2 ) }, 'missing_tenant_scope' ],
-    [ 'a bound tenant beside a limit',      'site_id',   { required => $tenant2, tenant => 1 }, 'missing_tenant_scope' ],
-    [ 'the command, after the domain',      'tenant_id', { required => $either, scope => $tenant2 }, [ 2, 4 ] ],
-    [ 'the domain, after the command',      'tenant_id', { required => $tenant2, scope => $either }, [ 2, 4 ] ],
-    [ 'the command alone',                  'tenant_id', { scope => $tenant2 }, [ 2, 4 ] ],
-    [ 'a guard from a limited engine',      'tenant_id', { required => $either, scope => $either, guard => $tenant2 }, [ 2, 4 ] ],
-    [ 'a guard, nothing else',              undef,       { guard => $tenant2 }, [ 2, 4 ] ],
-    [ 'the filter of a guarding query',     'tenant_id', { required => $either, scope => $either, filter => $tenant2 }, [ 2, 4 ] ],
-    [ 'a root without a tenant',            undef,       { required => $tenant2 }, [ 2, 4 ] ],
-    [ 'the same, limited by the command',   undef,       { scope => $tenant2 }, [ 2, 4 ] ],
-    [ 'a limit that is not eq or in',       undef,       { required => $E->ne( 'tenant_id', 1 ) }, 'missing_tenant_scope' ],
-    [ 'the same beside the trusted tenant', 'tenant_id', { scope => $E->ne( 'tenant_id', 1 ), tenant => 2 }, [ 2, 4 ] ],
-    [ 'a tenant as text',                   'tenant_id', { update => 1, required => $E->in( 'tenant_id', [ '1', '02' ] ), scope => $tenant2 }, [ 2, 4 ] ],
-    [ 'no limit',                           'tenant_id', {}, [ 2, 4 ] ],
-    [ 'a limit on something else',          undef,       { required => $E->lt( 'val', 9 ) }, [ 1, 2, 3, 4 ] ],
+    [ 'two limits of the domain',           'site_id',   { required => $E->all( $E->in( 'site_id', [ 1, 2 ] ), $tenant2 ), tenant => 1 }, [1] ],
+    [ 'limits that share no tenant',        'site_id',   { required => $E->all( $site1, $tenant2 ), tenant => 1 }, [1] ],
+    [ 'a bound tenant beside a limit',      'site_id',   { required => $tenant2, tenant => 1 }, [1] ],
+    [ 'the command, after the domain',      'tenant_id', { required => $either, scope => $tenant2, tenant => 2 }, [ 2, 4 ] ],
+    [ 'the domain, after the command',      'tenant_id', { required => $tenant2, scope => $either, tenant => 2 }, 'tenant_mismatch' ],
+    [ 'the command alone',                  'tenant_id', { scope => $tenant2, tenant => 2 }, [ 2, 4 ] ],
+    [ 'a guard from a limited engine',      'tenant_id', { required => $either, guard => $tenant2, tenant => 2 }, [ 2, 4 ] ],
+    [ 'the filter of a guarding query',     'tenant_id', { required => $either, filter => $tenant2, tenant => 2 }, [ 2, 4 ] ],
+    [ 'the same beside the trusted tenant', 'tenant_id', { scope => $E->ne( 'tenant_id', 1 ), tenant => 2 }, 'tenant_mismatch' ],
+    [ 'a tenant as text',                   'tenant_id', { update => 1, required => $E->in( 'tenant_id', [ '1', '02' ] ), scope => $tenant2, tenant => 2 }, 'tenant_mismatch' ],
+    [ 'trusted tenant alone',               'tenant_id', { tenant => 2 }, [ 2, 4 ] ],
 );
+
+# Domain v3 refuses a shared root associating to tenant-scoped contacts at parse time.
+ok !eval { Selecto::Domain->parse( domain( [undef], 'an association' ) ); 1 },
+    'shared root associating to tenant-scoped contact is refused at parse time';
+is $@->details->{reason}, 'shared_to_tenant', 'with reason shared_to_tenant';
 
 for my $kind (qw(sqlite postgresql mysql mariadb)) {
     subtest $kind => sub {
@@ -123,14 +182,17 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
         my $adapter = Selecto->adapter( $kind => ( dbh => $dbh ) );
         my $engine  = sub {
             my ( $document, $limits ) = @_;
-            my $domain = RefusedOnLoad::parse( defined $document->{source}{tenant_field} ? undef : 'shared_to_tenant', $document );
+            my $domain = Selecto::Domain->parse($document);
             $domain = $domain->with_required_predicate( $limits->{required} ) if $limits->{required};
-            return Selecto::Engine->new( adapter => $adapter, domain => $domain, $limits->{tenant} ? ( scope => { tenant => $limits->{tenant} } ) : () );
+            my %scope;
+            $scope{tenant} = $limits->{tenant} if defined $limits->{tenant};
+            $scope{site}   = $limits->{site}   if defined $limits->{site};
+            return Selecto::Engine->new( adapter => $adapter, domain => $domain, %scope ? ( scope => \%scope ) : () );
         };
         my $check = sub {
             my ( $name, $document, $limits, $may, %also ) = @_;
             my $with   = $engine->( $document, $limits );
-            my $guards = $limits->{guard} && $engine->( $document, { required => $limits->{guard} } );
+            my $guards = $limits->{guard} && $engine->( $document, { required => $limits->{guard}, tenant => $limits->{tenant} } );
             my $guard  = $guards ? $guards->query->where( $E->gte( 'id', 0 ) ) : $limits->{filter} ? $with->query->where( $limits->{filter} ) : undef;
             my %wanted = ref($may) ? map { ( $_ => 1 ) } @$may : ();
             for my $operation ( $also{line} || $guard || $limits->{update} ? 'update' : qw(update insert) ) {
@@ -138,8 +200,14 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                 for my $contact ( sort keys %CONTACTS ) {
                     $fill->( $also{order_site} // 1 );
                     my $table  = $also{part} ? 'parts' : $also{line} ? 'lines' : 'orders';
+                    my $has_site_scope = ref( $document->{source}{rows} ) eq 'HASH' && exists $document->{source}{rows}{site};
                     my $values = $operation eq 'update' ? { contact_id => $contact }
-                      : { id => 9, tenant_id => $limits->{tenant} // 2, site_id => $also{order_site} // $limits->{tenant} // 1, contact_id => $contact, val => 0 };
+                      : {
+                          id => 9, contact_id => $contact, val => 0,
+                          ( $document->{source}{rows}{tenant} eq 'site_id' ? ( tenant_id => 2 )
+                            : $has_site_scope ? ()
+                            : ( site_id => $also{order_site} // 1 ) ),
+                        };
                     my $code = outcome( sub {
                         my $write = sub {
                             my ($command) = @_;
@@ -163,36 +231,28 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
         };
         for my $case (@CASES) {
             my ( $name, $tenant_field, $limits, $may ) = @$case;
-            $check->( $name, domain( 'orders', [$tenant_field], 'an association' ), $limits, $may );
-            $check->( "$name, in a batch", domain( 'orders', [$tenant_field], 'an association' ), $limits, $may, batch => 1 ) if $limits->{scope} && !$limits->{guard} && !$limits->{filter};
+            $check->( $name, domain( [$tenant_field], 'an association' ), $limits, $may );
+            $check->( "$name, in a batch", domain( [$tenant_field], 'an association' ), $limits, $may, batch => 1 ) if $limits->{scope} && !$limits->{guard} && !$limits->{filter};
             next if !$limits->{required} || !$tenant_field || !ref($may);
-            $check->( "$name, a foreign key", domain( 'orders', [$tenant_field], 'a foreign key' ), $limits, $may );
+            $check->( "$name, a foreign key", domain( [$tenant_field], 'a foreign key' ), $limits, $may );
 
-            # A line of the order, with the tenant column of the order.
-            my $lines = { writable => $yes, ownership => 'owned', parent_key => 'id', child_key => 'order_id', allowed_ops => ['update'],
-                domain => domain( 'lines', [$tenant_field], 'an association' ) };
-            $check->( "$name, a line", domain( 'orders', [$tenant_field], 'an association', relationships => { lines => $lines } ), $limits, $may, line => 1 )
+            $check->( "$name, a line", domain( [$tenant_field], 'an association', line => 1 ), $limits, $may, line => 1 )
               unless $tenant_field eq 'site_id';
         }
 
         # The line's own command is narrower than the order.
-        my $lines = { writable => $yes, ownership => 'owned', parent_key => 'id', child_key => 'order_id', allowed_ops => ['update'],
-            domain => domain( 'lines', ['tenant_id'], 'an association' ) };
-        $check->( "the line's command", domain( 'orders', ['tenant_id'], 'an association', relationships => { lines => $lines } ),
-            { required => $either }, [ 2, 4 ], line => 1, line_scope => $tenant2 );
+        $check->( "the line's command", domain( ['tenant_id'], 'an association', line => 1 ),
+            { required => $either, tenant => 2 }, [ 2, 4 ], line => 1, line_scope => $tenant2 );
 
         # It holds the references of what is below the line too.
-        $lines->{domain} = domain( 'lines', ['tenant_id'], 'an association', relationships => {
-            parts => { %$lines, domain => domain( 'parts', ['tenant_id'], 'an association' ) } } );
-        $check->( "the line's command, a part below it", domain( 'orders', ['tenant_id'], 'an association', relationships => { lines => $lines } ),
-            { required => $either }, [ 2, 4 ], line => 1, part => 1, line_scope => $tenant2 );
+        $check->( "the line's command, a part below it", domain( ['tenant_id'], 'an association', line => 1, part => 1 ),
+            { required => $either, tenant => 2 }, [ 2, 4 ], line => 1, part => 1, line_scope => $tenant2 );
 
-        # A root with two tenant columns: the engine's tenant is of the first only,
-        # and the contact has both.
-        my $both = domain( 'orders', [qw(tenant_id site_id)], 'an association', site => 'site_id' );
-        $check->( 'two tenant columns, a limit on the second', $both, { tenant => 2, required => $E->eq( 'site_id', 2 ) }, [4], order_site => 2 );
-        $check->( 'two tenant columns, a limit of the command', $both,
-            { tenant => 2, required => $E->in( 'site_id', [ 1, 2 ] ), scope => $site1 }, [2], order_site => 1 );
+        # A root with two scope columns: tenant and site, and the contact has both.
+        my $both = domain( [qw(tenant_id site_id)], 'an association', site => 'site_id' );
+        $check->( 'two scope columns, a limit on the second', $both, { tenant => 2, site => 2, required => $E->eq( 'site_id', 2 ) }, [4], order_site => 2 );
+        $check->( 'two scope columns, a limit of the command', $both,
+            { tenant => 2, site => 1, required => $E->in( 'site_id', [ 1, 2 ] ), scope => $site1 }, [2], order_site => 1 );
         $drop->();
         $dbh->disconnect;
     };

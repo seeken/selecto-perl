@@ -13,9 +13,24 @@ use TestSelecto;
 # A text search that a database does not have is an unsupported feature. One
 # that no database takes is an invalid query.
 my $E = 'Selecto::Expression';
-my $domain = Selecto::Domain->parse( { schema_version => 1, name => 'Notes', schemas => {}, joins => {},
-    source => { source_table => 'notes', primary_key => 'id', fields => [qw(id title)],
-        columns => { id => { type => 'integer' }, title => { type => 'string' } }, associations => {} } } );
+my $domain = Selecto::Domain->parse( {
+    schema_version => 3,
+    name => 'Notes',
+    source => {
+        source_table => 'notes',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id title)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            title => {
+                type => 'string',
+            },
+        },
+    },
+} );
 my %adapters = map { ( $_ => Selecto->adapter( $_ => ( dbh => TestSelecto::DBH->new ) ) ) } qw(duckdb mysql mariadb postgresql);
 
 sub code_of {
@@ -44,9 +59,24 @@ SKIP: {
     my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0 } );
     skip 'SQLite has no FTS5', 2 unless eval { $dbh->do('CREATE VIRTUAL TABLE notes USING fts5(title)'); 1 };
     $adapters{sqlite} = Selecto->adapter( sqlite => ( dbh => $dbh ) );
-    $domain = Selecto::Domain->parse( { schema_version => 1, name => 'Notes', schemas => {}, joins => {},
-        source => { source_table => 'notes', primary_key => 'rowid', fields => [qw(rowid title)],
-            columns => { rowid => { type => 'integer' }, title => { type => 'fts5' } }, associations => {} } } );
+    $domain = Selecto::Domain->parse( {
+        schema_version => 3,
+        name => 'Notes',
+        source => {
+            source_table => 'notes',
+            rows => 'shared',
+            primary_key => 'rowid',
+            field_order => [qw(rowid title)],
+            columns => {
+                rowid => {
+                    type => 'integer',
+                },
+                title => {
+                    type => 'string',
+                },
+            },
+        },
+    } );
     my $sqlite = sub { my ($x) = @_; my $q = Selecto::Query->new->select( $E->field('title') )->where($x);
         return 'ok' if eval { $adapters{sqlite}->compile( $domain, $q ); 1 }; return blessed($@) ? $@->code : "died: $@" };
     is $sqlite->( $E->text_search( ['title'], 'oak' ) ), 'ok', 'sqlite: a search';

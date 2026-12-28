@@ -251,6 +251,7 @@ sub rows {
 
     # MySQL and MariaDB lock what is read here until the write is done.
     local $engine->adapter->{_selecto_candidate_read} = 1;
+    local $Selecto::Domain::V3::QueryGuard::INTERNAL  = 1;
     my $result = $engine->all($query);
     _pending('candidate provider did not establish a complete bounded snapshot')
       if exists( $result->{complete} ) && !$result->{complete};
@@ -289,7 +290,7 @@ sub _check_storage {
       ( grep { !$read || $read->{$_} } keys %{ $command->assignments } ),
       @{ $bound_fields // [] };
     if ( my $rules = $engine->domain->rules ) {
-        for my $stage (qw(input candidate transaction evidence)) {
+        for my $stage (qw(candidate transaction evidence)) {
             $fields{ $_->[0] } = 1
               for @{ $rules->applicable_paths( $stage, $command->operation ) };
         }
@@ -788,7 +789,7 @@ sub _normalize {
     # row, read back) or for a row none of whose read values has a checked
     # type (nothing to cast): such a row runs what it ran before rule-less
     # rows were projected, on any storage.
-    unless ($rules) {
+    unless ( $class->has_stored_rules( $engine->domain, $command->operation ) ) {
         my $subject = _typed_subject( $engine, $values, $read );
         my $types   = $options{types} // {};
         return ( $command, $subject )

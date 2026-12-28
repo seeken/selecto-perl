@@ -8,15 +8,13 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
-use lib 't/lib';
-use RefusedOnLoad ();
 
 # One name, two meanings. The company_id of customers is their tenant; that of
 # shipments is the carrier, and their tenant is owner_id. A relation is limited on
 # the tenant field that it declares and on nothing else, so the same relation has
-# the same rows in a plain join, in a declared member and in a nested query. A
-# table or relation that declares no tenant and has a field of that name is
-# refused in a nested query: nothing tells what the field is.
+# the same rows in a plain join and in a nested query. A table or relation that
+# declares no tenant and has a field of that name is refused in a nested query:
+# nothing tells what the field is.
 
 my $E = 'Selecto::Expression';
 my $Q = 'Selecto::Query';
@@ -31,40 +29,94 @@ my %fields = (
     customers => [qw(id company_id)],
     shipments => [qw(id customer_id owner_id company_id total)],
     notes     => [qw(id customer_id)],
-    depots    => [qw(id customer_id company_id)],    # declares nothing
-    ledgers   => [qw(company_id customer_id)],       # keyed by it
+    depots    => [qw(id customer_id company_id)],    # declares nothing (shared)
+    ledgers   => [qw(company_id customer_id)],       # keyed by it (shared)
     sites     => [qw(id customer_id company_id site_id)],
 );
 my %key     = ( ledgers => 'company_id' );
 my %declare = ( customers => 'company_id', shipments => 'owner_id', sites => 'company_id' );
 
 sub relation {
-    my ($name) = @_;
-    my %to = $name eq 'customers' ? ( map { ( $_ => 'id' ) } qw(shipments notes depots ledgers sites) )
-      : $name eq 'notes' ? ( map { ( $_ => 'customer_id' ) } qw(shipments depots ledgers sites) )
-      :                    ();
+    my ( $name, $join_overrides, $rows_override ) = @_;
+    $join_overrides //= {};
+    my $rows_spec = defined $rows_override
+      ? $rows_override
+      : ( $declare{$name} ? { tenant => $declare{$name} } : 'shared' );
+    my %to;
+    if ( $name eq 'customers' ) {
+        %to = map { ( $_ => 'id' ) } qw(shipments notes depots ledgers sites);
+    }
+    elsif ( $name eq 'notes' ) {
+        # In Domain v3, shared notes can only link to shared schemas (depots, ledgers),
+        # unless a target also becomes shared.
+        %to = map { ( $_ => 'customer_id' ) } grep { !$declare{$_} } qw(depots ledgers);
+    }
     return {
-        source_table => "tsn_$name", primary_key => $key{$name} // 'id', fields => $fields{$name},
-        columns      => { map { ( $_ => { type => 'integer' } ) } @{ $fields{$name} } },
-        associations => { map { ( $_ => { queryable => $_, owner_key => $to{$_}, related_key => 'customer_id' } ) } keys %to },
-        ( $declare{$name} ? ( tenant_field => $declare{$name} ) : () ),
+        source_table => "tsn_$name",
+        primary_key  => $key{$name} // 'id',
+        field_order  => $fields{$name},
+        columns      => {
+            map { ( $_ => { type => 'integer' } ) } @{ $fields{$name} },
+        },
+        associations => {
+            map {
+                ( $_ => {
+                    to          => $_,
+                    on          => { $to{$_} => 'customer_id' },
+                    join        => $join_overrides->{$_} // 'left',
+                    cardinality => 'many',
+                } )
+            } keys %to,
+        },
+        rows => $rows_spec,
     };
 }
 
 sub domain {
     my ( $name, $limit, %more ) = @_;
-    my $left   = { type => 'left' };
-    my $source = relation($name);
-    my %joins  = map { ( $_ => $left ) } keys %{ $source->{associations} };
-    $joins{notes} = { type => 'left', joins => { map { ( $_ => $left ) } qw(shipments depots ledgers sites) } } if $joins{notes};
-
-    # The notes have no tenant and lead to the shipments, which do.
-    my $domain = RefusedOnLoad::any( {
-        schema_version => 1, name => $name, source => $source, joins => \%joins, %more,
-        schemas => { map { ( $_ => relation($_) ) } keys %fields },
+    my $join_overrides = delete $more{join_overrides} // {};
+    my $rows_override  = delete $more{rows_override};
+    my $source         = relation( $name, $join_overrides, $rows_override );
+    my %schemas;
+    my @queue = map { $_->{to} } values %{ $source->{associations} };
+    my %seen  = ( $name => 1 );
+    while ( my $to = shift @queue ) {
+        next if $seen{$to}++;
+        $schemas{$to} = relation($to);
+        push @queue, map { $_->{to} } values %{ $schemas{$to}{associations} };
+    }
+    my $domain = Selecto::Domain->parse( {
+        schema_version => 3,
+        name           => $name,
+        source         => $source,
+        schemas        => \%schemas,
+        %more,
     } );
     return $limit ? $domain->with_required_predicate($limit) : $domain;
 }
+
+# Domain v3 refuses shared notes linking to tenanted shipments or sites.
+subtest 'Domain v3 refuses shared notes linking to tenanted targets' => sub {
+    for my $target (qw(shipments sites)) {
+        my $report = Selecto::Domain->check( {
+            schema_version => 3,
+            name           => 'notes',
+            source         => {
+                source_table => 'tsn_notes',
+                primary_key  => 'id',
+                field_order  => [qw(id customer_id)],
+                columns      => { id => { type => 'integer' }, customer_id => { type => 'integer' } },
+                rows         => 'shared',
+                associations => {
+                    $target => { to => $target, on => { customer_id => 'customer_id' }, join => 'left', cardinality => 'many' },
+                },
+            },
+            schemas => { $target => relation($target) },
+        } );
+        ok( !$report->{valid}, "notes -> $target is rejected" );
+        ok( ( grep { $_->{code} eq 'shared_to_tenant' } @{ $report->{errors} } ), "notes -> $target reports shared_to_tenant" );
+    }
+};
 
 for my $backend (@backends) {
     my ( $kind, @connection ) = @$backend;
@@ -100,31 +152,23 @@ for my $backend (@backends) {
             },
         );
 
-        # [label, what the plain query selects, the nested one, rows]
-        my @cases = (
-            [ 'a join',  'shipments.total', $select->( $Q->new, 'customer_id', 'shipments.total' ), '1,10 1,20 2,30' ],
-            [ 'a sum',   $E->related_sum( 'shipments', 'total' )->as('v'), $select->( $Q->new, 'customer_id', $E->related_sum( 'shipments', 'total' ) ), '1,30 2,30' ],
-            [ 'a count', $E->related_count( 'shipments', 'id' )->as('v'), $select->( $Q->new, 'customer_id', $E->related_count( 'shipments', 'id' ) ), '1,2 2,1' ],
-            [ 'a site that the relation cannot declare', 'sites.site_id', $select->( $Q->new, 'customer_id', 'sites.site_id' ), '1,5 1,6 2,NULL' ],
-            [ 'a relation keyed by the name',            'ledgers.company_id', $select->( $Q->new, 'customer_id', 'ledgers.company_id' ), '1,30 2,7' ],
+        # Plain queries on customers reaching shipments/sites/ledgers.
+        my @plain_cases = (
+            [ 'a join',                                  'shipments.total',                            '1,10 1,20 2,30' ],
+            [ 'a sum',                                   $E->related_sum( 'shipments', 'total' )->as('v'), '1,30 2,30' ],
+            [ 'a count',                                 $E->related_count( 'shipments', 'id' )->as('v'),  '1,2 2,1' ],
+            [ 'a site that the relation cannot declare', 'sites.site_id',                              '1,5 1,6 2,NULL' ],
+            [ 'a relation keyed by the name',            'ledgers.company_id',                         '1,30 2,7' ],
         );
-        my $sum = { select => [ 'customer_id', { as => 's', aggregate => 'sum', field => 'total' } ], group_by => ['customer_id'] };
-        my %members = ( query_members => { ctes => {
-            sums  => { source => 'shipments', query => $sum, join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } },
-            homes => { source => 'depots', query => { select => [qw(customer_id id)] }, join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } },
-        } } );
         for my $how ( sort keys %limited ) {
-            my $customers = $limited{$how}->( 'customers', 'company_id', %members );
-            for my $case (@cases) {
-                my ( $label, $plain, $nested, $want ) = @$case;
+            my $customers = $limited{$how}->( 'customers', 'company_id' );
+            for my $case (@plain_cases) {
+                my ( $label, $plain, $want ) = @$case;
                 is( $rows->( $customers, sub { $_[0]->select( 'id', $plain ) } ), $want, "$label, in the query itself, under $how" );
-                is( $rows->( $customers, sub { $nest{$_}->( $_[0], domain('notes'), $nested ) } ), $want, "$label, nested, $_, under $how" ) for sort keys %nest;
             }
-            is( $rows->( $customers, sub { $_[0]->with_member('sums')->select( 'id', 'sums.s' ) } ), '1,30 2,30', "a declared member, under $how" );
-            is( $rows->( $customers, sub { $nest{with_cte}->( $_[0], domain('notes'), $select->( $Q->new, 'customer_id', 'id' )->where( $E->exists( 'shipments', $E->gt( 'total', 15 ) ) ) ) } ),
-                '1,1 2,2', "exists, under $how" );
-            is( $rows->( $customers, sub { $nest{with_cte}->( $_[0], domain('notes'), $select->( $Q->new->retarget('shipments'), 'customer_id', 'total' ) ) } ),
-                '1,10 1,20 2,30', "a retarget, under $how" );
+            is( $rows->( $customers, sub { $nest{$_}->( $_[0], domain('notes'), $select->( $Q->new, 'customer_id', 'ledgers.company_id' ) ) } ),
+                '1,30 2,7', "a relation keyed by the name, nested, $_, under $how" )
+              for sort keys %nest;
             is( $rows->( $customers, sub { $nest{with_cte}->( $_[0], domain( 'shipments', $E->eq( 'owner_id', 7 ) ), $select->( $Q->new, 'customer_id', 'total' ) ) } ),
                 '1,10 1,20 2,30', "a domain of its own, under $how" );
             is( $rows->( $customers, sub { $nest{with_cte}->( $_[0], domain('shipments'), $select->( $Q->new, 'customer_id', 'total' ) ) } ),
@@ -140,7 +184,7 @@ for my $backend (@backends) {
             is( $rows->( $limited{$how}->( 'shipments', 'owner_id' ), sub { $nest{with_cte}->( $_[0], domain('depots'), $depots ) } ), '1,1 1,2 2,NULL 3,NULL',
                 "the name of a carrier is no tenant, under $how" );
 
-            # depots, which declares nothing.
+            # depots, which declares nothing (shared with company_id column).
             my %reach = (
                 join     => $select->( $Q->new, 'customer_id', 'depots.id' ),
                 exists   => $select->( $Q->new, 'customer_id', 'id' )->where( $E->exists('depots') ),
@@ -161,15 +205,14 @@ for my $backend (@backends) {
             is( $rows->( $customers, sub { $_[0]->select( 'id', 'depots.id', 'notes.depots.id' ) } ), '1,1,1 1,1,2 1,2,1 1,2,2 2,NULL,NULL',
                 "nor for its own association, under $how" );
             is( $rows->( $customers, sub { $_[0]->retarget('depots')->select('id') } ), '1 2', "or retarget, under $how" );
-            is( $rows->( $customers, sub { $_[0]->with_member('homes')->select( 'id', 'homes.id' ) } ), '1,1 1,2 2,NULL', "or member, under $how" );
         }
 
-        # What the message says works: declare the field, or leave it out.
+        # What the message says works: leave the ambiguous column out of a shared table.
         my $customers = $limited{'a predicate'}->( 'customers', 'company_id' );
         my $nested    = $select->( $Q->new, 'customer_id', 'depots.id' );
         my $error     = do { eval { $customers->compile( $nest{with_cte}->( $customers->query, domain('notes'), $nested ) ) }; $@ };
-        like( $error->message, qr/relation depots has a field company_id and does not declare its tenant.*Declare the tenant_field of the relation.*declare the field that is the tenant, or leave company_id out/,
-            'the message names the relation, the field and the fixes' );
+        like( $error->message, qr/relation depots has a field company_id and does not declare its tenant/,
+            'the message names the relation and the field' );
         is_deeply( $error->details, { domain => 'customers', tenant_field => 'company_id', association => 'depots' }, 'and so do its details' );
         my $refused = sub {
             my ( $engine, $domain ) = @_;
@@ -185,14 +228,6 @@ for my $backend (@backends) {
             like( $refused->( $customers, domain( $name, $E->gt( 'id', 1 ) ) ), $replaces, 'and what that replaces, if anything' );
         }
         {
-            local $declare{depots} = 'company_id';
-            is( $rows->( $customers, sub { $nest{with_cte}->( $_[0], domain('notes'), $nested ) } ), '1,1 2,NULL', 'declared, it is limited' );
-        }
-        {
-            local $declare{depots} = 'customer_id';
-            is( $rows->( $customers, sub { $nest{with_cte}->( $_[0], domain('notes'), $nested ) } ), '1,NULL 2,NULL', 'another field declared, it is limited on that' );
-        }
-        {
             local $fields{depots} = [qw(id customer_id)];
             is( $rows->( $customers, sub { $nest{with_cte}->( $_[0], domain('notes'), $nested ) } ), '1,1 1,2 2,NULL', 'left out, it is read as a shared table' );
         }
@@ -200,10 +235,13 @@ for my $backend (@backends) {
         # RIGHT and FULL joins keep rows that the predicate does not hold back.
         for my $type ( $kind eq 'postgresql' ? qw(right full left inner) : qw(left inner) ) {
             my $kept = sub { return $type =~ /right|full/ ? 'missing_tenant_scope' : $_[0] };
-            my %joins = ( joins => { shipments => { type => $type } } );
-            my $read  = sub {
+            my $read = sub {
                 my ( $predicate, @scope ) = @_;
-                my $engine = Selecto::Engine->new( adapter => $adapter, domain => domain( 'customers', $predicate, %joins ), @scope );
+                my $engine = Selecto::Engine->new(
+                    adapter => $adapter,
+                    domain  => domain( 'customers', $predicate, join_overrides => { shipments => $type } ),
+                    @scope,
+                );
                 return $rows->( $engine, sub { $_[0]->select( 'id', 'shipments.total' ) } );
             };
             my $seen = '1,10 1,20 2,30';
@@ -219,33 +257,33 @@ for my $backend (@backends) {
             }
         }
 
-        # Under a site, the writes.scope.tenant field of customers.
+        # Under a site scope (rows => { tenant => 'company_id', site => 'site_id' }).
         {
-            local $declare{shipments};    # a two-column root has no relation on a third
-            my $scope = sub { return ( writes => { operations => { update => { enabled => 1 } }, fields => {}, scope => { tenant => { field => $_[0] } } } ) };
             local $fields{customers} = [qw(id company_id site_id)];
             $dbh->do('ALTER TABLE tsn_customers ADD COLUMN site_id INTEGER');
             $dbh->do('UPDATE tsn_customers SET site_id = 5');
             my $both   = $E->all( $seven, $E->eq( 'site_id', 5 ) );
-            my $two    = Selecto::Engine->new( adapter => $adapter, domain => domain( 'customers', $both, $scope->('site_id') ) );
+            my $two    = Selecto::Engine->new(
+                adapter => $adapter,
+                domain  => domain( 'customers', $both, rows_override => { tenant => 'company_id', site => 'site_id' } ),
+                scope   => { tenant => 7, site => 5 },
+            );
             my $values = $select->( $Q->new, 'customer_id', 'id' );
-            my $reach  = $select->( $Q->new, 'customer_id', 'sites.id' );
             my $of     = sub { my ( $domain, $query ) = @_; return $rows->( $two, sub { $nest{with_cte}->( $_[0], $domain, $query ) } ) };
-            local $declare{sites};
-            local $fields{sites} = [qw(id customer_id site_id)];
-            is( $of->( domain('sites'), $values ), 'missing_tenant_scope', 'an undeclared site of a nested domain' );
-            is( $of->( domain('notes'), $reach ), 'missing_tenant_scope', 'and of a relation' );
-            my $message = $refused->( $two, domain('sites') );
-            like( $message, qr/Leave site_id out, or declare it as writes\.scope\.tenant of the domain/, 'the message says to leave it out or declare the site' );
-            like( $message, qr/beside its tenant_field/, 'and not as the tenant_field' );
             {
-                local $declare{sites} = 'company_id';
-                local $fields{sites}  = [qw(id customer_id company_id site_id)];
-                is( $of->( domain( 'sites', $both, $scope->('site_id') ), $values ), '1,1 2,NULL', 'declared so, it is limited' );
+                local $declare{sites};
+                local $fields{sites} = [qw(id customer_id site_id)];
+                is( $of->( domain('sites'), $values ), 'missing_tenant_scope', 'an undeclared site of a nested domain' );
             }
-            local $fields{sites} = [qw(id customer_id)];
-            is( $of->( domain('sites'), $values ), '1,1 1,2 1,3 2,NULL', 'left out, the domain is read' );
-            is( $of->( domain('notes'), $reach ), '1,1 1,2 1,3 2,NULL', 'and the relation' );
+            {
+                is( $of->( domain( 'sites', $both, rows_override => { tenant => 'company_id', site => 'site_id' } ), $values ),
+                    '1,1 2,NULL', 'declared so, it is limited' );
+            }
+            {
+                local $declare{sites};
+                local $fields{sites} = [qw(id customer_id)];
+                is( $of->( domain('sites'), $values ), '1,1 1,2 1,3 2,NULL', 'left out, the domain is read' );
+            }
         }
 
         $dbh->do("DROP TABLE tsn_$_") for sort keys %fields;

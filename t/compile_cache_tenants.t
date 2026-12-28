@@ -11,8 +11,13 @@ $dbh->do('CREATE TABLE items (id INTEGER, tenant_id INTEGER, label TEXT)');
 my $insert = $dbh->prepare('INSERT INTO items VALUES (7,?,?)');
 $insert->execute($_,"tenant $_") for 1..1000;
 my $adapter = Selecto->adapter(sqlite=>default_timezone => 'UTC', dbh =>$dbh);
-my $domain = Selecto::Domain->new(name=>'many tenants',table=>'items',tenant_field=>'tenant_id',
-    fields=>{id=>'integer',tenant_id=>'integer',label=>'string'});
+my $domain = Selecto::Domain->new(
+    name => 'many_tenants',
+    label => 'many tenants',
+    table => 'items',
+    rows => { tenant => 'tenant_id' },
+    fields => {id=>'integer',tenant_id=>'integer',label=>'string'},
+);
 my $base = Selecto::Engine->new(domain=>$domain,adapter=>$adapter);
 my @engines = map { $base->with_scope(tenant=>$_) } 1..1000;
 my $q = Selecto::Query->new->select('id','label')->where(Selecto::Expression->eq('id',7));
@@ -57,6 +62,7 @@ my @predicates = (
 );
 for my $predicate (@predicates) {
     my $e = Selecto::Engine->new(domain=>$domain->with_required_predicate($predicate),adapter=>$adapter);
+    $e = $e->with_scope(tenant=>1) unless $predicate->kind eq 'eq';
     my $on = $e->compile($q);
     my $off;
     {local $adapter->{compile_cache}=0; $off=$e->compile($q)}
@@ -67,8 +73,8 @@ is($renders-$before,9,'four new required structures render; matching tenant-equa
 $before=$renders;
 for my $value (2,3) {
     my $e=Selecto::Engine->new(domain=>$domain->with_required_predicate(
-        Selecto::Expression->gt('id',$value)),adapter=>$adapter);
-    is_deeply($e->compile($q)->params,[$value,7],'fresh required domain rebinds current value');
+        Selecto::Expression->gt('id',$value)),adapter=>$adapter)->with_scope(tenant=>1);
+    is_deeply($e->compile($q)->params,[$value,1,7],'fresh required domain rebinds current value');
 }
 is($renders,$before,'fresh equivalent required structures share render fingerprint');
 done_testing;

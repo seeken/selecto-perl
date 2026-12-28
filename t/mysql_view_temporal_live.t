@@ -40,10 +40,27 @@ for my $backend (@backends) {
         'CREATE TABLE svt_base (id INT PRIMARY KEY, ts TIMESTAMP NULL, dt DATETIME NULL) ENGINE=InnoDB',
         q{INSERT INTO svt_base VALUES (1, '2023-12-31 22:00:00', '2023-12-31 22:00:00'), (2, '2024-01-01 03:00:00', '2024-01-01 03:00:00'),
             (3, '2023-06-01 00:00:00', '2023-06-01 00:00:00'), (4, '2023-06-02 00:00:00', '2023-06-02 00:00:00')};
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'ViewTemporal',
-        source => {source_table => 'svt_view', primary_key => 'id', fields => [qw(id ts k)],
-            columns => {id => {type => 'integer'}, ts => {type => 'naive_datetime'}, k => {type => 'integer'}}, associations => {}},
-        schemas => {}, joins => {}})->with_required_predicate($x->lt('ts', '2024-01-01 00:00:00'));
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'ViewTemporal',
+        source => {
+            source_table => 'svt_view',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id ts k)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                ts => {
+                    type => 'naive_datetime',
+                },
+                k => {
+                    type => 'integer',
+                },
+            },
+        },
+    })->with_required_predicate($x->lt('ts', '2024-01-01 00:00:00'));
     my %views = (
         'a TIMESTAMP column' => ['ts', 'ok 1,3,4'],
         'a TIMESTAMP shifted by INTERVAL 0 SECOND' => ['ts + INTERVAL 0 SECOND', 'query_rule_not_evaluable/view_column_unproven'],
@@ -103,9 +120,24 @@ for my $backend (@backends) {
     for my $case (['integer', 1, 'ok 1'], ['string', 't1', 'ok 7']) {
         my ($type, $tenant, $want) = @$case;
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), scope => {tenant => $tenant},
-            domain => Selecto::Domain->parse({schema_version => 1, name => 'Keys', source => {source_table => 'svt_keys', primary_key => 'id',
-                tenant_field => 'org_key', fields => [qw(id org_key)], columns => {id => {type => 'integer'}, org_key => {type => $type}},
-                associations => {}}, schemas => {}, joins => {}}));
+            domain => Selecto::Domain->parse({
+                schema_version => 3,
+                name => 'Keys',
+                source => {
+                    source_table => 'svt_keys',
+                    primary_key => 'id',
+                    rows => { tenant => 'org_key' },
+                    field_order => [qw(id org_key)],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                        },
+                        org_key => {
+                            type => $type,
+                        },
+                    },
+                },
+            }));
         my $rows = eval { [map { $_->[0] } @{$engine->all($engine->query->select('id')->order_by('id'))->{rows}}] };
         my $got = $rows ? 'ok ' . join(',', @$rows)
             : blessed($@) ? $@->code . '/' . ((ref($@->details) eq 'HASH' ? $@->details->{reason} : undef) // '') : "died: $@";
@@ -124,9 +156,24 @@ for my $backend (@backends) {
         $dbh->do('DROP VIEW IF EXISTS svt_txt');
         $dbh->do("CREATE VIEW svt_txt AS $view->[0]");
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), scope => {tenant => 't1'},
-            domain => Selecto::Domain->parse({schema_version => 1, name => 'Txt', source => {source_table => 'svt_txt', primary_key => 'id',
-                tenant_field => 'org_key', fields => [qw(id org_key)], columns => {id => {type => 'integer'}, org_key => {type => 'string'}},
-                associations => {}}, schemas => {}, joins => {}}));
+            domain => Selecto::Domain->parse({
+                schema_version => 3,
+                name => 'Txt',
+                source => {
+                    source_table => 'svt_txt',
+                    primary_key => 'id',
+                    rows => { tenant => 'org_key' },
+                    field_order => [qw(id org_key)],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                        },
+                        org_key => {
+                            type => 'string',
+                        },
+                    },
+                },
+            }));
         my $rows = eval { [map { $_->[0] } @{$engine->all($engine->query->select('id')->order_by('id'))->{rows}}] };
         my $got = $rows ? 'ok ' . join(',', @$rows)
             : blessed($@) ? $@->code . '/' . ((ref($@->details) eq 'HASH' ? $@->details->{reason} : undef) // '') : "died: $@";

@@ -8,37 +8,66 @@ use Selecto::Domain ();
 use Selecto::FieldPolicy ();
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     name => 'Orders',
     source => {
-        source_table => 'orders', primary_key => 'id',
-        fields => [qw(id status amount secret customer_id)],
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id status amount secret customer_id)],
         columns => {
-            id => {type => 'integer', label => 'Order ID'},
-            status => {type => 'string', label => 'Status'},
-            amount => {type => 'decimal', label => 'Amount'},
-            secret => {type => 'string', internal => 1},
-            customer_id => {type => 'integer'},
+            id => {
+                type => 'integer',
+                label => 'Order ID',
+            },
+            status => {
+                type => 'string',
+                label => 'Status',
+                write => ['insert', 'update'],
+                required => JSON::PP::true,
+            },
+            amount => {
+                type => 'decimal',
+                label => 'Amount',
+                write => ['insert', 'update'],
+            },
+            secret => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+            customer_id => {
+                type => 'integer',
+            },
         },
         associations => {
-            customer => {queryable => 'customers', owner_key => 'customer_id', related_key => 'id'},
+            customer => {
+                to => 'customers',
+                on => { customer_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
         },
     },
     schemas => {
         customers => {
-            source_table => 'customers', primary_key => 'id',
-            fields => [qw(id name)],
-            columns => {id => {type => 'integer'}, name => {type => 'string', label => 'Customer'}},
-            associations => {},
+            source_table => 'customers',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                    label => 'Customer',
+                },
+            },
         },
     },
-    joins => {customer => {type => 'left'}},
     writes => {
-        operations => {insert => {enabled => 1}, update => {enabled => 1}},
-        fields => {
-            status => {insertable => 1, updatable => 1, required => 1},
-            amount => {insertable => 1, updatable => 1},
-        },
+        insert => {},
+        update => {},
     },
 }, strict => 1);
 

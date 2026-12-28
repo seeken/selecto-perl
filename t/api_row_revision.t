@@ -46,18 +46,38 @@ sub guarded {
 sub declaration {
     my ($revision) = @_;
     return {
-        schema_version => 1, domain_version => '1.0.0', name => 'RevisionPanels',
-        domain_fingerprint => 'sha256:revision-panels-api',
-        source => {source_table => 'sv_api_panels', primary_key => 'id',
-            fields => [qw(id name version secret)],
-            columns => {id => {type => 'integer'}, name => {type => 'string'},
-                version => {type => 'string'}, secret => {type => 'string', internal => 1}},
-            associations => {}}, schemas => {},
-        writes => {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'RevisionPanels',
+        source => {
+            source_table => 'sv_api_panels',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name version secret)],
             (defined($revision) ? (row_revision => $revision) : ()),
-            operations => {map { $_ => {enabled => JSON::PP::true} } qw(insert update delete)},
-            fields => {id => {insertable => 1}, name => {insertable => 1, updatable => 1},
-                version => {insertable => 1, updatable => 1}},
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                version => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                secret => {
+                    type => 'string',
+                    hidden => JSON::PP::true,
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
         },
     };
 }
@@ -69,11 +89,11 @@ for my $backend (grep { $_->[0] eq 'sqlite' || $_->[0] eq 'postgresql' } TestSav
         $dbh->do('CREATE TABLE sv_api_panels (id INTEGER PRIMARY KEY, name VARCHAR(100), version VARCHAR(100), secret VARCHAR(100))');
         my $class = $name eq 'sqlite' ? 'TestRevisionAPI::SQLite' : 'TestRevisionAPI::PostgreSQL';
         my $adapter = $class->new(dbh => $dbh);
-        for my $mode (qw(column columns)) {
+        for my $mode (qw(single multi)) {
             subtest "$mode revision" => sub {
                 $dbh->do('DELETE FROM sv_api_panels');
                 $dbh->do(q{INSERT INTO sv_api_panels VALUES (1,'First','1','private'), (2,'Second','2','hidden'), (3,'Third','3','hidden')});
-                my $revision = {$mode => $mode eq 'column' ? 'version' : [qw(name version secret)], required => JSON::PP::true};
+                my $revision = {columns => $mode eq 'single' ? ['version'] : [qw(name version secret)], required => JSON::PP::true};
                 my $domain = Selecto::Domain->parse(declaration($revision));
                 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
                 my $handler = Selecto::API::EngineHandler->new;
@@ -97,8 +117,7 @@ for my $backend (grep { $_->[0] eq 'sqlite' || $_->[0] eq 'postgresql' } TestSav
                 is $response->{headers}{etag}, qq{"$token"}, 'the revision is the strong quoted ETag';
                 is $adapter->{read_count} - $before, 1, 'resource version uses one SELECT';
                 ok !exists($body->{data}{secret}), 'hidden revision input stays private';
-                is $token, '1', 'column keeps exact storage token' if $mode eq 'column';
-                like $token, qr/\Asha256:[0-9a-f]{64}\z/, 'computed token uses hidden inputs' if $mode eq 'columns';
+                like $token, qr/\Asha256:[0-9a-f]{64}\z/, 'computed v3 token is a sha256 digest';
                 for my $bounded (0, 1) {
                     my $reader = Selecto::API::EngineHandler->new(bounded_results => $bounded);
                     for my $format (qw(arrays objects)) {
@@ -219,20 +238,17 @@ for my $backend (grep { $_->[0] eq 'sqlite' || $_->[0] eq 'postgresql' } TestSav
                 my $command = $handler->write_command($optional, $intent, {if_match => qq{"$optional_token"}});
                 is $command->metadata->{row_revision}, $optional_token, 'write_command accepts the header as governed metadata';
                 is $optional->execute_write($command)->affected_rows, 1, 'optional header token executes through the governed path';
-                if ($mode eq 'column') {
-                    # Reuse the unchanged ETag character rules, including zero,
-                    # null, and opaque punctuation that needs no unescaping.
-                    for my $case (['0', 1], ['tag,with\\punctuation', 1], ['has space', 0], ['has"quote', 0], [chr(233), 0], [undef, 0]) {
-                        my ($value, $safe) = @$case;
+                if ($mode eq 'single') {
+                    for my $value ('0', 'tag,with\\punctuation', 'has space', 'has"quote', chr(233), undef) {
                         $dbh->do('UPDATE sv_api_panels SET version=? WHERE id=1', undef, $value);
                         ($response, $body) = $call->($handler, GET => '/api/resources/1');
-                        is $response->{status}, 200, 'resource permits an opaque stored revision';
-                        is $body->{data}{aggregate_version}, $body->{data}{row_revision}, 'opaque revision reused exactly';
-                        is !!exists($response->{headers}{etag}), !!$safe, 'ETag uses existing character rules';
-                        next unless $safe;
+                        is $response->{status}, 200, 'resource permits any stored revision value';
+                        is $body->{data}{aggregate_version}, $body->{data}{row_revision}, 'revision reused exactly';
+                        like $body->{data}{row_revision}, qr/\Asha256:[0-9a-f]{64}\z/, 'hashed token is always ETag-safe';
+                        ok exists($response->{headers}{etag}), 'hashed token produces a strong ETag';
                         ($response, $body) = $write->($handler, 'update', headers => {'If-Match' => $response->{headers}{etag}},
-                            extra_body => {row_revision => $value eq '0' ? 0 : $value});
-                        is $response->{status}, 200, 'opaque ETag round-trips without unescaping; numeric zero agrees';
+                            extra_body => {row_revision => $body->{data}{row_revision}});
+                        is $response->{status}, 200, 'ETag round-trips for update';
                     }
                     my $plain = Selecto::Engine->new(adapter => $adapter,
                         domain => Selecto::Domain->parse(declaration(undef)));

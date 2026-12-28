@@ -59,25 +59,37 @@ sub utc {
 sub document {
     my ($storage) = @_;
     return {
-        schema_version => 1, name => 'Visits', schemas => {}, joins => {},
+        schema_version => 3,
+        name => 'Visits',
         source => {
             source_table => 'gqi_visits',
-            primary_key  => 'id',
-            fields       => [qw(id due epoch val)],
-            columns      => {
-                id    => { type => 'integer' },
-                due   => { type => 'utc_datetime', $storage ? ( storage => $storage ) : () },
-                epoch => { type => 'epoch_datetime' },
-                val   => { type => 'integer' },
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id due epoch val)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                due => {
+                    type => 'utc_datetime',
+                    $storage ? ( storage => $storage ) : (),
+                    write => [qw(insert update)],
+                },
+                epoch => {
+                    type => 'epoch_datetime',
+                    write => [qw(insert update)],
+                },
+                val => {
+                    type => 'integer',
+                    write => [qw(insert update)],
+                },
             },
-            associations => {},
         },
         writes => {
-            operations => {
-                insert => { enabled => $yes },
-                map { $_ => { enabled => $yes, bulk => $yes, expected_cardinality => 'many' } } qw(update delete)
-            },
-            fields => { map { $_ => { insertable => $yes, updatable => $yes } } qw(id due epoch val) },
+            insert => {},
+            update => { bulk => $yes, expected_cardinality => 'many' },
+            delete => { bulk => $yes, expected_cardinality => 'many' },
         },
     };
 }

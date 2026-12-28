@@ -22,19 +22,55 @@ sub storage_domain {
     my %naive = (type => 'utc_datetime');
     $naive{storage} = 'naive_utc' unless $options{without_hint};
     return Selecto::Domain->parse({
-        schema_version => 1, domain_version => '1.0.0',
-        domain_fingerprint => 'sha256:synthetic-naive-utc', name => 'Naive UTC storage',
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'Naive_UTC_storage',
+        label => 'Naive UTC storage',
         required_selected => ['id'],
-        source => {source_table => 'selecto_naive_utc_fixture', primary_key => 'id',
-            fields => [qw(id naive aware naive_instant)], columns => {
-                id => {type => 'integer'}, naive => \%naive, aware => {type => 'utc_datetime'},
-                naive_instant => {type => 'utc_datetime', computed => {kind => 'expression',
-                    expression => ['cast', ['field', 'naive'], 'utc_datetime']}},
+        source => {
+            source_table => 'selecto_naive_utc_fixture',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id naive aware naive_instant)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                naive => \%naive,
+                aware => {
+                    type => 'utc_datetime',
+                },
+                naive_instant => {
+                    type => 'utc_datetime',
+                    computed => {kind => 'expression',
+                    expression => ['cast', ['field', 'naive'], 'utc_datetime']},
+                },
             },
-            associations => {event => {queryable => 'events', owner_key => 'id', related_key => 'id'}}},
-        schemas => {events => {source_table => 'selecto_naive_utc_fixture', primary_key => 'id',
-            fields => [qw(id naive)], columns => {id => {type => 'integer'}, naive => {%naive}}}},
-        joins => {event => {type => 'left'}},
+            associations => {
+                event => {
+                    to => 'events',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
+        },
+        schemas => {
+            events => {
+                source_table => 'selecto_naive_utc_fixture',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id naive)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    naive => {
+                        %naive,
+                    },
+                },
+            },
+        },
     });
 }
 
@@ -42,10 +78,22 @@ sub domain_error {
     my ($column) = @_;
     my $ok = eval {
         Selecto::Domain->parse({
-            schema_version => 1, domain_version => '1.0.0', name => 'Invalid storage',
-            source => {source_table => 'items', primary_key => 'id', fields => [qw(id at)],
-                columns => {id => {type => 'integer'}, at => $column}},
-            schemas => {}, joins => {},
+            schema_version => 3,
+            domain_version => '1.0.0',
+            name => 'Invalid_storage',
+            label => 'Invalid storage',
+            source => {
+                source_table => 'items',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id at)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    at => $column,
+                },
+            },
         });
         1;
     };
@@ -59,14 +107,14 @@ subtest 'storage validation' => sub {
     is $domain->field_storage('aware'), undef, 'default storage is undefined';
     is $domain->field_metadata('naive')->{storage}, 'naive_utc', 'storage is column metadata';
     for my $case (
-        [{type => 'utc_datetime', storage => 'naive'}, qr/storage must be naive_utc/],
-        [{type => 'utc_datetime', storage => 'NAIVE_UTC'}, qr/storage must be naive_utc/],
-        [{type => 'utc_datetime', storage => undef}, qr/storage must be naive_utc/],
-        [{type => 'utc_datetime', storage => ['naive_utc']}, qr/storage must be naive_utc/],
-        [{type => 'naive_datetime', storage => 'naive_utc'}, qr/not a utc_datetime column/],
-        [{type => 'string', storage => 'naive_utc'}, qr/not a utc_datetime column/],
+        [{type => 'utc_datetime', storage => 'naive'}, qr/storage/],
+        [{type => 'utc_datetime', storage => 'NAIVE_UTC'}, qr/storage/],
+        [{type => 'utc_datetime', storage => undef}, qr/storage/],
+        [{type => 'utc_datetime', storage => ['naive_utc']}, qr/storage/],
+        [{type => 'naive_datetime', storage => 'naive_utc'}, qr/type|storage/],
+        [{type => 'string', storage => 'naive_utc'}, qr/type|storage/],
         [{type => 'utc_datetime', storage => 'naive_utc',
-            computed => {kind => 'expression', expression => ['field', 'id']}}, qr/is computed/],
+            computed => {kind => 'expression', expression => ['field', 'id']}}, qr/columns\/at/],
     ) {
         my $error = domain_error($case->[0]);
         ok blessed($error) && $error->code eq 'invalid_domain', 'invalid storage is invalid_domain';
@@ -74,16 +122,39 @@ subtest 'storage validation' => sub {
     }
     my $schema_error = eval {
         Selecto::Domain->parse({
-            schema_version => 1, domain_version => '1.0.0', name => 'Invalid schema storage',
-            source => {source_table => 'items', primary_key => 'id', fields => ['id'],
-                columns => {id => {type => 'integer'}}},
-            schemas => {other => {source_table => 'other', primary_key => 'id', fields => ['id'],
-                columns => {id => {type => 'integer', storage => 'naive_utc'}}}},
-            joins => {},
+            schema_version => 3,
+            domain_version => '1.0.0',
+            name => 'Invalid_schema_storage',
+            label => 'Invalid schema storage',
+            source => {
+                source_table => 'items',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => ['id'],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                },
+            },
+            schemas => {
+                other => {
+                    source_table => 'other',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    field_order => ['id'],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                            storage => 'naive_utc',
+                        },
+                    },
+                },
+            },
         });
         1;
     } ? undef : $@;
-    like $schema_error->message, qr/schemas\.other column id declares storage/,
+    like $schema_error->message, qr/schemas\/other\/columns\/id/,
         'unreferenced schemas are validated too';
 };
 

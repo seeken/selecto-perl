@@ -25,16 +25,48 @@ sub exercise {
     $dbh->do("INSERT INTO pin_orders VALUES (1, 7, 'Amber'), (2, 8, 'Violet')");
     $dbh->do('INSERT INTO pin_lines VALUES (11, 7, 1), (12, 8, 1)');
     my $integer = {type => 'integer', nullable => JSON::PP::false};
-    my $internal = {%$integer, internal => JSON::PP::true};
-    my $domain = Selecto::Domain->parse({schema_version => 1, domain_version => '1',
-        domain_fingerprint => 'sha256:optional-pin-orders-v1', name => 'Pin orders',
-        source => {source_table => 'pin_orders', primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id tenant_id title)], columns => {id => $integer, tenant_id => $internal,
-                title => {type => 'string', nullable => JSON::PP::false}},
-            associations => {lines => {queryable => 'lines', owner_key => 'id', related_key => 'order_id', cardinality => 'many'}}},
-        schemas => {lines => {source_table => 'pin_lines', primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id tenant_id order_id)], columns => {id => $integer, tenant_id => $internal, order_id => $internal},
-            associations => {}}}, joins => {lines => {type => 'left'}}}, strict => 1);
+    my $internal = {%$integer, hidden => JSON::PP::true};
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Pin_orders',
+        label => 'Pin orders',
+        source => {
+            source_table => 'pin_orders',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id tenant_id title)],
+            columns => {
+                id => $integer,
+                tenant_id => $internal,
+                title => {
+                    type => 'string',
+                    nullable => JSON::PP::false,
+                },
+            },
+            associations => {
+                lines => {
+                    to => 'lines',
+                    on => { id => 'order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
+        },
+        schemas => {
+            lines => {
+                source_table => 'pin_lines',
+                primary_key => 'id',
+                rows => { tenant => 'tenant_id' },
+                field_order => [qw(id tenant_id order_id)],
+                columns => {
+                    id => $integer,
+                    tenant_id => $internal,
+                    order_id => $internal,
+                },
+            },
+        },
+    }, strict => 1);
     my $engine = Selecto::Engine->new(domain => $domain,
         adapter => Selecto->adapter($backend => dbh => $dbh, temporary_relations => 1), scope => {tenant => 7});
     my $explorer = Selecto::API::Explorer->new(base_path => '/orders', id => 'orders', publication => 'pub-1', clock => '2026-11-25T00:00:00Z');

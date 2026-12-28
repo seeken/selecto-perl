@@ -1,0 +1,406 @@
+package Selecto::Domain::V3::Overlay;
+
+use 5.034;
+use strict;
+use warnings;
+no overloading;
+
+use Cpanel::JSON::XS            ();
+use Selecto::Domain::V3::Decode ();
+use Selecto::Domain::V3::JSONSchema ();
+
+# Compose lays overlays over a Domain v3 base, in order, and checks the
+# finished document. What the base says stands; overlays add, shorten, extend
+# growing lists, take away optional/write entries, or change display words.
+
+my $CANONICAL = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1);
+
+sub _places {
+    my (@patterns) = @_;
+    my $whole = join( '|', @patterns );
+    $whole =~ s/\bT\b/(?:source|schemas\/[^\/]+)(?:(?:\/associations\/[^\/]+)+\/to)*/g;
+    $whole =~ s/\bA\b/associations\/[^\/]+(?:\/associations\/[^\/]+)*/g;
+    $whole =~ s/\*/[^\/]+/g;
+    return qr/\A\/(?:$whole)\z/;
+}
+
+# Pre-expand T and A cleanly without word-boundary surprises on /T/ or T/
+sub _compile_places {
+    my (@patterns) = @_;
+    my $T = '(?:source|schemas/[^/]+)(?:(?:/associations/[^/]+)+/to)*';
+    my $A = 'associations/[^/]+(?:/associations/[^/]+)*';
+    my @expanded = map {
+        my $p = $_;
+        $p =~ s/\*/[^\/]+/g;
+        $p =~ s/T/$T/g;
+        $p =~ s/A/$A/g;
+        $p;
+    } @patterns;
+    my $whole = join( '|', @expanded );
+    return qr/\A\/(?:$whole)\z/;
+}
+
+my $ENTRIES = _compile_places(
+    'schemas', 'T/(?:columns|associations)', 'T/A/associations', 'path_aliases',
+    'writes', 'actions', 'capabilities', 'filters', 'functions',
+    'query_library', 'query_library/*', 'ratio_measures', 'retarget/targets',
+    'events', 'published_views',
+);
+
+my $OPTIONAL = _compile_places(
+    'schemas', 'T/(?:associations|lookup)', 'T/A/associations', 'path_aliases',
+    'writes', 'actions', 'capabilities', 'filters', 'functions',
+    'query_library', 'ratio_measures', 'events', 'published_views', 'imports',
+);
+
+my $OPEN = _compile_places(
+    'source', 'T/A/to', 'T/rules', 'T/rules/(?:definitions|normalizers|bindings)',
+    'actions/*/inputs', 'actions/*/inputs/*', 'retarget', 'pagination', 'extensions',
+);
+
+my $WORDS = _compile_places(
+    'label', 'description', 'synonyms', 'domain_version', 'default_selected',
+    'json_schemas', 'annotations',
+    'T/(?:label|description|synonyms|field_order|label_field)',
+    'T/columns/*/(?:label|description|synonyms|format|text_case|choices|value_order|link|default_aggregate|default_grouping|picker_hidden)',
+    'T/A/(?:label|description|synonyms)',
+    'actions/*/(?:label|description|form)',
+    'actions/*/inputs/*/(?:label|description|placeholder|control)',
+    '(?:capabilities|filters|functions|ratio_measures)/*/(?:label|description)',
+    '(?:filters|ratio_measures)/*/synonyms',
+    'query_library/(?:segments|projections|orderings|views)/*/(?:label|description|synonyms)',
+    'query_library/segment_picker_groups',
+    'retarget/default_target', 'retarget/targets/*/(?:label|default_selected)',
+    'pagination/default_limit',
+);
+
+my $GROWS    = _compile_places( 'required_filters', 'T/A/where', 'hidden_paths', 'database_extensions' );
+my $PERMITS  = _compile_places( 'T/(?:columns|associations)/*/write', 'writes/update/may_leave', 'actions/*/may_leave' );
+my $SHORTENS = _compile_places( 'T/columns/*/(?:aggregate_functions|comparators)', 'filters/*/comparators', 'functions/*/allowed_in' );
+my $LIFTS    = _compile_places(
+    'tenants', 'writes/update/may_leave', 'writes/*/(?:bulk|expected_cardinality)',
+    'T/columns/*/computed',
+    'actions/*/(?:insert|update|upsert|may_leave|targets|cases|collection_patches|groups)',
+    'functions/*/(?:args|overloads)',
+);
+my $LIFTS_BELOW = _compile_places( 'T/A/(?:left_out|identity)' );
+my $OF_WRITE    = _compile_places( 'T/A/(?:left_out|min_items|max_items|max_changes|identity)' );
+
+sub _escape { return Selecto::Domain::V3::Decode::escape_pointer( $_[0] ) }
+sub _obj    { return ref( $_[0] ) eq 'HASH'  ? $_[0] : undef }
+sub _arr    { return ref( $_[0] ) eq 'ARRAY' ? $_[0] : undef }
+sub _equal  { return Selecto::Domain::V3::JSONSchema::_equal( $_[0], $_[1] ) }
+
+sub _list {
+    my ($v) = @_;
+    return [] unless defined $v;
+    return ["$v"] if !ref($v) && !Selecto::Domain::V3::Decode::is_number($v);
+    return [ grep { defined($_) && !ref($_) && !Selecto::Domain::V3::Decode::is_number($_) } @$v ]
+      if ref($v) eq 'ARRAY';
+    return [];
+}
+
+sub _holds {
+    my ( $list, $item ) = @_;
+    return 0 unless ref($list) eq 'ARRAY';
+    for my $one (@$list) {
+        return 1 if _equal( $one, $item );
+    }
+    return 0;
+}
+
+sub _brief {
+    my ($value) = @_;
+    my $form = eval { $CANONICAL->encode($value) } // '';
+    return length($form) > 80 ? substr( $form, 0, 80 ) . '...' : $form;
+}
+
+sub _lay {
+    my ( $base, $overlay, $at ) = @_;
+    my %result = ref($base) eq 'HASH' ? %$base : ();
+    for my $key ( sort keys %$overlay ) {
+        my $val      = $overlay->{$key};
+        my $next_at  = $at . '/' . _escape($key);
+        if ( $next_at =~ $GROWS && ref($val) eq 'ARRAY' ) {
+            my @whole = ref( $result{$key} ) eq 'ARRAY' ? @{ $result{$key} } : ();
+            for my $item (@$val) {
+                push @whole, $item unless _holds( \@whole, $item );
+            }
+            $result{$key} = \@whole;
+        }
+        elsif ( !defined $val ) {
+            delete $result{$key};
+        }
+        elsif ( ref($val) eq 'HASH' ) {
+            $result{$key} = _lay( _obj( $result{$key} ) // {}, $val, $next_at );
+        }
+        else {
+            $result{$key} = $val;
+        }
+    }
+    return \%result;
+}
+
+sub _filters_growing {
+    my ( $found, $associations, $at ) = @_;
+    return unless ref($associations) eq 'HASH';
+    for my $name ( sort keys %$associations ) {
+        my $a = _obj( $associations->{$name} ) or next;
+        my $a_at = $at . '/associations/' . _escape($name);
+        $found->{ $a_at . '/where' } = _arr( $a->{where} ) // [];
+        _filters_growing( $found, $a->{associations}, $a_at );
+        my $to = _obj( $a->{to} );
+        _filters_growing( $found, $to->{associations}, $a_at . '/to' ) if $to;
+    }
+}
+
+sub _growing {
+    my ($doc) = @_;
+    my %found;
+    for my $key (qw(required_filters hidden_paths database_extensions)) {
+        $found{"/$key"} = _arr( $doc->{$key} ) // [];
+    }
+    my $src = _obj( $doc->{source} );
+    _filters_growing( \%found, $src->{associations}, '/source' ) if $src;
+    my $schemas = _obj( $doc->{schemas} );
+    if ($schemas) {
+        for my $id ( sort keys %$schemas ) {
+            my $tbl = _obj( $schemas->{$id} ) or next;
+            _filters_growing( \%found, $tbl->{associations}, '/schemas/' . _escape($id) );
+        }
+    }
+    return \%found;
+}
+
+sub _gather {
+    my ( $lists, $doc ) = @_;
+    my $g = _growing($doc);
+    for my $at ( keys %$g ) {
+        $lists->{$at} //= [];
+        for my $item ( @{ $g->{$at} } ) {
+            push @{ $lists->{$at} }, $item unless _holds( $lists->{$at}, $item );
+        }
+    }
+}
+
+# Returns ($composed_doc, \@findings). On failure $composed_doc is undef.
+sub compose {
+    my ( $class, $base, @overlays ) = @_;
+    @overlays = @{ $overlays[0] } if @overlays == 1 && ref( $overlays[0] ) eq 'ARRAY';
+
+    require Selecto::Domain::V3::Check;
+    my $before = Selecto::Domain::V3::Decode->copy($base);
+    my $result = Selecto::Domain::V3::Decode->copy($before);
+    my %lists;
+    _gather( \%lists, $before );
+
+    for my $ov (@overlays) {
+        my $copy = Selecto::Domain::V3::Decode->copy($ov);
+        $result = _lay( $result, $copy, '' );
+        _gather( \%lists, $result );
+    }
+
+    my @findings;
+    my $add = sub {
+        my ( $code, $ptr, $msg ) = @_;
+        push @findings, { code => $code, pointer => $ptr, message => $msg };
+    };
+
+    _stands( $before, $result, '', $add );
+
+    my $final_growing = _growing($result);
+    for my $at ( sort keys %$final_growing ) {
+        my $items = $final_growing->{$at};
+        for my $item ( @{ $lists{$at} // [] } ) {
+            if ( !_holds( $items, $item ) ) {
+                $add->( 'overlay_changes_base', $at, 'the base or an earlier overlay has ' . _brief($item) . ' here' );
+            }
+        }
+    }
+
+    _unguarded( $before, $result, $add );
+
+    if (@findings) {
+        return ( undef, Selecto::Domain::V3::Check::_tidy( \@findings ) );
+    }
+
+    my $check_findings = Selecto::Domain::V3::Check->check_raw($result);
+    if (@$check_findings) {
+        return ( undef, $check_findings );
+    }
+    return ( $result, [] );
+}
+
+sub _stands {
+    my ( $base, $result, $place, $add ) = @_;
+    my $named = $place =~ $ENTRIES ? 1 : 0;
+
+    for my $key ( sort keys %$base ) {
+        my $at     = $place . '/' . _escape($key);
+        my $before = $base->{$key};
+        my $there  = exists $result->{$key};
+        my $after  = $there ? $result->{$key} : undef;
+        my $one    = _obj($before);
+        my $other  = _obj($after);
+
+        if ( $key eq 'label_field' && defined( $base->{lookup} ) && defined( $result->{lookup} ) && !_equal( $before, $after ) ) {
+            $add->( 'overlay_changes_base', $at, 'the lookup of the base shows this column' );
+        }
+        elsif ( $at =~ $WORDS ) {
+            # allowed to change
+        }
+        elsif ( $at =~ $GROWS ) {
+            if ( !ref($before) || ref($before) ne 'ARRAY' ) {
+                $add->( 'overlay_changes_base', $at, 'the base says ' . _brief($before) . ' here' );
+            }
+        }
+        elsif ( !$there && ( $named || $at =~ $OPTIONAL || $at =~ $PERMITS ) ) {
+            # allowed to remove
+        }
+        elsif ( !$there && $at =~ $OF_WRITE && defined( $base->{write} ) && !defined( $result->{write} ) ) {
+            # write removed, so its write-only bounds may go
+        }
+        elsif (
+               !$there
+            && $key eq 'left_out'
+            && $at =~ $OF_WRITE
+            && defined($before)
+            && !ref($before)
+            && $before eq 'delete'
+            && !grep { $_ eq 'delete' } @{ _list( $result->{write} ) }
+          )
+        {
+            # delete went from write, so left_out: delete may go
+        }
+        elsif ( $at eq '/retarget/targets' && $one && keys(%$one) > 0 && $other && keys(%$other) == 0 ) {
+            $add->( 'overlay_changes_base', $at, 'the last target limits where a query may start, and does not go' );
+        }
+        elsif ( !$there ) {
+            $add->( 'overlay_changes_base', $at, 'the base says this, and an overlay does not take it away' );
+        }
+        elsif ( $at =~ $PERMITS || $at =~ $SHORTENS ) {
+            if ( ref($before) ne 'ARRAY' || ref($after) ne 'ARRAY' ) {
+                $add->( 'overlay_changes_base', $at, 'the base says ' . _brief($before) . ' here' );
+            }
+            else {
+                for my $item (@$after) {
+                    my $is_fill_from_update =
+                      defined($item) && !ref($item) && $item eq 'fill' && $key eq 'write' && _holds( $before, 'update' );
+                    if ( !_holds( $before, $item ) && !$is_fill_from_update ) {
+                        $add->( 'overlay_changes_base', $at, "the base does not list $item" );
+                    }
+                }
+            }
+        }
+        elsif ( $one && $other && ( $named || $at =~ $ENTRIES || $at =~ $OPEN ) ) {
+            _stands( $one, $other, $at, $add );
+        }
+        elsif ( !_equal( $before, $after ) ) {
+            $add->( 'overlay_changes_base', $at, 'the base says ' . _brief($before) . ', and an overlay does not change it' );
+        }
+    }
+
+    for my $key ( sort keys %$result ) {
+        next if exists $base->{$key};
+        my $at = $place . '/' . _escape($key);
+        if ( $at =~ $LIFTS || ( $at =~ $LIFTS_BELOW && defined( $base->{write} ) ) ) {
+            $add->( 'overlay_changes_base', $at, 'the base leaves this out, and to add it would permit more than the base does' );
+        }
+    }
+}
+
+sub _unguarded {
+    my ( $base, $result, $add ) = @_;
+    my $after  = Selecto::Domain::V3::Check->_new_state($result);
+    my $before = Selecto::Domain::V3::Check->_new_state($base);
+    $after->_read();
+    $before->_read();
+
+    # An unfinished base may leave out what shows that an association checks a key.
+    for my $id ( keys %{ $after->{tables} } ) {
+        my $tbl   = $after->{tables}{$id};
+        my %whole = ref( $before->{tables}{$id} ) eq 'HASH' ? %{ $before->{tables}{$id} } : ();
+        for my $k (qw(rows primary_key query values entries)) {
+            $whole{$k} = $tbl->{$k} if !defined( $whole{$k} ) && defined( $tbl->{$k} );
+        }
+        $before->{tables}{$id} = \%whole;
+    }
+
+    my %kept = map { $_->{says} => 1 } @{ _checked_keys($after) };
+    for my $one ( @{ _checked_keys($before) } ) {
+        next if $kept{ $one->{says} } || $one->{name} eq '';
+        my $holder_assocs = _obj( $after->{tables}{ $one->{holder} }{associations} );
+        next if $holder_assocs && defined( $holder_assocs->{ $one->{name} } );
+        if ( grep { _set_by( $after, $one->{table}, $_ ) } @{ $one->{columns} } ) {
+            my $ptr = Selecto::Domain::V3::Check::_table_pointer( $one->{holder} ) . '/associations/' . _escape( $one->{name} );
+            $add->(
+                'overlay_changes_base',
+                $ptr,
+                'a write checks ' . join( ', ', @{ $one->{columns} } ) . ' by this association; take the columns away as well, or keep the check with refers_to'
+            );
+        }
+    }
+}
+
+sub _set_by {
+    my ( $d, $table, $name ) = @_;
+    my $cols = _obj( $d->{tables}{$table}{columns} ) or return 0;
+    my $col  = _obj( $cols->{$name} )                or return 0;
+    return 1 if defined( $col->{write} ) || defined( $col->{value_from} ) || defined( $col->{default} );
+    return 0 unless $table eq 'source';
+    my $actions = _obj( $d->{raw}{actions} ) or return 0;
+    for my $action ( values %$actions ) {
+        next unless ref($action) eq 'HASH';
+        my @parts = ( $action, @{ _arr( $action->{cases} ) // [] } );
+        for my $part (@parts) {
+            next unless ref($part) eq 'HASH';
+            for my $kind (qw(insert update upsert)) {
+                my $set = _obj( $part->{$kind} ) or next;
+                return 1 if exists $set->{$name};
+            }
+        }
+    }
+    return 0;
+}
+
+sub _checked_keys {
+    my ($d) = @_;
+    my @found;
+    my $add_key = sub {
+        my ( $table, $target, $holder, $name, $on ) = @_;
+        return unless ref($on) eq 'HASH' && keys(%$on) > 0;
+        my @vals = sort map { defined($_) && !ref($_) ? "$_" : '' } values %$on;
+        my $rk   = $d->_row_key($target);
+        return unless @vals == @$rk && join( "\0", @vals ) eq join( "\0", @$rk );
+        my $says = $CANONICAL->encode( [ $table, $target, $on ] );
+        push @found, {
+            table   => $table,
+            says    => $says,
+            holder  => $holder,
+            name    => $name,
+            columns => [ sort keys %$on ],
+        };
+    };
+
+    for my $id ( @{ $d->_ids() } ) {
+        for my $g ( @{ $d->_guards($id) } ) {
+            my $a       = $g->{association};
+            my $to      = Selecto::Domain::V3::Check::_text( $a->{to} );
+            my $through = _obj( $a->{through} );
+            $add_key->( $id, $to, $id, $g->{name}, _obj( $a->{on} ) );
+            $add_key->( Selecto::Domain::V3::Check::_text( $through->{schema} ), $to, $id, $g->{name}, _obj( $through->{to} ) )
+              if $through;
+        }
+        my $cols = _obj( $d->{tables}{$id}{columns} ) // {};
+        for my $name ( sort keys %$cols ) {
+            my $col = _obj( $cols->{$name} ) or next;
+            my ($target) = Selecto::Domain::V3::Check::_referred( $col->{refers_to} );
+            next unless length($target);
+            my $rk = $d->_row_key($target);
+            $add_key->( $id, $target, $id, '', { $name => $rk->[0] } ) if @$rk == 1;
+        }
+    }
+    return \@found;
+}
+
+1;

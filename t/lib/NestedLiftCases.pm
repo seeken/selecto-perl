@@ -56,11 +56,12 @@ sub _relation {
     my $tenant_field = delete $columns{tenant_field};
     return {
         source_table => $table,
-        ( $tenant_field ? ( tenant_field => $tenant_field ) : () ),
-        primary_key  => 'id',
-        fields       => [ sort keys %columns ],
-        columns      => { map { ( $_ => ref( $columns{$_} ) ? $columns{$_} : { type => $columns{$_} } ) } keys %columns },
-        associations => {},
+        rows => ($tenant_field ? { tenant => $tenant_field } : 'shared'),
+        primary_key => 'id',
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => ref( $columns{$_} ) ? $columns{$_} : { type => $columns{$_} } ) } keys %columns,
+        },
     };
 }
 
@@ -69,33 +70,61 @@ my %ITEM_TYPES = (
     ratio => 'float', doc => 'json', token => 'uuid', flag => 'boolean', qty => 'integer',
     amount => 'decimal', num_text => 'string', kind => 'string', code => 'string',
 );
-my $HIDDEN = { type => 'utc_datetime', internal => $T };
+my $HIDDEN = { type => 'utc_datetime', hidden => $T };
 
-# The child domain. %o: rule => field that gets a reading rule, stamp => 1
-# for host-bound created_at/modified_at stamps, marks => 1 for a grandchild
-# collection, root => 1 for the scalar form (order_id insertable).
+sub _stamp_cols {
+    my ($enabled) = @_;
+    return (
+        stamped_at => { %$HIDDEN, ( $enabled ? ( value_from => { clock => 'now', on => ['insert'] } ) : () ) },
+        touched_at => { %$HIDDEN, ( $enabled ? ( value_from => { clock => 'now', on => [ 'insert', 'update' ] } ) : () ) },
+    );
+}
+
+sub _marks_schema {
+    return _relation( 'lf_marks', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
+        item_id => 'integer', at_utc => { type => 'utc_datetime', write => ['insert'] } );
+}
+
+sub _items_schema {
+    my (%o) = @_;
+    my %cols = (
+        id        => 'integer',
+        tenant_id => 'string',
+        order_id  => $o{root} ? { type => 'integer', write => ['insert'] } : 'integer',
+        ( map { ( $_ => { type => $ITEM_TYPES{$_}, write => [ 'insert', ( $o{updatable} ? 'update' : () ) ] } ) } keys %ITEM_TYPES ),
+        _stamp_cols( $o{stamp} ),
+    );
+    my $rel = _relation( 'lf_items', tenant_field => 'tenant_id', %cols );
+    $rel->{rules} = _reads( [ $o{rule} ], { op => 'presence.required' } ) if $o{rule};
+    $rel->{rules} = _trimmed( $o{trim} ) if $o{trim};
+    if ( $o{marks} ) {
+        $rel->{associations} = {
+            marks => {
+                to          => 'marks',
+                on          => { id => 'item_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $T,
+                write       => ['insert'],
+                max_items   => 5,
+            },
+        };
+    }
+    return $rel;
+}
+
+# The child domain in scalar form (order_id insertable).
 sub items_domain {
     my (%o) = @_;
-    my %fields = map { ( $_ => { insertable => $T } ) } keys %ITEM_TYPES;
-    $fields{order_id} = { insertable => $T } if $o{root};
-    my %writes = (
-        operations => { insert => { enabled => $T } },
-        fields     => \%fields,
-        scope      => $SCOPE,
-        ( $o{stamp} ? ( host_bound_fields => {
-            stamped_at => { mode => 'created_at' }, touched_at => { mode => 'modified_at' } } ) : () ),
-        ( $o{marks} ? ( relationships => { marks => {
-            writable => $T, cardinality => 'many', ownership => 'owned', allowed_ops => ['insert'],
-            child_key => 'item_id', max_items => 5, domain => marks_domain(%o) } } ) : () ),
-    );
+    my $src = _items_schema(%o);
     return {
-        schema_version => 1, domain_version => '1.0.0',
-        name   => $o{root} ? 'Lift items (scalar)' : 'Lift items',
-        source => _relation( 'lf_items', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
-            order_id => 'integer', %ITEM_TYPES, stamped_at => $HIDDEN, touched_at => $HIDDEN ),
-        schemas => {}, joins => {}, writes => \%writes,
-        ( $o{rule} ? ( rules => _reads( [ $o{rule} ], { op => 'presence.required' } ) ) : () ),
-        ( $o{trim} ? ( rules => _trimmed( $o{trim} ) ) : () ),
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => $o{root} ? 'Lift_items_scalar' : 'Lift_items',
+        label          => $o{root} ? 'Lift items (scalar)' : 'Lift items',
+        source         => $src,
+        ( $o{marks} ? ( schemas => { marks => _marks_schema() } ) : () ),
+        writes         => { insert => {}, ( $o{updatable} ? ( update => {} ) : () ) },
     };
 }
 
@@ -117,47 +146,43 @@ sub _reads {
             rule => { id => 'reads', version => 1 } } } };
 }
 
-sub marks_domain {
-    my (%o) = @_;
-    return {
-        schema_version => 1, domain_version => '1.0.0', name => 'Lift marks',
-        source => _relation( 'lf_marks', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
-            item_id => 'integer', at_utc => 'utc_datetime' ),
-        schemas => {}, joins => {},
-        writes => { operations => { insert => { enabled => $T } },
-            fields => { at_utc => { insertable => $T } }, scope => $SCOPE },
-    };
-}
-
 # The root domain. %o: items => child options, stamp => root stamps,
 # rule => 1 for a reading rule on the root, count => 1 for a root rule that
 # reads the items collection.
 sub orders_domain {
     my (%o) = @_;
-    my $raw = {
-        schema_version => 1, domain_version => '1.0.0', name => 'Lift orders',
-        source => _relation( 'lf_orders', tenant_field => 'tenant_id', id => 'integer', tenant_id => 'string',
-            reference => 'string', due_at => 'utc_datetime',
-            stamped_at => $HIDDEN, touched_at => $HIDDEN ),
-        schemas => {}, joins => {},
-        writes => {
-            operations => { insert => { enabled => $T } },
-            fields => {
-                reference => { insertable => $T },
-                due_at => { insertable => $T },
-            },
-            scope => $SCOPE,
-            ( $o{stamp} ? ( host_bound_fields => {
-                stamped_at => { mode => 'created_at' }, touched_at => { mode => 'modified_at' } } ) : () ),
-            relationships => { items => {
-                writable => $T, cardinality => 'many', ownership => 'owned',
-                allowed_ops => ['insert'], child_key => 'order_id', max_items => 5,
-                domain => items_domain( %{ $o{items} // {} } ) } },
+    my $item_opts = $o{items} // {};
+    my $source = _relation( 'lf_orders', tenant_field => 'tenant_id',
+        id        => 'integer',
+        tenant_id => 'string',
+        reference => { type => 'string', write => ['insert'] },
+        due_at    => { type => 'utc_datetime', write => ['insert'] },
+        _stamp_cols( $o{stamp} ),
+    );
+    $source->{associations} = {
+        items => {
+            to          => 'items',
+            on          => { id => 'order_id' },
+            join        => 'left',
+            cardinality => 'many',
+            owned       => $T,
+            write       => [ 'insert', ( $item_opts->{updatable} ? 'update' : () ) ],
+            max_items   => 5,
         },
     };
-    $raw->{rules} = _reads( ['items'], { op => 'collection.count', max => 5 } ) if $o{count};
-    $raw->{rules} = _reads( ['reference'], { op => 'presence.required' } ) if $o{rule};
-    return $raw;
+    $source->{rules} = _reads( ['items'], { op => 'collection.count', max => 5 } ) if $o{count};
+    $source->{rules} = _reads( ['reference'], { op => 'presence.required' } ) if $o{rule};
+    my %schemas = ( items => _items_schema(%$item_opts) );
+    $schemas{marks} = _marks_schema() if $item_opts->{marks};
+    return {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'Lift_orders',
+        label          => 'Lift orders',
+        source         => $source,
+        schemas        => \%schemas,
+        writes         => { insert => {} },
+    };
 }
 
 sub _case {
@@ -355,9 +380,8 @@ sub run {
 
     # A rule that applies only to update does not read an inserted row.
     _case "$kind: a child rule for update only leaves inserted rows lifted" => sub {
-        my $doc = orders_domain( items => { rule => 'at_utc' } );
-        $doc->{writes}{relationships}{items}{domain}{rules}{bindings}{reads}{operations} = ['update'];
-        $doc->{writes}{relationships}{items}{domain}{writes}{operations}{update} = { enabled => $T };
+        my $doc = orders_domain( items => { rule => 'at_utc', updatable => 1 } );
+        $doc->{schemas}{items}{rules}{bindings}{reads}{operations} = ['update'];
         my $error = $nested->( $doc, { reference => 'r',
             items => [ { position => 1, at_utc => $UTC, flag => 'TRUE', doc => '{"a": 1}' } ] } );
         ok( !$error, 'accepted' ) or diag _show($error);
@@ -371,17 +395,16 @@ sub run {
     _case "$kind: a lone surrogate beside an update-only rule gets the scalar answer" => sub {
         my $update_only = sub {
             my ($doc) = @_;
-            my $items = $doc->{writes}{relationships} ? $doc->{writes}{relationships}{items}{domain} : $doc;
+            my $items = $doc->{schemas} && $doc->{schemas}{items} ? $doc->{schemas}{items} : $doc->{source};
             $items->{rules}{bindings}{reads}{operations} = ['update'];
-            $items->{writes}{operations}{update} = { enabled => $T };
             return $doc;
         };
         my $surrogate = "\x{D800}";
-        my $scalar = _error( sub { $handler->write( $engine->( $update_only->( items_domain( root => 1, rule => 'position' ) ) ),
+        my $scalar = _error( sub { $handler->write( $engine->( $update_only->( items_domain( root => 1, rule => 'position', updatable => 1 ) ) ),
             { operation => 'insert', assignments => { order_id => 1, position => 1, code => $surrogate } } ) } );
         my $scalar_rows = $count->();
         $clear->();
-        my $error = $nested->( $update_only->( orders_domain( items => { rule => 'position' } ) ),
+        my $error = $nested->( $update_only->( orders_domain( items => { rule => 'position', updatable => 1 } ) ),
             { reference => 'r', items => [ { position => 1, code => $surrogate } ] } );
         is( $error && $error->code, $scalar && $scalar->code, 'the same code' ) or diag _show($error), ' / ', _show($scalar);
         is( $error && $error->details->{sqlstate}, $scalar && $scalar->details->{sqlstate}, 'the same SQLSTATE' );

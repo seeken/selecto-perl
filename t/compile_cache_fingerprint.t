@@ -8,21 +8,47 @@ use DBI;
 
 my $adapter=Selecto->adapter(sqlite=>dbh=>DBI->connect('dbi:SQLite:dbname=:memory:','',''));
 sub declaration {
-    return (name=>'fp',table=>'items',fields=>{id=>'integer',tenant=>'integer',label=>'string'},
-        tenant_field=>'tenant',associations=>{related=>{table=>'related',fields=>{id=>'integer',label=>'string'},owner_key=>'id',related_key=>'id'}});
+    return (
+        name         => 'fp',
+        table        => 'items',
+        rows         => { tenant => 'tenant' },
+        fields       => { id => 'integer', tenant => 'integer', label => 'string' },
+        associations => {
+            related => {
+                table       => 'related',
+                rows        => 'shared',
+                fields      => { id => 'integer', label => 'string' },
+                owner_key   => 'id',
+                related_key => 'id',
+            },
+        },
+    );
 }
-# A join table says whether it has a tenant column by an association of its own.
-my %bridge=(bridge=>{table=>'bridge',fields=>{owner=>'integer',related=>'integer'},owner_key=>'id',related_key=>'owner'});
-my $base=Selecto::Domain->new(declaration());
+my $base = Selecto::Domain->new(declaration());
 for my $change (
-    [table=>'other'], [fields=>{id=>'integer',tenant=>'integer',label=>'integer'}],
-    [tenant_field=>'id'], [primary_key=>'label'],
-    [required_predicate=>Selecto::Expression->eq('id',1)],
-    [associations=>{related=>{table=>'other_related',fields=>{id=>'integer'},owner_key=>'id',related_key=>'id'}}],
-    [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'label',related_key=>'id'}}],
-    [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'id',related_key=>'id',join_type=>'inner'}}],
-    [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'id',related_key=>'id',where=>{id=>2}}}],
-    [associations=>{related=>{table=>'related',fields=>{id=>'integer'},owner_key=>'id',related_key=>'id',through=>{table=>'bridge',owner_key=>'owner',related_key=>'related'}},%bridge}],
+    [ table => 'other' ],
+    [ fields => { id => 'integer', tenant => 'integer', label => 'integer' } ],
+    [ rows => { tenant => 'id' } ],
+    [ primary_key => 'label' ],
+    [ required_predicate => Selecto::Expression->eq('id', 1) ],
+    [ associations => { related => { table => 'other_related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'id', related_key => 'id' } } ],
+    [ associations => { related => { table => 'related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'label', related_key => 'id' } } ],
+    [ associations => { related => { table => 'related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'id', related_key => 'id', join => 'inner' } } ],
+    [ associations => { related => { table => 'related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'id', related_key => 'id', where => [ [ 'eq', 'id', 2 ] ] } } ],
+    [
+        schemas => {
+            bridge  => { source_table => 'bridge', rows => 'shared', primary_key => 'owner', columns => { owner => { type => 'integer' }, related => { type => 'integer' } } },
+            related => { source_table => 'related', rows => 'shared', primary_key => 'id', columns => { id => { type => 'integer' }, label => { type => 'string' } } },
+        },
+        associations => {
+            related => {
+                to          => 'related',
+                cardinality => 'many',
+                join        => 'left',
+                through     => { schema => 'bridge', from => { id => 'owner' }, to => { related => 'id' } },
+            },
+        },
+    ],
 ) {
     my $d=Selecto::Domain->new(declaration(),@$change);
     isnt($d->fingerprint,$base->fingerprint,"$change->[0] changes generation");
@@ -36,9 +62,25 @@ isnt($a->fingerprint,$b->fingerprint,'required operator is fingerprinted');
 isnt($a->fingerprint,$base->with_required_predicate(Selecto::Expression->eq('id',2))->fingerprint,
     'required literal is fingerprinted conservatively');
 
-my $raw={schema_version=>1,name=>'policy',source=>{source_table=>'items',primary_key=>'id',fields=>[qw(id label)],
-    columns=>{id=>{type=>'integer'},label=>{type=>'string'}},associations=>{}},
-    schemas=>{},joins=>{},required_selected=>['id']};
+my $raw={
+    schema_version => 3,
+    name => 'policy',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id label)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+            },
+        },
+    },
+    required_selected => ['id'],
+};
 my $p1=Selecto::Domain->parse($raw);
 my $p2=Selecto::Domain->parse({%$raw,required_selected=>['label']});
 isnt($p1->fingerprint,$p2->fingerprint,'canonical document includes required policy');

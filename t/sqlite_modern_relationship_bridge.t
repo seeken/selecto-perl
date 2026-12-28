@@ -14,19 +14,40 @@ sub code {
 }
 sub domain {
     my ($table,$fields)=@_;
-    return {name=>$table,source=>{source_table=>$table,primary_key=>'id',fields=>$fields,tenant_field=>'tenant_id',
-        columns=>{map{$_=>{type=>$_ eq 'name'||$_ eq 'tenant_id'?'string':'integer'}}@$fields},associations=>{}},schemas=>{},
-        writes=>{operations=>{map{$_=>{enabled=>JSON::PP::true}}qw(insert update delete)},
-            fields=>{map{$_=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true}}grep{$_ ne 'parent_id'}@$fields},
-            scope=>{tenant=>{required=>JSON::PP::true,field=>'tenant_id',satisfied_by=>['trusted_context']}}}};
+    return {
+        schema_version => 3,
+        name => $table,
+        source => {
+            source_table => $table,
+            primary_key => 'id',
+            field_order => $fields,
+            rows => { tenant => 'tenant_id' },
+            columns => {
+                map {
+                    $_ => {
+                        type => $_ eq 'name' || $_ eq 'tenant_id' ? 'string' : 'integer',
+                        ( $_ eq 'id' ? ( write => ['insert'] ) : $_ eq 'name' ? ( write => ['insert', 'update'] ) : () ),
+                    }
+                } @$fields,
+            },
+        },
+        writes => {
+            insert => { returning => 'all' },
+            update => { returning => 'all' },
+            delete => {},
+        },
+    };
 }
 sub composition {
     my ($mode)=@_;my $parent=domain('parents',[qw(id tenant_id name)]);
     my $child=domain('children',[qw(id tenant_id parent_id name)]);
-    $parent->{writes}{relationships}{children}={cardinality=>'many',ownership=>'composition',domain=>$child,
-        child_key=>'parent_id',identity_fields=>['id'],write=>{modes=>[$mode],
-            create=>JSON::PP::true,update=>JSON::PP::true,delete=>JSON::PP::true,
-            ($mode eq 'full_set' ? (omission=>'delete_missing') : ())}};
+    $parent->{source}{associations}{children}={
+        to => $child->{source}, on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
+        owned => JSON::PP::true,
+        write => $mode eq 'append_only' ? ['insert'] : [qw(insert update delete)],
+        identity => ['id'],
+        ($mode eq 'full_set' ? (left_out => 'delete') : ()),
+    };
     return $parent;
 }
 my $db=DBI->connect('dbi:SQLite:dbname=:memory:','','',{RaiseError=>1,PrintError=>0,AutoCommit=>1});
@@ -52,7 +73,7 @@ is(code(sub{run($delta,Selecto::Write::Operation->new($delta)->insert({name=>'pa
     'ok','modern-only composition delta creates real parent and children');
 is_deeply($db->selectall_arrayref('SELECT id,tenant_id,parent_id,name FROM children ORDER BY id'),
     [[1,'A',1,'first'],[2,'A',1,'second']],'actual generated bindings and host tenant are stored');
-my $string_grant=copy($delta);$string_grant->{writes}{relationships}{children}{write}{create}='1';
+my $string_grant=copy($delta);$string_grant->{source}{associations}{children}{owned}='1';
 my $new_child=compile(Selecto::Write::Operation->new($delta)->update({name=>'bad string grant',children=>{create=>[{name=>'blocked'}]}})->filter(['id',1]))->{command};
 $zero->('authored string is not a native Boolean grant','invalid_domain',sub{engine($string_grant)->execute_graph($new_child)});
 is(code(sub{run($delta,Selecto::Write::Operation->new($delta)->update({name=>'delta',children=>{
@@ -67,7 +88,7 @@ is(code(sub{run($full,Selecto::Write::Operation->new($full)->update({name=>'full
 is_deeply($db->selectall_arrayref('SELECT id,tenant_id,parent_id,name FROM children ORDER BY id'),[[1,'A',1,'kept'],[20,'B',2,'other child']],
     'full-set cleanup removes only omitted rows of the actual returned parent');
 my $empty=compile(Selecto::Write::Operation->new($full)->update({name=>'empty',children=>[]})->filter(['id',1]))->{command};
-my $no_delete=copy($full);$no_delete->{writes}{relationships}{children}{write}{delete}=JSON::PP::false;
+my $no_delete=copy($full);$no_delete->{source}{associations}{children}{write}=[qw(insert update)];delete $no_delete->{source}{associations}{children}{left_out};
 my $denied=engine($no_delete);
 $zero->('compiled graph cannot invent an omitted delete grant','write_operation_not_enabled',sub{$denied->execute_graph($empty)});
 is(code(sub{engine($full)->execute_graph($empty)}),'ok','modern-only empty full_set performs actual cleanup');
@@ -85,32 +106,44 @@ my $forged=Selecto::Write::Graph->new(nodes=>[
         metadata=>{nested_graph=>{mutation_mode=>'delta',semantic_operation=>'update'}}),bindings=>[{field=>'parent_id',from=>'root',key=>'id'}]}]);
 $zero->('forged delta metadata cannot grant update under append_only','write_operation_not_enabled',sub{engine($append)->execute_graph($forged)});
 
-my $link=domain('parents',[qw(id tenant_id name)]);my $membership=domain('memberships',[qw(id tenant_id parent_id target_id)]);
-$membership->{writes}{constraints}{foreign_keys}{target_id}={source=>'input',references=>{relation=>'targets',field=>'id',tenant_field=>JSON::PP::false}};
-$link->{writes}{relationships}{memberships}={cardinality=>'many',ownership=>'join_association',domain=>$membership,
-    child_key=>'parent_id',identity_fields=>['id'],write=>{modes=>['link_delta'],link=>JSON::PP::true,unlink=>JSON::PP::true}};
-is(code(sub{run($link,Selecto::Write::Operation->new($link)->update({name=>'linked',memberships=>{link=>[{id=>101,target_id=>42}]}})->filter(['id',1]))}),
-    'ok','modern-only link grant inserts an actual membership row');
+my $link=domain('parents',[qw(id tenant_id name)]);
+$link->{schemas}{targets}={
+    source_table => 'targets', primary_key => 'id', rows => 'shared',
+    columns => { id => { type => 'integer' }, name => { type => 'string' } },
+};
+$link->{source}{associations}{memberships}={
+    to => {
+        source_table => 'memberships', primary_key => 'id', rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id parent_id target_id)],
+        columns => {
+            id => { type => 'integer', write => ['insert'] },
+            tenant_id => { type => 'string' },
+            parent_id => { type => 'integer' },
+            target_id => { type => 'integer', write => ['insert'], refers_to => 'targets' },
+        },
+    },
+    on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
+    owned => JSON::PP::true, write => ['insert', 'delete'], identity => ['id'],
+};
+is(code(sub{run($link,Selecto::Write::Operation->new($link)->update({name=>'linked',memberships=>{create=>[{id=>101,target_id=>42}]}})->filter(['id',1]))}),
+    'ok','owned membership insert creates an actual membership row');
 is_deeply($db->selectall_arrayref('SELECT * FROM memberships'),[[101,'A',1,42]],'membership relation has exact generated ownership');
 is_deeply($db->selectall_arrayref('SELECT * FROM targets'),[[42,'protected target']],'link does not mutate shared target');
-my $unlink=compile(Selecto::Write::Operation->new($link)->update({name=>'unlinked',memberships=>{unlink=>[{id=>101}]}})->filter(['id',1]))->{command};
-my $no_unlink=copy($link);$no_unlink->{writes}{relationships}{memberships}{write}{unlink}=JSON::PP::false;
-$zero->('compiled unlink cannot invent a host unlink grant','write_operation_not_enabled',sub{engine($no_unlink)->execute_graph($unlink)});
-is(code(sub{engine($link)->execute_graph($unlink)}),'ok','modern-only unlink removes actual membership');
+my $unlink=compile(Selecto::Write::Operation->new($link)->update({name=>'unlinked',memberships=>{delete=>[{id=>101}]}})->filter(['id',1]))->{command};
+my $no_unlink=copy($link);$no_unlink->{source}{associations}{memberships}{write}=['insert'];
+$zero->('compiled delete cannot invent a host delete grant','write_operation_not_enabled',sub{engine($no_unlink)->execute_graph($unlink)});
+is(code(sub{engine($link)->execute_graph($unlink)}),'ok','owned membership delete removes actual membership');
 is_deeply($db->selectall_arrayref('SELECT * FROM memberships'),[],'unlink removes only the membership row');
 is_deeply($db->selectall_arrayref('SELECT * FROM targets'),[[42,'protected target']],'unlink preserves shared target');
 my $before=$db->selectall_arrayref('SELECT * FROM parents ORDER BY id');
-isnt(code(sub{run($link,Selecto::Write::Operation->new($link)->update({name=>'missing target',memberships=>{link=>[{id=>102,target_id=>999}]}})->filter(['id',1]))}),
+isnt(code(sub{run($link,Selecto::Write::Operation->new($link)->update({name=>'missing target',memberships=>{create=>[{id=>102,target_id=>999}]}})->filter(['id',1]))}),
     'ok','link requires an actual target even with physical foreign keys disabled');
 is_deeply($db->selectall_arrayref('SELECT * FROM parents ORDER BY id'),$before,'missing target rolls back real root prefix');
 is_deeply($db->selectall_arrayref('SELECT * FROM memberships'),[],'missing target stores no orphan membership');
-$zero->('shared link policy cannot create a new parent implicitly','write_operation_not_enabled',sub{
-    run($link,Selecto::Write::Operation->new($link)->insert({name=>'bad shared parent',memberships=>{link=>[{id=>103,target_id=>42}]}}))});
-my $mismatch=copy($delta);$mismatch->{writes}{relationships}{children}{table}='targets';
 my $wrong_table=Selecto::Write::Graph->new(nodes=>[
     {id=>'root',command=>Selecto::Write::Command->new(operation=>'update',relation=>'parents',assignments=>{name=>'bad'},predicate=>Selecto::Expression->eq('id',1))},
     {id=>'child',command=>Selecto::Write::Command->new(operation=>'insert',relation=>'targets',assignments=>{id=>99,name=>'bad'}),bindings=>[{field=>'parent_id',from=>'root',key=>'id'}]}]);
-$zero->('relationship table cannot retarget its child domain','write_relation_mismatch',sub{engine($mismatch)->execute_graph($wrong_table)});
+$zero->('graph child cannot retarget an unrelated table','write_relation_mismatch',sub{engine($delta)->execute_graph($wrong_table)});
 is($db->selectrow_array('PRAGMA temp_store'),2,'TEMP stays in memory');
 is_deeply([grep{length($_->[2])}@{$db->selectall_arrayref('PRAGMA database_list')}],[],'main and all schemas are memory only');
 $db->sqlite_trace(undef);$db->sqlite_set_authorizer(undef);$db->sqlite_update_hook(undef);$db->disconnect;

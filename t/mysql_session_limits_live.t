@@ -74,14 +74,38 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
         my $fields = {id => 'integer', manager_id => 'integer', name => 'string'};
         my $rows = TestSelecto::writable_domain(name => 'LimitRows', table => 'selecto_limit_rows', fields => $fields, bulk => 1);
         my $engine = Selecto::Engine->new(adapter => $adapter, domain => $rows);
-        my $ring = Selecto::Domain->new(name => 'Ring', table => 'selecto_limit_ring', fields => $fields);
+        my $ring = Selecto::Domain->new(
+    name => 'Ring',
+    rows => 'shared',
+    table => 'selecto_limit_ring',
+    fields => $fields,
+);
         my $ring_engine = Selecto::Engine->new(adapter => $adapter, domain => $ring);
-        my $chain = Selecto::Domain->new(name => 'Chain', table => 'selecto_limit_rows', fields => $fields);
+        my $chain = Selecto::Domain->new(
+    name => 'Chain',
+    rows => 'shared',
+    table => 'selecto_limit_rows',
+    fields => $fields,
+);
         my $chain_engine = Selecto::Engine->new(adapter => $adapter, domain => $chain);
-        my $orders = Selecto::Domain->new(name => 'LimitOrders', table => 'selecto_limit_orders', fields => {id => 'integer'},
-            associations => {items => {table => 'selecto_limit_items', target_primary_key => 'id',
-                fields => {id => 'integer', order_id => 'integer', label => 'string'},
-                owner_key => 'id', related_key => 'order_id', cardinality => 'many', join_type => 'left'}});
+        my $orders = Selecto::Domain->new(
+    name => 'LimitOrders',
+    rows => 'shared',
+    table => 'selecto_limit_orders',
+    fields => {id => 'integer'},
+    associations => {
+        items => {
+            table => 'selecto_limit_items',
+            target_primary_key => 'id',
+            fields => {id => 'integer', order_id => 'integer', label => 'string'},
+            owner_key => 'id',
+            related_key => 'order_id',
+            cardinality => 'many',
+            join_type => 'left',
+            rows => 'shared',
+        },
+    },
+);
         my $order_engine = Selecto::Engine->new(adapter => $adapter, domain => $orders);
 
         my $read = sub { scalar @{$engine->all($engine->query->select('id'))->{rows}} };
@@ -149,7 +173,12 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
             $dbh->do('DROP TABLE IF EXISTS selecto_limit_deep');
             $dbh->do('CREATE TABLE selecto_limit_deep (id int primary key, manager_id int, name varchar(20)) ENGINE=InnoDB');
             $dbh->do('INSERT INTO selecto_limit_deep VALUES ' . join(',', map { "($_," . ($_ - 1) . ",'a')" } 1 .. 10_500));
-            my $deep = Selecto::Domain->new(name => 'Deep', table => 'selecto_limit_deep', fields => $fields);
+            my $deep = Selecto::Domain->new(
+    name => 'Deep',
+    rows => 'shared',
+    table => 'selecto_limit_deep',
+    fields => $fields,
+);
             my $deep_engine = Selecto::Engine->new(adapter => $adapter, domain => $deep);
             is scalar @{$deep_engine->all(tree_query($deep_engine, $deep, max_depth => 10_400))->{rows}}, 10_400, 'a declared depth past the bound answers in full';
             is failure(sub { $deep_engine->all(tree_query($deep_engine, $deep)) }), 'query_error/result_incomplete/recursion_limit',
@@ -184,10 +213,24 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
         $dbh->do('DROP TABLE IF EXISTS selecto_limit_wide');
         $dbh->do('CREATE TABLE selecto_limit_wide (id int primary key, order_id int, ' . join(', ', map { "$_ longtext" } @wide) . ') ENGINE=InnoDB');
         $dbh->do('INSERT INTO selecto_limit_wide VALUES (1, 1, ' . join(', ', map { "REPEAT('y', $width)" } @wide) . ')');
-        my $wide = Selecto::Domain->new(name => 'WideOrders', table => 'selecto_limit_orders', fields => {id => 'integer'},
-            associations => {items => {table => 'selecto_limit_wide', target_primary_key => 'id',
-                fields => {id => 'integer', order_id => 'integer', map { ($_ => 'string') } @wide},
-                owner_key => 'id', related_key => 'order_id', cardinality => 'many', join_type => 'left'}});
+        my $wide = Selecto::Domain->new(
+    name => 'WideOrders',
+    rows => 'shared',
+    table => 'selecto_limit_orders',
+    fields => {id => 'integer'},
+    associations => {
+        items => {
+            table => 'selecto_limit_wide',
+            target_primary_key => 'id',
+            fields => {id => 'integer', order_id => 'integer', map { ($_ => 'string') } @wide},
+            owner_key => 'id',
+            related_key => 'order_id',
+            cardinality => 'many',
+            join_type => 'left',
+            rows => 'shared',
+        },
+    },
+);
         my $wide_engine = Selecto::Engine->new(adapter => $adapter, domain => $wide);
         like failure(sub { $wide_engine->all($wide_engine->query->select('id', $x->related_collection('items', ['id', @wide])->as('c'))->where($x->eq('id', 1))) }),
             qr{\Aquery_error/result_incomplete/length_limit\z}, 'a collection child past the packet refuses';
@@ -201,9 +244,19 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
             CASE WHEN id = $CHAIN THEN REPEAT('y', $big) END AS b FROM selecto_limit_rows");
         $dbh->do('CREATE VIEW selecto_limit_flood AS SELECT a.id, CAST(CONCAT(\'x\', a.id) AS SIGNED) AS w
             FROM selecto_limit_rows a CROSS JOIN (SELECT id FROM selecto_limit_rows WHERE id <= 50) b');
-        my $noisy = Selecto::Domain->new(name => 'Noisy', table => 'selecto_limit_noisy', fields => {id => 'integer', w => 'integer', b => 'string'});
+        my $noisy = Selecto::Domain->new(
+    name => 'Noisy',
+    rows => 'shared',
+    table => 'selecto_limit_noisy',
+    fields => {id => 'integer', w => 'integer', b => 'string'},
+);
         my $noisy_engine = Selecto::Engine->new(adapter => $adapter, domain => $noisy);
-        my $flood = Selecto::Domain->new(name => 'Flood', table => 'selecto_limit_flood', fields => {id => 'integer', w => 'integer'});
+        my $flood = Selecto::Domain->new(
+    name => 'Flood',
+    rows => 'shared',
+    table => 'selecto_limit_flood',
+    fields => {id => 'integer', w => 'integer'},
+);
         my $flood_engine = Selecto::Engine->new(adapter => $adapter, domain => $flood);
         # MySQL lets only SESSION_VARIABLES_ADMIN set it. A role without that keeps 1024
         # warnings, so a read past them cannot be verified: refused as that, never as cut.
@@ -244,8 +297,12 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
             $dbh->do("CREATE VIEW selecto_limit_quiet AS SELECT id, CAST(CONCAT('x', id) AS SIGNED) AS w FROM selecto_limit_rows WHERE id <= 800");
             $dbh->do("CREATE VIEW selecto_limit_loud AS SELECT id, CAST(CONCAT('x', id) AS SIGNED) AS w FROM selecto_limit_rows");
             my $engine_for = sub {
-                Selecto::Engine->new(adapter => $plain_adapter, domain => Selecto::Domain->new(name => "Plain$_[0]",
-                    table => "selecto_limit_$_[0]", fields => {id => 'integer', w => 'integer'}));
+                Selecto::Engine->new(adapter => $plain_adapter, domain => Selecto::Domain->new(
+    name => "Plain$_[0]",
+    rows => 'shared',
+    table => "selecto_limit_$_[0]",
+    fields => {id => 'integer', w => 'integer'},
+));
             };
             my $rows_engine = Selecto::Engine->new(adapter => $plain_adapter, domain => $rows);
             is scalar @{$rows_engine->all($rows_engine->query->select('id'))->{rows}}, $CHAIN, 'a generated read runs with its pins';

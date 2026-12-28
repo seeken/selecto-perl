@@ -19,27 +19,50 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 $SIG{__WARN__} = sub ($warning) { fail "no warning: $warning"; die $warning };
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     domain_version => '1.0.0',
-    name           => 'Benchmarks',
-    source         => {
+    name => 'Benchmarks',
+    source => {
         source_table => 'runtimes',
-        primary_key  => 'id',
-        fields       => [qw(id name group_name is_pure pattern_flag accent_hex workers p50_us p95_us unsortable_score internal_note)],
-        columns      => {
-            id               => {type => 'integer'},
-            name             => {type => 'string'},
-            group_name       => {type => 'string'},
-            is_pure          => {type => 'boolean'},
-            pattern_flag     => {type => 'string'},
-            accent_hex       => {type => 'string'},
-            workers          => {type => 'integer'},
-            p50_us           => {type => 'float'},
-            p95_us           => {type => 'float'},
-            unsortable_score => {type => 'float'},
-            internal_note    => {type => 'string', internal => 1},
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name group_name is_pure pattern_flag accent_hex workers p50_us p95_us unsortable_score internal_note)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            group_name => {
+                type => 'string',
+            },
+            is_pure => {
+                type => 'boolean',
+            },
+            pattern_flag => {
+                type => 'string',
+            },
+            accent_hex => {
+                type => 'string',
+            },
+            workers => {
+                type => 'integer',
+            },
+            p50_us => {
+                type => 'float',
+            },
+            p95_us => {
+                type => 'float',
+            },
+            unsortable_score => {
+                type => 'float',
+            },
+            internal_note => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
         },
-        associations => {},
     },
 });
 
@@ -335,20 +358,28 @@ subtest 'configurable max_graph_series limit' => sub {
         }
     }
     my $sdomain = Selecto::Domain->parse({
-        schema_version => 1,
+        schema_version => 3,
         domain_version => '1.0.0',
-        name           => 'Scaling',
-        source         => {
+        name => 'Scaling',
+        source => {
             source_table => 'scaling',
-            primary_key  => 'id',
-            fields       => [qw(id workers runtime throughput)],
-            columns      => {
-                id         => {type => 'integer'},
-                workers    => {type => 'integer'},
-                runtime    => {type => 'string'},
-                throughput => {type => 'float'},
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id workers runtime throughput)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                workers => {
+                    type => 'integer',
+                },
+                runtime => {
+                    type => 'string',
+                },
+                throughput => {
+                    type => 'float',
+                },
             },
-            associations => {},
         },
     });
     my $sengine = Selecto::Engine->new(domain => $sdomain, adapter => Selecto->adapter(sqlite => (dbh => $sdbh)));

@@ -26,13 +26,22 @@ sub exercise {
     my %types = (id => 'integer', tenant_id => 'integer', name => 'string',
         amount => 'decimal', active => 'boolean', note => 'string',
         large_integer => 'integer', due_on => 'date', secret => 'string');
-    my $domain = Selecto::Domain->parse({schema_version => 1, domain_version => '1',
-        domain_fingerprint => 'sha256:remote-items-test-v1', name => 'Remote items',
-        source => {source_table => 'remote_items', tenant_field => 'tenant_id',
-            primary_key => 'id', fields => \@fields,
-            columns => {map { $_ => {type => $types{$_}, nullable => $_ eq 'note' ? 1 : 0,
-                ($_ eq 'tenant_id' || $_ eq 'secret' ? (internal => 1) : ())} } @fields},
-            associations => {}}, schemas => {}, joins => {}}, strict => 1);
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Remote_items',
+        label => 'Remote items',
+        source => {
+            source_table => 'remote_items',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            field_order => \@fields,
+            columns => {
+                map { $_ => {type => $types{$_}, nullable => $_ eq 'note' ? JSON::PP::true : JSON::PP::false,
+                ($_ eq 'tenant_id' || $_ eq 'secret' ? (hidden => JSON::PP::true) : ())} } @fields,
+            },
+        },
+    }, strict => 1);
     my $adapter = Selecto->adapter($driver => temporary_relations => 1, dbh => $dbh);
     my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 1});
     my $host = Selecto::API::RemoteQuery->new(base_path => '/api/items',
@@ -83,7 +92,7 @@ sub exercise {
     ($status, $result) = $call->($sorted);
     is $result->{data}{rows}[0][0], 3, 'explicit descending public key is preserved';
     for my $policy (qw(required_selected required_order_by)) {
-        my $document = JSON::PP->new->decode(JSON::PP->new->encode($domain->contract));
+        my $document = Selecto::Domain::V3::Decode->copy($domain->{v3_document});
         $document->{$policy} = $policy eq 'required_selected' ? ['id'] : [['id', 'desc']];
         my $governed = Selecto::Engine->new(domain => Selecto::Domain->parse($document, strict => 1),
             adapter => $adapter, scope => {tenant => 1});

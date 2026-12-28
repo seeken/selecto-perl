@@ -272,6 +272,8 @@ sub _scope_declarations ( $document, $prefix = '$' ) {
         next unless ref($value) eq 'HASH';
         push @paths, "$prefix.$path.tenant_field"
           if exists $value->{tenant_field};
+        push @paths, "$prefix.$path.rows"
+          if ref( $value->{rows} ) eq 'HASH' && keys %{ $value->{rows} };
     }
     my $writes =
       ref( $document->{writes} ) eq 'HASH' ? $document->{writes} : {};

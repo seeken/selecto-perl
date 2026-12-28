@@ -16,10 +16,27 @@ my $E = 'Selecto::Expression';
 
 sub domain {
     my ($type) = @_;
-    return Selecto::Domain->parse({schema_version => 1, name => 'Ranges', schemas => {}, joins => {},
-        source => {source_table => 'selecto_duck_range', primary_key => 'id', fields => [qw(id tenant_id note)],
-            columns => {id => {type => 'integer'}, tenant_id => {type => $type}, note => {type => 'string'}},
-            associations => {}, tenant_field => 'tenant_id'}});
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Ranges',
+        source => {
+            source_table => 'selecto_duck_range',
+            primary_key => 'id',
+            field_order => [qw(id tenant_id note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                tenant_id => {
+                    type => $type,
+                },
+                note => {
+                    type => 'string',
+                },
+            },
+            rows => { tenant => 'tenant_id' },
+        },
+    });
 }
 my $query = Selecto::Query->new->select($E->field('id'))->order_by($E->field('id'));
 my @ranges = (

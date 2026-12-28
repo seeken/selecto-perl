@@ -16,15 +16,53 @@ use TestSelecto;
 # A JSON, map or array column of a child is the value itself in a collection,
 # also on a database that keeps it as text.
 my $E = 'Selecto::Expression';
-my %TYPES = (doc => 'json', docb => 'jsonb', attrs => 'map', obj => 'object', tags => 'array', codes => 'text[]');
+my %TYPES = (
+    doc   => { type => 'json' },
+    docb  => { type => 'json' },
+    attrs => { type => 'json' },
+    obj   => { type => 'json' },
+    tags  => { type => 'array', items => 'string' },
+    codes => { type => 'array', items => 'string' },
+);
 my @FIELDS = sort keys %TYPES;
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Parents', joins => {},
-    source => {source_table => 'sm_parents', primary_key => 'id', fields => ['id'], columns => {id => {type => 'integer'}},
-        associations => {children => {queryable => 'children', owner_key => 'id', related_key => 'parent_id'}}},
-    schemas => {children => {source_table => 'sm_children', primary_key => 'id', fields => ['id', 'parent_id', 'label', @FIELDS],
-        columns => {(map { ($_ => {type => 'integer'}) } qw(id parent_id)), label => {type => 'string'},
-            map { ($_ => {type => $TYPES{$_}}) } @FIELDS},
-        associations => {}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Parents',
+    source => {
+        source_table => 'sm_parents',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id'],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+        },
+        associations => {
+            children => {
+                to => 'children',
+                on => { id => 'parent_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
+        },
+    },
+    schemas => {
+        children => {
+            source_table => 'sm_children',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id', 'parent_id', 'label', @FIELDS],
+            columns => {
+                (map { ($_ => {type => 'integer'}) } qw(id parent_id)),
+                label => {
+                    type => 'string',
+                },
+                map { ($_ => $TYPES{$_}) } @FIELDS,
+            },
+        },
+    },
+});
 
 my @backends = ([sqlite => sub {
     return DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});

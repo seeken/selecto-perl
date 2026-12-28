@@ -15,12 +15,27 @@ use Selecto::Engine ();
 use Selecto::SQLite ();
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:privacy',
-    name => 'Privacy', source => {source_table => 'records', primary_key => 'id',
-        fields => [qw(id label)], columns => {id => {type => 'integer'}, label => {type => 'string'}},
-        associations => {}}, schemas => {}, joins => {},
-    writes => {operations => {insert => {enabled => JSON::PP::true}},
-        fields => {label => {insertable => JSON::PP::true}}},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Privacy',
+    source => {
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id label)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+    },
 });
 my $request = {method => 'POST', path => '/api/v1/selecto/query', body => {debug_sql => 1}, debug_sql => 1};
 my $payload = {columns => ['sql'], rows => [{sql => 'business value'}],
@@ -122,11 +137,26 @@ subtest 'SQLite handler input and generated parameter budgets' => sub {
     eval { $handler->write_command($engine, {operation => 'insert', assignments => {label => '12345'}}) };
     is $@->code, 'invalid_api_write', 'write assignments obey scalar byte limits before write validation';
 
-    my $conditional_domain = Selecto::Domain->parse({schema_version => 1, name => 'Conditional budget',
-        source => {source_table => 'records', primary_key => 'id', fields => [qw(id flag a b)],
-            columns => {map { $_ => {type => 'integer'} } qw(id flag a b)}, associations => {}}, schemas => {}, joins => {},
-        components => {filter_choices => {choice => {label => 'Choice', choices => [{value => 14, label => 'Fourteen'}],
-            conditional => {when_field => 'flag', present_field => 'a', absent_field => 'b'}}}}}, strict => 1);
+    my $conditional_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Conditional_budget',
+        label => 'Conditional budget',
+        source => {
+            source_table => 'records',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id flag a b)],
+            columns => {
+                map { $_ => {type => 'integer'} } qw(id flag a b),
+            },
+        },
+        annotations => {
+            explorer => {
+                components => {filter_choices => {choice => {label => 'Choice', choices => [{value => 14, label => 'Fourteen'}],
+                    conditional => {when_field => 'flag', present_field => 'a', absent_field => 'b'}}}},
+            },
+        },
+    }, strict => 1);
     my $loose_engine = Selecto::Engine->new(domain => $conditional_domain, adapter => Selecto::SQLite->new(dbh => $dbh));
     my $tight_handler = Selecto::API::EngineHandler->new(limits => Selecto::Limits->new(max_parameter_bytes => 3));
     eval { $tight_handler->query($loose_engine, {select => ['id'], limit => 0,

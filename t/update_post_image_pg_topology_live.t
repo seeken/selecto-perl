@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine;
@@ -23,28 +24,55 @@ my $adapter = Selecto->adapter(postgresql => (dbh => $dbh));
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map { ($_ => {type => $columns{$_}}) } keys %columns,
+        },
+    };
 }
 
-my $ops = {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}};
-my $fields = {note => {updatable => 1}};
+my $writes = {
+    update => {
+        bulk => JSON::PP::true,
+        expected_cardinality => 'many',
+    },
+};
 my $source = relation('selecto_topo', id => 'integer', org_key => 'string', name => 'string', note => 'string');
+$source->{columns}{note}{write} = ['update'];
 my %modes = (
     'engine tenant' => sub {
-        (Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'}, domain => Selecto::Domain->parse({schema_version => 1,
-            name => 'Topo', source => {%$source, tenant_field => 'org_key'}, schemas => {}, joins => {},
-            writes => {operations => $ops, fields => $fields}})), {})
+        (Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'}, domain => Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Topo',
+            source => {
+                %$source,
+                rows => { tenant => 'org_key' },
+            },
+            writes => $writes,
+        })), {})
     },
     'writes.scope' => sub {
-        (Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'}, domain => Selecto::Domain->parse({schema_version => 1,
-            name => 'Topo', source => {%$source, tenant_field => 'org_key'}, schemas => {}, joins => {},
-            writes => {operations => $ops, fields => $fields,
-                scope => {tenant => {field => 'org_key', satisfied_by => ['trusted_context']}}}})), {})
+        (Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'}, domain => Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Topo',
+            source => {
+                %$source,
+                rows => { tenant => 'org_key' },
+            },
+            writes => $writes,
+        })), {})
     },
     'host scope' => sub {
-        (Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse({schema_version => 1,
-            name => 'Topo', source => $source, schemas => {}, joins => {}, writes => {operations => $ops, fields => $fields}})),
+        (Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Topo',
+            source => $source,
+            writes => $writes,
+        })),
             {scope_predicate => $x->eq('org_key', 't1')})
     },
 );

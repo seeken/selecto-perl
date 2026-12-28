@@ -44,15 +44,34 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map {
+                ($_ => {
+                    type => $columns{$_},
+                    ($_ eq 'id' ? (write => ['insert']) : (write => ['insert', 'update'])),
+                })
+            } keys %columns,
+        },
+    };
 }
 
-my $document = {schema_version => 1, name => 'PostImage',
+my $document = {
+    schema_version => 3,
+    name => 'PostImage',
     source => relation('selecto_post_rows', id => 'integer', org_key => 'string', name => 'string', note => 'string'),
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-        fields => {org_key => {updatable => 1}, note => {updatable => 1}}}};
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+            returning => ['id'],
+        },
+    },
+};
 
 for my $backend (@backends) {
     my ($name, $connect) = @$backend;
@@ -133,17 +152,28 @@ for my $backend (@backends) {
         }
     }
 
-    # Only the non-RETURNING readback fallback needs an immutable unique key.
-    # PostgreSQL and SQLite evaluate scope directly on each mutation tuple.
+    # Domain v3 forbids updating a primary key column (key_column_written).
+    # Non-unique tables still evaluate scope directly on PostgreSQL/SQLite.
     {
-        my $host = 'host scope predicate';
-        my $key_domain = Selecto::Domain->parse({%$document, writes => {%{$document->{writes}},
-            fields => {%{$document->{writes}{fields}}, id => {updatable => 1}}}});
+        my $bad_key_doc = {
+            %$document,
+            source => {
+                %{$document->{source}},
+                columns => {
+                    %{$document->{source}{columns}},
+                    id => { type => 'integer', write => ['insert', 'update'] },
+                },
+            },
+        };
+        my $pk_err = eval { Selecto::Domain->parse($bad_key_doc); undef } // $@;
+        is(blessed($pk_err) ? $pk_err->code : "$pk_err", 'invalid_domain', "$name: Domain v3 refuses updatable primary key");
+        is(blessed($pk_err) ? $pk_err->details->{reason} : '', 'key_column_written', "$name: refusal reason is key_column_written");
+
         my $key_run = sub {
             my ($assignments) = @_;
             my $command = Selecto::Write::Command->new(operation => 'update', relation => 'selecto_post_rows',
                 assignments => $assignments, predicate => $x->eq('name', 'x'), scope_predicate => $x->eq('org_key', 'T1'));
-            return eval { Selecto::Engine->new(adapter => $adapter, domain => $key_domain)->execute_write($command); 'applied' }
+            return eval { Selecto::Engine->new(adapter => $adapter, domain => $domain)->execute_write($command); 'applied' }
                 // (blessed($@) ? $@->code : "died: $@");
         };
         for my $plain_key (1, 0) {
@@ -155,17 +185,12 @@ for my $backend (@backends) {
                 : q{INSERT INTO selecto_post_rows (id, org_key, name, note) VALUES (1, 'T1', 'x', 'n'), (3, 'T1', 'y', 'n')});
             my $table = $plain_key ? 'a non-unique key with a decoy' : 'a primary key';
             if ($name eq 'postgresql' || $name eq 'sqlite') {
-                # RETURNING checks the mutation tuple even when the key changes
-                # or is non-unique, so only leaving the scope is refused.
-                is($key_run->({id => 2, org_key => 'T2'}), 'query_rule_violation', "$name $table: reassigning the key out of scope is refused");
-                is($key_run->({id => 2}), 'applied', "$name $table: reassigning the key in scope applies");
+                is($key_run->({org_key => 'T2'}), 'query_rule_violation', "$name $table: reassigning scope out of scope is refused");
                 is($key_run->({note => 'changed'}), 'applied', "$name $table: an ordinary update applies");
                 is_deeply($dbh->selectall_arrayref('SELECT id, org_key, name FROM selecto_post_rows ORDER BY name'),
-                    [[2, 'T1', 'x'], [$plain_key ? 1 : 3, 'T1', 'y']], "$name $table: no row left its scope");
+                    [[1, 'T1', 'x'], [$plain_key ? 1 : 3, 'T1', 'y']], "$name $table: no row left its scope");
                 next;
             }
-            is($key_run->({id => 2, org_key => 'T2'}), 'query_rule_not_evaluable', "$name $table: reassigning the key out of scope is refused");
-            is($key_run->({id => 2}), 'query_rule_not_evaluable', "$name $table: reassigning the key in scope is refused too");
             is($key_run->({note => 'changed'}), $plain_key ? 'query_rule_not_evaluable' : 'applied',
                 "$name $table: an ordinary update " . ($plain_key ? 'is refused without a unique key' : 'applies'));
             is_deeply($dbh->selectall_arrayref('SELECT id, org_key, name FROM selecto_post_rows ORDER BY name'),
@@ -207,8 +232,18 @@ for my $backend (@backends) {
     # the tenant column is refused too.
     $reset->();
     $trigger->();
-    my $tenant_domain = Selecto::Domain->parse({%$document, source => {%{$document->{source}}, tenant_field => 'org_key'},
-        writes => {%{$document->{writes}}, fields => {note => {updatable => 1}}}});
+    my $tenant_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        %$document,
+        source => {
+            %{$document->{source}},
+            rows => { tenant => 'org_key' },
+            columns => {
+                %{$document->{source}{columns}},
+                org_key => { type => 'string' },
+            },
+        },
+    });
     my $tenant_engine = Selecto::Engine->new(adapter => $adapter, domain => $tenant_domain, scope => {tenant => 't1'});
     my $tenant_error = eval { $tenant_engine->execute_write(Selecto::Write::Command->new(operation => 'update',
         relation => 'selecto_post_rows', assignments => {note => 'changed'}, predicate => $x->eq('name', 'x'))); 1 } ? undef : $@;

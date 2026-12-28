@@ -20,20 +20,89 @@ $dbh->do('INSERT INTO records VALUES(1,7),(2,7),(3,7),(4,8)');
 $dbh->do(q{INSERT INTO tags VALUES(10,7,'allowed',2),(10,8,'other target tenant',2),(9007199254740993,7,'large',2),(11,7,'disabled target',0),(12,7,'disabled bridge',2),(13,7,'deleted bridge',2),(14,7,'other bridge tenant',2)});
 $dbh->do(q{INSERT INTO record_tags VALUES(1,'9007199254740993',7,1,NULL),(1,'10',7,1,NULL),(1,'11',7,1,NULL),(1,'12',7,0,NULL),(1,'13',7,1,'deleted'),(1,'14',8,1,NULL),(3,'11',7,1,NULL),(4,'10',8,1,NULL)});
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:through-api', name => 'Records',
-    source => {source_table => 'records', primary_key => 'id', tenant_field => 'tenant_id', fields => [qw(id tenant_id)],
-        columns => {id => {type => 'integer'}, tenant_id => {type => 'integer', internal => 1}},
-        associations => {tags => {queryable => 'tags', owner_key => 'id', related_key => 'id', cardinality => 'many',
-            where => {active => 2}, through => {table => 'record_tags', owner_key => 'record_id', related_key => 'tag_id',
-                source_scope_key => 'tenant_id', through_scope_key => 'tenant_id', target_scope_key => 'tenant_id',
-                target_key_cast => 'string', where => {active => 1, deleted_at => undef}}}}},
-    schemas => {tags => {source_table => 'tags', primary_key => 'id', fields => [qw(id tenant_id label active)],
-        columns => {id => {type => 'integer'}, tenant_id => {type => 'integer', internal => 1}, label => {type => 'string'}, active => {type => 'integer'}}, associations => {}},
-        record_tags => {source_table => 'record_tags', primary_key => 'record_id', tenant_field => 'tenant_id',
-            fields => [qw(record_id tag_id tenant_id active deleted_at)], associations => {},
-            columns => {record_id => {type => 'integer'}, tag_id => {type => 'string'}, tenant_id => {type => 'integer', internal => 1},
-                active => {type => 'integer'}, deleted_at => {type => 'string'}}}},
-    joins => {tags => {type => 'left'}},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Records',
+    source => {
+        source_table => 'records',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
+        },
+        associations => {
+            tags => {
+                to => 'tags',
+                join => 'left',
+                cardinality => 'many',
+                where => [ [ 'eq', 'active', 2 ] ],
+                through => {
+                    schema => 'record_tags',
+                    from => { id => 'record_id' },
+                    to => { tag_id => 'id' },
+                    target_key_cast => 'string',
+                    where => [
+                        [ 'eq', 'active', 1 ],
+                        [ 'is_null', 'deleted_at' ],
+                    ],
+                },
+            },
+        },
+    },
+    schemas => {
+        tags => {
+            source_table => 'tags',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            field_order => [qw(id tenant_id label active)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                tenant_id => {
+                    type => 'integer',
+                    hidden => JSON::PP::true,
+                },
+                label => {
+                    type => 'string',
+                },
+                active => {
+                    type => 'integer',
+                },
+            },
+        },
+        record_tags => {
+            source_table => 'record_tags',
+            primary_key => 'record_id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(record_id tag_id tenant_id active deleted_at)],
+            columns => {
+                record_id => {
+                    type => 'integer',
+                },
+                tag_id => {
+                    type => 'string',
+                },
+                tenant_id => {
+                    type => 'integer',
+                    hidden => JSON::PP::true,
+                },
+                active => {
+                    type => 'integer',
+                },
+                deleted_at => {
+                    type => 'string',
+                },
+            },
+        },
+    },
 })->with_required_predicate(Selecto::Expression->eq('tenant_id',7));
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto::PostgreSQL->new(temporary_relations => 1,dbh => $dbh));
 my $handler = Selecto::API::EngineHandler->new;

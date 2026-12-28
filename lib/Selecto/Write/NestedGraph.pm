@@ -415,7 +415,15 @@ sub _validation {
     my $unique = $validation->{unique_fields} // [];
     _fail( 'invalid_graph', 'unique_fields must be a field list', $path )
       unless ref($unique) eq 'ARRAY' && !grep { !_id($_) } @$unique;
-    if (@$unique) {
+    my @unique_groups;
+    push @unique_groups, $unique if @$unique;
+    my $v3_unique = $spec->{unique_by} // ( ref( $spec->{write} ) eq 'HASH' ? $spec->{write}{unique_by} : undef );
+    if ( ref($v3_unique) eq 'ARRAY' ) {
+        for my $grp (@$v3_unique) {
+            push @unique_groups, $grp if ref($grp) eq 'ARRAY' && @$grp;
+        }
+    }
+    for my $grp (@unique_groups) {
         my @complete = grep {
             my $row = $_;
             !grep {
@@ -423,13 +431,13 @@ sub _validation {
                   || !defined( $row->{$_} )
                   || !ref( $row->{$_} )
                   && $row->{$_} eq ''
-            } @$unique
+            } @$grp
         } @rows;
         _test(
             $state,
             {
                 op    => 'collection.unique_by',
-                paths => [ map { [$_] } @$unique ]
+                paths => [ map { [$_] } @$grp ]
             },
             \@complete,
             $path

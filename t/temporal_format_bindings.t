@@ -13,17 +13,42 @@ use Selecto::DateFormat ();
 my @zones = ('UTC', 'America/New_York', 'Asia/Kathmandu', 'Australia/Lord_Howe', 'Etc/GMT+5');
 my @formats = map { $_->{id} } @{Selecto::DateFormat->choices};
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0',
-    domain_fingerprint => 'sha256:synthetic-temporal-bindings', name => 'Temporal bindings',
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Temporal_bindings',
+    label => 'Temporal bindings',
     required_selected => ['id'],
-    source => {source_table => 'selecto_temporal_bindings', primary_key => 'id',
-        fields => [qw(id naive day instant epoch active)], columns => {
-            id => {type => 'integer'}, naive => {type => 'naive_datetime', nullable => JSON::PP::true},
-            day => {type => 'date', nullable => JSON::PP::true},
-            instant => {type => 'utc_datetime', nullable => JSON::PP::true},
-            epoch => {type => 'epoch_datetime', nullable => JSON::PP::true},
-            active => {type => 'boolean', internal => JSON::PP::true}},
-        associations => {}}, schemas => {}, joins => {},
+    source => {
+        source_table => 'selecto_temporal_bindings',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id naive day instant epoch active)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            naive => {
+                type => 'naive_datetime',
+                nullable => JSON::PP::true,
+            },
+            day => {
+                type => 'date',
+                nullable => JSON::PP::true,
+            },
+            instant => {
+                type => 'utc_datetime',
+                nullable => JSON::PP::true,
+            },
+            epoch => {
+                type => 'epoch_datetime',
+                nullable => JSON::PP::true,
+            },
+            active => {
+                type => 'boolean',
+                hidden => JSON::PP::true,
+            },
+        },
+    },
 })->with_required_predicate(Selecto::Expression->eq('active', JSON::PP::true));
 
 sub selection {

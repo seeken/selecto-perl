@@ -547,7 +547,8 @@ sub domain {
       && length($domain)
       && length($domain) <= 128
       && defined($fp)
-      && $fp =~ /\Asha256:[0-9a-f]{64}\z/;
+      && $fp =~ /\A(?:sha256:)?[0-9a-f]{64}\z/;
+    $fp = "sha256:$fp" if $fp =~ /\A[0-9a-f]{64}\z/;
     @{ $s->{record}{attributes} }{qw(selecto.domain selecto.domain.fingerprint)}
       = ( $domain, $fp );
     return $s;

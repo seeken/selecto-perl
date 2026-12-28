@@ -25,11 +25,31 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 $SIG{__WARN__} = sub ($warning) { fail "no warning: $warning"; die $warning };
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', name => 'Bakery',
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Bakery',
     source => {
-        source_table => 'loaves', primary_key => 'id', fields => [qw(id name kind shelf stock)], associations => {},
-        columns => {id => {type => 'integer'}, name => {type => 'string'}, kind => {type => 'string'},
-            shelf => {type => 'string'}, stock => {type => 'integer'}},
+        source_table => 'loaves',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name kind shelf stock)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            kind => {
+                type => 'string',
+            },
+            shelf => {
+                type => 'string',
+            },
+            stock => {
+                type => 'integer',
+            },
+        },
     },
 });
 my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});

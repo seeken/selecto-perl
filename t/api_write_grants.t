@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Selecto ();
 use Selecto::API::EngineHandler ();
 use Selecto::Domain ();
@@ -30,16 +31,41 @@ if (my $url = $ENV{SELECTO_PERL_TEST_POSTGRES_URL}) {
 
 sub domain_for {
     my ($table, $operations) = @_;
+    my %writes;
+    for my $op (sort keys %{$operations // {}}) {
+        my $spec = $operations->{$op};
+        next unless ref($spec) eq 'HASH' && $spec->{enabled};
+        my %entry;
+        $entry{bulk} = JSON::PP::true if $spec->{bulk};
+        $entry{expected_cardinality} = $spec->{expected_cardinality} if exists $spec->{expected_cardinality};
+        $entry{returning} = $spec->{returning} if exists $spec->{returning};
+        $writes{$op} = \%entry;
+    }
     return Selecto::Domain->parse({
-        schema_version => 1, domain_version => '1.0.0',
-        domain_fingerprint => 'sha256:api-write-grants', name => 'Records',
-        source => {source_table => $table, primary_key => 'id', fields => [qw(id name tenant_id)],
-            columns => {id => {type => 'integer'}, name => {type => 'string'}, tenant_id => {type => 'integer'}},
-            associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => $operations,
-            fields => {id => {insertable => 1}, name => {insertable => 1, updatable => 1},
-                tenant_id => {insertable => 1}}},
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'Records',
+        source => {
+            source_table => $table,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name tenant_id)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                tenant_id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+            },
+        },
+        (keys %writes ? (writes => \%writes) : ()),
     });
 }
 

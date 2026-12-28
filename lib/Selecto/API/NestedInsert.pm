@@ -161,9 +161,12 @@ sub _relationship {
     # relationship. Any other readonly value than a JSON boolean is a
     # domain that does not load, so it is not admitted either.
     return undef
-      if exists( $source->{readonly} )
-      && ( Selecto::Domain::readonly_flag( $source->{readonly} )
-        || ref( $source->{readonly} ) ne 'JSON::PP::Boolean' );
+      if ( exists( $source->{readonly} )
+        && ( Selecto::Domain::readonly_flag( $source->{readonly} )
+          || ref( $source->{readonly} ) ne 'JSON::PP::Boolean' ) )
+      || ( defined( $source->{source_kind} )
+        && !ref( $source->{source_kind} )
+        && $source->{source_kind} =~ /\A(?:view|materialized_view)\z/ );
     my %can = (
         create => $allowed{create} && keys(%$cfields) && _enabled( $cwrites, 'insert' ),
         update => $allowed{update} && keys(%$cfields) && _enabled( $cwrites, 'update' ),

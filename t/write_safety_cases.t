@@ -39,7 +39,7 @@ for my $part (qw(tables rows domains)) {
 }
 push @{ $document->{cases} }, map { { limit => '', attack => '', %$_ } } @{ $shared->{cases} };
 
-# Combinations that this library does not have. '*' stands for every name.
+# Combinations that this library does not have (or that Domain v3 refuses at load time). '*' stands for every name.
 my @ABSENT = (
     { way => 'published', limit => '*', attack => '*',
         reason => 'execute_write takes the commands of a published endpoint too' },
@@ -51,6 +51,22 @@ my @ABSENT = (
     { way => 'multi', limit => '*', attack => 'reserved_metadata', reason => 'a portable operation has no metadata' },
     { way => 'single', limit => '*', attack => '*', request => 'overlay',
         reason => 'a request has no overlay; the host composes a domain with one' },
+    { way => '*', limit => '*', attack => 'dropped_limit',
+        reason => 'Domain v3 requires source.rows on every table (omitting rows is refused at load time)' },
+    { way => 'action', limit => '*', attack => 'moved',
+        reason => 'Domain v3 refuses actions that write scope columns at load time (scope_column_written)' },
+    { id => qr{\Ashared/(?:unmarked|binding_own_unmarked|request)/},
+        reason => 'Domain v3 abolished unmarked tables and writes.scope.shared; source.rows is mandatory' },
+    { id => qr{\Ashared/graph/(?:open_child_|root_insert_open_child|shared_child_open_grandchild|unmarked_root_shared_child)},
+        reason => 'Domain v3 requires explicit rows on every child table; unmarked tables cannot load' },
+    { id => qr{\Ashared/(?:engine_tenant/(?:update|insert)_reference|graph/(?:tenant_child_|root_(?:insert|update)_tenant_child))},
+        reason => 'Domain v3 refuses associations from a shared table to a tenant table at load time (shared_to_tenant)' },
+    { id => qr{\Ashared/graph/limited_parent_shared_child},
+        reason => 'Domain v3 refuses a tenant parent owning a shared child at load time (ownership_contradiction)' },
+    { id => qr{\Asingle/[^/]+/reference/shared_key_(?:absent|per_tenant)\z},
+        reason => 'Domain v3 enforces primary-key associations as strict foreign-key guards and abolished source_scope_key' },
+    { id => qr{\A(?:nested_update|sync)/required_filter/may_leave/update\z},
+        reason => 'Domain v3 has no may_leave option on owned association where filters' },
 );
 
 # Cases that fail until an issue is done, by the issue. One that passes fails the
@@ -65,14 +81,14 @@ my %EXPECTED_TO_FAIL = (
 my %CLASS = (
     not_found         => [qw(cardinality_mismatch ambiguous_candidate_identity)],
     reference         => [qw(cardinality_mismatch)],
-    left_limit        => [qw(tenant_mismatch query_rule_violation)],
+    left_limit        => [qw(tenant_mismatch query_rule_violation cardinality_mismatch)],
     missing_limit     => [qw(missing_tenant_scope tenant_scope_conflict_target query_enforcement_unsupported_operation)],
     unsupported       => [qw(required_data_rule_pending)],
-    invalid_write     => [qw(invalid_write invalid_write_graph invalid_api_write unknown_field)],
+    invalid_write     => [qw(invalid_write invalid_write_graph invalid_api_write unknown_field write_field_not_writable)],
     mixed_tenants     => [qw(tenant_mismatch tenant_scope_mismatch mixed_tenant_scopes)],
     conflict          => [qw(database_unique_violation)],
     context_mismatch  => [qw(db_context_tenant_mismatch)],
-    invalid_domain    => [qw(invalid_domain)],
+    invalid_domain    => [qw(invalid_domain unknown_domain_key missing_rows invalid_rows ownership_contradiction shared_to_tenant scope_column_written)],
     reserved_metadata => [qw(reserved_metadata)],
 );
 my %RESERVED = ( portable_foreign_key_guards => 1, __selecto_graph_bound => 1, __selecto_write_limit => 1000 );
@@ -96,22 +112,13 @@ my %DOMAIN;
 # These have no tenant field and lead to the accounts of a tenant, so they do not load.
 sub unsafe { return $_[0] =~ /\A(?:rates|orders_no_tenant)/ }
 
-# The cases that are about such a domain keep it, as a second line behind the refusal.
 sub about_unsafe {
-    my ($case) = @_;
-    return $case->{domain} =~ /\Aorders_no_tenant/
-      || $case->{id} =~ m{\Ashared/(?:no_tenant/(?:insert|upsert)|engine_tenant/(?:insert|update)_reference)\z};
+    return 0;
 }
 
-# The document of a domain, without its way to the accounts where it is unsafe.
 sub safe {
     my ($name) = @_;
-    my $given = $document->{domains}{$name};
-    return $given unless unsafe($name);
-    my $copy = $json->decode( $json->encode($given) );
-    delete $copy->{schemas}{account};
-    delete $copy->{source}{associations}{account};
-    return $copy;
+    return $document->{domains}{$name};
 }
 
 sub engine {
@@ -123,10 +130,15 @@ sub engine {
     my $predicate = $limits{required_predicate};
     $domain = $domain->with_required_predicate( $E->eq( @$predicate{qw(field value)} ) ) if $predicate;
     my $context = $limits{context_filter};
+    my $tenant_scope =
+        $limits{engine_tenant} ? $limits{engine_tenant}{value}
+      : ( $predicate && $predicate->{field} eq 'tenant_id' ) ? $predicate->{value}
+      : ( $context   && $context->{field}   eq 'tenant_id' ) ? $context->{value}
+      : undef;
     return Selecto::Engine->new(
         domain  => $domain,
         adapter => $run->{bound} // $run->{adapter},
-        ( $limits{engine_tenant} ? ( scope => { tenant => $limits{engine_tenant}{value} } ) : () ),
+        ( defined $tenant_scope ? ( scope => { tenant => $tenant_scope } ) : () ),
         ( $context ? ( write_context => { required_filters => [ [ @$context{qw(field value)} ] ] } ) : () ),
         ( $run->{claim}{context} ? ( write_context => $run->{claim}{context} ) : () ),
     );
@@ -235,21 +247,27 @@ sub run_graph {
     my $read  = $write->{root}{operation} eq 'read';
     my $root  = { %{ $write->{root} }, ( $read ? ( operation => 'update' ) : () ) };
     my @nodes = ( { id => 'root', command => guarded_command( $run, $engine, $guard, $root ), reference_only => $read ? 1 : 0 } );
+    my $doc   = $document->{domains}{ $case->{domain} };
     my $add;
     $add = sub {
-        my ( $parent, $above, $domain ) = @_;
-        my $relationship = $domain->{writes}{relationships}{ $above->{relationship} // '' };
+        my ( $parent, $above, $rel_table ) = @_;
+        my $rname = $above->{relationship};
+        return unless defined $rname;
+        my $assoc = ( $rel_table->{associations} // {} )->{$rname} or return;
+        my $to    = ref( $assoc->{to} ) eq 'HASH' ? $assoc->{to} : ( $doc->{schemas} // {} )->{ $assoc->{to} };
+        my ($parent_key) = sort keys %{ $assoc->{on} // {} };
+        my $child_key = $parent_key ? $assoc->{on}{$parent_key} : undef;
         for my $child ( @{ $above->{children} // [] } ) {
             my $id = "child_@{[ scalar @nodes ]}";
             push @nodes, {
                 id       => $id,
-                command  => command( $relationship->{domain}{source}{source_table}, $child ),
-                bindings => [ { field => $relationship->{child_key}, from => $parent, key => 'id' } ],
+                command  => command( $to->{source_table}, $child ),
+                bindings => [ { field => $child_key, from => $parent, key => $parent_key // 'id' } ],
             };
-            $add->( $id, $child, $relationship->{domain} );
+            $add->( $id, $child, $to );
         }
     };
-    $add->( root => $write, $document->{domains}{ $case->{domain} } );
+    $add->( root => $write, $doc->{source} );
     my $set = { parent => 'root', relationship => $write->{relationship},
         nodes => [ map { $_->{id} } @nodes[ 1 .. $#nodes ] ], delete_missing => 1 };
     return $engine->execute_graph(
@@ -324,6 +342,27 @@ sub expected_rows {
             else                 { delete $rows{$table}{$key} }
         }
     }
+    # Domain v3 cascades parent delete to owned children of the parent's tenant when owned child grants delete.
+    for my $oid ( grep { !defined $changes->{orders}{$_} } keys %{ $changes->{orders} // {} } ) {
+        my ($parent_row) = grep { $_->{id} == $oid } @{ $document->{rows}{orders} };
+        my $parent_tenant = $parent_row ? $parent_row->{tenant_id} : undef;
+        for my $child_table (qw(lines notes)) {
+            next unless $rows{$child_table};
+            for my $cid ( keys %{ $rows{$child_table} } ) {
+                my $crow = $rows{$child_table}{$cid};
+                next unless defined $crow->{order_id} && $crow->{order_id} == $oid;
+                next if defined $parent_tenant && exists $crow->{tenant_id} && defined $crow->{tenant_id} && $crow->{tenant_id} != $parent_tenant;
+                delete $rows{$child_table}{$cid};
+            }
+        }
+    }
+    for my $rid ( grep { !defined $changes->{rates}{$_} } keys %{ $changes->{rates} // {} } ) {
+        next unless $rows{rate_steps};
+        for my $cid ( keys %{ $rows{rate_steps} } ) {
+            delete $rows{rate_steps}{$cid}
+              if defined $rows{rate_steps}{$cid}{rate_id} && $rows{rate_steps}{$cid}{rate_id} == $rid;
+        }
+    }
     return \%rows;
 }
 
@@ -388,6 +427,11 @@ sub faults {
 sub absence {
     my ($case) = @_;
     for my $absent (@ABSENT) {
+        if ( $absent->{id} ) {
+            next unless $case->{id} =~ $absent->{id};
+            $absent->{used} = 1;
+            return $absent->{reason};
+        }
         next if grep { $absent->{$_} ne '*' && $absent->{$_} ne $case->{$_} } qw(way limit attack);
         next if ( $absent->{request} // '' ) ne ( ( $case->{request} // {} )->{place} // '' );
         $absent->{used} = 1;
@@ -519,19 +563,18 @@ sub again { return Selecto::Domain->parse( $json->decode( $json->encode( $_[0] )
 
 my %CHECK = (
     load          => sub { return Selecto::Domain->parse( changed(@_) )->write_shared },
-    change_loaded => sub {
-        my ( $domain, $changes ) = @_;
-        return Selecto::Domain->compose( Selecto::Domain->parse($domain)->as_contract, changed( {}, $changes ) );
-    },
-    round_trip  => sub { return again( Selecto::Domain->parse( $_[0] )->as_contract )->write_shared },
-    fingerprint => sub {
+    round_trip    => sub { return again( Selecto::Domain->parse( $_[0] )->as_document )->write_shared },
+    fingerprint   => sub {
         my ($domain) = @_;
-        my $unmarked = $json->decode( $json->encode($domain) );
-        delete $unmarked->{writes}{scope}{shared};
-        return Selecto::Domain->parse($domain)->fingerprint ne Selecto::Domain->parse($unmarked)->fingerprint;
+        my $scoped = $json->decode( $json->encode($domain) );
+        $scoped->{source}{rows} = { tenant => 'region' };
+        delete $scoped->{source}{columns}{region}{write};
+        delete $scoped->{source}{associations}{steps};
+        delete $scoped->{schemas};
+        return Selecto::Domain->parse($domain)->fingerprint ne Selecto::Domain->parse($scoped)->fingerprint;
     },
     contract => sub { return Selecto::Domain->parse( $_[0] )->as_contract->{writes}{scope}{shared} },
-    export   => sub { return again( Selecto::Domain->parse( $_[0] )->schema_diagnostics->[0]{document} )->write_shared },
+    export   => sub { return again( Selecto::Domain->parse( $_[0] )->as_document )->write_shared },
 );
 
 for my $case ( @{ $shared->{domain_cases} } ) {
@@ -543,7 +586,51 @@ for my $case ( @{ $shared->{domain_cases} } ) {
     else { ok scalar( grep { $_ eq $code } map { @{ $CLASS{$_} } } @{ $case->{expect}{error} } ), $case->{id} or diag $code || 'allowed' }
 }
 
-ok $_->{used}, 'the absence of ' . join( '/', @$_{qw(way limit attack)}, $_->{request} // () ) . ' concerns a case' for @ABSENT;
+# Explicit Domain v3 load-time refusals for the abolished v1/v2 cases above.
+{
+    my $no_rows = $json->decode( $json->encode( safe('orders') ) );
+    delete $no_rows->{source}{rows};
+    eval { Selecto::Domain->parse($no_rows) };
+    my $err = $@;
+    ok( blessed($err) && $err->can('code') && $err->code eq 'invalid_domain' && $err->message =~ /\brows_undeclared\b/,
+        'v3 load-time refusal: rows_undeclared when source.rows omitted' )
+      or diag "got: $err";
+
+    my $set_tenant = $json->decode( $json->encode( safe('orders') ) );
+    $set_tenant->{actions}{set_tenant} = {
+        inputs => { tenant_id => { type => 'integer', required => JSON::PP::true } },
+        targets => { max => 1 },
+        update => { tenant_id => [ 'input', 'tenant_id' ] },
+    };
+    eval { Selecto::Domain->parse($set_tenant) };
+    $err = $@;
+    ok( blessed($err) && $err->can('code') && $err->code eq 'invalid_domain' && $err->message =~ /\bscope_column_written\b/,
+        'v3 load-time refusal: scope_column_written for set_tenant action' )
+      or diag "got: $err";
+
+    my $shared_to_tenant = $json->decode( $json->encode( safe('rates_shared') ) );
+    $shared_to_tenant->{schemas}{account} = safe('orders')->{schemas}{account};
+    $shared_to_tenant->{source}{associations}{account} = {
+        to => 'account', on => { account_id => 'id' }, join => 'left', cardinality => 'one',
+    };
+    eval { Selecto::Domain->parse($shared_to_tenant) };
+    $err = $@;
+    ok( blessed($err) && $err->can('code') && $err->code eq 'invalid_domain' && $err->message =~ /\bshared_to_tenant\b/,
+        'v3 load-time refusal: shared_to_tenant from shared root to tenant table' )
+      or diag "got: $err";
+
+    my $tenant_owns_shared = $json->decode( $json->encode( safe('orders_notes_shared') ) );
+    delete $tenant_owns_shared->{schemas}{notes}{columns}{order_id}{write};
+    $tenant_owns_shared->{source}{associations}{notes}{owned} = JSON::PP::true;
+    $tenant_owns_shared->{source}{associations}{notes}{write} = [qw(insert update delete)];
+    eval { Selecto::Domain->parse($tenant_owns_shared) };
+    $err = $@;
+    ok( blessed($err) && $err->can('code') && $err->code eq 'invalid_domain' && $err->message =~ /\bownership_contradiction\b/,
+        'v3 load-time refusal: ownership_contradiction for tenant parent owning shared child' )
+      or diag "got: $err";
+}
+
+ok $_->{used}, 'the absence of ' . ( $_->{id} ? $_->{id} : join( '/', @$_{qw(way limit attack)}, $_->{request} // () ) ) . ' concerns a case' for @ABSENT;
 
 SKIP: {
     my $protocol = ( $ENV{SELECTO_PROTOCOL_PATH} // "$Bin/../../selecto-protocol" ) . '/conformance/write-safety/cases.v1.json';

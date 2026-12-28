@@ -20,24 +20,72 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 
 my ($t, $f) = (JSON::PP::true, JSON::PP::false);
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:column-redacted-test',
-    name => 'Column redaction',
-    source => {source_table => 'items', primary_key => 'id', fields => [qw(id label maker_id secret token shown)],
-        redact_fields => ['secret'],
-        columns => {id => {type => 'integer'}, label => {type => 'string'}, maker_id => {type => 'integer'},
-            secret => {type => 'string'}, token => {type => 'string', redacted => $t},
-            shown => {type => 'string', redacted => $f}},
-        associations => {maker => {queryable => 'makers', owner_key => 'maker_id', related_key => 'id'}}},
-    schemas => {makers => {source_table => 'makers', primary_key => 'id', fields => [qw(id name code)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}, code => {type => 'string', redacted => 1}},
-        associations => {}}},
-    joins => {maker => {type => 'left'}},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Column_redaction',
+    label => 'Column redaction',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id label maker_id secret token shown)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+            },
+            maker_id => {
+                type => 'integer',
+            },
+            secret => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+            token => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+            shown => {
+                type => 'string',
+            },
+        },
+        associations => {
+            maker => {
+                to => 'makers',
+                on => { maker_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+        },
+    },
+    schemas => {
+        makers => {
+            source_table => 'makers',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name code)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+                code => {
+                    type => 'string',
+                    hidden => JSON::PP::true,
+                },
+            },
+        },
+    },
 }, strict => 1);
 
 my %public = (label => 1, shown => 1, secret => 0, token => 0, 'maker.name' => 1, 'maker.code' => 0);
 is $domain->field_is_public($_) ? 1 : 0, $public{$_}, "$_ is " . ($public{$_} ? 'public' : 'withheld')
     for sort keys %public;
-is $domain->field_metadata('token')->{redacted}, 1, 'a redacted column reports redacted metadata';
+is $domain->field_metadata('token')->{hidden}, 1, 'a hidden column reports hidden metadata';
 
 my $api = Selecto::API->new(domain => $domain, base_path => '/items');
 my $handler = Selecto::API::EngineHandler->new;
@@ -67,9 +115,10 @@ for my $field (qw(label shown secret token)) {
 }
 
 my $export = $domain->contract_json;
-ok JSON::PP::is_bool($export->{source}{columns}{token}{redacted}) && $export->{source}{columns}{token}{redacted},
-    'the export keeps redacted: true';
-ok JSON::PP::is_bool($export->{schemas}{makers}{columns}{code}{redacted}), 'a related flag is a JSON boolean';
-ok !$export->{source}{columns}{shown}{redacted}, 'the export keeps redacted: false';
+ok JSON::PP::is_bool($export->{source}{columns}{token}{hidden}) && $export->{source}{columns}{token}{hidden},
+    'the export keeps hidden: true';
+ok JSON::PP::is_bool($export->{schemas}{makers}{columns}{code}{hidden}) && $export->{schemas}{makers}{columns}{code}{hidden},
+    'a related hidden flag is a JSON boolean';
+ok !exists($export->{source}{columns}{shown}{hidden}), 'a public column omits hidden';
 
 done_testing;

@@ -25,9 +25,13 @@ sub refusal {
 sub relation {
     my ($table, %cols) = @_;
     return {
-        source_table => $table, primary_key => 'id', fields => [sort keys %cols],
-        columns => {map { ($_ => (ref $cols{$_} ? $cols{$_} : {type => $cols{$_}})) } keys %cols},
-        associations => {},
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %cols],
+        columns => {
+            map { ($_ => (ref $cols{$_} ? $cols{$_} : {type => $cols{$_}})) } keys %cols,
+        },
     };
 }
 
@@ -40,35 +44,43 @@ require Selecto::PostgreSQL;
 @Capture::PG::ISA = ('Selecto::PostgreSQL');
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'People', domain_version => '1.0.0',
-    domain_fingerprint => 'sha256:hidden-field-test',
+    schema_version => 3,
+    name => 'People',
+    domain_version => '1.0.0',
     source => {
-        %{relation('people', id => 'integer', name => 'string', joined_on => 'date',
-            secret => {type => 'string', internal => 1}, ssn => 'string')},
-        associations => {orders => {queryable => 'order', owner_key => 'id',
-            related_key => 'person_id', cardinality => 'many'}},
+        %{relation('people', id => 'integer', name => {type => 'string', write => ['update']}, joined_on => 'date',
+            secret => {type => 'string', hidden => JSON::PP::true},
+            ssn => {type => 'string', hidden => JSON::PP::true})},
+        associations => {
+            orders => {
+                to => 'order',
+                on => { id => 'person_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
+        },
+        rows => 'shared',
     },
     schemas => {
         order => relation('orders', id => 'integer', person_id => 'integer', total => 'decimal',
-            margin => {type => 'decimal', internal => 1}),
+            margin => {type => 'decimal', hidden => JSON::PP::true},
+            internal_note => 'string'),
     },
-    joins => {},
-    redact_fields => ['ssn'],
+    hidden_paths => ['orders.internal_note'],
     query_library => {
-        projections => {public => {fields => ['id', 'name']}, hidden => {fields => ['id', 'secret']}},
+        projections => {public => {fields => ['id', 'name']}},
         segments => {
             named => {filters => [['not_null', 'name']]},
             secretive => {filters => [['eq', 'secret', 'x']]},
-            probing => {parameters => {guess => {type => 'string'}}, filters => [['eq', 'secret', ['param', 'guess']]]},
         },
-        orderings => {by_name => {order_by => [['name', 'asc']]}, by_secret => {order_by => [['secret', 'asc']]}},
+        orderings => {by_name => {order_by => [['name', 'asc']]}},
         views => {
-            hidden_listing => {projection => 'hidden'},
             secret_segment => {projection => 'public', segments => ['secretive']},
-            secret_order => {projection => 'public', ordering => 'by_secret'},
         },
     },
-    writes => {operations => {update => {enabled => JSON::PP::true}}},
+    writes => {
+        update => {},
+    },
 });
 my $adapter = Capture::PG->new(dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
@@ -87,12 +99,6 @@ subtest 'every place a query can name a hidden field' => sub {
         # outcome cannot reveal its type or where it lives.
         ['date format on a hidden text field', {select => ['id', {field => 'secret', format => 'iso8601'}]}, 'secret'],
         ['hidden field outside the subtable association', {select => ['id', ['orders.id', 'secret']]}, 'secret'],
-        ['projection', {projection => 'hidden'}, 'secret'],
-        ['view projection', {view => 'hidden_listing'}, 'secret'],
-        ['segment parameter compared with the field', {select => ['id'], segments => ['probing'],
-            parameters => {guess => 'x'}}, 'secret'],
-        ['named ordering', {select => ['id'], ordering => 'by_secret'}, 'secret'],
-        ['view ordering', {view => 'secret_order'}, 'secret'],
         ['order_by', {select => ['id'], order_by => [{field => 'secret'}]}, 'secret'],
         ['filter', {select => ['id'], filters => [{field => 'secret', op => 'eq', value => 'x'}]}, 'secret'],
         ['filter on redacted field', {select => ['id'], filters => [{field => 'ssn', op => 'is_null'}]}, 'ssn'],
@@ -111,6 +117,22 @@ subtest 'every place a query can name a hidden field' => sub {
     is($query->({select => ['id'], segments => ['secretive']})->{code}, 'ok',
         'a segment may filter on a hidden field with a fixed value');
     is($query->({view => 'secret_segment'})->{code}, 'ok', 'and so may a view\'s segment');
+};
+
+subtest 'v3 refuses query_library exposure of hidden fields at load time' => sub {
+    for my $case (
+        ['hidden projection', {projections => {hidden => {fields => ['id', 'secret']}}}],
+        ['parameterized hidden segment', {segments => {probing => {
+            parameters => {guess => {type => 'string'}}, filters => [['eq', 'secret', ['param', 'guess']]]}}}],
+        ['hidden ordering', {orderings => {by_secret => {order_by => [['secret', 'asc']]}}}],
+    ) {
+        my ($label, $lib) = @$case;
+        my $doc = Selecto::Domain::V3::Decode->copy($domain->{v3_document});
+        $doc->{query_library} = $lib;
+        my $res = refusal(sub { Selecto::Domain->parse($doc, strict => 1) });
+        is($res->{code}, 'invalid_domain', "$label refused at load time");
+        is($res->{details}{reason}, 'hidden_field_used', "$label reports hidden_field_used");
+    }
 };
 
 subtest 'unknown and hidden fields together' => sub {

@@ -9,13 +9,40 @@ use lib 't/lib';
 use TestPostgreSQL;
 use TestSelecto;
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'instant review',
-    source => {source_table => 'review_instants', primary_key => 'id',
-        fields => [qw(id aware epoch naive local_at computed)], columns => {
-            id => {type => 'integer'}, aware => {type => 'utc_datetime'}, epoch => {type => 'epoch_datetime'},
-            naive => {type => 'utc_datetime', storage => 'naive_utc'}, local_at => {type => 'datetime'},
-            computed => {type => 'utc_datetime', computed => {kind => 'expression',
-                expression => ['cast', ['field', 'naive'], 'utc_datetime']}}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'instant_review',
+    label => 'instant review',
+    source => {
+        source_table => 'review_instants',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id aware epoch naive local_at computed)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            aware => {
+                type => 'utc_datetime',
+            },
+            epoch => {
+                type => 'epoch_datetime',
+            },
+            naive => {
+                type => 'utc_datetime',
+                storage => 'naive_utc',
+            },
+            local_at => {
+                type => 'naive_datetime',
+            },
+            computed => {
+                type => 'utc_datetime',
+                computed => {kind => 'expression',
+                expression => ['cast', ['field', 'naive'], 'utc_datetime']},
+            },
+        },
+    },
+});
 for my $backend (qw(postgresql duckdb mysql mariadb sqlite)) {
     subtest "$backend offset admission" => sub {
         my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($backend => dbh => TestSelecto::DBH->new));

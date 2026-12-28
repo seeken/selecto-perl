@@ -126,7 +126,12 @@ is_deeply $engine->execute_write($mutation)->values, {amount=>'9007199254740993.
 $dbh->do(q{CREATE TEMP TABLE transport_identifiers (id BIGINT, label VARCHAR)});
 $dbh->do(q{INSERT INTO transport_identifiers VALUES (9007199254740992,'001'),(9007199254740993,'1')});
 my $identifiers = Selecto::Engine->new(adapter=>$adapter,domain=>Selecto::Domain->new(
-    name=>'Exact identifiers',table=>'transport_identifiers',fields=>{id=>'integer',label=>'string'}));
+    name => 'Exact_identifiers',
+    label => 'Exact identifiers',
+    table => 'transport_identifiers',
+    rows => 'shared',
+    fields => {id=>'integer',label=>'string'},
+));
 is_deeply $identifiers->all($identifiers->query->select('id')->where(
     Selecto::Expression->eq('id','9007199254740993')))->{rows}, [['9007199254740993']],
     'big integer input and output remain exact';
@@ -138,7 +143,12 @@ $dbh->do(q{CREATE TEMP TABLE transport_nested AS SELECT [1,2,NULL] AS items,
     STRUCT_PACK(kind := 'TIMESTAMP', exact := 'not a timestamp', native := 'original') AS user_struct,
     CAST('abc' AS BLOB) AS bytes, CAST('{"n":1.00}' AS JSON) AS document});
 my $nested = Selecto::Engine->new(adapter=>$adapter, domain=>Selecto::Domain->new(
-    name=>'Nested values',table=>'transport_nested', fields=>{items=>'array',user_struct=>'json',bytes=>'binary',document=>'json'}));
+    name => 'Nested_values',
+    label => 'Nested values',
+    table => 'transport_nested',
+    rows => 'shared',
+    fields => {items=>'array',user_struct=>'json',bytes=>'binary',document=>'json'},
+));
 is_deeply $nested->all($nested->query->select(qw(items user_struct bytes document)))->{rows},
     [[[1,2,undef],{kind=>'TIMESTAMP',exact=>'not a timestamp',native=>'original'},'abc','{"n":1.00}']],
     'ordinary arrays, structs resembling transport metadata, blobs and JSON remain native values';

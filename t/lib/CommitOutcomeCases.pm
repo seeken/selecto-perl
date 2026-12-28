@@ -20,23 +20,46 @@ sub contract {
     my %relation = map {
         my ($table, @more) = @$_;
         my @fields = (qw(id tenant_id), @more);
-        ($table => {source_table => $table, primary_key => 'id', tenant_field => 'tenant_id', fields => \@fields,
-            columns => {map { ($_ => {type => $_ eq 'name' ? 'string' : 'integer'}) } @fields}, associations => {}});
+        ($table => {
+            source_table => $table,
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => \@fields,
+            columns => {
+                map {
+                    ($_ => {
+                        type => $_ eq 'name' ? 'string' : 'integer',
+                        ($_ eq 'tenant_id' || $_ eq 'item_id' ? () : $_ eq 'id' ? (write => ['insert']) : (write => ['insert', 'update'])),
+                    })
+                } @fields,
+            },
+        });
     } ['co_items', qw(kind_id code name)], ['co_notes', 'item_id'];
-    my $scope = {tenant => {field => 'tenant_id', required => 1, satisfied_by => ['trusted_context']}};
-    return Selecto::Domain->parse({
-        schema_version => 1, name => 'Items', domain_version => '1.0.0', domain_fingerprint => 'sha256:commit-outcome',
-        source => $relation{co_items}, schemas => {}, joins => {},
-        writes => {
-            scope => $scope,
-            operations => {insert => {enabled => 1}, update => {enabled => 1}},
-            fields => {(map { ($_ => {insertable => 1}) } qw(id kind_id code)), name => {insertable => 1, updatable => 1}},
-            relationships => {notes => {writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'item_id', allowed_ops => ['insert'],
-                domain => {schema_version => 1, name => 'Notes', source => $relation{co_notes}, schemas => {}, joins => {},
-                    writes => {scope => $scope, operations => {insert => {enabled => 1}}, fields => {id => {insertable => 1}}}}}},
+    $relation{co_items}{associations} = {
+        notes => {
+            to => $relation{co_notes},
+            on => { id => 'item_id' },
+            join => 'left',
+            cardinality => 'many',
+            owned => JSON::PP::true,
+            write => ['insert', 'update'],
         },
-        actions => {add => {type => 'create', label => 'Add',
-            execution => {kind => 'updato', operation => 'insert', set => {id => 90, kind_id => 1, code => 90, name => 'action'}}}},
+    };
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Items',
+        domain_version => '1.0.0',
+        source => $relation{co_items},
+        writes => {
+            insert => {},
+            update => {},
+        },
+        actions => {
+            add => {
+                label => 'Add',
+                insert => {id => 90, kind_id => 1, code => 90, name => 'action'},
+            },
+        },
     });
 }
 

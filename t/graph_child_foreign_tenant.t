@@ -38,29 +38,49 @@ sub code_of {
 
 sub domain {
     my ($t) = @_;
-    my $lines = {
-        schema_version => 1, name => 'Lines',
-        source => {source_table => $t->{lines}, primary_key => 'id', fields => [qw(id order_id note)],
-            columns => {id => {type => 'integer'}, order_id => {type => 'integer'}, note => {type => 'string'}},
-            associations => {}},
-        schemas => {}, joins => {},
-        writes => {
-            operations => {map { ($_ => {enabled => 1}) } qw(insert update delete)},
-            fields => {order_id => {insertable => 1}, note => {insertable => 1, updatable => 1}},
-        },
-    };
     return Selecto::Domain->parse({
-        schema_version => 1, name => 'Orders',
-        source => {source_table => $t->{orders}, primary_key => 'id', fields => [qw(id tenant_id title)],
-            columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'}, title => {type => 'string'}},
-            tenant_field => 'tenant_id', associations => {}},
-        schemas => {}, joins => {},
+        schema_version => 3,
+        name => 'Orders',
+        source => {
+            source_table => $t->{orders},
+            primary_key => 'id',
+            field_order => [qw(id tenant_id title)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                tenant_id => {
+                    type => 'integer',
+                },
+                title => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+            rows => { tenant => 'tenant_id' },
+            associations => {
+                lines => {
+                    to => {
+                        source_table => $t->{lines},
+                        rows => 'owned',
+                        primary_key => 'id',
+                        field_order => [qw(id order_id note)],
+                        columns => {
+                            id => { type => 'integer' },
+                            order_id => { type => 'integer' },
+                            note => { type => 'string', write => ['insert', 'update'] },
+                        },
+                    },
+                    on => { id => 'order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => [qw(insert update delete)],
+                },
+            },
+        },
         writes => {
-            operations => {update => {enabled => 1}},
-            fields => {title => {insertable => 1, updatable => 1}},
-            scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}},
-            relationships => {lines => {writable => 1, ownership => 'owned', table => $t->{lines}, parent_key => 'id',
-                child_key => 'order_id', allowed_ops => [qw(insert update delete)], domain => $lines}},
+            update => {},
         },
     });
 }

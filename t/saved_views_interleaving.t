@@ -25,11 +25,35 @@ for my $backend (TestSavedViews->backends) {
             $b->sqlite_busy_timeout(0) if $name eq 'sqlite';
             $a->do('CREATE TABLE sv_race (id INTEGER PRIMARY KEY, name VARCHAR(100), version INTEGER NOT NULL)');
             $a->do("INSERT INTO sv_race VALUES (1, 'original', 1)");
-            my $domain = Selecto::Domain->parse({name => 'RacePanels', source => {source_table => 'sv_race', primary_key => 'id',
-                fields => [qw(id name version)], columns => {id => {type => 'integer'}, name => {type => 'string'}, version => {type => 'integer'}}, associations => {}},
-                schemas => {}, writes => {row_revision => $kind eq 'column' ? {column => 'version'} : {columns => [qw(name version)]},
-                    operations => {update => {enabled => JSON::PP::true, bulk => JSON::PP::true}},
-                    fields => {name => {updatable => JSON::PP::true}, version => {updatable => JSON::PP::true}}}});
+            my $domain = Selecto::Domain->parse({
+                schema_version => 3,
+                name => 'RacePanels',
+                source => {
+                    source_table => 'sv_race',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    row_revision => ($kind eq 'column' ? {columns => ['version']} : {columns => ['name', 'version']}),
+                    field_order => [qw(id name version)],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                        },
+                        name => {
+                            type => 'string',
+                            write => ['update'],
+                        },
+                        version => {
+                            type => 'integer',
+                            write => ['update'],
+                        },
+                    },
+                },
+                writes => {
+                    update => {
+                        bulk => JSON::PP::true,
+                    },
+                },
+            });
             my ($ea, $eb) = map { Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($name => (dbh => $_))) } ($a, $b);
             my $read = sub { my ($engine) = @_; $engine->all($engine->query->select('name'))-> {row_revisions}[0] };
             my ($ta, $tb) = map { $read->($_) } ($ea, $eb);
@@ -86,10 +110,35 @@ for my $backend (grep { $_->[0] ne 'sqlite' } TestSavedViews->backends) {
             my ($a, $b) = TestSavedViews->pair($backend);
             $a->do('CREATE TABLE sv_host (id INTEGER PRIMARY KEY, name VARCHAR(100), version INTEGER NOT NULL)');
             $a->do("INSERT INTO sv_host VALUES (1, 'original', 1)");
-            my $domain = Selecto::Domain->parse({name => 'HostPanels', source => {source_table => 'sv_host', primary_key => 'id',
-                fields => [qw(id name version)], columns => {id => {type => 'integer'}, name => {type => 'string'}, version => {type => 'integer'}}, associations => {}},
-                schemas => {}, writes => {row_revision => {column => 'version'}, operations => {update => {enabled => JSON::PP::true, bulk => JSON::PP::true}},
-                    fields => {name => {updatable => JSON::PP::true}, version => {updatable => JSON::PP::true}}}});
+            my $domain = Selecto::Domain->parse({
+                schema_version => 3,
+                name => 'HostPanels',
+                source => {
+                    source_table => 'sv_host',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    row_revision => {columns => ['version']},
+                    field_order => [qw(id name version)],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                        },
+                        name => {
+                            type => 'string',
+                            write => ['update'],
+                        },
+                        version => {
+                            type => 'integer',
+                            write => ['update'],
+                        },
+                    },
+                },
+                writes => {
+                    update => {
+                        bulk => JSON::PP::true,
+                    },
+                },
+            });
             my ($ea, $eb) = map { Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($name => (dbh => $_))) } ($a, $b);
             my $token = $ea->all($ea->query->select('name'))->{row_revisions}[0];
             my $command = sub { my ($label, @count) = @_; Selecto::Write::Command->new(operation => 'update', relation => 'sv_host',

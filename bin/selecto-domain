@@ -6,19 +6,18 @@ use Getopt::Long qw(GetOptionsFromArray);
 use Encode       qw(decode FB_CROAK LEAVE_SRC);
 use Selecto::Domain;
 use Selecto::Domain::Check;
-use Selecto::Domain::Check::Paths;
 use JSON::PP ();
 
 binmode STDOUT, ':encoding(UTF-8)';
 binmode STDERR, ':encoding(UTF-8)';
 my @args    = @ARGV;
 my $command = shift @args // '';
-my ( $format, $strict, $tenant_paths, $adapter_file ) = ( 'text', 0, 0 );
+my ( $format, $strict, $explorer, $adapter_file ) = ( 'text', 0, 0 );
 Getopt::Long::Configure(qw(no_auto_abbrev no_ignore_case permute));
 
 sub usage {
     print STDERR
-"Usage: selecto-domain check [--format text|json] [--strict] [--tenant-paths] [--adapter-config file] file...\n";
+"Usage: selecto-domain check [--format text|json] [--strict] [--explorer] [--adapter-config file] file...\n";
     exit 2;
 }
 usage()
@@ -27,7 +26,7 @@ usage()
     \@args,
     'format=s'         => \$format,
     'strict'           => \$strict,
-    'tenant-paths'     => \$tenant_paths,
+    'explorer'         => \$explorer,
     'adapter-config=s' => \$adapter_file
   )
   && $format =~ /\A(?:text|json)\z/
@@ -54,13 +53,13 @@ sub read_input {
     my $read  = read $fh, $bytes, Selecto::Domain::Check::MAX_BYTES() + 4;
     close $fh;
     return unless defined $read;
-
-    # An oversized input is refused by check before decoding its content.
     return ' ' x ( Selecto::Domain::Check::MAX_BYTES() + 1 )
       if length($bytes) > Selecto::Domain::Check::MAX_BYTES();
     return eval { decode( 'UTF-8', $bytes, FB_CROAK | LEAVE_SRC ) };
 }
+
 my %options;
+$options{check_explorer} = 1 if $explorer;
 if ( defined $adapter_file ) {
     my $text = read_input($adapter_file);
     unless ( defined $text ) {
@@ -69,9 +68,9 @@ if ( defined $adapter_file ) {
         exit 2;
     }
     my $findings = Selecto::Domain::Check->adapter_findings($text);
-    if ( @$findings ) {
-        for my $finding ( @$findings ) {
-            my $diagnostic = Selecto::Domain::Check->diagnostic($finding, 'error');
+    if (@$findings) {
+        for my $finding (@$findings) {
+            my $diagnostic = Selecto::Domain::Check->diagnostic( $finding, 'error' );
             print STDERR 'Adapter configuration ', printable( display_path($adapter_file) ),
               " [$diagnostic->{code}] $diagnostic->{message}\n";
         }
@@ -80,6 +79,7 @@ if ( defined $adapter_file ) {
     my $config = Selecto::Domain::Check->input($text);
     $options{adapter_config} = $config;
 }
+
 my ( @results, $status );
 $status = 0;
 for my $path (@args) {
@@ -92,28 +92,22 @@ for my $path (@args) {
         next;
     }
     my $result = Selecto::Domain->check( $text, %options );
-    $result->{warnings} =
-      [ grep { Selecto::Domain::Check::Paths->reports( $_->{code} ) } @{ $result->{warnings} } ]
-      if $tenant_paths;
     push @results, $result;
     $status = 1
       if $status < 2
       && ( !$result->{valid} || ( $strict && @{ $result->{warnings} } ) );
     if ( $format eq 'text' ) {
-        print printable($label), ': ', $result->{valid} ? 'valid' : 'invalid',
-          "\n";
-        print "NOTE $_\n" for @{ $result->{notes} // [] };
+        print printable($label), ': ', $result->{valid} ? 'valid' : 'invalid', "\n";
         for my $kind (qw(errors warnings)) {
             for my $finding ( @{ $result->{$kind} } ) {
                 print uc( $finding->{severity} ), ' ',
                   printable( $finding->{pointer} ),
-" [$finding->{code}] ", printable( $finding->{message} ), "\n  ",
+                  " [$finding->{code}] ", printable( $finding->{message} ), "\n  ",
                   printable( $finding->{suggestion} ), "\n";
             }
         }
     }
 }
-print JSON::PP->new->canonical->encode( @args == 1 ? $results[0] : \@results ),
-  "\n"
+print JSON::PP->new->canonical->encode( @args == 1 ? $results[0] : \@results ), "\n"
   if $format eq 'json';
 exit $status;

@@ -42,64 +42,89 @@ use Selecto::Write ();
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     domain_version => '1.0.0',
-    domain_fingerprint => 'sha256:api-engine-handler-test-v1',
-    name => 'API Engine Handler Test',
+    name => 'API_Engine_Handler_Test',
+    label => 'API Engine Handler Test',
     source => {
         source_table => 'records',
+        rows => 'shared',
         primary_key => 'id',
-        fields => [qw(id name status occurred_at occurred_on tenant_id)],
+        field_order => [qw(id name status occurred_at occurred_on tenant_id)],
         columns => {
-            id => {type => 'integer'},
-            name => {type => 'string'},
-            status => {type => 'string'},
-            occurred_at => {type => 'epoch_datetime'},
-            occurred_on => {type => 'date'},
-            tenant_id => {type => 'integer', internal => 1},
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+                write => ['insert', 'update'],
+                required => JSON::PP::true,
+            },
+            status => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+            occurred_at => {
+                type => 'epoch_datetime',
+            },
+            occurred_on => {
+                type => 'date',
+                write => ['insert', 'update'],
+            },
+            tenant_id => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+                write => ['insert'],
+            },
         },
         associations => {
             lines => {
-                queryable => 'record_lines', owner_key => 'id',
-                related_key => 'record_id', cardinality => 'many',
+                to => 'record_lines',
+                on => { id => 'record_id' },
+                join => 'left',
+                cardinality => 'many',
             },
         },
     },
     schemas => {
         record_lines => {
-            source_table => 'record_lines', primary_key => 'id',
-            fields => [qw(id record_id sku occurred_at price weight)],
+            source_table => 'record_lines',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id record_id sku occurred_at price weight)],
             columns => {
-                id => {type => 'integer'},
-                record_id => {type => 'integer'},
-                sku => {type => 'string'},
-                occurred_at => {type => 'epoch_datetime'},
-                price => {type => 'decimal'},
-                weight => {type => 'decimal'},
+                id => {
+                    type => 'integer',
+                },
+                record_id => {
+                    type => 'integer',
+                },
+                sku => {
+                    type => 'string',
+                },
+                occurred_at => {
+                    type => 'epoch_datetime',
+                },
+                price => {
+                    type => 'decimal',
+                },
+                weight => {
+                    type => 'decimal',
+                },
             },
-            associations => {},
         },
     },
-    joins => {lines => {type => 'left'}},
     writes => {
-        operations => {
-            insert => {enabled => JSON::PP::true},
-            upsert => {enabled => JSON::PP::true},
-            update => {
-                enabled => JSON::PP::true, bulk => JSON::PP::true,
-                expected_cardinality => 'many', returning => ['id'],
-            },
-            delete => {enabled => JSON::PP::true},
+        insert => {},
+        upsert => {
+            conflict_targets => [['id']],
         },
-        fields => {
-            name => {
-                insertable => JSON::PP::true, updatable => JSON::PP::true,
-                required => JSON::PP::true,
-            },
-            status => {insertable => JSON::PP::true, updatable => JSON::PP::true},
-            occurred_on => {insertable => JSON::PP::true, updatable => JSON::PP::true},
-            tenant_id => {insertable => JSON::PP::true},
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+            returning => ['id'],
         },
+        delete => {},
     },
     query_library => {
         segments => {
@@ -138,27 +163,44 @@ my $handler = Selecto::API::EngineHandler->new(
 );
 
 my $conditional_domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'Conditional filter API',
+    schema_version => 3,
+    name => 'Conditional_filter_API',
+    label => 'Conditional filter API',
     source => {
-        source_table => 'quoted_items', primary_key => 'id',
-        fields => [qw(id customer_id quote_choice customer_choice)],
+        source_table => 'quoted_items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id customer_id quote_choice customer_choice)],
         columns => {
-            id => {type => 'integer'}, customer_id => {type => 'integer'},
-            quote_choice => {type => 'integer', internal => 1},
-            customer_choice => {type => 'integer', internal => 1},
+            id => {
+                type => 'integer',
+            },
+            customer_id => {
+                type => 'integer',
+            },
+            quote_choice => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
+            customer_choice => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
         },
-        associations => {},
     },
-    schemas => {}, joins => {},
-    components => {filter_choices => {effective_choice => {
-        label => 'Effective choice', choices => [
-            {value => 14, label => 'Private'}, {value => 15, label => 'Corporate'},
-        ],
-        conditional => {
-            when_field => 'customer_id', present_field => 'customer_choice',
-            absent_field => 'quote_choice',
+    annotations => {
+        explorer => {
+            components => {filter_choices => {effective_choice => {
+                label => 'Effective choice', choices => [
+                    {value => 14, label => 'Private'}, {value => 15, label => 'Corporate'},
+                ],
+                conditional => {
+                    when_field => 'customer_id', present_field => 'customer_choice',
+                    absent_field => 'quote_choice',
+                },
+            }}},
         },
-    }}},
+    },
 }, strict => 1);
 my $conditional_adapter = TestAPIEngineHandler::Adapter->new(
     dbh => TestSelecto::DBH->new,
@@ -370,9 +412,8 @@ unlike $adapter->{last_statement}->sql, qr/JOIN record_lines(?![\w"\$])/,
 
 {
     # An internal child key only orders the bounded collection, an internal use.
-    my $contract = $domain->contract;
-    delete $contract->{domain_fingerprint};
-    $contract->{schemas}{record_lines}{columns}{id}{internal} = 1;
+    my $contract = Selecto::Domain::V3::Decode->copy($domain->{v3_document});
+    $contract->{schemas}{record_lines}{columns}{id}{hidden} = JSON::PP::true;
     my $internal_key_engine = Selecto::Engine->new(
         domain => Selecto::Domain->parse($contract, strict => 1), adapter => $adapter,
     );

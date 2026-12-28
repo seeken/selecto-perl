@@ -7,6 +7,7 @@ has [
     qw(
       action type operation scope capability target filters changes expected_cardinality
       transition preconditions inputs variant execution_case collection_patches conflict_target system_values
+      v3_action_grant v3_may_leave v3_if_filters v3_input_refs v3_host v3_events
     )
 ];
 

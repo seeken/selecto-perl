@@ -1,12 +1,15 @@
 {
-  "schema_version": 1,
+  "schema_version": 3,
   "domain_version": "1",
-  "name": "HTTP library fixture",
+  "name": "HTTP_library_fixture",
+  "label": "HTTP library fixture",
   "source": {
     "source_table": "remote_library_items",
     "primary_key": "id",
-    "tenant_field": "tenant_id",
-    "fields": [
+    "rows": {
+      "tenant": "tenant_id"
+    },
+    "field_order": [
       "id",
       "tenant_id",
       "name",
@@ -23,7 +26,7 @@
       },
       "tenant_id": {
         "type": "integer",
-        "internal": true
+        "hidden": true
       },
       "name": {
         "type": "string"
@@ -53,10 +56,11 @@
     },
     "associations": {
       "orders": {
-        "queryable": "orders",
-        "field": "orders",
-        "owner_key": "id",
-        "related_key": "item_id",
+        "to": "orders",
+        "on": {
+          "id": "item_id"
+        },
+        "join": "left",
         "cardinality": "many"
       }
     }
@@ -65,7 +69,8 @@
     "orders": {
       "source_table": "remote_library_orders",
       "primary_key": "id",
-      "fields": [
+      "rows": "shared",
+      "field_order": [
         "id",
         "item_id",
         "total"
@@ -80,13 +85,7 @@
         "total": {
           "type": "integer"
         }
-      },
-      "associations": {}
-    }
-  },
-  "joins": {
-    "orders": {
-      "type": "left"
+      }
     }
   },
   "query_library": {
@@ -100,11 +99,6 @@
       "extra": {
         "fields": [
           "region"
-        ]
-      },
-      "private": {
-        "fields": [
-          "secret"
         ]
       },
       "with_orders": {
@@ -251,9 +245,6 @@
           "minimum"
         ],
         "ordering": "descending"
-      },
-      "private": {
-        "projection": "private"
       },
       "southern": {
         "projection": "identity",

@@ -35,12 +35,13 @@ sub build {
     for my $patch_id ( sort keys %{ $plan->collection_patches } ) {
         my $patch  = $plan->collection_patches->{$patch_id};
         my $target = $patch->{target};
+        my $name =
+            ref($target) eq 'ARRAY' && @$target == 2 && ( $target->[0] // '' ) eq 'relationship'
+          ? $target->[1]
+          : ( defined($target) && !ref($target) && length($target) ? "$target" : undef );
         Selecto::Error->throw( 'unsupported_action_collection_patch',
             'collection action requires a declared relationship target' )
-          unless ref($target) eq 'ARRAY'
-          && @$target == 2
-          && $target->[0] eq 'relationship';
-        my $name = $target->[1];
+          unless defined $name;
         my $edge = $relationships->{$name};
         Selecto::Error->throw( 'invalid_action_collection_patch',
             'relationship must be declared once with an authored child domain' )

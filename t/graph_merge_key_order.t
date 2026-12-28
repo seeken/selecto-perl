@@ -20,24 +20,58 @@ my $T = JSON::PP::true;
 
 sub relation {
     my ( $table, %columns ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ], associations => {},
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns } };
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
+        },
+    };
 }
 
-my %operations = ( operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) } );
 sub boards {
     my (%o) = @_;
     return Selecto::Domain->parse( {
-    schema_version => 1, name => 'boards', schemas => {}, joins => {},
-    source => relation( 'ko_boards', id => 'integer', title => 'string' ),
-    writes => { %operations, fields => { title => { updatable => $T } },
-        relationships => { cards => {
-            writable => $T, ownership => 'owned', cardinality => 'many', table => 'ko_cards', child_key => 'board_id',
-            parent_key => 'id', identity_fields => ['id'], allowed_ops => [qw(insert update delete)], %o,
-            domain => { schema_version => 1, name => 'cards', schemas => {}, joins => {},
-                source => relation( 'ko_cards', id => 'integer', board_id => 'integer', label => 'string' ),
-                writes => { %operations,
-                    fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } qw(id board_id label) } } } } } },
+        schema_version => 3,
+        name           => 'boards',
+        source         => {
+            source_table => 'ko_boards',
+            rows         => 'shared',
+            primary_key  => 'id',
+            field_order  => [qw(id title)],
+            columns      => {
+                id    => { type => 'integer', write => ['insert'] },
+                title => { type => 'string',  write => [ 'insert', 'update' ] },
+            },
+            associations => {
+                cards => {
+                    to => {
+                        source_table => 'ko_cards',
+                        rows         => 'shared',
+                        primary_key  => 'id',
+                        field_order  => [qw(id board_id label)],
+                        columns      => {
+                            id       => { type => 'integer', write => ['insert'] },
+                            board_id => { type => 'integer' },
+                            label    => { type => 'string',  write => [ 'insert', 'update' ] },
+                        },
+                    },
+                    on          => { id => 'board_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => $T,
+                    write       => [qw(insert update delete)],
+                    ( $o{delete_missing} ? ( left_out => 'delete', identity => ['id'] ) : () ),
+                },
+            },
+        },
+        writes => {
+            insert => { returning => 'all' },
+            update => { returning => 'all' },
+            delete => { returning => 'all' },
+        },
     } );
 }
 

@@ -12,15 +12,28 @@ use Selecto::SQLite ();
 sub values_domain {
     my (%overrides) = @_;
     return Selecto::Domain->parse({
-        schema_version => 1,
-        name => 'Tickets with typed inline statuses',
+        schema_version => 3,
+        name => 'Tickets_with_typed_inline_statuses',
+        label => 'Tickets with typed inline statuses',
         source => {
-            source_table => 'tickets', primary_key => 'id',
-            fields => [qw(id status)],
-            columns => {id => {type => 'integer'}, status => {type => 'string'}},
+            source_table => 'tickets',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id status)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                status => {
+                    type => 'string',
+                },
+            },
             associations => {
                 status_labels => {
-                    queryable => 'status_labels', owner_key => 'status', related_key => 'status',
+                    to => 'status_labels',
+                    on => { status => 'status' },
+                    join => 'left',
+                    cardinality => 'one',
                 },
             },
         },
@@ -28,27 +41,39 @@ sub values_domain {
             status_labels => {
                 values => $overrides{values} // [
                     {status => 'open', label => 'Open', sort_order => 2,
-                        weight => '1.25', terminal => 0, opened_on => '2026-01-02',
+                        weight => '1.25', terminal => JSON::PP::false, opened_on => '2026-01-02',
                         payload => '{}'},
                     {status => 'closed', label => 'Closed', sort_order => 10,
-                        weight => '0.5', terminal => 1, opened_on => '2026-01-03',
+                        weight => '0.5', terminal => JSON::PP::true, opened_on => '2026-01-03',
                         payload => '{}'},
                 ],
                 primary_key => 'status',
-                fields => [qw(status label sort_order weight terminal opened_on payload)],
+                field_order => [qw(status label sort_order weight terminal opened_on payload)],
                 columns => {
-                    status => {type => 'string'},
-                    label => {type => 'string'},
-                    sort_order => {type => 'integer'},
-                    weight => {type => 'decimal'},
-                    terminal => {type => 'boolean'},
-                    opened_on => {type => 'date'},
-                    payload => {type => 'jsonb'},
+                    status => {
+                        type => 'string',
+                    },
+                    label => {
+                        type => 'string',
+                    },
+                    sort_order => {
+                        type => 'integer',
+                    },
+                    weight => {
+                        type => 'decimal',
+                    },
+                    terminal => {
+                        type => 'boolean',
+                    },
+                    opened_on => {
+                        type => 'date',
+                    },
+                    payload => {
+                        type => 'json',
+                    },
                 },
-                associations => {},
             },
         },
-        joins => {status_labels => {type => 'left', name => 'Status labels'}},
     }, strict => 1);
 }
 

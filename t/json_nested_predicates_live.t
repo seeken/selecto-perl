@@ -61,14 +61,28 @@ my %fields = (
 
 sub relation {
     my ( $name, %associations ) = @_;
-    return { source_table => "jnp_$name", primary_key => 'id', fields => [ sort keys %{ $fields{$name} } ],
-        columns => $fields{$name}, associations => \%associations };
+    return {
+        source_table => "jnp_$name",
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %{ $fields{$name} } ],
+        columns => $fields{$name},
+        associations => \%associations,
+    };
 }
 my $parents = Selecto::Domain->parse( {
-    schema_version => 1, name => 'parents', joins => { docs => { type => 'left' } }, schemas => { docs => relation('docs') },
-    source => relation( parents => docs => { queryable => 'docs', owner_key => 'id', related_key => 'id' } )
+    schema_version => 3,
+    name => 'parents',
+    schemas => {
+        docs => relation('docs'),
+    },
+    source => relation( parents => docs => { to => 'docs', on => { id => 'id' }, join => 'left', cardinality => 'one' } ),
 } );
-my $docs = Selecto::Domain->parse( { schema_version => 1, name => 'docs', source => relation('docs'), schemas => {}, joins => {} } );
+my $docs = Selecto::Domain->parse( {
+    schema_version => 3,
+    name => 'docs',
+    source => relation('docs'),
+} );
 
 # Each shape gives the ids of the documents a predicate matches, or with
 # "others" the parents that have none. A join gives "parent,document".

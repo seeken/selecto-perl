@@ -16,8 +16,12 @@ use TestSelecto;
 # subtotal below its own rows. The marker over every group breaks the tie,
 # as the emulated rollup (SQLite, MySQL, MariaDB) already does.
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->new(name => 'Orders', table => 'selecto_rollup_null_orders',
-    fields => {id => 'integer', origin => 'string', destination => 'string'});
+my $domain = Selecto::Domain->new(
+    name => 'Orders',
+    rows => 'shared',
+    table => 'selecto_rollup_null_orders',
+    fields => {id => 'integer', origin => 'string', destination => 'string'},
+);
 
 sub query_for {
     my ($engine) = @_;

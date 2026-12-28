@@ -57,11 +57,35 @@ my @types = (
 );
 my $domain = sub {
     my ($type) = @_;
-    Selecto::Domain->parse({schema_version => 1, name => 'R52', source => {source_table => 'r52_t', primary_key => 'id',
-        tenant_field => 'org', fields => [qw(id org note)],
-        columns => {id => {type => 'integer'}, org => {type => $type}, note => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {}, writes => {operations => {insert => {enabled => 1}, upsert => {enabled => 1, conflict_targets => [[qw(org id)]]}},
-            fields => {id => {insertable => 1}, org => {insertable => 1}, note => {insertable => 1, updatable => 1}}}});
+    Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R52',
+        source => {
+            source_table => 'r52_t',
+            primary_key => 'id',
+            rows => { tenant => 'org' },
+            field_order => [qw(id org note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                org => {
+                    type => $type,
+                },
+                note => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            upsert => {
+                conflict_targets => [[qw(org id)]],
+            },
+        },
+    });
 };
 my $run = sub {
     my ($column, $type, $tenant, $mode, $operation, $assignments) = @_;

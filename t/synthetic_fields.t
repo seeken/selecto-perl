@@ -33,29 +33,62 @@ sub code_of {
 sub contract {
     my ($tickets, $events, %columns) = @_;
     return {
+        schema_version => 3,
         name => 'Tickets',
         source => {
-            source_table => $tickets, primary_key => 'id',
-            fields => ['id', 'event_id', 'purchased_at', 'refunded_on', sort keys %columns],
+            source_table => $tickets,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id', 'event_id', 'purchased_at', 'refunded_on', sort keys %columns],
             columns => {
-                id => {type => 'integer'}, event_id => {type => 'integer'},
-                purchased_at => {type => 'naive_datetime'}, refunded_on => {type => 'date'},
+                id => {
+                    type => 'integer',
+                },
+                event_id => {
+                    type => 'integer',
+                },
+                purchased_at => {
+                    type => 'naive_datetime',
+                },
+                refunded_on => {
+                    type => 'date',
+                },
                 %columns,
             },
-            associations => {event => {queryable => 'event', field => 'event', owner_key => 'event_id', related_key => 'id'}},
+            associations => {
+                event => {
+                    to => 'event',
+                    on => { event_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
         },
-        schemas => {event => {
-            source_table => $events, primary_key => 'id', fields => [qw(id name starts_on)],
-            columns => {id => {type => 'integer'}, name => {type => 'string'}, starts_on => {type => 'date'}},
-            associations => {},
-        }},
-        joins => {event => {type => 'left'}},
+        schemas => {
+            event => {
+                source_table => $events,
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id name starts_on)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    name => {
+                        type => 'string',
+                    },
+                    starts_on => {
+                        type => 'date',
+                    },
+                },
+            },
+        },
     };
 }
 
 my %synthetic = (
     lead_days => {type => 'integer',
-        computed => {kind => 'temporal_delta', from => 'purchased_at', to => 'event.starts_on'}},
+        computed => {kind => 'temporal_delta', from => 'purchased_at', to => 'event.starts_on', unit => 'day'}},
     refund_days => {type => 'integer',
         computed => {kind => 'temporal_delta', from => 'purchased_at', to => 'refunded_on', unit => 'day'}},
     lead_bucket => {type => 'string',
@@ -78,7 +111,7 @@ subtest 'shorthand expands to an ordinary expression column' => sub {
         [['and', ['gte', 'lead_days', 0], ['lte', 'lead_days', 6]], ['literal', '0-6 days', 'string']],
         'a two-sided bucket is an inclusive range');
     is_deeply($columns->{lead_bucket}{computed}{expression}[-1], ['else', ['literal', 'Unknown', 'string']], 'otherwise');
-    is_deeply(Selecto::Domain->parse($domain->as_contract)->as_contract->{source}{columns}{lead_bucket},
+    is_deeply(Selecto::Domain->parse($domain->as_document)->as_contract->{source}{columns}{lead_bucket},
         $columns->{lead_bucket}, 'the expanded form parses back unchanged');
 
     my %bad = (

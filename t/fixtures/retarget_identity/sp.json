@@ -1,89 +1,93 @@
 {
- "schema_version": 1,
- "name": "Sp",
- "source": {
-  "source_table": "sp_items",
-  "primary_key": "id",
-  "fields": [
-   "id",
-   "tenant_key",
-   "site",
-   "account_id"
+  "name": "Sp",
+  "required_filters": [
+    [
+      "eq",
+      "site",
+      "s1"
+    ]
   ],
-  "columns": {
-   "id": {
-    "type": "integer"
-   },
-   "tenant_key": {
-    "type": "string"
-   },
-   "site": {
-    "type": "string"
-   },
-   "account_id": {
-    "type": "integer"
-   }
-  },
-  "associations": {
-   "a": {
-    "queryable": "acc",
-    "owner_key": "account_id",
-    "related_key": "id",
-    "cardinality": "one",
-    "source_scope_key": "site",
-    "target_scope_key": "site"
-   },
-   "as": {
-    "queryable": "acc",
-    "owner_key": "account_id",
-    "related_key": "id",
-    "cardinality": "many",
-    "source_scope_key": "site",
-    "target_scope_key": "site"
-   }
-  },
-  "tenant_field": "tenant_key"
- },
- "schemas": {
-  "acc": {
-   "source_table": "sp_acc",
-   "primary_key": "id",
-   "fields": [
-    "id",
-    "tenant_key",
-    "site",
-    "label"
-   ],
-   "columns": {
-    "id": {
-     "type": "integer"
-    },
-    "tenant_key": {
-     "type": "string"
-    },
-    "site": {
-     "type": "string"
-    },
-    "label": {
-     "type": "string"
+  "schema_version": 3,
+  "schemas": {
+    "acc": {
+      "columns": {
+        "id": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "site": {
+          "type": "string"
+        },
+        "tenant_key": {
+          "type": "string"
+        }
+      },
+      "primary_key": "id",
+      "rows": {
+        "tenant": "tenant_key"
+      },
+      "source_table": "sp_acc"
     }
-   },
-   "associations": {},
-   "tenant_field": "tenant_key"
-  }
- },
- "joins": {
-  "a": {
-   "type": "left"
   },
-  "as": {
-   "type": "left"
+  "source": {
+    "associations": {
+      "a": {
+        "cardinality": "one",
+        "join": "left",
+        "on": {
+          "account_id": "id"
+        },
+        "to": "acc",
+        "where": [
+          [
+            "eq",
+            "site",
+            [
+              "this",
+              "site"
+            ]
+          ]
+        ]
+      },
+      "as": {
+        "cardinality": "many",
+        "join": "left",
+        "on": {
+          "account_id": "id"
+        },
+        "to": "acc",
+        "where": [
+          [
+            "eq",
+            "site",
+            [
+              "this",
+              "site"
+            ]
+          ]
+        ]
+      }
+    },
+    "columns": {
+      "account_id": {
+        "type": "integer"
+      },
+      "id": {
+        "type": "integer"
+      },
+      "site": {
+        "type": "string"
+      },
+      "tenant_key": {
+        "type": "string"
+      }
+    },
+    "primary_key": "id",
+    "rows": {
+      "tenant": "tenant_key"
+    },
+    "source_table": "sp_items"
   }
- },
- "required_filters": [
-  [
-   "site",
-   "s1"
-  ]
- ]
 }

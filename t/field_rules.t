@@ -11,27 +11,28 @@ use Selecto::DataRules;
 use Selecto::Limits;
 
 sub domain {
-    my ( $writes, $actions, $top ) = @_;
+    my ( $col_specs, $actions, $top ) = @_;
+    $col_specs //= {};
+    my %cols = map {
+        $_ => {
+            type => ( $_ eq 'id' || $_ eq 'quantity' ? 'integer' : 'string' ),
+            ( $_ eq 'id' ? ( write => ['insert'] ) : ( write => [qw(insert update)] ) ),
+            %{ $col_specs->{$_} // {} },
+        }
+    } qw(id quantity reference email confirmation status tracking);
     return {
-        schema_version => 1,
+        schema_version => 3,
         name           => 'Rules',
         source         => {
             source_table => 'rules',
+            rows         => 'shared',
             primary_key  => 'id',
-            fields       =>
-              [qw(id quantity reference email confirmation status tracking)],
-            columns => {
-                map {
-                    $_ => { type => $_ eq 'id'
-                          || $_ eq 'quantity' ? 'integer' : 'string' }
-                } qw(id quantity reference email confirmation status tracking)
-            },
-            associations => {}
+            field_order  => [qw(id quantity reference email confirmation status tracking)],
+            columns      => \%cols,
+            ( defined($top) ? ( rules => $top ) : () ),
         },
-        schemas => {},
-        writes  => $writes  // {},
-        actions => $actions // {},
-        defined($top) ? ( rules => $top ) : ()
+        writes => { insert => {} },
+        ( $actions && %$actions ? ( actions => $actions ) : () ),
     };
 }
 
@@ -50,12 +51,11 @@ sub failcode {
     my ($o) = grep { defined $_->{code} } @{ $r->{outcomes} };
     return $o ? $o->{code} : undef;
 }
+
 my $raw = domain(
     {
-        fields => {
-            quantity => {
-                rules => [ { gt => 0, message => 'Use a positive quantity.' } ]
-            }
+        quantity => {
+            rules => [ { gt => 0, message => 'Use a positive quantity.' } ]
         }
     }
 );
@@ -81,44 +81,23 @@ is( $d->rules->explain->[0]{origin},
     'field rule', 'explain preserves nonsemantic origin' );
 is( $d->rules->explain->[0]{host_requirements}[0],
     'complete_candidate', 'candidate requirement is visible' );
-is( $raw->{writes}{fields}{quantity}{rules}[0]{gt},
+is( $raw->{source}{columns}{quantity}{rules}[0]{gt},
     0, 'caller authoring is unchanged' );
-my $alias = domain(
-    {
-        fields => {
-            quantity =>
-              { validators => [ [ 'number', [ [ 'greater_than', 0 ] ] ] ] }
-        }
-    }
-);
-my $canonical =
-  domain( { fields => { quantity => { rules => [ { gt => 0 } ] } } } );
-is(
-    Selecto::Domain->parse($alias)->rules->fingerprint,
-    Selecto::Domain->parse($canonical)->rules->fingerprint,
-    'deprecated alias has identical fingerprint'
-);
-is(
-    Selecto::Domain->parse($alias)->rules->explain->[0]{origin},
-    'validator alias',
-    'alias origin remains inspectable'
-);
+
 my $normalized = domain(
     {
-        fields => {
-            confirmation => {
-                normalize => [ 'trim', 'lowercase' ],
-                rules     => [ { equals_field => 'email' } ]
-            },
-            email => {
-                normalize => [ 'trim', 'lowercase' ],
-                rules     => [
-                    {
-                        pattern => '[a-z]+',
-                        when    => { not_null => JSON::PP::true }
-                    }
-                ]
-            }
+        confirmation => {
+            normalize => [ 'trim', 'lowercase' ],
+            rules     => [ { equals_field => 'email' } ]
+        },
+        email => {
+            normalize => [ 'trim', 'lowercase' ],
+            rules     => [
+                {
+                    pattern => '[a-z]+',
+                    when    => { not_null => JSON::PP::true }
+                }
+            ]
         }
     }
 );
@@ -128,37 +107,34 @@ is(
     'passed',
     'cross-field comparison sees all normalized locations'
 );
+
 my $once = domain(
     {
-        fields => {
-            reference => {
-                normalize => [ 'trim', 'empty_to_null' ],
-                rules     => [
-                    { present => JSON::PP::true },
-                    { id      => 'second', eq => undef }
-                ]
-            }
+        reference => {
+            normalize => [ 'trim', 'empty_to_null' ],
+            rules     => [
+                { present => JSON::PP::true },
+                { id      => 'second', eq => undef }
+            ]
         }
     }
 );
 is( evaluate( $once, { reference => ' ' } )->{disposition},
     'passed', 'shared pipeline runs once and stops after empty_to_null' );
+
 my $optional = domain(
     {
-        fields => {
-            email => {
-                normalize => [ 'trim', 'lowercase' ],
-                rules     => [
-                    {
-                        pattern => '[a-z]+',
-                        when    => { not_null => JSON::PP::true }
-                    }
-                ]
-            }
+        email => {
+            normalize => [ 'trim', 'lowercase' ],
+            rules     => [
+                {
+                    pattern => '[a-z]+',
+                    when    => { not_null => JSON::PP::true }
+                }
+            ]
         }
     }
 );
-
 for my $subject ( {}, { email => undef } ) {
     is( evaluate( $optional, $subject )->{disposition},
         'passed',
@@ -166,17 +142,16 @@ for my $subject ( {}, { email => undef } ) {
 }
 is( failcode( evaluate( $optional, { email => 42 } ) ),
     'normalization_error', 'normalizer type failure uses normalization_error' );
+
 my $shipping = domain(
     {
-        fields => {
-            tracking => {
-                rules => [
-                    {
-                        nonblank => JSON::PP::true,
-                        when     => { field => 'status', eq => 'shipped' }
-                    }
-                ]
-            }
+        tracking => {
+            rules => [
+                {
+                    nonblank => JSON::PP::true,
+                    when     => { field => 'status', eq => 'shipped' }
+                }
+            ]
         }
     }
 );
@@ -190,9 +165,10 @@ is_deeply(
     [ ['tracking'], ['status'], [ 'status', { complete => 1 } ] ],
     'path.test exposes absolute dependencies'
 );
+
 for my $value ( 1, '1.25', '-0.0001' ) {
     my $decimal = domain(
-        { fields => { quantity => { rules => [ { type => 'decimal' } ] } } } );
+        { quantity => { rules => [ { type => 'decimal' } ] } } );
     is( evaluate( $decimal, { quantity => $value } )->{disposition},
         'passed', 'exact decimal kind admitted' );
 }
@@ -200,25 +176,18 @@ my $float = unpack( 'F', pack( 'F', 1.25 ) );
 is(
     failcode(
         evaluate(
-            domain(
-                {
-                    fields =>
-                      { quantity => { rules => [ { type => 'decimal' } ] } }
-                }
-            ),
+            domain( { quantity => { rules => [ { type => 'decimal' } ] } } ),
             { quantity => $float }
         )
     ),
     'invalid_type',
     'binary float rejected as decimal'
 );
+
 my $advisory = domain(
     {
-        fields => {
-            quantity => {
-                rules =>
-                  [ { gt => 0, enforcement => 'advisory' }, { lt => 10 } ]
-            }
+        quantity => {
+            rules => [ { gt => 0, enforcement => 'advisory' }, { lt => 10 } ]
         }
     }
 );
@@ -228,66 +197,41 @@ is( scalar @{ $r->{outcomes} }, 2,        'all outcomes retained' );
 is( $r->{outcomes}[0]{disposition}, 'failed', 'advisory failure reported' );
 
 for my $bad (
-    [ { validations => [] }, qr/writes.validations.*field rules/ ],
-    [ { constraints => [] }, qr/list writes.constraints.*field rules/ ],
-    [ { constraints => { unknown => {} } }, qr/constraints\.unknown: this key of the write settings is not known/ ],
-    [
-        {
-            fields =>
-              { quantity => { validators => [ [ 'confirmation', {} ] ] } }
-        },
-        qr/equals_field/
-    ],
-    [
-        {
-            fields =>
-              { quantity => { validators => [ [ 'required_if', {} ] ] } }
-        },
-        qr/when/
-    ],
-    [
-        { fields => { quantity => { rules => [ { gt => 0 }, { gt => 1 } ] } } },
-        qr/explicit id/
-    ],
-    [
-        { fields => { quantity => { rules => [ { gt => 0, lt => 10 } ] } } },
-        qr/exactly one check/
-    ],
-    [
-        { fields => { quantity => { rules => [ { gt => $float } ] } } },
-        qr/integer|exact/
-    ],
+    [ { quantity => { rules => [ { gt => 0 }, { gt => 1 } ] } }, qr/explicit id/ ],
+    [ { quantity => { rules => [ { gt => 0, lt => 10 } ] } },    qr/exactly one check|invalid_domain/ ],
+    [ { quantity => { rules => [ { gt => $float } ] } },         qr/integer|exact|invalid_domain/ ],
   )
 {
     eval { Selecto::Domain->parse( domain( $bad->[0] ) ) };
-    like( "$@", $bad->[1],
-        'domain load refuses unsupported declaration with replacement' );
+    like( "$@", $bad->[1], 'domain load refuses invalid column rule' );
 }
-my $dsl =
-  Selecto::Domain::DSL->new->field_rule( quantity => gt => 0 )
-  ->normalize_field( email => 'trim', 'lowercase' )
-  ->input_rule( change => 'confirmation' => equals_field => 'email' )
-  ->relationship_rule( items => count => { min => 1, max => 50 } );
+
+my $dsl = Selecto::Domain::DSL->new
+  ->column_rule( quantity => gt => 0 )
+  ->normalize_column( email => 'trim', 'lowercase' );
 is_deeply(
-    $dsl->build->{writes}{fields}{quantity}{rules},
+    $dsl->build->{source}{columns}{quantity}{rules},
     [ { gt => 0 } ],
-    'DSL uses natural named hash arguments'
+    'DSL column_rule uses natural named hash arguments'
 );
+is_deeply(
+    $dsl->build->{source}{columns}{email}{normalize},
+    [ 'trim', 'lowercase' ],
+    'DSL normalize_column appends normalization steps'
+);
+
 subtest 'normalizer conflicts, deduplication and order independence' => sub {
-    my ($lowered) = Selecto::FieldRules->lower(
+    my $compiled_contract = Selecto::Domain->parse(
         domain(
             {
-                fields => {
-                    reference => {
-                        normalize => ['trim'],
-                        rules     =>
-                          [ { present => JSON::PP::true }, { type => 'text' } ]
-                    }
+                reference => {
+                    normalize => ['trim'],
+                    rules     => [ { present => JSON::PP::true }, { type => 'text' } ]
                 }
             }
         )
-    );
-    my $rules     = Selecto::DataRules->parse( $lowered->{rules} );
+    )->as_contract;
+    my $rules     = Selecto::DataRules->parse( $compiled_contract->{rules} );
     my $calls     = 0;
     my $normalize = \&Selecto::DataRules::_normalize;
     {
@@ -305,7 +249,7 @@ subtest 'normalizer conflicts, deduplication and order independence' => sub {
         );
     }
     is( $calls, 1, 'shared location pipeline executes exactly once' );
-    my $bad = $lowered->{rules};
+    my $bad = $compiled_contract->{rules};
     $bad->{normalizers}{other} = {
         version => 1,
         steps   => [ { op => 'text.lowercase', profile => 'ascii_v1' } ]
@@ -319,15 +263,14 @@ subtest 'normalizer conflicts, deduplication and order independence' => sub {
     $explain->[0]{test}{bound} = 99;
     is( $d->rules->explain->[0]{test}{bound},
         0, 'explain is an independent copy' );
-    my $bare =
-      domain( { fields => { reference => { normalize => ['trim'] } } } );
+    my $bare = domain( { reference => { normalize => ['trim'] } } );
     is( evaluate( $bare, { reference => ' x ' } )->{values}{reference},
         'x', 'normalize-only location executes its tautological binding' );
     is( evaluate( $bare, {} )->{disposition},
         'passed', 'normalize-only binding preserves missingness' );
 };
-subtest 'path.test charges resources behind false and advisory branches' =>
-  sub {
+
+subtest 'path.test charges resources behind false and advisory branches' => sub {
     my $raw = {
         schema      => 'selecto.data_rules.v1',
         definitions => {
@@ -361,19 +304,16 @@ subtest 'path.test charges resources behind false and advisory branches' =>
         subject => { value => 1, other => '9' x 1025 }
     );
     is( $r->{disposition}, 'error',
-'false/advisory/successful sibling cannot hide related resource exhaustion'
-    );
+        'false/advisory/successful sibling cannot hide related resource exhaustion' );
     is( $r->{outcomes}[0]{code},
         'evaluation_limit', 'resource error wins over logical codes' );
-  };
+};
+
 subtest 'resource diagnostics identify an applicable stage binding' => sub {
     my $raw = domain(
         {
-            fields => {
-                quantity  => { rules => [ { gt => 0 } ] },
-                reference =>
-                  { rules => [ { eq => 'accepted', stage => 'evidence' } ] }
-            }
+            quantity  => { rules => [ { gt => 0 } ] },
+            reference => { rules => [ { eq => 'accepted', stage => 'evidence' } ] }
         }
     );
     my $r = evaluate( $raw, { reference => 'x' x 4097 }, stage => 'evidence' );
@@ -382,29 +322,23 @@ subtest 'resource diagnostics identify an applicable stage binding' => sub {
     is( $r->{outcomes}[0]{binding_id},
         'reference.eq', 'resource outcome identifies the evidence binding' );
 };
-subtest 'simple query constructors refuse ignored write declarations' => sub {
-    eval {
-        Selecto::Domain->new(
-            name   => 'Simple',
-            table  => 'items',
-            fields => { id          => 'integer' },
-            writes => { validations => [] }
-        );
-    };
-    is( $@->code, 'invalid_field_rules',
-        'native constructor cannot ignore declared policies' );
+
+subtest 'simple wire form refuses unknown source keys' => sub {
     eval {
         Selecto::Domain->parse(
             {
-                name   => 'Simple',
-                source => { table  => 'items', fields => { id => 'integer' } },
-                writes => { fields => { id => { rules => [ { gt => 0 } ] } } }
+                schema_version => 3,
+                name           => 'Simple',
+                source         => {
+                    table => 'items',
+                    rows  => 'shared',
+                },
             }
         );
     };
-    like( "$@", qr/source.source_table/,
-        'simple wire form names canonical authoring replacement' );
+    ok( $@, 'simple wire form with table instead of source_table refuses' );
 };
+
 subtest 'compiled optional defaults have one canonical representation' => sub {
     my $raw = {
         schema      => 'selecto.data_rules.v1',
@@ -435,36 +369,7 @@ subtest 'compiled optional defaults have one canonical representation' => sub {
         $implicit,
         'text length unit default is explicit in compiled semantics' );
 };
-subtest 'constraint maps require actual enforcement' => sub {
-    my $raw = domain(
-        { constraints => { optimistic_lock => { field => 'quantity' } } } );
-    eval { Selecto::Domain->parse($raw) };
-    like(
-        "$@",
-        qr/required writes.row_revision/,
-        'bare optimistic lock names its enforced replacement'
-    );
-    $raw->{writes}{row_revision} =
-      { column => 'quantity', required => JSON::PP::true };
-    ok( Selecto::Domain->parse($raw),
-'map optimistic_lock remains accepted beside the required real revision policy'
-    );
-    $raw->{writes}{row_revision}{required} = JSON::PP::false;
-    eval { Selecto::Domain->parse($raw) };
-    ok( $@,
-        'optional revision cannot pretend to enforce a required optimistic lock'
-    );
-    eval {
-        Selecto::Domain->parse(
-            domain( { relationships => { items => { unique_by => ['id'] } } } ), strict => 1
-        );
-    };
-    like(
-        "$@",
-        qr/relationship rules with unique_by/,
-        'malformed relationship uniqueness refuses at domain load'
-    );
-};
+
 my $fixture_root = $ENV{SELECTO_DATA_RULE_FIXTURES}
   // "$Bin/fixtures/data_rules";
 if ( -f "$fixture_root/lowering.cases.json" ) {

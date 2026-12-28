@@ -30,20 +30,19 @@ $dbh->do($_)
 my $engine = Selecto::Engine->new(
     domain => Selecto::Domain->parse(
         {
-            schema_version     => 1,
-            domain_version     => '1.0.0',
-            domain_fingerprint => 'sha256:pivot-collation',
-            name               => 'Items',
-            source             => {
+            schema_version => 3,
+            domain_version => '1.0.0',
+            name => 'Items',
+            source => {
                 source_table => 'items',
-                primary_key  => 'id',
-                tenant_field => 'tenant_id',
-                fields       => [qw(id tenant_id size name code)],
-                columns      => { ( map { ( $_ => {%int} ) } qw(id tenant_id size) ), map { ( $_ => {%text} ) } qw(name code) },
-                associations => {},
+                primary_key => 'id',
+                rows => { tenant => 'tenant_id' },
+                field_order => [qw(id tenant_id size name code)],
+                columns => {
+                    ( map { ( $_ => {%int} ) } qw(id tenant_id size) ),
+                    map { ( $_ => {%text} ) } qw(name code),
+                },
             },
-            schemas => {},
-            joins   => {},
         }
     ),
     adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),

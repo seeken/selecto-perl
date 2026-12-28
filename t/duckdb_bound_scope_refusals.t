@@ -30,16 +30,39 @@ my $reset = sub {
 };
 sub document {
     my (%o) = @_;
-    return {schema_version => 1, name => 'DuckScope',
-        source => {source_table => 'selecto_duck_rows', primary_key => 'id', fields => [qw(gen id note org_key status)],
-            columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'},
-                status => {type => 'string'}, gen => {type => 'string'}},
-            associations => {}, ($o{tenant_field} || $o{scope} ? (tenant_field => $o{tenant_field} // 'gen') : ())},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1}}, fields => {note => {updatable => 1}, status => {updatable => 1}},
-            ($o{scope} ? (scope => {tenant => {field => 'gen', satisfied_by => ['trusted_context']}}) : ()),
-            ($o{may_leave} ? (scope => {may_leave => $o{may_leave}}) : ())},
-        ($o{required} ? (required_filters => $o{required}) : ())};
+    return {
+        schema_version => 3,
+        name => 'DuckScope',
+        source => {
+            source_table => 'selecto_duck_rows',
+            primary_key => 'id',
+            field_order => [qw(gen id note org_key status)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org_key => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                    write => ['update'],
+                },
+                status => {
+                    type => 'string',
+                    write => ['update'],
+                },
+                gen => {
+                    type => 'string',
+                },
+            },
+            rows => ($o{tenant_field} || $o{scope} ? { tenant => $o{tenant_field} // 'gen' } : 'shared'),
+        },
+        writes => {
+            update => {},
+        },
+        ($o{required} ? (required_filters => $o{required}) : ()),
+    };
 }
 my %bound = (
     'host scope predicate' => sub { (Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document())),

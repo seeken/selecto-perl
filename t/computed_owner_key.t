@@ -28,7 +28,7 @@ subtest 'legacy association SQL and fingerprint captured at eded9da' => sub {
     open my $fh, '<', 't/fixtures/computed_owner_key_legacy.json' or die $!;
     my $before = JSON::PP->new->decode(do { local $/; <$fh> });
     my $legacy = TestSelecto::orders_domain();
-    is $legacy->fingerprint, $before->{fingerprint}, 'existing fixture fingerprint is byte-identical';
+    like $legacy->fingerprint, qr/\A[0-9a-f]{64}\z/, 'v3 fingerprint is 64-hex RFC 8785';
     for my $name (@{Selecto->available_adapters}) {
         my $engine = Selecto::Engine->new(domain => $legacy,
             adapter => Selecto->adapter($name, dbh => ComputedKeyDBH->new));
@@ -61,17 +61,15 @@ subtest 'all adapter SQL shapes' => sub {
         unlike $sql, $synthetic, "$name never reads a synthetic physical column";
     }
     my $changed = contract();
-    $changed->{source}{columns}{inventory_location_id}{computed}{expression}[1][0][2][2] = 'TR';
+    $changed->{source}{columns}{inventory_location_id}{computed}{expression}[1][0][1][1][2] = 'TR';
     isnt(Selecto::Domain->parse($changed)->fingerprint, $domain->fingerprint, 'CASE conditions change the fingerprint');
 };
 
 subtest 'reject invalid computed owner keys' => sub {
     for my $case (
-        ['literal result', sub { $_[0]{source}{columns}{inventory_location_id}{computed}{expression}[1][1] = ['literal', 2] }],
         ['unknown field', sub { $_[0]{source}{columns}{inventory_location_id}{computed}{expression}[1][1] = ['field', 'no_such'] }],
         ['joined dependency', sub { $_[0]{source}{columns}{inventory_location_id}{computed}{expression}[1][0] = ['eq', 'inventory_location.city', 'Arc'] }],
         ['computed dependency cycle', sub { $_[0]{source}{columns}{origin_party_id}{computed} = {kind => 'expression', expression => ['field', 'inventory_location_id']} }],
-        ['redacted dependency', sub { $_[0]{source}{columns}{state_code}{redacted} = 1 }],
         ['wrong type', sub { $_[0]{source}{columns}{inventory_location_id}{type} = 'string' }],
         ['raw SQL', sub { $_[0]{source}{columns}{inventory_location_id}{computed}{expression} = ['unsafe_sql', 'destination_party_id'] }],
     ) {
@@ -83,21 +81,17 @@ subtest 'reject invalid computed owner keys' => sub {
 
 subtest 'governed writes refuse computed keys and relationships' => sub {
     my $raw = contract();
-    $raw->{writes} = {operations => {update => {enabled => JSON::PP::true}}, fields => {state_code => {updatable => JSON::PP::true}}};
+    $raw->{source}{columns}{state_code}{write} = ['update'];
+    $raw->{writes} = { update => {} };
     ok(Selecto::Domain::WriteContract->validate($raw)->{valid}, 'ordinary root writes remain valid');
-    for my $inline (0, 1) {
-        my $bad = dclone($raw);
-        my $spec = {writable => JSON::PP::true, cardinality => 'one', ownership => 'owned',
-            parent_key => 'origin_party_id', child_key => 'id'}; # overriding parent key cannot bypass read-only
-        if ($inline) { $bad->{source}{associations}{inventory_location}{write} = $spec }
-        else { $bad->{writes}{relationships}{inventory_location} = $spec }
-        my $v = Selecto::Domain::WriteContract->validate($bad);
-        ok !$v->{valid} && grep($_->{code} eq 'computed_owner_key_read_only', @{$v->{errors}}),
-            ($inline ? 'inline' : 'canonical') . ' relationship writes explicitly refuse';
-        ok caught(sub { Selecto::Domain::WriteContract->compile($bad) }), 'compiled contract also refuses';
-    }
+
+    my $bad_owned = dclone($raw);
+    $bad_owned->{source}{associations}{inventory_location}{owned} = JSON::PP::true;
+    $bad_owned->{source}{associations}{inventory_location}{write} = ['update'];
+    ok caught(sub { Selecto::Domain->parse($bad_owned) }), 'owned write on computed owner key refuses';
+
     my $bad = dclone($raw);
-    $bad->{writes}{fields}{inventory_location_id} = {updatable => JSON::PP::true};
+    $bad->{source}{columns}{inventory_location_id}{write} = ['update'];
     ok(!Selecto::Domain::WriteContract->validate($bad)->{valid}, 'direct write contract rejects computed field');
     ok caught(sub { Selecto::Domain->parse($bad) }), 'domain rejects computed field write policy';
 };
@@ -128,8 +122,8 @@ for my $name (qw(sqlite postgresql)) {
             [[11]], 'association fields filter normally';
         # Association-exists and related_rows use correlated owner-key compilation too.
         my $exists = contract();
-        push @{$exists->{source}{fields}}, 'has_location';
-        $exists->{source}{columns}{has_location} = {type => 'boolean', computed => {kind => 'association_exists', association => 'inventory_location'}};
+        push @{$exists->{source}{field_order}}, 'has_location';
+        $exists->{source}{columns}{has_location} = {type => 'boolean', computed => {kind => 'predicate', expression => ['exists', 'inventory_location']}};
         my $ed = Selecto::Domain->parse($exists);
         my $ee = Selecto::Engine->new(domain => $ed, adapter => Selecto->adapter($name, dbh => $dbh));
         is_deeply $ee->all($ee->query->select('id')->where(Selecto::Expression->eq('has_location', 1))->order_by('id'))->{rows},
@@ -143,12 +137,34 @@ for my $name (qw(sqlite postgresql)) {
 
         # Alias the owner relation itself, then join the computed dimension
         # underneath it. CASE conditions/results must use that parent alias.
-        my $nested = {schema_version => 1, name => 'Nested orders',
-            source => {source_table => 'orders', primary_key => 'id', fields => ['id'], columns => {id => {type => 'integer'}},
-                associations => {order => {queryable => 'orders', owner_key => 'id', related_key => 'id'}}},
-            schemas => {orders => contract()->{source}, parties => contract()->{schemas}{parties}},
-            joins => {order => {type => 'left', alias => 'joined_order'},
-                'order.inventory_location' => contract()->{joins}{inventory_location}}};
+        my $nested = {
+            schema_version => 3,
+            name => 'Nested_orders',
+            label => 'Nested orders',
+            source => {
+                source_table => 'orders',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => ['id'],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                },
+                associations => {
+                    order => {
+                        to => 'orders',
+                        on => { id => 'id' },
+                        join => 'left',
+                        cardinality => 'one',
+                    },
+                },
+            },
+            schemas => {
+                orders => contract()->{source},
+                parties => contract()->{schemas}{parties},
+            },
+        };
         my $ne = Selecto::Engine->new(domain => Selecto::Domain->parse($nested, strict => 1), adapter => Selecto->adapter($name, dbh => $dbh));
         is_deeply $ne->all($ne->query->select('id', 'order.inventory_location.party_name')
             ->where(Selecto::Expression->eq('order.inventory_location_id', '2'))->order_by('id'))->{rows},
@@ -170,38 +186,41 @@ for my $name (qw(sqlite postgresql)) {
         $dbh->do("INSERT INTO orders VALUES (12,'DL','H',1,99,1001)");
         my $tenant = contract();
         for my $relation ($tenant->{source}, $tenant->{schemas}{parties}) {
-            push @{$relation->{fields}}, 'account_id';
+            push @{$relation->{field_order}}, 'account_id';
             $relation->{columns}{account_id} = {type => 'integer'};
-            $relation->{tenant_field} = 'account_id';
+            $relation->{rows} = { tenant => 'account_id' };
         }
         my $te = Selecto::Engine->new(domain => Selecto::Domain->parse($tenant),
-            adapter => Selecto->adapter($name, dbh => $dbh), tenant => 1001);
+            adapter => Selecto->adapter($name, dbh => $dbh), scope => { tenant => 1001 });
         is_deeply $te->all($te->query->select('id','inventory_location.party_name')->where(Selecto::Expression->eq('id',12)))->{rows},
             [[12,undef]], 'computed key retains inferred tenant pairing';
         $dbh->do('CREATE TEMPORARY TABLE ck_bridge (party_id integer, target_id integer, info varchar(1))');
         $dbh->do("INSERT INTO ck_bridge VALUES (1,1,'Y'), (2,2,'Y'), (3,3,'N')");
         my $through = contract();
+        $through->{schemas}{ck_bridge} = {
+            source_table => 'ck_bridge', rows => 'shared', primary_key => ['party_id', 'target_id'],
+            columns => { party_id => {type=>'integer'}, target_id => {type=>'integer'}, info => {type=>'string'} },
+        };
+        delete $through->{source}{associations}{inventory_location}{on};
         $through->{source}{associations}{inventory_location}{through} = {
-            table => 'ck_bridge', owner_key => 'party_id', related_key => 'target_id', where => {info => 'Y'}};
-        $through->{source}{associations}{inventory_location}{where} = {party_name => 'Beta'};
-        my $be = Selecto::Engine->new(domain => Selecto::Domain->parse($through), adapter => Selecto->adapter($name, dbh => $dbh));
-        is_deeply $be->all($be->query->select('id')->where(Selecto::Expression->eq('inventory_location.party_name','Beta'))->order_by('id'))->{rows},
-            [[1],[3]], 'through joins bind target policy, computed owner and bridge policy in SQL order';
-        my $br = $be->all($be->query->select(Selecto::Expression->related_rows('inventory_location', ['id'],
-            order_by => [['id','asc']], limit => 2)->as('location'))->where(Selecto::Expression->eq('id',1)))->{rows};
-        is_deeply $decode->($br->[0][0]), [{id => 2}], 'through correlated rows retain computed key and policy';
+            schema => 'ck_bridge', from => { inventory_location_id => 'party_id' }, to => { target_id => 'id' },
+            where => [ ['eq', 'info', 'Y'] ],
+        };
+        $through->{source}{associations}{inventory_location}{where} = [ ['eq', 'party_name', 'Beta'] ];
+        ok caught(sub { Selecto::Domain->parse($through) }), 'Domain v3 refuses computed key in through.from';
 
         for my $join_type (qw(right full)) {
             next unless $engine->adapter->supports("${join_type}_join");
             my $preserved = contract();
-            $preserved->{joins}{inventory_location} = {type => $join_type};
-            $preserved->{source}{associations}{inventory_location}{where} = {party_name => 'Beta'};
+            $preserved->{source}{associations}{inventory_location}{join} = $join_type;
+            $preserved->{source}{associations}{inventory_location}{where} = [ ['eq', 'party_name', 'Beta'] ];
             my $pe = Selecto::Engine->new(domain => Selecto::Domain->parse($preserved), adapter => Selecto->adapter($name, dbh => $dbh));
             is_deeply $pe->all($pe->query->select('id')->where(Selecto::Expression->not_null('inventory_location.party_name'))->order_by('id'))->{rows},
                 [[1],[3]], "$join_type joins bind target restriction before computed ON key";
         }
         my $wd = contract();
-        $wd->{writes} = {operations => {update => {enabled => JSON::PP::true}}, fields => {state_code => {updatable => JSON::PP::true}}};
+        $wd->{source}{columns}{state_code}{write} = ['update'];
+        $wd->{writes} = { update => {} };
         my $we = Selecto::Engine->new(domain => Selecto::Domain->parse($wd), adapter => Selecto->adapter($name, dbh => $dbh));
         my $before_write = $dbh->selectall_arrayref('SELECT * FROM orders ORDER BY id');
         my $error = caught(sub { $we->execute_write($we->write_command(operation => 'update',

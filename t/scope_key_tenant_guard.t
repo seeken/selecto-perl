@@ -9,12 +9,11 @@ use Selecto::Engine ();
 use Selecto::Expression ();
 use Selecto::Write ();
 
-# An association's source_scope_key that is not a root tenant column (here
-# region_id) relates rows within a tenant. It must never turn its
-# target_scope_key into the tenant guard column, which would admit another
-# tenant's row from the same region. On a single-column root the reference is
-# guarded by the target's declared tenancy and refused when the target
-# declares none; on a two-column root it is refused outright.
+# A non-tenant scope condition (here region_id via association where) relates
+# rows within a tenant. It must never replace the target's declared tenant
+# guard, which would admit another tenant's row from the same region. In
+# Domain v3, omitting rows is refused on load (rows_undeclared), and declaring
+# a non-tenant scope without tenant is refused on load (scope_without_tenant).
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
@@ -41,31 +40,55 @@ sub code_of {
     return blessed($error) && $error->isa('Selecto::Error') ? $error->code : "died: $error";
 }
 sub relation {
-    my ($table, @fields) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [@fields],
-        columns => {map { ($_ => {type => 'integer'}) } @fields}, associations => {}};
+    my ($table, $rows, @fields) = @_;
+    my %scope_cols = ref($rows) eq 'HASH' ? map { ($_ => 1) } values %$rows : ();
+    my %cols;
+    for my $f (@fields) {
+        my %col = (type => 'integer');
+        if ($scope_cols{$f}) {
+            # scope column: no write
+        }
+        elsif ($f eq 'id') {
+            $col{write} = ['insert'];
+        }
+        else {
+            $col{write} = ['insert', 'update'];
+        }
+        $cols{$f} = \%col;
+    }
+    return {
+        source_table => $table,
+        (defined($rows) ? (rows => $rows) : ()),
+        primary_key => 'id',
+        field_order => [@fields],
+        columns => \%cols,
+    };
 }
 
-# $o{root}: tenant (source.tenant_field), scope (writes.scope.tenant on the same column) or
-# two_column (both, on different columns). $o{target_tenant} declares the
-# customers schema's tenant_field.
 sub contract {
     my ($t, %o) = @_;
-    my $root = $o{root};
+    my $customer_rows = exists $o{customer_rows} ? $o{customer_rows} : { tenant => 'tenant_id' };
     return {
-        schema_version => 1, name => 'Orders', domain_version => '1',
-        source => {%{relation($t->{orders}, qw(id tenant_id site_id region_id customer_id))},
-            tenant_field => 'tenant_id',
-            associations => {customer => {queryable => 'customer', owner_key => 'customer_id', related_key => 'id',
-                source_scope_key => 'region_id', target_scope_key => 'region_id'}}},
-        schemas => {customer => {%{relation($t->{customers}, qw(id tenant_id region_id))},
-            ($o{target_tenant} ? (tenant_field => 'tenant_id') : ())}},
-        joins => {},
+        schema_version => 3,
+        name => 'Orders',
+        domain_version => '1',
+        source => {
+            %{relation($t->{orders}, { tenant => 'tenant_id' }, qw(id tenant_id site_id region_id customer_id))},
+            associations => {
+                customer => {
+                    to => 'customer',
+                    on => { customer_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                    where => [ [ 'eq', 'region_id', [ 'this', 'region_id' ] ] ],
+                },
+            },
+        },
+        schemas => {
+            customer => relation($t->{customers}, $customer_rows, qw(id tenant_id region_id)),
+        },
         writes => {
-            operations => {insert => {enabled => 1}},
-            fields => {map { ($_ => {insertable => 1}) } qw(id tenant_id site_id region_id customer_id)},
-            ($root ne 'tenant' ? (scope => {tenant => {
-                field => $root eq 'scope' ? 'tenant_id' : 'site_id', satisfied_by => ['trusted_context']}}) : ()),
+            insert => {},
         },
     };
 }
@@ -85,8 +108,7 @@ for my $backend (@backends) {
         my $engine = sub {
             my (%o) = @_;
             my $domain = Selecto::Domain->parse(contract(\%t, %o));
-            return Selecto::Engine->new(adapter => $adapter, scope => {tenant => 1},
-                domain => $o{root} eq 'two_column' ? $domain->with_required_predicate(Selecto::Expression->eq('tenant_id', 1)) : $domain);
+            return Selecto::Engine->new(adapter => $adapter, scope => {tenant => 1}, domain => $domain);
         };
         my $insert = sub {
             my ($engine, $id, $customer) = @_;
@@ -94,28 +116,24 @@ for my $backend (@backends) {
                 relation => $t{orders}, assignments => {id => $id, region_id => 1, customer_id => $customer})) });
         };
 
-        for my $root (qw(tenant scope)) {
-            # Reference failure P4: the target declares no tenancy, so the
-            # region scope key cannot guard it.
-            my $error = error_of(sub { $engine->(root => $root)->execute_write(Selecto::Write::Command->new(
-                operation => 'insert', relation => $t{orders}, assignments => {id => 1, region_id => 1, customer_id => 60})) });
-            is($error && $error->code, 'invalid_domain', "$root root: an undeclared target behind a region scope key is refused");
-            is($error && $error->details->{code}, 'foreign_key_tenant_scope_undeclared', "$root root: refusal code");
-            is_deeply($orders->(), [], "$root root: tenant 2's customer was not written");
+        # Omitting rows on customer is refused on load (rows_undeclared).
+        my $undeclared = error_of(sub { Selecto::Domain->parse(contract(\%t, customer_rows => undef)) });
+        is($undeclared && $undeclared->code, 'invalid_domain', 'undeclared customer rows refused on load');
+        is($undeclared && $undeclared->details->{reason}, 'rows_undeclared', 'refusal reason is rows_undeclared');
 
-            # The target declares tenant_id: the guard is tenant_id IN <tenants>.
-            my $declared = $engine->(root => $root, target_tenant => 1);
-            is($insert->($declared, 1, 60), 'cardinality_mismatch', "$root root: another tenant's customer in the same region is refused");
-            is_deeply($orders->(), [], "$root root: the refused reference wrote nothing");
-            is($insert->($declared, 1, 61), 'ok', "$root root: the tenant's own customer is accepted");
-            is_deeply($orders->(), [[1, 61]], "$root root: the own-tenant order was written");
-            $dbh->do("DELETE FROM $t{orders}");
-        }
+        # Naming a non-tenant scope (region) without tenant is refused on load (scope_without_tenant).
+        my $no_tenant = error_of(sub { Selecto::Domain->parse(contract(\%t, customer_rows => { region => 'region_id' })) });
+        is($no_tenant && $no_tenant->code, 'invalid_domain', 'scope without tenant refused on load');
+        is($no_tenant && $no_tenant->details->{reason}, 'scope_without_tenant', 'refusal reason is scope_without_tenant');
 
-        my $two_column = error_of(sub { $engine->(root => 'two_column', target_tenant => 1) });
-        is($two_column && $two_column->code, 'invalid_domain', 'a two-column root refuses a non-tenant scope key outright');
-        is($two_column && $two_column->details->{code}, 'foreign_key_tenant_scope_undeclared', 'two-column refusal code');
-        is_deeply($orders->(), [], 'nothing was written on the two-column root');
+        # The target declares tenant_id: the guard holds to tenant_id even with region_id pairing.
+        my $declared = $engine->();
+        is($insert->($declared, 1, 60), 'cardinality_mismatch', "another tenant's customer in the same region is refused");
+        is_deeply($orders->(), [], 'the refused reference wrote nothing');
+        is($insert->($declared, 1, 61), 'ok', "the tenant's own customer is accepted");
+        is_deeply($orders->(), [[1, 61]], 'the own-tenant order was written');
+        $dbh->do("DELETE FROM $t{orders}");
+
         $dbh->do("DROP TABLE $_") for values %t;
         $dbh->disconnect;
     };

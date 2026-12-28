@@ -5,36 +5,67 @@ use warnings;
 use Test::More;
 use FindBin qw($Bin);
 use lib "$Bin/../lib";
+use JSON::PP ();
 use Selecto::Domain ();
 use Selecto::Importer ();
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:test-importer',
+    schema_version => 3,
+    domain_version => '1',
     name => 'Equipment',
     source => {
-        source_table => 'equipment', primary_key => 'id', tenant_field => 'client_id',
-        fields => [qw(id client_id vin short_desc description lic_no lic_state owner)],
+        source_table => 'equipment',
+        primary_key => 'id',
+        rows => 'shared',
+        field_order => [qw(id client_id vin short_desc description lic_no lic_state owner)],
         columns => {
-            id => {type => 'integer'}, client_id => {type => 'integer'}, vin => {type => 'string'},
-            short_desc => {type => 'string'}, description => {type => 'string'},
-            lic_no => {type => 'string'}, lic_state => {type => 'string'}, owner => {type => 'string'},
-        }, associations => {},
-    }, schemas => {}, joins => {},
-    writes => {
-        operations => {insert => {enabled => 1}, update => {enabled => 1}},
-        fields => {
-            client_id => {insertable => 1, required => 1}, vin => {insertable => 1, updatable => 1},
-            short_desc => {insertable => 1, updatable => 1, required => 1},
-            description => {insertable => 1, updatable => 1, required => 1},
-            lic_no => {insertable => 1, updatable => 1, required => 1},
-            lic_state => {insertable => 1, updatable => 1, required => 1},
-            owner => {insertable => 1, updatable => 1, required => 1},
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            client_id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            vin => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+            short_desc => {
+                type => 'string',
+                write => ['insert', 'update'],
+                required => JSON::PP::true,
+            },
+            description => {
+                type => 'string',
+                write => ['insert', 'update'],
+                required => JSON::PP::true,
+            },
+            lic_no => {
+                type => 'string',
+                write => ['insert', 'update'],
+                required => JSON::PP::true,
+            },
+            lic_state => {
+                type => 'string',
+                write => ['insert', 'update'],
+                required => JSON::PP::true,
+            },
+            owner => {
+                type => 'string',
+                write => ['insert', 'update'],
+                required => JSON::PP::true,
+            },
         },
     },
+    writes => {
+        insert => {},
+        update => {},
+    },
     imports => {
-            contract_version => 1, enabled => 1, field_policy => 'declared_only',
+            contract_version => 1, enabled => JSON::PP::true, field_policy => 'declared_only',
             fields => {
-                id => {sources => ['column'], header_aliases => ['Truck ID'], match_only => 1},
+                id => {sources => ['column'], header_aliases => ['Truck ID'], match_only => JSON::PP::true},
                 client_id => {sources => ['trusted'], trusted_provider => 'current_client_id', blank_policy => 'error'},
                 vin => {sources => ['column'], header_aliases => ['VIN'], transforms => [qw(trim uppercase)]},
                 short_desc => {sources => ['column'], header_aliases => ['Truck Name']},
@@ -64,18 +95,23 @@ my $domain = Selecto::Domain->parse({
                     default_on_match => 'update', default_on_missing => 'error',
                 },
             ],
-            idempotency => {supported => 1},
+            idempotency => {supported => JSON::PP::true},
     },
     actions => {
         record_odometer => {
-            label => 'Record Odometer', description => 'Record a reading.',
-            type => 'bulk_action', scope => 'row', bulk => {enabled => 1},
-            capability => 'equipment.record_odometer', execution => {kind => 'host', operation => 'record_odometer'},
+            label => 'Record Odometer',
+            description => 'Record a reading.',
+            capability => 'equipment.record_odometer',
             inputs => {
-                miles => {label => 'Odometer miles', type => 'number', required => 1},
+                miles => {label => 'Odometer miles', type => 'decimal', required => JSON::PP::true},
                 read_date => {label => 'Odometer reading date', type => 'date'},
             },
+            targets => { min => 1, max => 1 },
+            host => { command => 'record_odometer' },
         },
+    },
+    capabilities => {
+        'equipment.record_odometer' => { operations => ['action'], action => 'record_odometer' },
     },
 }, strict => 1);
 
@@ -213,10 +249,9 @@ my $error = eval {
 } // $@;
 is $error->code, 'import_key_set_not_found', 'unknown key sets fail closed';
 
-my $unsafe_contract = $domain->contract;
+my $unsafe_contract = $domain->as_document;
 $unsafe_contract->{imports}{key_sets}[0]{allowed_on_match} = ['insert'];
-my $unsafe_domain = Selecto::Domain->parse($unsafe_contract, strict => 1);
-my $unsafe_error = eval { Selecto::Importer->new(domain => $unsafe_domain); undef } // $@;
-is $unsafe_error->code, 'invalid_import_contract', 'insert is never an allowed matched-row decision';
+my $unsafe_error = eval { Selecto::Domain->parse($unsafe_contract, strict => 1); undef } // $@;
+is $unsafe_error->code, 'invalid_domain', 'insert is never an allowed matched-row decision';
 
 done_testing;

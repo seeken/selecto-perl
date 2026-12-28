@@ -51,12 +51,22 @@ sub compile {
         push @on,
           $sql->_constant_join_predicates(
             $alias, $edge->_pins, $params, $edge->fields
-          ),
-          $sql->_tenant_bound_sql( $edge, $alias, $params );
+          );
+        if ( ref( $edge->v3_where ) eq 'ARRAY' && @{ $edge->v3_where } ) {
+            my ( $w_only, $w_corr ) = $sql->_compile_v3_assoc_where(
+                $domain, $edge->v3_where, $alias, $outer, $params );
+            push @on, @$w_only, @$w_corr;
+        }
+        push @on, $sql->_tenant_bound_sql( $edge, $alias, $params );
         ( my $bridge_bound, $bridge_pair ) =
           $sql->_bridge_bound_sql( $domain, $name, $ba, $outer, $alias,
             $params );
         push @on, @$bridge_bound;
+        if ( ref( $bridge->{v3_where} ) eq 'ARRAY' && @{ $bridge->{v3_where} } ) {
+            my ( $b_only, $b_corr ) = $sql->_compile_v3_assoc_where(
+                $domain, $bridge->{v3_where}, $ba, $outer, $params );
+            push @on, @$b_only, @$b_corr;
+        }
         $from =
             $sql->_physical_source_sql( $bridge->{table} ) . ' AS '
           . $sql->_sql_name($ba)
@@ -64,10 +74,14 @@ sub compile {
           . $from . ' ON '
           . join( ' AND ', @on );
     }
+    my $raw_where = $spec->{where};
+    if ( ref($raw_where) eq 'ARRAY' && @$raw_where && ref( $raw_where->[0] ) eq 'ARRAY' ) {
+        $raw_where = @$raw_where == 1 ? $raw_where->[0] : [ 'and', $raw_where ];
+    }
     my $condition =
-      exists( $spec->{where} )
+      defined($raw_where)
       ? Selecto::SQL::_prefix_fields(
-        Selecto::Expression->from_filter_ast( $spec->{where} ), "$name." )
+        Selecto::Expression->from_filter_ast($raw_where), "$name." )
       : undef;
 
     # _prefix_fields is a plain recursive function, not an adapter method.
@@ -122,7 +136,13 @@ sub compile {
         push @on,
           $sql->_constant_join_predicates(
             $na, $nested->_pins, $params, $nested->fields
-          ),
+          );
+        if ( ref( $nested->v3_where ) eq 'ARRAY' && @{ $nested->v3_where } ) {
+            my ( $nw_only, $nw_corr ) = $sql->_compile_v3_assoc_where(
+                $domain, $nested->v3_where, $na, $pa, $params );
+            push @on, @$nw_only, @$nw_corr;
+        }
+        push @on,
           $sql->_tenant_pair_sql( $nested, $pa, $na, $params ),
           $sql->_tenant_bound_sql( $nested, $na, $params );
         push @joins,
@@ -178,7 +198,13 @@ sub compile {
         push @where,
           $sql->_constant_join_predicates(
             $alias, $edge->_pins, $params, $edge->fields
-          ),
+          );
+        if ( ref( $edge->v3_where ) eq 'ARRAY' && @{ $edge->v3_where } ) {
+            my ( $w_only, $w_corr ) = $sql->_compile_v3_assoc_where(
+                $domain, $edge->v3_where, $alias, $outer, $params );
+            push @where, @$w_only, @$w_corr;
+        }
+        push @where,
           $sql->_tenant_bound_sql( $edge, $alias, $params );
     }
     push @where, $sql->_tenant_pair_sql( $edge, $outer, $alias, $params );

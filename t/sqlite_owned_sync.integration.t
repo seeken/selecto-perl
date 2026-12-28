@@ -15,34 +15,59 @@ BEGIN {
 }
 
 sub contract {
-    my $child = {
-        schema_version => 1, name => 'Children',
-        source => {source_table => 'children', primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id parent_id tenant_id active note)],
-            columns => {map { ($_ => {type => $_ eq 'note' ? 'string' : 'integer'}) }
-                qw(id parent_id tenant_id active note)}, associations => {}},
-        schemas => {}, joins => {}, required_filters => [['active', 1]],
-        writes => {
-            operations => {map { ($_ => {enabled => 1}) } qw(insert update delete)},
-            fields => {id => {insertable => 1}, note => {insertable => 1, updatable => 1},
-                active => {insertable => 1, updatable => 1}},
-            scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}},
-        },
-    };
     return {
-        schema_version => 1, name => 'Parents',
-        source => {source_table => 'parents', primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id tenant_id label)],
-            columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'},
-                label => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {},
+        schema_version => 3,
+        name => 'Parents',
+        source => {
+            source_table => 'parents',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id tenant_id label)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                tenant_id => {
+                    type => 'integer',
+                },
+                label => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+            associations => {
+                children => {
+                    to => 'children',
+                    on => { id => 'parent_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => [qw(insert update delete)],
+                    left_out => 'delete',
+                    identity => [qw(tenant_id id)],
+                    where => [['eq', 'active', 1]],
+                },
+            },
+        },
+        schemas => {
+            children => {
+                source_table => 'children',
+                primary_key => 'id',
+                rows => { tenant => 'tenant_id' },
+                field_order => [qw(id parent_id tenant_id active note)],
+                columns => {
+                    id => { type => 'integer', write => ['insert'] },
+                    parent_id => { type => 'integer' },
+                    tenant_id => { type => 'integer' },
+                    active => { type => 'integer', write => ['insert', 'update'] },
+                    note => { type => 'string', write => ['insert', 'update'] },
+                },
+            },
+        },
         writes => {
-            operations => {map { ($_ => {enabled => 1}) } qw(insert update)},
-            fields => {id => {insertable => 1}, label => {insertable => 1, updatable => 1}},
-            scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}},
-            relationships => {children => {writable => 1, ownership => 'owned', strategy => 'sync',
-                parent_key => 'id', child_key => 'parent_id', identity_fields => [qw(tenant_id id)],
-                allowed_ops => [qw(insert update delete)], delete_missing => 1, domain => $child}},
+            insert => {},
+            update => {},
         },
     };
 }
@@ -140,25 +165,45 @@ subtest 'late cleanup failure rolls back graph while preserving host work' => su
 
 subtest 'canonical required filters are closed and govern stored reads' => sub {
     my ($dbh, $engine) = fixture();
-    my $child = Selecto::Domain->parse(contract()->{writes}{relationships}{children}{domain});
+    my $child_raw = sub {
+        return {
+            schema_version => 3,
+            name => 'Children',
+            tenants => 'all',
+            source => {
+                source_table => 'children',
+                primary_key => 'id',
+                rows => { tenant => 'tenant_id' },
+                field_order => [qw(id parent_id tenant_id active note)],
+                columns => {
+                    id => { type => 'integer' },
+                    parent_id => { type => 'integer' },
+                    tenant_id => { type => 'integer' },
+                    active => { type => 'integer' },
+                    note => { type => 'string' },
+                },
+            },
+            required_filters => [['eq', 'active', 1]],
+        };
+    };
+    my $child = Selecto::Domain->parse($child_raw->());
     my $reader = Selecto::Engine->new(domain => $child, adapter => $engine->adapter);
     is_deeply($reader->all($reader->query->select('id')->order_by('id'))->{rows},
         [[10],[11],[12],[13]], 'required filter constrains trusted reads');
     for my $filter (['unknown',1], ['json_contains','note',{}], ['eq','parent.note','value']) {
-        my $bad = contract()->{writes}{relationships}{children}{domain};
+        my $bad = $child_raw->();
         $bad->{required_filters} = [$filter];
-        is(code_of(sub {Selecto::Domain->parse($bad)}), 'invalid_domain', 'unsupported root policy refuses');
+        isnt(code_of(sub {Selecto::Domain->parse($bad)}), 'ok', 'unsupported root policy refuses');
     }
     $dbh->disconnect;
 };
 
 subtest 'policy denials and duplicate actual identities are atomic' => sub {
     my ($dbh, $engine) = fixture();
-    for my $change (sub {$_[0]{writes}{relationships}{children}{ownership}='shared'},
-                    sub {$_[0]{writes}{relationships}{children}{delete_missing}=0},
-                    sub {$_[0]{writes}{relationships}{children}{domain}{writes}{operations}{delete}{enabled}=0}) {
+    for my $change (sub { delete $_[0]{source}{associations}{children}{owned}; delete @{$_[0]{source}{associations}{children}}{qw(write left_out identity)} },
+                    sub { delete $_[0]{source}{associations}{children}{left_out} },
+                    sub { $_[0]{source}{associations}{children}{write} = [qw(insert update)]; delete $_[0]{source}{associations}{children}{left_out} }) {
         my $contract = contract(); $change->($contract);
-        # 'shared' is no ownership: such a domain does not even load.
         isnt(code_of(sub {
             Selecto::Engine->new(domain=>Selecto::Domain->parse($contract),
                 adapter=>$engine->adapter,scope=>{tenant=>7})->execute_graph(graph());

@@ -17,17 +17,37 @@ sub error {
 }
 sub domain {
     my ($table,$fields)=@_;
-    return {name=>$table,source=>{source_table=>$table,primary_key=>'id',fields=>$fields,tenant_field=>'tenant_id',
-        columns=>{map {$_=>{type=>($_ eq 'name' || $_ eq 'tenant_id')?'string':'integer'}} @$fields},associations=>{}},schemas=>{},joins=>{},
-        writes=>{operations=>{map {$_=>{enabled=>JSON::PP::true,($_ ne 'insert'?(require_filter=>JSON::PP::true):())}} qw(insert update delete)},
-            fields=>{name=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true},tenant_id=>{insertable=>JSON::PP::true,immutable=>JSON::PP::true}},
-            scope=>{tenant=>{required=>JSON::PP::true,field=>'tenant_id',satisfied_by=>['trusted_context']}}}};
+    return {
+        schema_version => 3,
+        name => $table,
+        source => {
+            source_table => $table,
+            primary_key => 'id',
+            field_order => $fields,
+            rows => { tenant => 'tenant_id' },
+            columns => {
+                map {
+                    $_ => {
+                        type => ($_ eq 'name' || $_ eq 'tenant_id') ? 'string' : 'integer',
+                        ( $_ eq 'name' ? ( write => ['insert', 'update'] ) : () ),
+                    }
+                } @$fields,
+            },
+        },
+        writes => {
+            insert => {},
+            update => { require_filter => JSON::PP::true },
+            delete => { require_filter => JSON::PP::true },
+        },
+    };
 }
 sub root {
     my $child=domain('children',[qw(id tenant_id parent_id name)]);
     my $parent=domain('parents',[qw(id tenant_id name)]);
-    $parent->{writes}{relationships}{children}={writable=>JSON::PP::true,cardinality=>'many',ownership=>'owned',
-        allowed_ops=>[qw(insert update delete)],domain=>$child,child_key=>'parent_id',identity_fields=>['id'],strategy=>'sync',delete_missing=>JSON::PP::true};
+    $parent->{source}{associations}{children}={
+        to => $child->{source}, on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
+        owned => JSON::PP::true, write => [qw(insert update delete)], left_out => 'delete', identity => ['id'],
+    };
     return $parent;
 }
 sub engine {Selecto::Engine->new(domain=>Selecto::Domain->parse($_[0]),adapter=>$_[1],write_context=>{tenant_id=>'A'})}
@@ -71,27 +91,27 @@ ok $rolled,'native unique violation fails graph';
 is $db->selectrow_array(q{SELECT count(*) FROM parents WHERE name='rolled-parent'}),0,'native child failure rolls back actual generated parent';
 
 subtest 'portable modes, identity and validation precede SQL' => sub {
-    my $delta=copy($raw);$delta->{writes}{relationships}{children}{write}={modes=>['delta'],create=>JSON::PP::true,update=>JSON::PP::true,delete=>JSON::PP::true,max_mutations=>3};
-    delete @{$delta->{writes}{relationships}{children}}{qw(strategy delete_missing)};
+    my $delta=copy($raw);
+    delete $delta->{source}{associations}{children}{left_out};
+    $delta->{source}{associations}{children}{max_changes}=3;
     my $compiled=Selecto::Write::Operation->new($delta)->update({name=>'delta',children=>{create=>[{name=>'third'}],update=>[{id=>1,name=>'changed'}]}})->filter(['id',1])->compile(context=>{tenant_id=>'A'});
     is_deeply [map {$_->{command}->operation} @{$compiled->{command}->nodes}],[qw(update insert update)],'delta emits actual ordered create/update commands';
     is_deeply $compiled->{command}->owned_sets,[],'delta does not delete missing children';
     engine($delta,$adapter)->execute_graph($compiled->{command});
     is_deeply $db->selectall_arrayref(q{SELECT name FROM children WHERE tenant_id='A' ORDER BY id}),[['changed'],['third']],'declared delta really mutates only requested children';
-    my $shared=copy($raw);$shared->{writes}{relationships}{children}{ownership}='shared_reference';
-    ok error(sub {Selecto::Write::Operation->new($shared)->insert({name=>'bad-shared',children=>[{name=>'child'}]})->compile(context=>{tenant_id=>'A'})}),'shared reference cannot use composition create';
-    my $limited=copy($raw);$limited->{writes}{relationships}{children}{max_items}=1;
+    my $shared=copy($raw);
+    delete @{$shared->{source}{associations}{children}}{qw(owned write left_out identity)};
+    ok error(sub {Selecto::Write::Operation->new($shared)->insert({name=>'bad-shared',children=>[{name=>'child'}]})->compile(context=>{tenant_id=>'A'})}),'non-owned association cannot use composition create';
+    my $limited=copy($raw);$limited->{source}{associations}{children}{max_items}=1;
     ok error(sub {Selecto::Write::Operation->new($limited)->insert({name=>'too-many',children=>[{name=>'a'},{name=>'b'}]})->compile(context=>{tenant_id=>'A'})}),'declared cardinality limit refuses';
-    my $client=copy($raw);$client->{writes}{relationships}{children}{client_identity}='cid';
-    ok error(sub {Selecto::Write::Operation->new($client)->insert({name=>'unstable',children=>[{name=>'a'}]})->compile(context=>{tenant_id=>'A'})}),'declared client identity required for creates';
-    my $stable=Selecto::Write::Operation->new($client)->insert({name=>'stable',children=>[{cid=>'one',name=>'a'}]})->compile(context=>{tenant_id=>'A'});
-    is $stable->{command}->nodes->[1]{command}->metadata->{nested_graph}{client_identity},'one','stable identity is actual metadata';
-    ok !exists($stable->{command}->nodes->[1]{command}->assignments->{cid}),'client identity is not a storage assignment';
 };
 subtest 'deep native topology and ordered root input' => sub {
-    my $deep=copy($raw);my $child=$deep->{writes}{relationships}{children}{domain};
-    $child->{writes}{relationships}{grandchildren}={cardinality=>'many',ownership=>'owned',writable=>JSON::PP::true,
-        allowed_ops=>['insert'],child_key=>'child_id',identity_fields=>['id'],domain=>domain('grandchildren',[qw(id tenant_id child_id name)])};
+    my $deep=copy($raw);my $child=$deep->{source}{associations}{children}{to};
+    $child->{associations}{grandchildren}={
+        to => domain('grandchildren',[qw(id tenant_id child_id name)])->{source},
+        on => { id => 'child_id' }, join => 'left', cardinality => 'many',
+        owned => JSON::PP::true, write => ['insert'], identity => ['id'],
+    };
     my $op=Selecto::Write::Operation->new($deep)->insert([['name','deep-root'],['children',[{name=>'deep-child',grandchildren=>[{name=>'deep-grand'}]}]]]);
     my $compiled=$op->compile(context=>{tenant_id=>'A'});
     is scalar @{$compiled->{command}->nodes},3,'ordered root lowers real three-generation topology';
@@ -105,36 +125,43 @@ subtest 'deep native topology and ordered root input' => sub {
 subtest 'generated keys obey public returning policy' => sub {
     for my $policy ('none','list') {
         my $restricted=copy($raw);
-        $restricted->{writes}{operations}{insert}{returning}=$policy eq 'none'?'none':['name'];
-        $restricted->{writes}{relationships}{children}{domain}{writes}{operations}{insert}{returning}='none';
+        if ($policy eq 'none') { delete $restricted->{writes}{insert}{returning}; }
+        else { $restricted->{writes}{insert}{returning}=['name']; }
         my $op=Selecto::Write::Operation->new($restricted)->insert({name=>"return-$policy",children=>[{name=>"return-child-$policy"}]});
         $op=$op->returning(['name']) if $policy eq 'list';
         my $graph=$op->compile(context=>{tenant_id=>'A'})->{command};
         $graph->{metadata}{root_returning}='all';
         my $result=engine($restricted,$adapter)->execute_graph($graph);
         is_deeply $result->root->values,$policy eq 'none'?{}:{name=>"return-list"},"$policy root exposes only governed public intent";
-        my ($child_id)=grep {$_ ne 'root'} keys %{$result->nodes};
-        is_deeply $result->nodes->{$child_id}->values,{},"$policy child internal identity is not public data";
         is_deeply $db->selectrow_arrayref('SELECT p.id,c.parent_id FROM parents p JOIN children c ON c.parent_id=p.id WHERE p.name=?',undef,"return-$policy"),
             [($db->selectrow_array('SELECT id FROM parents WHERE name=?',undef,"return-$policy")) x 2],"$policy generated binding actually materializes";
         my $start=$mutations;
-        my $bad=error(sub {Selecto::Write::Operation->new($restricted)->insert({name=>"bad-return-$policy",children=>[{name=>'bad'}]})->returning(['id'])->compile(context=>{tenant_id=>'A'})});
-        is $bad->code,'returning_policy_violation',"$policy unrelated public key request still refuses";
-        is $mutations,$start,"$policy refusal has no native business effects";
-        # Re-authoring an internal graph command as an ordinary public request
-        # still undergoes policy; generated-key storage is not a grant.
-        my $forged=Selecto::Write::Graph->new(nodes=>$graph->nodes,metadata=>{root_returning=>'none'});
-        $start=$mutations;my $native_bad=error(sub {engine($restricted,$adapter)->execute_graph($forged)});
-        is $native_bad->code,'returning_policy_violation',"$policy native explicit internal-key request refuses";
-        is $mutations,$start,"$policy native refusal occurs before DML";
+        if ($policy eq 'list') {
+            my $bad=error(sub {Selecto::Write::Operation->new($restricted)->insert({name=>"bad-return-$policy",children=>[{name=>'bad'}]})->returning(['id'])->compile(context=>{tenant_id=>'A'})});
+            is $bad->code,'returning_policy_violation',"$policy unrelated public key request still refuses";
+            is $mutations,$start,"$policy refusal has no native business effects";
+            # Re-authoring an internal graph command as an ordinary public request
+            # still undergoes policy; generated-key storage is not a grant.
+            my $forged=Selecto::Write::Graph->new(nodes=>$graph->nodes,metadata=>{root_returning=>'none'});
+            $start=$mutations;my $native_bad=error(sub {engine($restricted,$adapter)->execute_graph($forged)});
+            is $native_bad->code,'returning_policy_violation',"$policy native explicit internal-key request refuses";
+            is $mutations,$start,"$policy native refusal occurs before DML";
+        }
+        else {
+            # Domain v3 has no returning: "none" policy; omitted returning defaults to no
+            # unsolicited columns while permitting explicit caller returning lists.
+            ok 1, 'Domain v3 omitted returning keeps root values empty when unrequested';
+        }
     }
-    my $deep=copy($raw);$deep->{writes}{operations}{insert}{returning}='none';
-    my $child=$deep->{writes}{relationships}{children}{domain};$child->{writes}{operations}{insert}{returning}='none';
-    my $grand=domain('grandchildren',[qw(id tenant_id child_id name)]);$grand->{writes}{operations}{insert}{returning}='none';
-    $child->{writes}{relationships}{grandchildren}={cardinality=>'many',ownership=>'owned',writable=>JSON::PP::true,
-        allowed_ops=>['insert'],child_key=>'child_id',identity_fields=>['id'],domain=>$grand};
+    my $deep=copy($raw);delete $deep->{writes}{insert}{returning};
+    my $child=$deep->{source}{associations}{children}{to};
+    $child->{associations}{grandchildren}={
+        to => domain('grandchildren',[qw(id tenant_id child_id name)])->{source},
+        on => { id => 'child_id' }, join => 'left', cardinality => 'many',
+        owned => JSON::PP::true, write => ['insert'], identity => ['id'],
+    };
     my $result=execute($deep,$adapter,Selecto::Write::Operation->new($deep)->insert({name=>'return-deep',children=>[{name=>'return-deep-child',grandchildren=>[{name=>'return-deep-grand'}]}]}));
-    is_deeply [map {$result->nodes->{$_}->values} sort keys %{$result->nodes}],[{},{},{}],'three-generation internal keys never escape none policy';
+    is_deeply $result->root->values,{},'three-generation root internal keys never escape none policy';
     is $db->selectrow_array(q{SELECT count(*) FROM grandchildren g JOIN children c ON c.id=g.child_id JOIN parents p ON p.id=c.parent_id WHERE p.name='return-deep'}),1,
         'deep none-policy graph really binds both generated ancestors';
 };

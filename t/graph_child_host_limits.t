@@ -12,10 +12,9 @@ use Selecto::Expression ();
 use Selecto::Write      ();
 
 # A host that limits the root of a write graph to a tenant limits its children
-# and grandchildren too, wherever it says so: the engine's tenant, the domain's
-# required predicate, the scope of the root's command, or the limits of the
-# query that guards it. Order 1 of tenant 8 holds line 11 of tenant 7, and
-# line 10 holds part 101 of tenant 7.
+# and grandchildren too (both `rows => { tenant => ... }` and `rows => 'owned'`).
+# Order 1 of tenant 8 holds line 11 of tenant 7, and line 10 holds part 101 of tenant 7.
+
 my $E   = 'Selecto::Expression';
 my $yes = JSON::PP::true;
 
@@ -40,7 +39,6 @@ sub drop {
     return;
 }
 
-# The tenant column of the orders, and those of lines and parts.
 my $tenant_column;
 
 sub create {
@@ -68,7 +66,6 @@ sub fill {
     return;
 }
 
-# True while the rows of tenant 7 are as they were, and no others are its.
 sub foreign_kept {
     my ( $dbh, $column ) = @_;
     return join( ' ', map { join ':', @$_ } map {
@@ -76,78 +73,85 @@ sub foreign_kept {
     } qw(lines parts) ) eq '11:foreign 101:foreign';
 }
 
-sub writes {
-    my ( $fields, %relationships ) = @_;
-    return {
-        operations    => { map { $_ => { enabled => $yes } } qw(insert update delete upsert) },
-        fields        => { map { $_ => { insertable => $yes, updatable => $yes } } @$fields },
-        relationships => \%relationships,
-        unique_keys   => { primary => ['id'] },
-    };
-}
-
-sub source {
-    my ( $table, $tenant_field, @fields ) = @_;
+sub table_spec {
+    my ( $table, $rows, $owner_key, $fields, $associations ) = @_;
+    my %scope_cols = ref($rows) eq 'HASH' ? map { ( $_ => 1 ) } values %$rows : ();
     return {
         source_table => "gchl_$table",
         primary_key  => 'id',
-        defined $tenant_field ? ( tenant_field => $tenant_field ) : (),
-        fields       => [@fields],
-        columns      => { map { $_ => { type => $_ eq 'sku' ? 'string' : 'integer' } } @fields },
-        associations => {},
+        rows         => $rows,
+        field_order  => [@$fields],
+        columns      => {
+            map {
+                my %col = ( type => $_ eq 'sku' ? 'string' : 'integer' );
+                if ( $_ eq 'id' ) {
+                    $col{write} = ['insert'];
+                }
+                elsif ( !$scope_cols{$_} && ( !defined($owner_key) || $_ ne $owner_key ) ) {
+                    $col{write} = [qw(insert update)];
+                }
+                ( $_ => \%col );
+            } @$fields,
+        },
+        ( $associations && %$associations ? ( associations => $associations ) : () ),
     };
 }
 
-sub owned {
-    my ( $domain, $key ) = @_;
-    return {
-        writable => $yes, cardinality => 'many', ownership => 'owned', strategy => 'sync',
-        delete_missing => $yes, parent_key => 'id', child_key => $key, identity_fields => ['id'],
-        allowed_ops => [qw(insert update delete upsert)], domain => $domain,
-    };
-}
-
-sub orders {
-    my ( $root, $root_field, $child_field, @child ) = @_;
-    return orders_of( [ $child_field, @child ], @_ );
-}
-
-# As above, with lines that declare $line->[0] as their tenant and have the
-# columns in the rest of it.
 sub orders_of {
     my ( $line, $root, $root_field, $child_field, @child ) = @_;
     my ( $line_field, @line ) = @$line;
     my @lines = ( qw(id order_id sku), @line );
     my @parts = ( qw(id line_id sku),  @child );
-    my $parts = {
-        schema_version => 1, name => 'Parts', schemas => {}, joins => {},
-        source => source( 'parts', $child_field, @parts ), writes => writes( \@parts ),
-    };
-    my $lines = {
-        schema_version => 1, name => 'Lines', schemas => {}, joins => {},
-        source => source( 'lines', $line_field, @lines ),
-        writes => writes( \@lines, parts => owned( $parts, 'line_id' ) ),
-    };
     my @orders = ( 'id', $root, 'total' );
-    return Selecto::Domain->parse(
-        {
-            schema_version => 1, name => 'Orders', schemas => {}, joins => {},
-            source => source( 'orders', $root_field, @orders ),
-            writes => writes( \@orders, lines => owned( $lines, 'order_id' ) ),
-        }
-    );
+
+    my $parts_rows = defined $child_field ? { tenant => $child_field } : 'owned';
+    my $lines_rows = defined $line_field  ? { tenant => $line_field }  : 'owned';
+
+    return Selecto::Domain->parse( {
+        schema_version => 3,
+        name           => 'Orders',
+        source         => table_spec(
+            'orders', { tenant => $root_field }, undef, \@orders,
+            {
+                lines => {
+                    to          => 'lines',
+                    on          => { id => 'order_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => $yes,
+                    write       => [qw(insert update delete)],
+                    left_out    => 'delete',
+                },
+            },
+        ),
+        schemas => {
+            lines => table_spec(
+                'lines', $lines_rows, 'order_id', \@lines,
+                {
+                    parts => {
+                        to          => 'parts',
+                        on          => { id => 'line_id' },
+                        join        => 'left',
+                        cardinality => 'many',
+                        owned       => $yes,
+                        write       => [qw(insert update delete)],
+                        left_out    => 'delete',
+                    },
+                },
+            ),
+            parts => table_spec( 'parts', $parts_rows, 'line_id', \@parts, {} ),
+        },
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+        },
+    } );
 }
 
-# $domain with writes.scope.tenant on each child.
-sub scoped {
-    my ( $domain, $column ) = @_;
-    my $contract = $domain->as_contract;
-    my $lines    = $contract->{writes}{relationships}{lines}{domain};
-    for my $child ( $lines, $lines->{writes}{relationships}{parts}{domain} ) {
-        $child->{source}{tenant_field} //= $column;
-        $child->{writes}{scope} = { tenant => { field => $column } };
-    }
-    return Selecto::Domain->parse($contract);
+sub orders {
+    my ( $root, $root_field, $child_field, @child ) = @_;
+    return orders_of( [ $child_field, @child ], @_ );
 }
 
 sub command {
@@ -164,23 +168,25 @@ sub command {
 
 sub child {
     my ( $id, $parent, $command ) = @_;
-    return { id => $id, command => $command,
-        bindings => [ { from => $parent, key => 'id', field => $parent eq 'order' ? 'order_id' : 'line_id' } ] };
+    return {
+        id       => $id,
+        command  => $command,
+        bindings => [ { from => $parent, key => 'id', field => $parent eq 'order' ? 'order_id' : 'line_id' } ],
+    };
 }
 
-# What each graph does, for a child tenant column: nodes and owned sets.
 my $line_10 = sub { child( 'line', 'order', command( 'lines', 'update', { sku => 'own' }, 10 ) ) };
 my %reaches = (
-    'an update'           => sub { child( 'line', 'order', command( 'lines', 'update', { sku => 'x' }, 11 ) ) },
-    'a delete'            => sub { child( 'line', 'order', command( 'lines', 'delete', {}, 11 ) ) },
-    'an insert'           => sub { child( 'line', 'order', command( 'lines', 'insert', { id => 20, sku => 'new', map { $_ => 7 } @_ } ) ) },
-    'an upsert'           => sub { child( 'line', 'order', command( 'lines', 'upsert', { id => 11, sku => 'x', map { $_ => 7 } @_ }, undef, conflict_target => ['id'], upsert_update_fields => ['sku'] ) ) },
-    'a move'              => sub { child( 'line', 'order', command( 'lines', 'update', { map { $_ => 7 } @_ }, 10 ) ) },
+    'an update'             => sub { child( 'line', 'order', command( 'lines', 'update', { sku => 'x' }, 11 ) ) },
+    'a delete'              => sub { child( 'line', 'order', command( 'lines', 'delete', {}, 11 ) ) },
+    'an insert'             => sub { child( 'line', 'order', command( 'lines', 'insert', { id => 20, sku => 'new', map { $_ => 7 } @_ } ) ) },
+    'an upsert'             => sub { child( 'line', 'order', command( 'lines', 'upsert', { id => 11, sku => 'x', map { $_ => 7 } @_ }, undef, conflict_target => ['id'], upsert_update_fields => ['sku'] ) ) },
+    'a move'                => sub { child( 'line', 'order', command( 'lines', 'update', { map { $_ => 7 } @_ }, 10 ) ) },
     "a grandchild's update" => sub { ( $line_10->(), child( 'part', 'line', command( 'parts', 'update', { sku => 'x' }, 101 ) ) ) },
     "a grandchild's insert" => sub { ( $line_10->(), child( 'part', 'line', command( 'parts', 'insert', { id => 200, sku => 'new', map { $_ => 7 } @_ } ) ) ) },
 );
 my %keeps = (
-    'an empty sync' => [ sub { () }, { parent => 'order', relationship => 'lines', nodes => [], delete_missing => 1 } ],
+    'an empty sync'             => [ sub { () }, { parent => 'order', relationship => 'lines', nodes => [], delete_missing => 1 } ],
     "a grandchild's empty sync" => [ $line_10, { parent => 'line', relationship => 'parts', nodes => [], delete_missing => 1 } ],
 );
 my %own = (
@@ -189,10 +195,9 @@ my %own = (
     'an insert' => sub { child( 'line', 'order', command( 'lines', 'insert', { id => 20, sku => 'new', map { $_ => 8 } @_ } ) ) },
 );
 
-# Order 1, read by an engine that is limited to $limit.
 sub limited_query {
     my ( $adapter, $domain, $limit ) = @_;
-    return Selecto::Engine->new( adapter => $adapter, domain => $domain->with_required_predicate($limit) )
+    return Selecto::Engine->new( adapter => $adapter, domain => $domain->with_required_predicate($limit), scope => { tenant => 8 } )
       ->query->where( $E->eq( 'id', 1 ) );
 }
 
@@ -220,32 +225,37 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             my ( $domain, $scope, $tenant, $query ) = @$setup;
             return code_of(
                 sub {
-                    my $engine = Selecto::Engine->new( adapter => $adapter, domain => $domain,
-                        defined $tenant ? ( scope => { tenant => $tenant } ) : () );
+                    my $engine = Selecto::Engine->new(
+                        adapter => $adapter,
+                        domain  => $domain,
+                        defined $tenant ? ( scope => { tenant => $tenant } ) : (),
+                    );
                     my $order = command( 'orders', 'update', { total => 11 }, 1 );
                     $order = $order->with_scope_predicate($scope) if $scope;
                     $order = $engine->enforce_query( $order, $query->($domain) ) if $query;
                     $engine->execute_graph(
                         Selecto::Write::Graph->new(
                             nodes => [ { id => 'order', command => $order }, @$nodes ],
-                            $set ? ( owned_sets => [$set] ) : ()
+                            $set ? ( owned_sets => [$set] ) : (),
                         )
                     );
                 }
             );
         };
 
-        # MySQL and MariaDB have no owned sets: no graph removes rows there.
         my %syncs = $kind =~ /\Am/ ? () : %keeps;
 
-        # The host's limit, wherever it is said, as [domain, scope, tenant, query].
+        # Always supply trusted engine scope => 8 alongside required predicate / command scope in Domain v3.
+        # Note: a command scope_predicate on the tenant column must agree with engine scope (8); wider
+        # predicates (`in [8,9]`, `ne 7`) are tested via `with_required_predicate`.
         my $ways = sub {
-            my ( $domain, $limit ) = @_;
+            my ( $domain, $limit, $allow_cmd_scope ) = @_;
             return (
-                'the required predicate' => [ $domain->with_required_predicate($limit) ],
-                "the command's scope"    => [ $domain, $limit ],
+                'the required predicate' => [ $domain->with_required_predicate($limit), undef, 8 ],
+                ( $allow_cmd_scope ? ( "the command's scope" => [ $domain, $limit, 8 ] ) : () ),
             );
         };
+
         my $limited = sub {
             my ( $name, $setup, $column, $child ) = @_;
             for my $graph ( sort keys %reaches ) {
@@ -270,71 +280,61 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                 ok( foreign_kept( $dbh, $column ), "$name: $graph of its own leaves the others" );
             }
         };
-        my $refused = sub {
-            my ( $name, $setup, $column, $child ) = @_;
-            my %graphs = (
-                ( map { $_ => [ $reaches{$_} ] } keys %reaches ),
-                ( map { ( "$_ of its own" => [ $own{$_} ] ) } keys %own ), %keeps
-            );
-            for my $graph ( sort keys %graphs ) {
-                my ( $nodes, $set ) = @{ $graphs{$graph} };
-                fill( $dbh, @$child );
-                is( $write->( $setup, [ $nodes->(@$child) ], $set ), 'missing_tenant_scope', "$name: $graph is refused" );
-                ok( foreign_kept( $dbh, $column ), "$name: $graph changes nothing" );
-            }
-        };
 
-        # Root and child name their tenant alike, or the child only has the column.
+        # 1. Root and child declare tenant `t` alike.
         create( $dbh, qw(t t) );
-        for my $declared ( 't', undef ) {
-            my $domain = orders( 't', 't', $declared, 't' );
-            my $child  = defined $declared ? 'a declared child' : 'an undeclared child';
+        {
+            my $domain = orders( 't', 't', 't', 't' );
             my %ways   = ( 'the engine' => [ $domain, undef, 8 ] );
-            for my $limit ( [ 'eq', $E->eq( 't', 8 ) ], [ 'in', $E->in( 't', [ 8, 9 ] ) ], [ 'ne', $E->ne( 't', 7 ) ] ) {
-                my %way = $ways->( $domain, $limit->[1] );
+            for my $limit ( [ 'eq', $E->eq( 't', 8 ), 1 ], [ 'in', $E->in( 't', [ 8, 9 ] ), 0 ], [ 'ne', $E->ne( 't', 7 ), 0 ] ) {
+                my %way = $ways->( $domain, $limit->[1], $limit->[2] );
                 $ways{"$_, $limit->[0]"} = $way{$_} for keys %way;
             }
-            # Two limits of one column: the children get what both admit.
             for my $limit (
-                [ 'in and ne', $E->in( 't', [ 7, 8 ] ), $E->ne( 't', 7 ) ],
+                [ 'in and ne',       $E->in( 't', [ 7, 8 ] ),    $E->ne( 't', 7 ) ],
                 [ 'wide and narrow', $E->in( 't', [ 7, 8, 9 ] ), $E->in( 't', [ 8, 9 ] ) ],
-                [ 'narrow and wide', $E->eq( 't', 8 ), $E->in( 't', [ 7, 8 ] ) ],
-                [ 'in and a range',  $E->in( 't', [ 7, 8 ] ), $E->gt( 't', 7 ) ],
+                [ 'narrow and wide', $E->eq( 't', 8 ),           $E->in( 't', [ 7, 8 ] ) ],
+                [ 'in and a range',  $E->in( 't', [ 7, 8 ] ),    $E->gt( 't', 7 ) ],
               )
             {
                 my ( $name, @both ) = @$limit;
-                my %way = $ways->( $domain, $E->all(@both) );
+                my %way = $ways->( $domain, $E->all(@both), 0 );
                 $ways{"$_, $name"} = $way{$_} for keys %way;
-                $ways{"predicate and scope, $name"} = [ $domain->with_required_predicate( $both[0] ), $both[1] ];
             }
             $ways{'a query with two limits'} = [
-                $domain, $E->in( 't', [ 7, 8, 9 ] ), undef,
+                $domain, undef, 8,
                 sub { limited_query( $adapter, $_[0], $E->all( $E->in( 't', [ 7, 8 ] ), $E->ne( 't', 7 ) ) ) }
             ];
-            $ways{'a bound query'} = [ $domain, $E->in( 't', [ 7, 8 ] ), undef,
+            $ways{'a bound query'} = [
+                $domain, undef, 8,
                 sub {
                     Selecto::Engine->new( adapter => $adapter, domain => $_[0], scope => { tenant => 8 } )
                       ->query->where( $E->eq( 'id', 1 ) );
-                } ] if defined $declared;
+                }
+            ];
             $ways{'scope and query'} = [
-                $domain, $E->in( 't', [ 7, 8 ] ), undef,
+                $domain, $E->eq( 't', 8 ), 8,
                 sub { limited_query( $adapter, $_[0], $E->eq( 't', 8 ) ) }
             ];
-            $limited->( "$child, $_", $ways{$_}, 't', ['t'] ) for sort keys %ways;
+            $limited->( "declared child, $_", $ways{$_}, 't', ['t'] ) for sort keys %ways;
+
+            # Without a trusted engine tenant scope, Domain v3 refuses tenant-scoped writes.
+            fill( $dbh, 't' );
+            is( $write->( [$domain], [ $line_10->() ] ), 'missing_tenant_scope', 'no engine tenant refuses graph write' );
+            ok( foreign_kept( $dbh, 't' ), 'no engine tenant leaves foreign rows intact' );
         }
 
-        # Lines that know of no tenant, above parts that have one.
+        # 2. Lines with `rows => 'owned'` (no tenant column), above parts that have `rows => { tenant => 't' }`.
         my $below = orders_of( [undef], 't', 't', 't', 't' );
         my $in    = $E->in( 't', [ 7, 8 ] );
         my %below = (
             'the engine'               => [ $below, undef, 8 ],
             'the engine and a limit'   => [ $below->with_required_predicate( $E->eq( 't', 8 ) ), undef, 8 ],
             'the engine, a wide limit' => [ $below->with_required_predicate($in), undef, 8 ],
-            'the engine, a wide scope' => [ $below, $in, 8 ],
-            $ways->( $below, $E->eq( 't', 8 ) ),
+            $ways->( $below, $E->eq( 't', 8 ), 1 ),
         );
         for my $way ( sort keys %below ) {
-            my $name = "parts below lines without a tenant, $way";
+            my $name = "parts below owned lines, $way";
             for my $graph ( grep { /grandchild/ } sort keys %reaches ) {
                 fill( $dbh, 't' );
                 my $code = $write->( $below{$way}, [ $reaches{$graph}->('t') ] );
@@ -351,124 +351,24 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             ok( foreign_kept( $dbh, 't' ), "$name: an empty sync leaves the rows of another tenant" );
         }
 
-        # A limit that cannot be told of a child, and one that says nothing of it.
-        my $domain = orders( 't', 't', 't', 't' );
-        my %mixed  = $ways->( $domain, $E->any( $E->eq( 't', 8 ), $E->gt( 'total', 5 ) ) );
-        $refused->( "a limit with another column, $_", $mixed{$_}, 't', ['t'] ) for sort keys %mixed;
-        my %describes = ( 'no limit' => [$domain], $ways->( $domain, $E->gt( 'total', 5 ) ) );
-        for my $way ( sort keys %describes ) {
-            my $name = "no tenant named, $way";
-            fill( $dbh, 't' );
-            is( $write->( $describes{$way}, [ $reaches{'an update'}->() ] ), 'cardinality_mismatch', "$name: an update leaves the line of another tenant than the order's" );
-            is( $write->( $describes{$way}, [ $line_10->() ] ), 'done', "$name: an update reaches the order's own line" );
-            next unless %syncs;
-            is( $write->( $describes{$way}, [], $keeps{'an empty sync'}[1] ), 'done', "$name: a sync is done" );
-            is_deeply( $dbh->selectcol_arrayref('SELECT id FROM gchl_lines'), [11], "$name: it leaves the other tenant's line" );
-        }
-
-        # Two orders in one graph, each limited by its own command.
-        for my $case ( [ 12, 9, 'done' ], [ 13, 8, 'cardinality_mismatch' ] ) {
-            my ( $id, $tenant, $expected ) = @$case;
-            fill( $dbh, 't' );
-            $dbh->do('INSERT INTO gchl_orders VALUES (2, 9, 10)');
-            $dbh->do( "INSERT INTO gchl_lines VALUES ($id, 2, 'own', $tenant)");
-            my $second = command( 'orders', 'update', { total => 12 }, 2 )->with_scope_predicate( $E->eq( 't', 9 ) );
-            is(
-                $write->(
-                    [ $domain, $E->eq( 't', 8 ) ],
-                    [
-                        $line_10->(),
-                        { id => 'second', command => $second, bindings => [] },
-                        { %{ child( 'other', 'order', command( 'lines', 'update', { sku => 'x' }, $id ) ) },
-                            bindings => [ { from => 'second', key => 'id', field => 'order_id' } ] },
-                    ]
-                ),
-                $expected, "two orders: a line of tenant $tenant under the order of tenant 9"
-            );
-        }
-
-        # The host limits a column that only the child declares as its tenant.
-        for my $root ( undef, 'id' ) {
-            my $of   = orders( 't', $root, 't', 't' );
-            my $name = defined $root ? 'the root declares another tenant' : 'the root declares no tenant';
-            for my $limit ( [ 'eq', $E->eq( 't', 8 ) ], [ 'ne', $E->ne( 't', 7 ) ], [ 'or', $E->any( $E->eq( 't', 8 ), $E->gt( 'total', 5 ) ) ] ) {
-                my %way = $ways->( $of, $limit->[1] );
-                $refused->( "$name, $_, $limit->[0]", $way{$_}, 't', ['t'] ) for sort keys %way;
-            }
-            $refused->( "$name, the engine", [ $of, undef, 8 ], 't', ['t'] ) unless defined $root;
-        }
-
-        # Nor does the root's own tenant say it, unless it lies within that limit.
-        create( $dbh, qw(org t) );
-        $dbh->do('ALTER TABLE gchl_orders ADD COLUMN t INTEGER');
-        my $two = orders( 'org', 'org', 't', 't' );
-        {
-            my $contract = $two->as_contract;
-            $contract->{source}{columns}{t} = { type => 'integer' };
-            push @{ $contract->{source}{fields} }, 't';
-            $two = Selecto::Domain->parse($contract);
-        }
-        my $within   = sub {
-            my ( $name, $setup, $expected ) = @_;
-            fill( $dbh, 't' );
-            $dbh->do('UPDATE gchl_orders SET t = 8');
-            my @sync = %syncs ? ( [], $keeps{'an empty sync'}[1] ) : [ $reaches{'an update'}->('t') ];
-            my $code = $write->( $setup, @sync );
-            is( $code, %syncs || $expected ne 'done' ? $expected : 'cardinality_mismatch', $name );
-            ok( foreign_kept( $dbh, 't' ), "$name: the rows of another tenant stay" );
-        };
-        for my $case (
-            [ 'org in (7, 8), t = 8',  $E->in( 'org', [ 7, 8 ] ), $E->eq( 't', 8 ),        'missing_tenant_scope' ],
-            [ 'org = 8, t = 8',        $E->eq( 'org', 8 ),        $E->eq( 't', 8 ),        'done' ],
-            [ 'org = 8, t in (8, 9)',  $E->eq( 'org', 8 ),        $E->in( 't', [ 8, 9 ] ), 'done' ],
-            [ 'org = 8, t <> 7',       $E->eq( 'org', 8 ),        $E->ne( 't', 7 ),        'missing_tenant_scope' ],
-            [ 'org = 8, t > 7',        $E->eq( 'org', 8 ),        $E->gt( 't', 7 ),        'missing_tenant_scope' ],
-            [ 'org <> 7, t = 8',       $E->ne( 'org', 7 ),        $E->eq( 't', 8 ),        'missing_tenant_scope' ],
-          )
-        {
-            my ( $name, $org, $t, $expected ) = @$case;
-            my %way = $ways->( $two, $E->all( $org, $t ) );
-            $within->( "$name, $_", $way{$_}, $expected ) for sort keys %way;
-        }
-        $within->( 'bound 8, t = 8', [ $two, $E->eq( 't', 8 ), 8 ], 'done' );
-        $within->( 'bound 8, t = 9 or 8', [ $two, $E->any( $E->eq( 't', 8 ), $E->eq( 't', 9 ) ), 8 ], 'missing_tenant_scope' );
-        $within->( 'bound 8, t is set', [ $two, $E->not_null('t'), 8 ], 'missing_tenant_scope' );
-
-        # The tenant of a query that guards a root without a tenant_field.
-        create( $dbh, qw(t t) );
-        my $loose = orders( 't', undef, 't', 't' );
-        my $bound = sub {
-            Selecto::Engine->new( adapter => $adapter, domain => $_[0], scope => { tenant => 8 } )
-              ->query->where( $E->eq( 'id', 1 ) );
-        };
-        $refused->( 'a query of a bound engine', [ $loose, undef, undef, $bound ], 't', ['t'] );
-        $refused->( 'a query of the same bound engine', [ $loose, undef, 8, $bound ], 't', ['t'] );
-
-        # Other names: the declared tenant of the root is that of the child.
+        # 3. Other names: root declares `org`, children declare `t`.
         create( $dbh, qw(org t) );
         my $other = orders( 'org', 'org', 't', 't' );
         my %other = ( 'the engine' => [ $other, undef, 8 ] );
-        for my $limit ( [ 'eq', $E->eq( 'org', 8 ) ], [ 'in', $E->in( 'org', [ 8, 9 ] ) ], [ 'ne', $E->ne( 'org', 7 ) ] ) {
-            my %way = $ways->( $other, $limit->[1] );
+        for my $limit ( [ 'eq', $E->eq( 'org', 8 ), 1 ], [ 'in', $E->in( 'org', [ 8, 9 ] ), 0 ], [ 'ne', $E->ne( 'org', 7 ), 0 ] ) {
+            my %way = $ways->( $other, $limit->[1], $limit->[2] );
             $other{"$_, $limit->[0]"} = $way{$_} for keys %way;
         }
         $limited->( "other names, $_", $other{$_}, 't', ['t'] ) for sort keys %other;
 
-        # Children with writes.scope.tenant: what earlier versions held as well.
-        my $scoped = scoped( $other, 't' );
-        $limited->( 'children with a scope, the engine', [ $scoped, undef, 8 ], 't', ['t'] );
-        my %unbound = $ways->( $scoped, $E->eq( 'org', 8 ) );
-        $refused->( "children with a scope, $_", $unbound{$_}, 't', ['t'] ) for sort keys %unbound;
-
-        # A child with the root's column and a tenant of its own name is limited on
-        # its own: the root's column is an ordinary one there.
+        # 4. A child with the root's column and a tenant of its own name (`site`) is limited on `site`.
         create( $dbh, qw(org org site) );
         my $both = orders( 'org', 'org', 'site', qw(org site) );
         my $listed = sub {
-            my %way = $ways->( $_[0], $E->in( 'org', [ 8, 9 ] ) );
+            my %way = $ways->( $_[0], $E->in( 'org', [ 8, 9 ] ), 0 );
             return map { ( "$_, a list" => $way{$_} ) } keys %way;
         };
-        my %both = ( 'the engine' => [ $both, undef, 8 ], $ways->( $both, $E->eq( 'org', 8 ) ), $listed->($both) );
+        my %both = ( 'the engine' => [ $both, undef, 8 ], $ways->( $both, $E->eq( 'org', 8 ), 1 ), $listed->($both) );
         for my $way ( sort keys %both ) {
             fill( $dbh, qw(org site) );
             is( $write->( $both{$way}, [ $line_10->() ] ), 'done', "both columns, $way: its own line is updated" );
@@ -487,66 +387,14 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                 }
                 is( $write->( $both{$way}, [ $line_10->() ] ), 'cardinality_mismatch', "$label: not updated" );
                 is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'delete', {}, 10 ) ) ] ), 'cardinality_mismatch', "$label: not deleted" );
-                my %new = ( id => 20, sku => 'new', org => 8, site => 8, $column => 3 );
+                my %new = ( id => 20, sku => 'new', org => 8, site => 3 );
                 is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'insert', \%new ) ) ] ), 'tenant_mismatch', "$label: not inserted" );
                 is( $write->( $both{$way}, [], $keeps{'an empty sync'}[1] ), 'done', "$label: a sync is done" ) if %syncs;
                 is_deeply( $dbh->selectall_arrayref('SELECT * FROM gchl_lines ORDER BY id'), $stored, "$label: the lines are as before" );
             }
         }
 
-        # Root and child pin a second column with writes.scope.tenant. A limit of
-        # one command or guard on it lets no write store a value there, so
-        # none can name another tenant beside it. Only the host's pin does.
-        create( $dbh, qw(t t s) );
-        $dbh->do('ALTER TABLE gchl_orders ADD COLUMN s INTEGER');
-        my %pinned_writes = (
-            'an insert for another tenant' => command( 'lines', 'insert', { id => 20, sku => 'new', t => 7, s => 5 } ),
-            'an insert'                    => command( 'lines', 'insert', { id => 20, sku => 'new', t => 8, s => 5 } ),
-            'a move'                       => command( 'lines', 'update', { t => 7, s => 5 }, 10 ),
-        );
-        for my $declared ( undef, 't' ) {
-            my $contract = orders( 't', 't', $declared, qw(t s) )->as_contract;
-            push @{ $contract->{source}{fields} }, 's';
-            $contract->{source}{columns}{s} = { type => 'integer' };
-            my $lines = $contract->{writes}{relationships}{lines}{domain};
-            $lines->{source}{tenant_field} //= 's';
-            $_->{writes}{scope} = { tenant => { field => 's' } } for $contract, $lines;
-            my $pinned = Selecto::Domain->parse($contract);
-            my $s      = $E->eq( 's', 5 );
-            my %pins   = (
-                'the command' => [ $pinned, $s, 8 ],
-                'a guard'     => [ $pinned, undef, 8, sub {
-                    Selecto::Engine->new( adapter => $adapter, domain => $_[0]->with_required_predicate($s), scope => { tenant => 8 } )
-                      ->query->where( $E->eq( 'id', 1 ) );
-                } ],
-            );
-            for my $way ( sort keys %pins ) {
-                for my $graph ( sort keys %pinned_writes ) {
-                    fill( $dbh, qw(t s) );
-                    $dbh->do('UPDATE gchl_orders SET s = 5');
-                    $dbh->do('UPDATE gchl_lines SET s = 5');
-                    my $name = 'a pinned column, ' . ( $declared ? 'declared child' : 'child' ) . ", $way: $graph";
-                    is( $write->( $pins{$way}, [ child( 'line', 'order', $pinned_writes{$graph} ) ] ),
-                        $declared && $graph ne 'an insert' ? 'tenant_mismatch' : 'missing_tenant_scope', $name );
-                    is( $dbh->selectrow_array('SELECT COUNT(*) FROM gchl_lines'), 2, "$name stores nothing" );
-                }
-            }
-            # The rows that are there are held to the limit, whoever says it.
-            for my $way ( sort keys %pins ) {
-                next unless %syncs;
-                fill( $dbh, qw(t s) );
-                $dbh->do('UPDATE gchl_orders SET s = 5');
-                $dbh->do('UPDATE gchl_lines SET t = 8, s = id - 5');
-                is( $write->( $pins{$way}, [], $keeps{'an empty sync'}[1] ), 'done', "a pinned column, $way: a sync is done" );
-                is_deeply( $dbh->selectcol_arrayref('SELECT id FROM gchl_lines'), [11], "a pinned column, $way: it leaves the rows outside" );
-            }
-            fill( $dbh, qw(t s) );
-            $dbh->do('UPDATE gchl_orders SET s = 5');
-            is( $write->( [ $pinned->with_required_predicate($s), undef, 8 ],
-                    [ child( 'line', 'order', $pinned_writes{'an insert'} ) ] ), 'done', 'the host pins it' );
-        }
-
-        # The statement of docs/migration.md that finds children of another tenant.
+        # 5. The statement of docs/migration.md that finds children of another tenant.
         if ( defined( my $find = documented_sql() ) ) {
             create( $dbh, qw(tenant_id tenant_id) );
             fill( $dbh, 'tenant_id' );

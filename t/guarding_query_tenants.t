@@ -21,21 +21,20 @@ sub document {
     my ( $name, $table, $tenant ) = @_;
     my %types = ( id => 'integer', name => 'string', ( $tenant ? ( tenant_id => 'integer' ) : () ) );
     return {
-        schema_version => 1,
-        name           => $name,
-        source         => {
+        schema_version => 3,
+        name => $name,
+        source => {
             source_table => $table,
-            primary_key  => 'id',
-            fields       => [ sort keys %types ],
-            columns      => { map { $_ => { type => $types{$_} } } keys %types },
-            associations => {},
-            ( $tenant ? ( tenant_field => 'tenant_id' ) : () ),
+            primary_key => 'id',
+            field_order => [ sort keys %types ],
+            columns => {
+                map { $_ => { type => $types{$_}, ( $_ eq 'name' ? ( write => ['update'] ) : () ) } } keys %types,
+            },
+            rows => ($tenant ? { tenant => 'tenant_id' } : 'shared'),
         },
-        schemas => {},
-        joins   => {},
-        writes  => {
-            operations => { update => { enabled => JSON::PP::true }, delete => { enabled => JSON::PP::true } },
-            fields     => { name => { updatable => JSON::PP::true } },
+        writes => {
+            update => {},
+            delete => {},
         },
     };
 }

@@ -37,17 +37,28 @@ sub adapter {
 my %orders = (
     id => 'integer', tenant_id => 'integer', status => 'string', total => 'decimal', ref => 'uuid',
     placed => 'utc_datetime', seen => 'epoch_datetime', local_at => 'naive_datetime', day => 'date',
-    open => 'boolean', doc => 'jsonb',
+    open => 'boolean', doc => 'json',
 );
 my $lines = {
-    table => 'lines', fields => { id => 'integer', order_id => 'integer', sku => 'string', price => 'decimal' },
-    owner_key => 'id', related_key => 'order_id', cardinality => 'many', target_primary_key => 'id',
+    table => 'lines', rows => 'shared', fields => { id => 'integer', order_id => 'integer', sku => 'string', price => 'decimal' },
+    owner_key => 'id', related_key => 'order_id', cardinality => 'many',
 };
-my $orders = Selecto::Domain->new( name => 'orders', table => 'orders', fields => \%orders,
-    associations => { lines => $lines } );
-my $people = Selecto::Domain->new( name => 'people', table => 'people',
+my $orders = Selecto::Domain->new(
+    name => 'orders',
+    rows => 'shared',
+    table => 'orders',
+    fields => \%orders,
+    associations => {
+        lines => $lines,
+    },
+);
+my $people = Selecto::Domain->new(
+    name => 'people',
+    rows => 'shared',
+    table => 'people',
     fields => { id => 'integer', name => 'string', score => 'decimal', born => 'date',
-        joined => 'utc_datetime', seen => 'epoch_datetime', key => 'uuid', profile => 'json' } );
+        joined => 'utc_datetime', seen => 'epoch_datetime', key => 'uuid', profile => 'json' },
+);
 my $pg     = adapter('postgresql');
 my $engine = Selecto::Engine->new( domain => $orders, adapter => $pg );
 my $other  = Selecto::Engine->new( domain => $people, adapter => $pg );
@@ -288,8 +299,12 @@ subtest 'typed helpers build the value AST' => sub {
 subtest 'governance of operands and subqueries' => sub {
     my $tenant_domain = sub {
         my ($name) = @_;
-        return Selecto::Domain->new( name => $name, table => $name, tenant_field => 'tenant_id',
-            fields => { id => 'integer', tenant_id => 'integer', note => 'string' } );
+        return Selecto::Domain->new(
+    name => $name,
+    rows => { tenant => 'tenant_id' },
+    table => $name,
+    fields => { id => 'integer', tenant_id => 'integer', note => 'string' },
+);
     };
     my ( $mine, $theirs ) = map { $tenant_domain->($_) } qw(invoices credits);
     my $scoped = sub {
@@ -343,15 +358,22 @@ subtest 'governance of operands and subqueries' => sub {
             "$name: a domain that requires the same tenant is accepted" );
         is( code_of( sub { $compile->( $root, $eight, $bare[1] ) } ), 'mixed_tenant_scopes',
             "$name: one that requires another is refused" );
-        my $demanding = $scoped->( Selecto::Domain->new( name => 'invoices', table => 'invoices',
-                tenant_field => 'tenant_id', tenant_required => 1,
-                fields => { id => 'integer', tenant_id => 'integer' } ), 7 );
+        my $demanding = $scoped->( Selecto::Domain->new(
+    name => 'invoices',
+    rows => { tenant => 'tenant_id' },
+    table => 'invoices',
+    fields => { id => 'integer', tenant_id => 'integer' },
+)->with_tenant_field('tenant_id'), 7 );
         is( code_of( sub { $compile->( $demanding, $people, Selecto::Query->new->select('id') ) } ),
             'mixed_tenant_scopes', "$name: but not where the domain requires a tenant" );
 
         # An engine carries the same tenant, whatever its domain calls the field.
-        my $accounts = Selecto::Domain->new( name => 'ledgers', table => 'ledgers', tenant_field => 'account_id',
-            fields => { id => 'integer', account_id => 'integer' } );
+        my $accounts = Selecto::Domain->new(
+    name => 'ledgers',
+    rows => { tenant => 'account_id' },
+    table => 'ledgers',
+    fields => { id => 'integer', account_id => 'integer' },
+);
         my %engines = ( 7 => 'ok', 8 => 'mixed_tenant_scopes' );
         for my $tenant ( sort keys %engines ) {
             my $of = $scoped->( $accounts, $tenant );
@@ -365,8 +387,12 @@ subtest 'governance of operands and subqueries' => sub {
         # A root limited only by a required predicate is limited all the same,
         # and the tenant field of the nested domain may have another name.
         my $required = $scoped->( $mine->with_required_predicate( $E->eq( 'tenant_id', 7 ) ) );
-        my $renamed  = Selecto::Domain->new( name => 'ledgers', table => 'ledgers', tenant_field => 'account_id',
-            fields => { id => 'integer', account_id => 'integer' } );
+        my $renamed  = Selecto::Domain->new(
+    name => 'ledgers',
+    rows => { tenant => 'account_id' },
+    table => 'ledgers',
+    fields => { id => 'integer', account_id => 'integer' },
+);
         my %want = ( 7 => 'ok', 8 => 'mixed_tenant_scopes' );
         for my $tenant ( sort keys %want ) {
             is( code_of( sub { $compile->( $required,
@@ -460,19 +486,6 @@ subtest 'governance of operands and subqueries' => sub {
     is( code_of( sub { $seven->query->where( $E->compare_any( 'eq', 'id', $theirs, Selecto::Query->new->select('id') ) ) } ),
         'missing_tenant_scope', 'a subquery is refused when it is added to a query that has a tenant' );
 
-    # A member builder's query is first seen by the compiler.
-    my $declared = Selecto::Domain->parse( { schema_version => 1, name => 'Declared',
-        source => { source_table => 'orders', primary_key => 'id', fields => ['id'],
-            columns => { id => { type => 'integer' } }, associations => {} },
-        schemas => {}, joins => {},
-        query_members => { ctes => { built => { query => { kind => 'declared_callback' } } } } } );
-    for my $mode (qw(permissive strict)) {
-        my $host = Selecto::Engine->new( domain => $declared, adapter => $pg, mode => $mode,
-            member_builders => { 'ctes:built' => sub { $_[0]->query->select('id')->where(
-                $E->compare_any( 'eq', 'id', $people, Selecto::Query->new->select('id') ) ) } } );
-        is( code_of( sub { $host->compile( $host->query->with_cte('built')->select('id') ) } ),
-            $mode eq 'strict' ? 'ad_hoc_source_forbidden' : 'ok', "a member builder under $mode mode" );
-    }
     my $limited = Selecto::Engine->new( domain => $orders, adapter => $pg,
         limits => Selecto::Limits->new( max_generated_parameters => 2 ) );
     my $many = $limited->query->select('id')->union( $people,

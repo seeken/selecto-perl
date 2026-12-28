@@ -192,13 +192,19 @@ eval {
 is($@->code, 'unsupported_feature', 'unavailable SQLite full-text search fails closed');
 
 my $orders_domain = Selecto::Domain->new(
-    name => 'JSON orders', table => 'orders',
+    name => 'JSON_orders',
+    label => 'JSON orders',
+    table => 'orders',
+    rows => 'shared',
     fields => {
-        id => 'integer', customer_id => 'integer', payload => 'jsonb',
+        id => 'integer', customer_id => 'integer', payload => 'json',
     },
 );
 my $events_domain = Selecto::Domain->new(
-    name => 'Order events', table => 'order_events',
+    name => 'Order_events',
+    label => 'Order events',
+    table => 'order_events',
+    rows => 'shared',
     fields => {id => 'integer', order_id => 'integer', kind => 'string'},
 );
 my $advanced_engine = Selecto::Engine->new(domain => $orders_domain, adapter => $adapter);
@@ -248,7 +254,9 @@ eval {
 is($@->code, 'invalid_query', 'query sources cannot shadow the compiler root alias');
 
 my $employees = Selecto::Domain->new(
-    name => 'Employees', table => 'employees',
+    name => 'Employees',
+    rows => 'shared',
+    table => 'employees',
     fields => {id => 'integer', manager_id => 'integer', name => 'string'},
 );
 my $anchor = Selecto::Query->new

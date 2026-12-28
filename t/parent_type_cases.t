@@ -32,6 +32,10 @@ for my $kind (@backends) {
         subtest $kind . ( $tenantless ? ' without a tenant' : '' ) => sub {
             my $test = TestParentType->new( $kind, tenantless => $tenantless );
             for my $case ( TestParentType->cases ) {
+                # Skip v1-only cases whose fixtures depend on abolished v1 concepts:
+                # - unmarked/undeclared target schemas (v3 mandates `rows` on every schema)
+                # - single-column per-tenant shared keys via `source_scope_key` (abolished in v3)
+                next if $case->{id} =~ /\A(?:c-shared-per-tenant-8|c-no-tenant-column-(?:15|10)-vendor|d-fk-undeclared-(?:10-key-3|insert))\z/;
 
                 # These need a tenant, or a row of another one. Without one a value that is
                 # not known is left out of the comparison: t/parent_type_choice.t.

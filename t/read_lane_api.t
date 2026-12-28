@@ -14,7 +14,61 @@ $dbh->do('CREATE TABLE mcp_a_parent (id INTEGER, label TEXT, payload TEXT, tenan
 $dbh->do('CREATE TABLE mcp_a_child (id INTEGER, parent_id INTEGER, label TEXT, tenant_id TEXT)');
 $dbh->do(q{INSERT INTO mcp_a_parent VALUES (1,' padded ','{ "b": 2, "a": 1 }','A'),(2,'empty','{}','A')});
 $dbh->do(q{INSERT INTO mcp_a_child VALUES (11,1,'first','A'),(12,1,'second','A'),(13,1,'foreign','B')});
-my $domain=Selecto::Domain->parse({schema_version=>1,name=>'Synthetic API gate',source=>{source_table=>'mcp_a_parent',primary_key=>'id',tenant_field=>'tenant_id',fields=>[qw(id label payload tenant_id)],columns=>{id=>{type=>'integer'},label=>{type=>'string'},payload=>{type=>'json'},tenant_id=>{type=>'string'}},associations=>{child=>{queryable=>'child',field=>'child',owner_key=>'id',related_key=>'parent_id',cardinality=>'one'}}},schemas=>{child=>{source_table=>'mcp_a_child',primary_key=>'id',tenant_field=>'tenant_id',fields=>[qw(id parent_id label tenant_id)],columns=>{id=>{type=>'integer'},parent_id=>{type=>'integer'},label=>{type=>'string'},tenant_id=>{type=>'string'}},associations=>{}}},joins=>{child=>{type=>'left'}}});
+my $domain=Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Synthetic_API_gate',
+    label => 'Synthetic API gate',
+    source => {
+        source_table => 'mcp_a_parent',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id label payload tenant_id)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+            },
+            payload => {
+                type => 'json',
+            },
+            tenant_id => {
+                type => 'string',
+            },
+        },
+        associations => {
+            child => {
+                to => 'child',
+                on => { id => 'parent_id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+        },
+    },
+    schemas => {
+        child => {
+            source_table => 'mcp_a_child',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id parent_id label tenant_id)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                parent_id => {
+                    type => 'integer',
+                },
+                label => {
+                    type => 'string',
+                },
+                tenant_id => {
+                    type => 'string',
+                },
+            },
+        },
+    },
+});
 my $engine=Selecto::Engine->new(domain=>$domain,adapter=>Selecto->adapter(sqlite=>(dbh=>$dbh)))->with_scope(tenant=>'A');
 my $E='Selecto::Expression';
 is_deeply $engine->all($engine->query->select($E->trim('label')->as('label'))->order_by('id'))->{rows}, [['padded'],['empty']], 'trim is a governed adapter expression';

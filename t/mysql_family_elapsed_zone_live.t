@@ -22,24 +22,24 @@ my %type  = ( day => 'date', wall => 'naive_datetime', moment => 'utc_datetime' 
 my @fields = map { ( "${_}_1", "${_}_2" ) } sort keys %type;
 my $domain = Selecto::Domain->parse(
     {
-        schema_version => 1,
-        name           => 'Spans',
-        source         => {
+        schema_version => 3,
+        name => 'Spans',
+        source => {
             source_table => $table,
-            primary_key  => 'id',
-            fields       => [ 'id', @fields, 'hours' ],
-            columns      => {
-                id => { type => 'integer' },
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [ 'id', @fields, 'hours' ],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
                 ( map { ( $_ => { type => $type{ ( split /_/ )[0] } } ) } @fields ),
                 hours => {
-                    type     => 'decimal',
-                    computed => { kind => 'temporal_delta', from => 'day_1', to => 'day_2', unit => 'hour' }
+                    type => 'decimal',
+                    computed => { kind => 'temporal_delta', from => 'day_1', to => 'day_2', unit => 'hour' },
                 },
             },
-            associations => {}
         },
-        schemas => {},
-        joins   => {}
     }
 );
 

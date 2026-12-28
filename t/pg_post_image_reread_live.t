@@ -46,12 +46,34 @@ my $setup = sub {
 };
 my $update = sub {
     my ($dbh, $type, $note) = @_;
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Reread',
-        source => {source_table => 'selecto_rr', primary_key => 'k', fields => [qw(k org_key name note)],
-            columns => {k => {type => $type}, org_key => {type => 'string'}, name => {type => 'string'}, note => {type => 'string'}},
-            associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1}}, fields => {note => {updatable => 1}}}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Reread',
+        source => {
+            source_table => 'selecto_rr',
+            rows => 'shared',
+            primary_key => 'k',
+            field_order => [qw(k org_key name note)],
+            columns => {
+                k => {
+                    type => $type,
+                },
+                org_key => {
+                    type => 'string',
+                },
+                name => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+        },
+        writes => {
+            update => {},
+        },
+    });
     my $engine = Selecto::Engine->new(adapter => Selecto->adapter(postgresql => (dbh => $dbh)), domain => $domain);
     my $command = Selecto::Write::Command->new(operation => 'update', relation => 'selecto_rr',
         assignments => {note => $note}, predicate => $x->eq('name', 'x'), scope_predicate => $x->eq('org_key', 't1'));

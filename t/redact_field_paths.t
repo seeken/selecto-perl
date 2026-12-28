@@ -2,27 +2,30 @@ use 5.034;
 use strict;
 use warnings;
 use Test::More;
+use JSON::PP ();
 use Storable qw(dclone);
 use Selecto;
 
-# A redact_fields entry that names nothing withholds nothing. Such a domain
-# does not load, strict or not, and check reports the entry.
+# A hidden_paths entry that names nothing (or names a bare root column instead
+# of using hidden: true on the column) does not load, and check reports the entry.
 
 sub relation {
     my ( $table, $columns, %more ) = @_;
     return {
         source_table => $table,
+        rows         => 'shared',
         primary_key  => 'id',
-        fields       => [ sort keys %$columns ],
-        columns      => { map { $_ => { type => $columns->{$_} } } keys %$columns },
-        associations => {},
+        field_order  => [ sort keys %$columns ],
+        columns      => {
+            map { $_ => { type => $columns->{$_} } } keys %$columns,
+        },
         %more,
     };
 }
 
 sub to {
-    my ( $queryable, $key ) = @_;
-    return { queryable => $queryable, owner_key => $key, related_key => 'id' };
+    my ( $schema, $key ) = @_;
+    return { to => $schema, on => { $key => 'id' }, join => 'left', cardinality => 'one' };
 }
 
 # buyer and seller both join customers; assignee.manager is two joins deep,
@@ -30,14 +33,14 @@ sub to {
 sub document {
     my ($change) = @_;
     my $doc = {
-        schema_version => 1,
+        schema_version => 3,
         name           => 'Orders',
         source         => relation(
             'orders',
             {
                 id        => 'integer', total => 'integer', secret => 'string',
                 buyer_id  => 'integer', seller_id => 'integer',
-                worker_id => 'integer'
+                worker_id => 'integer',
             },
             associations => {
                 buyer    => to( 'customers', 'buyer_id' ),
@@ -62,7 +65,6 @@ sub document {
                 associations => { buyer => to( 'customers', 'buyer_id' ) }
             ),
         },
-        joins => { map { $_ => { type => 'left' } } qw(buyer seller assignee) },
     };
     $change->($doc) if $change;
     return $doc;
@@ -76,7 +78,7 @@ sub refusal {
 }
 
 sub refused_ok {
-    my ( $doc, $path, $entry, $name ) = @_;
+    my ( $doc, $path, $name ) = @_;
     subtest $name => sub {
         for my $strict ( 1, 0 ) {
             my $error =
@@ -84,9 +86,6 @@ sub refused_ok {
             ok $error, "refused with strict $strict" or next;
             is $error->code, 'invalid_domain', 'with invalid_domain';
             is_deeply $error->details->{path}, $path, 'at the entry';
-            next unless defined $entry;
-            is $error->details->{entry}, $entry, 'the details name the entry';
-            like $error->message, qr/\Q$entry\E/, 'the message names the entry';
         }
         my $check = Selecto::Domain->check( dclone($doc) );
         ok !$check->{valid}, 'check refuses the domain too';
@@ -96,15 +95,13 @@ sub refused_ok {
 }
 
 for my $entry (
-    [ 'buyer.email',              'a joined field' ],
-    [ 'assignee.manager.pay',     'a field two joins away' ],
-    [ 'assignee.manager.manager.pay', 'a relation that joins itself' ],
+    [ 'buyer.email',                  'a joined field' ],
+    [ 'assignee.manager.pay',         'a field two joins away' ],
     [ 'buyer.last_order.buyer.email', 'relations that refer to each other' ],
-    [ 'secret',                   'a root column' ],
   )
 {
     my ( $path, $name ) = @$entry;
-    my $doc = document( sub { $_[0]{redact_fields} = [$path] } );
+    my $doc = document( sub { $_[0]{hidden_paths} = [$path] } );
     for my $strict ( 1, 0 ) {
         my $domain = Selecto::Domain->parse( dclone($doc), strict => $strict );
         ok !$domain->field_is_public($path), "$name: $path is withheld (strict $strict)";
@@ -112,8 +109,18 @@ for my $entry (
     ok( Selecto::Domain->check($doc)->{valid}, "$name: check accepts $path" );
 }
 
+# Root columns use hidden => true on the column; bare column names are refused in hidden_paths.
+{
+    my $doc = document( sub { $_[0]{source}{columns}{secret}{hidden} = JSON::PP::true } );
+    my $domain = Selecto::Domain->parse( dclone($doc) );
+    ok !$domain->field_is_public('secret'), 'root column with hidden: true is withheld';
+    ok( Selecto::Domain->check($doc)->{valid}, 'check accepts root column hidden: true' );
+}
+
 for my $entry (
-    [ 'customers.email',        'the id of a schema' ],
+    [ 'secret',                       'a bare root column in hidden_paths' ],
+    [ 'assignee.manager.manager.pay', 'a cyclic repeated association step' ],
+    [ 'customers.email',              'the id of a schema' ],
     [ 'workers.pay',            'the id of a schema that one association joins' ],
     [ 'manager.pay',            'a shortened path' ],
     [ 'assignee.workers.pay',   'a schema id inside a path' ],
@@ -129,74 +136,75 @@ for my $entry (
   )
 {
     my ( $path, $name ) = @$entry;
-    refused_ok( document( sub { $_[0]{redact_fields} = [ 'secret', $path ] } ),
-        [ 'redact_fields', 1 ], $path, $name );
+    refused_ok( document( sub { $_[0]{hidden_paths} = [ 'buyer.email', $path ] } ),
+        [ 'hidden_paths', 1 ], $name );
 }
 
 refused_ok(
     document(
         sub {
             $_[0]{source}{columns}{secret}{synonyms} = ['Hidden'];
-            $_[0]{redact_fields} = ['Hidden'];
+            $_[0]{hidden_paths} = ['Hidden'];
         }
     ),
-    [ 'redact_fields', 0 ], 'Hidden', 'a synonym'
+    [ 'hidden_paths', 0 ], 'a synonym'
 );
 
 subtest 'one path or every path' => sub {
     my @paths  = qw(buyer.email seller.email buyer.last_order.buyer.email);
-    my $domain = Selecto::Domain->parse( document( sub { $_[0]{redact_fields} = ['buyer.email'] } ) );
+    my $domain = Selecto::Domain->parse( document( sub { $_[0]{hidden_paths} = ['buyer.email'] } ) );
     is_deeply [ map { $domain->field_is_public($_) ? 1 : 0 } @paths ], [ 0, 1, 1 ],
-      'a top-level entry withholds the path it names';
+      'a top-level hidden_paths entry withholds the path it names';
     $domain = Selecto::Domain->parse(
-        document( sub { $_[0]{schemas}{customers}{redact_fields} = ['email'] } ) );
+        document( sub { $_[0]{schemas}{customers}{columns}{email}{hidden} = JSON::PP::true } ) );
     is_deeply [ map { $domain->field_is_public($_) ? 1 : 0 } @paths ], [ 0, 0, 0 ],
-      'the list of the schema withholds the column on every path';
+      'hidden: true on the schema column withholds it on every path';
 };
 
-# A relation's own list names its own columns.
-refused_ok( document( sub { $_[0]{source}{redact_fields} = ['buyer.email'] } ),
-    [ 'source', 'redact_fields', 0 ], 'buyer.email', 'a correct path in source.redact_fields' );
-refused_ok( document( sub { $_[0]{source}{redact_fields} = ['secrte'] } ),
-    [ 'source', 'redact_fields', 0 ], 'secrte', 'a misspelt column in source.redact_fields' );
-refused_ok( document( sub { $_[0]{schemas}{customers}{redact_fields} = ['emial'] } ),
-    [ 'schemas', 'customers', 'redact_fields', 0 ], 'emial', 'a misspelt column in the list of a schema' );
-refused_ok( document( sub { $_[0]{schemas}{customers}{redact_fields} = ['last_order.total'] } ),
-    [ 'schemas', 'customers', 'redact_fields', 0 ], 'last_order.total', 'a path in the list of a schema' );
+# Legacy redact_fields key is refused as unknown_domain_key.
+for my $place (
+    [ 'top-level redact_fields', sub { $_[0]{redact_fields} = ['buyer.email'] } ],
+    [ 'source.redact_fields',    sub { $_[0]{source}{redact_fields} = ['secret'] } ],
+    [ 'schema redact_fields',    sub { $_[0]{schemas}{customers}{redact_fields} = ['email'] } ],
+  )
+{
+    my $error = refusal( sub { Selecto::Domain->parse( document( $place->[1] ) ) } );
+    ok $error, "$place->[0] is refused" or next;
+    is $error->code, 'unknown_domain_key', "$place->[0] reports unknown_domain_key";
+}
 
-# A list that is not one was ignored as a whole.
-refused_ok( document( sub { $_[0]{redact_fields} = 'buyer.email' } ),
-    ['redact_fields'], undef, 'one name in place of a list' );
-refused_ok( document( sub { $_[0]{redact_fields} = [undef] } ),
-    [ 'redact_fields', 0 ], undef, 'an entry that is no name' );
+# A list that is not a list of valid path strings is refused.
+refused_ok( document( sub { $_[0]{hidden_paths} = 'buyer.email' } ),
+    ['hidden_paths'], 'one name in place of a list' );
+refused_ok( document( sub { $_[0]{hidden_paths} = [undef] } ),
+    [ 'hidden_paths', 0 ], 'an entry that is no name' );
 
 subtest 'check reports every entry' => sub {
     my $check = Selecto::Domain->check(
         document(
             sub {
-                $_[0]{redact_fields} = [qw(customers.email buyer.email manager.pay)];
-                $_[0]{source}{redact_fields} = ['nope'];
+                $_[0]{hidden_paths} = [qw(customers.email buyer.email manager.pay secret)];
             }
         )
     );
     is_deeply [ map { $_->{pointer} } @{ $check->{errors} } ],
-      [qw(/redact_fields/0 /redact_fields/2 /source/redact_fields/0)],
+      [qw(/hidden_paths/0 /hidden_paths/2 /hidden_paths/3)],
       'each at its own place';
 };
 
 subtest 'computed columns' => sub {
     my $doc = document(
         sub {
-            push @{ $_[0]{source}{fields} }, 'double_total';
+            push @{ $_[0]{source}{field_order} }, 'double_total';
             $_[0]{source}{columns}{double_total} = {
                 type     => 'integer',
+                hidden   => JSON::PP::true,
                 computed => { kind => 'expression', expression => [ 'field', 'total' ] }
             };
-            $_[0]{redact_fields} = ['double_total'];
         }
     );
     my $domain = eval { Selecto::Domain->parse($doc) };
-    ok $domain, 'a computed column is a root column' or return diag $@;
+    ok $domain, 'a computed column with hidden: true loads' or return diag $@;
     ok !$domain->field_is_public('double_total'), 'and is withheld';
 };
 
@@ -205,77 +213,63 @@ subtest 'overlays' => sub {
     my $join = {
         source => {
             columns      => { payer_id => { type => 'integer' } },
-            associations => { payer => to( 'customers', 'id' ) },
+            field_order  => [qw(buyer_id id payer_id secret seller_id total worker_id)],
+            associations => { payer => to( 'customers', 'payer_id' ) },
         },
-        joins => { payer => { type => 'left' } },
     };
-    my $domain = Selecto::Domain->compose( $base, $join, { redact_fields => ['payer.email'] } );
+    my $domain = Selecto::Domain->compose( $base, $join, { hidden_paths => ['payer.email'] } );
     ok !$domain->field_is_public('payer.email'), 'an entry may name a join that an overlay adds';
     ok $domain->field_is_public('buyer.email'),  'and withholds that path only';
 
-    $domain = Selecto::Domain->compose( $base, { redact_fields => ['payer.email'] }, $join );
+    $domain = Selecto::Domain->compose( $base, { hidden_paths => ['payer.email'] }, $join );
     ok !$domain->field_is_public('payer.email'), 'also when the join comes in a later overlay';
 
     my $error =
-      refusal( sub { Selecto::Domain->compose( $base, { redact_fields => ['customers.email'] } ) } );
+      refusal( sub { Selecto::Domain->compose( $base, { hidden_paths => ['customers.email'] } ) } );
     ok $error, 'an overlay entry that names nothing is refused' or return;
-    is $error->code, 'invalid_domain', 'with invalid_domain';
-    is $error->details->{entry}, 'customers.email', 'and named';
+    is $error->code, 'query_field_not_found', 'with query_field_not_found';
 };
 
-subtest 'a domain nested in a write relationship' => sub {
-    my $nested = sub {
-        my ($entry) = @_;
-        return document(
-            sub {
-                my ($doc) = @_;
-                $doc->{source}{associations}{lines} =
-                  { queryable => 'lines', owner_key => 'id', related_key => 'order_id' };
-                $doc->{joins}{lines} = { type => 'left' };
-                my %columns = ( id => 'integer', order_id => 'integer', note => 'string' );
-                $doc->{schemas}{lines} = relation( 'lines', \%columns );
-                $doc->{writes} = {
-                    relationships => {
-                        lines => {
-                            domain => {
-                                schema_version => 1,
-                                name           => 'Lines',
-                                source         => relation( 'lines', \%columns ),
-                                schemas        => {},
-                                joins          => {},
-                                redact_fields  => [$entry],
-                            }
-                        }
-                    }
-                };
-            }
-        );
-    };
-    my $error = refusal( sub { Selecto::Domain->parse( $nested->('note') ) } );
-    ok !$error, 'loads with a column of its own' or diag $error->message;
-    $error = refusal( sub { Selecto::Domain->parse( $nested->('lines.note') ) } );
-    ok $error, 'is refused with an entry that names nothing' or return;
-    is $error->code, 'invalid_domain', 'with invalid_domain';
-    is_deeply $error->details->{path},
-      [qw(writes relationships lines domain redact_fields 0)], 'at the entry';
+subtest 'owned association child paths' => sub {
+    my $doc = document(
+        sub {
+            my ($d) = @_;
+            $d->{source}{associations}{lines} = {
+                to          => 'lines',
+                on          => { id => 'order_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => JSON::PP::true,
+            };
+            $d->{schemas}{lines} = relation( 'lines', { id => 'integer', order_id => 'integer', note => 'string' } );
+            $d->{hidden_paths}   = ['lines.note'];
+        }
+    );
+    my $domain = eval { Selecto::Domain->parse($doc) };
+    ok $domain, 'loads with hidden_paths on owned child path' or return diag $@;
+    ok !$domain->field_is_public('lines.note'), 'owned child path is withheld';
+    ok $domain->field_is_public('lines.id'),    'sibling child column stays public';
 };
 
-subtest 'the short form keeps no column metadata' => sub {
-    my %short = ( name => 'People', table => 'people', fields => { id => 'integer', ssn => 'string' } );
-    ok eval { Selecto::Domain->new( %short, redact_fields => [] ); 1 }, 'an empty list says nothing';
-    my %doc = ( name => 'People', source => { table => 'people', fields => $short{fields} } );
-    for my $case (
-        [ 'Domain->new', sub { Selecto::Domain->new( %short, redact_fields => ['ssn'] ) } ],
-        [ 'parse', sub { Selecto::Domain->parse( { %doc, redact_fields => ['ssn'] } ) } ],
-        [ 'parse, not strict', sub { Selecto::Domain->parse( { %doc, redact_fields => ['ssn'] }, strict => 0 ) } ],
-        [ 'parse, not strict, in source', sub {
-            Selecto::Domain->parse( { %doc, source => { %{ $doc{source} }, redact_fields => ['ssn'] } }, strict => 0 ) } ],
-      )
-    {
-        my $error = refusal( $case->[1] );
-        ok $error, "$case->[0] refuses redact_fields" or next;
-        is $error->code, 'invalid_domain', 'with invalid_domain';
-    }
+subtest 'Domain->new supports hidden_paths and rejects bare column names' => sub {
+    my %short = (
+        name   => 'People',
+        table  => 'people',
+        rows   => 'shared',
+        fields => { id => 'integer', team_id => 'integer', ssn => 'string' },
+        associations => {
+            team => {
+                table => 'teams', rows => 'shared',
+                fields => { id => 'integer', secret => 'string' },
+                owner_key => 'team_id', related_key => 'id',
+            },
+        },
+    );
+    my $ok = Selecto::Domain->new( %short, hidden_paths => ['team.secret'] );
+    ok !$ok->field_is_public('team.secret'), 'Domain->new withholds dotted hidden_paths';
+    my $err = refusal( sub { Selecto::Domain->new( %short, hidden_paths => ['ssn'] ) } );
+    ok $err, 'Domain->new refuses bare root column in hidden_paths' or return;
+    is $err->code, 'invalid_domain', 'with invalid_domain';
 };
 
 done_testing;

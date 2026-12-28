@@ -36,12 +36,37 @@ plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
 }
 
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'WriteBegin',
-    source => {source_table => 'wb_t', primary_key => 'id', fields => [qw(id name note level)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}, note => {type => 'string'}, level => {type => 'string'}},
-        associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'WriteBegin',
+    source => {
+        source_table => 'wb_t',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name note level)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            note => {
+                type => 'string',
+                write => ['update'],
+            },
+            level => {
+                type => 'string',
+            },
+        },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+});
 sub failure {
     my ($work) = @_;
     return undef if eval { $work->(); 1 };

@@ -47,8 +47,19 @@ plan skip_all => 'no live PostgreSQL, MySQL or MariaDB is configured' unless @ba
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map {
+                ($_ => ref($columns{$_}) eq 'HASH'
+                    ? $columns{$_}
+                    : {type => $columns{$_}, write => ['insert']})
+            } keys %columns,
+        },
+    };
 }
 
 # [label, PostgreSQL column DDL, MySQL column DDL, declared type, host
@@ -129,11 +140,14 @@ for my $backend (@backends) {
                 $dbh->do('DROP TABLE IF EXISTS selecto_v2_rows');
                 $dbh->do("CREATE TABLE selecto_v2_rows (id INT PRIMARY KEY, org_key $ddl"
                     . ($label =~ /\A7 / ? ' NOT NULL' : ' NULL') . ', alias VARCHAR(16))');
-                my $domain = Selecto::Domain->parse({schema_version => 1, name => 'V2',
+                my $domain = Selecto::Domain->parse({
+                    schema_version => 3,
+                    name => 'V2',
                     source => relation('selecto_v2_rows', id => 'integer', org_key => $declared, alias => 'string'),
-                    schemas => {}, joins => {},
-                    writes => {operations => {insert => {enabled => 1}},
-                        fields => {map { ($_ => {insertable => 1}) } qw(id org_key alias)}}});
+                    writes => {
+                        insert => {},
+                    },
+                });
                 my $adapter = Selecto->adapter($name => (temporary_relations => 1,dbh => $dbh));
                 my $engine = Selecto::Engine->new(adapter => $adapter, domain => $domain);
                 my $command = Selecto::Write::Command->new(operation => 'insert', relation => 'selecto_v2_rows',
@@ -177,25 +191,36 @@ for my $backend (grep { $_->[0] ne 'postgresql' } @backends) {
     subtest "$name governed inserts on a CHAR(36) tenant column" => sub {
         my $dbh = $connect->();
         my $tenant = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
-        my $base = {schema_version => 1, name => 'CharTenant',
-            source => {%{relation('selecto_v2_char_rows', id => 'integer', tenant_id => 'string', label => 'string')},
-                tenant_field => 'tenant_id'},
-            schemas => {}, joins => {},
-            writes => {operations => {insert => {enabled => 1}},
-                fields => {map { ($_ => {insertable => 1}) } qw(id tenant_id label)}}};
+        my $tenanted_base = {
+            schema_version => 3,
+            name => 'CharTenant',
+            source => {
+                %{relation('selecto_v2_char_rows', id => 'integer', tenant_id => {type => 'string'}, label => 'string')},
+                rows => { tenant => 'tenant_id' },
+            },
+            writes => {
+                insert => {},
+            },
+        };
+        my $shared_base = {
+            schema_version => 3,
+            name => 'CharTenant',
+            source => relation('selecto_v2_char_rows', id => 'integer', tenant_id => 'string', label => 'string'),
+            writes => {
+                insert => {},
+            },
+        };
         my %modes = (
-            'writes.scope.tenant' => sub {
-                my $document = {%$base, writes => {%{$base->{writes}},
-                    scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}}}};
-                return (Selecto::Engine->new(adapter => $_[0], domain => Selecto::Domain->parse($document),
+            'rows.tenant' => sub {
+                return (Selecto::Engine->new(adapter => $_[0], domain => Selecto::Domain->parse($tenanted_base),
                     scope => {tenant => $tenant}), {});
             },
             'required predicate' => sub {
-                return (Selecto::Engine->new(adapter => $_[0], domain => Selecto::Domain->parse($base)
+                return (Selecto::Engine->new(adapter => $_[0], domain => Selecto::Domain->parse($shared_base)
                     ->with_required_predicate($x->eq('tenant_id', $tenant))), {});
             },
             'host scope predicate' => sub {
-                return (Selecto::Engine->new(adapter => $_[0], domain => Selecto::Domain->parse($base)),
+                return (Selecto::Engine->new(adapter => $_[0], domain => Selecto::Domain->parse($shared_base)),
                     {scope_predicate => $x->eq('tenant_id', $tenant)});
             },
         );
@@ -240,8 +265,14 @@ for my $backend (grep { $_->[0] ne 'postgresql' } @backends) {
             my $source = relation('selecto_v2_key_rows', map { ($_ => $_ =~ /\A(?:org_key|code)\z/ ? 'string' : 'integer') } @fields);
             $source->{primary_key} = $key;
             my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (temporary_relations => 1,dbh => $dbh)),
-                domain => Selecto::Domain->parse({schema_version => 1, name => 'Keys', source => $source, schemas => {}, joins => {},
-                    writes => {operations => {insert => {enabled => 1}}, fields => {map { ($_ => {insertable => 1}) } @fields}}}));
+                domain => Selecto::Domain->parse({
+                    schema_version => 3,
+                    name => 'Keys',
+                    source => $source,
+                    writes => {
+                        insert => {},
+                    },
+                }));
             my $command = Selecto::Write::Command->new(operation => 'insert',
                 relation => 'selecto_v2_key_rows', assignments => $assignments, scope_predicate => $predicate,
                 ($options{tooling} ? (metadata => {field_types => {map { ($_ => $_ =~ /\A(?:org_key|code)\z/ ? 'string' : 'integer') } @fields}}) : ()));

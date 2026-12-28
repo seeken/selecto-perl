@@ -12,32 +12,56 @@ use Selecto::Expression ();
 use Selecto::PostgreSQL ();
 
 my $contract = {
-    schema_version => 1, name => 'Orders',
+    schema_version => 3,
+    name => 'Orders',
     source => {
-        source_table => 'orders', primary_key => 'id',
-        fields => [qw(id billto_party_id billto_name billto_display_name)],
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id billto_party_id billto_name billto_display_name)],
         columns => {
-            id => {type => 'integer'}, billto_party_id => {type => 'integer'},
-            billto_name => {type => 'string'},
+            id => {
+                type => 'integer',
+            },
+            billto_party_id => {
+                type => 'integer',
+            },
+            billto_name => {
+                type => 'string',
+            },
             billto_display_name => {
                 type => 'string',
-                computed => {kind => 'coalesce_fields',
-                    fields => ['billto.party_name', 'billto_name']},
+                computed => {
+                    kind => 'expression',
+                    expression => [ 'coalesce', [ 'field', 'billto.party_name' ], [ 'field', 'billto_name' ] ],
+                },
             },
         },
         associations => {
-            billto => {queryable => 'parties', owner_key => 'billto_party_id', related_key => 'id'},
+            billto => {
+                to => 'parties',
+                on => { billto_party_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
         },
     },
     schemas => {
         parties => {
-            source_table => 'parties', primary_key => 'id',
-            fields => [qw(id party_name)],
-            columns => {id => {type => 'integer'}, party_name => {type => 'string'}},
-            associations => {},
+            source_table => 'parties',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id party_name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                party_name => {
+                    type => 'string',
+                },
+            },
         },
     },
-    joins => {billto => {type => 'left'}},
 };
 
 my $domain = Selecto::Domain->parse($contract, strict => 1);
@@ -53,7 +77,7 @@ like $statement->sql, qr/SELECT.*COALESCE\(j_billto\.party_name, s0\.billto_name
 like $statement->sql, qr/LEFT JOIN parties AS j_billto(?![\w"\$])/s,
     'computed field requests the governed billto join';
 like $statement->sql,
-    qr/LOWER\(COALESCE\(j_billto\.party_name, s0\.billto_name\)\) LIKE LOWER\(\$1\)/,
+    qr/LOWER\(\(?COALESCE\(j_billto\.party_name, s0\.billto_name\)\)?\) LIKE LOWER\(\$1\)/,
     'filter applies to the same effective billto name';
 is_deeply $statement->params, ['aC!%%'], 'case-insensitive prefix remains bound and escaped';
 

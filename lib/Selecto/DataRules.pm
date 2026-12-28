@@ -420,7 +420,7 @@ sub parse {
                 _fail( 'invalid_data_rules_contract', 'operations are invalid' )
                   if grep {
                          !defined($_)
-                      || !/\A(?:insert|update|delete|upsert)\z/
+                      || !/\A(?:insert|update|delete|upsert|host|events)\z/
                       || $seen{$_}++
                   } @$ops;
                 my $normalizer;

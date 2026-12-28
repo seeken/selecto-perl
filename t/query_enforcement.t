@@ -61,7 +61,12 @@ is(exception { Selecto::QueryEnforcement::evaluate(Selecto::Expression->gt('stat
     'query_rule_not_evaluable', 'a text range is never decided in process');
 
 my $empty = Selecto::Engine->new(
-    domain => Selecto::Domain->new(name => 'Empty', table => 'items', fields => $domain->fields),
+    domain => Selecto::Domain->new(
+    name => 'Empty',
+    rows => 'shared',
+    table => 'items',
+    fields => $domain->fields,
+),
     adapter => $engine->adapter,
 );
 $error = exception { $empty->enforce_query(Selecto::Write::Command->new(
@@ -81,7 +86,7 @@ unlike($evidence->source_metadata->{predicate_fingerprint}, qr/active/, 'metadat
 is(Selecto::QueryEnforcement::shape($evidence->predicate), 'and(eq,eq)', 'shape is deterministic');
 
 my $tenant_domain = TestSelecto::writable_domain(
-    name => 'Scoped Items', table => 'items', fields => $domain->fields,
+    name => 'Scoped_Items', label => 'Scoped Items', table => 'items', rows => 'shared', fields => $domain->fields,
     tenant_field => 'tenant_id',
 );
 my $tenant_engine = Selecto::Engine->new(domain => $tenant_domain, adapter => $engine->adapter);
@@ -100,16 +105,17 @@ for my $scope (
     ), $tenant_query) };
     is($error->code, 'missing_tenant_scope', 'query/caller/NULL/negative/disjunctive scope cannot supply tenant authority');
 }
+my $scoped_tenant_engine = $tenant_engine->with_scope(tenant => 7);
 for my $scope (
     Selecto::Expression->eq('tenant_id', 7),
     Selecto::Expression->in('tenant_id', [7]),
     Selecto::Expression->all(Selecto::Expression->eq('id', 1), Selecto::Expression->eq('tenant_id', 7)),
 ) {
-    my $command = $tenant_engine->enforce_query(Selecto::Write::Command->new(
+    my $command = $scoped_tenant_engine->enforce_query(Selecto::Write::Command->new(
         operation => 'update', relation => 'items', assignments => {status => 'changed'},
         predicate => Selecto::Expression->eq('id', 1), scope_predicate => $scope,
     ), $tenant_query);
-    my $result = $tenant_engine->execute_write($command);
+    my $result = $scoped_tenant_engine->execute_write($command);
     is($result->{affected_rows}, 1, 'positive scalar tenant scope executes against the native adapter');
 }
 is($dbh->selectrow_array(q{SELECT status FROM items WHERE id = 1}), 'changed', 'scope rejection preserved data');

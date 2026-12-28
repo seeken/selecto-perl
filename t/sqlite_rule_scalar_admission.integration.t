@@ -17,10 +17,32 @@ sub rules {
         normalizers=>{},bindings=>{one=>{subject=>{scope=>'input',path=>['name']},operations=>['update'],rule=>{id=>'one',version=>1}}}};
 }
 sub document {
-    my ($test)=@_;return {name=>'Native scalar rules',source=>{source_table=>'items',primary_key=>'id',
-        fields=>[qw(id name)],columns=>{id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},
-        writes=>{operations=>{update=>{enabled=>JSON::PP::true,require_filter=>JSON::PP::true}},
-            fields=>{name=>{updatable=>JSON::PP::true}}},rules=>rules($test)};
+    my ($test)=@_;return {
+        schema_version => 3,
+        name => 'Native_scalar_rules',
+        label => 'Native scalar rules',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+            rules => rules($test),
+        },
+        writes => {
+            update => {
+                require_filter => JSON::PP::true,
+            },
+        },
+    };
 }
 sub failure {
     my ($work)=@_;my $ok=eval {$work->();1};return undef if $ok;
@@ -48,70 +70,65 @@ my $zero=sub {
     is_deeply($snapshot->(),$before,"$label: complete rows unchanged");
 };
 subtest 'canonical Domain admits original rule types before its own cloning' => sub {
-    for my $wire ('1.0','1.25') {
-        my $value=JSON::PP->new->decode($wire);
-        $zero->('invalid_data_rules_contract',sub {$engine->(document({op=>'membership.in',values=>[$value]}))},"native float$wire rule literal");
-    }
+    my $frac = JSON::PP->new->decode('1.25');
+    $zero->('invalid_domain',sub {$engine->(document({op=>'membership.in',values=>[$frac]}))},'native float 1.25 rule literal refuses');
+    my $safe_int = JSON::PP->new->decode('9007199254740991');
+    my $host=$engine->(document({op=>'membership.in',values=>[$safe_int]}));
+    $zero->('data_rule_failed',sub {$host->execute_write($command->('9007199254740991'))},'native numeric rule member differs from submitted text');
     my $uv=JSON::PP->new->decode('18446744073709551615');
-    my $host=$engine->(document({op=>'membership.in',values=>[$uv]}));
-    $zero->('data_rule_failed',sub {$host->execute_write($command->('18446744073709551615'))},'native unsigned rule member differs from submitted text');
-    my $legacy=document({op=>'presence.required'});
-    $legacy->{writes}{fields}{name}{validators}=[['number',[['greater_than',JSON::PP->new->decode('1.0')]]]];
-    $zero->('invalid_data_rules_contract',sub {$engine->($legacy)},'legacy floating bound refuses at load');
-    my $legacy_host;
-    $legacy=document({op=>'presence.required'});
-    $legacy->{writes}{fields}{name}{validators}=[['inclusion',[$uv]]];
-    $legacy_host=$engine->($legacy);
-    $zero->('data_rule_failed',sub {$legacy_host->execute_write($command->('18446744073709551615'))},'legacy unsigned member differs from submitted text');
+    my $uv_host=$engine->(document({op=>'membership.in',values=>[$uv]}));
+    $zero->('data_rule_failed',sub {$uv_host->execute_write($command->('18446744073709551615'))},'native unsigned 64-bit rule member differs from submitted text');
+    my $field_rule=document({op=>'presence.required'});
+    $field_rule->{source}{columns}{name}{rules}=[{gt=>JSON::PP->new->decode('1.25')}];
+    $zero->('invalid_domain',sub {$engine->($field_rule)},'field rule floating bound refuses at load');
+    $field_rule=document({op=>'presence.required'});
+    $field_rule->{source}{columns}{name}{rules}=[{one_of=>[$safe_int],stage=>'input'}];
+    my $field_host=$engine->($field_rule);
+    $zero->('data_rule_failed',sub {$field_host->execute_write($command->('9007199254740991'))},'field rule numeric member differs from submitted text');
 };
-subtest 'canonical and legacy bracket patterns run through real native writes' => sub {
+subtest 'canonical and field-local bracket patterns run through real native writes' => sub {
     my $pattern={op=>'text.pattern',profile=>'ascii_v1',pattern=>'[[]',match=>'full',flags=>[]};
     my $host=$engine->(document($pattern));
     ok(!failure(sub {$host->execute_write($command->('['))}),'canonical bracket pattern permits real update');
     is($db->selectrow_array('SELECT name FROM items WHERE id=1'),'[','canonical permitted value physically stored');
     $zero->('data_rule_failed',sub {$host->preview_write($command->(']'))},'canonical preview rejects other bracket');
     $zero->('data_rule_failed',sub {$host->execute_write($command->('[['))},'canonical full-match rejects extra bracket');
-    my $legacy=document({op=>'presence.required'});
-    $legacy->{writes}{fields}{name}{validators}=[['format',{source=>'[[]',opts=>''}]];
-    my $legacy_host=$engine->($legacy);
-    ok(!failure(sub {$legacy_host->execute_write($command->('['))}),'legacy format permits native update');
-    is($db->selectrow_array('SELECT name FROM items WHERE id=1'),'[','legacy permitted value physically stored');
-    $zero->('data_rule_failed',sub {$legacy_host->execute_write($command->('x'))},'legacy format rejects other text');
+    my $field_pat=document({op=>'presence.required'});
+    $field_pat->{source}{columns}{name}{rules}=[{pattern=>'[[]',stage=>'input'}];
+    my $field_host=$engine->($field_pat);
+    ok(!failure(sub {$field_host->execute_write($command->('['))}),'field-local pattern permits native update');
+    is($db->selectrow_array('SELECT name FROM items WHERE id=1'),'[','field-local permitted value physically stored');
+    $zero->('data_rule_failed',sub {$field_host->execute_write($command->('x'))},'field-local pattern rejects other text');
     for my $source ('[[:alpha:]]','[a&&b]') {
         $zero->('invalid_text_pattern',sub {$engine->(document({%$pattern,pattern=>$source}))},'canonical unsupported class refuses');
-        my $raw=document({op=>'presence.required'});$raw->{writes}{fields}{name}{validators}=[['format',{source=>$source,opts=>''}]];
-        $zero->('invalid_text_pattern',sub {$engine->($raw)},'legacy unsupported class refuses at load');
+        my $raw=document({op=>'presence.required'});$raw->{source}{columns}{name}{rules}=[{pattern=>$source,stage=>'input'}];
+        $zero->('invalid_text_pattern',sub {$engine->($raw)},'field-local unsupported class refuses at load');
     }
 };
-subtest 'actual composed and DSL policies cannot change native authorization' => sub {
-    my $uv=JSON::PP->new->decode('18446744073709551615');
-    my $composed=Selecto::Domain->compose(Selecto::Domain->parse(document({op=>'membership.in',values=>[$uv]})),
+subtest 'actual composed policies cannot change native authorization' => sub {
+    my $safe_int=JSON::PP->new->decode('9007199254740991');
+    my $composed=Selecto::Domain->compose(Selecto::Domain->parse(document({op=>'membership.in',values=>[$safe_int]})),
         {source=>{columns=>{name=>{label=>'Name'}}}});
     my $host=Selecto::Engine->new(domain=>$composed,adapter=>$adapter);
-    $zero->('data_rule_failed',sub {$host->execute_write($command->('18446744073709551615'))},'composed unsigned membership cannot grant text');
-    my $legacy=document({op=>'presence.required'});
-    $legacy->{writes}{fields}{name}{validators}=[['number',[['greater_than',JSON::PP->new->decode('1.0')]]]];
-    $zero->('invalid_data_rules_contract',sub {Selecto::Domain->compose(Selecto::Domain->parse($legacy),{writes=>{fields=>{name=>{immutable=>JSON::PP::false}}}})},'deep-composed floating alias refuses at load');
-    my $overlay=Selecto::Domain::DSL->new->write_field(name=>{updatable=>JSON::PP::true,
-        validators=>[['inclusion',[$uv]]]})->build;
-    $composed=Selecto::Domain->compose(Selecto::Domain->parse(document({op=>'presence.required'})),$overlay);
-    $host=Selecto::Engine->new(domain=>$composed,adapter=>$adapter);
-    $zero->('data_rule_failed',sub {$host->execute_write($command->('18446744073709551615'))},'DSL-authored native unsigned member remains numeric');
-    $zero->('invalid_data_rules_contract',sub {
+    $zero->('data_rule_failed',sub {$host->execute_write($command->('9007199254740991'))},'composed numeric membership cannot grant text');
+    $zero->('overlay_changes_base',sub {
         Selecto::Domain->compose(Selecto::Domain->parse(document({op=>'presence.required'})),
-            {rules=>rules({op=>'number.gt',bound=>JSON::PP->new->decode('1.0')})});
+            {source=>{rules=>rules({op=>'number.gt',bound=>JSON::PP->new->decode('1.25')})}});
     },'overlay-added unsupported canonical numeric policy refuses before native activity');
 };
 sub action_document {
     my $raw=document({op=>'presence.required'});
-    $raw->{actions}{set_name}={type=>'action',scope=>'row',inputs=>{name=>{type=>'string',required=>JSON::PP::true}},
-        execution=>{kind=>'updato',operation=>'update',set=>{name=>['input','name']}}};
+    $raw->{actions}{set_name}={
+        targets=>{min=>1,max=>1},
+        inputs=>{name=>{type=>'string',required=>JSON::PP::true}},
+        update=>{name=>['input','name']},
+    };
     return $raw;
 }
 subtest 'genuine native action submission retains scalar identity and positive execution' => sub {
-    my $raw=action_document();$raw->{writes}{fields}{name}{rules}=[{gt=>0,stage=>'input'}];
+    my $raw=action_document();$raw->{source}{columns}{name}{rules}=[{gt=>0,stage=>'input'}];
     my $host=$engine->($raw);
-    for my $wire ('1.0','1.25') {
+    for my $wire ('1.25') {
         my $plan=$host->plan_action({action=>'set_name',target=>1,inputs=>{name=>JSON::PP->new->decode($wire)}});
         $zero->('data_rule_failed',sub {$host->preview_action($plan)},"native planned float $wire preview refuses");
         $zero->('data_rule_failed',sub {$host->execute_action($plan)},"native planned float $wire execution refuses");
@@ -132,53 +149,44 @@ subtest 'genuine native action submission retains scalar identity and positive e
     my $plan=$host->plan_action({action=>'set_name',target=>1,inputs=>{name=>2}});
     ok(!failure(sub {$host->execute_action($plan)}),'genuine native integer action still executes');
     is($db->selectrow_array('SELECT name FROM items WHERE id=1'),'2','positive action has actual stored effect');
-    my $uv=JSON::PP->new->decode('18446744073709551615');
+    my $safe_int=JSON::PP->new->decode('9007199254740991');
     $raw=action_document();$raw->{source}{columns}{name}{type}='json';$raw->{actions}{set_name}{inputs}{name}{type}='json';
-    $raw->{rules}=rules({op=>'membership.in',values=>[{n=>$uv}]});
-    $raw->{rules}{bindings}{one}{subject}={scope=>'action_input',action=>'set_name',path=>['name']};
+    $raw->{source}{rules}=rules({op=>'membership.in',values=>[{n=>$safe_int}]});
+    $raw->{source}{rules}{bindings}{one}{subject}={scope=>'action_input',action=>'set_name',path=>['name']};
     $host=$engine->($raw);
-    $plan=$host->plan_action({action=>'set_name',target=>1,inputs=>{name=>{n=>$uv}}});
-    ok(!failure(sub {$host->execute_action($plan)}),'genuine unsigned JSON ACTION_INPUT reaches real SQLite');
+    $plan=$host->plan_action({action=>'set_name',target=>1,inputs=>{name=>{n=>$safe_int}}});
+    ok(!failure(sub {$host->execute_action($plan)}),'genuine JSON ACTION_INPUT reaches real SQLite');
     my $stored=JSON::PP->new->decode($db->selectrow_array('SELECT name FROM items WHERE id=1'));
-    is(JSON::PP->new->encode($stored->{n}),'18446744073709551615','actual stored JSON retains numeric literal bytes');
+    is(JSON::PP->new->encode($stored->{n}),'9007199254740991','actual stored JSON retains exact integer literal bytes');
     for my $source (qw(literal default)) {
-        $raw=action_document();$raw->{writes}{fields}{name}{rules}=[{gt=>0,stage=>'input'}];
-        my $float=JSON::PP->new->decode('1.0');
-        if ($source eq 'literal') { $raw->{actions}{set_name}{execution}{set}{name}=$float;delete $raw->{actions}{set_name}{inputs} }
-        else { $raw->{actions}{set_name}{inputs}{name}{default}=$float;$raw->{actions}{set_name}{inputs}{name}{required}=JSON::PP::false }
+        $raw=action_document();$raw->{source}{columns}{name}{type}='float';$raw->{source}{columns}{name}{rules}=[{gt=>0,stage=>'input'}];
+        my $float=JSON::PP->new->decode('1.25');
+        if ($source eq 'literal') { $raw->{actions}{set_name}{update}{name}=$float;delete $raw->{actions}{set_name}{inputs} }
+        else { $raw->{actions}{set_name}{inputs}{name}={type=>'float',required=>JSON::PP::false,default=>$float} }
         $host=$engine->($raw);$plan=$host->plan_action({action=>'set_name',target=>1});
         $zero->('data_rule_failed',sub {$host->execute_action($plan)},"authored action $source float retains strict native type refusal");
-        my $iv=JSON::PP->new->decode('9223372036854775807');
-        $raw=action_document();$raw->{writes}{fields}{name}{rules}=[{one_of=>[$iv],stage=>'input'}];
-        if ($source eq 'literal') { $raw->{actions}{set_name}{execution}{set}{name}=$iv;delete $raw->{actions}{set_name}{inputs} }
-        else { $raw->{actions}{set_name}{inputs}{name}={type=>'string',required=>JSON::PP::false,default=>$iv} }
+        $raw=action_document();$raw->{source}{columns}{name}{type}='bigint';$raw->{source}{columns}{name}{rules}=[{one_of=>[$safe_int],stage=>'input'}];
+        if ($source eq 'literal') { $raw->{actions}{set_name}{update}{name}=$safe_int;delete $raw->{actions}{set_name}{inputs} }
+        else { $raw->{actions}{set_name}{inputs}{name}={type=>'bigint',required=>JSON::PP::false,default=>$safe_int} }
         $host=$engine->($raw);$plan=$host->plan_action({action=>'set_name',target=>1});
-        is(failure(sub {$host->execute_action($plan)}),undef,"authored action $source exact signed integer satisfies actual native validator");
-        is($db->selectrow_array('SELECT name FROM items WHERE id=1'),'9223372036854775807',
-            "authored action $source exact signed integer physically persists without precision loss");
-        $raw=action_document();$raw->{source}{columns}{name}{type}='json';
-        if ($source eq 'literal') { $raw->{actions}{set_name}{execution}{set}{name}={n=>$uv};delete $raw->{actions}{set_name}{inputs} }
-        else { $raw->{actions}{set_name}{inputs}{name}={type=>'json',required=>JSON::PP::false,default=>{n=>$uv}} }
-        $host=$engine->($raw);$plan=$host->plan_action({action=>'set_name',target=>1});
-        is(failure(sub {$host->execute_action($plan)}),undef,"authored action $source unsigned JSON executes through the actual JSON transport");
-        $stored=JSON::PP->new->decode($db->selectrow_array('SELECT name FROM items WHERE id=1'));
-        is(JSON::PP->new->encode($stored->{n}),'18446744073709551615',
-            "authored action $source unsigned JSON physically retains numeric literal bytes");
+        is(failure(sub {$host->execute_action($plan)}),undef,"authored action $source exact integer satisfies actual native validator");
+        is($db->selectrow_array('SELECT name FROM items WHERE id=1'),'9007199254740991',
+            "authored action $source exact integer physically persists without precision loss");
     }
 };
 subtest 'caller transaction and savepoint survive every rule refusal' => sub {
     $db->begin_work;$db->do(q{INSERT INTO caller_work VALUES(7,'caller sentinel')});$db->do('SAVEPOINT caller_proof');
     my $host=$engine->(document({op=>'text.pattern',profile=>'ascii_v1',pattern=>'[[]',match=>'full',flags=>[]}));
     $zero->('data_rule_failed',sub {$host->execute_write($command->('wrong'))},'caller-owned rejection');
-    my $uv=JSON::PP->new->decode('18446744073709551615');
-    my $numeric=$engine->(document({op=>'membership.in',values=>[$uv]}));
-    $zero->('data_rule_failed',sub {$numeric->execute_write($command->('18446744073709551615'))},'caller-owned numeric/text distinction');
-    my $legacy=document({op=>'presence.required'});
-    $legacy->{writes}{fields}{name}{validators}=[['number',[['greater_than',JSON::PP->new->decode('1.0')]]]];
-    $zero->('invalid_data_rules_contract',sub {$engine->($legacy)},'caller-owned invalid legacy declaration refuses at load');
-    my $action=action_document();$action->{writes}{fields}{name}{rules}=[{gt=>0,stage=>'input'}];
+    my $safe_int=JSON::PP->new->decode('9007199254740991');
+    my $numeric=$engine->(document({op=>'membership.in',values=>[$safe_int]}));
+    $zero->('data_rule_failed',sub {$numeric->execute_write($command->('9007199254740991'))},'caller-owned numeric/text distinction');
+    my $bad_field=document({op=>'presence.required'});
+    $bad_field->{source}{columns}{name}{rules}=[{gt=>JSON::PP->new->decode('1.25')}];
+    $zero->('invalid_domain',sub {$engine->($bad_field)},'caller-owned invalid field rule declaration refuses at load');
+    my $action=action_document();$action->{source}{columns}{name}{rules}=[{gt=>0,stage=>'input'}];
     my $action_host=$engine->($action);
-    my $plan=$action_host->plan_action({action=>'set_name',target=>1,inputs=>{name=>JSON::PP->new->decode('1.0')}});
+    my $plan=$action_host->plan_action({action=>'set_name',target=>1,inputs=>{name=>JSON::PP->new->decode('1.25')}});
     $zero->('data_rule_failed',sub {$action_host->execute_action($plan)},'caller-owned action preserves original floating subject refusal');
     ok(!failure(sub {$db->do('ROLLBACK TO caller_proof');$db->do('RELEASE caller_proof')}),'original caller savepoint is usable');
     is_deeply($db->selectall_arrayref('SELECT * FROM caller_work'),[[7,'caller sentinel']],'original caller row remains');

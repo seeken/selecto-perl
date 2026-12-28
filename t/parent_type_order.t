@@ -77,7 +77,7 @@ subtest 'an update that waits for its row' => sub {
         return $code;
     };
     my $vendors = TestParentType::table('vendors');
-    my $many    = sub { $_[0]{writes}{operations}{update}{expected_cardinality} = 'many' };
+    my $many    = sub { $_[0]{writes}{update}{expected_cardinality} = 'many' };
     my $set     = { parent_type => 'vendor' };
     my %write = (
         'one note'       => sub { $_[0]->engine( 'choice', 'notes' )->execute_write( update( $set, $E->eq( id => 10 ) ) ) },
@@ -95,9 +95,11 @@ subtest 'an update that waits for its row' => sub {
     # graph holds no row that it refers to. PostgreSQL 17 writes two of them together.
     my $by_weight = sub {
         my ($contract) = @_;
-        my $edge = $contract->{writes}{relationships}{notes};
-        $edge->{child_key} = 'weight';
+        my $edge = $contract->{source}{associations}{notes};
+        $edge->{on} = { id => 'weight' };
         delete $edge->{max_items};
+        delete $contract->{schemas}{notes}{columns}{weight}{write};
+        $contract->{schemas}{notes}{columns}{parent_id}{write} = [qw(insert update)];
     };
     my $strategy = $other->{pg_server_version} >= 170000 ? 'merge' : 'own';
     for my $ids ( [10], [ 10, 13 ] ) {
@@ -135,10 +137,12 @@ for my $kind ( TestParentType->backends ) {
         my $dbh    = $test->dbh;
         my $engine = $test->engine( 'choice', 'notes', change => sub {
             my ($contract) = @_;
-            $contract->{source}{associations}{vendor} = { queryable => 'note', owner_key => 'parent_id', related_key => 'id',
-                cardinality => 'one', conditions => [ { left => 'parent_type', op => 'eq', right => 'body' } ] };
-            $contract->{schemas}{note} = { %{ $contract->{source} }, associations => {} };
-            $contract->{writes}{operations}{update}{expected_cardinality} = 'many';
+            $contract->{source}{associations}{vendor} = { to => 'note', on => { parent_id => 'id' }, join => 'left',
+                cardinality => 'one', where => [ [ 'eq', 'body', [ 'this', 'parent_type' ] ] ] };
+            $contract->{schemas}{note} = JSON::PP->new->decode( JSON::PP->new->encode( $contract->{source} ) );
+            $contract->{schemas}{note}{associations} = {};
+            delete $_->{write} for values %{ $contract->{schemas}{note}{columns} };
+            $contract->{writes}{update}{expected_cardinality} = 'many';
         } );
 
         # Each note hangs on the one before it, and the first one on itself.

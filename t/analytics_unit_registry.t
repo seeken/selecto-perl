@@ -80,41 +80,58 @@ is_deeply $currency_transforms{moving_average}{parameters}{window},
     'transform discovery publishes bounded typed parameters';
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name => 'Unit-bearing orders',
+    schema_version => 3,
+    name => 'Unit-bearing_orders',
+    label => 'Unit-bearing orders',
     source => {
-        source_table => 'orders', primary_key => 'id',
-        fields => [qw(id amount ratio customer_id)],
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id amount ratio customer_id)],
         columns => {
-            id => {type => 'integer'},
+            id => {
+                type => 'integer',
+            },
             amount => {
                 type => 'decimal',
-                unit => {kind => 'Currency', code => 'usd'},
-                behavior => 'FLOW',
+                unit => {kind => 'currency', code => 'USD'},
+                behavior => 'flow',
             },
-            ratio => {type => 'decimal', unit => {kind => 'percentage'}},
-            customer_id => {type => 'integer'},
+            ratio => {
+                type => 'decimal',
+                unit => {kind => 'percentage'},
+            },
+            customer_id => {
+                type => 'integer',
+            },
         },
         associations => {
             customer => {
-                queryable => 'customers', owner_key => 'customer_id', related_key => 'id',
+                to => 'customers',
+                on => { customer_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
             },
         },
     },
     schemas => {
         customers => {
-            source_table => 'customers', primary_key => 'id', fields => [qw(id credit_limit)],
+            source_table => 'customers',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id credit_limit)],
             columns => {
-                id => {type => 'integer'},
+                id => {
+                    type => 'integer',
+                },
                 credit_limit => {
-                    type => 'decimal', unit => {kind => 'currency', code => 'USD'},
+                    type => 'decimal',
+                    unit => {kind => 'currency', code => 'USD'},
                     behavior => 'stock',
                 },
             },
-            associations => {},
         },
     },
-    joins => {customer => {type => 'left'}},
 }, strict => 1);
 
 is_deeply $domain->field_unit('amount'), {kind => 'currency', code => 'USD'},
@@ -144,15 +161,14 @@ for my $case (
     like $error->message, $message, 'invalid unit metadata explains the problem';
 }
 
-my $invalid_domain = $domain->contract;
-$invalid_domain->{source}{columns}{amount}{unit} = {kind => 'currency', code => 'USD'};
-$invalid_domain->{source}{columns}{amount}{type} = 'string';
+my $invalid_domain = $domain->as_document;
+$invalid_domain->{source}{columns}{amount}{unit} = {kind => 'temperature'};
 my $error;
 eval { Selecto::Domain->parse($invalid_domain, strict => 1) };
 $error = $@;
 ok blessed($error) && $error->isa('Selecto::Error'),
-    'units on non-numeric columns are rejected';
-like $error->message, qr/only for numeric columns/,
-    'non-numeric unit errors identify the contract problem';
+    'invalid unit codes are rejected on domain parse';
+is $error->code, 'invalid_domain',
+    'invalid unit error is invalid_domain';
 
 done_testing;

@@ -29,18 +29,26 @@ my $T   = JSON::PP::true;
 my $UTC = '2026-01-02T03:04:05Z';
 my %OPS = map { ( $_ => { enabled => $T } ) } qw(insert update delete);
 
-sub _relation {
-    my ( $table, %columns ) = @_;
+sub _columns_for {
+    my ( $types, $writable ) = @_;
+    my %w = map { ( $_ => 1 ) } @$writable;
     return {
-        source_table => $table,
-        primary_key  => 'id',
-        fields       => [ sort keys %columns ],
-        columns      => { map { ( $_ => { type => $columns{$_} } ) } keys %columns },
-        associations => {},
+        map { ( $_ => { type => $types->{$_}, ( $w{$_} ? ( write => [ 'insert', 'update' ] ) : () ) } ) }
+          keys %$types,
     };
 }
 
-sub _fields { +{ map { ( $_ => { insertable => $T, updatable => $T } ) } @_ } }
+sub _relation {
+    my ( $table, $types, $writable, $rules ) = @_;
+    return {
+        source_table => $table,
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [ sort keys %$types ],
+        columns      => _columns_for( $types, $writable ),
+        ( $rules ? ( rules => $rules ) : () ),
+    };
+}
 
 # A rules document: name => [ stage, path, test, %binding ].
 sub rules {
@@ -55,46 +63,69 @@ sub rules {
     return $r;
 }
 
-sub marks_domain {
-    return {
-        schema_version => 1, domain_version => '1.0.0', name => 'Guard marks',
-        source => _relation( 'lg_marks', id => 'integer', item_code => 'integer', n => 'integer' ),
-        schemas => {}, joins => {},
-        writes => { operations => dclone( \%OPS ), fields => _fields('n') },
-    };
-}
-
-# %o: rules, marks => 1 (a relationship keyed by code).
-sub items_domain {
-    my (%o) = @_;
-    my $doc = {
-        schema_version => 1, domain_version => '1.0.0', name => 'Guard items',
-        source => _relation( 'lg_items', id => 'integer', order_id => 'integer', position => 'integer',
-            qty => 'integer', at_utc => 'utc_datetime', note => 'string', code => 'integer' ),
-        schemas => {}, joins => {},
-        writes => { operations => dclone( \%OPS ), fields => _fields(qw(position qty at_utc note code)),
-            ( $o{marks} ? ( relationships => { marks => { writable => $T, cardinality => 'many',
-                ownership => 'owned', allowed_ops => ['insert'], child_key => 'item_code',
-                parent_key => 'code', max_items => 5, domain => marks_domain() } } ) : () ) },
-    };
-    $doc->{rules} = $o{rules} if $o{rules};
-    return $doc;
-}
-
 # %o: rules, edge => extra edge keys, items => items options.
 sub orders_domain {
     my (%o) = @_;
-    my $doc = {
-        schema_version => 1, domain_version => '1.0.0', name => 'Guard orders',
-        source => _relation( 'lg_orders', id => 'integer', reference => 'string', total => 'integer' ),
-        schemas => {}, joins => {},
-        writes => { operations => dclone( \%OPS ), fields => _fields(qw(reference total)),
-            relationships => { items => { writable => $T, cardinality => 'many', ownership => 'owned',
-                allowed_ops => [qw(insert update delete)], child_key => 'order_id', max_items => 5,
-                %{ $o{edge} // {} }, domain => items_domain( %{ $o{items} // {} } ) } } },
+    my $item_opts = $o{items} // {};
+    my $edge_opts = $o{edge}  // {};
+
+    my $items = _relation(
+        'lg_items',
+        { id => 'integer', order_id => 'integer', position => 'integer',
+          qty => 'integer', at_utc => 'utc_datetime', note => 'string', code => 'integer' },
+        [qw(position qty at_utc note code)],
+        $item_opts->{rules},
+    );
+    my %schemas = ( items => $items );
+    if ( $item_opts->{marks} ) {
+        $items->{primary_key} = 'code';
+        $items->{columns}{code}{write} = ['insert'];
+        $schemas{marks} = _relation(
+            'lg_marks',
+            { id => 'integer', item_code => 'integer', n => 'integer' },
+            ['n'],
+        );
+        $items->{associations} = {
+            marks => {
+                to          => 'marks',
+                on          => { code => 'item_code' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $T,
+                write       => ['insert'],
+                max_items   => 5,
+            },
+        };
+    }
+
+    my $source = _relation(
+        'lg_orders',
+        { id => 'integer', reference => 'string', total => 'integer' },
+        [qw(reference total)],
+        $o{rules},
+    );
+    $source->{associations} = {
+        items => {
+            to          => 'items',
+            on          => { id => 'order_id' },
+            join        => 'left',
+            cardinality => 'many',
+            owned       => $T,
+            write       => [qw(insert update delete)],
+            identity    => ['id'],
+            max_items   => 5,
+            %$edge_opts,
+        },
     };
-    $doc->{rules} = $o{rules} if $o{rules};
-    return $doc;
+    return {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'Guard_orders',
+        label          => 'Guard orders',
+        source         => $source,
+        schemas        => \%schemas,
+        writes         => { insert => {}, update => {}, delete => {} },
+    };
 }
 
 sub _error {
@@ -210,10 +241,10 @@ sub run {
         $refused_row->( $error, 'a unique_by row' );
         is_deeply( $state->(), $before, 'nothing written' );
     };
-    _case "$kind: unique_by [at_utc] under write is read (core graph): the same instant twice is refused" => sub {
+    _case "$kind: unique_by [at_utc] on the association is read (core graph): the same instant twice is refused" => sub {
         $reset->();
         my $before = $state->();
-        my $error = $graph->( orders_domain( edge => { write => { unique_by => [ ['at_utc'] ] } } ),
+        my $error = $graph->( orders_domain( edge => { unique_by => [ ['at_utc'] ] } ),
             [ o => $command->( insert => 'lg_orders', { reference => 'r' } ) ],
             [ i1 => $command->( insert => 'lg_items', { position => 1, at_utc => $UTC } ), 'o' ],
             [ i2 => $command->( insert => 'lg_items', { position => 2, at_utc => '2026-01-02T04:04:05+01:00' } ), 'o' ] );
@@ -290,7 +321,7 @@ sub run {
     _case "$kind: identity_fields are read (position ' 7 ')" => sub {
         $reset->();
         my $before = $state->();
-        my $error = $graph->( orders_domain( edge => { identity_fields => ['position'] } ),
+        my $error = $graph->( orders_domain( edge => { identity => ['position'] } ),
             [ o => $command->( insert => 'lg_orders', { reference => 'r' } ) ],
             [ i => $command->( insert => 'lg_items', { position => ' 7 ' } ), 'o' ] );
         $refused_node->( $error, 'the row', 'i' );

@@ -20,12 +20,39 @@ use Selecto::Write ();
 # still run directly, and managed mode is unchanged.
 plan skip_all => 'DBD::DuckDB is not installed' unless eval { require DBD::DuckDB; 1 };
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'DuckExternal',
-    source => {source_table => 'selecto_duck_ext', primary_key => 'id', fields => [qw(id note org_key)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1, bulk => 1}, insert => {enabled => 1}, delete => {enabled => 1, bulk => 1}},
-        fields => {note => {updatable => 1, insertable => 1}, id => {insertable => 1}, org_key => {insertable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'DuckExternal',
+    source => {
+        source_table => 'selecto_duck_ext',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id note org_key)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            org_key => {
+                type => 'string',
+                write => ['insert'],
+            },
+            note => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+        },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+        },
+        insert => {},
+        delete => {
+            bulk => JSON::PP::true,
+        },
+    },
+});
 my $setup = sub {
     my $dbh = DBI->connect('dbi:DuckDB:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
     $dbh->do('CREATE TABLE selecto_duck_ext (id INTEGER PRIMARY KEY, org_key VARCHAR, note VARCHAR)');

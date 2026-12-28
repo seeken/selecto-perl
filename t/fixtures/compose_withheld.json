@@ -1,127 +1,238 @@
 {
   "base": {
-    "schema_version": 1,
+    "hidden_paths": [
+      "owner.phone"
+    ],
     "name": "Orders",
-    "source": {
-      "source_table": "orders",
-      "primary_key": "id",
-      "fields": ["id", "owner_id", "total", "cost", "note"],
-      "columns": {
-        "id": {"type": "integer"},
-        "owner_id": {"type": "integer"},
-        "total": {"type": "decimal"},
-        "cost": {"type": "decimal"},
-        "note": {"type": "string"}
-      },
-      "redact_fields": ["cost"],
-      "associations": {
-        "owner": {
-          "queryable": "people",
-          "field": "owner",
-          "owner_key": "owner_id",
-          "related_key": "id"
-        }
-      }
-    },
+    "schema_version": 3,
     "schemas": {
       "people": {
-        "source_table": "people",
-        "primary_key": "id",
-        "fields": ["id", "team_id", "name", "phone", "ssn", "badge"],
-        "columns": {
-          "id": {"type": "integer"},
-          "team_id": {"type": "integer"},
-          "name": {"type": "string"},
-          "phone": {"type": "string"},
-          "ssn": {"type": "string"},
-          "badge": {"type": "string"}
-        },
-        "redact_fields": ["ssn"],
         "associations": {
           "team": {
-            "queryable": "teams",
-            "field": "team",
-            "owner_key": "team_id",
-            "related_key": "id"
+            "cardinality": "one",
+            "join": "left",
+            "on": {
+              "team_id": "id"
+            },
+            "to": "teams"
           }
-        }
+        },
+        "columns": {
+          "badge": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "ssn": {
+            "hidden": true,
+            "type": "string"
+          },
+          "team_id": {
+            "type": "integer"
+          }
+        },
+        "primary_key": "id",
+        "rows": "shared",
+        "source_table": "people"
       },
       "teams": {
-        "source_table": "teams",
-        "primary_key": "id",
-        "fields": ["id", "title", "budget"],
         "columns": {
-          "id": {"type": "integer"},
-          "title": {"type": "string"},
-          "budget": {"type": "decimal"}
+          "budget": {
+            "type": "decimal"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
         },
-        "associations": {}
+        "primary_key": "id",
+        "rows": "shared",
+        "source_table": "teams"
       }
     },
-    "joins": {
-      "owner": {"type": "left", "joins": {"team": {"type": "left"}}}
-    },
-    "redact_fields": ["owner.phone"]
+    "source": {
+      "associations": {
+        "owner": {
+          "cardinality": "one",
+          "join": "left",
+          "on": {
+            "owner_id": "id"
+          },
+          "to": "people"
+        }
+      },
+      "columns": {
+        "cost": {
+          "hidden": true,
+          "type": "decimal"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "note": {
+          "type": "string"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "decimal"
+        }
+      },
+      "primary_key": "id",
+      "rows": "shared",
+      "source_table": "orders"
+    }
   },
-  "fields": [
-    "id", "total", "cost", "note",
-    "owner.name", "owner.phone", "owner.ssn", "owner.badge",
-    "owner.team.title", "owner.team.budget"
-  ],
   "cases": [
     {
       "name": "an overlay that names no field withholds what the base does",
-      "overlays": [{"filters": {}}],
-      "withheld": ["cost", "owner.phone", "owner.ssn"]
+      "overlays": [
+        {
+          "label": "Orders view"
+        }
+      ],
+      "withheld": [
+        "cost",
+        "owner.phone",
+        "owner.ssn"
+      ]
     },
     {
-      "name": "a schema's list adds to the base's",
-      "overlays": [{"schemas": {"people": {"redact_fields": ["name"]}}}],
-      "withheld": ["cost", "owner.phone", "owner.ssn", "owner.name"],
-      "lists": {"people": ["ssn", "name"]}
+      "name": "hiding a schema column adds to the base",
+      "overlays": [
+        {
+          "schemas": {
+            "people": {
+              "columns": {
+                "name": {
+                  "hidden": true
+                }
+              }
+            }
+          }
+        }
+      ],
+      "withheld": [
+        "cost",
+        "owner.name",
+        "owner.phone",
+        "owner.ssn"
+      ]
     },
     {
       "name": "each later layer adds to those before it",
       "overlays": [
-        {"schemas": {"people": {"redact_fields": ["name"]}}},
-        {"schemas": {"people": {"redact_fields": ["badge"]}}}
-      ],
-      "withheld": ["cost", "owner.phone", "owner.ssn", "owner.name", "owner.badge"],
-      "lists": {"people": ["ssn", "name", "badge"]}
-    },
-    {
-      "name": "a name listed twice is there once",
-      "overlays": [{"schemas": {"people": {"redact_fields": ["ssn", "name"]}}}],
-      "withheld": ["cost", "owner.phone", "owner.ssn", "owner.name"],
-      "lists": {"people": ["ssn", "name"]}
-    },
-    {
-      "name": "an empty list removes no name",
-      "overlays": [
         {
-          "redact_fields": [],
-          "source": {"redact_fields": []},
-          "schemas": {"people": {"redact_fields": []}}
+          "schemas": {
+            "people": {
+              "columns": {
+                "name": {
+                  "hidden": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "schemas": {
+            "people": {
+              "columns": {
+                "badge": {
+                  "hidden": true
+                }
+              }
+            }
+          }
         }
       ],
-      "withheld": ["cost", "owner.phone", "owner.ssn"],
-      "lists": {"people": ["ssn"]}
+      "withheld": [
+        "cost",
+        "owner.badge",
+        "owner.name",
+        "owner.phone",
+        "owner.ssn"
+      ]
     },
     {
-      "name": "a schema without a list takes the overlay's",
-      "overlays": [{"schemas": {"teams": {"redact_fields": ["budget"]}}}],
-      "withheld": ["cost", "owner.phone", "owner.ssn", "owner.team.budget"],
-      "lists": {"people": ["ssn"], "teams": ["budget"]}
+      "name": "hiding a column on a nested schema",
+      "overlays": [
+        {
+          "schemas": {
+            "teams": {
+              "columns": {
+                "budget": {
+                  "hidden": true
+                }
+              }
+            }
+          }
+        }
+      ],
+      "withheld": [
+        "cost",
+        "owner.phone",
+        "owner.ssn",
+        "owner.team.budget"
+      ]
     },
     {
-      "name": "the source's list adds to the base's",
-      "overlays": [{"source": {"redact_fields": ["note"]}}],
-      "withheld": ["cost", "note", "owner.phone", "owner.ssn"]
+      "name": "hiding a source column adds to the base",
+      "overlays": [
+        {
+          "source": {
+            "columns": {
+              "note": {
+                "hidden": true
+              }
+            }
+          }
+        }
+      ],
+      "withheld": [
+        "cost",
+        "note",
+        "owner.phone",
+        "owner.ssn"
+      ]
     },
     {
-      "name": "the domain's own list adds to the base's",
-      "overlays": [{"redact_fields": ["total", "owner.team.title"]}],
-      "withheld": ["cost", "total", "owner.phone", "owner.ssn", "owner.team.title"]
+      "name": "hidden_paths adds to the base hidden_paths",
+      "overlays": [
+        {
+          "hidden_paths": [
+            "owner.phone",
+            "owner.team.title"
+          ]
+        }
+      ],
+      "withheld": [
+        "cost",
+        "owner.phone",
+        "owner.ssn",
+        "owner.team.title"
+      ]
     }
+  ],
+  "fields": [
+    "id",
+    "total",
+    "cost",
+    "note",
+    "owner.name",
+    "owner.phone",
+    "owner.ssn",
+    "owner.badge",
+    "owner.team.title",
+    "owner.team.budget"
   ]
 }

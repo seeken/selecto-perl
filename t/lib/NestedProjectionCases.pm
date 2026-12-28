@@ -32,9 +32,20 @@ my %COLS = ( id => 'integer', parent_id => 'integer', title => 'string', amount 
     d => 'date', due => 'utc_datetime' );
 
 sub _relation {
-    my ( $table, %columns ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ],
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, associations => {} };
+    my ( $table, %o ) = @_;
+    my %writable = map { ( $_ => 1 ) } qw(title amount d due);
+    return {
+        source_table => $table,
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [ sort keys %COLS ],
+        columns      => {
+            map {
+                ( $_ => { type => $COLS{$_}, ( $writable{$_} ? ( write => [ 'insert', 'update' ] ) : () ) } )
+            } keys %COLS,
+        },
+        ( $o{rules} ? ( rules => $o{rules} ) : () ),
+    };
 }
 
 sub _rule {
@@ -48,23 +59,43 @@ sub _rule {
 # %o: rules, rel (relationships), root (parent_id writable)
 sub _doc {
     my ( $name, $table, %o ) = @_;
-    my $doc = {
-        schema_version => 1, domain_version => '1.0.0', name => $name,
-        source => _relation( $table, %COLS ), schemas => {}, joins => {},
+    my $source = _relation( $table, rules => $o{rules} );
+    my %schemas;
+    if ( $o{rel} ) {
+        my %assocs;
+        for my $rname ( sort keys %{ $o{rel} } ) {
+            my $edge = $o{rel}{$rname};
+            $schemas{$rname} = $edge->{schema};
+            $assocs{$rname} = {
+                to          => $rname,
+                on          => { id => 'parent_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $T,
+                write       => ['insert'],
+                max_items   => $edge->{max_items} // 9,
+                ( $edge->{unique_by} ? ( unique_by => $edge->{unique_by} ) : () ),
+            };
+        }
+        $source->{associations} = \%assocs;
+    }
+    return {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => $name,
+        source         => $source,
+        ( keys %schemas ? ( schemas => \%schemas ) : () ),
         writes => {
-            operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) },
-            fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } qw(title amount d due) },
-            ( $o{rel} ? ( relationships => $o{rel} ) : () ),
+            insert => {},
+            update => {},
+            delete => {},
         },
     };
-    $doc->{rules} = $o{rules} if $o{rules};
-    return $doc;
 }
 
 sub _edge {
     my ( $doc, %more ) = @_;
-    return { writable => $T, cardinality => 'many', ownership => 'owned', allowed_ops => ['insert'],
-        max_items => 9, child_key => 'parent_id', %more, domain => $doc };
+    return { schema => $doc->{source}, %more };
 }
 
 sub _answer {
@@ -292,7 +323,7 @@ sub run {
                     my $child = _doc( 'Lines', $table );
                     my $doc = _doc( 'Orders', 'np_a', rules => _rule( path => [$rule], test => $tests{$rule} ),
                         rel => { kids => _edge($child) } );
-                    $doc->{writes}{operations}{insert}{returning} = [ 'id', 'title' ];
+                    $doc->{writes}{insert}{returning} = [ 'id', 'title' ];
                     my $e = $engine->($doc);
                     my $anchor = sub {
                         my ( $x, $row ) = @_;

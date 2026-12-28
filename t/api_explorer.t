@@ -28,30 +28,121 @@ $dbh->do('INSERT INTO ex_owners VALUES (?,?)', undef, @$_) for [1, 'Ada'], [2, '
 $dbh->do('INSERT INTO ex_steps VALUES (?,?,?)', undef, @$_) for [1, 1, 's1'], [2, 1, 's2'], [3, 3, 's3'];
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:explorer-test-v1',
-    name => 'Explorer tasks',
-    source => {source_table => 'ex_tasks', primary_key => 'id', tenant_field => 'team_id',
-        fields => [qw(id team_id owner_id title state hours points done due_on started_at logged_at note)],
-        columns => {id => {type => 'integer', nullable => $f}, team_id => {type => 'integer', internal => $t},
-            owner_id => {type => 'integer', internal => $t}, title => {type => 'string', nullable => $f, groupable => $f},
-            state => {type => 'string', nullable => $f}, hours => {type => 'decimal'}, points => {type => 'integer', nullable => $f},
-            done => {type => 'boolean'}, due_on => {type => 'date', nullable => $f},
-            started_at => {type => 'naive_datetime', nullable => $f}, logged_at => {type => 'utc_datetime', nullable => $f},
-            note => {type => 'string', internal => $t}},
-        associations => {owner => {queryable => 'owner', owner_key => 'owner_id', related_key => 'id', cardinality => 'one'},
-            steps => {queryable => 'steps', owner_key => 'id', related_key => 'task_id', cardinality => 'many'}}},
-    schemas => {owner => {source_table => 'ex_owners', primary_key => 'id', fields => [qw(id name)],
-            columns => {id => {type => 'integer', nullable => $f}, name => {type => 'string', nullable => $f}}, associations => {}},
-        steps => {source_table => 'ex_steps', primary_key => 'id', fields => [qw(id task_id label)],
-            columns => {id => {type => 'integer', nullable => $f}, task_id => {type => 'integer', internal => $t},
-                label => {type => 'string', nullable => $f}}, associations => {}}},
-    joins => {owner => {type => 'left'}, steps => {type => 'left'}},
-    query_library => {segments => {open => {filters => [['eq', 'state', 'open']]},
-        noted => {parameters => {n => {type => 'string', required => $t}}, filters => [['eq', 'note', ['param', 'n']]]}}},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Explorer_tasks',
+    label => 'Explorer tasks',
+    source => {
+        source_table => 'ex_tasks',
+        primary_key => 'id',
+        rows => { tenant => 'team_id' },
+        field_order => [qw(id team_id owner_id title state hours points done due_on started_at logged_at note)],
+        columns => {
+            id => {
+                type => 'integer',
+                nullable => $f,
+            },
+            team_id => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
+            owner_id => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
+            title => {
+                type => 'string',
+                nullable => $f,
+                groupable => $f,
+            },
+            state => {
+                type => 'string',
+                nullable => $f,
+            },
+            hours => {
+                type => 'decimal',
+            },
+            points => {
+                type => 'integer',
+                nullable => $f,
+            },
+            done => {
+                type => 'boolean',
+            },
+            due_on => {
+                type => 'date',
+                nullable => $f,
+            },
+            started_at => {
+                type => 'naive_datetime',
+                nullable => $f,
+            },
+            logged_at => {
+                type => 'utc_datetime',
+                nullable => $f,
+            },
+            note => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+        },
+        associations => {
+            owner => {
+                to => 'owner',
+                on => { owner_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+            steps => {
+                to => 'steps',
+                on => { id => 'task_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
+        },
+    },
+    schemas => {
+        owner => {
+            source_table => 'ex_owners',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    nullable => $f,
+                },
+                name => {
+                    type => 'string',
+                    nullable => $f,
+                },
+            },
+        },
+        steps => {
+            source_table => 'ex_steps',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id task_id label)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    nullable => $f,
+                },
+                task_id => {
+                    type => 'integer',
+                    hidden => JSON::PP::true,
+                },
+                label => {
+                    type => 'string',
+                    nullable => $f,
+                },
+            },
+        },
+    },
+    query_library => {segments => {open => {filters => [['eq', 'state', 'open']]}}},
 }, strict => 1);
 my $adapter = Selecto->adapter(sqlite => (dbh => $dbh));
-my $engine = Selecto::Engine->new(domain => $domain->with_required_predicate(Selecto::Expression->eq('team_id', 3)),
-    adapter => $adapter);
+my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 3});
 my $unscoped = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 my %host = (base_path => '/x/tasks', id => 'tasks', publication => 'pub-1', clock => '2026-05-10T02:00:00Z',
     default_limit => 3, count_exact => 1, collection_limit => 2,
@@ -76,7 +167,7 @@ sub refusal { my ($status, $body) = post(@_); return "$status " . ($body->{error
 
 subtest 'features document' => sub {
     is $features->{format}, 'selecto.explorer-features';
-    is $features->{domain}{fingerprint}, 'sha256:explorer-test-v1';
+    is $features->{domain}{fingerprint}, $domain->fingerprint;
     is_deeply [map { $_->{id} } @{$features->{fields}}],
         [qw(done due_on hours id logged_at points started_at state title owner.id owner.name steps.id steps.label)],
         'public fields: root, to-one, then to-many; withheld fields absent';
@@ -89,8 +180,7 @@ subtest 'features document' => sub {
     is $field{'steps.label'}{sortable}, $f;
     is $features->{supports}{timezones}, 'utc', 'SQLite converts instants only to UTC';
     is_deeply $features->{collections}, [{id => 'steps', path => 'steps', label => 'steps', limit => 2}];
-    is_deeply $features->{query_library}{segments}, [{name => 'noted', parameters => [{name => 'n', type => 'string', required => $t}]},
-        {name => 'open', parameters => []}];
+    is_deeply $features->{query_library}{segments}, [{name => 'open', parameters => []}];
     like $features->{revision}, qr/\Asha256:[0-9a-f]{64}\z/;
     my $again = $json->decode($explorer->request($engine, {method => 'GET', path => '/x/tasks/explorer-features'})->{body});
     is $again->{revision}, $features->{revision}, 'revision is stable';
@@ -101,7 +191,7 @@ subtest 'features document' => sub {
 
 subtest 'manifest' => sub {
     my $manifest = $json->decode($explorer->request($engine, {method => 'GET', path => '/x/tasks'})->{body});
-    is_deeply $manifest->{profiles}, ['remote_query.v1', 'remote_query.explorer.v1'];
+    is_deeply $manifest->{profiles}, ['remote_query.v1', 'remote_query.explorer.v1', 'remote_lookup.v1'];
     is_deeply [map { "$_->{method} $_->{path}" } grep { $_->{operation_id} =~ /Explorer/ } @{$manifest->{routes}}],
         ['GET /x/tasks/explorer-features', 'POST /x/tasks/explorer-query'];
 };
@@ -239,8 +329,9 @@ subtest 'export' => sub {
     is $export->{body}, "id,title,done\r\n1,Alpha plan,true\r\n2,beta 10%,false\r\n3,Gamma_x,true\r\n4,alpha review,\r\n";
     my (undef, undef, $rows_json) = post({select => ['id', 'title', 'done'], order_by => [{field => 'id'}],
         export => {all_rows => $t, shape => 'rows'}}, accept => 'application/json');
+    my $fp = $domain->fingerprint;
     is $rows_json->{body},
-        '{"data":{"columns":["id","title","done"],"domain":{"fingerprint":"sha256:explorer-test-v1"},"features":{"revision":"'
+        '{"data":{"columns":["id","title","done"],"domain":{"fingerprint":"' . $fp . '"},"features":{"revision":"'
         . $features->{revision}
         . '"},"format":"selecto.explorer-query-result","format_version":1,"rows":[[1,"Alpha plan",true],[2,"beta 10%",false],[3,"Gamma_x",true],[4,"alpha review",null]]},"meta":{"request_id":"r1","timezone":"UTC"},"ok":true}',
         'row JSON export carries publication members and request_id';
@@ -251,13 +342,13 @@ subtest 'export' => sub {
                 export => {all_rows => $t, shape => 'rows'}}});
     is $no_req_id->{data}{format}, 'selecto.explorer-query-result', 'row JSON export without request_id keeps format';
     is $no_req_id->{data}{format_version}, 1, 'row JSON export without request_id keeps format_version';
-    is_deeply $no_req_id->{data}{domain}, {fingerprint => 'sha256:explorer-test-v1'}, 'row JSON export without request_id keeps domain fingerprint';
+    is_deeply $no_req_id->{data}{domain}, {fingerprint => $fp}, 'row JSON export without request_id keeps domain fingerprint';
     is_deeply $no_req_id->{data}{features}, {revision => $features->{revision}}, 'row JSON export without request_id keeps features revision';
     is_deeply $no_req_id->{meta}, {timezone => 'UTC'}, 'row JSON export omits request_id when absent';
     my (undef, undef, $grid) = post({group_by => ['state', 'done'], select => ['state', 'done', {aggregate => 'count', alias => 'n'}],
         export => {all_rows => $t, shape => 'grid'}}, accept => 'application/json');
     is $grid->{body},
-        '{"data":{"columns":["state","","false","true"],"domain":{"fingerprint":"sha256:explorer-test-v1"},"features":{"revision":"'
+        '{"data":{"columns":["state","","false","true"],"domain":{"fingerprint":"' . $fp . '"},"features":{"revision":"'
         . $features->{revision}
         . '"},"format":"selecto.explorer-query-result","format_version":1,"rows":[["done",1,null,1],["open",null,1,1]]},"meta":{"request_id":"r1","timezone":"UTC"},"ok":true}',
         'grid JSON export carries publication members and request_id';
@@ -292,7 +383,7 @@ subtest 'export guard' => sub {
             features => {revision => $features->{revision}}, request_id => 'guarded-json', query => $query}});
     is $guarded_json->{status}, 200, 'guarded JSON export succeeds';
     is $guarded_json->{body},
-        '{"data":{"columns":["id"],"domain":{"fingerprint":"sha256:explorer-test-v1"},"features":{"revision":"'
+        '{"data":{"columns":["id"],"domain":{"fingerprint":"' . $domain->fingerprint . '"},"features":{"revision":"'
         . $features->{revision}
         . '"},"format":"selecto.explorer-query-result","format_version":1,"rows":[[1],[2],[3],[4]]},"meta":{"request_id":"guarded-json","timezone":"UTC"},"ok":true}',
         'guarded JSON export retains publication members and request_id';
@@ -345,8 +436,14 @@ subtest 'refusal order' => sub {
     is refusal({select => ['id', ['steps.task_id']]}), '403 hidden_field', 'withheld child';
     is refusal({select => ['id', 'missing']}), '422 invalid_field';
     is refusal({group_by => ['title'], select => ['title']}), '422 invalid_field', 'groupable: false';
-    is refusal({select => ['id'], segments => ['noted'], parameters => {n => 'n1'}}), '403 hidden_field',
-        'segment parameter compared with a withheld field';
+    my $bad_doc = Selecto::Domain::V3::Decode->copy($domain->{v3_document});
+    $bad_doc->{query_library}{segments}{noted} = {
+        parameters => {n => {type => 'string', required => $t}},
+        filters => [['eq', 'note', ['param', 'n']]],
+    };
+    my $load_err = eval { Selecto::Domain->parse($bad_doc, strict => 1); undef } // $@;
+    is $load_err && $load_err->details->{reason}, 'hidden_field_used',
+        'v3 refuses a parameterized segment probing a hidden field at load time';
     is refusal({select => ['id', 'id']}), '422 invalid_query', 'duplicate column';
     is refusal({select => ['id'], limit => 11}), '422 invalid_query';
     is refusal({select => ['id'], having => []}), '422 invalid_query', 'closed query members';

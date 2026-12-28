@@ -15,17 +15,46 @@ use TestSavedViews ();
 use TestSelecto ();
 
 sub declaration {
-    return {schema_version => 1, name => 'ClockPanels', domain_version => '1.0.0', domain_fingerprint => 'sha256:clock-panels', source => {source_table => 'sv_clock_panels', primary_key => 'id',
-        fields => [qw(id name created_on modified_on)], associations => {}, columns => {
-            id => {type => 'integer'}, name => {type => 'string'},
-            created_on => {type => 'datetime'}, modified_on => {type => 'datetime'}}}, schemas => {},
+    return {
+        schema_version => 3,
+        name => 'ClockPanels',
+        domain_version => '1.0.0',
+        source => {
+            source_table => 'sv_clock_panels',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name created_on modified_on)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                created_on => {
+                    type => 'naive_datetime',
+                    value_from => { clock => 'now', on => ['insert'] },
+                },
+                modified_on => {
+                    type => 'naive_datetime',
+                    value_from => { clock => 'now', on => ['insert', 'update'] },
+                },
+            },
+        },
         writes => {
-            operations => {insert => {enabled => JSON::PP::true}, update => {enabled => JSON::PP::true, bulk => JSON::PP::true,
-                expected_cardinality => 'many'}, delete => {enabled => JSON::PP::true},
-                upsert => {enabled => JSON::PP::true, conflict_targets => [['id']]}},
-            # Even explicit caller grants cannot override a host binding.
-            fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true} } qw(id name created_on modified_on)},
-            host_bound_fields => {created_on => {mode => 'created_at'}, modified_on => {mode => 'modified_at'}}}};
+            insert => {},
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+            delete => {},
+            upsert => {
+                conflict_targets => [['id']],
+            },
+        },
+    };
 }
 sub command {
     my ($operation, $values, $id) = @_;
@@ -51,22 +80,17 @@ subtest 'timestamp declarations and discovery' => sub {
         ok($fields{$field}{read_only}, "$field read-only in OpenAPI");
         ok(!exists($domain->contract->{source}{columns}{$field}{read_only}), 'discovery leaves original contract unchanged');
     }
-    for my $spec ({mode => 'created_at', source => ['context', 'clock']},
-        {mode => 'modified_at', source => undef}, {mode => 'created_at', sql => 'CURRENT_TIMESTAMP'},
-        {mode => 'created_by'}) {
+    for my $spec ({clock => 'yesterday'}, {clock => 'now', context => 'c'}, {context => ''}, {on => ['delete']}) {
         my $raw = declaration();
-        $raw->{writes}{host_bound_fields}{created_on} = $spec;
-        ok(!Selecto::Domain->validate_write_contract($raw)->{valid}, 'invalid source/options rejected by portable validator');
-        refuses('invalid_domain', sub { Selecto::Domain->parse($raw) }, 'native parser rejects same declaration');
+        $raw->{source}{columns}{created_on}{value_from} = $spec;
+        ok(!Selecto::Domain->validate_write_contract($raw)->{valid}, 'invalid value_from rejected by portable validator');
+        ok(!eval { Selecto::Domain->parse($raw); 1 }, 'native parser rejects same declaration');
     }
     my $raw = declaration();
-    $raw->{writes}{host_bound_fields} = {absent => {mode => 'created_at'}};
-    refuses('invalid_domain', sub { Selecto::Domain->parse($raw) }, 'timestamp must name a stored root field');
-    # Existing context bindings receive the same discovery annotation.
-    $raw = declaration();
-    $raw->{writes}{host_bound_fields} = {id => {mode => 'owner', source => ['context', 'user_id']}};
+    delete $raw->{source}{columns}{name}{write};
+    $raw->{source}{columns}{name}{value_from} = { context => 'user_id', on => ['insert', 'update'] };
     my $owner_api = Selecto::API->new(domain => Selecto::Domain->parse($raw));
-    ok($owner_api->domain->{source}{columns}{id}{read_only}, 'owner is also described as read-only');
+    ok($owner_api->domain->{source}{columns}{name}{read_only}, 'context value_from is also described as read-only');
 };
 
 subtest 'all supported SQL dialects compile database clocks' => sub {
@@ -161,8 +185,11 @@ for my $backend (TestSavedViews->backends) {
         is_deeply($dbh->selectall_arrayref('SELECT id, created_on FROM sv_clock_panels ORDER BY id'), $created,
             'bulk update preserves every creator');
         is($engine->execute_write(command('delete', {}, 3))->affected_rows, 1, 'timestamp-only delete needs no context or audit update');
-        # No new modes: ordinary explicit timestamp assignments retain their behavior.
-        delete $raw->{writes}{host_bound_fields};
+        # No value_from: ordinary explicit timestamp assignments retain their behavior.
+        for my $col (qw(created_on modified_on)) {
+            delete $raw->{source}{columns}{$col}{value_from};
+            $raw->{source}{columns}{$col}{write} = ['insert', 'update'];
+        }
         my $ordinary = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $adapter);
         is($ordinary->execute_write(command('insert', {id => 4, name => 'Ordinary', created_on => '2001-01-01 00:00:00'}))->affected_rows,
             1, 'undeclared timestamp remains caller-writable');
@@ -170,16 +197,15 @@ for my $backend (TestSavedViews->backends) {
         $ordinary->execute_write(command('update', {name => 'Ordinary update'}, 4));
         ok(!defined($dbh->selectrow_array('SELECT modified_on FROM sv_clock_panels WHERE id=4')), 'no undeclared update clock');
         my $trusted = declaration();
-        delete @{$trusted->{writes}{fields}}{qw(created_on modified_on)};
         my $trusted_engine = Selecto::Engine->new(domain => Selecto::Domain->parse($trusted), adapter => $adapter);
         is($trusted_engine->execute_write(command('insert', {id => 5, name => 'Host only'}))->affected_rows, 1,
             'host clocks need no caller field grants');
-        $trusted->{writes}{fields}{created_on} = {required => JSON::PP::true};
-        $trusted->{writes}{fields}{modified_on} = {required => JSON::PP::true};
+        $trusted->{source}{columns}{created_on}{required} = JSON::PP::true;
+        $trusted->{source}{columns}{modified_on}{required} = JSON::PP::true;
         my $required = Selecto::Engine->new(domain => Selecto::Domain->parse($trusted), adapter => $adapter);
         my $required_command = Selecto::Write::Operation->new($trusted)->insert({id => 6, name => 'Required clocks'})->compile;
         is($required->execute_write($required_command->{command})->affected_rows, 1, 'generated clocks satisfy required fields');
-        $trusted->{writes}{fields}{modified_on}{validators} = [['length', [[min => 1]]]];
+        $trusted->{source}{columns}{modified_on}{rules} = [{ length => { min => 1 } }];
         refuses('required_data_rule_pending', sub {
             my $compiled=Selecto::Write::Operation->new($trusted)->insert({id => 7, name => 'Validated clock'})->compile;
             my $protected=Selecto::Engine->new(domain=>Selecto::Domain->parse($trusted),adapter=>$adapter);

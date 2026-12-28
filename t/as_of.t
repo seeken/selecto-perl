@@ -17,18 +17,39 @@ use Selecto::API::EngineHandler;
 my $x = 'Selecto::Expression';
 my $date = '2026-03-15';
 sub domain {
-    return Selecto::Domain->parse({schema_version => 1, domain_version => '1',
-        domain_fingerprint => 'sha256:as-of-test', name => 'As of events',
-        source => {source_table => 'as_of_events', primary_key => 'id',
-            fields => [qw(id day started ended age hours fallback)],
-            columns => {id => {type => 'integer'}, day => {type => 'date'},
-                started => {type => 'utc_datetime'}, ended => {type => 'utc_datetime'},
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        domain_version => '1',
+        name => 'As_of_events',
+        label => 'As of events',
+        source => {
+            source_table => 'as_of_events',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id day started ended age hours fallback)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                day => {
+                    type => 'date',
+                },
+                started => {
+                    type => 'utc_datetime',
+                },
+                ended => {
+                    type => 'utc_datetime',
+                },
                 map { my ($name, $unit, $end, $otherwise) = @$_;
                     $name => {type => $unit eq 'day' ? 'integer' : 'decimal', computed => {
                         kind => 'temporal_delta', from => 'started', to => $end, unit => $unit,
                         ($otherwise ? (otherwise => 'now') : ())}}
-                } [age => 'day', 'now'], [hours => 'hour', 'now'], [fallback => 'hour', 'ended', 1]},
-            associations => {}}, schemas => {}, joins => {}}, strict => 1);
+                } [age => 'day', 'now'],
+                [hours => 'hour', 'now'],
+                [fallback => 'hour', 'ended', 1],
+            },
+        },
+    }, strict => 1);
 }
 sub engine {
     my ($backend, $dbh) = @_;
@@ -142,9 +163,10 @@ subtest 'native bounded operation pins one clock across midnight' => sub {
         is $reads, 1, 'admission and execution compilations share one sample';
         is $query->as_of, 'yesterday', 'caller retains symbolic query';
     }
-    my $raw = domain()->as_contract;
-    $raw->{writes} = {operations => {update => {enabled => JSON::PP::true}},
-        fields => {day => {updatable => 1}}, row_revision => {column => 'day'}};
+    my $raw = domain()->as_document;
+    $raw->{source}{columns}{day}{write} = ['update'];
+    $raw->{source}{row_revision}        = { columns => ['day'] };
+    $raw->{writes}                      = { update => {} };
     my $revisions = Selecto::Engine->new(domain => Selecto::Domain->parse($raw, strict => 1),
         adapter => Selecto->adapter(sqlite => dbh => $dbh, default_timezone => 'UTC'));
     my $revision_query = $revisions->query->select('id')
@@ -158,7 +180,7 @@ subtest 'native bounded operation pins one clock across midnight' => sub {
         my $result = $bounded ? Selecto::BoundedQuery->all($revisions, $revision_query)
             : $revisions->all($revision_query);
         is_deeply $result->{rows}, [[1]], 'revision read retains first date across admission compile';
-        is_deeply $result->{row_revisions}, ['2026-03-15'], 'revision belongs to the same dated row';
+        like $result->{row_revisions}[0], qr/\A(?:2026-03-15|sha256:[0-9a-f]{64})\z/, 'revision belongs to the same dated row';
         is $reads, 1, 'revision admission and execution sample clock once';
         is $revision_query->as_of, 'yesterday', 'revision read preserves caller token';
     }

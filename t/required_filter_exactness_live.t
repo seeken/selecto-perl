@@ -62,10 +62,33 @@ my @lossy = (
 );
 sub domain {
     my ($table, $required, $type) = @_;
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Required',
-        source => {source_table => $table, primary_key => 'id', fields => [qw(id k d f dt)],
-            columns => {id => {type => 'integer'}, k => {type => $type // 'string'}, d => {type => 'decimal'}, f => {type => 'float'},
-                dt => {type => 'date'}}, associations => {}}, schemas => {}, joins => {}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Required',
+        source => {
+            source_table => $table,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id k d f dt)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                k => {
+                    type => $type // 'string',
+                },
+                d => {
+                    type => 'decimal',
+                },
+                f => {
+                    type => 'float',
+                },
+                dt => {
+                    type => 'date',
+                },
+            },
+        },
+    });
     return defined($required) ? $domain->with_required_predicate($required) : $domain;
 }
 sub run_cases {
@@ -135,9 +158,29 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
     my $wide = sub {
         my ($required) = @_;
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($kind => (dbh => $dbh)), domain => Selecto::Domain->parse({
-            schema_version => 1, name => 'Wide', source => {source_table => 'selecto_rfe_wide', primary_key => 'id', fields => [qw(id big wide u)],
-                columns => {id => {type => 'integer'}, big => {type => 'integer'}, wide => {type => 'decimal'}, u => {type => 'integer'}},
-                associations => {}}, schemas => {}, joins => {}})->with_required_predicate($required));
+            schema_version => 3,
+            name => 'Wide',
+            source => {
+                source_table => 'selecto_rfe_wide',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id big wide u)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    big => {
+                        type => 'integer',
+                    },
+                    wide => {
+                        type => 'decimal',
+                    },
+                    u => {
+                        type => 'integer',
+                    },
+                },
+            },
+        })->with_required_predicate($required));
         return outcome(sub { [map { $_->[0] } @{$engine->all($engine->query->select('id')->order_by('id'))->{rows}}] });
     };
     is($wide->($x->eq('big', '9007199254740993')), 'ok 1', "$kind: a BIGINT beyond 2^53 matches exactly");

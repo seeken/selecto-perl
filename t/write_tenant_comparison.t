@@ -23,13 +23,32 @@ my $names = sub { join ',', map { $_->[0] } @{$dbh->selectall_arrayref('SELECT n
 # Both declare the tenant_field; legacy names it in writes.scope.tenant as well.
 sub raw {
     my ($kind) = @_;
-    return {schema_version => 1, name => 'Items',
-        source => {source_table => 'items', primary_key => 'id', fields => [qw(id tenant_id name)],
-            columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'}, name => {type => 'string'}},
-            associations => {}, tenant_field => 'tenant_id'},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1}, delete => {enabled => 1}}, fields => {name => {updatable => 1}},
-            ($kind eq 'legacy' ? (scope => {tenant => {field => 'tenant_id', required => 1, satisfied_by => ['trusted_context']}}) : ())}};
+    return {
+        schema_version => 3,
+        name => 'Items',
+        source => {
+            source_table => 'items',
+            primary_key => 'id',
+            field_order => [qw(id tenant_id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                tenant_id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+            rows => { tenant => 'tenant_id' },
+        },
+        writes => {
+            update => {},
+            delete => {},
+        },
+    };
 }
 sub base { return Selecto::Engine->new(domain => Selecto::Domain->parse(raw($_[0])), adapter => Selecto->adapter(sqlite => (dbh => $dbh))) }
 sub update_cmd {

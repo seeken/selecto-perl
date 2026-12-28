@@ -102,11 +102,30 @@ for my $control (qw(cycle depth breadth bytes alias)) {
  my$e=caught(sub{Selecto::Domain->validate_query_contract($c)});
  is(ref($e)?$e->code:'none','invalid_query_contract',"$control refuses before unbounded projection");
 }
-my $raw=Selecto::Domain->new(name=>'Simple',table=>'simple',fields=>{id=>'integer'});
+my $raw=Selecto::Domain->new(
+    name => 'Simple',
+    rows => 'shared',
+    table => 'simple',
+    fields => {id=>'integer'},
+);
 my $e=caught(sub{Selecto::Domain->project_query_contract($raw)});
 is(ref($e)?$e->code:'none','invalid_query_contract','metadata boundary requires explicit plain contract rather than object hooks');
 my $long_id='s'x4096;
-my $compact={source=>{columns=>{id=>{type=>'integer'}},fields=>['id']},schemas=>{$long_id=>{fields=>[map{"f$_"}1..40],columns=>{map{("f$_"=>{type=>'integer'})}1..40}}}};
+my $compact={
+    schema_version => 3,
+    source => {
+        columns => {
+            id => {
+                type => 'integer',
+            },
+        },
+        field_order => ['id'],
+        rows => 'shared',
+    },
+    schemas => {
+        $long_id=>{fields=>[map{"f$_"}1..40],columns=>{map{("f$_"=>{type=>'integer'})}1..40}},
+    },
+};
 is_deeply(Selecto::Domain::QueryContract->copy_declaration($compact),$compact,'compact prefix amplification input fits raw metadata admission');
 for my $method(qw(project_query_contract validate_query_contract)){
  my$error=caught(sub{Selecto::Domain->$method($compact)});

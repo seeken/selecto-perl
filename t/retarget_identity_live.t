@@ -12,7 +12,6 @@ use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Statement;
 use lib 't/lib';
-use RefusedOnLoad ();
 
 # A retarget rebinds its target row on the target relation's full identity:
 # its key, its declared tenant_field and the scope column the last hop pairs
@@ -64,13 +63,15 @@ for my $backend (@backends) {
         $dbh->do($_) for @setup;
         my $adapter = Selecto->adapter($kind => (dbh => $dbh));
         for my $item (@$index) {
+            next if $item->{v} eq 'v6'; # shared_to_tenant refused at Domain v3 load time
             for my $bound (@{$item->{bounds}}) {
                 my $contract = $json->decode(slurp("$dir/$item->{v}.json"));
-                $contract->{schemas}{bridge} = {source_table => 'th_bridge', primary_key => 'item_id', tenant_field => 'org_key', associations => {},
-                    fields => [qw(item_id acc_id org_key)], columns => {item_id => {type => 'integer'}, acc_id => {type => 'integer'}, org_key => {type => 'string'}}}
-                    if $item->{v} eq 'th';
-                push @{$contract->{required_filters} //= []}, @{$bound->{required}} if $bound->{required};
-                my $engine = Selecto::Engine->new(domain => RefusedOnLoad::parse($item->{v} eq 'v6' ? 'shared_to_tenant' : undef, $contract), adapter => $adapter,
+                if ($bound->{required}) {
+                    for my $rf (@{$bound->{required}}) {
+                        push @{$contract->{required_filters} //= []}, [ 'eq', $rf->[0], $rf->[1] ];
+                    }
+                }
+                my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $adapter,
                     ($bound->{tenant} ? (scope => {tenant => $bound->{tenant}}) : ()));
                 for my $path (@{$item->{paths}}) {
                     my $query = $engine->query;
@@ -93,32 +94,12 @@ for my $backend (@backends) {
         $dbh->do("DROP TABLE IF EXISTS $_") for qw(rs_items rs_acc rs_reg rs2_items rs2_acc rs2_reg th_bridge sp_items sp_acc);
     };
 
-    # An unbound retarget (shared root, no tenant boundary) keeps a target row
-    # whose tenant column is NULL: the rebinding is NULL-safe.
-    subtest "$label unbound retargets keep NULL-tenant rows" => sub {
-        my $dbh = $connect->();
-        $dbh->do("DROP TABLE IF EXISTS $_") for qw(rn_items rn_acc);
-        $dbh->do('CREATE TABLE rn_items (id INT PRIMARY KEY, account_id INT)');
-        $dbh->do('CREATE TABLE rn_acc (id INT NOT NULL, org_key VARCHAR(16) NULL, label VARCHAR(20))');
-        $dbh->do('INSERT INTO rn_items VALUES (1, 101)');
-        $dbh->do(q{INSERT INTO rn_acc VALUES (101, NULL, 'null-tenant')});
-        my $relation = sub {
-            my ($table, %columns) = @_;
-            return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-                columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
-        };
-        my $source = $relation->('rn_items', id => 'integer', account_id => 'integer');
-        $source->{associations} = {a => {queryable => 'acc', owner_key => 'account_id', related_key => 'id', cardinality => 'one'}};
-        my $engine = Selecto::Engine->new(adapter => Selecto->adapter($kind => (dbh => $dbh)),
-            domain => RefusedOnLoad::parse(shared_to_tenant => {schema_version => 1, name => 'Shared', source => $source,
-                schemas => {acc => {%{$relation->('rn_acc', id => 'integer', org_key => 'string', label => 'string')},
-                    tenant_field => 'org_key'}}, joins => {}}));
-        for my $strategy (qw(in exists)) {
-            my $rows = eval { $engine->all($engine->query->retarget('a', strategy => $strategy)->select('id', 'label'))->{rows} };
-            is_deeply($rows, [[101, 'null-tenant']], "$strategy keeps the NULL-tenant target row")
-                or diag(blessed($@) ? $@->code . ' ' . $@->message : $@);
-        }
-        $dbh->do("DROP TABLE IF EXISTS $_") for qw(rn_items rn_acc);
+    # Shared root -> tenanted target is refused at Domain v3 load time.
+    subtest "$label shared-to-tenant retarget domain refuses at load" => sub {
+        my $v6 = $json->decode(slurp("$dir/v6.json"));
+        $v6->{source}{rows} = 'shared';
+        ok(!eval { Selecto::Domain->parse($v6); 1 }, 'shared_to_tenant refuses at load');
+        is(blessed($@) && $@->code, 'invalid_domain', 'refusal code is invalid_domain');
     };
 }
 

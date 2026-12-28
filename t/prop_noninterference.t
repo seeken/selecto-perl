@@ -118,25 +118,21 @@ sub build_domain {
     my %source = (
         source_table => 'prop_orders',
         primary_key  => 'id',
-        tenant_field => 'tenant_id',
-        fields       => \@fields,
+        rows         => { tenant => 'tenant_id' },
+        field_order  => \@fields,
         columns      => \%columns,
-        associations => {},
     );
     if ($include_withheld) {
         push @fields, @WITHHELD_FIELDS;
-        $columns{hidden_secret}   = { type => 'string', hidden   => JSON::PP::true };
-        $columns{internal_secret} = { type => 'string', internal => JSON::PP::true };
-        $columns{redacted_secret} = { type => 'string' };
-        $source{redact_fields}    = ['redacted_secret'];
+        $columns{hidden_secret}   = { type => 'string', hidden => JSON::PP::true };
+        $columns{internal_secret} = { type => 'string', hidden => JSON::PP::true };
+        $columns{redacted_secret} = { type => 'string', hidden => JSON::PP::true };
     }
     return Selecto::Domain->parse(
         {
-            schema_version => 1,
-            name           => 'PropOrders',
-            source         => \%source,
-            schemas        => {},
-            joins          => {},
+            schema_version => 3,
+            name => 'PropOrders',
+            source => \%source,
         }
     );
 }

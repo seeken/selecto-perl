@@ -8,7 +8,6 @@ use Selecto;
 use Selecto::Limits;
 use Selecto::Importer;
 use Selecto::FieldPolicy;
-use Selecto::CoDomain;
 use Selecto::Files;
 use Selecto::API::EngineHandler;
 use lib 't/lib';
@@ -20,25 +19,71 @@ sub error_code {
     return $ok ? 'ok' : ref($@) && $@->can('code') ? $@->code : "$@";
 }
 sub domain {
-    return Selecto::Domain->parse({schema_version=>1,name=>'Boundary fixtures',
-        source=>{source_table=>'fixtures',primary_key=>'id',fields=>[qw(id status secret)],
-            columns=>{id=>{type=>'integer'},status=>{type=>'string'},secret=>{type=>'string',internal=>1}},
-            associations=>{children=>{queryable=>'children',owner_key=>'id',related_key=>'parent_id',cardinality=>'many'}}},
-        schemas=>{children=>{source_table=>'children',primary_key=>'id',fields=>[qw(id parent_id name hidden)],
-            columns=>{id=>{type=>'integer'},parent_id=>{type=>'integer'},name=>{type=>'string'},hidden=>{type=>'string',internal=>1}},associations=>{}}},
-        joins=>{children=>{type=>'left'}},
-        writes=>{operations=>{update=>{enabled=>1},delete=>{enabled=>1}},fields=>{status=>{updatable=>1}}},
-        imports=>{contract_version=>1,enabled=>1,field_policy=>'declared_only',fields=>{status=>{sources=>['column']}},actions=>{},key_sets=>[{id=>'status',fields=>['status'],cardinality=>'zero_or_one',allowed_on_match=>['update'],allowed_on_missing=>['error'],default_on_match=>'update',default_on_missing=>'error'}]},
-        query_library=>{
-            segments=>{
-                csv=>{parameters=>{codes=>{type=>'string'}},filters=>[['csv_in','status',['param','codes']]]},
-                list=>{parameters=>{codes=>{type=>'application/list'}},filters=>[['in','status',['param','codes']]]},
-                hidden=>{filters=>[['eq','secret','hidden']]},
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name           => 'boundary_fixtures',
+        source         => {
+            source_table => 'fixtures',
+            primary_key  => 'id',
+            rows         => 'shared',
+            field_order  => [qw(id status secret)],
+            columns      => {
+                id     => { type => 'integer' },
+                status => { type => 'string', write => ['update'] },
+                secret => { type => 'string', hidden => JSON::PP::true },
             },
-            projections=>{public=>{fields=>[qw(id status)]},hidden=>{fields=>[qw(id status secret)]},association=>{fields=>[qw(id status children.hidden)]}},
-            orderings=>{hidden=>{order_by=>[['secret','asc']]},public=>{order_by=>[['status','asc']]}},
+            associations => {
+                children => {
+                    to          => 'children',
+                    on          => { id => 'parent_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                },
+            },
         },
-    },strict=>1);
+        schemas => {
+            children => {
+                source_table => 'children',
+                primary_key  => 'id',
+                rows         => 'shared',
+                field_order  => [qw(id parent_id name hidden)],
+                columns      => {
+                    id        => { type => 'integer' },
+                    parent_id => { type => 'integer' },
+                    name      => { type => 'string' },
+                    hidden    => { type => 'string', hidden => JSON::PP::true },
+                },
+            },
+        },
+        writes => {
+            update => {},
+            delete => {},
+        },
+        imports => {
+            contract_version => 1,
+            enabled          => JSON::PP::true,
+            field_policy     => 'declared_only',
+            fields           => { status => { sources => ['column'] } },
+            key_sets         => [
+                {
+                    id                 => 'status',
+                    fields             => ['status'],
+                    cardinality        => 'zero_or_one',
+                    allowed_on_match   => ['update'],
+                    allowed_on_missing => ['error'],
+                    default_on_match   => 'update',
+                    default_on_missing => 'error',
+                },
+            ],
+        },
+        query_library => {
+            segments => {
+                list => { parameters => { codes => { type => 'array' } }, filters => [ [ 'in', 'status', [ 'param', 'codes' ] ] ] },
+            },
+            projections => { public => { fields => [qw(id status)] } },
+            orderings   => { public => { order_by => [ [ 'status', 'asc' ] ] } },
+        },
+    });
 }
 my $domain=domain();
 my $limits=Selecto::Limits->new(max_filter_values=>2,max_parameter_bytes=>8,max_value_bytes=>3);
@@ -47,13 +92,10 @@ is(error_code(sub {$limits->check_bytes('max_value_bytes','éé','bad')}),'bad',
 is(error_code(sub {Selecto::Limits->new(max_filter_values=>0)}),'invalid_limits','unbounded or zero policy override refused');
 is(error_code(sub {Selecto::Limits->new(request_limit=>100)}),'invalid_limits','unknown policy setting refused');
 sub segment { Selecto::QueryLibrary->apply_segment($domain,Selecto::Query->new,$_[0],{codes=>$_[1]},$_[2]//$limits) }
-is(error_code(sub {segment('csv','a,b')}),'ok','csv membership boundary accepted');
-is(error_code(sub {segment('csv','a,b,c')}),'invalid_query_library','csv membership above cap rejected');
-is(error_code(sub {segment('csv','aaaa')}),'invalid_query_library','csv individual bytes bounded');
-is(error_code(sub {segment('csv',',,,,,,,,,')}),'invalid_query_library','csv raw bytes checked before empty-item dropping');
-is(error_code(sub {segment('csv',' é ,b')}),'ok','csv Unicode and trim within budgets');
 is(error_code(sub {segment('list',['a','b'])}),'ok','regular IN within budget accepted');
 is(error_code(sub {segment('list',['a','b','c'])}),'invalid_query_library','regular IN cannot bypass item ceiling');
+is(error_code(sub {segment('list',['aaaa'])}),'invalid_query_library','list individual bytes bounded');
+is(error_code(sub {segment('list',['é','b'])}),'ok','list Unicode within budgets');
 is(error_code(sub {segment('list',[['nested']])}),'invalid_query_library','nested references refused before compilation');
 
 subtest 'API conflict targets keep exact request identity' => sub {
@@ -135,32 +177,14 @@ subtest 'public collections are bounded before execution' => sub {
 subtest 'API and query library share trusted limits' => sub {
     my $handler=Selecto::API::EngineHandler->new(max_filter_values=>2,limits=>$limits);
     my $before=$adapter->{calls};
-    for my $body ({select=>['id'],segments=>['csv'],parameters=>{codes=>'a,b,c'}},{select=>['id'],filters=>[{field=>'status',op=>'in',value=>['a','b','c']}]}) {
+    for my $body ({select=>['id'],segments=>['list'],parameters=>{codes=>['a','b','c']}},{select=>['id'],filters=>[{field=>'status',op=>'in',value=>['a','b','c']}]}) {
         isnt(error_code(sub {$handler->query($engine,$body)}),'ok','both membership producers refuse excess');
     }
     is($adapter->{calls},$before,'refusal occurs before adapter');
     my $tight_engine=Selecto::Engine->new(domain=>$domain,adapter=>$adapter,limits=>Selecto::Limits->new(max_filter_values=>1));
-    isnt(error_code(sub {$handler->query($tight_engine,{select=>['id'],segments=>['csv'],parameters=>{codes=>'a,b'}})}),'ok','handler cannot widen engine membership ceiling');
+    isnt(error_code(sub {$handler->query($tight_engine,{select=>['id'],segments=>['list'],parameters=>{codes=>['a','b']}})}),'ok','handler cannot widen engine membership ceiling');
     is(error_code(sub {$handler->write_command($engine,{operation=>'delete',filters=>[{field=>'status',op=>'eq',value=>'active'}]})}),'invalid_api_write','nonbulk broad predicate refused');
     is(error_code(sub {$handler->write_command($engine,{operation=>'delete',filters=>[{field=>'id',op=>'eq',value=>1}]})}),'ok','nonbulk primary-key target accepted');
-};
-
-sub lookup_source {
-    my (%options)=@_;
-    my $lookup={domain=>'fixtures',projection=>$options{projection}//'public',
-        search=>{fields=>$options{search}//['status'],mode=>'prefix',rank=>1},
-        result=>{value_field=>$options{value}//'id',label_field=>$options{label}//'status',description_fields=>$options{description}//[]}};
-    $lookup->{ordering}=$options{ordering} if $options{ordering};
-    $lookup->{segments}=$options{segments} if $options{segments};
-    return Selecto::Domain->parse({schema_version=>1,name=>'Lookup source',source=>{source_table=>'sources',primary_key=>'id',fields=>['id'],columns=>{id=>{type=>'integer'}},associations=>{}},schemas=>{},joins=>{},co_domains=>{lookup=>$lookup}},strict=>1);
-}
-subtest 'co-domain validates all public field roles' => sub {
-    for my $options ({value=>'secret',projection=>'hidden'},{label=>'secret',projection=>'hidden'},{description=>['secret'],projection=>'hidden'},{search=>['secret']},{ordering=>'hidden'},{projection=>'hidden'},{projection=>'association'},{segments=>['hidden']}) {
-        my $before=$adapter->{calls};
-        is(error_code(sub {Selecto::CoDomain->lookup(source_domain=>lookup_source(%$options),engine=>$engine,co_domain=>'lookup',query=>'public')}),'invalid_co_domain','nonpublic lookup role refused');
-        is($adapter->{calls},$before,'invalid lookup never executes');
-    }
-    is(error_code(sub {Selecto::CoDomain->lookup(source_domain=>lookup_source(ordering=>'public'),engine=>$engine,co_domain=>'lookup',query=>'public')}),'ok','public lookup still works');
 };
 
 subtest 'hold release is authority-specific and audited before mutation' => sub {

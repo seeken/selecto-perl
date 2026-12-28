@@ -22,22 +22,52 @@ use Selecto::Query;
 sub contract {
     my ($id) = @_;
     return {
-        schema_version => 1, domain_version => '1', name => 'Orders',
-        source => {source_table => 'orders', primary_key => 'id',
-            fields => [qw(id account_id state private_note secret)],
-            columns => {id => {type => 'integer'}, account_id => {type => 'integer'},
-                state => {type => 'string'}, private_note => {type => 'string', hidden => 1},
-                secret => {type => 'string', redacted => 1}}, associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1, require_filter => 1}},
-            fields => {state => {updatable => 1}}},
-        actions => {finish => {label => 'Finish', type => 'bulk_action', scope => 'bulk',
-            capability => 'orders.finish', execution => {kind => 'updato', operation => 'update',
-                set => {state => 'done'}}}},
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Orders',
+        source => {
+            source_table => 'orders',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id account_id state private_note secret)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                account_id => {
+                    type => 'integer',
+                },
+                state => {
+                    type => 'string',
+                    write => ['update'],
+                },
+                private_note => {
+                    type => 'string',
+                    hidden => JSON::PP::true,
+                },
+                secret => {
+                    type => 'string',
+                    hidden => JSON::PP::true,
+                },
+            },
+        },
+        writes => {
+            update => {
+                require_filter => JSON::PP::true,
+            },
+        },
+        actions => {
+            finish => {
+                label => 'Finish',
+                capability => 'orders.finish',
+                targets => { min => 1, max => 1000 },
+                update => {state => 'done'},
+            },
+        },
         capabilities => {'orders.finish' => {operations => ['action', 'update'], action => 'finish'}},
-        extensions => {catalog => {id => $id, adapter => 'sqlite', scope_policy => 'by_account'},
-            authorization => {field_groups => {account => {tag => 'orders.account',
-                label => 'Account', fields => ['account_id']}}}},
+        extensions => {catalog => {id => $id, adapter => 'sqlite', scope_policy => 'by_account'}},
+        annotations => {authorization => {field_groups => {account => {tag => 'orders.account',
+            label => 'Account', fields => ['account_id']}}}},
     };
 }
 
@@ -115,17 +145,13 @@ my $unscoped = Selecto::Engine->new(domain => $catalog->get('code_orders'), adap
 is_deeply($unscoped->all(Selecto::Query->new->select('id'))->{rows}, [[1], [2]], 'code domain scope remains unchanged');
 
 for my $case (
-    ['required predicate', sub { $_[0]{required_predicate} = ['eq', 'account_id', 22] }, 'scope_policy', 'document_scope_forbidden'],
-    ['required filters', sub { $_[0]{required_filters} = [['account_id', 22]] }, 'scope_policy', 'document_scope_forbidden'],
-    ['tenant field', sub { $_[0]{source}{tenant_field} = 'account_id' }, 'scope_policy', 'document_scope_forbidden'],
-    ['tenant binding', sub { $_[0]{writes}{scope} = {tenant => {field => 'account_id'}} }, 'scope_policy', 'document_scope_forbidden'],
-    ['schema 2 tenant', sub { $_[0]{tenant} = {field => 'account_id'} }, 'scope_policy', 'document_scope_forbidden'],
+    ['required filters', sub { $_[0]{required_filters} = [['eq', 'account_id', 22]] }, 'scope_policy', 'document_scope_forbidden'],
     ['unknown policy', sub { $_[0]{extensions}{catalog}{scope_policy} = 'unknown' }, 'scope_policy', 'unknown_scope_policy'],
     ['outside source', sub { $_[0]{source}{source_table} = 'notes' }, 'allowed_sources', 'source_not_allowed'],
     ['unknown top-level', sub { $_[0]{unexpected} = 1 }, 'strict_parse', 'unknown_domain_key'],
     ['unknown adapter', sub { $_[0]{extensions}{catalog}{adapter} = 'absent' }, 'engine_admission', 'unknown_adapter'],
     ['invalid segment', sub { $_[0]{query_library} = {segments => {open => {filters => [['eq', 'absent', 'open']]}}} },
-        'query_library', 'invalid_query_library'],
+        'strict_parse', 'invalid_domain'],
 ) {
     my ($name, $mutate, $stage, $code) = @$case;
     my $document = contract('file_orders'); $mutate->($document);
@@ -136,10 +162,18 @@ for my $case (
     is(error_code(sub { $catalog->get('file_orders') }), 'catalog_domain_refused', "$name cannot be served");
 }
 my $joined = contract('file_orders');
-$joined->{source}{associations}{customer} = {queryable => 'customers', owner_key => 'id', related_key => 'id', cardinality => 'one'};
-$joined->{schemas}{customers} = {source_table => 'customers', primary_key => 'id', fields => ['id'],
-    columns => {id => {type => 'integer'}}, associations => {}};
-$joined->{joins}{customer} = {source => 'customers', type => 'left'};
+$joined->{source}{associations}{customer} = {to => 'customers', on => { id => 'id' }, join => 'left', cardinality => 'one'};
+$joined->{schemas}{customers} = {
+    source_table => 'customers',
+    rows => 'shared',
+    primary_key => 'id',
+    field_order => ['id'],
+    columns => {
+        id => {
+            type => 'integer',
+        },
+    },
+};
 write_file("$directory/orders.json", $joined);
 my $join_report = $catalog->report('file_orders');
 ok(failed_check($join_report, 'allowed_sources', 'source_not_allowed'), 'joined source outside allowlist refused');
@@ -165,20 +199,16 @@ my $old = contract('file_orders');
 my $fingerprint = Selecto::Domain->parse($old)->fingerprint;
 my $pinned = catalog(sources => [$files], pins => {file_orders => {fingerprint => $fingerprint}});
 my $changed = dclone($old);
-$changed->{source}{fields} = [@{$changed->{source}{fields}}, 'priority'];
+$changed->{source}{field_order} = [@{$changed->{source}{field_order}}, 'priority'];
 $changed->{source}{columns}{priority} = {type => 'integer'};
 delete $changed->{actions}{finish};
 delete $changed->{capabilities}{'orders.finish'};
-$changed->{extensions}{authorization}{field_groups}{account}{tag} = 'orders.account.review';
 write_file("$directory/orders.json", $changed);
 my $changed_report = $pinned->report('file_orders');
 is($changed_report->{status}, 'changed', 'pin mismatch is visible separately from validation');
 is($changed_report->{validation_status}, 'ok', 'changed current declaration can be otherwise valid');
 is_deeply($changed_report->{diff}{fields}{added}, [{name => 'priority', path => '$.source.columns.priority'}], 'diff names added field');
 is($changed_report->{diff}{actions}{removed}[0]{name}, 'finish', 'diff names removed action');
-is_deeply($changed_report->{diff}{authorization}{changed}[0], {
-    name => 'field_groups.account', path => '$.extensions.authorization.field_groups.account',
-    changes => ['$.extensions.authorization.field_groups.account.tag']}, 'diff names changed field group and member');
 is($pinned->list->[0]{status}, 'changed', 'list exposes mismatch');
 is_deeply($pinned->list->[0]{diff}, $changed_report->{diff}, 'list includes structured pin diff');
 ok(!exists($pinned->get('file_orders')->fields->{priority}), 'get keeps serving retained file pin');
@@ -205,13 +235,11 @@ is($store->fetch('orders-key', 'r1')->{name}, 'Orders', 'store fetch isolates co
 
 my $surface = $direct->authorization_surface;
 is_deeply($surface->{surfaces}, [{kind => 'read'}, {kind => 'write', operations => ['update']}, {kind => 'action'}], 'authorization surfaces describe enabled operations');
-is_deeply($surface->{actions}, [{id => 'finish', label => 'Finish', capability => 'orders.finish', scope => 'bulk'}], 'action capability and scope described');
-is_deeply($surface->{field_groups}, [{key => 'account', tag => 'orders.account', label => 'Account', fields => ['account_id']}], 'field group metadata described');
-is_deeply($surface->{fields}, {hidden => ['private_note'], internal => ['secret'], redacted => ['secret']}, 'marked fields contain names only');
+is_deeply($surface->{actions}, [{id => 'finish', label => 'Finish', capability => 'orders.finish', scope => {min => 1, max => 1000}}], 'action capability and scope described');
+is_deeply($surface->{fields}{hidden}, [qw(private_note secret)], 'marked hidden fields contain names only');
 ok($json->encode($surface), 'authorization surface is JSON-ready');
-$surface->{field_groups}[0]{fields}[0] = 'changed';
-is($direct->authorization_surface->{field_groups}[0]{fields}[0], 'account_id', 'authorization output is isolated');
 my $read_only = contract('read_only'); delete @$read_only{qw(writes actions capabilities)};
+delete $read_only->{source}{columns}{state}{write};
 is_deeply(Selecto::Domain->parse($read_only)->authorization_surface->{surfaces}, [{kind => 'read'}], 'read-only domain only declares read');
 
 {
@@ -240,7 +268,7 @@ is_deeply([map { $_->list->[0]{fingerprint} } @equivalent],
     [($equivalent[0]->list->[0]{fingerprint}) x 3], 'identity is independent of source kind');
 
 my $bad_store_doc = contract('store_refused');
-$bad_store_doc->{source}{tenant_field} = 'account_id';
+$bad_store_doc->{required_filters} = [['eq', 'account_id', 22]];
 my $bad_store = Selecto::DomainCatalog::MemoryStore->new->put('refused', 'one', $bad_store_doc);
 my $bad_store_catalog = catalog(sources => [Selecto::DomainCatalog::Source::Store->new(store => $bad_store)]);
 ok(failed_check($bad_store_catalog->report('store_refused'), 'scope_policy', 'document_scope_forbidden'),
@@ -248,7 +276,7 @@ ok(failed_check($bad_store_catalog->report('store_refused'), 'scope_policy', 'do
 
 my $duck_document = contract('duck_orders');
 $duck_document->{extensions}{catalog}{adapter} = 'duckdb';
-$duck_document->{writes}{row_revision} = {column => 'id'};
+$duck_document->{source}{row_revision} = {columns => ['id']};
 my $duck_catalog = catalog(sources => [Selecto::DomainCatalog::Source::Code->new(
     domains => {duck_orders => sub { $duck_document }})]);
 ok(failed_check($duck_catalog->report('duck_orders'), 'engine_admission', 'write_capability_missing'),
@@ -264,10 +292,24 @@ my $factory_failure = catalog(sources => [Selecto::DomainCatalog::Source::Code->
     domains => {orders => sub { die 'private-factory-message' }})]);
 unlike($json->encode($factory_failure->report('orders')), qr/private-factory-message/, 'factory error is redacted');
 
-my $v2 = {schema_version => 2, name => 'Orders',
-    source => {source_table => 'orders', primary_key => 'id', columns => {
-        id => {type => 'integer'}, account_id => {type => 'integer'}}}, schemas => {}, joins => {},
-    extensions => {catalog => {id => 'v2_orders', adapter => 'sqlite', scope_policy => 'by_account'}}};
+my $v2 = {
+    schema_version => 3,
+    name => 'Orders',
+    source => {
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            account_id => {
+                type => 'integer',
+            },
+        },
+    },
+    extensions => {catalog => {id => 'v2_orders', adapter => 'sqlite', scope_policy => 'by_account'}},
+};
 my $v2_store = Selecto::DomainCatalog::MemoryStore->new->put('v2', 'one', $v2);
 my $v2_catalog = catalog(sources => [Selecto::DomainCatalog::Source::Store->new(store => $v2_store)]);
 is($v2_catalog->report('v2_orders')->{status}, 'ok', 'schema 2 reuses strict parser');
@@ -275,23 +317,18 @@ is(Selecto::Domain->parse($v2_catalog->document('v2_orders'))->fingerprint,
     Selecto::Domain->parse($v2)->fingerprint, 'schema 2 document preserves its computed identity');
 
 my $marked = dclone($joined);
-$marked->{schemas}{customers}{columns}{id}{internal} = 1;
-is_deeply(Selecto::Domain->parse($marked)->authorization_surface->{fields}{internal},
-    ['secret', 'customer.id'], 'associated internal fields use public dotted paths');
+$marked->{schemas}{customers}{columns}{id}{hidden} = JSON::PP::true;
+is_deeply(Selecto::Domain->parse($marked)->authorization_surface->{fields}{hidden},
+    ['private_note', 'secret', 'customer.id'], 'associated hidden fields use public dotted paths');
 
 my $diff_before = contract('diff_orders');
 my $diff_after = dclone($diff_before);
 $diff_after->{source}{columns}{state}{description} = 'A revised description';
-$diff_after->{source}{associations}{customer} = {queryable => 'customers'};
-$diff_after->{joins}{customer} = {type => 'left', joins => {notes => {type => 'inner'}}};
-$diff_after->{writes}{fields}{state}{updatable} = 0;
+$diff_after->{source}{associations}{customer} = {to => 'customers', on => {id => 'id'}, join => 'left', cardinality => 'one'};
 $diff_after->{query_library}{segments}{open} = {filters => [['eq', 'state', 'private-literal']]};
 my $diff = Selecto::DomainCatalog::Diff->compare($diff_before, $diff_after);
 is($diff->{fields}{changed}[0]{name}, 'state', 'diff names changed field');
 is($diff->{associations}{added}[0]{name}, 'customer', 'diff names added association');
-is_deeply([map { $_->{name} } @{$diff->{joins}{added}}], ['customer', 'customer.notes'],
-    'diff names every nested join');
-is($diff->{writes}{changed}[0]{name}, 'fields.state', 'write changes name the declared write field');
 is($diff->{segments}{added}[0]{name}, 'open', 'diff names added segment');
 unlike($json->encode($diff), qr/private-literal|revised description/, 'diff does not contain declaration values');
 
@@ -303,13 +340,8 @@ my $public_findings = $extra_finding->report('file_orders');
 is($public_findings->{checks}[-1]{stage}, 'host', 'host cannot replace its finding stage');
 unlike($json->encode($public_findings), qr/private-row-value/, 'host finding projection excludes arbitrary payloads');
 
-my $missing_group_shape = contract('group_orders');
-$missing_group_shape->{extensions}{authorization}{field_groups}{account}{fields} = {};
-is(error_code(sub { Selecto::Domain->parse($missing_group_shape)->authorization_surface }),
-    'invalid_authorization_surface', 'malformed field groups refuse public projection');
-
 my $plain_names = contract('file_orders');
-$plain_names->{source}{fields} = [@{$plain_names->{source}{fields}}, 'tenant', 'table'];
+$plain_names->{source}{field_order} = [@{$plain_names->{source}{field_order}}, 'tenant', 'table'];
 $plain_names->{source}{columns}{tenant} = {type => 'string'};
 $plain_names->{source}{columns}{table} = {type => 'string'};
 write_file("$directory/orders.json", $plain_names);

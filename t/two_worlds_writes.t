@@ -48,57 +48,90 @@ my %ORDER = map { ( $_ => [ sort keys %{ $COLUMNS{$_} } ] ) } keys %COLUMNS;
 
 sub relation {
     my ( $table, %rest ) = @_;
-    return { source_table => "tww_$table", primary_key => 'id', fields => $ORDER{$table}, associations => {},
-        columns => { map { ( $_ => { type => $COLUMNS{$table}{$_} } ) } @{ $ORDER{$table} } }, ( $COLUMNS{$table}{tenant_id} ? ( tenant_field => 'tenant_id' ) : () ), %rest };
+    my $has_tenant = $COLUMNS{$table}{tenant_id};
+    my $owner_key  = delete $rest{owner_key};
+    my $ro         = delete $rest{readonly};
+    return {
+        source_table => "tww_$table",
+        primary_key  => 'id',
+        rows         => $has_tenant ? { tenant => 'tenant_id' } : 'shared',
+        field_order  => $ORDER{$table},
+        columns      => {
+            map {
+                my %col = ( type => $COLUMNS{$table}{$_} );
+                if ( !$ro ) {
+                    if ( $_ eq 'id' ) {
+                        $col{write} = ['insert'];
+                    }
+                    elsif ( $_ ne 'tenant_id' && ( !defined($owner_key) || $_ ne $owner_key ) ) {
+                        $col{write} = [qw(insert update)];
+                    }
+                    $col{transitions} = { open => ['closed'], closed => ['closed'] } if $table eq 'orders' && $_ eq 'kind';
+                }
+                ( $_ => \%col );
+            } @{ $ORDER{$table} },
+        },
+        %rest,
+    };
 }
 
 sub writes {
-    my ( $table, %rest ) = @_;
     return {
-        operations => {
-            insert => { enabled => $T, returning => 'all' },
-            upsert => { enabled => $T, returning => 'all', conflict_targets => [ [ 'tenant_id', 'id' ] ] },
-            map { ( $_ => { enabled => $T, bulk => $T, returning => 'all', expected_cardinality => 'many' } ) } qw(update delete)
-        },
-        fields => { map { ( $_ => { insertable => $T, $_ eq 'id' ? () : ( updatable => $T ) } ) } @{ $ORDER{$table} } },
-        ( $table eq 'orders' ? ( transitions => { kind => { open => ['closed'], closed => ['closed'] } } ) : () ),
-        scope       => { tenant => { field => 'tenant_id', required => $T, satisfied_by => ['trusted_context'] } },
-        constraints => { foreign_keys => { product_id => { source => 'input', references => { relation => 'tww_products', field => 'id', tenant_field => 'tenant_id' } } } }, %rest,
+        insert => { returning => 'all' },
+        upsert => { returning => 'all', conflict_targets => [ [ 'tenant_id', 'id' ] ] },
+        update => { bulk => $T, returning => 'all', expected_cardinality => 'many' },
+        delete => { bulk => $T, returning => 'all', expected_cardinality => 'many' },
     };
 }
 
-my $to = sub { my ( $table, $key, %rest ) = @_; return { queryable => $table, owner_key => $key, related_key => 'id', cardinality => 'one', %rest } };
+my $to = sub {
+    my ( $table, $key, %rest ) = @_;
+    return { to => $table, on => { $key => 'id' }, join => 'left', cardinality => 'one', %rest };
+};
 
-# %o: own (each tenant numbers its rows), plain (the lines are no owned set), field
-# (only the relations name the tenant, not the write settings).
 sub contract {
     my ( $root, %o ) = @_;
-    my @pair = $o{own} ? ( source_scope_key => 'tenant_id', target_scope_key => 'tenant_id' ) : ();
-    my %root = ( schema_version => 1, name => $root, joins => {} );
-    my $lines = {
-        %root, name => 'lines', schemas => { products => relation('products') },
-        source => relation( 'lines', associations => { product => $to->( products => 'product_id', @pair ) } ), writes => writes('lines'),
-    };
-    delete $lines->{writes}{scope} if $o{field};
-    return $lines if $root eq 'lines';
-    my $contract = {
-        %root, schemas => { products => relation('products'), buyers => relation('buyers'), lines => relation('lines') },
-        source => relation( 'orders', associations => {
-            product => $to->( products => 'product_id', @pair ), buyer => $to->( buyers => 'buyer_id' ),
-            lines   => { queryable => 'lines', owner_key => 'id', related_key => 'order_id', cardinality => 'many' },
-        } ),
-        joins  => { map { ( $_ => { type => 'left' } ) } qw(product buyer lines) },
-        writes => writes( 'orders', relationships => { lines => {
-            writable => $T, enabled => $T, cardinality => 'many', parent_key => 'id', child_key => 'order_id', allowed_ops => [qw(insert update delete)], max_items => 5, identity_fields => ['id'], domain => $lines,
-            ownership => 'owned', ( $o{plain} ? () : ( strategy => 'sync', delete_missing => $T ) ),
-        } } ),
+    if ( $root eq 'lines' ) {
+        return {
+            schema_version => 3,
+            name           => 'lines',
+            schemas        => { products => relation( 'products', readonly => 1 ) },
+            source         => relation( 'lines', associations => { product => $to->( products => 'product_id' ) } ),
+            writes         => writes(),
+        };
+    }
+    return {
+        schema_version => 3,
+        name           => 'orders',
+        schemas        => {
+            products => relation( 'products', readonly => 1 ),
+            buyers   => relation( 'buyers',   readonly => 1 ),
+            lines    => relation( 'lines', owner_key => 'order_id', associations => { product => $to->( products => 'product_id' ) } ),
+        },
+        source => relation(
+            'orders',
+            associations => {
+                product => $to->( products => 'product_id' ),
+                buyer   => $to->( buyers   => 'buyer_id' ),
+                lines   => {
+                    to          => 'lines',
+                    on          => { id => 'order_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => $T,
+                    write       => [qw(insert update delete)],
+                    max_items   => 5,
+                    identity    => ['id'],
+                    ( $o{plain} ? () : ( left_out => 'delete' ) ),
+                },
+            },
+        ),
+        writes  => writes(),
         actions => {
-            close => { type => 'transition', scope => 'row', transition => { field => 'kind', from => 'open', to => 'closed' }, execution => { kind => 'updato', operation => 'update', set => { kind => 'closed' } } },
-            close_all => { type => 'bulk_action', scope => 'bulk', execution => { kind => 'updato', operation => 'update', set => { kind => 'closed' } } },
+            close     => { targets => { min => 1, max => 1 },    if => [ [ 'eq', 'kind', 'open' ] ], update => { kind => 'closed' } },
+            close_all => { targets => { min => 1, max => 1000 }, update => { kind => 'closed' } },
         },
     };
-    delete $contract->{writes}{scope} if $o{field};
-    return $contract;
 }
 
 # --- Rows.
@@ -317,8 +350,7 @@ my @SCENARIOS = (
     { name => 'an engine with a tenant', engine => $seven },
     { name => 'tenants that number their own rows', engine => $seven, own => 1, ways => [ grep { !/graph|sync|nested/ } @WAYS ] },
     { name => 'lines that are no owned set', engine => $seven, plain => 1, ways => [ grep { !/sync|nested/ } @WAYS ] },
-    { name => 'a tenant that only the relations name', engine => $seven, field => 1, ways => [ grep { !/body|nested|guarded/ } @WAYS ] },
-    { name => 'a required predicate', field => 1, ways => [qw(command command command command batch batch action actions)], engine => sub { return Selecto::Engine->new( domain => $_[1]->with_required_predicate( $E->eq( 'tenant_id', 7 ) ), adapter => $_[0] ) } },
+    { name => 'a required predicate', ways => [qw(command command command command batch batch action actions)], engine => sub { return Selecto::Engine->new( domain => $_[1]->with_required_predicate( $E->eq( 'tenant_id', 7 ) ), adapter => $_[0], scope => { tenant => 7 } ) } },
     { name => 'with_tenant', engine => sub { return Selecto::Engine->new( domain => $_[1], adapter => $_[0] )->with_tenant(7) } },
 );
 

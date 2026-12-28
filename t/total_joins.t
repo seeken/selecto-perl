@@ -34,28 +34,43 @@ sub domain ($join) {
     my %int = ( type => 'integer', nullable => $T );
     return Selecto::Domain->parse(
         {
-            schema_version     => 1,
-            domain_version     => '1.0.0',
-            domain_fingerprint => 'sha256:total-joins',
-            name               => 'Orders',
-            source             => {
+            schema_version => 3,
+            domain_version => '1.0.0',
+            name => 'Orders',
+            source => {
                 source_table => 'tj_orders',
-                primary_key  => 'id',
-                tenant_field => 'tenant_id',
-                fields       => [qw(id tenant_id product_id size)],
-                columns      => { map { ( $_ => {%int} ) } qw(id tenant_id product_id size) },
-                associations => { product => { queryable => 'products', owner_key => 'product_id', related_key => 'id', cardinality => 'one' } },
+                primary_key => 'id',
+                rows => { tenant => 'tenant_id' },
+                field_order => [qw(id tenant_id product_id size)],
+                columns => {
+                    map { ( $_ => {%int} ) } qw(id tenant_id product_id size),
+                },
+                associations => {
+                    product => {
+                        to => 'products',
+                        on => { product_id => 'id' },
+                        join => $join,
+                        cardinality => 'one',
+                    },
+                },
             },
             schemas => {
                 products => {
                     source_table => 'tj_products',
-                    primary_key  => 'id',
-                    fields       => [qw(id name)],
-                    columns      => { id => {%int}, name => { type => 'string', nullable => $T } },
-                    associations => {},
+                    rows => 'shared',
+                    primary_key => 'id',
+                    field_order => [qw(id name)],
+                    columns => {
+                        id => {
+                            %int,
+                        },
+                        name => {
+                            type => 'string',
+                            nullable => $T,
+                        },
+                    },
                 },
             },
-            joins => { product => { type => $join } },
         }
     );
 }

@@ -7,13 +7,18 @@ use Selecto::WriteRules;
 
 sub domain {
     my ($bindings) = @_;
-    return Selecto::Domain->new(name => 'Write phases', table => 'items',
-        fields => {id => 'integer', name => 'string'},
-        (defined($bindings) ? (rules => {
+    return Selecto::Domain->new(
+    name => 'Write_phases',
+    label => 'Write phases',
+    table => 'items',
+    rows => 'shared',
+    fields => {id => 'integer', name => 'string'},
+    (defined($bindings) ? (rules => {
             schema => 'selecto.data_rules.v1',
             definitions => {name => {version => 1, test => {op => 'presence.required'}}},
             normalizers => {}, bindings => $bindings,
-        }) : ()));
+        }) : ()),
+);
 }
 sub binding {
     my ($stage, %options) = @_;

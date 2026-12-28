@@ -43,23 +43,48 @@ sub rules {
             enforcement => $enforcement // 'required', rule => {id => 'positive', version => 1},
             condition => {op => 'path.test', path => ['note'], test => {op => 'value.eq', value => 'open'}}}}};
 }
-sub table {
-    my ($name, $extra, $rules, %writes) = @_;
+sub table_spec {
+    my ($name, $extra, $rules, $associations) = @_;
     my %type = (id => 'integer', tenant_id => 'integer', quantity => 'integer', note => 'string', %$extra);
-    return {schema_version => 1, name => $name, schemas => {}, joins => {},
-        source => {source_table => $name, primary_key => 'id', tenant_field => 'tenant_id', fields => [sort keys %type],
-            columns => {map { ($_ => {type => $type{$_}}) } keys %type}, associations => {}},
-        writes => {operations => {map { ($_ => {enabled => $true}) } qw(insert update delete)},
-            fields => {map { ($_ => {insertable => $true, updatable => $true}) } keys %type},
-            scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}}, %writes},
-        ($rules ? (rules => $rules) : ())};
+    return {
+        source_table => $name,
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [sort keys %type],
+        columns => {
+            map {
+                ($_ => {
+                    type => $type{$_},
+                    ($_ eq 'tenant_id' || $_ eq 'order_id' ? () : $_ eq 'id' ? (write => ['insert']) : (write => ['insert', 'update'])),
+                })
+            } keys %type,
+        },
+        ($rules ? (rules => $rules) : ()),
+        ($associations ? (associations => $associations) : ()),
+    };
 }
 sub document {
     my ($orders, $lines) = @_;
-    return table('sr_orders', {}, $orders, relationships => {lines => {writable => $true, cardinality => 'many',
-        ownership => 'owned', strategy => 'sync', delete_missing => $true, parent_key => 'id', child_key => 'order_id',
-        identity_fields => ['id'], allowed_ops => [qw(insert update delete)],
-        domain => table('sr_lines', {order_id => 'integer'}, $lines)}});
+    return {
+        schema_version => 3,
+        name => 'sr_orders',
+        source => table_spec('sr_orders', {}, $orders, {
+            lines => {
+                to => table_spec('sr_lines', {order_id => 'integer'}, $lines),
+                on => { id => 'order_id' },
+                join => 'left',
+                cardinality => 'many',
+                owned => $true,
+                write => [qw(insert update delete)],
+                left_out => 'delete',
+            },
+        }),
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+        },
+    };
 }
 sub command {
     my ($operation, $table, $values, $id) = @_;

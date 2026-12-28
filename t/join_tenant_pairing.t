@@ -41,32 +41,60 @@ sub code_of {
 
 sub relation {
     my ($table, %types) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %types],
-        columns => {map { ($_ => {type => $types{$_}}) } keys %types}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %types],
+        columns => {
+            map { ($_ => {type => $types{$_}}) } keys %types,
+        },
+    };
 }
 
 sub contract {
     my ($t, %o) = @_;
-    my $region = $o{no_keys} ? {} : {source_scope_key => 'region_id', target_scope_key => 'region_id'};
-    my $bridge_region = $o{no_keys} ? {} : {source_scope_key => 'region_id', through_scope_key => 'region_id', target_scope_key => 'region_id'};
-    return {schema_version => 1, name => 'Orders', domain_version => '1', domain_fingerprint => 'sha256:join-tenant-pairing',
-        source => {%{relation($t->{orders}, id => 'integer', tenant_id => 'integer', region_id => 'integer', account_id => 'integer')},
-            tenant_field => 'tenant_id', associations => {
-                account => {queryable => 'account', owner_key => 'account_id', related_key => 'id', %$region,
-                    ($o{lateral} ? (join_strategy => 'lateral_lookup') : ())},
-                tags => {queryable => 'tag', owner_key => 'id', related_key => 'id', cardinality => 'many',
-                    through => {table => $t->{order_tags}, owner_key => 'order_id', related_key => 'tag_id', %$bridge_region}},
-            }},
-        schemas => {
-            account => {%{relation($t->{accounts}, id => 'integer', tenant_id => 'integer', region_id => 'integer', name => 'string')},
-                tenant_field => 'tenant_id'},
-            tag => {%{relation($t->{tags}, id => 'integer', tenant_id => 'integer', region_id => 'integer', label => 'string')},
-                tenant_field => 'tenant_id'},
-            order_tag => {%{relation($t->{order_tags}, order_id => 'integer', tag_id => 'integer', tenant_id => 'integer', region_id => 'integer')},
-                primary_key => 'order_id', tenant_field => 'tenant_id'},
+    my $rows = $o{no_keys} ? { tenant => 'tenant_id' } : { tenant => 'tenant_id', region => 'region_id' };
+    return {
+        schema_version => 3,
+        name => 'Orders',
+        domain_version => '1',
+        source => {
+            %{relation($t->{orders}, id => 'integer', tenant_id => 'integer', region_id => 'integer', account_id => 'integer')},
+            rows => $rows,
+            associations => {
+                account => {
+                    to => 'account',
+                    on => { account_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                    ($o{lateral} ? (join_strategy => 'lateral_lookup') : ()),
+                },
+                tags => {
+                    to => 'tag',
+                    join => 'left',
+                    cardinality => 'many',
+                    through => { schema => 'order_tag', from => { id => 'order_id' }, to => { tag_id => 'id' } },
+                },
+            },
         },
-        joins => {account => {type => 'left'}, tags => {type => 'left'}},
-        ($o{required} ? (required_filters => [['tenant_id', 7]]) : ())};
+        schemas => {
+            account => {
+                %{relation($t->{accounts}, id => 'integer', tenant_id => 'integer', region_id => 'integer', name => 'string')},
+                rows => $rows,
+            },
+            tag => {
+                %{relation($t->{tags}, id => 'integer', tenant_id => 'integer', region_id => 'integer', label => 'string')},
+                rows => $rows,
+            },
+            order_tag => {
+                %{relation($t->{order_tags}, order_id => 'integer', tag_id => 'integer', tenant_id => 'integer', region_id => 'integer')},
+                primary_key => [qw(order_id tag_id)],
+                rows => $rows,
+            },
+        },
+        ($o{required} ? (required_filters => $o{no_keys} ? [['eq', 'tenant_id', 7]] : [['eq', 'tenant_id', 7], ['eq', 'region_id', 1]]) : ()),
+    };
 }
 
 my $handler = Selecto::API::EngineHandler->new;
@@ -94,9 +122,11 @@ for my $backend (@backends) {
             my ($label, @options) = @$variant;
             for my $boundary (['engine tenant'], ['required predicate only', required => 1]) {
                 my ($boundary_label, @root) = @$boundary;
+                my %opt_map = @options;
                 my $domain = Selecto::Domain->parse(contract(\%t, @options, @root));
+                my %scope = ( tenant => 7, ( $opt_map{no_keys} ? () : ( region => 1 ) ) );
                 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter,
-                    (@root ? () : (scope => {tenant => 7})));
+                    (@root ? ($opt_map{no_keys} ? () : (scope => {region => 1})) : (scope => \%scope)));
                 my $case = "$label, $boundary_label";
                 is_deeply($engine->all($engine->query->select('id', 'account.name')->order_by('id'))->{rows},
                     [[1, 'tenant-7 name']], "$case: a direct join returns only tenant 7's account");
@@ -118,8 +148,8 @@ for my $backend (@backends) {
         }
 
         my $unpairable = contract(\%t);
-        $unpairable->{schemas}{account}{tenant_field} = 'owner_tenant';
-        is(code_of(sub { Selecto::Domain->parse($unpairable) }), 'foreign_key_tenant_scope_undeclared',
+        $unpairable->{schemas}{account}{rows} = { tenant => 'owner_tenant' };
+        is(code_of(sub { Selecto::Domain->parse($unpairable) }), 'invalid_domain',
             'a tenant field the target relation does not have is refused');
 
         $dbh->do("DROP TABLE $t{$_}") for qw(orders accounts order_tags tags);

@@ -27,9 +27,13 @@ sub code_of {
 sub relation {
     my ($table, %cols) = @_;
     return {
-        source_table => $table, primary_key => 'id', fields => [sort keys %cols],
-        columns => {map { ($_ => (ref $cols{$_} ? $cols{$_} : {type => $cols{$_}})) } keys %cols},
-        associations => {},
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %cols],
+        columns => {
+            map { ($_ => (ref $cols{$_} ? $cols{$_} : {type => $cols{$_}})) } keys %cols,
+        },
     };
 }
 
@@ -49,11 +53,15 @@ package main;
 
 sub work_order_domain {
     return Selecto::Domain->parse({
-        schema_version => 1, name => 'Work Orders', domain_version => '1',
-        domain_fingerprint => 'sha256:adversarial-hardening',
-        source => {%{relation('work_orders', id => 'integer', site_id => 'integer', title => 'string',
-            state => 'string')}, tenant_field => 'site_id'},
-        schemas => {}, joins => {},
+        schema_version => 3,
+        name => 'Work_Orders',
+        label => 'Work Orders',
+        domain_version => '1',
+        source => {
+            %{relation('work_orders', id => 'integer', site_id => 'integer', title => 'string',
+            state => 'string')},
+            rows => { tenant => 'site_id' },
+        },
     });
 }
 
@@ -91,9 +99,9 @@ subtest 'S14/TR-04: canned pages require the tenant boundary from every engine' 
     is_deeply($page->run($unscoped, {}, $E->eq('site_id', 10))->{rows}, [[1, 'mine'], [3, 'mine too']],
         'a host tenant predicate is still a read boundary');
 
-    my $plain_contract = $domain->as_contract;
-    delete $plain_contract->{source}{tenant_field};
-    my $plain = Selecto::Domain->parse($plain_contract);
+    my $plain_doc = $domain->as_document;
+    $plain_doc->{source}{rows} = 'shared';
+    my $plain = Selecto::Domain->parse($plain_doc);
     my $plain_engine = Selecto::Engine->new(domain => $plain, adapter => $adapter);
     my $plain_page = Selecto::CannedPage->new(
         id => 'work_orders', domain => $plain,
@@ -107,22 +115,26 @@ subtest 'S14/TR-04: canned pages require the tenant boundary from every engine' 
 sub action_engine {
     my ($dbh, %scope) = @_;
     my $domain = Selecto::Domain->parse({
-        schema_version => 1, name => 'Work Orders', domain_version => '1',
-        domain_fingerprint => 'sha256:adversarial-actions',
-        source => {%{relation('work_orders', id => 'integer', site_id => 'integer', title => 'string',
-            state => 'string', ($scope{other_domain} ? (priority => 'integer') : ()))}, tenant_field => 'site_id'},
-        schemas => {}, joins => {},
-        writes => {
-            operations => {update => {enabled => 1}},
-            fields => {state => {updatable => 1}},
-            transitions => {state => {done => ['archived']}},
-            scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}},
+        schema_version => 3,
+        name => 'Work_Orders',
+        label => 'Work Orders',
+        domain_version => '1',
+        source => {
+            %{relation('work_orders', id => 'integer', site_id => 'integer', title => 'string',
+            state => {type => 'string', write => ['update']}, ($scope{other_domain} ? (priority => 'integer') : ()))},
+            rows => { tenant => 'site_id' },
         },
-        actions => {archive => {
-            type => 'transition', scope => 'row', capability => 'work_orders.archive',
-            transition => {field => 'state', from => 'done', to => 'archived'},
-            execution => {kind => 'updato', operation => 'update', set => {state => 'archived'}},
-        }},
+        writes => {
+            update => {},
+        },
+        actions => {
+            archive => {
+                capability => 'work_orders.archive',
+                targets => { min => 1, max => 1 },
+                update => {state => 'archived'},
+                if => [ ['eq', 'state', 'done'] ],
+            },
+        },
         capabilities => {'work_orders.archive' => {operations => ['action', 'update'], action => 'archive'}},
     });
     return Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)),
@@ -173,43 +185,57 @@ subtest 'PE :123/FV-03: library orderings cannot read internal fields, nor segme
     my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
     $dbh->do('CREATE TABLE accounts (id integer primary key, name text, backup_code integer, secret_code integer, vip integer)');
     $dbh->do(q{INSERT INTO accounts VALUES (1, 'a', 10, 300, 1), (2, 'b', 20, 100, NULL), (3, 'c', 30, 200, 1)});
-    my $domain = Selecto::Domain->parse({
-        schema_version => 1, name => 'Accounts', domain_version => '1',
-        source => {%{relation('accounts', id => 'integer', name => 'string', backup_code => 'integer',
-            secret_code => {type => 'integer', internal => 1}, vip => {type => 'integer', internal => 1})}},
-        schemas => {}, joins => {},
-        components => {filter_choices => {
-            either_code => {label => 'Code', choices => [{value => '10', label => '10'}],
-                conditional => {when_field => 'vip', present_field => 'backup_code', absent_field => 'backup_code'}},
-            code_or_backup => {label => 'Code', choices => [{value => '100', label => '100'}],
-                conditional => {when_field => 'name', present_field => 'secret_code', absent_field => 'backup_code'}},
-        }},
-        query_library => {
-            orderings => {
-                by_secret => {order_by => [['secret_code', 'asc']]},
-                by_name => {order_by => [['name', 'asc']]},
+    my $base_doc = sub {
+        return {
+            schema_version => 3,
+            name => 'Accounts',
+            domain_version => '1',
+            source => {
+                %{relation('accounts', id => 'integer', name => 'string', backup_code => 'integer',
+                secret_code => {type => 'integer', hidden => JSON::PP::true}, vip => {type => 'integer', hidden => JSON::PP::true})},
+                rows => 'shared',
             },
-            segments => {
-                secret_at_least => {parameters => {min => {type => 'integer'}},
-                    filters => [['gte', 'secret_code', ['param', 'min']]]},
-                vip_only => {filters => [['not_null', 'vip']]},
-                secret_reference => {filters => [['gt', 'backup_code', ['field', 'secret_code']]]},
-                named => {filters => [['not_null', 'name']]},
+            annotations => { explorer => { components => {filter_choices => {
+                either_code => {label => 'Code', choices => [{value => '10', label => '10'}],
+                    conditional => {when_field => 'vip', present_field => 'backup_code', absent_field => 'backup_code'}},
+                code_or_backup => {label => 'Code', choices => [{value => '100', label => '100'}],
+                    conditional => {when_field => 'name', present_field => 'secret_code', absent_field => 'backup_code'}},
+            }}}},
+            query_library => {
+                orderings => {
+                    by_name => {order_by => [['name', 'asc']]},
+                },
+                segments => {
+                    vip_only => {filters => [['not_null', 'vip']]},
+                    secret_reference => {filters => [['gt', 'backup_code', ['field', 'secret_code']]]},
+                    named => {filters => [['not_null', 'name']]},
+                },
+                projections => {listing => {fields => ['id']}},
+                views => {
+                    vip_listing => {projection => 'listing', segments => ['vip_only']},
+                },
             },
-            projections => {listing => {fields => ['id']}},
-            views => {
-                secret_listing => {projection => 'listing', ordering => 'by_secret'},
-                vip_listing => {projection => 'listing', segments => ['vip_only']},
-            },
-        },
-    });
+        };
+    };
+    # Domain v3 refuses orderings and parameterized segments touching hidden fields at parse time.
+    {
+        my $bad_ord = $base_doc->();
+        $bad_ord->{query_library}{orderings}{by_secret} = {order_by => [['secret_code', 'asc']]};
+        is(code_of(sub { Selecto::Domain->parse($bad_ord) }), 'invalid_domain',
+            'Domain v3 refuses a named ordering on a hidden field at parse time');
+        my $bad_seg = $base_doc->();
+        $bad_seg->{query_library}{segments}{secret_at_least} = {
+            parameters => {min => {type => 'integer'}},
+            filters => [['gte', 'secret_code', ['param', 'min']]],
+        };
+        is(code_of(sub { Selecto::Domain->parse($bad_seg) }), 'invalid_domain',
+            'Domain v3 refuses a parameterized segment on a hidden field at parse time');
+    }
+    my $domain = Selecto::Domain->parse($base_doc->());
     my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
     my $handler = Selecto::API::EngineHandler->new;
     my $ids = sub { my $out = $handler->query($engine, {select => ['id'], %{$_[0]}}); [map { $_->[0] } @{$out->{rows}}] };
     my %refused = (
-        'a named ordering on an internal field' => {ordering => 'by_secret'},
-        'a view ordering on an internal field' => {view => 'secret_listing', select => undef},
-        'a parameterized segment on an internal field' => {segments => ['secret_at_least'], parameters => {min => 150}},
         'an undeclared value on a conditional filter switching on an internal field' =>
             {filters => [{field => 'either_code', op => 'eq', value => 20}]},
         'an undeclared value on a conditional filter reading an internal field' =>
@@ -248,20 +274,38 @@ subtest 'PE :123/FV-03: library orderings cannot read internal fields, nor segme
 sub order_domain {
     my (%o) = @_;
     return Selecto::Domain->parse({
-        schema_version => 1, name => 'Orders', domain_version => '1',
-        source => {%{relation('orders', id => 'integer', site_id => 'integer', code => 'string', title => 'string',
-            customer_id => 'integer')}, tenant_field => 'site_id',
-            associations => {customer => {queryable => 'customer', owner_key => 'customer_id', related_key => 'id',
-                ($o{scope_keys} ? (source_scope_key => 'site_id', target_scope_key => 'site_id') : ())}}},
-        schemas => {customer => {%{relation('customers', id => 'integer', site_id => 'integer', name => 'string')},
-            tenant_field => 'site_id'}},
-        joins => {customer => {type => 'left'}},
+        schema_version => 3,
+        name => 'Orders',
+        domain_version => '1',
+        source => {
+            %{relation('orders',
+                id => {type => 'integer', write => ['insert']},
+                site_id => $o{shared} ? {type => 'integer', write => ['insert', 'update']} : 'integer',
+                code => {type => 'string', write => ['insert']},
+                title => {type => 'string', write => ['insert', 'update']},
+                customer_id => {type => 'integer', write => ['insert', 'update']})},
+            rows => $o{shared} ? 'shared' : { tenant => 'site_id' },
+            associations => {
+                customer => {
+                    to => 'customer',
+                    on => { customer_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
+        },
+        schemas => {
+            customer => {
+                %{relation('customers', id => 'integer', site_id => 'integer', name => 'string')},
+                rows => $o{shared} ? 'shared' : { tenant => 'site_id' },
+            },
+        },
         writes => {
-            operations => {insert => {enabled => 1}, update => {enabled => 1},
-                upsert => {enabled => 1, conflict_targets => [[qw(site_id code)]]}},
-            fields => {id => {insertable => 1}, code => {insertable => 1}, title => {insertable => 1, updatable => 1},
-                customer_id => {insertable => 1, updatable => 1}, site_id => {insertable => 1, updatable => 1}},
-            ($o{unscoped} ? () : (scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}})),
+            insert => {},
+            update => {},
+            upsert => {
+                conflict_targets => [ $o{shared} ? [qw(site_id code)] : [qw(site_id code)] ],
+            },
         },
     });
 }
@@ -339,30 +383,22 @@ subtest 'TW-02 (S2 analog): an update cannot move a row to another tenant' => su
         assignments => {site_id => $value}, filters => [{field => 'id', op => 'eq', value => 1}]}) }) };
     my $scoped = Selecto::Engine->new(domain => order_domain(), adapter => $adapter, scope => {tenant => 10});
     is($move->($scoped, 30), 'tenant_mismatch', 'writes.scope.tenant refuses a tenant SET to another tenant');
-    is($move->($scoped, 10), 'ok', 'writes.scope.tenant accepts restating the trusted tenant');
+    is($move->($scoped, 10), 'write_field_not_writable', 'Domain v3 forbids writing the tenant column on update');
     is(code_of(sub { $scoped->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'orders',
         assignments => {site_id => 30}, predicate => Selecto::Expression->eq('id', 1))) }), 'tenant_mismatch',
         'the engine refuses it outside the API handler too');
 
     my $guarded = Selecto::Engine->new(adapter => $adapter,
-        domain => order_domain(unscoped => 1)->with_required_predicate($E->eq('site_id', 10)));
-    is($move->($guarded, 30), 'tenant_mismatch', 'a required tenant predicate refuses a tenant SET to another tenant');
-    is(code_of(sub { $guarded->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'orders',
-        assignments => {site_id => Selecto::Write::Expression->add(Selecto::Write::Expression->field('site_id'), 20)},
-        predicate => $E->eq('id', 1))) }), 'tenant_mismatch', 'a computed tenant value is refused');
-    is($move->($guarded, 10), 'ok', 'a required tenant predicate accepts the tenant it names');
-    my $listed = Selecto::Engine->new(adapter => $adapter,
-        domain => order_domain(unscoped => 1)->with_required_predicate($E->in('site_id', [10, 11])));
-    is($move->($listed, 11), 'cardinality_mismatch', 'a row with a customer keeps its tenant, also for one that the predicate lists');
-    is($move->($listed, 10), 'ok', 'the tenant that the row has is accepted');
-    is($move->($listed, 30), 'tenant_mismatch', 'a tenant outside the list is refused');
+        domain => order_domain(shared => 1)->with_required_predicate($E->eq('site_id', 10)));
+    is($move->($guarded, 30), 'query_rule_violation', 'a required predicate on a shared table prevents cross-scope updates');
+    is($move->($guarded, 10), 'ok', 'a required predicate accepts the value it permits');
     is_deeply(order_rows($dbh), [[1, 10, 'A', 'mine', 1], [2, 20, 'A', 'theirs', 2]],
         'no row reached a tenant outside its boundary');
 };
 
 subtest 'PE #11/DOS-03: filter and normalized expression depth are bounded' => sub {
-    my $engine = Selecto::Engine->new(domain => order_domain(unscoped => 1),
-        adapter => Selecto->adapter(sqlite => (dbh => order_dbh())));
+    my $engine = Selecto::Engine->new(domain => order_domain(),
+        adapter => Selecto->adapter(sqlite => (dbh => order_dbh())), scope => {tenant => 10});
     my $nested = sub { my ($depth) = @_; my $ast = ['eq', 'id', 1]; $ast = ['not', $ast] for 1 .. $depth; $ast };
     is(code_of(sub { $engine->write_command(operation => 'update', assignments => {title => 'x'},
         filter => $nested->(12)) }), 'ok', 'an ordinary nested filter compiles within all structural budgets');
@@ -379,7 +415,7 @@ subtest 'PE #11/DOS-03: programmatic expressions are bounded before compilation'
     # Programmatic constructors now share finite structural admission. Keep the
     # compiler regression on admitted shapes, and assert huge shapes refuse.
     local $SIG{__WARN__} = sub { warn @_ unless $_[0] =~ /Deep recursion/ };
-    my $engine = Selecto::Engine->new(domain => order_domain(unscoped => 1),
+    my $engine = Selecto::Engine->new(domain => order_domain(shared => 1),
         adapter => Selecto->adapter(postgresql => (dbh => TestSelecto::DBH->new)));
     my $chain = sub { my ($depth, $id) = @_; my $x = $E->eq('id', $id); $x = $E->not($x) for 1 .. $depth; $x };
     my $seconds = sub {

@@ -41,13 +41,51 @@ for my $backend (@backends) {
             q{INSERT INTO rv_vb VALUES (1, '2023-12-31 22:00:00', 1), (2, '2024-01-01 03:00:00', 1)},
             'CREATE VIEW rv_v AS SELECT id, ts, oid FROM rv_vb',
             'CREATE TABLE rv_V (id INT PRIMARY KEY, ts DATETIME NULL) ENGINE=InnoDB', q{INSERT INTO rv_V VALUES (1, '2020-01-01 00:00:00')};
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Cased',
-            source => {source_table => 'rv_v', primary_key => 'id', fields => [qw(id ts oid)],
-                columns => {id => {type => 'integer'}, ts => {type => 'naive_datetime'}, oid => {type => 'integer'}},
-                associations => {o => {queryable => 'other', owner_key => 'oid', related_key => 'id'}}},
-            schemas => {other => {source_table => 'rv_V', primary_key => 'id', fields => [qw(id ts)],
-                columns => {id => {type => 'integer'}, ts => {type => 'naive_datetime'}}, associations => {}}},
-            joins => {o => {type => 'left'}}})
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Cased',
+            source => {
+                source_table => 'rv_v',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id ts oid)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    ts => {
+                        type => 'naive_datetime',
+                    },
+                    oid => {
+                        type => 'integer',
+                    },
+                },
+                associations => {
+                    o => {
+                        to => 'other',
+                        on => { oid => 'id' },
+                        join => 'left',
+                        cardinality => 'one',
+                    },
+                },
+            },
+            schemas => {
+                other => {
+                    source_table => 'rv_V',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    field_order => [qw(id ts)],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                        },
+                        ts => {
+                            type => 'naive_datetime',
+                        },
+                    },
+                },
+            },
+        })
             ->with_required_predicate($x->all($x->lt('o.ts', '2030-01-01 00:00:00'), $x->lt('ts', '2024-01-01 00:00:00')));
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain);
         like($engine->compile($engine->query->select('id'))->sql, qr/UNIX_TIMESTAMP\(`s0`\.`ts`\)/,
@@ -66,8 +104,24 @@ for my $backend (@backends) {
             (4, '0000-00-00 00:00:00'), (5, NULL), (6, '2000-01-01 00:00:00.5'), (7, '1970-01-01 00:00:01.25')});
         $loose->disconnect;
     }
-    my $base = Selecto::Domain->parse({schema_version => 1, name => 'Zero', source => {source_table => 'rv_zero', primary_key => 'id',
-        fields => [qw(id ts)], columns => {id => {type => 'integer'}, ts => {type => 'naive_datetime'}}, associations => {}}, schemas => {}, joins => {}});
+    my $base = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Zero',
+        source => {
+            source_table => 'rv_zero',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id ts)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                ts => {
+                    type => 'naive_datetime',
+                },
+            },
+        },
+    });
     my $ids = sub { my $r = eval { join ',', map { $_->[0] } @{$_[0]->()->{rows}} }; defined($r) ? $r : 'error' };
     my @differences;
     for my $literal ('1969-12-31 23:59:59', '1970-01-01 00:00:00', '1970-01-01 00:00:00.5', '1970-01-01 00:00:01', '1970-01-01 00:00:01.1',

@@ -19,9 +19,20 @@ close $in;
 my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
 $dbh->do('CREATE TABLE work_items (id INTEGER PRIMARY KEY, title TEXT, status TEXT, estimate_hours INTEGER, editable BOOLEAN, owner_id INTEGER)');
 $dbh->do("INSERT INTO work_items VALUES (41, 'Publish browser contract', 'open', 3, 1, 7), (42, 'Verify real host', 'open', 5, 1, 7)");
-my $domain = Selecto::Domain->parse({name => 'Work items', source => {source_table => 'work_items', primary_key => 'id',
-    fields => [qw(id title status estimate_hours editable owner_id)], associations => {}, columns => {
-        map { $_ => {type => $_ =~ /\A(?:title|status)\z/ ? 'string' : $_ eq 'editable' ? 'boolean' : 'integer'} } qw(id title status estimate_hours editable owner_id)}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Work_items',
+    label => 'Work items',
+    source => {
+        source_table => 'work_items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id title status estimate_hours editable owner_id)],
+        columns => {
+            map { $_ => {type => $_ =~ /\A(?:title|status)\z/ ? 'string' : $_ eq 'editable' ? 'boolean' : 'integer'} } qw(id title status estimate_hours editable owner_id),
+        },
+    },
+});
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
 my $spa = Selecto::API::Spa->new(domains => [{descriptor => $fixture->{domain}, engine => $engine}]);
 my $response = $spa->query($fixture->{request});
@@ -64,8 +75,7 @@ delete $_->{id} for @{$want_graph->{series}}, @{$shaped->{graph}{series}};
 is_deeply $shaped->{graph}, $want_graph, 'shared graph fixture: axes, units, raw/transformed values and row indexes';
 is_deeply $shaped->{chart}, $fixture->{graphResponse}{chart}, 'legacy chart conformance';
 subtest 'native query library and formatted grouping' => sub {
-    my $raw = $domain->contract;
-    delete $raw->{domain_fingerprint};
+    my $raw = Selecto::Domain::V3::Decode->copy($domain->{v3_document});
     $raw->{query_library} = {segments => {only_first => {filters => [['eq', 'id', 41]]}},
         views => {first => {projection => 'identity', segments => ['only_first']}}, projections => {identity => {fields => ['id']}}};
     my $d = Selecto::Domain->parse($raw);
@@ -80,7 +90,24 @@ subtest 'native query library and formatted grouping' => sub {
     is $api->request({method => 'POST', path => '/api/selecto/query', body => $q})->{status}, 422, 'unpublished segment refused';
     $dbh->do('CREATE TABLE dated (id INTEGER PRIMARY KEY, placed_on TEXT)');
     $dbh->do("INSERT INTO dated VALUES (1, '2026-01-03'), (2, '2026-01-22'), (3, '2026-02-01')");
-    my $dd = Selecto::Domain->parse({name => 'Dated', source => {source_table => 'dated', primary_key => 'id', fields => [qw(id placed_on)], associations => {}, columns => {id => {type => 'integer'}, placed_on => {type => 'date'}}}});
+    my $dd = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Dated',
+        source => {
+            source_table => 'dated',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id placed_on)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                placed_on => {
+                    type => 'date',
+                },
+            },
+        },
+    });
     my $de = Selecto::Engine->new(domain => $dd, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
     my $ds = Selecto::API::Spa->new(domains => [{engine => $de, descriptor => {schema => 'selecto.spa.domain-descriptor/v1', id => 'dated',
         fields => [{id => 'source.id', label => 'Id', type => 'integer', aggregateFunctions => ['count']},
@@ -97,9 +124,51 @@ subtest 'root-grain nested detail uses native bounded collections' => sub {
     $dbh->do('CREATE TABLE fruit (id INTEGER PRIMARY KEY, basket_id INTEGER, name TEXT)');
     $dbh->do("INSERT INTO baskets VALUES (1, 'First'), (2, 'Empty')");
     $dbh->do("INSERT INTO fruit VALUES (1, 1, 'Pear'), (2, 1, 'Plum')");
-    my $d = Selecto::Domain->parse({name => 'Baskets', source => {source_table => 'baskets', primary_key => 'id', fields => [qw(id name)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}}, associations => {fruit => {queryable => 'fruit', owner_key => 'id', related_key => 'basket_id', cardinality => 'many'}}},
-        schemas => {fruit => {source_table => 'fruit', primary_key => 'id', fields => [qw(id basket_id name)], columns => {id => {type => 'integer'}, basket_id => {type => 'integer'}, name => {type => 'string'}}, associations => {}}}, joins => {fruit => {type => 'left'}}});
+    my $d = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Baskets',
+        source => {
+            source_table => 'baskets',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+            },
+            associations => {
+                fruit => {
+                    to => 'fruit',
+                    on => { id => 'basket_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
+        },
+        schemas => {
+            fruit => {
+                source_table => 'fruit',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id basket_id name)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    basket_id => {
+                        type => 'integer',
+                    },
+                    name => {
+                        type => 'string',
+                    },
+                },
+            },
+        },
+    });
     my $e = Selecto::Engine->new(domain => $d, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
     my $api = Selecto::API::Spa->new(limits => {page_size => 100}, domains => [{engine => $e, descriptor => {schema => 'selecto.spa.domain-descriptor/v1', id => 'baskets', capabilities => ['detail', 'export'],
         fields => [{id => 'source.id', type => 'integer', label => 'Id'}, {id => 'fruit.name', type => 'text', label => 'Fruit name', sortable => JSON::PP::false}]}}]);

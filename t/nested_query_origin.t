@@ -21,12 +21,24 @@ my $Q = 'Selecto::Query';
 sub relation {
     my ( $table, %options ) = @_;
     my %columns = ( id => 'integer', tenant_id => 'integer', parent_id => 'integer', name => 'string', seen_at => 'utc_datetime' );
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ],
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, associations => {}, %options };
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
+        },
+        %options,
+    };
 }
 sub domain {
     my ( $name, $table, %options ) = @_;
-    return Selecto::Domain->parse( { schema_version => 1, name => $name, source => relation( $table, tenant_field => 'tenant_id', %options ), schemas => {}, joins => {} } );
+    return Selecto::Domain->parse( {
+        schema_version => 3,
+        name => $name,
+        source => relation( $table, rows => { tenant => 'tenant_id' }, %options ),
+    } );
 }
 my ( $premium, $blocked ) = ( domain( premium => 'nqo_premium' ), domain( blocked => 'nqo_blocked' ) );
 my $join = { owner_key => 'id', related_key => 'id', type => 'left' };
@@ -109,9 +121,15 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
 }
 
 subtest 'what a domain remembers of its fields' => sub {
-    my $link   = { parent => { queryable => 'node', owner_key => 'parent_id', related_key => 'id' } };
-    my $nodes  = Selecto::Domain->parse( { schema_version => 1, name => 'nodes', source => relation( 'nqo_nodes', associations => $link ),
-        schemas => { node => relation( 'nqo_nodes', associations => $link ) }, joins => { parent => { type => 'left' } } } );
+    my $link   = { parent => { to => 'node', on => { parent_id => 'id' }, join => 'left', cardinality => 'one' } };
+    my $nodes  = Selecto::Domain->parse( {
+        schema_version => 3,
+        name => 'nodes',
+        source => relation( 'nqo_nodes', associations => $link ),
+        schemas => {
+            node => relation( 'nqo_nodes', associations => $link ),
+        },
+    } );
     my %kept;
     no warnings 'redefine';
     my $derived = \&Selecto::Domain::_derived;

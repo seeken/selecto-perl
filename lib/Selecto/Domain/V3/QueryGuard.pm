@@ -1,0 +1,291 @@
+package Selecto::Domain::V3::QueryGuard;
+
+use 5.034;
+use strict;
+use warnings;
+use JSON::PP     ();
+use Scalar::Util qw(blessed);
+use Selecto::Error      ();
+use Selecto::Expression ();
+
+# Enforces Domain v3 visibility and per-column usage flags inside the core
+# for ALL callers (including host code), per "One strict core":
+#   - hidden columns, hidden_paths, hidden associations
+#   - selectable, filterable, sortable, groupable, aggregatable
+#   - comparators, aggregate_functions
+#
+# Domain-authored required_filters and computed column definitions are NOT
+# passed here (they are allowed to read hidden columns and associations).
+
+my %AGG_KIND = (
+    count_field     => 'count',
+    count_distinct  => 'count_distinct',
+    sum             => 'sum',
+    sum_zero        => 'sum',
+    avg             => 'avg',
+    min             => 'min',
+    max             => 'max',
+    stddev_samp     => 'stddev_samp',
+    stddev_pop      => 'stddev_pop',
+    var_samp        => 'var_samp',
+    var_pop         => 'var_pop',
+    true_count      => 'count',
+    false_count     => 'count',
+    true_percentage => 'avg',
+);
+
+my %COMP_ALIASES = (
+    eq               => [qw(eq)],
+    ne               => [qw(ne neq)],
+    gt               => [qw(gt)],
+    gte              => [qw(gte)],
+    lt               => [qw(lt)],
+    lte              => [qw(lte)],
+    between          => [qw(between)],
+    in               => [qw(in)],
+    not_in           => [qw(not_in)],
+    is_null          => [qw(is_null)],
+    not_null         => [qw(not_null)],
+    on               => [qw(on)],
+    date_shortcut    => [qw(date_shortcut)],
+    starts_with      => [qw(starts_with)],
+    starts_with_ci   => [qw(starts_with_ci starts_with)],
+    text_contains    => [qw(text_contains contains)],
+    text_contains_ci => [qw(text_contains_ci text_contains contains)],
+    ends_with        => [qw(ends_with)],
+    ends_with_ci     => [qw(ends_with_ci ends_with)],
+    json_contains    => [qw(json_contains)],
+    json_exists      => [qw(json_exists)],
+    array_contains   => [qw(array_contains)],
+    array_contained  => [qw(array_contained)],
+    array_overlap    => [qw(array_overlap)],
+);
+
+sub _flag_false {
+    my ( $meta, $key ) = @_;
+    return 0 unless ref($meta) eq 'HASH' && exists $meta->{$key};
+    my $v = $meta->{$key};
+    return ( JSON::PP::is_bool($v) && !$$v ) || ( defined($v) && !ref($v) && "$v" eq '0' ) ? 1 : 0;
+}
+
+sub _check_visible {
+    my ( $domain, $expr, $query_sources ) = @_;
+    return unless defined $expr;
+
+    for my $ap ( Selecto::Expression->association_references($expr) ) {
+        if ( $domain->association_is_hidden($ap) ) {
+            Selecto::Error->throw(
+                'hidden_association',
+                "association $ap is hidden",
+                { association => $ap }
+            );
+        }
+    }
+
+    for my $path ( Selecto::Expression->field_references($expr) ) {
+        # Skip query-local CTE / source fields
+        if ( $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1} ) {
+            next;
+        }
+        if ( $path =~ /\A(.+)\.[^.]+\z/ ) {
+            my $ap = $1;
+            if ( $domain->association_is_hidden($ap) ) {
+                Selecto::Error->throw(
+                    'hidden_association',
+                    "association $ap is hidden",
+                    { association => $ap, field => $path }
+                );
+            }
+        }
+        if ( $domain->field_is_hidden($path) ) {
+            Selecto::Error->throw(
+                'hidden_field',
+                "field $path is hidden",
+                { field => $path }
+            );
+        }
+    }
+}
+
+sub _check_selection {
+    my ( $domain, $expr, $query_sources ) = @_;
+    return unless blessed($expr) && $expr->isa('Selecto::Expression');
+    return if $expr->{_domain_authored};
+
+    my $kind = $expr->kind;
+    my $args = $expr->arguments;
+    if ( $kind eq 'related_collection' || $kind eq 'related_rows' ) {
+        my $ap     = $args->[0];
+        my $fields = $args->[1] // [];
+        my $opts   = ref( $args->[2] ) eq 'HASH' ? $args->[2] : {};
+        if ( $domain->association_is_hidden($ap) ) {
+            Selecto::Error->throw(
+                'hidden_association',
+                "association $ap is hidden",
+                { association => $ap }
+            );
+        }
+        for my $entry (@$fields) {
+            if ( ref($entry) eq 'HASH' && blessed( $entry->{expression} ) ) {
+                _check_selection( $domain, $entry->{expression}, $query_sources );
+            }
+            elsif ( defined($entry) && !ref($entry) ) {
+                my $path = "$ap.$entry";
+                if ( $domain->field_is_hidden($path) ) {
+                    Selecto::Error->throw( 'hidden_field', "field $path is hidden", { field => $path } );
+                }
+            }
+        }
+        for my $f ( @{ $opts->{filters} // [] } ) {
+            next unless ref($f) eq 'ARRAY' && defined( $f->[0] ) && !ref( $f->[0] );
+            my $path = "$ap.$f->[0]";
+            if ( $domain->field_is_hidden($path) ) {
+                Selecto::Error->throw( 'hidden_field', "field $path is hidden", { field => $path } );
+            }
+        }
+        return;
+    }
+
+    _check_visible( $domain, $expr, $query_sources );
+
+    if ( $kind eq 'field' ) {
+        my $path = $args->[0];
+        return if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+        my $meta = $domain->_field_metadata_view($path);
+        Selecto::Error->throw(
+            'invalid_query',
+            "field $path is not selectable",
+            { field => $path, reason => 'not_selectable' }
+        ) if _flag_false( $meta, 'selectable' );
+    }
+    elsif ( exists $AGG_KIND{$kind} ) {
+        my $fn = $AGG_KIND{$kind};
+        for my $path ( Selecto::Expression->field_references($expr) ) {
+            next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+            my $meta = $domain->_field_metadata_view($path);
+            Selecto::Error->throw(
+                'invalid_query',
+                "field $path is not aggregatable",
+                { field => $path, reason => 'not_aggregatable' }
+            ) if _flag_false( $meta, 'aggregatable' );
+            if ( ref( $meta->{aggregate_functions} ) eq 'ARRAY' ) {
+                my %allowed = map { $_ => 1 } @{ $meta->{aggregate_functions} };
+                Selecto::Error->throw(
+                    'invalid_query',
+                    "aggregate function $fn is not allowed on field $path",
+                    { field => $path, function => $fn, reason => 'aggregate_function_not_allowed' }
+                ) unless $allowed{$fn};
+            }
+        }
+    }
+    else {
+        for my $a (@$args) {
+            if ( blessed($a) && $a->isa('Selecto::Expression') ) {
+                _check_selection( $domain, $a, $query_sources );
+            }
+            elsif ( ref($a) eq 'ARRAY' ) {
+                _check_selection( $domain, $_, $query_sources ) for grep { blessed($_) } @$a;
+            }
+        }
+    }
+}
+
+sub _check_predicate {
+    my ( $domain, $expr, $query_sources ) = @_;
+    return unless blessed($expr) && $expr->isa('Selecto::Expression');
+    return if $expr->{_domain_authored};
+    _check_visible( $domain, $expr, $query_sources );
+
+    my $kind = $expr->kind;
+    my $args = $expr->arguments;
+    if ( $kind eq 'and' || $kind eq 'or' ) {
+        _check_predicate( $domain, $_, $query_sources ) for @{ $args->[0] // [] };
+        return;
+    }
+    if ( $kind eq 'not' ) {
+        _check_predicate( $domain, $args->[0], $query_sources );
+        return;
+    }
+    if ( $kind eq 'exists' ) {
+        my ( $ap, $sub ) = @$args;
+        if ( $domain->association_is_hidden($ap) ) {
+            Selecto::Error->throw(
+                'hidden_association',
+                "association $ap is hidden",
+                { association => $ap }
+            );
+        }
+        return;
+    }
+    if ( exists $COMP_ALIASES{$kind} ) {
+        my $lhs = $args->[0];
+        if ( blessed($lhs) && $lhs->isa('Selecto::Expression') && $lhs->kind eq 'field' ) {
+            my $path = $lhs->arguments->[0];
+            return if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+            my $meta = $domain->_field_metadata_view($path);
+            Selecto::Error->throw(
+                'invalid_query',
+                "field $path is not filterable",
+                { field => $path, reason => 'not_filterable' }
+            ) if _flag_false( $meta, 'filterable' );
+            if ( ref( $meta->{comparators} ) eq 'ARRAY' ) {
+                my %allowed = map { $_ => 1 } @{ $meta->{comparators} };
+                my $ok = grep { $allowed{$_} } @{ $COMP_ALIASES{$kind} };
+                Selecto::Error->throw(
+                    'invalid_query',
+                    "comparator $kind is not allowed on field $path",
+                    { field => $path, comparator => $kind, reason => 'comparator_not_allowed' }
+                ) unless $ok;
+            }
+        }
+    }
+}
+
+our $INTERNAL = 0;
+
+sub enforce {
+    my ( $class, $domain, $query, $query_sources ) = @_;
+    return if $INTERNAL;
+    return unless blessed($domain) && $domain->isa('Selecto::Domain');
+
+    for my $sel ( @{ $query->selections // [] } ) {
+        _check_selection( $domain, $sel, $query_sources );
+    }
+
+    if ( defined( my $pred = $query->predicate ) ) {
+        _check_predicate( $domain, $pred, $query_sources );
+    }
+
+    for my $grp ( @{ $query->groups // [] } ) {
+        _check_visible( $domain, $grp, $query_sources );
+        if ( blessed($grp) && $grp->isa('Selecto::Expression') && $grp->kind eq 'field' ) {
+            my $path = $grp->arguments->[0];
+            next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+            my $meta = $domain->_field_metadata_view($path);
+            Selecto::Error->throw(
+                'invalid_query',
+                "field $path is not groupable",
+                { field => $path, reason => 'not_groupable' }
+            ) if _flag_false( $meta, 'groupable' );
+        }
+    }
+
+    for my $ord ( @{ $query->orders // [] } ) {
+        my $expr = $ord->[0];
+        _check_visible( $domain, $expr, $query_sources );
+        if ( blessed($expr) && $expr->isa('Selecto::Expression') && $expr->kind eq 'field' ) {
+            my $path = $expr->arguments->[0];
+            next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+            my $meta = $domain->_field_metadata_view($path);
+            Selecto::Error->throw(
+                'invalid_query',
+                "field $path is not sortable",
+                { field => $path, reason => 'not_sortable' }
+            ) if _flag_false( $meta, 'sortable' );
+        }
+    }
+
+    return 1;
+}
+
+1;

@@ -54,13 +54,21 @@ $dbh->do("INSERT INTO $table VALUES
     (3, '  +lead', -0.4, 0, 0, null, null, null, null)");
 
 my %types = (id => 'integer', label => 'string', price => 'decimal', ratio => 'decimal',
-    units => 'decimal', open => 'boolean', due => 'date', logged => 'naive_datetime', meta => 'jsonb');
+    units => 'decimal', open => 'boolean', due => 'date', logged => 'naive_datetime', meta => 'json');
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:perl-test-export-scalars',
-    name => 'Export Values',
-    source => {source_table => $table, primary_key => 'id', fields => [sort keys %types],
-        columns => {map { ($_ => {type => $types{$_}}) } keys %types}, associations => {}},
-    schemas => {}, joins => {},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Export_Values',
+    label => 'Export Values',
+    source => {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %types],
+        columns => {
+            map { ($_ => {type => $types{$_}}) } keys %types,
+        },
+    },
 }, strict => 1);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => $dbh)));
 my @fields = qw(id label price ratio units open due logged meta);

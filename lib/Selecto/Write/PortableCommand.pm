@@ -742,30 +742,11 @@ sub _choices_now {
         'choice-backed write fields require a trusted membership resolver',
         { fields => \@fields }
     ) unless $resolver;
-    require Selecto::Domain::Choices;
-    for my $field (@fields) {
-        my $result = Selecto::Domain::Choices->validate_choice(
-            $domain, $field,
-            $values->{$field},
-            {
-                actor   => $context->{actor},
-                tenant  => $context->{tenant_id},
-                record  => $record // $values,
-                filters => [
-                    map { $_->[1] eq 'eq' ? [ $_->[0], $_->[2] ] : [@$_] }
-                      @$filters
-                ],
-                context  => $context->{choice_source_context} // {},
-                metadata => { surface => 'portable_write', operation => $type }
-            },
-            $resolver
-        );
-        _fail(
-            'choice_membership_invalid',
-            'write value is not admitted by its choice source',
-            { field => $field, reason_code => $result->reason_code }
-        ) unless $result->outcome eq 'ok' && $result->status eq 'valid';
-    }
+    _fail(
+        'choice_membership_invalid',
+        'legacy choice_source is removed in Domain v3; use refers_to and remote_lookup.v1',
+        { fields => \@fields }
+    );
 }
 
 sub compile_flat {
@@ -918,13 +899,22 @@ sub _compile_flat {
         }
     }
     for my $field ( keys %$values ) {
-        my $case = $contract->{source}{columns}{$field}{text_case};
-        next
-          unless defined( $values->{$field} )
-          && !ref( $values->{$field} )
-          && defined $case;
-        $values->{$field} = uc( $values->{$field} ) if $case eq 'uppercase';
-        $values->{$field} = lc( $values->{$field} ) if $case eq 'lowercase';
+        next unless defined( $values->{$field} ) && !ref( $values->{$field} );
+        my $col  = $contract->{source}{columns}{$field};
+        next unless ref($col) eq 'HASH';
+        my $case = $col->{text_case};
+        if ( defined $case ) {
+            $values->{$field} = uc( $values->{$field} ) if $case eq 'uppercase';
+            $values->{$field} = lc( $values->{$field} ) if $case eq 'lowercase';
+        }
+        if ( ref( $col->{normalize} ) eq 'ARRAY' ) {
+            for my $step ( @{ $col->{normalize} } ) {
+                next unless defined($step) && !ref($step);
+                if    ( $step eq 'uppercase' ) { $values->{$field} = uc( $values->{$field} ); }
+                elsif ( $step eq 'lowercase' ) { $values->{$field} = lc( $values->{$field} ); }
+                elsif ( $step eq 'trim' )      { $values->{$field} =~ s/\A\s+|\s+\z//g; }
+            }
+        }
     }
     $values->{$tenant_field} = $tenant
       if defined($tenant_field) && ( $type eq 'insert' || $type eq 'upsert' );

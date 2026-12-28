@@ -32,13 +32,39 @@ if (my $url = $ENV{SELECTO_PERL_TEST_POSTGRES_URL}) {
 
 sub document {
     my (%options) = @_;
-    return {schema_version => 1, name => 'Upserts',
-        source => {source_table => 'selecto_up_rows', primary_key => 'id', fields => [qw(id org_key code note)],
-            columns => {id => {type => 'integer'}, org_key => {type => 'string'}, code => {type => 'string'}, note => {type => 'string'}},
-            associations => {}, ($options{tenant} ? (tenant_field => 'org_key') : ())},
-        schemas => {}, joins => {},
-        writes => {operations => {upsert => {enabled => 1, conflict_targets => [['code'], [qw(org_key code)]]}},
-            fields => {map { ($_ => {insertable => 1, updatable => 1}) } qw(id org_key code note)}}};
+    return {
+        schema_version => 3,
+        name => 'Upserts',
+        source => {
+            source_table => 'selecto_up_rows',
+            primary_key => 'id',
+            field_order => [qw(id org_key code note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                org_key => {
+                    type => 'string',
+                    ($options{tenant} ? () : (write => ['insert', 'update'])),
+                },
+                code => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                note => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+            rows => ($options{tenant} ? { tenant => 'org_key' } : 'shared'),
+        },
+        writes => {
+            upsert => {
+                conflict_targets => [['code'], [qw(org_key code)]],
+            },
+        },
+    };
 }
 
 for my $backend (@backends) {
@@ -99,12 +125,37 @@ SKIP: {
         $$ BEGIN IF pg_trigger_depth() = 1 THEN UPDATE selecto_up_rows SET note = 'other' WHERE org_key = 't2'; END IF;
         RETURN NULL; END $$});
     $dbh->do('CREATE TRIGGER selecto_up_other AFTER UPDATE ON selecto_up_rows FOR EACH STATEMENT EXECUTE FUNCTION selecto_up_other()');
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Statement',
-        source => {source_table => 'selecto_up_rows', primary_key => 'id', fields => [qw(id org_key code note)],
-            columns => {id => {type => 'integer'}, org_key => {type => 'string'}, code => {type => 'string'}, note => {type => 'string'}},
-            associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Statement',
+        source => {
+            source_table => 'selecto_up_rows',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id org_key code note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org_key => {
+                    type => 'string',
+                },
+                code => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+        },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+    });
     my $engine = Selecto::Engine->new(adapter => Selecto->adapter(postgresql => (dbh => $dbh)), domain => $domain);
     my $result = eval { $engine->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'selecto_up_rows',
         assignments => {note => 'changed'}, predicate => $x->eq('code', 'a'), scope_predicate => $x->eq('org_key', 't1'))); 'applied' }
@@ -123,12 +174,36 @@ SKIP: {
     # (engine tenant or host scope); a required-only delete is not bound.
     my $delete_domain = sub {
         my ($tenant) = @_;
-        return Selecto::Domain->parse({schema_version => 1, name => 'StatementDelete',
-            source => {source_table => 'selecto_up_rows', primary_key => 'id', fields => [qw(id org_key code note)],
-                columns => {id => {type => 'integer'}, org_key => {type => 'string'}, code => {type => 'string'}, note => {type => 'string'}},
-                associations => {}, ($tenant ? (tenant_field => 'org_key') : ())},
-            schemas => {}, joins => {},
-            writes => {operations => {delete => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}}});
+        return Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'StatementDelete',
+            source => {
+                source_table => 'selecto_up_rows',
+                primary_key => 'id',
+                field_order => [qw(id org_key code note)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    org_key => {
+                        type => 'string',
+                    },
+                    code => {
+                        type => 'string',
+                    },
+                    note => {
+                        type => 'string',
+                    },
+                },
+                rows => ($tenant ? { tenant => 'org_key' } : 'shared'),
+            },
+            writes => {
+                delete => {
+                    bulk => JSON::PP::true,
+                    expected_cardinality => 'many',
+                },
+            },
+        });
     };
     my $reset = sub {
         $dbh->do('DROP TABLE IF EXISTS selecto_up_rows');

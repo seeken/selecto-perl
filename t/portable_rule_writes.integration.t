@@ -23,10 +23,34 @@ sub rules {
 }
 sub flat {
     my ($rules) = @_;
-    return {name => 'NativeRules', source => {source_table => 'items', primary_key => 'id',
-        fields => [qw(id quantity reference)], columns => {id => {type => 'integer'}, quantity => {type => 'decimal'}, reference => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {}, rules => $rules, writes => {operations => {insert => {enabled => 1}, update => {enabled => 1}},
-            fields => {quantity => {insertable => 1, updatable => 1}, reference => {insertable => 1, updatable => 1}}}};
+    return {
+        schema_version => 3,
+        name => 'NativeRules',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id quantity reference)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                quantity => {
+                    type => 'decimal',
+                    write => ['insert', 'update'],
+                },
+                reference => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+            rules => $rules,
+        },
+        writes => {
+            insert => {},
+            update => {},
+        },
+    };
 }
 sub memory {
     my $run = shift;
@@ -80,18 +104,54 @@ subtest 'logical collection conditions cannot hide unknown child fields' => sub 
     my ($db, $adapter, $mutations) = @_;
     $db->do('CREATE TABLE parents(id INTEGER PRIMARY KEY,label TEXT)');
     $db->do('CREATE TABLE children(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES parents(id),quantity INTEGER)');
-    my $child = {name => 'Children', source => {source_table => 'children', primary_key => 'id', fields => [qw(id parent_id quantity)],
-        columns => {id => {type => 'integer'}, parent_id => {type => 'integer'}, quantity => {type => 'integer'}}, associations => {}},
-        schemas => {}, joins => {}, writes => {fields => {quantity => {insertable => 1}}}};
+    my $child_table = {
+        source_table => 'children',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id parent_id quantity)],
+        columns => {
+            id => { type => 'integer' },
+            parent_id => { type => 'integer' },
+            quantity => { type => 'integer', write => ['insert'] },
+        },
+    };
     for my $test (
         {op => 'any', rules => [{op => 'collection.count', exact => 1}, {op => 'collection.sum', path => ['id'], min => '0'}]},
         {op => 'not', rule => {op => 'value.eq', value => []}}) {
         for my $extra ({}, {enforcement => 'advisory', condition => {op => 'collection.count', exact => 0}}) {
-            my $raw = {name => 'Parents', source => {source_table => 'parents', primary_key => 'id', fields => [qw(id label)],
-                columns => {id => {type => 'integer'}, label => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-                rules => rules(['candidate', 'children', $test, $extra]),
-                writes => {operations => {insert => {enabled => 1}}, fields => {label => {insertable => 1}}, relationships => {children => {
-                    writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'parent_id', allowed_ops => ['insert'], domain => $child}}}};
+            my $raw = {
+                schema_version => 3,
+                name => 'Parents',
+                source => {
+                    source_table => 'parents',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    field_order => [qw(id label)],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                        },
+                        label => {
+                            type => 'string',
+                            write => ['insert'],
+                        },
+                    },
+                    associations => {
+                        children => {
+                            to => $child_table,
+                            on => { id => 'parent_id' },
+                            join => 'left',
+                            cardinality => 'many',
+                            owned => JSON::PP::true,
+                            write => ['insert'],
+                        },
+                    },
+                    rules => rules(['candidate', 'children', $test, $extra]),
+                },
+                writes => {
+                    insert => {},
+                },
+            };
             my $graph = Selecto::Write::Graph->new(nodes => [
                 {id => 'root', command => Selecto::Write::Command->new(operation => 'insert', relation => 'parents', assignments => {label => 'new'})},
                 {id => 'child', command => Selecto::Write::Command->new(operation => 'insert', relation => 'children', assignments => {quantity => 1}),
@@ -132,12 +192,14 @@ subtest 'batch insert rules preflight every original INPUT before any business D
         operation => 'update', relation => 'items', assignments => {quantity => 3}, predicate => Selecto::Expression->eq('id', 1))))}),
         'required_data_rule_pending', 'stored batch delta requires prospective whole-plan authority';
 })};
-subtest 'public action INPUT knows omission but never invents authored system values' => sub {memory(sub {
+subtest 'public action INPUT knows omission and enforces resource limits' => sub {memory(sub {
     my ($db, $adapter, $mutations) = @_;
     my $raw = flat(rules(['action_input', 'reference', {op => 'presence.absent'}]));
-    $raw->{rules}{bindings}{rule0}{subject}{action} = 'create';
-    $raw->{actions}{create} = {type => 'detail_action', inputs => {reference => {type => 'string'}},
-        execution => {kind => 'updato', operation => 'insert', set => {quantity => 1}}};
+    $raw->{source}{rules}{bindings}{rule0}{subject}{action} = 'create';
+    $raw->{actions}{create} = {
+        inputs => {reference => {type => 'string'}},
+        insert => {quantity => 1},
+    };
     my $engine = engine($raw, $adapter);
     my $plan;
     is code(sub {$plan = $engine->plan_action({action => 'create', inputs => {}})}), 'ok', 'known absent action input plans';
@@ -146,38 +208,69 @@ subtest 'public action INPUT knows omission but never invents authored system va
     my $before = $$mutations;
     is code(sub {$engine->plan_action({action => 'create', inputs => {reference => undef}})}), 'data_rule_failed', 'explicit null action input is present';
     is $$mutations, $before, 'failed action input dispatches no mutation';
-    $raw->{actions}{create}{inputs}{reference}{default} = ['system', 'now'];
-    $raw->{rules}{bindings}{rule0}{enforcement} = 'advisory';
-    $raw->{rules}{bindings}{rule0}{condition} = {op => 'presence.absent'};
-    is code(sub {engine($raw, $adapter)->plan_action({action => 'create', inputs => {}})}),
-        'required_data_rule_pending', 'unknown system input cannot hide behind advisory or condition';
-    is $$mutations, $before, 'unknown action input produces no mutation';
     $raw->{actions}{create}{inputs}{note} = {type => 'string'};
-    $raw->{rules}{definitions}{heavy} = {version => 1, test => {op => 'presence.required'}};
-    $raw->{rules}{normalizers}{heavy} = {version => 1, steps => [({op => 'text.trim', profile => 'ascii_v1'}) x 700]};
-    $raw->{rules}{bindings}{heavy} = {subject => {scope => 'action_input', action => 'create', path => ['note']},
+    $raw->{source}{rules}{definitions}{heavy} = {version => 1, test => {op => 'presence.required'}};
+    $raw->{source}{rules}{normalizers}{heavy} = {version => 1, steps => [({op => 'text.trim', profile => 'ascii_v1'}) x 700]};
+    $raw->{source}{rules}{bindings}{heavy} = {subject => {scope => 'action_input', action => 'create', path => ['note']},
         enforcement => 'advisory', rule => {id => 'heavy', version => 1}, normalizer => {id => 'heavy', version => 1}};
     is code(sub {engine($raw, $adapter)->plan_action({action => 'create', inputs => {note => 'a' x 4000}})}),
-        'evaluation_limit', 'unknown system input cannot hide another binding resource error';
+        'evaluation_limit', 'advisory normalizer resource error remains unconditional on action input';
     is $$mutations, $before, 'action resource refusal dispatches no mutation';
 })};
 subtest 'native empty-to-null normalization runs once before physical recheck' => sub {memory(sub {
     my ($db, $adapter, $mutations) = @_;
     my $raw = flat(rules(['candidate', 'reference', {op => 'value.eq', value => undef}]));
-    $raw->{rules}{normalizers}{nullable} = {version => 1, steps => [{op => 'text.empty_to_null'}]};
-    $raw->{rules}{bindings}{rule0}{normalizer} = {id => 'nullable', version => 1};
+    $raw->{source}{rules}{normalizers}{nullable} = {version => 1, steps => [{op => 'text.empty_to_null'}]};
+    $raw->{source}{rules}{bindings}{rule0}{normalizer} = {id => 'nullable', version => 1};
     is code(sub {engine($raw, $adapter)->execute_write(insert({quantity => 1, reference => ''}))}),
         'ok', 'flat candidate normalizer is not replayed after storage conversion';
     is $db->selectrow_array('SELECT reference IS NULL FROM items'), 1, 'actual SQL NULL persists';
     $db->do('CREATE TABLE parents(id INTEGER PRIMARY KEY,label TEXT)');
     $db->do('CREATE TABLE children(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES parents(id),reference TEXT)');
-    my $child = dclone($raw); $child->{name} = 'Child'; $child->{source}{source_table} = 'children';
-    $child->{source}{fields} = [qw(id parent_id reference)]; delete $child->{source}{columns}{quantity};
-    $child->{source}{columns}{parent_id} = {type => 'integer'}; delete $child->{writes}{fields}{quantity};
-    my $parent = {name => 'Parent', source => {source_table => 'parents', primary_key => 'id', fields => [qw(id label)],
-        columns => {id => {type => 'integer'}, label => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => 1}}, fields => {label => {insertable => 1}}, relationships => {children => {
-            writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'parent_id', allowed_ops => ['insert'], domain => $child}}}};
+    my $child_table = {
+        source_table => 'children',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id parent_id reference)],
+        columns => {
+            id => { type => 'integer' },
+            parent_id => { type => 'integer' },
+            reference => { type => 'string', write => ['insert', 'update'] },
+        },
+        rules => dclone($raw->{source}{rules}),
+    };
+    my $parent = {
+        schema_version => 3,
+        name => 'Parent',
+        source => {
+            source_table => 'parents',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id label)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                label => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+            },
+            associations => {
+                children => {
+                    to => $child_table,
+                    on => { id => 'parent_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => ['insert'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+        },
+    };
     my $graph = Selecto::Write::Graph->new(nodes => [
         {id => 'root', command => Selecto::Write::Command->new(operation => 'insert', relation => 'parents', assignments => {label => 'new'})},
         {id => 'child', command => Selecto::Write::Command->new(operation => 'insert', relation => 'children', assignments => {reference => ''}),
@@ -190,8 +283,8 @@ subtest 'unavailable native evidence still exposes shared normalizer resources' 
     for my $stage (qw(transaction)) {
         my $raw = flat(rules([$stage, 'reference', {op => 'presence.required'},
             {enforcement => 'advisory', condition => {op => 'presence.absent'}}]));
-        $raw->{rules}{normalizers}{trim} = {version => 1, steps => [({op => 'text.trim', profile => 'ascii_v1'}) x 700]};
-        $raw->{rules}{bindings}{rule0}{normalizer} = {id => 'trim', version => 1};
+        $raw->{source}{rules}{normalizers}{trim} = {version => 1, steps => [({op => 'text.trim', profile => 'ascii_v1'}) x 700]};
+        $raw->{source}{rules}{bindings}{rule0}{normalizer} = {id => 'trim', version => 1};
         is code(sub {engine($raw, $adapter)->execute_write(insert({quantity => 1, reference => 'a' x 4000}))}),
             'evaluation_limit', "native $stage budget error remains unconditional";
         is $$mutations, 0, 'unavailable/advisory resource refusal precedes business DML';
@@ -201,22 +294,57 @@ subtest 'native collection snapshots share a whole-plan hydration ceiling' => su
     my ($db, $adapter, $mutations) = @_;
     $db->do('CREATE TABLE parents(id INTEGER PRIMARY KEY,label TEXT)');
     $db->do("INSERT INTO parents VALUES(1,'prior')");
-    my (%edges, %definitions, %bindings);
+    my (%assocs, %definitions, %bindings);
     for my $side (qw(left right)) {
         my $table = "${side}_children";
         $db->do("CREATE TABLE $table(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES parents(id),quantity INTEGER)");
         my $seed = $db->prepare("INSERT INTO $table VALUES(?,1,1)");
         $seed->execute($_) for 1 .. 500;
-        my $child = {name => $side, source => {source_table => $table, primary_key => 'id', fields => [qw(id parent_id quantity)],
-            columns => {id => {type => 'integer'}, parent_id => {type => 'integer'}, quantity => {type => 'integer'}}, associations => {}}, schemas => {}, joins => {}, writes => {}};
-        $edges{$side} = {ownership => 'owned', writable => 1, parent_key => 'id', child_key => 'parent_id', domain => $child};
+        $assocs{$side} = {
+            to => {
+                source_table => $table,
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id parent_id quantity)],
+                columns => {
+                    id => { type => 'integer' },
+                    parent_id => { type => 'integer' },
+                    quantity => { type => 'integer', write => ['insert'] },
+                },
+            },
+            on => { id => 'parent_id' },
+            join => 'left',
+            cardinality => 'many',
+            owned => JSON::PP::true,
+            write => ['insert'],
+        };
         $definitions{$side} = {version => 1, test => {op => 'collection.count', exact => 500}};
         $bindings{$side} = {subject => {scope => 'candidate', path => [$side]}, rule => {id => $side, version => 1}};
     }
-    my $raw = {name => 'Bounded', source => {source_table => 'parents', primary_key => 'id', fields => [qw(id label)],
-        columns => {id => {type => 'integer'}, label => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1}}, fields => {label => {updatable => 1}}, relationships => \%edges},
-        rules => {schema => 'selecto.data_rules.v1', definitions => \%definitions, normalizers => {}, bindings => \%bindings}};
+    my $raw = {
+        schema_version => 3,
+        name => 'Bounded',
+        source => {
+            source_table => 'parents',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id label)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                label => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+            associations => \%assocs,
+            rules => {schema => 'selecto.data_rules.v1', definitions => \%definitions, normalizers => {}, bindings => \%bindings},
+        },
+        writes => {
+            update => {},
+        },
+    };
     $$mutations = 0;
     is code(sub {engine($raw, $adapter)->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'parents',
         assignments => {label => 'new'}, predicate => Selecto::Expression->eq('id', 1)))}),

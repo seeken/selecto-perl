@@ -25,12 +25,36 @@ my $connect = sub {
 my $dbh = $connect->();
 $dbh->{AutoInactiveDestroy} = 1;
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'DelLock',
-    source => {source_table => 'selecto_del', primary_key => 'id', fields => [qw(id name note org_key)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, name => {type => 'string'}, note => {type => 'string'}},
-        associations => {}, tenant_field => 'org_key'},
-    schemas => {}, joins => {},
-    writes => {operations => {delete => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'DelLock',
+    source => {
+        source_table => 'selecto_del',
+        primary_key => 'id',
+        field_order => [qw(id name note org_key)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            org_key => {
+                type => 'string',
+            },
+            name => {
+                type => 'string',
+            },
+            note => {
+                type => 'string',
+            },
+        },
+        rows => { tenant => 'org_key' },
+    },
+    writes => {
+        delete => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+});
 my $reset = sub {
     $dbh->do('DROP TABLE IF EXISTS selecto_del CASCADE');
     $dbh->do('CREATE TABLE selecto_del (id INT NOT NULL PRIMARY KEY, org_key VARCHAR(16), name VARCHAR(16), note VARCHAR(16))');
@@ -55,12 +79,36 @@ my $other_row = sub { $dbh->selectall_arrayref('SELECT id, org_key, note FROM se
 # while host statement-trigger effects remain outside the boundary. (A plain required filter alone
 # is not a bound scope; t/upsert_scope_live.t keeps that.)
 {
-    my $plain = Selecto::Domain->parse({schema_version => 1, name => 'DelLockPlain',
-        source => {source_table => 'selecto_del', primary_key => 'id', fields => [qw(id name note org_key)],
-            columns => {id => {type => 'integer'}, org_key => {type => 'string'}, name => {type => 'string'}, note => {type => 'string'}},
-            associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {delete => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {}}});
+    my $plain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'DelLockPlain',
+        source => {
+            source_table => 'selecto_del',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name note org_key)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org_key => {
+                    type => 'string',
+                },
+                name => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                },
+            },
+        },
+        writes => {
+            delete => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+    });
     my $adapter = Selecto->adapter(postgresql => (dbh => $dbh));
     my %bounds = (
         'query enforcement only' => sub {

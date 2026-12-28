@@ -44,14 +44,26 @@ sub chance { _rand() < $_[0] }
 
 sub _relation {
     my ( $table, %columns ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ],
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, associations => {} };
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
+        },
+    };
 }
 
 sub _domain_doc {
     my ( $name, $source, $writes ) = @_;
-    return { schema_version => 1, domain_version => '1.0.0', name => $name, source => $source,
-        schemas => {}, joins => {}, writes => $writes };
+    return {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => $name,
+        source => $source,
+        writes => $writes,
+    };
 }
 
 my $R = sub { defined $_[0] ? Math::BigRat->new( $_[0] ) : undef };
@@ -68,12 +80,67 @@ sub coll_rules { (
     [ 'unique_d', ['kids'], { op => 'collection.unique_by', paths => [ ['d'] ] }, undef, sub { my %s; !grep { defined $_->{d} && $s{ $_->{d} }++ } @{ $_[1] } } ],
     [ 'title_if_sum', ['title'], { op => 'path.test', path => ['kids'], test => { op => 'collection.sum', path => ['amount'], max => '9.998' } }, undef, sub { my $s = Math::BigRat->new(0); $s += $R->( $_->{amount} // 0 ) for @{ $_[1] }; $s <= Math::BigRat->new('9.998') } ],
 ) }
-sub build { my ( $levels, $l ) = @_; my $L = $levels->[$l]; my $src = _relation( $L->{table}, %COLS );
-    my $d = _domain_doc( "L$l", $src, { operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) }, fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } qw(title amount cap n d due ratio) },
-        ( $l < $#$levels ? ( relationships => { kids => { writable => $T, cardinality => 'many', ownership => 'owned', allowed_ops => [qw(insert update delete)], child_key => 'parent_id', max_items => 4, %{ $L->{flags} }, domain => build( $levels, $l + 1 ) } } ) : () ) } );
-    if ( @{ $L->{rules} } || $L->{empty_rules} ) { my $r = $d->{rules} = { schema => 'selecto.data_rules.v1', normalizers => {}, definitions => {}, bindings => {} };
-        for my $x ( @{ $L->{rules} } ) { my ( $name, $path, $test, $cond ) = @{ $x->{t} }; $r->{definitions}{$name} = { version => 1, test => $test }; $r->{bindings}{$name} = { subject => { scope => $x->{stage}, path => $path }, rule => { id => $name, version => 1 }, ( $cond ? ( condition => $cond ) : () ), ( $x->{ops} ? ( operations => $x->{ops} ) : () ) } } }
-    return $d }
+sub _level_relation {
+    my ( $L, $l, $has_child ) = @_;
+    my %writable = map { ( $_ => 1 ) } qw(title amount cap n d due ratio);
+    my %columns;
+    for my $col ( sort keys %COLS ) {
+        my %c = ( type => $COLS{$col} );
+        $c{write} = [ 'insert', 'update' ] if $writable{$col};
+        $columns{$col} = \%c;
+    }
+    my $rel = {
+        source_table => $L->{table},
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [ sort keys %COLS ],
+        columns      => \%columns,
+    };
+    if ($has_child) {
+        $rel->{associations} = {
+            kids => {
+                to          => 'l' . ( $l + 1 ),
+                on          => { id => 'parent_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $T,
+                write       => [qw(insert update delete)],
+                max_items   => 4,
+                %{ $L->{flags} },
+            },
+        };
+    }
+    if ( @{ $L->{rules} } || $L->{empty_rules} ) {
+        my $r = $rel->{rules} = { schema => 'selecto.data_rules.v1', normalizers => {}, definitions => {}, bindings => {} };
+        for my $x ( @{ $L->{rules} } ) {
+            my ( $name, $path, $test, $cond ) = @{ $x->{t} };
+            $r->{definitions}{$name} = { version => 1, test => $test };
+            $r->{bindings}{$name} = {
+                subject => { scope => $x->{stage}, path => $path },
+                rule    => { id => $name, version => 1 },
+                ( $cond ? ( condition => $cond ) : () ),
+                ( $x->{ops} ? ( operations => $x->{ops} ) : () ),
+            };
+        }
+    }
+    return $rel;
+}
+
+sub build {
+    my ($levels) = @_;
+    my %schemas;
+    for my $l ( 1 .. $#$levels ) {
+        $schemas{"l$l"} = _level_relation( $levels->[$l], $l, $l < $#$levels );
+    }
+    return {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'L0',
+        source         => _level_relation( $levels->[0], 0, @$levels > 1 ),
+        ( keys %schemas ? ( schemas => \%schemas ) : () ),
+        writes => { insert => {}, update => {}, delete => {} },
+    };
+}
 sub run {
     my ( $class, %args ) = @_;
     my ( $kind, $dbh, $adapter, $trials, $seed ) = @args{qw(kind dbh adapter trials seed)};

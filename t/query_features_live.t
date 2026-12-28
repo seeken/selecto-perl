@@ -109,23 +109,67 @@ sub load {
 my %line = ( id => 'integer', order_id => 'integer', sku => 'string', price => 'decimal', qty => 'integer' );
 my %domain = (
     orders => Selecto::Domain->new(
-        name => 'orders', table => 'qf_orders', primary_key => 'id',
-        fields => { id => 'integer', code => 'string', status => 'string', total => 'decimal',
+    name => 'orders',
+    rows => 'shared',
+    table => 'qf_orders',
+    primary_key => 'id',
+    fields => { id => 'integer', code => 'string', status => 'string', total => 'decimal',
             placed => 'utc_datetime', local_at => 'naive_datetime', day => 'date' },
-        associations => { lines => { table => 'qf_lines', fields => \%line, owner_key => 'id',
-            related_key => 'order_id', cardinality => 'many', target_primary_key => 'id' } },
-    ),
-    archive => Selecto::Domain->new( name => 'archive', table => 'qf_archive',
-        fields => { ref => 'integer', label => 'string', amount => 'decimal', placed => 'utc_datetime' } ),
-    lines => Selecto::Domain->new( name => 'lines', table => 'qf_lines', primary_key => 'id', fields => \%line ),
+    associations => {
+        lines => {
+            table => 'qf_lines',
+            fields => \%line,
+            owner_key => 'id',
+            related_key => 'order_id',
+            cardinality => 'many',
+            rows => 'shared',
+        },
+    },
+),
+    archive => Selecto::Domain->new(
+    name => 'archive',
+    rows => 'shared',
+    table => 'qf_archive',
+    fields => { ref => 'integer', label => 'string', amount => 'decimal', placed => 'utc_datetime' },
+),
+    lines => Selecto::Domain->new(
+    name => 'lines',
+    rows => 'shared',
+    table => 'qf_lines',
+    primary_key => 'id',
+    fields => \%line,
+),
 
     # Its sku is a number; the sku of its line is text.
-    codes => Selecto::Domain->new( name => 'codes', table => 'qf_codes', primary_key => 'id',
-        fields => { id => 'integer', line_id => 'integer', sku => 'integer' },
-        associations => { line => { table => 'qf_lines', fields => \%line, owner_key => 'line_id',
-            related_key => 'id', cardinality => 'one', target_primary_key => 'id' } } ),
-    docs  => Selecto::Domain->new( name => 'docs',  table => 'qf_docs',  fields => { id => 'integer', doc => 'json' } ),
-    empty => Selecto::Domain->new( name => 'empty', table => 'qf_empty', fields => { n => 'decimal' } ),
+    codes => Selecto::Domain->new(
+    name => 'codes',
+    rows => 'shared',
+    table => 'qf_codes',
+    primary_key => 'id',
+    fields => { id => 'integer', line_id => 'integer', sku => 'integer' },
+    associations => {
+        line => {
+            table => 'qf_lines',
+            fields => \%line,
+            owner_key => 'line_id',
+            related_key => 'id',
+            cardinality => 'one',
+            rows => 'shared',
+        },
+    },
+),
+    docs  => Selecto::Domain->new(
+    name => 'docs',
+    rows => 'shared',
+    table => 'qf_docs',
+    fields => { id => 'integer', doc => 'json' },
+),
+    empty => Selecto::Domain->new(
+    name => 'empty',
+    rows => 'shared',
+    table => 'qf_empty',
+    fields => { n => 'decimal' },
+),
 );
 
 # Values as one portable text: exact numbers without trailing zeros, doubles to
@@ -149,8 +193,12 @@ sub zones {
     my %at = ( 1 => '2026-11-01 07:30:00', 2 => '2026-11-01 08:30:00', 3 => '2026-11-02 06:59:59', 4 => '2026-11-02 07:00:00' );
     $dbh->do("INSERT INTO qf_zones VALUES ($_, '$at{$_}+00', CAST(EXTRACT(EPOCH FROM TIMESTAMPTZ '$at{$_}+00') AS BIGINT))")
       for sort keys %at;
-    my $zones = Selecto::Domain->new( name => 'zones', table => 'qf_zones',
-        fields => { id => 'integer', moment => 'utc_datetime', epoch => 'epoch_datetime' } );
+    my $zones = Selecto::Domain->new(
+    name => 'zones',
+    rows => 'shared',
+    table => 'qf_zones',
+    fields => { id => 'integer', moment => 'utc_datetime', epoch => 'epoch_datetime' },
+);
     my $engine = Selecto::Engine->new( domain => $zones, adapter => $adapter );
     my $starts = sub {
         my ( $value, $query ) = @_;

@@ -119,12 +119,40 @@ $dbh->do('INSERT INTO assets VALUES (?,?,?,?,?,?,?)', undef, @$_) for
     [3, $json->encode($documents[2]), undef, undef, '', undef, undef],
     [4, undef, '["b"]', 20, 'Apple', '2024-04-01 00:00:00', 1711929600],
     [5, '{invalid', '["c"]', 3, undef, '2024-12-30 00:00:00', 1735516800];
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Assets', source => {
-    source_table => 'assets', primary_key => 'id', fields => [qw(id metadata tags score name at ep)],
-    columns => {id => {type => 'integer'}, metadata => {type => 'jsonb'}, tags => {type => 'array', items => 'string'},
-        score => {type => 'integer'}, name => {type => 'string'}, at => {type => 'utc_datetime'}, ep => {type => 'epoch_datetime'}},
-    associations => {},
-}, schemas => {}, joins => {}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Assets',
+    source => {
+        source_table => 'assets',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id metadata tags score name at ep)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            metadata => {
+                type => 'json',
+            },
+            tags => {
+                type => 'array',
+                items => 'string',
+            },
+            score => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            at => {
+                type => 'utc_datetime',
+            },
+            ep => {
+                type => 'epoch_datetime',
+            },
+        },
+    },
+});
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 sub ids {
     my ($expression) = @_;
@@ -164,9 +192,30 @@ subtest 'JSON retains structure, missing values and scalar types' => sub {
         ->select('id','tag.value','tag.position')->order_by('id')->order_by('tag.position');
     is_deeply($engine->all($arrays)->{rows}, [[1,'a',1],[1,'b',2],[2,undef,undef],[3,undef,undef],[4,'b',1],[5,'c',1]],
         'array rowsets provide one-based ordinality and preserve left roots');
-    my $typed_domain = Selecto::Domain->parse({schema_version=>1,name=>'Typed arrays',source=>{
-        source_table=>'typed_arrays',primary_key=>'id',fields=>[qw(id numbers flags)],
-        columns=>{id=>{type=>'integer'},numbers=>{type=>'array',items=>'integer'},flags=>{type=>'array',items=>'boolean'}},associations=>{}},schemas=>{},joins=>{}});
+    my $typed_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Typed_arrays',
+        label => 'Typed arrays',
+        source => {
+            source_table => 'typed_arrays',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id numbers flags)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                numbers => {
+                    type => 'array',
+                    items => 'integer',
+                },
+                flags => {
+                    type => 'array',
+                    items => 'boolean',
+                },
+            },
+        },
+    });
     $dbh->do('CREATE TABLE typed_arrays(id INTEGER PRIMARY KEY,numbers TEXT,flags TEXT)');
     $dbh->do(q{INSERT INTO typed_arrays VALUES(1,'[1.0,9223372036854775807]','[true,false]')});
     my $typed_engine = Selecto::Engine->new(domain=>$typed_domain,adapter=>$adapter);
@@ -211,19 +260,34 @@ subtest 'typed values, calendar expressions and buckets execute' => sub {
 
 subtest 'native FTS5 executes predicates and ranking' => sub {
     plan skip_all => 'connected SQLite lacks FTS5' unless $adapter->supports('text_search');
-    $dbh->do('CREATE VIRTUAL TABLE search USING fts5(title, body)');
-    $dbh->do('INSERT INTO search(rowid,title,body) VALUES (?,?,?)',undef,@$_) for
+    $dbh->do('CREATE TABLE search_items(id INTEGER PRIMARY KEY, title TEXT, body TEXT)');
+    $dbh->do(q{CREATE VIRTUAL TABLE search USING fts5(title, body, content='search_items', content_rowid='id')});
+    $dbh->do('INSERT INTO search_items(id,title,body) VALUES (?,?,?)',undef,@$_) for
         [1,'Urgent order','red lamp'],[2,'Normal order','blue lamp'],[3,'Urgent lamp','order'];
-    my $fts_domain = Selecto::Domain->new(name=>'Search',table=>'search',primary_key=>'rowid',
-        fields=>{rowid=>'integer',title=>'fts5',body=>'fts5'});
+    $dbh->do(q{INSERT INTO search(search) VALUES('rebuild')});
+    my $fts_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Search',
+        source => {
+            source_table => 'search_items',
+            rows => 'shared',
+            primary_key => 'id',
+            fts5_index => { table => 'search', key => 'id' },
+            columns => {
+                id => { type => 'integer' },
+                title => { type => 'string' },
+                body => { type => 'string' },
+            },
+        },
+    });
     my $fts = Selecto::Engine->new(domain=>$fts_domain,adapter=>$adapter);
     my $predicate = $x->text_search(['title'],'urgent order',mode=>'plain');
-    my $query = $fts->query->select('rowid',$x->text_rank(['title'],'urgent order',mode=>'plain')->as('rank'))->where($predicate);
+    my $query = $fts->query->select('id',$x->text_rank(['title'],'urgent order',mode=>'plain')->as('rank'))->where($predicate);
     my $rows = $fts->all($query)->{rows};
     is(scalar(@$rows),1,'plain FTS terms are conjunctive on the governed column');
     is($rows->[0][0],1,'FTS predicate selects the matching row');
     ok($rows->[0][1] < 0,'BM25 rank comes from the matched FTS cursor');
-    is_deeply($fts->all($fts->query->select('rowid')->where($x->text_search(['title','body'],'red lamp',mode=>'phrase')))->{rows},
+    is_deeply($fts->all($fts->query->select('id')->where($x->text_search(['title','body'],'red lamp',mode=>'phrase')))->{rows},
         [[1]],'phrase search may target an allowlisted FTS column set');
     is(error_code(sub {$engine->compile($engine->query->select('id')->where($x->text_search(['name'],'Oak')))}),
         'unsupported_feature','ordinary text fields cannot masquerade as FTS indexes');
@@ -251,11 +315,39 @@ subtest 'bounded child collections execute with tenant guards and complete-resul
     $dbh->do('CREATE TABLE children(id INTEGER PRIMARY KEY, parent_id INTEGER, tenant INTEGER, label TEXT, active BOOLEAN)');
     $dbh->do('INSERT INTO parents VALUES (1,10),(2,10),(3,20)');
     $dbh->do(q{INSERT INTO children VALUES (3,1,10,'third',1),(1,1,10,'first',0),(2,1,20,'foreign',1),(4,3,20,'hidden',1)});
-    my $parents = Selecto::Domain->new(name=>'Parents',table=>'parents',primary_key=>'id',fields=>{id=>'integer',tenant=>'integer'},
-        associations=>{children=>{table=>'children',fields=>{id=>'integer',parent_id=>'integer',tenant=>'integer',label=>'string',active=>'boolean'},
-            owner_key=>'id',related_key=>'parent_id',cardinality=>'many',target_primary_key=>'id',
-            source_scope_key=>'tenant',target_scope_key=>'tenant'}})->with_required_predicate($x->eq('tenant',10));
-    my $parent_engine = Selecto::Engine->new(domain=>$parents,adapter=>$adapter);
+    my $parents = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Parents',
+        source => {
+            source_table => 'parents',
+            rows => { tenant => 'tenant' },
+            primary_key => 'id',
+            columns => {
+                id => { type => 'integer' },
+                tenant => { type => 'integer' },
+            },
+            associations => {
+                children => {
+                    to => {
+                        source_table => 'children',
+                        rows => { tenant => 'tenant' },
+                        primary_key => 'id',
+                        columns => {
+                            id => { type => 'integer' },
+                            parent_id => { type => 'integer' },
+                            tenant => { type => 'integer' },
+                            label => { type => 'string' },
+                            active => { type => 'boolean' },
+                        },
+                    },
+                    on => { id => 'parent_id' },
+                    cardinality => 'many',
+                    join => 'left',
+                },
+            },
+        },
+    });
+    my $parent_engine = Selecto::Engine->new(domain=>$parents,adapter=>$adapter,scope=>{tenant=>10});
     my $query = $parent_engine->query->select('id',$x->related_collection('children',['label','active'])->as('children'))->order_by('id');
     my $limits = Selecto::Limits->new(max_collection_rows=>2,max_total_collection_rows=>3);
     my $rows = Selecto::BoundedQuery->all($parent_engine,$query,limits=>$limits)->{rows};
@@ -283,25 +375,115 @@ subtest 'bounded child collections execute with tenant guards and complete-resul
         'related_collection_limit_exceeded','API child overflow refuses the complete response');
     $dbh->do('CREATE TABLE parent_children(parent_id INTEGER, child_id INTEGER, tenant INTEGER, enabled INTEGER)');
     $dbh->do('INSERT INTO parent_children VALUES (1,3,10,1),(1,2,10,1),(1,2,20,1),(1,1,10,1),(1,5,10,0)');
-    my $through_domain = Selecto::Domain->new(name=>'Through parents',table=>'parents',primary_key=>'id',tenant_field=>'tenant',fields=>{id=>'integer',tenant=>'integer'},
-        associations=>{tags=>{table=>'children',fields=>{id=>'integer',tenant=>'integer',label=>'string',active=>'boolean'},
-            owner_key=>'id',related_key=>'id',cardinality=>'many',target_primary_key=>'id',where=>{active=>1},
-            through=>{table=>'parent_children',owner_key=>'parent_id',related_key=>'child_id',
-                source_scope_key=>'tenant',through_scope_key=>'tenant',target_scope_key=>'tenant',where=>{enabled=>1}}}})
-        ->with_required_predicate($x->eq('tenant',10));
-    my $through_engine = Selecto::Engine->new(domain=>$through_domain,adapter=>$adapter);
+    my $through_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Through_parents',
+        label => 'Through parents',
+        source => {
+            source_table => 'parents',
+            rows => { tenant => 'tenant' },
+            primary_key => 'id',
+            columns => {
+                id => { type => 'integer' },
+                tenant => { type => 'integer' },
+            },
+            associations => {
+                tags => {
+                    to => 'tags',
+                    cardinality => 'many',
+                    join => 'left',
+                    where => [['eq', 'active', JSON::PP::true]],
+                    through => {
+                        schema => 'parent_children',
+                        from => { id => 'parent_id' },
+                        to => { child_id => 'id' },
+                        where => [['eq', 'enabled', 1]],
+                    },
+                },
+            },
+        },
+        schemas => {
+            tags => {
+                source_table => 'children',
+                rows => { tenant => 'tenant' },
+                primary_key => 'id',
+                columns => {
+                    id => { type => 'integer' },
+                    tenant => { type => 'integer' },
+                    label => { type => 'string' },
+                    active => { type => 'boolean' },
+                },
+            },
+            parent_children => {
+                source_table => 'parent_children',
+                rows => { tenant => 'tenant' },
+                primary_key => ['parent_id', 'child_id'],
+                columns => {
+                    parent_id => { type => 'integer' },
+                    child_id => { type => 'integer' },
+                    tenant => { type => 'integer' },
+                    enabled => { type => 'integer' },
+                },
+            },
+        },
+    });
+    my $through_engine = Selecto::Engine->new(domain=>$through_domain,adapter=>$adapter,scope=>{tenant=>10});
     my $through_query = $through_engine->query->select('id',$x->related_collection('tags',['label'])->as('tags'))->order_by('id');
     is_deeply(Selecto::BoundedQuery->all($through_engine,$through_query,limits=>$limits)->{rows},
         [[1,[{label=>'third'}]],[2,[]]], 'bounded through collections retain bridge/target policies and all tenant guards');
     $dbh->do('CREATE TABLE child_details(id INTEGER PRIMARY KEY, child_id INTEGER, tenant INTEGER, body TEXT)');
     $dbh->do(q{INSERT INTO child_details VALUES (1,3,10,'inner'),(2,3,20,'foreign')});
-    my $nested_domain = Selecto::Domain->new(name=>'Nested parents',table=>'parents',fields=>{id=>'integer',tenant=>'integer'},
-        associations=>{children=>{table=>'children',fields=>{id=>'integer',parent_id=>'integer',tenant=>'integer',label=>'string'},
-            owner_key=>'id',related_key=>'parent_id',cardinality=>'many',target_primary_key=>'id',
-            source_scope_key=>'tenant',target_scope_key=>'tenant',associations=>{
-                details=>{table=>'child_details',fields=>{id=>'integer',child_id=>'integer',tenant=>'integer',body=>'string'},
-                    owner_key=>'id',related_key=>'child_id',cardinality=>'many',target_primary_key=>'id',
-                    source_scope_key=>'tenant',target_scope_key=>'tenant'}}}});
+    my $nested_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Nested_parents',
+        label => 'Nested parents',
+        tenants => 'all',
+        source => {
+            source_table => 'parents',
+            rows => { tenant => 'tenant' },
+            primary_key => 'id',
+            columns => {
+                id => { type => 'integer' },
+                tenant => { type => 'integer' },
+            },
+            associations => {
+                children => {
+                    to => {
+                        source_table => 'children',
+                        rows => { tenant => 'tenant' },
+                        primary_key => 'id',
+                        columns => {
+                            id => { type => 'integer' },
+                            parent_id => { type => 'integer' },
+                            tenant => { type => 'integer' },
+                            label => { type => 'string' },
+                        },
+                        associations => {
+                            details => {
+                                to => {
+                                    source_table => 'child_details',
+                                    rows => { tenant => 'tenant' },
+                                    primary_key => 'id',
+                                    columns => {
+                                        id => { type => 'integer' },
+                                        child_id => { type => 'integer' },
+                                        tenant => { type => 'integer' },
+                                        body => { type => 'string' },
+                                    },
+                                },
+                                on => { id => 'child_id' },
+                                cardinality => 'many',
+                                join => 'left',
+                            },
+                        },
+                    },
+                    on => { id => 'parent_id' },
+                    cardinality => 'many',
+                    join => 'left',
+                },
+            },
+        },
+    });
     my $nested_engine = Selecto::Engine->new(domain=>$nested_domain,adapter=>$adapter);
     my $nested = $nested_engine->all($nested_engine->query->select($x->related_collection('children',[
         'label',{key=>'details',expression=>$x->related_collection('children.details',['body'])}],filters=>[['id',3]])->as('children'))

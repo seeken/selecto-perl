@@ -33,10 +33,22 @@ SKIP: {
     $dbh->do('CREATE TABLE flags (id INTEGER PRIMARY KEY, active INTEGER)');
     $dbh->do('INSERT INTO flags VALUES (1, 1), (2, 0), (3, 1)');
     my $domain = Selecto::Domain->parse({
-        schema_version => 1, name => 'Flags',
-        source => {source_table => 'flags', primary_key => 'id', fields => [qw(active id)],
-            columns => {id => {type => 'integer'}, active => {type => 'boolean'}}, associations => {}},
-        schemas => {}, joins => {},
+        schema_version => 3,
+        name => 'Flags',
+        source => {
+            source_table => 'flags',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(active id)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                active => {
+                    type => 'boolean',
+                },
+            },
+        },
     });
     my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
     my $query = $engine->query->select('id')->order_by('id')

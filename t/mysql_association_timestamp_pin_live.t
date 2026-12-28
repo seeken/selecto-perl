@@ -34,9 +34,15 @@ plan skip_all => 'no MySQL or MariaDB test database' unless @backends;
 my $json = JSON::PP->new->canonical;
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => ref($columns{$_}) ? $columns{$_} : {type => $columns{$_}}) } keys %columns},
-        associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map { ($_ => ref($columns{$_}) ? $columns{$_} : {type => $columns{$_}}) } keys %columns,
+        },
+    };
 }
 sub outcome {
     my ($code) = @_;
@@ -77,10 +83,15 @@ for my $backend (@backends) {
             tb => {queryable => 'acc', owner_key => 'id', related_key => 'id', cardinality => 'many',
                 through => {table => 'selecto_atp_bridge', owner_key => 'item_id', related_key => 'acc_id', where => {bat => $pin}}},
         };
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'TimestampPins', source => $source,
-            schemas => {acc => relation('selecto_atp_acc', id => 'integer', item_id => 'integer', at => 'naive_datetime',
-                label => 'string')},
-            joins => {map { ($_ => {type => 'left'}) } qw(a c tb)}});
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'TimestampPins',
+            source => $source,
+            schemas => {
+                acc => relation('selecto_atp_acc', id => 'integer', item_id => 'integer', at => 'naive_datetime',
+                label => 'string'),
+            },
+        });
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain);
         my $q = $engine->query;
         my @cases = (

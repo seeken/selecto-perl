@@ -23,9 +23,29 @@ $db->do(q{CREATE VIRTUAL TABLE main.items_search USING fts5(title, content='item
 $db->do(q{INSERT INTO main.items_search(items_search) VALUES('rebuild')});
 $db->do(q{INSERT INTO main.docs VALUES('Oak')});
 $db->do(q{INSERT INTO tenant_a.docs VALUES('Elm tenant')});
-my $raw = {name => 'Items', source => {source_table => 'items', primary_key => 'id',
-    fields => [qw(id title tenant)], columns => {id=>{type=>'integer'},title=>{type=>'string'},tenant=>{type=>'integer'}},
-    associations => {}, fts5_index => {table=>'items_search',key=>'id'}}, schemas=>{},joins=>{}, required_filters=>[['tenant',10]]};
+my $raw = {
+    schema_version => 3,
+    name => 'Items',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id title tenant)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            title => {
+                type => 'string',
+            },
+            tenant => {
+                type => 'integer',
+            },
+        },
+        fts5_index => {table=>'items_search',key=>'id'},
+    },
+    required_filters => [['eq','tenant',10]],
+};
 my $base = Selecto::Engine->new(domain=>Selecto::Domain->parse($raw), adapter=>$adapter);
 my $q = $base->query->select('id','title')->order_by('id');
 my $search = Selecto::Expression->text_search(['title'],'Oak');
@@ -42,7 +62,20 @@ my $fresh = Selecto->adapter(sqlite=>dbh=>$db);
 my $target = Selecto::Engine->new(domain=>Selecto::Domain->parse($raw),adapter=>$fresh)
     ->with_tenant({prefix=>'tenant_a'});
 my $target_q = $target->query->select('id','title')->order_by('id');
-my $legacy = Selecto::Engine->new(domain=>Selecto::Domain->new(name=>'Docs',table=>'docs',fields=>{title=>'fts5'}),adapter=>$fresh);
+my $legacy = Selecto::Engine->new(domain=>Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Docs',
+    source => {
+        source_table => 'docs',
+        rows => 'shared',
+        primary_key => 'rowid',
+        fts5_index => { table => 'docs', key => 'rowid' },
+        columns => {
+            rowid => { type => 'integer' },
+            title => { type => 'string' },
+        },
+    },
+}),adapter=>$fresh);
 my $legacy_target = $legacy->with_tenant({prefix=>'tenant_a'});
 is_deeply($legacy_target->all($legacy_target->query->select('title'))->{rows}, [['Elm tenant']],
     'ordinary prefixed reads also preserve the attached virtual relation');

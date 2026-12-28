@@ -1,0 +1,451 @@
+package Selecto::Domain::V3::Derived;
+
+use 5.034;
+use strict;
+use warnings;
+use Scalar::Util        qw(blessed);
+use Selecto::Error      ();
+use Selecto::Expression ();
+
+# Compiles Domain v3 derived tables (`query`, `entries`, and recursive `repeat`)
+# referenced via associations into CTEs prepended to the query's WITH clause.
+# `values` derived tables continue to be compiled by SQL::_append_values_ctes.
+#
+# Invariant: every derived table applies the scopes and required_filters of its
+# `from` table INSIDE the derived table, before grouping, limiting, or repeating.
+
+sub append_derived_ctes {
+    my ( $class, $sql_compiler, $with_sql, $params, $domain, $paths ) = @_;
+    my $tables = $domain->{v3_tables} // {};
+
+    my ( @ordered, %seen, %visiting );
+    my $visit;
+    $visit = sub {
+        my ($sname) = @_;
+        return if $seen{$sname};
+        my $tbl = $tables->{$sname} or return;
+        return unless $tbl->{is_derived};
+        return if $tbl->{derived}{kind} eq 'values';    # handled by _append_values_ctes
+        Selecto::Error->throw( 'invalid_domain', "derived table cycle at $sname" )
+          if $visiting{$sname};
+        $visiting{$sname} = 1;
+        my $from_sn = $tbl->{derived}{from_schema} // '';
+        $visit->($from_sn) if length($from_sn) && $tables->{$from_sn} && $tables->{$from_sn}{is_derived};
+        delete $visiting{$sname};
+        $seen{$sname} = 1;
+        push @ordered, $tbl;
+    };
+
+    for my $path (@$paths) {
+        my $assoc = $domain->resolve_association($path)->{association};
+        next unless defined $assoc->derived;
+        $visit->( $assoc->queryable );
+    }
+
+    return $with_sql unless @ordered;
+
+    Selecto::Error->throw( 'unsupported_feature', 'adapter does not support derived tables (CTE)' )
+      unless $sql_compiler->supports('cte');
+
+    my $needs_recursive = 0;
+    my @entries;
+    for my $tbl (@ordered) {
+        my $d = $tbl->{derived};
+        if ( $d->{kind} eq 'query' ) {
+            my ( $cte_sql, $rec ) = _compile_query_derived( $sql_compiler, $domain, $tbl, $params );
+            $needs_recursive = 1 if $rec;
+            push @entries, $cte_sql;
+        }
+        elsif ( $d->{kind} eq 'entries' ) {
+            push @entries, _compile_entries_derived( $sql_compiler, $domain, $tbl, $params );
+        }
+    }
+
+    return $with_sql unless @entries;
+    my $prefix = $needs_recursive ? 'WITH RECURSIVE ' : 'WITH ';
+    if ( length $with_sql ) {
+        $with_sql =~ s/\s+\z//;
+        if ( $needs_recursive && $with_sql !~ /\AWITH\s+RECURSIVE\b/i ) {
+            $with_sql =~ s/\AWITH\s+/WITH RECURSIVE /i;
+        }
+        return $with_sql . ', ' . join( ', ', @entries ) . ' ';
+    }
+    return $prefix . join( ', ', @entries ) . ' ';
+}
+
+sub _from_sql {
+    my ( $sql_compiler, $domain, $from_tbl ) = @_;
+    return $sql_compiler->_sql_name( $from_tbl->{schema_name} )
+      if $from_tbl->{is_derived};
+    return $sql_compiler->_physical_source_sql( $from_tbl->{source_table} );
+}
+
+# Build scope & root required_filters WHERE terms for the `from` table inside a derived table.
+sub _base_where_terms {
+    my ( $sql_compiler, $domain, $from_tbl, $alias, $params ) = @_;
+    my @where;
+
+    my $scopes        = $from_tbl->{scopes} // {};
+    my $engine_scopes = $sql_compiler->{_selecto_scopes} // {};
+    my %engine_tenant = $sql_compiler->_engine_tenant;
+    if ( !$domain->all_tenants ) {
+        if ( defined $scopes->{tenant} ) {
+            my $tval = exists( $engine_scopes->{tenant} )
+              ? $engine_scopes->{tenant}
+              : $engine_tenant{tenant};
+            if ( defined $tval ) {
+                push @$params, $tval;
+                push @where,
+                    $sql_compiler->_qualified( $alias, $scopes->{tenant} )
+                  . ' = '
+                  . $sql_compiler->placeholder( scalar @$params );
+            }
+        }
+        for my $sname ( sort keys %$scopes ) {
+            next if $sname eq 'tenant';
+            next unless exists $engine_scopes->{$sname};
+            push @$params, $engine_scopes->{$sname};
+            push @where,
+                $sql_compiler->_qualified( $alias, $scopes->{$sname} )
+              . ' = '
+              . $sql_compiler->placeholder( scalar @$params );
+        }
+    }
+
+    # If `from` is `source`, apply source's root required_filters inside!
+    if ( $from_tbl->{schema_name} eq 'source' && defined $domain->required_predicate ) {
+        my $pred = $domain->required_predicate;
+        local $sql_compiler->{_v3_local_alias} = $alias;
+        local $sql_compiler->{_root_alias}     = $alias;
+        push @where, '(' . $sql_compiler->_compile_expression( $domain, $pred, $params ) . ')';
+    }
+
+    return @where;
+}
+
+sub _compile_select_item {
+    my ( $sql_compiler, $domain, $item, $alias, $params, $prev_alias ) = @_;
+    if ( !ref($item) ) {
+        return ( $item, $sql_compiler->_qualified( $alias, $item ) . ' AS ' . $sql_compiler->_sql_name($item) );
+    }
+    if ( exists $item->{aggregate} ) {
+        my $agg = $item->{aggregate};
+        my $as  = $item->{as};
+        my $col = $item->{field};
+        my $expr;
+        if ( $agg eq 'count' ) {
+            $expr = defined($col) ? 'COUNT(' . $sql_compiler->_qualified( $alias, $col ) . ')' : 'COUNT(*)';
+        }
+        elsif ( $agg eq 'count_distinct' ) {
+            $expr = 'COUNT(DISTINCT ' . $sql_compiler->_qualified( $alias, $col ) . ')';
+        }
+        else {
+            $expr = uc($agg) . '(' . $sql_compiler->_qualified( $alias, $col ) . ')';
+        }
+        return ( $as, "$expr AS " . $sql_compiler->_sql_name($as) );
+    }
+    if ( exists $item->{value} ) {
+        my $as   = $item->{as};
+        my $expr = _compile_value_node( $sql_compiler, $domain, $item->{value}, $alias, $params, $prev_alias );
+        return ( $as, "$expr AS " . $sql_compiler->_sql_name($as) );
+    }
+    Selecto::Error->throw( 'invalid_domain', 'invalid derived table select item' );
+}
+
+sub _compile_value_node {
+    my ( $sql_compiler, $domain, $node, $alias, $params, $prev_alias ) = @_;
+    if ( !ref($node) ) {
+        return $sql_compiler->_qualified( $alias, $node );
+    }
+    Selecto::Error->throw( 'invalid_domain', 'invalid derived table expression' )
+      unless ref($node) eq 'ARRAY' && @$node;
+    my ( $op, @args ) = @$node;
+
+    if ( $op eq 'field' ) {
+        return $sql_compiler->_qualified( $alias, $args[0] );
+    }
+    if ( $op eq 'previous' ) {
+        Selecto::Error->throw( 'invalid_domain', 'previous is only valid inside repeat.select' )
+          unless defined $prev_alias;
+        return $sql_compiler->_qualified( $prev_alias, $args[0] );
+    }
+    if ( $op eq 'literal' ) {
+        return 'NULL' unless defined $args[0];
+        push @$params, $args[0];
+        my $ph = $sql_compiler->placeholder( scalar @$params );
+        my $t  = defined( $args[1] ) && !ref( $args[1] ) ? lc( $args[1] ) : undef;
+        if ( !$t && $sql_compiler->name eq 'postgresql' && !ref( $args[0] ) ) {
+            require B;
+            my $flags = B::svref_2object( \$args[0] )->FLAGS;
+            if ( !( $flags & B::SVf_POK() ) ) {
+                $t = ( $flags & B::SVf_IOK() ) ? 'integer'
+                  : ( $flags & B::SVf_NOK() )  ? 'float'
+                  :                              undef;
+            }
+        }
+        if ( defined $t ) {
+            my $sql_t =
+                $t eq 'integer' ? 'INTEGER'
+              : $t eq 'bigint'  ? 'BIGINT'
+              : $t eq 'decimal' ? 'DECIMAL'
+              : $t eq 'float'   ? 'DOUBLE PRECISION'
+              : $t eq 'boolean' ? 'BOOLEAN'
+              : $t eq 'date'    ? 'DATE'
+              :                   'TEXT';
+            return "CAST($ph AS $sql_t)";
+        }
+        return $ph;
+    }
+    if ( $op eq 'context' ) {
+        my $ctx = $sql_compiler->{_selecto_context} // {};
+        Selecto::Error->throw( 'missing_context', "missing context value $args[0]", { name => $args[0] } )
+          unless exists $ctx->{ $args[0] };
+        push @$params, $ctx->{ $args[0] };
+        return $sql_compiler->placeholder( scalar @$params );
+    }
+    if ( $op eq 'now' ) {
+        my $ts = $sql_compiler->_server_timestamp;
+        push @$params, $ts;
+        return $sql_compiler->placeholder( scalar @$params );
+    }
+    if ( $op =~ /\A(?:lower|upper)\z/ ) {
+        return uc($op) . '(' . _compile_value_node( $sql_compiler, $domain, $args[0], $alias, $params, $prev_alias ) . ')';
+    }
+    if ( $op eq 'coalesce' ) {
+        return 'COALESCE(' . join( ', ', map { _compile_value_node( $sql_compiler, $domain, $_, $alias, $params, $prev_alias ) } @args ) . ')';
+    }
+    if ( $op eq 'concat' ) {
+        my @parts = map { _compile_value_node( $sql_compiler, $domain, $_, $alias, $params, $prev_alias ) } @args;
+        return $sql_compiler->name eq 'sqlite'
+          ? '(' . join( ' || ', @parts ) . ')'
+          : 'CONCAT(' . join( ', ', @parts ) . ')';
+    }
+    if ( $op eq 'add' || $op eq 'subtract' || $op eq 'multiply' || $op eq 'divide' ) {
+        my %sym = ( add => '+', subtract => '-', multiply => '*', divide => '/' );
+        my @parts = map { _compile_value_node( $sql_compiler, $domain, $_, $alias, $params, $prev_alias ) } @args;
+        return '(' . join( " $sym{$op} ", @parts ) . ')';
+    }
+    if ( $op eq 'cast' ) {
+        my $inner = _compile_value_node( $sql_compiler, $domain, $args[0], $alias, $params, $prev_alias );
+        my $t     = lc( $args[1] // 'string' );
+        my $sql_t =
+            $t eq 'integer' || $t eq 'bigint' ? 'BIGINT'
+          : $t eq 'decimal'                   ? 'DECIMAL'
+          : $t eq 'float'                     ? 'DOUBLE PRECISION'
+          : $t eq 'boolean'                   ? 'BOOLEAN'
+          : $t eq 'date'                      ? 'DATE'
+          :                                     'TEXT';
+        return "CAST($inner AS $sql_t)";
+    }
+    if ( $op eq 'case' ) {
+        my @branches;
+        my $else_sql;
+        for my $b (@args) {
+            if ( ref($b) eq 'ARRAY' && @$b == 2 && !ref( $b->[0] ) && $b->[0] eq 'else' ) {
+                $else_sql = _compile_value_node( $sql_compiler, $domain, $b->[1], $alias, $params, $prev_alias );
+            }
+            elsif ( ref($b) eq 'ARRAY' && @$b == 2 ) {
+                local $sql_compiler->{_v3_local_alias} = $alias;
+                my $cond = $sql_compiler->_compile_expression(
+                    $domain, Selecto::Expression->from_filter_ast( $b->[0] ), $params
+                );
+                my $val = _compile_value_node( $sql_compiler, $domain, $b->[1], $alias, $params, $prev_alias );
+                push @branches, "WHEN $cond THEN $val";
+            }
+        }
+        return '(CASE ' . join( ' ', @branches ) . ( defined($else_sql) ? " ELSE $else_sql" : '' ) . ' END)';
+    }
+
+    Selecto::Error->throw( 'unsupported_feature', "unsupported derived expression operator $op" );
+}
+
+sub _compile_order_list {
+    my ( $sql_compiler, $orders, $alias ) = @_;
+    my @parts;
+    for my $o (@$orders) {
+        my ( $col, $dir ) = @$o;
+        my $col_sql = $sql_compiler->_qualified( $alias, $col );
+        my $dir_sql =
+            $dir eq 'asc'              ? 'ASC'
+          : $dir eq 'desc'             ? 'DESC'
+          : $dir eq 'asc_nulls_first'  ? 'ASC NULLS FIRST'
+          : $dir eq 'asc_nulls_last'   ? 'ASC NULLS LAST'
+          : $dir eq 'desc_nulls_first' ? 'DESC NULLS FIRST'
+          : $dir eq 'desc_nulls_last'  ? 'DESC NULLS LAST'
+          :                              'ASC';
+        push @parts, "$col_sql $dir_sql";
+    }
+    return join( ', ', @parts );
+}
+
+sub _compile_query_derived {
+    my ( $sql_compiler, $domain, $tbl, $params ) = @_;
+    my $q          = $tbl->{derived}{query};
+    my $sname      = $tbl->{schema_name};
+    my $from_sn    = $tbl->{derived}{from_schema};
+    my $from_tbl   = $domain->{v3_tables}{$from_sn};
+    my $base_alias = '__drv_base';
+
+    my ( @select_cols, @select_sql );
+    for my $item ( @{ $q->{select} // [] } ) {
+        my ( $cname, $csql ) = _compile_select_item( $sql_compiler, $domain, $item, $base_alias, $params );
+        push @select_cols, $cname;
+        push @select_sql,  $csql;
+    }
+
+    my @where = _base_where_terms( $sql_compiler, $domain, $from_tbl, $base_alias, $params );
+    if ( ref( $q->{where} ) eq 'ARRAY' ) {
+        local $sql_compiler->{_v3_local_alias} = $base_alias;
+        for my $w ( @{ $q->{where} } ) {
+            my $expr = Selecto::Expression->from_filter_ast($w);
+            push @where, '(' . $sql_compiler->_compile_expression( $domain, $expr, $params ) . ')';
+        }
+    }
+
+    # Recursive CTE (`repeat`)
+    if ( ref( $q->{repeat} ) eq 'HASH' ) {
+        Selecto::Error->throw( 'unsupported_feature', 'adapter does not support recursive CTEs' )
+          unless $sql_compiler->supports('recursive_cte');
+        my $rep        = $q->{repeat};
+        my $max_depth  = 0 + ( $rep->{max_depth} // 10 );
+        my $step_alias = '__drv_step';
+        my $prev_alias = '__drv_prev';
+        my $depth_col  = '__drv_depth';
+
+        my $seed_sql = 'SELECT '
+          . join( ', ', @select_sql, "1 AS $depth_col" )
+          . ' FROM ' . _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS ' . $sql_compiler->_sql_name($base_alias);
+        $seed_sql .= ' WHERE ' . join( ' AND ', @where ) if @where;
+
+        my @step_sel_sql;
+        for my $item ( @{ $rep->{select} // [] } ) {
+            my ( undef, $csql ) = _compile_select_item( $sql_compiler, $domain, $item, $step_alias, $params, $prev_alias );
+            push @step_sel_sql, $csql;
+        }
+        push @step_sel_sql, '(' . $sql_compiler->_qualified( $prev_alias, $depth_col ) . " + 1) AS $depth_col";
+
+        my @on_terms;
+        for my $pcol ( sort keys %{ $rep->{on} // {} } ) {
+            push @on_terms,
+                $sql_compiler->_qualified( $prev_alias, $pcol )
+              . ' = '
+              . $sql_compiler->_qualified( $step_alias, $rep->{on}{$pcol} );
+        }
+        for my $sc ( sort keys %{ $from_tbl->{scopes} // {} } ) {
+            my $col = $from_tbl->{scopes}{$sc};
+            push @on_terms,
+                $sql_compiler->_qualified( $prev_alias, $col )
+              . ' = '
+              . $sql_compiler->_qualified( $step_alias, $col )
+              if grep { $_ eq $col } @select_cols;
+        }
+
+        my @step_where = _base_where_terms( $sql_compiler, $domain, $from_tbl, $step_alias, $params );
+        push @step_where, $sql_compiler->_qualified( $prev_alias, $depth_col ) . " < $max_depth";
+        if ( ref( $rep->{where} ) eq 'ARRAY' ) {
+            local $sql_compiler->{_v3_local_alias} = $step_alias;
+            local $sql_compiler->{_v3_this_alias}  = $prev_alias;
+            for my $w ( @{ $rep->{where} } ) {
+                my $expr = Selecto::Expression->from_filter_ast($w);
+                push @step_where, '(' . $sql_compiler->_compile_expression( $domain, $expr, $params ) . ')';
+            }
+        }
+
+        my $rec_sql =
+            'SELECT ' . join( ', ', @step_sel_sql )
+          . ' FROM ' . $sql_compiler->_sql_name($sname) . ' AS ' . $sql_compiler->_sql_name($prev_alias)
+          . ' INNER JOIN ' . _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS ' . $sql_compiler->_sql_name($step_alias)
+          . ' ON ' . join( ' AND ', @on_terms );
+        $rec_sql .= ' WHERE ' . join( ' AND ', @step_where ) if @step_where;
+
+        my $col_hdr = join( ', ', ( map { $sql_compiler->_sql_name($_) } @select_cols ), $depth_col );
+        return ( $sql_compiler->_sql_name($sname) . " ($col_hdr) AS ($seed_sql UNION ALL $rec_sql)", 1 );
+    }
+
+    my $core_sql = 'SELECT ' . join( ', ', @select_sql )
+      . ' FROM ' . _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS ' . $sql_compiler->_sql_name($base_alias);
+    $core_sql .= ' WHERE ' . join( ' AND ', @where ) if @where;
+
+    if ( ref( $q->{group_by} ) eq 'ARRAY' && @{ $q->{group_by} } ) {
+        $core_sql .= ' GROUP BY ' . join( ', ', map { $sql_compiler->_qualified( $base_alias, $_ ) } @{ $q->{group_by} } );
+    }
+
+    # Windowed top-N per partition (`per` + `limit` + `order_by`)
+    if ( ref( $q->{per} ) eq 'ARRAY' && @{ $q->{per} } ) {
+        Selecto::Error->throw( 'unsupported_feature', 'adapter does not support window functions for derived per/limit' )
+          unless $sql_compiler->supports('window_functions');
+        my $part_sql = join( ', ', map { $sql_compiler->_qualified( '__drv_w', $_ ) } @{ $q->{per} } );
+        my $ord_sql  = _compile_order_list( $sql_compiler, $q->{order_by} // [], '__drv_w' );
+        my $rn_expr  = "ROW_NUMBER() OVER (PARTITION BY $part_sql" . ( length($ord_sql) ? " ORDER BY $ord_sql" : '' ) . ')';
+        my $cols_list = join( ', ', map { $sql_compiler->_sql_name($_) } @select_cols );
+        my $lim = 0 + ( $q->{limit} // 1 );
+        $core_sql =
+            "SELECT $cols_list FROM ("
+          . 'SELECT ' . join( ', ', map { $sql_compiler->_qualified( '__drv_w', $_ ) } @select_cols )
+          . ", $rn_expr AS __drv_rn FROM ($core_sql) AS __drv_w"
+          . ") AS __drv_lim WHERE __drv_rn <= $lim";
+    }
+    else {
+        if ( ref( $q->{order_by} ) eq 'ARRAY' && @{ $q->{order_by} } ) {
+            $core_sql .= ' ORDER BY ' . _compile_order_list( $sql_compiler, $q->{order_by}, $base_alias );
+        }
+        if ( defined $q->{limit} ) {
+            $core_sql .= ' LIMIT ' . ( 0 + $q->{limit} );
+        }
+    }
+
+    return ( $sql_compiler->_sql_name($sname) . " AS ($core_sql)", 0 );
+}
+
+sub _compile_entries_derived {
+    my ( $sql_compiler, $domain, $tbl, $params ) = @_;
+    my $e          = $tbl->{derived}{entries};
+    my $sname      = $tbl->{schema_name};
+    my $from_sn    = $tbl->{derived}{from_schema};
+    my $from_tbl   = $domain->{v3_tables}{$from_sn};
+    my $base_alias = '__drv_ent';
+
+    my $arr_col = $e->{field};
+    my $val_col = $e->{value};
+    my $pos_col = $e->{position};
+    my $adapter = $sql_compiler->name;
+
+    my @carry_cols = grep { $_ ne $val_col && $_ ne $pos_col }
+      sort keys %{ $tbl->{columns} // {} };
+
+    my @where    = _base_where_terms( $sql_compiler, $domain, $from_tbl, $base_alias, $params );
+    my $from_sql = _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS ' . $sql_compiler->_sql_name($base_alias);
+    my $arr_sql  = $sql_compiler->_qualified( $base_alias, $arr_col );
+
+    my ( $join_sql, $val_expr, $pos_expr );
+    if ( $adapter eq 'postgresql' ) {
+        $join_sql = "CROSS JOIN LATERAL unnest($arr_sql) WITH ORDINALITY AS __drv_u(__v, __ord)";
+        $val_expr = '__drv_u.__v';
+        $pos_expr = '__drv_u.__ord';
+    }
+    elsif ( $adapter eq 'sqlite' ) {
+        $join_sql = "JOIN json_each($arr_sql) AS __drv_u";
+        $val_expr = '__drv_u.value';
+        $pos_expr = '(__drv_u.key + 1)';
+    }
+    elsif ( $adapter eq 'duckdb' ) {
+        $join_sql = "CROSS JOIN UNNEST($arr_sql) AS __drv_u(__v)";
+        $val_expr = '__drv_u.__v';
+        $pos_expr = '1';
+    }
+    else {
+        Selecto::Error->throw( 'unsupported_feature', "adapter $adapter does not support entries derived tables" );
+    }
+
+    my @sel = (
+        ( map { $sql_compiler->_qualified( $base_alias, $_ ) . ' AS ' . $sql_compiler->_sql_name($_) } @carry_cols ),
+        "$val_expr AS " . $sql_compiler->_sql_name($val_col),
+        "$pos_expr AS " . $sql_compiler->_sql_name($pos_col),
+    );
+
+    my $sql = 'SELECT ' . join( ', ', @sel ) . " FROM $from_sql $join_sql";
+    $sql .= ' WHERE ' . join( ' AND ', @where ) if @where;
+    return $sql_compiler->_sql_name($sname) . " AS ($sql)";
+}
+
+1;

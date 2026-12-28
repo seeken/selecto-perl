@@ -60,8 +60,11 @@ for my $backend (qw(sqlite duckdb postgresql)) {
         $dbh->do("INSERT INTO $table VALUES (1,'open','east',10),(2,'open','west',20),(3,'done','east',5),(4,'done','east',7)");
         my $adapter = Selecto->adapter($backend => (dbh => $dbh));
         my $engine = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->new(
-            name => 'Orders', table => $table,
-            fields => {id => 'integer', state => 'string', region => 'string', total => 'integer'}));
+    name => 'Orders',
+    rows => 'shared',
+    table => $table,
+    fields => {id => 'integer', state => 'string', region => 'string', total => 'integer'},
+));
         my @columns = ('state', 'region', $x->count->as('n'), $x->sum('total')->as('sum_total'),
             $x->grouping('state', 'region')->as('marker'));
         my $base = $engine->query->select(@columns);

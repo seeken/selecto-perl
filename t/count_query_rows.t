@@ -30,9 +30,14 @@ $dbh->do($_)
 
 sub relation ( $table, $columns, %more ) {
     return {
-        source_table => $table, primary_key => 'id', fields => [ sort keys %$columns ],
-        columns      => { map { ( $_ => { type => $columns->{$_}, nullable => $T } ) } keys %$columns },
-        associations => {}, %more,
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %$columns ],
+        columns => {
+            map { ( $_ => { type => $columns->{$_}, nullable => $T } ) } keys %$columns,
+        },
+        %more,
     };
 }
 
@@ -41,24 +46,22 @@ sub engine ( $tenant, %policy ) {
     return Selecto::Engine->new(
         domain => Selecto::Domain->parse(
             {
-                schema_version     => 1,
-                domain_version     => '1.0.0',
-                domain_fingerprint => 'sha256:count-rows',
-                name               => 'Orders',
-                source             => relation(
+                schema_version => 3,
+                domain_version => '1.0.0',
+                name => 'Orders',
+                source => relation(
                     'orders',
                     { id => 'integer', tenant_id => 'integer', product_id => 'integer' },
-                    tenant_field => 'tenant_id',
+                    rows => { tenant => 'tenant_id' },
                     associations => {
-                        product => { queryable => 'products', owner_key => 'product_id', related_key => 'id',       cardinality => 'one' },
-                        lines   => { queryable => 'lines',    owner_key => 'id',         related_key => 'order_id', cardinality => 'many' },
+                        product => { to => 'products', on => { product_id => 'id' }, join => 'inner', cardinality => 'one' },
+                        lines   => { to => 'lines',    on => { id => 'order_id' },   join => 'left',  cardinality => 'many' },
                     },
                 ),
                 schemas => {
                     products => relation( 'products', { id => 'integer', name => 'string' } ),
-                    lines    => relation( 'order_lines', \%line, tenant_field => 'tenant_id' ),
+                    lines => relation( 'order_lines', \%line, rows => { tenant => 'tenant_id' } ),
                 },
-                joins => { product => { type => 'inner' }, lines => { type => 'left' } },
                 %policy,
             }
         ),
@@ -117,23 +120,21 @@ is counted( $defaults, $defaults->query->select('id') ), 4, 'a query with a sele
 ok !eval {
     Selecto::Domain->parse(
         {
-            schema_version     => 1,
-            domain_version     => '1.0.0',
-            domain_fingerprint => 'sha256:count-products',
-            name               => 'Products',
-            source             => relation(
+            schema_version => 3,
+            domain_version => '1.0.0',
+            name => 'Products',
+            source => relation(
                 'products',
                 { id => 'integer', name => 'string' },
-                associations => { orders => { queryable => 'orders', owner_key => 'id', related_key => 'product_id', cardinality => 'many' } },
+                associations => { orders => { to => 'orders', on => { id => 'product_id' }, join => 'left', cardinality => 'many' } },
             ),
             schemas => {
-                orders => relation( 'orders', { id => 'integer', tenant_id => 'integer', product_id => 'integer' }, tenant_field => 'tenant_id' ),
+                orders => relation( 'orders', { id => 'integer', tenant_id => 'integer', product_id => 'integer' }, rows => { tenant => 'tenant_id' } ),
             },
-            joins            => { orders => { type => 'left' } },
-            required_filters => [ [ 'name', 'cup' ] ],
+            required_filters => [ [ 'eq', 'name', 'cup' ] ],
         }
     );
 }, 'a shared table that leads to orders does not load';
-is $@->code, 'shared_to_tenant', 'the refusal names the path';
+is $@->code, 'invalid_domain', 'the refusal is invalid_domain';
 
 done_testing;

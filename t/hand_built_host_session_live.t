@@ -191,8 +191,24 @@ for my $family (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_P
             my ($past) = $admin->selectrow_array('SELECT NOW(6)');
             select(undef, undef, undef, 1.1);
             $admin->do(q{UPDATE hs_v SET org = 't2' WHERE id = 2});
-            my $versioned = Selecto::Domain->parse({schema_version => 1, name => 'HV', source => {source_table => 'hs_v', primary_key => 'id', tenant_field => 'org',
-                fields => [qw(id org)], columns => {id => {type => 'integer'}, org => {type => 'string'}}, associations => {}}, schemas => {}, joins => {}});
+            my $versioned = Selecto::Domain->parse({
+                schema_version => 3,
+                name => 'HV',
+                source => {
+                    source_table => 'hs_v',
+                    primary_key => 'id',
+                    rows => { tenant => 'org' },
+                    field_order => [qw(id org)],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                        },
+                        org => {
+                            type => 'string',
+                        },
+                    },
+                },
+            });
             my $dbh = $connect->();
             $dbh->do(q{SET SESSION time_zone = '+00:00', sql_mode = 'STRICT_TRANS_TABLES', NAMES utf8mb4});
             my $adapter = Selecto->adapter($name => (dbh => $dbh));
@@ -222,8 +238,24 @@ for my $family (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_P
             $dbh->disconnect;
         }
         # Whose transaction it is: known before anything is sent, however the host opened it.
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'HS', source => {source_table => 'hs_t', primary_key => 'id',
-            fields => [qw(id note)], columns => {id => {type => 'integer'}, note => {type => 'string'}}, associations => {}}, schemas => {}, joins => {}});
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'HS',
+            source => {
+                source_table => 'hs_t',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id note)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    note => {
+                        type => 'string',
+                    },
+                },
+            },
+        });
         for my $open (['begin_work', sub { $_[0]->begin_work }, sub { $_[0]->commit }], ['AutoCommit off', sub {}, sub { $_[0]->commit }, 0],
             ['START TRANSACTION', sub { $_[0]->do('START TRANSACTION') }, sub { $_[0]->do('COMMIT') }], ['SET autocommit = 0', sub { $_[0]->do('SET autocommit = 0') }, sub { $_[0]->do('COMMIT') }]) {
             my ($label, $begin, $end, $auto) = @$open;

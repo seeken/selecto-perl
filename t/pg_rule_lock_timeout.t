@@ -21,14 +21,32 @@ my $other = TestPostgreSQL->connect;
 $other->do("CREATE TABLE $table (id serial PRIMARY KEY, quantity numeric)");
 $other->do("INSERT INTO $table (quantity) VALUES (1)");
 
-my $domain = Selecto::Domain->parse( { name => 'Locked', schemas => {}, joins => {},
-    source => { source_table => $table, primary_key => 'id', fields => [qw(id quantity)],
-        columns => { id => { type => 'integer' }, quantity => { type => 'decimal' } }, associations => {} },
-    rules => { schema => 'selecto.data_rules.v1', normalizers => {},
+my $domain = Selecto::Domain->parse( {
+    schema_version => 3,
+    name => 'Locked',
+    source => {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id quantity)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            quantity => {
+                type => 'decimal',
+                write => ['insert', 'update'],
+            },
+        },
+        rules => { schema => 'selecto.data_rules.v1', normalizers => {},
         definitions => { positive => { version => 1, test => { op => 'number.gt', bound => '0' } } },
         bindings => { quantity => { subject => { scope => 'candidate', path => ['quantity'] }, rule => { id => 'positive', version => 1 } } } },
-    writes => { operations => { insert => { enabled => 1 }, update => { enabled => 1 } },
-        fields => { quantity => { insertable => 1, updatable => 1 } } } } );
+    },
+    writes => {
+        insert => {},
+        update => {},
+    },
+} );
 my %commands = (
     insert => Selecto::Write::Command->new( operation => 'insert', relation => $table, assignments => { quantity => 2 } ),
     update => Selecto::Write::Command->new( operation => 'update', relation => $table, assignments => { quantity => 3 },

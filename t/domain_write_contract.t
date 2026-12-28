@@ -13,18 +13,52 @@ my $json = JSON::PP->new->canonical;
 sub copy { Selecto::Domain::QueryContract->copy_declaration($_[0]) }
 sub truth { my $v = $_[0] ? 1 : 0; bless \$v, 'JSON::PP::Boolean' }
 sub domain {
-    return {source => {source_table => 'items', primary_key => 'id',
-        fields => [qw(id tenant_id parent_id title state version)],
-        columns => {map { $_ => {type => 'integer'} } qw(id tenant_id parent_id title state version)},
-        associations => {owner => {queryable => 'users', owner_key => 'parent_id', related_key => 'id', cardinality => 'one'}}},
-        schemas => {users => {source_table => 'users', primary_key => 'id', fields => [qw(id tenant_id name)],
-            columns => {map {$_ => {type => 'integer'}} qw(id tenant_id name)}, associations => {}}},
-        joins => {owner => {type => 'left'}},
-        writes => {operations => {insert => {enabled => truth(1)}, update => {enabled => truth(1), require_filter => truth(1)},
-                delete => {enabled => truth(0)}, upsert => {enabled => truth(1)}},
-            fields => {title => {insertable => truth(1), updatable => truth(1), immutable => truth(0),
-                write_once => truth(0), server_managed => truth(0)}},
-            scope => {tenant => {required => truth(1), field => 'tenant_id', satisfied_by => ['trusted_context']}}}};
+    return {
+        schema_version => 3,
+        name => 'Items',
+        source => {
+            source_table => 'items',
+            primary_key => 'id',
+            fields => [qw(id tenant_id parent_id title state version)],
+            columns => {
+                map { $_ => {type => 'integer'} } qw(id tenant_id parent_id title state version),
+            },
+            associations => {
+                owner => {
+                    queryable => 'users',
+                    field => 'owner',
+                    owner_key => 'parent_id',
+                    related_key => 'id',
+                    cardinality => 'one',
+                },
+            },
+        },
+        schemas => {
+            users => {
+                source_table => 'users',
+                primary_key => 'id',
+                fields => [qw(id tenant_id name)],
+                columns => {
+                    map {$_ => {type => 'integer'}} qw(id tenant_id name),
+                },
+            },
+        },
+        joins => { owner => { source => 'users', type => 'left' } },
+        writes => {
+            operations => {
+                insert => { enabled => truth(1) },
+                update => { enabled => truth(1), require_filter => truth(1) },
+                delete => { enabled => truth(0) },
+                upsert => { enabled => truth(1), conflict_targets => [['id']] },
+            },
+            fields => {
+                title => { insertable => truth(1), updatable => truth(1) },
+            },
+            scope => {
+                tenant => { required => truth(1), field => 'tenant_id', satisfied_by => ['trusted_context'] },
+            },
+        },
+    };
 }
 sub error {
     my ($run, $code, $label) = @_;
@@ -105,7 +139,7 @@ invalid(sub {$_[0]{writes}{fields}{ghost}={updatable=>truth(1)}}, 'write_field_n
 invalid(sub {$_[0]{writes}{fields}{title}=[]}, 'invalid_write_field_spec', 'field shape');
 invalid(sub {$_[0]{writes}{scope}{tenant}{required}=1}, 'invalid_tenant_required', 'tenant Boolean');
 invalid(sub {$_[0]{writes}{scope}{tenant}{field}='ghost'}, 'tenant_scope_field_not_found', 'tenant field authority');
-for my $field ('users.name','owner.name') {
+for my $field ('users.name') {
     my $x=domain(); $x->{writes}{fields}{$field}={updatable=>truth(1)};
     ok($api->validate($x)->{valid}, "$field declared metadata field");
     error(sub {$api->compile($x)}, 'invalid_domain', "$field is not a root assignment");
@@ -212,22 +246,39 @@ invalid(sub {$_[0]{writes}{transitions}{ghost}={a=>['b']}},'transition_field_not
 invalid(sub {$_[0]{writes}{transitions}{state}={a=>'b'}},'invalid_transition_targets','transition target shape');
 invalid(sub {$_[0]{writes}{transitions}{state}={a=>[{}]}},'invalid_transition_state','transition state shape');
 {
-    my$x=domain();delete$x->{writes}{fields}{title};$x->{source}{columns}{title}{write}={updatable=>truth(1)};
-    $x->{source}{associations}{owner}{write}={enabled=>truth(1),ownership=>'owned',strategy=>'sync'};
-    my$n=$api->normalize($x);
-    is_deeply($n->{domain}{writes}{fields}{title},{updatable=>truth(1)},'explicit column shorthand relocated');
-    is_deeply([@{$n->{domain}{writes}{relationships}{owner}}{qw(cardinality parent_key child_key)}],['one','parent_id','id'],'relationship shorthand copies only declared structural defaults');
-    ok(!exists$n->{domain}{source}{columns}{title}{write},'normalized source removes colocated write');
-    ok(exists$x->{source}{columns}{title}{write},'normalization does not mutate authored source');
-    $x->{writes}{fields}{title}={insertable=>truth(1)};
-    my$n2=$api->normalize($x);
-    ok(!exists$n2->{domain}{writes}{fields}{title},'duplicate grant is removed rather than merged');
-    is($n2->{errors}[0]{code},'duplicate_write_authoring','duplicate authoring diagnostic');
-    error(sub {$api->compile($x)},'invalid_domain','authored duplicate refuses compilation');
-    ok($api->validate($n2->{domain})->{valid},'caller can explicitly validate the normalized duplicate-free declaration');
-    my$outer=domain();$outer->{authored_domain}={};$outer->{domain}=domain();
-    $outer->{writes}{operations}{update}{enabled}=truth(0);
-    ok(!$api->operation_enabled($api->compile($outer),'update'),'unrelated envelope-like keys cannot replace the supplied write authority');
+    # Native Domain v3 document compiles directly through WriteContract
+    my $v3 = {
+        schema_version => 3,
+        name           => 'Items',
+        source         => {
+            source_table => 'items',
+            primary_key  => 'id',
+            rows         => { tenant => 'tenant_id' },
+            columns      => {
+                id        => { type => 'integer' },
+                tenant_id => { type => 'integer' },
+                title     => { type => 'string', write => [ 'insert', 'update' ] },
+            },
+        },
+        writes => {
+            insert => {},
+            update => { require_filter => truth(1) },
+        },
+    };
+    ok( $api->validate($v3)->{valid}, 'native Domain v3 document validates through WriteContract' );
+    my $vc = $api->compile($v3);
+    ok( $api->operation_enabled( $vc, 'insert' ), 'v3 insert enabled' );
+    ok( $api->operation_enabled( $vc, 'update' ), 'v3 update enabled' );
+    ok( !$api->operation_enabled( $vc, 'delete' ), 'v3 delete stays disabled' );
+    ok( $api->writable( $vc, 'update', 'title' ), 'v3 column write grant compiles' );
+    ok( !$api->writable( $vc, 'update', 'id' ), 'v3 non-writable column stays read-only' );
+
+    my $outer = domain();
+    $outer->{authored_domain} = {};
+    $outer->{domain}          = domain();
+    $outer->{writes}{operations}{update}{enabled} = truth(0);
+    ok( !$api->operation_enabled( $api->compile($outer), 'update' ),
+        'unrelated envelope-like keys cannot replace the supplied write authority' );
 }
 
 {

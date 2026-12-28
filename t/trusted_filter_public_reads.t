@@ -23,14 +23,35 @@ $dbh->do($_)
 
 my $relation = sub {
     my ( $table, $fields, %rest ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %$fields ], columns => { map { ( $_ => { type => $fields->{$_} } ) } keys %$fields }, associations => {}, %rest };
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %$fields ],
+        columns => {
+            map { ( $_ => { type => $fields->{$_} } ) } keys %$fields,
+        },
+        %rest,
+    };
 };
 my $domain = Selecto::Domain->parse(
-    {   schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:trusted-filter', name => 'Items',
-        source => $relation->( items => { id => 'integer', tenant_id => 'integer', name => 'string', owner_id => 'integer' }, tenant_field => 'tenant_id',
-            associations => { owner => { queryable => 'owners', owner_key => 'owner_id', related_key => 'id', cardinality => 'one' } } ),
-        schemas => { owners => $relation->( owners => { id => 'integer', tenant_id => 'integer', name => 'string' }, tenant_field => 'tenant_id' ) },
-        joins   => { owner => { type => 'left' } },
+    {
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Items',
+        source => $relation->(
+            items => { id => 'integer', tenant_id => 'integer', name => 'string', owner_id => 'integer' },
+            rows => { tenant => 'tenant_id' },
+            associations => {
+                owner => { to => 'owners', on => { owner_id => 'id' }, join => 'left', cardinality => 'one' },
+            },
+        ),
+        schemas => {
+            owners => $relation->(
+                owners => { id => 'integer', tenant_id => 'integer', name => 'string' },
+                rows => { tenant => 'tenant_id' },
+            ),
+        },
     }
 );
 my $engine = sub { return Selecto::Engine->new( adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ), domain => $domain, @_ ) };

@@ -32,10 +32,36 @@ for my $family (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_P
         my $admin = $connect->();
         $admin->do($_) for @clean, 'CREATE TABLE ctp_t (id INT PRIMARY KEY, org VARCHAR(10) NOT NULL, note VARCHAR(20)) ENGINE=InnoDB',
             'CREATE TABLE ctp_log (id INT) ENGINE=InnoDB';
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'CTP', source => {source_table => 'ctp_t', primary_key => 'id', tenant_field => 'org',
-            fields => [qw(id org note)], columns => {id => {type => 'integer'}, org => {type => 'string'}, note => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-            writes => {scope => {tenant => {field => 'org'}}, operations => {insert => {enabled => 1}, update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-                fields => {id => {insertable => 1}, org => {insertable => 1}, note => {insertable => 1, updatable => 1}}}});
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'CTP',
+            source => {
+                source_table => 'ctp_t',
+                primary_key => 'id',
+                rows => { tenant => 'org' },
+                field_order => [qw(id org note)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                        write => ['insert'],
+                    },
+                    org => {
+                        type => 'string',
+                    },
+                    note => {
+                        type => 'string',
+                        write => ['insert', 'update'],
+                    },
+                },
+            },
+            writes => {
+                insert => {},
+                update => {
+                    bulk => JSON::PP::true,
+                    expected_cardinality => 'many',
+                },
+            },
+        });
         my $update = sub { my ($id, $note) = @_; Selecto::Write::Command->new(operation => 'update', relation => 'ctp_t', assignments => {note => $note},
             predicate => $x->eq('id', $id), expected_count => undef) };
         my $insert = sub { my ($id) = @_; Selecto::Write::Command->new(operation => 'insert', relation => 'ctp_t', assignments => {id => $id, org => 't1', note => 'new'}) };

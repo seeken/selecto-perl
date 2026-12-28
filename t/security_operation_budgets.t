@@ -123,10 +123,31 @@ subtest 'ascii_v1 regular language uses bounded non-backtracking evaluation' => 
 };
 
 subtest 'import configuration and row expansion budgets precede resolver work' => sub {
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Import budget fixture',
-        source => {source_table => 'fixtures', primary_key => 'id', fields => [qw(id name)], columns => {id => {type => 'integer'}, name => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => 1}, update => {enabled => 1}}, fields => {name => {insertable => 1, updatable => 1}}},
-        imports => {contract_version => 1, enabled => 1, field_policy => 'declared_only', fields => {name => {sources => [qw(static parameter column)], transforms => ['uppercase']}}, actions => {}, key_sets => [{id => 'name', fields => ['name'], cardinality => 'zero_or_one', allowed_on_match => ['update'], allowed_on_missing => ['insert'], default_on_match => 'update', default_on_missing => 'insert'}]}}, strict => 1);
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Import_budget_fixture',
+        label => 'Import budget fixture',
+        source => {
+            source_table => 'fixtures',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+        },
+        imports => {contract_version => 1, enabled => JSON::PP::true, field_policy => 'declared_only', fields => {name => {sources => [qw(static parameter column)], transforms => ['uppercase']}}, actions => {}, key_sets => [{id => 'name', fields => ['name'], cardinality => 'zero_or_one', allowed_on_match => ['update'], allowed_on_missing => ['insert'], default_on_match => 'update', default_on_missing => 'insert'}]},
+    }, strict => 1);
     my $importer = Selecto::Importer->new(domain => $domain, limits => Selecto::Limits->new(max_value_bytes => 3, max_import_preview_bytes => 1000));
     my $inspection = $importer->inspect_csv("h\nx\ny\n");
     my $config = {config_version => 1, mappings => [{target => 'name', source => {kind => 'static', value => 'abcd'}}], match => {key_set => 'name'}};

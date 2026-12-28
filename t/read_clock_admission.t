@@ -85,13 +85,6 @@ for my $backend (qw(postgresql duckdb)) {
             is $samples, $count, "$label: samples";
         }
 
-        my $contract = TestReadClock::domain()->contract;
-        $contract->{query_members} = {ctes => {peers => {source => 'peer', query => {select => ['id']},
-            join => {owner_key => 'id', related_key => 'id', type => 'inner'}}}};
-        my $declared = TestReadClock::engine($backend, $db, domain => Selecto::Domain->parse($contract));
-        is $run->($declared, $declared->query->select('id')->where($query->predicate)->with_member('peers')), 'ok', 'a declared member';
-        is $walks, 5, 'makes a larger query, which both compilations walk, and its own';
-
         # Queries that host code supplied or changed.
         my %narrow = (max_expression_nodes => $nodes + 20);
         is $run->($engine->(\%narrow), $query), 'ok', 'a limit with a little room';

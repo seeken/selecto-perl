@@ -22,15 +22,20 @@ sub contract {
  $columns{kind}={type=>'string'};
  $columns{quoted_amount}={type=>'decimal'};
  $columns{haul_cost}={type=>'decimal'};
- my %associations=(charges=>{queryable=>'charges',owner_key=>'id',related_key=>'order_id',cardinality=>'many'},
- assigned_charges=>{queryable=>'charges',owner_key=>'id',related_key=>'assigned_order_id',cardinality=>'many'});
+ my %associations=(
+  charges=>{to=>'charges',on=>{id=>'order_id'},join=>'left',cardinality=>'many'},
+  assigned_charges=>{to=>'charges',on=>{id=>'assigned_order_id'},join=>'left',cardinality=>'many'},
+ );
  for my $target (qw(order_id assigned_order_id)) {
-  $associations{"group_$target"}={queryable=>'charges',owner_key=>'id',related_key=>$target,cardinality=>'many',
-   through=>{table=>'orders',owner_key=>'group_order_id',related_key=>'id',source_scope_key=>'account_id',through_scope_key=>'account_id',target_scope_key=>'account_id'}};
+  my $aname = $target eq 'order_id' ? 'group_order_charges' : 'group_assigned_charges';
+  $associations{$aname}={
+   to=>'charges',join=>'left',cardinality=>'many',
+   through=>{schema=>'group_orders',from=>{id=>'group_order_id'},to=>{id=>$target}},
+  };
  }
- my $rev=['and', [['in','charge_type.side',['revenue','both']], ['not',['in','charge_code',[8100,8200]]]]];
+ my $rev=[['in','charge_type.side',['revenue','both']], ['not',['in','charge_code',[8100,8200]]]];
  $columns{charges_billed}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>'charges',function=>'sum',field=>'billed_amount',where=>$rev,default=>0}};
- $columns{charges_paid}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>'charges',function=>'sum',field=>'paid_amount',where=>['and',[['in','charge_type.side',['cost','both']],['not',['in','charge_code',[8100,8200]]]]],default=>0}};
+ $columns{charges_paid}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>'charges',function=>'sum',field=>'paid_amount',where=>[['in','charge_type.side',['cost','both']],['not',['in','charge_code',[8100,8200]]]],default=>0}};
  $columns{charge_count}={type=>'integer',computed=>{kind=>'association_aggregate',association=>'charges',function=>'count',field=>'id'}};
  $columns{charge_count_zero}={type=>'integer',computed=>{kind=>'association_aggregate',association=>'charges',function=>'count',field=>'id',default=>0}};
  for my $fn(qw(min max)) {$columns{"charge_$fn"}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>'charges',function=>$fn,field=>'paid_amount'}}}
@@ -41,11 +46,11 @@ sub contract {
   my @parts;
   for my $assoc(sort keys %associations) {
    my %prefix = (charges => 'unassigned_charges', assigned_charges => 'assigned_charges',
-       group_order_id => 'group_charges', group_assigned_order_id => 'group_assigned_charges');
+       group_order_charges => 'group_charges', group_assigned_charges => 'group_assigned_charges');
    my $id="$prefix{$assoc}_$side";
    my @filters=($side eq 'billed' ? ['in','charge_code',[7100,7200]] : ['lt','charge_code',8000]);
-   push @filters,['is_null','assigned_order_id'] if $assoc eq 'charges' || $assoc eq 'group_order_id';
-   $columns{$id}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>$assoc,function=>'sum',field=>$side eq 'billed'?'billed_amount':'paid_amount',where=>['and',\@filters],default=>0,
+   push @filters,['is_null','assigned_order_id'] if $assoc eq 'charges' || $assoc eq 'group_order_charges';
+   $columns{$id}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>$assoc,function=>'sum',field=>$side eq 'billed'?'billed_amount':'paid_amount',where=>\@filters,default=>0,
     ($assoc =~ /^group_/ ? (through_owner_keys=>[qw(group_order_id merged_into_order_id)],through_exclude_owner_field=>'id') : ())}};
    my $part=['field',$id];
    $part=['case',[['eq','kind','GroupHead'],$part],['else',['literal',0]]] if $assoc ne 'charges' && $assoc ne 'assigned_charges';
@@ -54,10 +59,69 @@ sub contract {
   my $expr=shift @parts; $expr=['add',$expr,$_] for @parts;
   $columns{"correlated_$side"}={type=>'decimal',computed=>{kind=>'expression',expression=>$expr}};
  }
- return {schema_version=>1,name=>'Orders',source=>{source_table=>'orders',primary_key=>'id',tenant_field=>'account_id',fields=>[sort keys %columns],columns=>\%columns,associations=>\%associations},
- schemas=>{charges=>{source_table=>'order_charges',primary_key=>'id',tenant_field=>'account_id',fields=>[qw(id account_id order_id assigned_order_id charge_code billed_amount paid_amount)],columns=>{(map {$_=>{type=>'integer'}} qw(id account_id order_id assigned_order_id charge_code)),billed_amount=>{type=>'decimal'},paid_amount=>{type=>'decimal'}},associations=>{charge_type=>{queryable=>'charge_types',owner_key=>'charge_code',related_key=>'code'}}},
- charge_types=>{source_table=>'charge_types',primary_key=>'code',tenant_field=>'account_id',fields=>[qw(code account_id side)],columns=>{code=>{type=>'integer'},account_id=>{type=>'integer'},side=>{type=>'string'}},associations=>{}}},
- joins=>{(map {$_=>{type=>'left',joins=>{charge_type=>{type=>'left'}}}} keys %associations)}};
+ return {
+     schema_version => 3,
+     name => 'Orders',
+     source => {
+         source_table => 'orders',
+         primary_key => 'id',
+         rows => { tenant => 'account_id' },
+         field_order => [sort keys %columns],
+         columns => \%columns,
+         associations => \%associations,
+     },
+     schemas => {
+         group_orders => {
+             source_table => 'orders',
+             primary_key => 'id',
+             rows => { tenant => 'account_id' },
+             field_order => [qw(id account_id group_order_id merged_into_order_id)],
+             columns => {
+                 map { $_ => { type => 'integer' } } qw(id account_id group_order_id merged_into_order_id),
+             },
+         },
+         charges => {
+             source_table => 'order_charges',
+             primary_key => 'id',
+             rows => { tenant => 'account_id' },
+             field_order => [qw(id account_id order_id assigned_order_id charge_code billed_amount paid_amount)],
+             columns => {
+                 (map {$_=>{type=>'integer'}} qw(id account_id order_id assigned_order_id charge_code)),
+                 billed_amount => {
+                     type => 'decimal',
+                 },
+                 paid_amount => {
+                     type => 'decimal',
+                 },
+             },
+             associations => {
+                 charge_type => {
+                     to => 'charge_types',
+                     on => { charge_code => 'code' },
+                     join => 'left',
+                     cardinality => 'one',
+                 },
+             },
+         },
+         charge_types => {
+             source_table => 'charge_types',
+             primary_key => 'code',
+             rows => { tenant => 'account_id' },
+             field_order => [qw(code account_id side)],
+             columns => {
+                 code => {
+                     type => 'integer',
+                 },
+                 account_id => {
+                     type => 'integer',
+                 },
+                 side => {
+                     type => 'string',
+                 },
+             },
+         },
+     },
+ };
 }
 sub numbers {
  my ($x)=@_;

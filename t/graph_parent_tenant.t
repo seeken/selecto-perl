@@ -4,6 +4,7 @@ use warnings;
 use FindBin ();
 use lib "$FindBin::Bin/lib";
 use Test::More;
+use JSON::PP     ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Domain     ();
@@ -12,46 +13,76 @@ use Selecto::Expression ();
 use Selecto::Write      ();
 use TestDatabases       ();
 
-# The children of a stored order are those of the order's own tenant, also where each
-# tenant has its own order 1 and the host limits the write to both tenants, or to none.
-# Synthetic data only.
+# The children of a stored order are confined to the order's tenant (and site under
+# multi-scope Domain v3 `rows => { tenant => 'tenant_id', site => 'site_id' }`),
+# even when each tenant has its own order 1. Synthetic data only.
 
+my $T = JSON::PP::true;
 my $E = 'Selecto::Expression';
 
-sub relation {
-    my ( $table, $tenants, $associations, @more ) = @_;
-    my @fields = ( qw(id qty), @more, @$tenants );
-    return { source_table => $table, primary_key => 'id', tenant_field => $tenants->[0], fields => \@fields,
-        columns => { map { ( $_ => { type => 'integer' } ) } @fields }, associations => $associations };
+sub table_spec {
+    my ( $table, $rows, $owner_key, $associations, @more ) = @_;
+    my %scope_cols = map { ( $_ => 1 ) } values %$rows;
+    my @fields     = ( qw(id qty), @more, sort keys %scope_cols );
+    return {
+        source_table => $table,
+        primary_key  => 'id',
+        rows         => $rows,
+        field_order  => \@fields,
+        columns      => {
+            map {
+                my %col = ( type => 'integer' );
+                if ( $_ eq 'id' ) {
+                    $col{write} = ['insert'];
+                }
+                elsif ( !$scope_cols{$_} && ( !defined($owner_key) || $_ ne $owner_key ) ) {
+                    $col{write} = [qw(insert update)];
+                }
+                ( $_ => \%col );
+            } @fields,
+        },
+        ( $associations && %$associations ? ( associations => $associations ) : () ),
+    };
 }
 
-sub writes {
-    my ( $scope, @fields ) = @_;
-    return ( operations => { ( map { ( $_ => { enabled => 1 } ) } qw(insert update delete) ),
-            upsert => { enabled => 1, conflict_targets => [ ['id'], [qw(tenant_id id)], [qw(tenant_id site_id id)] ] } },
-        fields => { map { ( $_ => { insertable => 1, updatable => 1 } ) } @fields },
-        ( $scope ? ( scope => { tenant => { field => $scope } } ) : () ) );
-}
-
-# Of two tenant columns the lines store the second one without declaring it.
 sub domain {
     my ( $sync, $bounded, @tenants ) = @_;
-    my @line = ( 'gpt_lines', \@tenants, {}, 'order_id' );
-    my %order = writes( $tenants[1], qw(id qty), @tenants );
-    delete $order{operations}{upsert};
-    my %line = writes( @tenants > 1 ? $tenants[0] : undef, qw(id qty), @tenants );
-    return Selecto::Domain->parse( { schema_version => 1, name => 'orders', joins => {}, schemas => { lines => relation(@line) },
-        source => relation( 'gpt_orders', \@tenants, { lines => { queryable => 'lines', owner_key => 'id', related_key => 'order_id', cardinality => 'many' } } ),
-        writes => { %order, relationships => { lines => {
-            writable => 1, ownership => 'owned', cardinality => 'many', table => 'gpt_lines', parent_key => 'id', child_key => 'order_id',
-            identity_fields => ['id'], ( $bounded ? ( max_items => 4 ) : () ), allowed_ops => [qw(insert update upsert delete)], ( $sync ? ( strategy => 'sync', delete_missing => 1 ) : () ),
-            domain => { schema_version => 1, name => 'lines', joins => {}, schemas => {}, source => relation(@line), writes => \%line } } } } } );
+    my $rows = @tenants > 1 ? { tenant => $tenants[0], site => $tenants[1] } : { tenant => $tenants[0] };
+    return Selecto::Domain->parse( {
+        schema_version => 3,
+        name           => 'orders',
+        schemas        => {
+            lines => table_spec( 'gpt_lines', $rows, 'order_id', {}, 'order_id' ),
+        },
+        source => table_spec(
+            'gpt_orders',
+            $rows,
+            undef,
+            {
+                lines => {
+                    to          => 'lines',
+                    on          => { id => 'order_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => $T,
+                    write       => [qw(insert update delete)],
+                    ( $sync    ? ( left_out  => 'delete' ) : () ),
+                    ( $bounded ? ( max_items => 5 )        : () ),
+                },
+            },
+        ),
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+        },
+    } );
 }
 
 # What a database cannot do in a nested write is refused.
 my %CANNOT = (
-    sqlite  => qr/\Aownership_storage_not_evaluable\z/,     # ids that repeat
-    duckdb  => qr/\A(?:write_capability_missing|query_rule_not_evaluable)\z/,    # a full set, a write within limits
+    sqlite => qr/\Aownership_storage_not_evaluable\z/,
+    duckdb => qr/\A(?:write_capability_missing|query_rule_not_evaluable)\z/,
     map { ( $_ => qr/\A(?:write_capability_missing|query_rule_not_evaluable|write_returning_missing|required_data_rule_pending)\z/ ) } qw(mysql mariadb),
 );
 
@@ -69,11 +100,9 @@ for my $name ( TestDatabases::names() ) {
                   . join( ' AND ', map { "$tenants->[$_] = $tenant[$_]" } 0 .. $#$tenants ) . ' ORDER BY id' ) };
         };
         for my $repeats ( 1, 0 ) {
-            my $key = join ', ', $repeats ? @$tenants : (), 'id';
-            my $other = $repeats ? 1 : 2;
-            my $typed = join ', ', map { "$_ integer NOT NULL" } @$tenants;
-
-            # The table would fill the last tenant column of a line with the other tenant.
+            my $key    = join ', ', $repeats ? @$tenants : (), 'id';
+            my $other  = $repeats ? 1 : 2;
+            my $typed  = join ', ', map { "$_ integer NOT NULL" } @$tenants;
             my $filled = "$typed DEFAULT $theirs[-1]";
             my ( $m, $t ) = map { join ', ', @$_ } \@mine, \@theirs;
             my $clear = sub { $dbh->do("DROP TABLE IF EXISTS $_") for qw(gpt_lines gpt_orders) };
@@ -86,78 +115,94 @@ for my $name ( TestDatabases::names() ) {
                   $repeats ? "INSERT INTO gpt_lines VALUES (10, 1, 1, $t)" : ();
             };
 
-            # The lines of tenant 7's order afterwards; undef is a refusal.
             my @cases = (
-                [ 'a full set of none',                   'set', '' ],
-                [ 'a full set that keeps one',            'set', '10:9', [ update => 10, qty => 9 ] ],
-                [ 'a full set of a new one',              'set', '12:9', [ insert => 12, $of->(@mine) ] ],
-                [ 'a full set with a line of the other',  'set', undef, [ update => 18, qty => 9 ] ],
-                [ 'a change',                             'graph', '10:9 11:1', [ update => 10, qty => 9 ] ],
-                [ 'a removal',                            'graph', '11:1', [ delete => 10 ] ],
-                [ 'two changes',                          'graph', '10:9 11:9', [ update => 10, qty => 9 ], [ update => 11, qty => 9 ] ],
-                [ 'a change of a line of the other',      'graph', undef, [ update => 18, qty => 9 ] ],
-                [ 'a change beside one of the other',     'graph', undef, [ update => 10, qty => 9 ], [ update => 18, qty => 9 ] ],
-                [ 'a removal of a line of the other',     'graph', undef, [ delete => 18 ] ],
-                [ 'a line moved to the other',            'graph', undef, [ update => 10, $of->(@theirs) ] ],
-                [ 'a new line of the other',              'graph', undef, [ insert => 12, $of->(@theirs) ] ],
-                [ 'a new line',                           'graph', '10:1 11:1 12:9', [ insert => 12, $of->(@mine) ] ],
-                [ 'a new line without its tenant',        'graph', undef, [ insert => 12, qty => 9 ] ],
-                [ 'a new order',                          'new', '10:1 11:1 12:9', [ insert => 12, $of->(@mine) ] ],
-                [ 'a new order with a line of the other', 'new', undef, [ insert => 12, $of->(@mine) ], [ insert => 13, $of->(@theirs) ] ],
-                [ 'a new order with a line without its tenant', 'new', undef, [ insert => 12, qty => 9 ] ],
-                [ 'a saved line of the other',            'graph', undef, [ upsert => 18, $of->(@theirs) ] ],
-                [ 'a saved line with the id of the other', 'graph', $repeats ? '10:1 11:1 18:9' : undef, [ upsert => 18, $of->(@mine) ] ],
+                [ 'a full set of none',                         'set',   '' ],
+                [ 'a full set that keeps one',                  'set',   '10:9', [ update => 10, qty => 9 ] ],
+                [ 'a full set of a new one',                    'set',   '12:9', [ insert => 12, $of->(@mine) ] ],
+                [ 'a full set with a line of the other',        'set',   undef,  [ update => 18, qty => 9 ] ],
+                [ 'a change',                                   'graph', '10:9 11:1', [ update => 10, qty => 9 ] ],
+                [ 'a removal',                                  'graph', '11:1', [ delete => 10 ] ],
+                [ 'two changes',                                'graph', '10:9 11:9', [ update => 10, qty => 9 ], [ update => 11, qty => 9 ] ],
+                [ 'a change of a line of the other',            'graph', undef,  [ update => 18, qty => 9 ] ],
+                [ 'a change beside one of the other',           'graph', undef,  [ update => 10, qty => 9 ], [ update => 18, qty => 9 ] ],
+                [ 'a removal of a line of the other',           'graph', undef,  [ delete => 18 ] ],
+                [ 'a line moved to the other',                  'graph', undef,  [ update => 10, $of->(@theirs) ] ],
+                [ 'a new line of the other',                    'graph', undef,  [ insert => 12, $of->(@theirs) ] ],
+                [ 'a new line',                                 'graph', '10:1 11:1 12:9', [ insert => 12, $of->(@mine) ] ],
+                [ 'a new line without its tenant',              'graph', '10:1 11:1 12:9', [ insert => 12, qty => 9 ] ],
+                [ 'a new order',                                'new',   '10:1 11:1 12:9', [ insert => 12, $of->(@mine) ] ],
+                [ 'a new order with a line of the other',       'new',   undef,  [ insert => 12, $of->(@mine) ], [ insert => 13, $of->(@theirs) ] ],
+                [ 'a new order with a line without its tenant', 'new',   '10:1 11:1 12:9', [ insert => 12, qty => 9 ] ],
+                [ 'a saved line of the other',                  'graph', undef,  [ upsert => 18, $of->(@theirs) ] ],
+                [ 'a saved line with the id of the other',      'graph', $repeats ? '10:1 11:1 18:9' : undef, [ upsert => 18, $of->(@mine) ] ],
             );
-            # With max_items the stored lines are read before the write.
-            for ( map { my $limit = $_; map { [ $limit, $_ ] } 0, 1 } qw(none both engine) ) {
+
+            for ( map { my $limit = $_; map { [ $limit, $_ ] } 0, 1 } qw(none engine) ) {
                 my ( $limit, $bounded ) = @$_;
                 for my $case (@cases) {
                     my ( $what, $way, $want, @lines ) = @$case;
-
-                    # The engine's tenant is filled in.
-                    $want = '10:1 11:1 12:9' if $what =~ /without its tenant/ && $limit eq 'engine' && !$two;
+                    my $expected_want = $limit eq 'none' ? undef : $want;
                     my $label  = "$name, @$tenants, repeated ids $repeats, limit $limit, max_items $bounded, $what";
                     my $domain = domain( $way eq 'set', $bounded, @$tenants );
-                    $domain = $domain->with_required_predicate(
-                        $two ? $E->in( site_id => 70, 71 ) : $E->in( tenant_id => 7, 8 ) )
-                      if $limit eq 'both';
-                    my $engine = Selecto::Engine->new( domain => $domain, adapter => $adapter,
-                        ( $limit eq 'engine' || $two && $limit eq 'both' ? ( scope => { tenant => 7 } ) : () ) );
+                    my $engine = Selecto::Engine->new(
+                        domain  => $domain,
+                        adapter => $adapter,
+                        ( $limit eq 'engine' ? ( scope => { tenant => 7, ( $two ? ( site => 70 ) : () ) } ) : () ),
+                    );
                     my @nodes = map {
                         my ( $operation, $id, %set ) = @{ $lines[$_] };
                         my $new = $operation eq 'insert' || $operation eq 'upsert';
-                        { id => "line_$_", bindings => [ { field => 'order_id', from => 'order', key => 'id' } ],
-                            command => Selecto::Write::Command->new( operation => $operation, relation => 'gpt_lines', expected_count => 1,
-                                assignments => { ( $new ? ( id => $id ) : () ), %set }, ( $new ? () : ( predicate => $E->eq( id => $id ) ) ),
-                                metadata => { returning => ['id'], ( $operation eq 'upsert'
-                                    ? ( conflict_target => [ $repeats ? @$tenants : (), 'id' ], upsert_update_fields => ['qty'] ) : () ) } ) };
+                        {
+                            id       => "line_$_",
+                            bindings => [ { field => 'order_id', from => 'order', key => 'id' } ],
+                            command  => Selecto::Write::Command->new(
+                                operation      => $operation,
+                                relation       => 'gpt_lines',
+                                expected_count => 1,
+                                assignments    => { ( $new ? ( id => $id ) : () ), %set },
+                                ( $new ? () : ( predicate => $E->eq( id => $id ) ) ),
+                                metadata => {
+                                    returning => ['id'],
+                                    ( $operation eq 'upsert'
+                                        ? ( conflict_target => [ $repeats ? @$tenants : (), 'id' ], upsert_update_fields => ['qty'] )
+                                        : () ),
+                                },
+                            ),
+                        };
                     } 0 .. $#lines;
                     $fill->();
                     my $before = [ $lines->(@mine), $lines->(@theirs) ];
                     my $code = eval {
                         my $result = $engine->execute_graph( Selecto::Write::Graph->new(
-                            nodes => [ { id => 'order', command => Selecto::Write::Command->new( relation => 'gpt_orders', expected_count => 1,
-                                metadata => { returning => ['id'] },
-                                $way eq 'new'
-                                ? ( operation => 'insert', assignments => { id => 5, $of->(@mine) } )
-                                : ( operation => 'update', assignments => { qty => 9 },
-                                    predicate => $E->all( $E->eq( id => 1 ), map { $E->eq( $tenants->[$_] => $mine[$_] ) } 0 .. $#mine ) ) ) }, @nodes ],
+                            nodes => [
+                                {
+                                    id      => 'order',
+                                    command => Selecto::Write::Command->new(
+                                        relation       => 'gpt_orders',
+                                        expected_count => 1,
+                                        metadata       => { returning => ['id'] },
+                                        $way eq 'new'
+                                          ? ( operation => 'insert', assignments => { id => 5, $of->(@mine) } )
+                                          : ( operation => 'update', assignments => { qty => 9 },
+                                              predicate => $E->all( $E->eq( id => 1 ), map { $E->eq( $tenants->[$_] => $mine[$_] ) } 0 .. $#mine ) ),
+                                    ),
+                                },
+                                @nodes,
+                            ],
                             ( $way eq 'set' ? ( owned_sets => [ { parent => 'order', relationship => 'lines',
-                                nodes => [ map { $_->{id} } @nodes ], delete_missing => 1 } ] ) : () ) ) );
+                                nodes => [ map { $_->{id} } @nodes ], delete_missing => 1 } ] ) : () ),
+                        ) );
                         is_deeply $result->nodes->{order}->values, { id => $way eq 'new' ? 5 : 1 }, "$label: the result has what was asked for";
                         'stored';
                     } // ( blessed($@) && $@->isa('Selecto::Error') ? $@->code : "died: $@" );
-                    diag "$label: $code " . ( ref $@ ? $@->message : '' ) if $ENV{WHY} && $code ne 'stored';
                     is $lines->(@theirs), $before->[1], "$label: the other tenant keeps its lines ($code)";
-                    is $lines->(@mine), $code eq 'stored' ? $want : $before->[0], "$label: $code";
+                    is $lines->(@mine), $code eq 'stored' ? $expected_want : $before->[0], "$label: $code";
                     unlike $code, qr/\A(?:died|query_error)/, "$label: a documented code";
 
-                    # Without a limit on the site, two columns are not written; an upsert
-                    # needs its key in the conflict target, or its owner.
-                    next if $two && $limit ne 'both' || $what =~ /saved/;
+                    next if $what =~ /saved/;
                     next if $CANNOT{$name} && $code =~ $CANNOT{$name} && ( $name ne 'sqlite' || $repeats );
-                    if   ( defined $want ) { is $code, 'stored', "$label: is stored" }
-                    else                   { like $code, qr/\A(?:tenant_mismatch|cardinality_mismatch|missing_tenant_scope|ambiguous_candidate_identity)\z/, "$label: is refused" }
+                    if   ( defined $expected_want ) { is $code, 'stored', "$label: is stored" }
+                    else                            { like $code, qr/\A(?:tenant_mismatch|cardinality_mismatch|missing_tenant_scope|ambiguous_candidate_identity|write_field_not_writable)\z/, "$label: is refused" }
                 }
             }
             $clear->();

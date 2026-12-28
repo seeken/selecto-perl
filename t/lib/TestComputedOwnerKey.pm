@@ -6,24 +6,63 @@ use Exporter 'import';
 our @EXPORT_OK = qw(contract setup);
 
 sub contract {
-    return {schema_version => 1, name => 'Orders',
-        source => {source_table => 'orders', primary_key => 'id',
-            fields => [qw(id state_code hold_code origin_party_id destination_party_id inventory_location_id)],
-            columns => {id => {type => 'integer'}, state_code => {type => 'string'}, hold_code => {type => 'string'},
-                origin_party_id => {type => 'integer'}, destination_party_id => {type => 'integer'},
-                inventory_location_id => {type => 'integer', computed => {kind => 'expression', expression => [
+    return {
+        schema_version => 3,
+        name => 'Orders',
+        source => {
+            source_table => 'orders',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id state_code hold_code origin_party_id destination_party_id inventory_location_id)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                state_code => {
+                    type => 'string',
+                },
+                hold_code => {
+                    type => 'string',
+                },
+                origin_party_id => {
+                    type => 'integer',
+                },
+                destination_party_id => {
+                    type => 'integer',
+                },
+                inventory_location_id => {
+                    type => 'integer',
+                    computed => {kind => 'expression', expression => [
                     'case',
-                    [['and', ['eq', 'hold_code', 'H'], ['eq', 'state_code', 'DL']], ['field', 'destination_party_id']],
-                    [['and', ['eq', 'hold_code', 'H'], ['not', ['in', 'state_code', ['PL', 'DL', 'CX']]]], ['field', 'origin_party_id']],
-                ]}}},
-            associations => {inventory_location => {queryable => 'parties',
-                owner_key => 'inventory_location_id', related_key => 'id'}}},
-        schemas => {parties => {source_table => 'parties', primary_key => 'id',
-            fields => [qw(id party_name city region)],
-            columns => {id => {type => 'integer'}, map { $_ => {type => 'string'} } qw(party_name city region)},
-            associations => {}}},
-        joins => {inventory_location => {type => 'star_dimension', name => 'Inventory Location',
-            display_field => 'party_name', dimension_key => 'inventory_location_id'}}};
+                    [['and', [['eq', 'hold_code', 'H'], ['eq', 'state_code', 'DL']]], ['field', 'destination_party_id']],
+                    [['and', [['eq', 'hold_code', 'H'], ['not', ['in', 'state_code', ['PL', 'DL', 'CX']]]]], ['field', 'origin_party_id']],
+                ]},
+                },
+            },
+            associations => {
+                inventory_location => {
+                    to => 'parties',
+                    on => { inventory_location_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
+        },
+        schemas => {
+            parties => {
+                source_table => 'parties',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id party_name city region)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    map { $_ => {type => 'string'} } qw(party_name city region),
+                },
+            },
+        },
+    };
 }
 sub setup {
     my ($dbh) = @_;

@@ -23,30 +23,32 @@ sub engine {
         { RaiseError => 1, PrintError => 0, AutoCommit => 1 } );
     $dbh->do('CREATE TABLE jobs (id INTEGER PRIMARY KEY, tenant_id INTEGER, state TEXT)');
     $dbh->do("INSERT INTO jobs VALUES (1, 7, 'open'), (2, 8, 'open'), (3, 7, 'open')");
-    my $operation = { enabled => JSON::PP::true, %limit };
     my $domain    = Selecto::Domain->parse(
         {
-            name           => 'jobs',
-            schema_version => 1,
-            source         => {
+            name => 'jobs',
+            schema_version => 3,
+            source => {
                 source_table => 'jobs',
-                primary_key  => 'id',
-                tenant_field => 'tenant_id',
-                fields       => [qw(id tenant_id state)],
-                columns      => {
-                    id        => { type => 'integer' },
-                    tenant_id => { type => 'integer' },
-                    state     => { type => 'string' }
+                primary_key => 'id',
+                rows => { tenant => 'tenant_id' },
+                field_order => [qw(id tenant_id state)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    tenant_id => {
+                        type => 'integer',
+                    },
+                    state => {
+                        type => 'string',
+                        write => ['update'],
+                    },
                 },
-                associations => {}
             },
-            schemas => {},
-            joins   => {},
-            writes  => {
-                operations => { update => $operation, delete => $operation },
-                fields     => { state => { updatable => JSON::PP::true } },
-                scope      => { tenant => { field => 'tenant_id', required => JSON::PP::true } }
-            }
+            writes => {
+                update => { %limit },
+                delete => { %limit },
+            },
         }
     );
     my $engine = Selecto::Engine->new(
@@ -101,7 +103,7 @@ for my $limit ( {}, { bulk => JSON::PP::false }, { expected_cardinality => [ 'ex
         }
     }
 }
-is( eval { engine( bulk => 'yes' ); 1 } ? 'loads' : $@->code, 'invalid_expected_cardinality', 'bulk is true or false' );
+is( eval { engine( bulk => 'yes' ); 1 } ? 'loads' : $@->code, 'invalid_domain', 'bulk is true or false' );
 
 for my $way ( grep { $_ ne 'preview_write' } sort keys %RUN ) {
     my ( $code, $rows ) = outcome( {}, $way, command( 'update', 1, $E->eq( id => 1 ) ) );

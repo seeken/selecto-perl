@@ -29,13 +29,36 @@ sub rules {
 }
 sub document {
     my (%options) = @_;
-    return {name => 'Confirmed accounts', source => {source_table => 'accounts', primary_key => 'id',
-        fields => [qw(id email confirm)], columns => {id => {type => 'integer'},
-            email => {type => 'string'}, confirm => {type => 'string'}}, associations => {}}, schemas => {},
-        writes => {operations => {map { $_ => {enabled => JSON::PP::true} } qw(insert update)},
-            fields => {id => {insertable => JSON::PP::true},
-                map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true} } qw(email confirm)}},
-        rules => rules(%options)};
+    return {
+        schema_version => 3,
+        name => 'Confirmed_accounts',
+        label => 'Confirmed accounts',
+        source => {
+            source_table => 'accounts',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id email confirm)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                email => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                confirm => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+            rules => rules(%options),
+        },
+        writes => {
+            insert => {},
+            update => {},
+        },
+    };
 }
 sub code_of {
     my ($work) = @_;

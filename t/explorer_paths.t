@@ -98,11 +98,16 @@ sub relation {
     my ( $table, $targets, @more ) = @_;
     my @fields = ( qw(id name), ( map { "${_}_id" } sort keys %$targets ), @more );
     return {
-        source_table => $table, primary_key => 'id', fields => \@fields,
-        columns      => { map { ( $_ => { type => $_ eq 'name' ? 'string' : 'integer' } ) } @fields },
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => \@fields,
+        columns => {
+            map { ( $_ => { type => $_ eq 'name' ? 'string' : 'integer' } ) } @fields,
+        },
         associations => {
-            map { ( $_ => { queryable => $targets->{$_}, owner_key => "${_}_id", related_key => 'id', cardinality => 'one' } ) }
-              keys %$targets
+            map { ( $_ => { to => $targets->{$_}, on => { "${_}_id" => 'id' }, join => 'left', cardinality => 'one' } ) }
+              keys %$targets,
         },
     };
 }
@@ -113,11 +118,13 @@ subtest 'the list ends at 1,000 fields, and a query may name the others' => sub 
     my @names  = map { sprintf 'a%03d', $_ } 0 .. 99;
     my $engine = engine(
         {
-            schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:wide', name => 'Wide',
-            source  => relation( 'wide', { map { ( $_ => $_ ) } @names } ),
+            schema_version => 3,
+            domain_version => '1.0.0',
+            name => 'Wide',
+            source => relation( 'wide', { map { ( $_ => $_ ) } @names } ),
             schemas => {
                 leaf => relation( 'leaf', {}, qw(size weight) ),
-                map { ( $_ => relation( $_, { left => 'leaf', right => 'leaf' } ) ) } @names
+                map { ( $_ => relation( $_, { left => 'leaf', right => 'leaf' } ) ) } @names,
             },
         },
         'sqlite',

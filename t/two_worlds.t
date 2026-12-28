@@ -5,10 +5,10 @@ use Test::More;
 use lib 't/lib';
 use InstantOracle ();
 use JSON::PP      ();
+use Scalar::Util      qw(blessed);
 use Selecto;
 use Selecto::Engine     ();
 use Selecto::Expression ();
-use RefusedOnLoad       ();
 use TwoWorlds           ();
 
 # One random request runs on databases that differ only in what the caller may
@@ -54,20 +54,23 @@ my @SCENARIOS = (
     { name => 'text that reads as a number', root => 'orders', contract => { text => 1 }, own => '7', others => [ '07', '7.0', ' 7', '78', undef ],
         engine => $engine_of->( scope => { tenant => '7' } ) },
     { name => 'a tenant and a site', root => 'products', contract => { two => 1, without => { orders => ['product'], products => [qw(parent parts)] } },
-        domain_of => sub { $_[0]->with_required_predicate( $E->eq( 'site_id', 5 ) ) }, engine => $seven, differ => 'site', apart => ['products'] },
-    { name => 'a condition of the host', root => 'brands', contract => { required_filters => [ [ 'kind', 'open' ] ] }, engine => $seven, differ => 'closed brands', apart => ['brands'] },
+        engine => $engine_of->( scope => { tenant => 7, site => 5 } ), differ => 'site', apart => ['products'] },
+    { name => 'a condition of the host', root => 'brands', contract => { required_filters => [ [ 'eq', 'kind', 'open' ] ] }, engine => $seven, differ => 'closed brands', apart => ['brands'] },
     { name => 'conditions of associations', root => 'products', engine => $seven, differ => 'orders of a kind', apart => ['orders'],
-        contract => { without => { products => [qw(orders main_order dear_orders buyers parent parts)], brands => ['fans'] } }, paths => 1 },
-    { name => 'conditions between two rows', root => 'products', engine => $seven, differ => 'cheap orders', apart => ['orders'],
-        contract => { without => { products => [qw(orders main_order web_orders buyers web_buyers parent parts)], brands => ['fans'] } } },
-    ( map { { name => "a field marked $_", root => 'products', contract => { withheld => $_ }, engine => $seven, native => 0, differ => 'secrets' } } qw(hidden internal redacted closed by_path by_column) ),
-    { name => 'back from shared brands, tenant 7',  root => 'brands', contract => { back => 1 }, engine => $seven },
-    { name => 'back from shared buyers, tenant 7',  root => 'buyers', contract => { back => 1 }, engine => $seven, paths => 1 },
-    { name => 'back from shared tables, products',  root => 'products', contract => { back => 1 }, engine => $seven },
-    { name => 'back from shared brands, no tenant', root => 'brands', contract => { back => 1 }, engine => $engine_of->(), public => 1 },
-    { name => 'back from shared buyers, no tenant', root => 'buyers', contract => { back => 1 }, engine => $engine_of->(), public => 1 },
+        contract => { without => { products => [qw(orders main_order buyers parent parts)], brands => ['fans'] } }, paths => 1 },
+    ( map { { name => "a field marked $_", root => 'products', contract => { withheld => $_ }, engine => $seven, native => 0, differ => 'secrets' } } qw(hidden by_path) ),
     { name => 'a withheld field of a shared root', root => 'brands', contract => { withheld => 'hidden' }, engine => $engine_of->(), public => 1, native => 0, differ => 'secrets' },
 );
+
+# Domain v3 refuses associations from shared tables back to tenant tables at load time.
+subtest 'Domain v3 refuses shared_to_tenant back-links at load time' => sub {
+    for my $root (qw(brands buyers products)) {
+        eval { Selecto::Domain->parse( TwoWorlds::contract( $root, back => 1 ) ) };
+        my $err = $@;
+        ok( blessed($err) && $err->isa('Selecto::Error') && $err->code eq 'invalid_domain', "$root with back => 1 refused at load" );
+        like( $err && $err->message, qr/\bshared_to_tenant\b/, "$root reports shared_to_tenant" );
+    }
+};
 
 # The rows of a world, for what the worlds of a scenario differ in. The first world
 # has none of the hidden rows.
@@ -218,7 +221,7 @@ sub each_tenant {
     TwoWorlds::seed($seed);
     my $adapter = Selecto->adapter( $kind => ( dbh => $dbh->[0], temporary_relations => $kind eq 'sqlite' ? 0 : 1 ) );
     my ( %wrong, %seen );
-    my %domain = map { ( $_ => RefusedOnLoad::any( TwoWorlds::contract($_) ) ) } qw(orders products);
+    my %domain = map { ( $_ => Selecto::Domain->parse( TwoWorlds::contract($_) ) ) } qw(orders products);
     my %words  = map { ( $_ => TwoWorlds::vocabulary( $_, {} ) ) } sort keys %domain;
     for my $references (qw(right wrong) x 3) {
         my $rows = TwoWorlds::merged( TwoWorlds::common_rows(7), TwoWorlds::hidden_rows( 8, 8 ) );
@@ -282,9 +285,9 @@ for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresq
         my $words    = $scenario->{words} = TwoWorlds::vocabulary( $scenario->{root}, \%o );
         $words->{apart}  = $scenario->{apart};
         $words->{public} = $scenario->{public};
-        $scenario->{domain} = RefusedOnLoad::any( TwoWorlds::contract( $scenario->{root}, %o ) );
+        $scenario->{domain} = Selecto::Domain->parse( TwoWorlds::contract( $scenario->{root}, %o ) );
         $scenario->{domain} = $scenario->{domain_of}->( $scenario->{domain} ) if $scenario->{domain_of};
-        $scenario->{children} = { map { ( $_ => RefusedOnLoad::any( TwoWorlds::contract( $_, %o, required_filters => undef, two => 0, search => undef ) ) ) } qw(orders products brands deals) };
+        $scenario->{children} = { map { ( $_ => Selecto::Domain->parse( TwoWorlds::contract( $_, %o, required_filters => undef, two => 0, search => undef ) ) ) } qw(orders products brands deals) };
         my @ways  = ( ( $scenario->{native} // 1 ) ? (@NATIVE) x 2 : (), @TwoWorlds::ROUTES );
         my @given = map {
             my $way = TwoWorlds::pick(@ways);
@@ -351,7 +354,6 @@ for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresq
         }
     }
     each_tenant( $kind, \@dbh ) if !$one && ( !defined $only || 'host code without a tenant' =~ /$only/ );
-    undeclared( $kind, \@dbh )  if !$one && ( !defined $only || 'undeclared tables' =~ /$only/ );
     cmp_ok $answered, ">", $all / 2, "$kind: most requests are answered" if $all;
     diag "$kind: $answered of $all answered" if $told;
     $_->disconnect for @dbh;

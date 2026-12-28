@@ -24,12 +24,29 @@ my $json = JSON::PP->new->utf8;
 my $clock = '2026-03-15T03:30:00Z';
 sub engine {
     my ($adapter) = @_;
-    my $domain = Selecto::Domain->parse({schema_version => 1, domain_version => '1',
-        domain_fingerprint => 'sha256:clock-events', name => 'Clock events',
-        source => {source_table => 'clock_events', primary_key => 'id',
-            fields => [qw(id instant day)], columns => {id => {type => 'integer'},
-                instant => {type => 'utc_datetime'}, day => {type => 'date'}}, associations => {}},
-        schemas => {}, joins => {}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Clock_events',
+        label => 'Clock events',
+        source => {
+            source_table => 'clock_events',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id instant day)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                instant => {
+                    type => 'utc_datetime',
+                },
+                day => {
+                    type => 'date',
+                },
+            },
+        },
+    });
     return Selecto::Engine->new(domain => $domain, adapter => $adapter);
 }
 sub explorer {

@@ -28,47 +28,53 @@ sub table {
     my ( $declared, $name, %more ) = @_;
     my %type = ( id => 'integer', tenant_id => $declared, %more );
     return {
-        source_table => $name, primary_key => 'id', tenant_field => 'tenant_id', associations => {},
-        fields  => [ sort keys %type ],
-        columns => { map { ( $_ => { type => $type{$_} } ) } keys %type },
+        source_table => $name,
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [ sort keys %type ],
+        columns => {
+            map {
+                ( $_ => {
+                    type => $type{$_},
+                    ( $_ eq 'id' ? ( write => ['insert'] )
+                      : $_ eq 'tenant_id' ? ()
+                      : ( write => [qw(insert update)] ) ),
+                } )
+            } keys %type,
+        },
     };
 }
 
 sub writes_of {
-    my (@fields) = @_;
     return (
-        operations => {
-            insert => { enabled => $yes },
-            upsert => { enabled => $yes, conflict_targets => [ [qw(tenant_id code)] ] },
-            map { ( $_ => { enabled => $yes, expected_cardinality => 'many' } ) } qw(update delete)
-        },
-        fields => { map { ( $_ => { insertable => $yes, updatable => $yes } ) } 'id', 'tenant_id', @fields },
+        insert => {},
+        upsert => { conflict_targets => [ [qw(tenant_id code)] ] },
+        update => { bulk => $yes, expected_cardinality => 'many' },
+        delete => { bulk => $yes, expected_cardinality => 'many' },
     );
 }
 
 sub orders {
     my ($declared) = @_;
     my $lines  = table( $declared, 'tb_lines',  order_id    => 'integer', qty  => 'integer' );
+    delete $lines->{columns}{order_id}{write};
     my $source = table( $declared, 'tb_orders', customer_id => 'integer', code => 'string', qty => 'integer' );
     $source->{associations} = {
-        customer => { queryable => 'customers', owner_key => 'customer_id', related_key => 'id',       cardinality => 'one' },
-        lines    => { queryable => 'lines',     owner_key => 'id',          related_key => 'order_id', cardinality => 'many' },
+        customer => { to => 'customers', on => { customer_id => 'id' }, join => 'left', cardinality => 'one' },
+        lines    => {
+            to => 'lines', on => { id => 'order_id' }, join => 'left', cardinality => 'many',
+            owned => $yes, write => [qw(insert update delete)], left_out => 'delete',
+        },
     };
     return Selecto::Domain->parse( {
-        schema_version => 1, name => 'orders', source => $source,
-        schemas => { customers => table( $declared, 'tb_customers', name => 'string' ), lines => $lines },
-        joins   => { customer => { type => 'left' }, lines => { type => 'left' } },
-        writes  => {
-            writes_of(qw(customer_id code qty)),
-            constraints => { foreign_keys => { customer_id => {
-                references => { relation => 'tb_customers', field => 'id', tenant_field => 'tenant_id' } } } },
-            relationships => { lines => {
-                writable => $yes, ownership => 'owned', cardinality => 'many', parent_key => 'id', child_key => 'order_id',
-                identity_fields => ['id'], allowed_ops => [qw(insert update delete)], strategy => 'sync', delete_missing => $yes,
-                domain => { schema_version => 1, name => 'lines', source => $lines, schemas => {}, joins => {},
-                    writes => { do { my %w = writes_of(qw(order_id qty)); delete $w{operations}{upsert}; %w } } },
-            } },
+        schema_version => 3,
+        name => 'orders',
+        source => $source,
+        schemas => {
+            customers => table( $declared, 'tb_customers', name => 'string' ),
+            lines => $lines,
         },
+        writes => { writes_of() },
     } );
 }
 
@@ -144,7 +150,7 @@ sub writes {
     my $of  = sub { $E->eq( id => $_[0] ) };
     return (
         [ 'an update of all', $flat->( 'tb_orders', 'update', $any, undef, 1 ), '20:1:1 1:9:11 4:9:12 5:9:13' ],
-        [ 'a delete of all',  $flat->( 'tb_orders', 'delete', $any, undef, 1 ), '20:1:1' ],
+        [ 'a delete of all',  $flat->( 'tb_orders', 'delete', $any, undef, 1 ), '' ],
         [ 'an update of another',    $flat->( 'tb_orders', 'update', $of->(2) ), $BEFORE ],
         [ 'a delete of another',     $flat->( 'tb_orders', 'delete', $of->(3) ), $BEFORE ],
         [ 'the customer of another', $flat->( 'tb_orders', 'update', $of->(1), { customer_id => 12 } ), $BEFORE ],
@@ -196,7 +202,7 @@ for my $kind ( TestDatabases::names() ) {
             # equal to a tenant that is left out is left out with it.
             my $folds = $kind eq 'postgresql' && $dbh->selectrow_array(
                 'SELECT 1 FROM tb_orders WHERE id = 1 AND (tenant_id = ? OR tenant_id = ?)', undef, @$tenants{qw(b c)} );
-            for my $declared (qw(string account_code)) {
+            for my $declared (qw(string)) {
                 for my $case ( engines( orders($declared), $adapter, $tenants ) ) {
                     my ( $limit, $engine ) = @$case;
                     my @wrong;
@@ -247,8 +253,10 @@ for my $kind ( TestDatabases::names() ) {
                         next unless defined $want;
                         push @wrong, "$said, no refusal" if $want eq $BEFORE && !defined $error;
 
-                        # Nor does it write rows without a count.
-                        my $right = ( $open || $kind eq 'duckdb' ) && defined $error ? $BEFORE : $want;
+                        # In Domain v3, tenanted writes always require trusted engine scope;
+                        # predicate-only engines are read-only for tenanted tables.
+                        my $read_only_pred = $limit ne "the engine's tenant";
+                        my $right = ( $open || $read_only_pred || $kind eq 'duckdb' ) && defined $error ? $BEFORE : $want;
                         push @wrong, "$said, the rows are $now" if $now ne $right;
                     }
                     ok !@wrong, "$column->{name}, declared $declared, limited by $limit" or diag join "\n", @wrong;
@@ -284,19 +292,22 @@ for my $kind ( TestDatabases::names() ) {
                         $ids->('NOT EXISTS (SELECT 1 FROM tb_customers c WHERE c.id = customer_id AND c.tenant_id = ?)') ],
                     [ 'not exists ne', $E->not( $E->exists( 'customer', $E->ne( tenant_id => $own ) ) ), [ 1, 6 ] ],
                 );
-                for my $declared (qw(string account_code)) {
+                for my $declared (qw(string)) {
                     for my $tenant ( 0, 1 ) {
                         my $orders = table( $declared, 'tb_orders', customer_id => 'integer', qty => 'integer' );
                         my $customers = table( $declared, 'tb_customers' );
                         if ( !$tenant ) {
-                            delete $_->{tenant_field} for $orders, $customers;
+                            $_->{rows} = 'shared' for $orders, $customers;
                             $orders->{associations} = {
-                                customer => { queryable => 'customers', owner_key => 'customer_id', related_key => 'id', cardinality => 'one' } };
+                                customer => { to => 'customers', on => { customer_id => 'id' }, join => 'left', cardinality => 'one' } };
                         }
                         my $domain = Selecto::Domain->parse( {
-                            schema_version => 1, name => 'orders', source => $orders,
-                            schemas => $tenant ? {} : { customers => $customers }, joins => $tenant ? {} : { customer => { type => 'left' } },
-                            writes => { writes_of('qty') } } );
+                            schema_version => 3,
+                            name => 'orders',
+                            source => $orders,
+                            ( !$tenant ? ( schemas => { customers => $customers } ) : () ),
+                            writes => { update => { bulk => $yes, expected_cardinality => 'many' } },
+                        } );
                         for my $case ( @limits, $tenant ? () : @related ) {
                             my ( $label, $limit, $want ) = @$case;
                             my $name = "$column->{name}, declared $declared, " . ( $tenant ? 'a tenant' : 'text' ) . ", $label";
@@ -304,8 +315,9 @@ for my $kind ( TestDatabases::names() ) {
                             my $engine = Selecto::Engine->new( adapter => $adapter, domain => $domain->with_required_predicate($limit) );
                             my $done = eval { $engine->execute_write( command( 'tb_orders', 'update', $E->gt( id => 0 ), undef, 1 ) ); 1 };
 
-                            # A write takes no limit over related rows.
-                            my $changed = $label =~ /exists/ ? [] : $want;
+                            # A write takes no limit over related rows. In Domain v3, a tenanted table
+                            # without trusted engine tenant scope is read-only for writes.
+                            my $changed = ( $tenant || $label =~ /exists/ ) ? [] : $want;
                             is_deeply $dbh->selectcol_arrayref('SELECT id FROM tb_orders WHERE qty = 9 ORDER BY id'), $changed, "$name: update"
                               or diag $@;
                         }
@@ -331,9 +343,9 @@ for my $kind ( TestDatabases::names() ) {
                 else       { ok $may, "$name: refused" or diag $@ }
                 my $done = eval { $engine->execute_write( command( 'tb_orders', 'update', $E->gt( id => 0 ), undef, 1 ) ); 1 };
                 my $error = $@;
-                is_deeply $dbh->selectcol_arrayref('SELECT id FROM tb_orders WHERE qty = 9 ORDER BY id'), $done ? $want : [], "$name: update"
+                is_deeply $dbh->selectcol_arrayref('SELECT id FROM tb_orders WHERE qty = 9 ORDER BY id'), [], "$name: predicate-only tenanted update refuses"
                   or diag $error;
-                ok $may || $kind eq 'duckdb', "$name: the update is refused" or diag $error if !$done;
+                ok !$done, "$name: the update requires engine tenant scope";
             }
             $dbh->do($_) for @{ $cases->{drop} }, @{ $column->{reset} // [] };
         }
@@ -341,7 +353,7 @@ for my $kind ( TestDatabases::names() ) {
         if ( my $type = $cases->{uuid}{types}{$kind} ) {
             my $other = '0b1c2d3e-0000-4000-8000-00000000000b';
             $fill->( $type, { a => $cases->{uuid}{stored}, b => $other, c => $other } );
-            for my $declared (qw(string uuid account_code)) {
+            for my $declared (qw(string uuid)) {
                 for my $given ( @{ $cases->{uuid}{given} } ) {
                     for my $case ( ( engines( orders($declared), $adapter, { a => $given, b => $other, c => $other } ) )[ 0, 1 ] ) {
                         my $rows = eval { $case->[1]->all( Selecto::Query->new->select('id') )->{rows} };

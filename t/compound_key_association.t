@@ -19,14 +19,51 @@ my $E = 'Selecto::Expression';
 
 sub contract {
     my (%o) = @_;
-    return { schema_version => 1, name => 'Orders', joins => {},
-        source => { source_table => 'ck_orders', primary_key => 'id', fields => [qw(id name)],
-            columns => { id => { type => 'integer' }, name => { type => 'string' } },
-            associations => { lines => { queryable => 'lines', owner_key => 'id', related_key => 'order_id',
-                ( $o{cardinality} ? ( cardinality => $o{cardinality} ) : () ) } } },
-        schemas => { lines => { source_table => 'ck_lines', primary_key => $o{key} // [qw(order_id line_no)],
-            fields => [qw(order_id line_no sku)], columns => { order_id => { type => 'integer' },
-                line_no => { type => 'integer' }, sku => { type => 'string' } }, associations => {} } } };
+    return {
+        schema_version => 3,
+        name => 'Orders',
+        source => {
+            source_table => 'ck_orders',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+            },
+            associations => {
+                lines => {
+                    to => 'lines',
+                    on => { id => 'order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
+        },
+        schemas => {
+            lines => {
+                source_table => 'ck_lines',
+                rows => 'shared',
+                primary_key => $o{key} // [qw(order_id line_no)],
+                field_order => [qw(order_id line_no sku)],
+                columns => {
+                    order_id => {
+                        type => 'integer',
+                    },
+                    line_no => {
+                        type => 'integer',
+                    },
+                    sku => {
+                        type => 'string',
+                    },
+                },
+            },
+        },
+    };
 }
 
 sub code_of {
@@ -38,17 +75,17 @@ sub code_of {
 subtest 'the domain' => sub {
     my $domain = Selecto::Domain->parse( contract() );
     my $lines  = $domain->resolve_association('lines')->{association};
-    is $lines->cardinality, 'many', 'to-many when it declares no cardinality';
+    is $lines->cardinality, 'many', 'explicit to-many cardinality';
     my $key = $lines->target_primary_key;
     is_deeply $key, [qw(order_id line_no)], 'the key in its order';
     push @$key, 'sku';
     is_deeply $lines->target_primary_key, [qw(order_id line_no)], 'as a copy';
-    is_deeply( Selecto::Domain->parse( $domain->as_contract )->resolve_association('lines')->{association}->target_primary_key,
-        [qw(order_id line_no)], 'also in the exported contract' );
-    is_deeply( Selecto::Domain->parse( contract( key => ['line_no'] ) )->resolve_association('lines')->{association}->target_primary_key,
-        ['line_no'], 'a list of one field' );
+    is_deeply( Selecto::Domain->parse( $domain->as_document )->resolve_association('lines')->{association}->target_primary_key,
+        [qw(order_id line_no)], 'also in the exported document' );
+    is_deeply( Selecto::Domain->parse( contract( key => 'line_no' ) )->resolve_association('lines')->{association}->target_primary_key,
+        'line_no', 'a single field key' );
     is code_of( sub { Selecto::Domain->parse( contract( key => $_ ) ) } ), 'invalid_domain', "refused: " . ( join( ',', @$_ ) || 'none' )
-      for [], [qw(order_id order_id)], [qw(order_id nothing)];
+      for [], ['line_no'], [qw(order_id order_id)], [qw(order_id nothing)];
 };
 
 my @backends = ( [ sqlite => sub {

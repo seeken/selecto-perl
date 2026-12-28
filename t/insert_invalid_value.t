@@ -65,12 +65,27 @@ for my $backend ( 'sqlite', TestPostgreSQL->configured ? 'postgresql' : () ) {
     my $engine = sub {
         my ( $type, $guard, @actions ) = @_;
         my $domain = Selecto::Domain->parse( {
-            schema_version => 1, name => 'Values',
-            source => { source_table => 'invalid_values', primary_key => 'id', fields => [qw(id v)],
-                columns => { id => { type => 'integer' }, v => { type => $type } }, associations => {} },
-            schemas => {}, joins => {},
-            writes => { operations => { insert => { enabled => $yes } },
-                fields => { map { ( $_ => { insertable => $yes } ) } qw(id v) } },
+            schema_version => 3,
+            name => 'Values',
+            source => {
+                source_table => 'invalid_values',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id v)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                        write => ['insert'],
+                    },
+                    v => {
+                        type => $type,
+                        write => ['insert'],
+                    },
+                },
+            },
+            writes => {
+                insert => {},
+            },
             @actions,
         } );
         $domain = $domain->with_required_predicate($guard) if $guard;
@@ -103,8 +118,7 @@ for my $backend ( 'sqlite', TestPostgreSQL->configured ? 'postgresql' : () ) {
 
     subtest "$backend: every way to insert" => sub {
         $create->('NUMERIC');
-        my @action = ( actions => { add => { type => 'collection_action', scope => 'collection',
-            execution => { kind => 'updato', operation => 'insert', set => { id => 1, v => 'abc' } } } } );
+        my @action = ( actions => { add => { inputs => { v => { type => 'string' } }, insert => { id => 1, v => [ 'input', 'v' ] } } } );
         my $guard   = $x->lt( 'v', 16 );
         my $guarded = $engine->( 'decimal', $guard, @action );
         my $open    = $engine->('decimal');
@@ -116,7 +130,7 @@ for my $backend ( 'sqlite', TestPostgreSQL->configured ? 'postgresql' : () ) {
             batch    => sub { $guarded->execute_batch( Selecto::Write::Batch->new($bad) ) },
             graph    => sub { $guarded->execute_graph( Selecto::Write::Graph->new( nodes => [ { id => 'root', command => $bad } ] ) ) },
             draft    => sub { $guarded->write->insert->assignments( { id => 1, v => 'abc' } )->execute },
-            action   => sub { $guarded->write->action('add')->execute },
+            action   => sub { $guarded->write->action('add')->inputs( v => 'abc' )->execute },
             enforced => sub { $open->execute_write( $open->enforce_query( $bad, $open->query->where($guard) ) ) },
             tooling  => sub {
                 $adapter->execute_write_unsafe( Selecto::Write::Command->new( operation => 'insert', relation => 'invalid_values',
@@ -144,16 +158,29 @@ for my $backend ( 'sqlite', TestPostgreSQL->configured ? 'postgresql' : () ) {
         $db->do('DROP TABLE IF EXISTS invalid_values');
         $db->do('CREATE TABLE invalid_values (id INTEGER PRIMARY KEY, org BIGINT, v BIGINT, UNIQUE (org, id))');
         my $domain = Selecto::Domain->parse( {
-            schema_version => 1, name => 'Values',
-            source => { source_table => 'invalid_values', primary_key => 'id', tenant_field => 'org', fields => [qw(id org v)],
-                columns => { map { ( $_ => { type => 'integer' } ) } qw(id org v) }, associations => {} },
-            schemas => {}, joins => {},
-            rules => { schema => 'selecto.data_rules.v1', normalizers => {},
+            schema_version => 3,
+            name => 'Values',
+            source => {
+                source_table => 'invalid_values',
+                primary_key => 'id',
+                rows => { tenant => 'org' },
+                field_order => [qw(id org v)],
+                columns => {
+                    id  => { type => 'integer', write => ['insert'] },
+                    org => { type => 'integer' },
+                    v   => { type => 'integer', write => [ 'insert', 'update' ] },
+                },
+                rules => { schema => 'selecto.data_rules.v1', normalizers => {},
                 definitions => { whole => { version => 1, test => { op => 'type.is', type => 'integer' } } },
                 bindings => { v => { subject => { scope => 'candidate', path => ['v'] }, operations => ['delete'],
                     rule => { id => 'whole', version => 1 } } } },
-            writes => { operations => { insert => { enabled => $yes }, upsert => { enabled => $yes, conflict_targets => [ [qw(org id)] ] } },
-                fields => { map { ( $_ => { insertable => $yes, updatable => $yes } ) } qw(id org v) } },
+            },
+            writes => {
+                insert => {},
+                upsert => {
+                    conflict_targets => [ [qw(org id)] ],
+                },
+            },
         } );
         my $code = sub {
             my ( $loaded, $tenant, $operation, $value ) = @_;
@@ -165,8 +192,8 @@ for my $backend ( 'sqlite', TestPostgreSQL->configured ? 'postgresql' : () ) {
             return $error ? join( ' ', $error->code, $error->details->{field} // '' ) : 'stored';
         };
         is( $code->( $domain, 'abc', $_, 5 ), 'invalid_value org', "$_ for a tenant that its column cannot hold" ) for qw(insert upsert);
-        my $contract = $domain->contract;
-        $contract->{rules}{bindings}{v}{operations} = ['insert'];
+        my $contract = $domain->as_document;
+        $contract->{source}{rules}{bindings}{v}{operations} = ['insert'];
         is( $code->( Selecto::Domain->parse($contract), 7, 'insert', '99999999999999999999' ),
             'invalid_value v', 'an integer outside 64 bits that a data rule reads' );
         is( $count->(), 0, 'nothing is stored' );

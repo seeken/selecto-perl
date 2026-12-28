@@ -16,12 +16,31 @@ $db->do('CREATE TABLE items(id INTEGER PRIMARY KEY, title TEXT, tenant INTEGER)'
 $db->do(q{CREATE VIRTUAL TABLE items_search USING fts5(title, content='items', content_rowid='id')});
 $db->do('INSERT INTO items VALUES(?,?,?)', undef, @$_) for [1, 'Oak', 10], [2, 'Oaken', 20], [3, 'Elm', 10];
 $db->do(q{INSERT INTO items_search(items_search) VALUES('rebuild')});
-my $raw = {schema_version => 1, name => 'Projected Items', source => {
-    source_table => 'items', primary_key => 'id', fields => [qw(id title tenant)],
-    columns => {id => {type => 'integer'}, title => {type => 'string'}, tenant => {type => 'integer'}},
-    associations => {}, fts5_index => {table => 'items_search', key => 'id'},
-}, schemas => {}, joins => {}, required_filters => [['tenant', 10]],
-    columns => {title => {detail_selectable => JSON::PP::false}}, redact_fields => ['title']};
+my $raw = {
+    schema_version => 3,
+    name => 'Projected_Items',
+    label => 'Projected Items',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id title tenant)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            title => {
+                type => 'string',
+            },
+            tenant => {
+                type => 'integer',
+            },
+        },
+        fts5_index => {table => 'items_search', key => 'id'},
+    },
+    required_filters => [['eq', 'tenant', 10]],
+    hidden_paths => ['title'],
+};
 my $json = JSON::PP->new->canonical;
 my $before = $json->encode($raw);
 my $projected = Selecto::Domain->project($raw, 'query');

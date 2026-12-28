@@ -26,24 +26,52 @@ END {
         eval { $db->rollback unless $db->{AutoCommit}; $db->do("DROP TABLE IF EXISTS $compound"); $db->do("DROP TABLE IF EXISTS $children"); $db->do("DROP TABLE IF EXISTS $parents") };
     }
 }
+sub table_spec {
+    my ($table, @fields) = @_;
+    my %cols;
+    for my $f (@fields) {
+        if ($f eq 'name') {
+            $cols{$f} = { type => 'string', write => ['insert', 'update'] };
+        }
+        elsif ($f eq 'id') {
+            $cols{$f} = { type => 'integer', write => ['insert'] };
+        }
+        else {
+            $cols{$f} = { type => 'integer' };
+        }
+    }
+    return {
+        source_table => $table,
+        primary_key  => 'id',
+        rows         => { tenant => 'tenant_id' },
+        field_order  => \@fields,
+        columns      => \%cols,
+    };
+}
 sub domain {
     my ($table, @fields) = @_;
-    return {name => $table,
-        source => {source_table => $table, primary_key => 'id', tenant_field => 'tenant_id', fields => \@fields,
-            columns => {map { $_ => {type => $_ eq 'name' ? 'string' : 'integer'} } @fields}, associations => {}},
-        schemas => {}, joins => {}, writes => {
-            operations => {map { $_ => {enabled => JSON::PP::true, returning => 'all'} } qw(insert update delete)},
-            fields => {name => {insertable => JSON::PP::true, updatable => JSON::PP::true},
-                tenant_id => {insertable => JSON::PP::true, immutable => JSON::PP::true, required_on => ['insert']}},
-            scope => {tenant => {field => 'tenant_id', required => JSON::PP::true, satisfied_by => ['trusted_context']}}}};
+    return {
+        schema_version => 3,
+        name           => $table,
+        source         => table_spec($table, @fields),
+        writes         => {
+            insert => { returning => 'all' },
+            update => { returning => 'all' },
+            delete => { returning => 'all' },
+        },
+    };
 }
 my $raw = domain($parents, qw(id tenant_id name));
-$raw->{writes}{operations}{upsert} = {enabled => JSON::PP::true, returning => 'all', conflict_targets => [['tenant_id','id']]};
-$raw->{writes}{fields}{id} = {insertable => JSON::PP::true, immutable => JSON::PP::true};
-$raw->{writes}{relationships}{items} = {writable => JSON::PP::true, ownership => 'owned', cardinality => 'many',
-    allowed_ops => ['insert'], child_key => 'parent_id', identity_fields => ['id'],
-    write => {modes => ['append_only'], create => JSON::PP::true},
-    domain => domain($children, qw(id tenant_id parent_id name))};
+$raw->{writes}{upsert} = { returning => 'all', conflict_targets => [['tenant_id','id']] };
+$raw->{source}{associations}{items} = {
+    to          => table_spec($children, qw(id tenant_id parent_id name)),
+    on          => { id => 'parent_id' },
+    join        => 'left',
+    cardinality => 'many',
+    owned       => JSON::PP::true,
+    write       => ['insert'],
+    identity    => ['id'],
+};
 my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw),
     adapter => Selecto->adapter(postgresql => (dbh => $db)))->with_tenant(8);
 sub error { my ($work) = @_; return eval { $work->(); 1 } ? undef : $@ }
@@ -216,8 +244,7 @@ subtest 'changing the connection lease expires issued row handles' => sub {
 subtest 'compound identities bind every component for writes and locked reads' => sub {
     my $contract = domain($compound, qw(tenant_id id name));
     $contract->{source}{primary_key} = [qw(tenant_id id)];
-    $contract->{writes}{fields}{id} = {insertable => JSON::PP::true, immutable => JSON::PP::true};
-    $contract->{writes}{operations}{upsert} = {enabled => JSON::PP::true, returning => 'all', conflict_targets => [[qw(tenant_id id)]]};
+    $contract->{writes}{upsert} = { returning => 'all', conflict_targets => [[qw(tenant_id id)]] };
     my $host = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $engine->adapter,
         write_context => {tenant_id => 8});
     my $key = $host->domain->primary_key;

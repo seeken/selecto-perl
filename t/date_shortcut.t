@@ -33,8 +33,12 @@ is_deeply [Selecto::DateShortcut->bounds('this_and_last_year', '2026-09-22')],
     ['2025-01-01', '2027-01-01'],
     'combined year shortcut includes both complete calendar years';
 
-my $domain = Selecto::Domain->new(name => 'Events', table => 'events',
-    fields => {id => 'integer', day => 'date', at => 'utc_datetime', epoch => 'epoch_datetime'});
+my $domain = Selecto::Domain->new(
+    name => 'Events',
+    rows => 'shared',
+    table => 'events',
+    fields => {id => 'integer', day => 'date', at => 'utc_datetime', epoch => 'epoch_datetime'},
+);
 my %engine = map {
     $_->[0] => Selecto::Engine->new(domain => $domain, adapter => $_->[1]->new(dbh => TestSelecto::DBH->new))
 } [postgresql => 'Selecto::PostgreSQL'], [duckdb => 'Selecto::DuckDB'], [sqlite => 'Selecto::SQLite'];

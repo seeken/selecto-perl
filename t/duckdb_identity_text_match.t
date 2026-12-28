@@ -32,10 +32,30 @@ for my $config (['COLLATE NOCASE column', 'org_key VARCHAR COLLATE NOCASE', unde
     $dbh->do($session) if $session;
     my $ids = sub {
         my ($required, $filter) = @_;
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'D',
-            source => {source_table => 't', primary_key => 'id', fields => [qw(id org_key n note)],
-                columns => {id => {type => 'integer'}, org_key => {type => 'string'}, n => {type => 'integer'}, note => {type => 'string'}},
-                associations => {}}, schemas => {}, joins => {}});
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'D',
+            source => {
+                source_table => 't',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id org_key n note)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    org_key => {
+                        type => 'string',
+                    },
+                    n => {
+                        type => 'integer',
+                    },
+                    note => {
+                        type => 'string',
+                    },
+                },
+            },
+        });
         $domain = $domain->with_required_predicate($required) if $required;
         my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(duckdb => (dbh => $dbh)));
         my $query = $engine->query->select('id')->order_by('id');

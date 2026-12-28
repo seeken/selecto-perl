@@ -173,9 +173,24 @@ for my $backend (qw(postgresql duckdb)) {
 
         # A cached plan does not run the compiler again. (Only a domain without
         # computed fields is cached, and only for PostgreSQL.)
-        my $stored = TestReadClock::engine($backend, $db, domain => Selecto::Domain->parse({name => 'Stored', schemas => {}, joins => {},
-            source => {source_table => 'pf_clock', primary_key => 'id', fields => [qw(id instant)], associations => {},
-                columns => {id => {type => 'integer'}, instant => {type => 'utc_datetime'}}}}));
+        my $stored = TestReadClock::engine($backend, $db, domain => Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Stored',
+            source => {
+                source_table => 'pf_clock',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id instant)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    instant => {
+                        type => 'utc_datetime',
+                    },
+                },
+            },
+        }));
         for my $case (['id', 0], ['instant', 1]) {
             my ($field, $dependent) = @$case;
             my $query = $stored->query->select('id')->where($x->eq('id', 1))->order_by($field);
@@ -190,29 +205,6 @@ for my $backend (qw(postgresql duckdb)) {
             like $rows->[0][1], qr/[ T]$zone->[1]/, "an instant is shown in $zone->[0]";
         }
         $db->do("SET TIME ZONE '$session'");
-
-        # A member builder may run its own read while the outer one compiles.
-        # Neither read takes the other's need for the clock.
-        {
-            my $contract = $json->decode($json->encode(TestReadClock::domain()->contract));
-            $contract->{query_members} = {ctes => {built => {query => {kind => 'declared_callback'},
-                join => {owner_key => 'id', related_key => 'id', type => 'inner'}}}};
-            my %filter = (plain => $x->eq('id', 4), dated => $x->date_shortcut('day', 'today'));
-            my ($inner, $nested);
-            my $builds = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $a, member_builders => {
-                'ctes:built' => sub {
-                    my ($engine) = @_;
-                    $nested = $engine->all($engine->query->select('id')->where($filter{$inner}))->{rows};
-                    return $engine->query->select('id');
-                }});
-            for my $case (['plain', 'plain', 0], ['plain', 'dated', 1], ['dated', 'plain', 1], ['dated', 'dated', 2]) {
-                (my $outer, $inner, my $count) = @$case;
-                my $rows;
-                is $sampled->(sub {$rows = $builds->all($builds->query->select('id')->where($filter{$outer})->with_member('built'))->{rows}}),
-                  $count, "$outer read around a $inner one: samples";
-                is_deeply [$rows, $nested], [[[4]], [[4]]], 'and both answer';
-            }
-        }
 
         # A host callback may ask for the clock while the read compiles.
         {
@@ -253,9 +245,22 @@ for my $backend (qw(postgresql duckdb)) {
         my $result;
         is $sampled->(sub {$result = Selecto::API::EngineHandler->new->query($e, {select => ['id']})}), 1, 'a response with meta.timezone samples';
         ok $result->{meta}{timezone}, 'and carries it';
-        my $published = Selecto::Engine->new(adapter => $a, domain => Selecto::Domain->parse({schema_version => 1, name => 'Published',
-            domain_version => '1', domain_fingerprint => 'sha256:published', schemas => {}, joins => {},
-            source => {source_table => 'pf_clock', primary_key => 'id', fields => ['id'], columns => {id => {type => 'integer'}}, associations => {}}}));
+        my $published = Selecto::Engine->new(adapter => $a, domain => Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Published',
+            domain_version => '1',
+            source => {
+                source_table => 'pf_clock',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => ['id'],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                },
+            },
+        }));
         is $sampled->(sub {
             $result = Selecto::API::Explorer->new(base_path => '/clock', id => 'clock', publication => 'clock', clock => '2026-03-15T03:30:00Z')
               ->request($published, {method => 'POST', path => '/clock/explorer-query', content_type => 'application/json',

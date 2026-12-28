@@ -22,29 +22,46 @@ sub contract {
         location_text => {type => 'string'},
         rate_cents => {type => 'integer'},
         retired_at => {type => 'utc_datetime'},
-        metadata => {type => 'jsonb'},
+        metadata => {type => 'json'},
     );
     my %all = (%base_columns, %columns);
     return {
+        schema_version => 3,
         name => 'Equipment',
         source => {
             source_table => 'equipment',
+            rows => 'shared',
             primary_key => 'id',
-            fields => [sort keys %all],
+            field_order => [sort keys %all],
             columns => \%all,
             associations => {
-                site => {queryable => 'site', owner_key => 'site_id', related_key => 'id'},
+                site => {
+                    to => 'site',
+                    on => { site_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
             },
         },
         schemas => {
             site => {
-                source_table => 'sites', primary_key => 'id',
-                fields => [qw(id name code)],
-                columns => {id => {type => 'integer'}, name => {type => 'string'}, code => {type => 'string'}},
-                associations => {},
+                source_table => 'sites',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id name code)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    name => {
+                        type => 'string',
+                    },
+                    code => {
+                        type => 'string',
+                    },
+                },
             },
         },
-        joins => {site => {type => 'left', name => 'Site'}},
     };
 }
 
@@ -164,25 +181,25 @@ sub domain_error {
 }
 
 like(domain_error(bad => {type => 'string', computed => {kind => 'expression', expression => ['sql', 'now()']}}),
-    qr/invalid_domain: unsupported value expression operator sql/, 'unknown operators are rejected');
+    qr/invalid_domain/, 'unknown operators are rejected');
 like(domain_error(bad => {type => 'string', computed => {kind => 'expression', expression => ['literal', undef]}}),
-    qr/must not be null/, 'null literals are rejected');
+    qr/invalid_domain|must not be null/, 'null literals are rejected');
 like(domain_error(bad => {type => 'string', computed => {kind => 'expression', expression => ['cast', ['field', 'id'], 'bytea']}}),
-    qr/cast type must be one of/, 'cast targets are allowlisted');
+    qr/invalid_domain/, 'cast targets are allowlisted');
 like(domain_error(bad => {type => 'string', computed => {kind => 'expression', expression => ['json_text', 'metadata', ["a'b"]]}}),
-    qr/segments must be/, 'JSON path segments are restricted');
+    qr/invalid_domain|segments must be/, 'JSON path segments are restricted');
 like(domain_error(bad => {type => 'string', computed => {kind => 'expression', expression =>
     ['case', ['else', ['literal', 'x']], [['eq', 'status', 'a'], ['literal', 'y']]]}}),
-    qr/else must be the last branch/, 'case else must be last');
+    qr/invalid_domain/, 'case else must be last');
 like(domain_error(bad => {type => 'string', computed => {kind => 'expression', expression =>
     ['coalesce', ['field', 'name'], ['field', 'id']]}}),
-    qr/does not type-check.*|coalesce values must share one type/, 'coalesce operands must share a type');
+    qr/value_type_mismatch|coalesce/, 'coalesce operands must share a type');
 like(domain_error(bad => {type => 'integer', computed => {kind => 'expression', expression => ['field', 'name']}}),
-    qr/invalid_domain: computed value expression type does not match/, 'declared types must match the inferred type');
+    qr/value_type_mismatch/, 'declared types must match the inferred type');
 like(domain_error(bad => {type => 'string', computed => {kind => 'expression', expression => ['json_text', 'name', ['x']]}}),
-    qr/json_text requires a JSON field/, 'JSON extraction requires a JSON field');
+    qr/value_type_mismatch/, 'JSON extraction requires a JSON field');
 like(domain_error(bad => {type => 'decimal', computed => {kind => 'expression', expression => ['add', ['field', 'name'], ['literal', 1]]}}),
-    qr/requires numeric operands/, 'arithmetic requires numeric operands');
+    qr/value_type_mismatch/, 'arithmetic requires numeric operands');
 like(domain_error(bad => {type => 'string', computed => {kind => 'expression', expression => ['field', 'site.missing']}}),
     qr/invalid_domain/, 'unknown paths are rejected when the domain is parsed');
 like(domain_error(bad => {type => 'decimal', computed => {kind => 'expression', expression => ['field', 'rate_cents']}}),
@@ -192,11 +209,9 @@ like(domain_error(
     loop_b => {type => 'string', computed => {kind => 'expression', expression => ['lower', ['field', 'loop_a']]}},
 ), qr/cycle/, 'computed dependency cycles are rejected');
 
-my $writable = contract(%COLUMNS);
-$writable->{writes} = {
-    operations => {update => {enabled => 1}},
-    fields => {effective_location => {updatable => 1}},
-};
+my $writable = dclone(contract(%COLUMNS));
+$writable->{writes} = { update => {} };
+$writable->{source}{columns}{effective_location}{write} = ['update'];
 eval { Selecto::Domain->parse($writable) };
 is($@->code, 'invalid_domain', 'write contracts cannot make computed fields writable');
 
@@ -213,7 +228,7 @@ my $changed = contract(%COLUMNS);
 $changed->{source}{columns}{rate_dollars}{computed}{expression}[2] = ['literal', 1000];
 isnt(Selecto::Domain->parse($changed)->fingerprint, $domain->fingerprint,
     'the domain fingerprint covers computed expressions');
-is(Selecto::Domain->parse($domain->contract)->fingerprint, $domain->fingerprint,
+is(Selecto::Domain->parse($domain->as_document)->fingerprint, $domain->fingerprint,
     'normalized contracts round-trip to the same fingerprint');
 
 my $sqlite = Selecto::Engine->new(

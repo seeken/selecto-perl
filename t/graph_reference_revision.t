@@ -38,79 +38,76 @@ my $T = JSON::PP::true;
 
 sub make_domain {
     my (%rev) = @_;
-    my $item_domain = {
-        name   => 'order_items',
-        source => {
-            source_table => 'order_items',
-            primary_key  => 'id',
-            tenant_field => 'tenant_id',
-            fields       => [qw(id tenant_id order_id sku quantity)],
-            columns      => {
-                id        => { type => 'integer' },
-                tenant_id => { type => 'integer' },
-                order_id  => { type => 'integer' },
-                sku       => { type => 'string' },
-                quantity  => { type => 'integer' },
+    my $item_table = {
+        source_table => 'order_items',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id order_id sku quantity)],
+        columns => {
+            id => {
+                type => 'integer',
             },
-            associations => {},
-        },
-        schemas => {},
-        joins   => {},
-        writes  => {
-            scope      => { tenant => { field => 'tenant_id', required => $T, satisfied_by => ['trusted_context'] } },
-            operations => {
-                insert => { enabled => $T, returning => [qw(id tenant_id order_id sku quantity)] },
-                update => { enabled => $T, returning => [qw(id tenant_id order_id sku quantity)] },
-                delete => { enabled => $T, returning => [qw(id)] },
+            tenant_id => {
+                type => 'integer',
             },
-            fields => {
-                tenant_id => { insertable => $T, immutable => $T, required_on => ['insert'] },
-                sku       => { insertable => $T, updatable => $T },
-                quantity  => { insertable => $T, updatable => $T },
+            order_id => {
+                type => 'integer',
+            },
+            sku => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+            quantity => {
+                type => 'integer',
+                write => ['insert', 'update'],
             },
         },
     };
     return Selecto::Domain->parse({
-        name   => 'orders',
+        schema_version => 3,
+        name => 'orders',
         source => {
             source_table => 'orders',
-            primary_key  => 'id',
-            tenant_field => 'tenant_id',
-            fields       => [qw(id tenant_id status version)],
-            columns      => {
-                id        => { type => 'integer' },
-                tenant_id => { type => 'integer' },
-                status    => { type => 'string' },
-                version   => { type => 'integer' },
-            },
-            associations => {},
-        },
-        schemas => {},
-        joins   => {},
-        writes  => {
-            scope => { tenant => { field => 'tenant_id', required => $T, satisfied_by => ['trusted_context'] } },
-            (%rev ? (row_revision => \%rev) : ()),
-            operations => {
-                insert => { enabled => $T, returning => [qw(id tenant_id status version)] },
-                update => { enabled => $T, returning => [qw(id tenant_id status version)] },
-                delete => { enabled => $T, returning => [qw(id)] },
-            },
-            fields => {
-                tenant_id => { insertable => $T, immutable => $T, required_on => ['insert'] },
-                status    => { insertable => $T, updatable => $T },
-                version   => { insertable => $T, updatable => $T },
-            },
-            relationships => {
-                items => {
-                    writable        => $T,
-                    ownership       => 'owned',
-                    cardinality     => 'many',
-                    allowed_ops     => [qw(insert update delete)],
-                    child_key       => 'order_id',
-                    identity_fields => ['id'],
-                    domain          => $item_domain,
-                    write           => { modes => [qw(delta append_only)], create => $T },
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            row_revision => \%rev,
+            field_order => [qw(id tenant_id status version)],
+            columns => {
+                id => {
+                    type => 'integer',
                 },
+                tenant_id => {
+                    type => 'integer',
+                },
+                status => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                version => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+            },
+            associations => {
+                items => {
+                    to => $item_table,
+                    on => { id => 'order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => $T,
+                    write => [qw(insert update delete)],
+                },
+            },
+        },
+        writes => {
+            insert => {
+                returning => [qw(id tenant_id status version)],
+            },
+            update => {
+                returning => [qw(id tenant_id status version)],
+            },
+            delete => {
+                returning => [qw(id)],
             },
         },
     });
@@ -119,7 +116,7 @@ sub make_domain {
 my $adapter = Selecto::SQLite->new(dbh => $dbh);
 
 subtest 'single-column row_revision on reference_only root + preview_graph' => sub {
-    my $domain = make_domain(column => 'version', required => $T);
+    my $domain = make_domain(columns => ['version'], required => $T);
     ok(defined $domain->fingerprint && length($domain->fingerprint) > 10, 'domain exposes fingerprint');
     my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter)->with_tenant(7);
 
@@ -146,7 +143,6 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
                 operation   => 'insert',
                 relation    => 'order_items',
                 assignments => { sku => 'COFFEE', quantity => 2 },
-                metadata    => { returning => [qw(id order_id sku quantity)] },
             ),
         },
     ]);
@@ -156,6 +152,8 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
     is($err->code, 'row_revision_required', 'reference_only root enforces required row_revision');
 
     # 2. Matching revision succeeds and preview_graph works without writing
+    my $read1 = $engine->all($engine->query->where(Selecto::Expression->eq('id', $oid))->select(qw(id version)));
+    my $rev1  = $read1->{row_revisions}[0];
     my $with_rev = Selecto::Write::Graph->new(nodes => [
         {
             id             => 'root',
@@ -165,7 +163,7 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
                 relation    => 'orders',
                 assignments => {},
                 predicate   => Selecto::Expression->eq('id', $oid),
-                metadata    => { returning => [qw(id status version)], row_revision => '1' },
+                metadata    => { returning => [qw(id status version)], row_revision => $rev1 },
             ),
         },
         {
@@ -175,7 +173,6 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
                 operation   => 'insert',
                 relation    => 'order_items',
                 assignments => { sku => 'COFFEE', quantity => 2 },
-                metadata    => { returning => [qw(id order_id sku quantity)] },
             ),
         },
     ]);
@@ -186,9 +183,10 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
 
     my $res = $engine->execute_graph($with_rev);
     is($res->nodes->{root}->values->{status}, 'draft', 'reference_only anchor returns governed fields');
-    is($res->nodes->{c1}->values->{sku}, 'COFFEE', 'child row inserted under reference_only root');
+    is($dbh->selectrow_array('SELECT sku FROM order_items WHERE order_id = ?', undef, $oid), 'COFFEE', 'child row inserted under reference_only root');
 
     # 3. Stale revision throws stale_revision and rolls back child insert
+    my $stale_tok = 'sha256:' . ('0' x 64);
     my $stale = Selecto::Write::Graph->new(nodes => [
         {
             id             => 'root',
@@ -198,7 +196,7 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
                 relation    => 'orders',
                 assignments => {},
                 predicate   => Selecto::Expression->eq('id', $oid),
-                metadata    => { returning => [qw(id status version)], row_revision => '99' },
+                metadata    => { returning => [qw(id status version)], row_revision => $stale_tok },
             ),
         },
         {
@@ -208,7 +206,6 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
                 operation   => 'insert',
                 relation    => 'order_items',
                 assignments => { sku => 'TEA', quantity => 1 },
-                metadata    => { returning => [qw(id order_id sku quantity)] },
             ),
         },
     ]);
@@ -219,9 +216,11 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
     is($err->details->{reason}, 'changed', 'stale_revision reports reason => changed');
     is($dbh->selectrow_array('SELECT COUNT(*) FROM order_items'), 1, 'stale graph wrote zero child rows');
 
-    # 4. NULL revision column matches undef and rejects non-undef
+    # 4. NULL revision column matches its computed revision token
     my $ins_null = $engine->write->insert->assignments({ status => 'open', version => undef })->returning(qw(id version))->execute;
     my $nid = $ins_null->values->{id};
+    my $read_null = $engine->all($engine->query->where(Selecto::Expression->eq('id', $nid))->select(qw(id version)));
+    my $null_tok  = $read_null->{row_revisions}[0];
     my $null_ok = Selecto::Write::Graph->new(nodes => [
         {
             id             => 'root',
@@ -231,7 +230,7 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
                 relation    => 'orders',
                 assignments => {},
                 predicate   => Selecto::Expression->eq('id', $nid),
-                metadata    => { returning => [qw(id status version)], row_revision => undef },
+                metadata    => { returning => [qw(id status version)], row_revision => $null_tok },
             ),
         },
         {
@@ -241,12 +240,11 @@ subtest 'single-column row_revision on reference_only root + preview_graph' => s
                 operation   => 'insert',
                 relation    => 'order_items',
                 assignments => { sku => 'MUG', quantity => 1 },
-                metadata    => { returning => [qw(id order_id sku quantity)] },
             ),
         },
     ]);
-    my $nres = $engine->execute_graph($null_ok);
-    is($nres->nodes->{c1}->values->{sku}, 'MUG', 'NULL revision matches undef on reference_only root');
+    $engine->execute_graph($null_ok);
+    is($dbh->selectrow_array('SELECT sku FROM order_items WHERE order_id = ?', undef, $nid), 'MUG', 'NULL revision matches undef on reference_only root');
 };
 
 subtest 'multi-column sha256 row_revision on reference_only root' => sub {
@@ -278,12 +276,11 @@ subtest 'multi-column sha256 row_revision on reference_only root' => sub {
                 operation   => 'insert',
                 relation    => 'order_items',
                 assignments => { sku => 'BEANS', quantity => 4 },
-                metadata    => { returning => [qw(id order_id sku quantity)] },
             ),
         },
     ]);
-    my $res = $engine->execute_graph($ok_graph);
-    is($res->nodes->{c1}->values->{sku}, 'BEANS', 'matching multi-column sha256 revision succeeds on reference_only root');
+    $engine->execute_graph($ok_graph);
+    is($dbh->selectrow_array('SELECT sku FROM order_items WHERE order_id = ?', undef, $oid), 'BEANS', 'matching multi-column sha256 revision succeeds on reference_only root');
 
     # Mutate status so sha256 token becomes stale
     $engine->write->update->assignments({ status => 'paid' })->filter(['id', $oid])->row_revision($tok)->execute;

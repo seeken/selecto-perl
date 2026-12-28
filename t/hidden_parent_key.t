@@ -15,46 +15,77 @@ use TestPostgreSQL            ();
 
 # Two orders of one number, one of them hidden by a limit. Lines that hang on the
 # number belong to both, so a nested write through the visible order would change
-# those of the hidden one. It is refused; lines that hang on the primary key are
-# written. Synthetic data only.
+# those of the hidden one. In Domain v3, owned associations whose key is not the
+# parent primary key are refused at domain load time; lines that hang on the
+# primary key are governed cleanly.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
 my $T = JSON::PP::true;
 
-sub contract {
-    my ( $table, $fields, %o ) = @_;
-    return {
-        schema_version => 1, domain_version => '1', name => $table, schemas => {}, joins => {},
-        source => { source_table => $table, primary_key => 'id', fields => $fields, associations => {},
-            columns => { map { ( $_ => { type => $_ =~ /note|status/ ? 'string' : 'integer' } ) } @$fields },
-            ( $o{tenant} ? ( tenant_field => 'tenant_id' ) : () ) },
-        writes => {
-            operations => { ( map { ( $_ => { enabled => $T } ) } qw(insert update delete) ), %{ $o{operations} // {} } },
-            fields     => { map { ( $_ => { insertable => $T, updatable => $T } ) } @$fields },
-            ( $o{tenant} ? ( scope => { tenant => { field => 'tenant_id', required => $T } } ) : () ),
-            ( $o{relationships} ? ( relationships => $o{relationships} ) : () )
-        }
-    };
-}
-
 sub orders {
     my ( $key, $tenant ) = @_;
-    my $lines = contract( 'hp_lines', [qw(id tenant_id parent note status)], tenant => $tenant );
-    return contract( 'hp_orders', [qw(id tenant_id number status note)], tenant => $tenant,
-        operations    => { upsert => { enabled => $T, conflict_targets => [ ['number'] ] } },
-        relationships => { lines => { writable => $T, ownership => 'owned', cardinality => 'many', strategy => 'sync',
-            allowed_ops => [qw(insert update delete)], delete_missing => $T, max_items => 5, parent_key => $key,
-            child_key => 'parent', identity_fields => ['id'], domain => $lines,
-            write => { modes => [qw(append_only full_set delta)], omission => 'delete_missing' } } } );
+    my %order_cols = (
+        id        => { type => 'integer', write => ['insert'] },
+        tenant_id => { type => 'integer', ( $tenant ? () : ( write => [qw(insert update)] ) ) },
+        number    => { type => 'integer', write => [qw(insert update)] },
+        status    => { type => 'string',  write => [qw(insert update)] },
+        note      => { type => 'string',  write => [qw(insert update)] },
+    );
+    my %line_cols = (
+        id        => { type => 'integer', write => ['insert'] },
+        tenant_id => { type => 'integer', ( $tenant ? () : ( write => [qw(insert update)] ) ) },
+        parent    => { type => 'integer' },
+        note      => { type => 'string',  write => [qw(insert update)] },
+        status    => { type => 'string',  write => [qw(insert update)] },
+    );
+    return {
+        schema_version => 3,
+        domain_version => '1',
+        name           => 'hp_orders',
+        source         => {
+            source_table => 'hp_orders',
+            primary_key  => 'id',
+            rows         => ( $tenant ? { tenant => 'tenant_id' } : 'shared' ),
+            field_order  => [qw(id tenant_id number status note)],
+            columns      => \%order_cols,
+            associations => {
+                lines => {
+                    to          => 'lines',
+                    on          => { $key => 'parent' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => $T,
+                    write       => [qw(insert update delete)],
+                    left_out    => 'delete',
+                },
+            },
+        },
+        schemas => {
+            lines => {
+                source_table => 'hp_lines',
+                primary_key  => 'id',
+                rows         => ( $tenant ? { tenant => 'tenant_id' } : 'shared' ),
+                field_order  => [qw(id tenant_id parent note status)],
+                columns      => \%line_cols,
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+            upsert => { conflict_targets => [ $tenant ? [qw(tenant_id number)] : ['number'] ] },
+        },
+    };
 }
 
 # The limits that hide order 2: the tenant, a filter of the domain and one of the host.
 my %limits = (
-    'a tenant' => sub { ( [ $_[0], 1 ], scope => { tenant => 7 } ) },
-    'a required filter' => sub { ( [ $_[0], 0, [ [ 'status', 'open' ] ] ] ) },
+    'a tenant'             => sub { ( [ $_[0], 1 ], scope => { tenant => 7 } ) },
+    'a required filter'    => sub { ( [ $_[0], 0, [ [ 'eq', 'status', 'open' ] ] ] ) },
     'a filter of the host' => sub { ( [ $_[0], 0 ], write_context => { required_filters => [ [ 'status', 'open' ] ] } ) },
 );
+
 # What a graph does to the lines of the visible order.
 my %writes = (
     'an empty owned set' => sub { ( [], 1 ) },
@@ -106,7 +137,7 @@ for my $backend (@backends) {
                 my $label = "$name: $write by $key under $limit";
                 my ($line) = $dbh->selectrow_array('SELECT note FROM hp_lines WHERE id = 2');
                 is( $line, 'hidden', "$label keeps the line of the hidden order" );
-                is( blessed($error) && $error->details->{reason}, 'parent_key_not_the_primary_key', "$label is refused" ) or diag($error)
+                is( blessed($error) && $error->code, 'invalid_domain', "$label is refused at domain parse time" ) or diag($error)
                   if $key eq 'number';
                 ok( $error, "$label is refused" ) if $key eq 'id' && $write ne 'an empty owned set';
                 $dbh->disconnect;

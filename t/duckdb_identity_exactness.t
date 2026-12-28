@@ -36,11 +36,30 @@ my $rows = sub { my ($result) = @_; ref($result) eq 'HASH'
 
 sub flat {
     my (%o) = @_;
-    return Selecto::Domain->parse({schema_version => 1, name => 'Flat', schemas => {}, joins => {},
-        source => {source_table => 'selecto_duck_ident', primary_key => 'id', fields => [qw(id note org_key)],
-            columns => {id => {type => 'integer'}, note => {type => 'string'}, org_key => {type => $o{decl} // 'string'}},
-            associations => {}, tenant_field => 'org_key'},
-        writes => {operations => {delete => {enabled => 1}}, fields => {}}});
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Flat',
+        source => {
+            source_table => 'selecto_duck_ident',
+            primary_key => 'id',
+            field_order => [qw(id note org_key)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                note => {
+                    type => 'string',
+                },
+                org_key => {
+                    type => $o{decl} // 'string',
+                },
+            },
+            rows => { tenant => 'org_key' },
+        },
+        writes => {
+            delete => {},
+        },
+    });
 }
 my $table = sub {
     my ($dbh, $type, @values) = @_;
@@ -85,9 +104,24 @@ subtest 'a tenant range pin and BOOLEAN trusted scope' => sub {
     is($rows->($outcome->(sub { $engine->all($engine->query->select('id')) })), '1', 'a NOCASE range pin compares bytes');
     $dbh->do('CREATE TABLE selecto_duck_flags (id INTEGER PRIMARY KEY, active BOOLEAN)');
     $dbh->do('INSERT INTO selecto_duck_flags VALUES (1, true), (2, false)');
-    my $flags = Selecto::Domain->parse({schema_version => 1, name => 'Flags', schemas => {}, joins => {},
-        source => {source_table => 'selecto_duck_flags', primary_key => 'id', fields => [qw(active id)],
-            columns => {id => {type => 'integer'}, active => {type => 'boolean'}}, associations => {}}});
+    my $flags = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Flags',
+        source => {
+            source_table => 'selecto_duck_flags',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(active id)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                active => {
+                    type => 'boolean',
+                },
+            },
+        },
+    });
     # A plain required filter compares a non-text column
     # natively: 'maybe' is no boolean, so the statement fails as it does on
     # PostgreSQL rather than being refused as an identity column.
@@ -100,19 +134,60 @@ subtest 'a tenant range pin and BOOLEAN trusted scope' => sub {
 
 sub people {
     my (%o) = @_;
-    my $source = {source_table => $o{table} // 'selecto_duck_people', primary_key => 'id', fields => [qw(account_id id note tenant_id)],
-        columns => {id => {type => 'integer'}, tenant_id => {type => $o{rtype} // 'string'}, account_id => {type => 'integer'},
-            note => {type => 'string'}},
-        associations => {account => {queryable => 'account', owner_key => 'account_id', related_key => 'id', cardinality => 'one',
-            ($o{where} ? (where => $o{where}) : ())}}};
+    my $source = {
+        source_table => $o{table} // 'selecto_duck_people',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(account_id id note tenant_id)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => $o{rtype} // 'string',
+            },
+            account_id => {
+                type => 'integer',
+            },
+            note => {
+                type => 'string',
+            },
+        },
+        associations => {
+            account => {
+                to => 'account',
+                on => { account_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+        },
+    };
     $source->{tenant_field} = 'tenant_id' if $o{root_tenant} // 1;
     # People without a tenant field lead to the accounts of one: such a domain does not load.
-    return RefusedOnLoad::parse($o{root_tenant} // 1 ? undef : 'shared_to_tenant', {schema_version => 1, name => 'People', source => $source,
-        schemas => {account => {source_table => 'selecto_duck_accounts', primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id name tenant_id)],
-            columns => {id => {type => 'integer'}, tenant_id => {type => $o{atype} // 'string'}, name => {type => 'string'}},
-            associations => {}}},
-        joins => {account => {type => 'left'}}});
+    return RefusedOnLoad::parse($o{root_tenant} // 1 ? undef : 'shared_to_tenant', {
+        schema_version => 3,
+        name => 'People',
+        source => $source,
+        schemas => {
+            account => {
+                source_table => 'selecto_duck_accounts',
+                primary_key => 'id',
+                rows => { tenant => 'tenant_id' },
+                field_order => [qw(id name tenant_id)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    tenant_id => {
+                        type => $o{atype} // 'string',
+                    },
+                    name => {
+                        type => 'string',
+                    },
+                },
+            },
+        },
+    });
 }
 
 subtest 'joined relations, where pins and relation resolution' => sub {

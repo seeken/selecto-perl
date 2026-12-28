@@ -18,9 +18,9 @@ use Selecto::Write      ();
 my $E = 'Selecto::Expression';
 my @backends;
 push @backends, map { [ sqlite => @$_ ] }
-  [ 'NOCASE',             'TEXT COLLATE NOCASE', 'string',    'MAIN' ],
-  [ 'RTRIM',              'TEXT COLLATE RTRIM',  'string',    'main  ' ],
-  [ 'NOCASE, undeclared', 'TEXT COLLATE NOCASE', 'site_code', 'MAIN' ]
+  [ 'NOCASE',             'TEXT COLLATE NOCASE', 'string',  'MAIN' ],
+  [ 'RTRIM',              'TEXT COLLATE RTRIM',  'string',  'main  ' ],
+  [ 'NOCASE, undeclared', 'TEXT COLLATE NOCASE', 'unknown', 'MAIN' ]
   if eval { require DBD::SQLite; 1 };
 for my $server ( [ mysql => 'SELECTO_PERL_TEST_MYSQL_URL' ],
     [ mariadb => 'SELECTO_PERL_TEST_MARIADB_URL' ] )
@@ -29,7 +29,7 @@ for my $server ( [ mysql => 'SELECTO_PERL_TEST_MYSQL_URL' ],
     next unless $ENV{$variable} && eval { require DBD::MariaDB; 1 };
     push @backends,
       [ $kind, 'declared', 'VARCHAR(20)', 'string', 'MAIN' ],
-      [ $kind, 'undeclared', 'VARCHAR(20)', 'site_code', 'MAIN' ];
+      [ $kind, 'undeclared', 'VARCHAR(20)', 'unknown', 'MAIN' ];
 }
 plan skip_all => 'no SQLite, MySQL or MariaDB driver' unless @backends;
 
@@ -78,28 +78,26 @@ sub relation {
     my ( $table, $text, %columns ) = @_;
     return {
         source_table => $table,
-        primary_key  => 'id',
-        fields       => [ 'id', sort keys %columns ],
-        columns      => {
-            id => { type => 'integer' },
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ 'id', sort keys %columns ],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
             map { ( $_ => ref $columns{$_} ? $columns{$_}
-                    : { type => $columns{$_} || $text } ) } keys %columns
+                    : { type => $columns{$_} || $text, write => [qw(insert update)] } ) } keys %columns,
         },
-        associations => {},
     };
 }
 
 sub writes {
-    my (@fields) = @_;
     return (
         writes => {
-            operations => {
-                insert => { enabled => 1 },
-                map {
-                    ( $_ => { enabled => 1, bulk => 1, expected_cardinality => 'many' } )
-                } qw(update delete)
-            },
-            fields => { map { ( $_ => { insertable => 1, updatable => 1 } ) } @fields },
+            insert => {},
+            update => { bulk => JSON::PP::true, expected_cardinality => 'many' },
+            delete => { bulk => JSON::PP::true, expected_cardinality => 'many' },
         }
     );
 }
@@ -112,12 +110,12 @@ sub document {
         area        => undef,
         qty         => 'integer',
         customer_id => 'integer',
-        here        => {
-            type     => 'boolean',
-            computed => { kind => 'predicate', expression => [ 'eq', 'site', 'main' ] }
-        },
         $text eq 'string'
         ? (
+            here => {
+                type     => 'boolean',
+                computed => { kind => 'predicate', expression => [ 'eq', 'site', 'main' ] }
+            },
             kept => {
                 type     => 'string',
                 computed => {
@@ -127,7 +125,7 @@ sub document {
             }
           )
         : (),
-        $kind eq 'sqlite'
+        $kind eq 'sqlite' && $text eq 'string'
         ? (
             lines_qty => {
                 type     => 'integer',
@@ -136,31 +134,30 @@ sub document {
                     association => 'lines',
                     function    => 'sum',
                     field       => 'qty',
-                    where       => [ 'eq', 'site', 'main' ]
+                    where       => [ [ 'eq', 'site', 'main' ] ]
                 }
             }
           )
         : (),
     );
     $items->{associations} = {
-        customer => { queryable => 'customers', owner_key => 'customer_id', related_key => 'id' },
+        customer => { to => 'customers', on => { customer_id => 'id' }, join => 'left', cardinality => 'one' },
         lines => {
-            queryable   => 'lines',
-            owner_key   => 'id',
-            related_key => 'item_id',
-            cardinality => 'many'
+            to          => 'lines',
+            on          => { id => 'item_id' },
+            join        => 'left',
+            cardinality => 'many',
         },
     };
     return {
-        schema_version => 1,
-        name           => 'Items',
-        source         => $items,
-        schemas        => {
+        schema_version => 3,
+        name => 'Items',
+        source => $items,
+        schemas => {
             customers => relation( 'hle_customers', $text, region => undef ),
-            lines     => relation( 'hle_lines', $text, site => undef, item_id => 'integer', qty => 'integer' ),
+            lines => relation( 'hle_lines', $text, site => undef, item_id => 'integer', qty => 'integer' ),
         },
-        joins => { customer => { type => 'left' }, lines => { type => 'left' } },
-        writes(qw(id site area qty customer_id)),
+        writes(),
         %top,
     };
 }
@@ -222,9 +219,9 @@ for my $backend (@backends) {
             [ 'exists, in', $E->exists( 'customer', $E->in( 'region', ['main'] ) ), '1' ],
             [ 'exists, ne', $E->exists( 'customer', $E->ne( 'region', 'main' ) ), '2,3' ],
             [ 'not exists', $E->not( $E->exists( 'lines', $E->eq( 'site', 'main' ) ) ), '2,3,4' ],
-            [ 'a computed predicate', $E->eq( 'here', 1 ), '1' ],
             $text eq 'string'
             ? (
+                [ 'a computed predicate', $E->eq( 'here', 1 ), '1' ],
                 [ 'a computed value', $E->eq( 'kept', 'main' ), '1' ],
                 [ 'a cast', $E->eq( $E->cast( 'site', 'string' ), 'main' ), '1' ],
               )
@@ -238,7 +235,7 @@ for my $backend (@backends) {
             [ 'related_count', $E->gt( $lines->('related_count'), 0 ), '1' ],
             [ 'related_count, eq', $E->eq( $lines->('related_count'), 0 ), '2,3,4' ],
             [ 'related_sum', $E->gt( $lines->('related_sum'), 0 ), '1' ],
-            $kind eq 'sqlite'
+            $kind eq 'sqlite' && $text eq 'string'
             ? [ 'an association aggregate', $E->gt( 'lines_qty', 0 ), '1' ]
             : (),
             [ 'a number', $E->eq( 'qty', 2 ), '2' ],
@@ -256,10 +253,12 @@ for my $backend (@backends) {
         is ids( $free, $E->exists( 'customer', $E->eq( 'region', 'main' ) ) ), '1,2', '... in an exists';
         is ids( $engine->( $E->lte( 'qty', 3 ) ), $mine ), '1,2', '... beside a limit';
 
-        my $required = Selecto::Domain->parse(
-            document( $kind, $text, required_filters => [ [ 'eq', 'site', 'main' ] ] ) );
-        is ids( Selecto::Engine->new( adapter => $adapter, domain => $required ) ), '1',
-          'required_filters of the domain';
+        if ( $text eq 'string' ) {
+            my $required = Selecto::Domain->parse(
+                document( $kind, $text, required_filters => [ [ 'eq', 'site', 'main' ] ] ) );
+            is ids( Selecto::Engine->new( adapter => $adapter, domain => $required ) ), '1',
+              'required_filters of the domain';
+        }
 
         my $limited = $domain->with_required_predicate($mine);
         my $cte = $free->query->with_cte(
@@ -299,11 +298,17 @@ for my $backend (@backends) {
             [ 'in an or', domain => $domain->with_required_predicate(
                 $E->any( $mine, $E->eq( 'qty', 9 ) ) ) ],
             [ 'in', domain => $domain->with_required_predicate( $E->in( 'site', ['main'] ) ) ],
-            [ 'required_filters', domain => Selecto::Domain->parse(
-                document( $kind, $text, required_filters => [ [ 'eq', 'site', 'main' ] ] ) ) ],
+            ( $text eq 'string'
+              ? [ 'required_filters', domain => Selecto::Domain->parse(
+                  document( $kind, $text, required_filters => [ [ 'eq', 'site', 'main' ] ] ) ) ]
+              : () ),
             [ 'of a write context', domain => $domain,
                 write_context => { required_filters => [ [ site => 'main' ] ] } ],
         );
+        if ( $text eq 'unknown' ) {
+            is code( sub { Selecto::Domain->parse( document( $kind, $text, required_filters => [ [ 'eq', 'site', 'main' ] ] ) ) } ),
+              'invalid_domain', 'Domain v3 refuses unknown-typed column in required_filters';
+        }
         for my $case (@limits) {
             my ( $name, %options ) = @$case;
             my $dbh    = database( $kind, $column, $other );
@@ -369,41 +374,57 @@ subtest 'SQLite: keys in another spelling, and limits of a graph child' => sub {
 'CREATE TABLE hle_lines (id INTEGER PRIMARY KEY, code TEXT COLLATE NOCASE REFERENCES hle_items (code), site TEXT COLLATE NOCASE, qty INTEGER)',
           q{INSERT INTO hle_items VALUES ('Abc', 1)},
           q{INSERT INTO hle_lines VALUES (1, 'abc', 'MAIN', 1), (2, 'abc', 'main', 1)};
-        my $lines = {
-            schema_version => 1,
-            name           => 'Lines',
-            source  => relation( 'hle_lines', 'string', code => undef, site => undef, qty => 'integer' ),
-            schemas => {},
-            joins   => {},
-            writes(qw(id code site qty)),
-            required_filters => $filters,
-        };
         my $items = {
-            schema_version => 1,
-            name           => 'Items',
-            source         => {
+            schema_version => 3,
+            name => 'Items',
+            source => {
                 source_table => 'hle_items',
-                primary_key  => 'code',
-                fields       => [ 'code', 'qty' ],
-                columns      => { code => {%string}, qty => { type => 'integer' } },
-                associations => {}
+                rows => 'shared',
+                primary_key => 'code',
+                field_order => [ 'code', 'qty' ],
+                columns => {
+                    code => {
+                        %string,
+                        write => ['insert'],
+                    },
+                    qty => {
+                        type => 'integer',
+                        write => [qw(insert update)],
+                    },
+                },
+                associations => {
+                    lines => {
+                        to          => 'lines',
+                        on          => { code => 'code' },
+                        join        => 'left',
+                        cardinality => 'many',
+                        owned       => JSON::PP::true,
+                        write       => [qw(insert update delete)],
+                        left_out    => 'delete',
+                        ( @$filters ? ( where => $filters ) : () ),
+                    },
+                },
             },
-            schemas => {},
-            joins   => {},
-            writes(qw(code qty)),
-        };
-        $items->{writes}{operations}{upsert} =
-          { enabled => 1, conflict_targets => [ ['code'] ] };
-        $items->{writes}{relationships}{lines} = {
-            writable        => 1,
-            ownership       => 'owned',
-            strategy        => 'sync',
-            parent_key      => 'code',
-            child_key       => 'code',
-            identity_fields => ['id'],
-            allowed_ops     => [qw(insert update delete)],
-            delete_missing  => 1,
-            domain          => $lines
+            schemas => {
+                lines => {
+                    source_table => 'hle_lines',
+                    rows         => 'shared',
+                    primary_key  => 'id',
+                    field_order  => [qw(id code site qty)],
+                    columns      => {
+                        id   => { type => 'integer', write => ['insert'] },
+                        code => { type => 'string' },
+                        site => { type => 'string',  write => [qw(insert update)] },
+                        qty  => { type => 'integer', write => [qw(insert update)] },
+                    },
+                },
+            },
+            writes => {
+                insert => {},
+                update => { bulk => JSON::PP::true, expected_cardinality => 'many' },
+                delete => { bulk => JSON::PP::true, expected_cardinality => 'many' },
+                upsert => { conflict_targets => [ ['code'] ] },
+            },
         };
         my $engine = Selecto::Engine->new(
             adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),
@@ -459,12 +480,10 @@ subtest 'SQLite: keys in another spelling, and limits of a graph child' => sub {
     $dbh->do(q{INSERT INTO hle_customers VALUES (1, 'main'), (2, 'MAIN')});
     my $customers = Selecto::Domain->parse(
         {
-            schema_version => 1,
-            name           => 'Customers',
-            source         => relation( 'hle_customers', 'string', region => undef ),
-            schemas        => {},
-            joins          => {},
-            writes(qw(id region)),
+            schema_version => 3,
+            name => 'Customers',
+            source => relation( 'hle_customers', 'string', region => undef ),
+            writes(),
         }
     );
     $anchored = Selecto::Engine->new(

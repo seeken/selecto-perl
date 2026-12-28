@@ -22,21 +22,84 @@ $dbh->do(q{INSERT INTO badges VALUES (1, 1, 'X1')});
 
 sub raw {
     return {
-        schema_version => 1, name => 'Staff',
-        source => {source_table => 'staff', primary_key => 'id', fields => [qw(id name team_id pay note)],
-            columns => {id => {type => 'integer'}, name => {type => 'string'}, team_id => {type => 'integer'},
-                pay => {type => 'integer', selectable => $NO, filterable => $NO}, note => {type => 'string'}},
+        schema_version => 3,
+        name => 'Staff',
+        source => {
+            source_table => 'staff',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name team_id pay note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+                team_id => {
+                    type => 'integer',
+                },
+                pay => {
+                    type => 'integer',
+                    selectable => $NO,
+                    filterable => $NO,
+                },
+                note => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
             associations => {
-                team   => {queryable => 'teams', owner_key => 'team_id', related_key => 'id', cardinality => 'one'},
-                badges => {queryable => 'badges', owner_key => 'id', related_key => 'staff_id', cardinality => 'many'}}},
+                team => {
+                    to => 'teams',
+                    on => { team_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+                badges => {
+                    to => 'badges',
+                    on => { id => 'staff_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
+        },
         schemas => {
-            teams => {source_table => 'teams', primary_key => 'id', fields => [qw(id budget)], associations => {},
-                columns => {id => {type => 'integer'}, budget => {type => 'integer', selectable => $NO}}},
-            badges => {source_table => 'badges', primary_key => 'id', fields => [qw(id staff_id code)], associations => {},
-                columns => {id => {type => 'integer'}, staff_id => {type => 'integer'}, code => {type => 'string', selectable => $NO}}}},
-        joins => {team => {type => 'left'}, badges => {type => 'left'}},
-        query_library => {projections => {pay => {fields => [qw(id pay)]}}, views => {pay => {projection => 'pay'}}},
-        writes => {operations => {map { ($_ => {enabled => $YES}) } qw(update delete)}, fields => {note => {updatable => $YES}}},
+            teams => {
+                source_table => 'teams',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id budget)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    budget => {
+                        type => 'integer',
+                        selectable => $NO,
+                    },
+                },
+            },
+            badges => {
+                source_table => 'badges',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id staff_id code)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    staff_id => {
+                        type => 'integer',
+                    },
+                    code => {
+                        type => 'string',
+                        selectable => $NO,
+                    },
+                },
+            },
+        },
+        writes => {update => {}, delete => {}},
         @_,
     };
 }
@@ -51,19 +114,21 @@ my %selects = (
     'a related field'     => {select => ['id', 'team.budget']},
     'a collection'        => {select => ['id', ['badges.id', 'badges.code']]},
     'a group'             => {select => ['pay'], group_by => ['pay']},
-    'a projection'        => {projection => 'pay'},
-    'a view'              => {view => 'pay'},
 );
 is code_of(sub { $handler->query($engine, $selects{$_}) }), 'invalid_field', "$_ is refused" for sort keys %selects;
+ok !eval { Selecto::Domain->parse(raw(query_library => {projections => {pay => {fields => [qw(id pay)]}}, views => {pay => {projection => 'pay'}}})); 1 },
+    'a projection naming a non-selectable field is refused at parse time';
+is $@->details->{reason}, 'field_not_selectable', 'with field_not_selectable';
 is code_of(sub { $handler->resource($engine, {id => 1, fields => ['pay']}) }), 'invalid_field', 'a field of a resource is refused';
 my %aggregates = (count => 2, min => 500, max => 700, sum => 1200, avg => 600);
 is $handler->query($engine, {select => [{aggregate => $_, field => 'pay', alias => 'n'}]})->{rows}[0][0] + 0, $aggregates{$_},
     "$_ of the field is allowed" for sort keys %aggregates;
 is_deeply $handler->query($engine, {select => ['id'], order_by => [{field => 'pay', direction => 'desc'}]})->{rows}, [[2], [1]],
     'the field may still order the rows';
-is_deeply $engine->all($engine->query->select('id', 'pay'))->{rows}, [[1, 500], [2, 700]], 'the host reads it as before';
-is_deeply $handler->query(engine(required_selected => ['pay']), {select => ['id']})->{rows}, [[500, 1], [700, 2]],
-    'a field that the domain requires in every output stays there';
+is code_of(sub { $engine->all($engine->query->select('id', 'pay')) }), 'invalid_query', 'the strict core refuses non-selectable fields for host reads too';
+ok !eval { Selecto::Domain->parse(raw(required_selected => ['pay'])); 1 },
+    'required_selected naming a non-selectable field is refused at parse time';
+is $@->details->{reason}, 'field_not_selectable', 'with field_not_selectable';
 
 my $write = sub { my ($filters, %more) = @_;
     return $handler->write($engine, {operation => 'update', assignments => {note => 'z'}, filters => $filters, expected_count => 1, %more}) };

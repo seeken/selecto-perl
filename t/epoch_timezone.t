@@ -15,14 +15,32 @@ use Selecto::Expression ();
 
 sub temporal_domain {
     return Selecto::Domain->parse({
-        schema_version => 1, domain_version => '1.0.0',
-        domain_fingerprint => 'sha256:synthetic-epoch-timezone', name => 'Synthetic instants',
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'Synthetic_instants',
+        label => 'Synthetic instants',
         required_selected => ['id'],
-        source => {source_table => 'selecto_epoch_timezone_fixture', primary_key => 'id',
-            fields => [qw(id instant epoch active)], columns => {
-                id => {type => 'integer'}, instant => {type => 'utc_datetime'},
-                epoch => {type => 'epoch_datetime'}, active => {type => 'boolean', internal => JSON::PP::true}},
-            associations => {}}, schemas => {}, joins => {},
+        source => {
+            source_table => 'selecto_epoch_timezone_fixture',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id instant epoch active)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                instant => {
+                    type => 'utc_datetime',
+                },
+                epoch => {
+                    type => 'epoch_datetime',
+                },
+                active => {
+                    type => 'boolean',
+                    hidden => JSON::PP::true,
+                },
+            },
+        },
     })->with_required_predicate(Selecto::Expression->eq('active', JSON::PP::true));
 }
 

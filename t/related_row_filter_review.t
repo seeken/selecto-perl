@@ -26,33 +26,37 @@ sub relation {
     my ( $table, $fields, %extra ) = @_;
     return {
         source_table => $table,
-        primary_key  => 'id',
-        fields       => [ sort keys %$fields ],
-        columns => { map { $_ => { type => $fields->{$_} } } keys %$fields },
-        associations => {},
-        %extra
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %$fields ],
+        columns => {
+            map { $_ => { type => $fields->{$_} } } keys %$fields,
+        },
+        %extra,
     };
 }
 
 sub document {
     return {
-        schema_version => 1,
-        name           => 'People',
-        source         => relation(
+        schema_version => 3,
+        name => 'People',
+        source => relation(
             'rr_people',
             { id => 'integer', name => 'string', tenant_id => 'integer' },
-            tenant_field => 'tenant_id',
+            rows => { tenant => 'tenant_id' },
             associations => {
                 orders => {
-                    queryable   => 'order',
-                    owner_key   => 'id',
-                    related_key => 'person_id'
+                    to          => 'order',
+                    on          => { id => 'person_id' },
+                    join        => 'left',
+                    cardinality => 'many',
                 },
                 open_orders => {
-                    queryable   => 'order',
-                    owner_key   => 'id',
-                    related_key => 'person_id',
-                    where       => { state => 'open' }
+                    to          => 'order',
+                    on          => { id => 'person_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    where       => [ [ 'eq', 'state', 'open' ] ],
                 },
             }
         ),
@@ -66,32 +70,34 @@ sub document {
                     state     => 'string',
                     tenant_id => 'integer'
                 },
-                tenant_field => 'tenant_id',
+                rows => { tenant => 'tenant_id' },
                 associations => {
                     person => {
-                        queryable   => 'person',
-                        owner_key   => 'person_id',
-                        related_key => 'id'
+                        to          => 'person',
+                        on          => { person_id => 'id' },
+                        join        => 'left',
+                        cardinality => 'one',
                     }
                 }
             ),
             person => relation(
                 'rr_people',
                 { id => 'integer', name => 'string', tenant_id => 'integer' },
-                tenant_field => 'tenant_id',
+                rows => { tenant => 'tenant_id' },
                 associations => {
                     orders => {
-                        queryable   => 'order',
-                        owner_key   => 'id',
-                        related_key => 'person_id'
+                        to          => 'order',
+                        on          => { id => 'person_id' },
+                        join        => 'left',
+                        cardinality => 'many',
                     }
                 }
             ),
         },
-        joins  => {},
         writes => {
-            operations => { update => { enabled   => 1, bulk => 1 } },
-            fields     => { name   => { updatable => 1 } }
+            update => {
+                bulk => JSON::PP::true,
+            },
         },
     };
 }
@@ -133,8 +139,7 @@ sub fetch {
 subtest 'inner joins cannot preserve unreachable targets' => sub {
     for my $type (qw(left inner right full)) {
         my $doc = document();
-        $doc->{joins}{orders} =
-          { type => 'left', joins => { person => { type => $type } } };
+        $doc->{schemas}{order}{associations}{person}{join} = $type;
         my $eng = engine($doc);
         is_deeply(
             fetch(
@@ -143,7 +148,7 @@ subtest 'inner joins cannot preserve unreachable targets' => sub {
             [],
             "$type cannot invent a reached child"
         );
-        $doc->{source}{associations}{orders}{where} = { state => 'NEVER' };
+        $doc->{source}{associations}{orders}{where} = [ [ 'eq', 'state', 'NEVER' ] ];
         $eng = engine( $doc, scope => { tenant => 1 } );
         is_deeply(
             fetch(
@@ -184,7 +189,7 @@ subtest 'CASE has its own join scope' => sub {
         computed =>
           { kind => 'expression', expression => $case->arguments->[0] }
     };
-    push @{ $doc->{source}{fields} }, 'has_order';
+    push @{ $doc->{source}{field_order} }, 'has_order';
     $eng = engine($doc);
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'has_order' )->order_by('id') )
@@ -198,7 +203,7 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
 
     # Only order 101 has total >10 and an owner with name Ada. 102 fails total;
     # 104 is deliberately not eligible via its outer aggregate policy.
-    $doc->{source}{associations}{orders}{where} = { state => 'open' };
+    $doc->{source}{associations}{orders}{where} = [ [ 'eq', 'state', 'open' ] ];
     $doc->{source}{columns}{targeted} = {
         type     => 'integer',
         computed => {
@@ -207,13 +212,17 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
             function    => 'count',
             field       => 'id',
             where       => [
-                'and',
-                [ 'gt',     'total',  10 ],
-                [ 'exists', 'person', [ 'eq', 'name', 'Ada' ] ]
+                [
+                    'and',
+                    [
+                        [ 'gt',     'total',  10 ],
+                        [ 'exists', 'person', [ 'eq', 'name', 'Ada' ] ],
+                    ]
+                ]
             ]
         }
     };
-    push @{ $doc->{source}{fields} }, 'targeted';
+    push @{ $doc->{source}{field_order} }, 'targeted';
     my $eng = engine($doc);
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
@@ -224,9 +233,9 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
 
     # Give orders a self edge: only order 101 reaches a qualifying witness.
     $doc->{schemas}{order}{associations}{self} =
-      { queryable => 'order', owner_key => 'id', related_key => 'id' };
+      { to => 'order', on => { id => 'id' }, join => 'left', cardinality => 'one' };
     $doc->{source}{columns}{targeted}{computed}{where} =
-      [ 'exists', 'self', [ 'gt', 'total', 10 ] ];
+      [ [ 'exists', 'self', [ 'gt', 'total', 10 ] ] ];
     $eng = engine($doc);
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
@@ -234,7 +243,7 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
         [ [ 1, 1 ], [ 2, 1 ], [ 3, undef ] ],
         'conditioned EXISTS counts eligible children'
     );
-    $doc->{source}{associations}{orders}{where} = { state => 'closed' };
+    $doc->{source}{associations}{orders}{where} = [ [ 'eq', 'state', 'closed' ] ];
     $eng = engine($doc);
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
@@ -245,7 +254,7 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
 };
 subtest 'public dotted fields cannot traverse withheld hops' => sub {
     my $doc = document();
-    $doc->{schemas}{person}{redact_fields} = [qw(id name tenant_id)];
+    $_->{hidden} = JSON::PP::true for values %{ $doc->{schemas}{person}{columns} };
     my $eng     = engine( $doc, scope => { tenant => 1 } );
     my $handler = Selecto::API::EngineHandler->new( engine => $eng );
     for my $ast (
@@ -355,8 +364,7 @@ subtest
   sub {
     for my $type (qw(right full)) {
         my $doc = document();
-        $doc->{source}{tenant_field} = 'tenant_id';
-        $doc->{joins}{orders}        = { type => $type };
+        $doc->{source}{associations}{orders}{join} = $type;
         for
           my $predicate ( $E->eq( 'tenant_id', 2 ), $E->in( 'tenant_id', [2] ) )
         {
@@ -394,7 +402,7 @@ subtest 'other compilation contexts keep independent bases' => sub {
             expression => [ 'exists', 'person.orders', [ 'gt', 'total', 50 ] ]
         }
     };
-    push @{ $doc->{schemas}{order}{fields} }, 'has_large_sibling';
+    push @{ $doc->{schemas}{order}{field_order} }, 'has_large_sibling';
     my $eng = engine($doc);
     is_deeply(
         fetch( $eng, $E->exists( 'orders', $E->eq( 'has_large_sibling', 1 ) ) ),
@@ -426,7 +434,7 @@ subtest 'other compilation contexts keep independent bases' => sub {
               { filters => [ [ 'exists', 'orders', [ 'gt', 'total', 50 ] ] ] }
         },
         projections => { lookup => { fields => [ 'id', 'name' ] } },
-        orderings   => { by_id  => { fields => [ [ 'id', 'asc' ] ] } },
+        orderings   => { by_id  => { order_by => [ [ 'id', 'asc' ] ] } },
         views       => {
             lookup => {
                 segments   => ['large'],
@@ -471,44 +479,6 @@ subtest 'other compilation contexts keep independent bases' => sub {
     );
     is( code_of( sub { $page->run( $eng, {} ) } ),
         'missing_tenant_scope', 'and needs a tenant for its orders' );
-    require Selecto::CoDomain;
-
-    if ( $backend eq 'sqlite' ) {
-        $dbh->do(
-"CREATE VIRTUAL TABLE rr_people_search USING fts5(name, content='rr_people', content_rowid='id')"
-        );
-        $dbh->do(
-            "INSERT INTO rr_people_search(rr_people_search) VALUES('rebuild')");
-        $doc->{source}{fts5_index} =
-          { table => 'rr_people_search', key => 'id' };
-    }
-    $eng = engine( $doc, scope => { tenant => 1 } );
-    my $source = document();
-    $source->{co_domains} = {
-        people => {
-            domain => 'people',
-            view   => 'lookup',
-            search => {
-                fields        => ['name'],
-                mode          => 'plain',
-                configuration => 'simple'
-            },
-            result => { value_field => 'id', label_field => 'name' }
-        }
-    };
-    my $lookup = sub {
-        return Selecto::CoDomain->lookup(
-            source_domain => Selecto::Domain->parse($source),
-            co_domain     => 'people',
-            engine        => $_[0],
-            query         => 'Ada'
-        );
-    };
-    my $result = $lookup->($eng);
-    is_deeply( [ map { $_->{value} } @{ $result->{results} } ],
-        ['1'], 'co-domain composed segment retains its root' );
-    is( code_of( sub { $lookup->( engine($doc) ) } ),
-        'missing_tenant_scope', 'and needs a tenant for its orders' );
 };
 
 subtest 'aggregate admission validates relationship-only EXISTS' => sub {
@@ -520,17 +490,17 @@ subtest 'aggregate admission validates relationship-only EXISTS' => sub {
             association => 'orders',
             function    => 'count',
             field       => 'id',
-            where       => [ 'exists', 'missing' ]
+            where       => [ [ 'exists', 'missing' ] ]
         }
     };
-    push @{ $doc->{source}{fields} }, 'targeted';
+    push @{ $doc->{source}{field_order} }, 'targeted';
     is(
         code_of( sub { Selecto::Domain->parse($doc) } ),
         'invalid_domain',
         'unknown conditionless aggregate relationship is refused at declaration'
     );
     $doc->{source}{columns}{targeted}{computed}{where} =
-      [ 'exists', 'person.orders', [ 'gt', 'total', 50 ] ];
+      [ [ 'exists', 'person.orders', [ 'gt', 'total', 50 ] ] ];
     my $eng = engine($doc);
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )

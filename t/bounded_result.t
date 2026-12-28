@@ -9,8 +9,14 @@ use Selecto::BoundedQuery;
 use Selecto::Limits;
 
 sub scalar_domain {
-    Selecto::Domain->new(name=>'Bounded rows',table=>'bounded_rows',primary_key=>'id',
-        fields=>{id=>'integer',label=>'string'});
+    Selecto::Domain->new(
+    name => 'Bounded_rows',
+    label => 'Bounded rows',
+    table => 'bounded_rows',
+    rows => 'shared',
+    primary_key => 'id',
+    fields => {id=>'integer',label=>'string'},
+);
 }
 sub engine { Selecto::Engine->new(domain=>$_[1],adapter=>Selecto->adapter($_[0]=>temporary_relations=>1,dbh=>$_[2])) }
 sub assert_rejected {
@@ -63,8 +69,16 @@ subtest 'SQLite transfer guard and cumulative consumption' => sub {
 
 sub relation {
     my($table,$columns,%extra)=@_;
-    return {source_table=>$table,primary_key=>'id',fields=>[sort keys %$columns],
-        columns=>{map{$_=>{type=>$columns->{$_}}}keys %$columns},associations=>{},%extra};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %$columns],
+        columns => {
+            map{$_=>{type=>$columns->{$_}}}keys %$columns,
+        },
+        %extra,
+    };
 }
 
 subtest 'bounded reads require the same trusted tenant boundary as the canonical API' => sub {
@@ -72,20 +86,26 @@ subtest 'bounded reads require the same trusted tenant boundary as the canonical
     my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
     $dbh->do('CREATE TABLE scoped_rows (id INTEGER, tenant_id INTEGER, label TEXT)');
     $dbh->do(q{INSERT INTO scoped_rows VALUES (1, 10, 'mine'), (2, 20, 'foreign')});
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Scoped rows',
-        source => {%{relation('scoped_rows', {id => 'integer', tenant_id => 'integer', label => 'string'})},
-            tenant_field => 'tenant_id'}, schemas => {}, joins => {}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Scoped_rows',
+        label => 'Scoped rows',
+        source => {
+            %{relation('scoped_rows', {id => 'integer', tenant_id => 'integer', label => 'string'})},
+            rows => { tenant => 'tenant_id' },
+        },
+    });
     my $adapter = Selecto->adapter(sqlite => dbh => $dbh);
     my $unscoped = Selecto::Engine->new(domain => $domain, adapter => $adapter);
     my $query = $unscoped->query->select('label');
     my $error = assert_rejected(sub { Selecto::BoundedQuery->all($unscoped, $query) },
         'native UI cannot execute an unscoped tenant domain');
     is $error->code, 'missing_tenant_scope', 'same central authority error';
-    my $statement = $unscoped->compile($query);
+    my $scoped = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 10});
+    my $statement = $scoped->compile($scoped->query->select('label'));
     $error = assert_rejected(sub { Selecto::BoundedQuery->execute($unscoped, $statement) },
         'a previously compiled statement cannot bypass read authority');
     is $error->code, 'missing_tenant_scope', 'execution rechecks the boundary';
-    my $scoped = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 10});
     is_deeply(Selecto::BoundedQuery->all($scoped, $scoped->query->select('label'))->{rows}, [['mine']],
         'trusted engine context scopes bounded reads');
     my $required = Selecto::Engine->new(adapter => $adapter,
@@ -95,10 +115,16 @@ subtest 'bounded reads require the same trusted tenant boundary as the canonical
     $dbh->disconnect;
 };
 sub child_domain {
-    Selecto::Domain->parse({schema_version=>1,name=>'Bounded parents',
-        source=>relation('bounded_parents',{id=>'integer',tenant=>'integer'},
-            associations=>{children=>{queryable=>'child',owner_key=>'id',related_key=>'parent_id'}}),
-        schemas=>{child=>relation('bounded_children',{id=>'integer',parent_id=>'integer',label=>'string'})},joins=>{}});
+    Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Bounded_parents',
+        label => 'Bounded parents',
+        source => relation('bounded_parents',{id=>'integer',tenant=>'integer'},
+            associations=>{children=>{to=>'child',on=>{id=>'parent_id'},join=>'left',cardinality=>'many'}}),
+        schemas => {
+            child => relation('bounded_children',{id=>'integer',parent_id=>'integer',label=>'string'}),
+        },
+    });
 }
 subtest 'PostgreSQL per-parent bounded aggregation and transfer' => sub {
     my $url=$ENV{SELECTO_PERL_TEST_POSTGRES_URL};
@@ -141,8 +167,12 @@ subtest 'PostgreSQL per-parent bounded aggregation and transfer' => sub {
     # row cap and the transfer guard still enforced row by row.
     $dbh->do('CREATE TEMP TABLE bounded_page(id integer primary key,label text,amount numeric(10,2))');
     $dbh->do(q{INSERT INTO bounded_page SELECT n,'row'||n,n/4.0 FROM generate_series(1,250) n});
-    my $page_engine=Selecto::Engine->new(domain=>Selecto::Domain->new(name=>'Page',table=>'bounded_page',
-        fields=>{id=>'integer',label=>'string',amount=>'decimal'}),adapter=>Selecto->adapter(postgresql=>(temporary_relations => 1,dbh=>$dbh)));
+    my $page_engine=Selecto::Engine->new(domain=>Selecto::Domain->new(
+    name => 'Page',
+    rows => 'shared',
+    table => 'bounded_page',
+    fields => {id=>'integer',label=>'string',amount=>'decimal'},
+),adapter=>Selecto->adapter(postgresql=>(temporary_relations => 1,dbh=>$dbh)));
     my $page=$page_engine->query->select('id','label','amount')->order_by('id');
     my @fetch_sizes;
     my @direct_rows;

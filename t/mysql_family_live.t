@@ -66,10 +66,24 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
             my @items = ([1, 1, 'a', undef], [2, 1, undef, 1], [3, 1, 'c', 2], [4, 1, 'd', undef], [5, 1, undef, undef],
                 [6, 1, 'f', 3], [7, 2, 'g', 5], [8, 2, undef, undef], [9, 2, 'i', 4], [10, 3, 'j', 1]);
             $dbh->do('INSERT INTO selecto_live_items VALUES (?,?,?,?)', undef, @$_) for @items;
-            my $domain = Selecto::Domain->new(name => 'Orders', table => 'selecto_live_orders', fields => {id => 'integer'},
-                associations => {items => {table => 'selecto_live_items', target_primary_key => 'id',
-                    fields => {id => 'integer', order_id => 'integer', label => 'string', seq => 'integer'},
-                    owner_key => 'id', related_key => 'order_id', cardinality => 'many', join_type => 'left'}});
+            my $domain = Selecto::Domain->new(
+    name => 'Orders',
+    rows => 'shared',
+    table => 'selecto_live_orders',
+    fields => {id => 'integer'},
+    associations => {
+        items => {
+            table => 'selecto_live_items',
+            target_primary_key => 'id',
+            fields => {id => 'integer', order_id => 'integer', label => 'string', seq => 'integer'},
+            owner_key => 'id',
+            related_key => 'order_id',
+            cardinality => 'many',
+            join_type => 'left',
+            rows => 'shared',
+        },
+    },
+);
             my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($backend => (dbh => $dbh)));
             my %by_order;
             push @{$by_order{$_->[1]}}, {id => $_->[0], label => $_->[2], seq => $_->[3]} for @items;

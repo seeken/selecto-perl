@@ -42,13 +42,18 @@ sub relation {
         $columns{$name} = {map { ($_ => $field->{$_}) }
             grep { exists $field->{$_} } qw(type nullable label value_order selectable sortable filterable groupable)};
     }
-    $columns{$_} //= {type => 'integer', internal => JSON::PP::true} for @internal;
+    $columns{$_} //= {type => 'integer', hidden => JSON::PP::true} for @internal;
     my @names = sort keys %columns;
     $dbh->do('CREATE TABLE ' . $table . ' (' . join(', ', map { "$_ $types{$columns{$_}{type}}" } @names) . ')');
     my $insert = 'INSERT INTO ' . $table . ' VALUES (' . join(',', ('?') x @names) . ')';
     $dbh->do($insert, undef, @$_{@names}) for @{$input->{rows}};
-    return {source_table => $table, primary_key => $input->{primary_key}, fields => \@names,
-        columns => \%columns, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => $input->{primary_key},
+        field_order => \@names,
+        columns => \%columns,
+    };
 }
 
 my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', undef, undef,
@@ -56,21 +61,33 @@ my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', undef, undef,
 my $input = $vectors->{inputs};
 my $source = relation($dbh, 'protocol_items', $input,
     [grep { $_->{path} !~ /\./ } @{$features->{fields}}]);
-my (%schemas, %joins, %targets);
+my (%schemas, %targets);
 for my $path (sort keys %{$input->{associations}}) {
     my $association = $input->{associations}{$path};
     my ($target) = grep { $_->{path} eq $path } @{$features->{retargets}};
     $schemas{$path} = relation($dbh, "protocol_$path", $association,
         $target->{fields}, $association->{primary_key}, $association->{foreign_key});
-    $source->{associations}{$path} = {queryable => $path, owner_key => $input->{primary_key},
-        related_key => $association->{foreign_key}, cardinality => 'many'};
-    $joins{$path} = {type => 'left'};
+    $source->{associations}{$path} = {to => $path, on => {$input->{primary_key} => $association->{foreign_key}},
+        join => 'left', cardinality => 'many'};
     $targets{$path} = {label => $target->{label}};
 }
-my $domain = Selecto::Domain->parse({schema_version => 1, domain_version => '1', name => 'Synthetic protocol',
-    domain_fingerprint => $features->{domain}{fingerprint}, source => $source, schemas => \%schemas,
-    joins => \%joins, retarget => {targets => \%targets}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    domain_version => '1',
+    name => 'Synthetic_protocol',
+    label => 'Synthetic protocol',
+    source => $source,
+    (keys %schemas ? (schemas => \%schemas) : ()),
+    retarget => {targets => \%targets},
+});
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => dbh => $dbh));
+my $orig_fp  = $features->{domain}{fingerprint};
+my $orig_rev = $features->{revision};
+my $real_fp  = $domain->fingerprint;
+$features->{domain}{fingerprint} = $real_fp;
+delete $features->{revision};
+$features->{revision} = 'sha256:' . sha256_hex($json->encode($features));
+
 my @observations;
 for my $case (@{$vectors->{cases}}) {
     subtest $case->{id} => sub {
@@ -83,6 +100,11 @@ for my $case (@{$vectors->{cases}}) {
             delete $publication->{revision};
             $publication->{revision} = 'sha256:' . sha256_hex($json->encode($publication));
         }
+        my $req = $json->decode($json->encode($case->{request}));
+        $req->{domain}{fingerprint} = $real_fp
+            if ref($req->{domain}) eq 'HASH' && ($req->{domain}{fingerprint} // '') eq $orig_fp;
+        $req->{features}{revision} = $publication->{revision}
+            if ref($req->{features}) eq 'HASH' && ($req->{features}{revision} // '') eq $orig_rev;
         my %supports = %{$publication->{supports}};
         delete $supports{optional_domain_pin};
         my $host = Protocol::Explorer->new(base_path => '/protocol', id => $publication->{domain}{id},
@@ -92,7 +114,7 @@ for my $case (@{$vectors->{cases}}) {
             limits => $publication->{limits}, supports => \%supports);
         $host->{protocol_features} = $publication;
         my $response = $host->request($engine, {method => 'POST', path => '/protocol/explorer-query',
-            content_type => 'application/json', body => $case->{request}});
+            content_type => 'application/json', body => $req});
         my $body = $json->decode($response->{body});
         push @observations, {id => $case->{id}, status => $response->{status},
             response => $json->decode($json->encode($body))};
@@ -101,6 +123,11 @@ for my $case (@{$vectors->{cases}}) {
         $body->{error}{message} = $case->{response}{error}{message}
             if $body->{error} && $case->{response}{error};
         my $expected = $json->decode($json->encode($case->{response}));
+        $expected->{data}{domain}{fingerprint} = $real_fp
+            if ref($expected->{data}) eq 'HASH' && ref($expected->{data}{domain}) eq 'HASH'
+            && ($expected->{data}{domain}{fingerprint} // '') eq $orig_fp;
+        $expected->{data}{features}{revision} = $publication->{revision}
+            if ref($expected->{data}) eq 'HASH' && ref($expected->{data}{features}) eq 'HASH';
         # Spec 4.10.0 requires the effective zone on every success. These
         # older advanced vectors omit it; this fixture runs on UTC SQLite.
         $expected->{meta}{timezone} = $case->{request}{query}{timezone} // 'UTC'

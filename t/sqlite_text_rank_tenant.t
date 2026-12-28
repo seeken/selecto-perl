@@ -26,19 +26,26 @@ sub engine {
     $dbh->do(q{INSERT INTO notes_fts(notes_fts) VALUES('rebuild')});
     return Selecto::Engine->new(
         domain => Selecto::Domain->parse( {
-            name   => 'Notes',
+            schema_version => 3,
+            name => 'Notes',
             source => {
                 source_table => 'notes',
-                primary_key  => 'id',
-                ( $tenant ? ( tenant_field => 'tenant_id' ) : () ),
-                fields  => [qw(id tenant_id body)],
-                columns => { id => { type => 'integer' }, tenant_id => { type => 'integer' },
-                    body => { type => 'string' } },
-                associations => {},
-                fts5_index   => { table => 'notes_fts', key => 'id' }
+                primary_key => 'id',
+                rows => ($tenant ? { tenant => 'tenant_id' } : 'shared'),
+                field_order => [qw(id tenant_id body)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    tenant_id => {
+                        type => 'integer',
+                    },
+                    body => {
+                        type => 'string',
+                    },
+                },
+                fts5_index => { table => 'notes_fts', key => 'id' },
             },
-            schemas => {},
-            joins   => {}
         } ),
         adapter => $adapter,
         ( $tenant ? ( scope => { tenant => 7 } ) : () )

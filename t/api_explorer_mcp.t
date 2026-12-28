@@ -9,8 +9,30 @@ use Selecto::API::Explorer;
 my $dbh=DBI->connect('dbi:SQLite:dbname=:memory:',undef,undef,{RaiseError=>1,PrintError=>0});
 $dbh->do('CREATE TABLE plan_items (id INTEGER, label TEXT, secret TEXT)');
 $dbh->do("INSERT INTO plan_items VALUES (1,'one','private')");
-my $domain=Selecto::Domain->parse({schema_version=>1,name=>'Synthetic planning',source=>{source_table=>'plan_items',primary_key=>'id',
-    fields=>[qw(id label secret)],columns=>{id=>{type=>'integer'},label=>{type=>'string'},secret=>{type=>'string',internal=>JSON::PP::true}},associations=>{}},schemas=>{},joins=>{},query_library=>{segments=>{private_leaf=>{filters=>[['eq','secret','private']]},indirect=>{segment_groups=>[{operator=>'or',segments=>['private_leaf']}]}}}});
+my $domain=Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Synthetic_planning',
+    label => 'Synthetic planning',
+    source => {
+        source_table => 'plan_items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id label secret)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+            },
+            secret => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+        },
+    },
+    query_library => {segments=>{private_leaf=>{filters=>[['eq','secret','private']]},indirect=>{segment_groups=>[{operator=>'or',segments=>['private_leaf']}]}}},
+});
 my $engine=Selecto::Engine->new(domain=>$domain,adapter=>Selecto->adapter(sqlite=>dbh=>$dbh));
 my $x=Selecto::API::Explorer->new(id=>'items',publication=>'synthetic',clock=>'2026-12-01T00:00:00Z',
     field_policy=>{id=>{selectable=>1,filterable=>1,sortable=>1,groupable=>1}});

@@ -27,8 +27,24 @@ $admin->do('SET client_min_messages TO warning');
 my @clean = ('DROP TABLE IF EXISTS cs_t');
 END { eval { $admin->do($_) for @clean } }
 $admin->do($_) for @clean, 'CREATE TABLE cs_t (id INT PRIMARY KEY, org TEXT NOT NULL)', q{INSERT INTO cs_t SELECT i, 't1' FROM generate_series(1, 5) i};
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'CS', source => {source_table => 'cs_t', primary_key => 'id', tenant_field => 'org', fields => [qw(id org)],
-    columns => {id => {type => 'integer'}, org => {type => 'string'}}, associations => {}}, schemas => {}, joins => {}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'CS',
+    source => {
+        source_table => 'cs_t',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [qw(id org)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            org => {
+                type => 'string',
+            },
+        },
+    },
+});
 for my $mode (qw(alone host)) {
     for my $route (qw(read hand-built stream bounded)) {
         my ($dbh, $adapter, $engine, %work);

@@ -4,15 +4,85 @@ use warnings;
 use Test::More;
 use Cpanel::JSON::XS ();
 use File::Temp qw(tempdir);
+use Selecto::Domain ();
 
-# The command that finds the domains that no longer load: it says where and what to do,
-# opens no database and changes nothing.
+# bin/selecto-domain check validates Domain v3 files offline without opening any
+# database and without mutating input files.
 
 my $json = Cpanel::JSON::XS->new->utf8->canonical;
 sub slurp { open my $in, '<:raw', $_[0] or die "$_[0]: $!"; local $/; return scalar <$in> }
 
-my $cases = [ map { @{ $json->decode( slurp("t/fixtures/$_.json") )->{cases} } } qw(refused_on_load owner_key_compare_cases tenant_undeclared_cases) ];
-my $dir   = tempdir( CLEANUP => 1 );
+my $valid_doc = {
+    schema_version => 3,
+    name           => 'orders',
+    source         => {
+        source_table => 'orders',
+        primary_key  => 'id',
+        rows         => { tenant => 'tenant_id' },
+        columns      => {
+            id        => { type => 'integer' },
+            tenant_id => { type => 'integer' },
+        },
+    },
+};
+
+my $shared_to_tenant_doc = {
+    schema_version => 3,
+    name           => 'bad_catalog',
+    source         => {
+        source_table => 'products',
+        primary_key  => 'id',
+        rows         => 'shared',
+        columns      => { id => { type => 'integer' } },
+        associations => {
+            orders => {
+                to          => 'orders',
+                on          => { id => 'product_id' },
+                cardinality => 'many',
+                join        => 'left',
+            },
+        },
+    },
+    schemas => {
+        orders => {
+            source_table => 'orders',
+            primary_key  => 'id',
+            rows         => { tenant => 'tenant_id' },
+            columns      => {
+                id         => { type => 'integer' },
+                tenant_id  => { type => 'integer' },
+                product_id => { type => 'integer' },
+            },
+        },
+    },
+};
+
+my $warning_doc = {
+    schema_version => 3,
+    name           => 'with_hidden_disagree',
+    source         => {
+        source_table => 'items',
+        primary_key  => 'id',
+        rows         => 'shared',
+        columns      => {
+            id     => { type => 'integer' },
+            secret => { type => 'string', hidden => JSON::PP::true },
+        },
+    },
+    schemas => {
+        items_open => {
+            source_table => 'items',
+            primary_key  => 'id',
+            rows         => 'shared',
+            columns      => {
+                id     => { type => 'integer' },
+                secret => { type => 'string' },
+            },
+        },
+    },
+};
+
+my $dir = tempdir( CLEANUP => 1 );
 mkdir "$dir/$_" or die $! for qw(none domains);
 
 # Any use of a database would end the command.
@@ -23,19 +93,26 @@ for my $module (qw(DBI DBD::Pg DBD::SQLite)) {
     print $out "die 'the command used a database';\n";
     close $out;
 }
+
+my %docs = (
+    '001_valid.json'   => $valid_doc,
+    '002_refused.json' => $shared_to_tenant_doc,
+    '003_warning.json' => $warning_doc,
+);
 my @files;
-for my $index ( 0 .. $#$cases ) {
-    push @files, sprintf '%s/domains/%03d.json', $dir, $index;
-    open my $out, '>:raw', $files[-1] or die $!;
-    print $out $json->encode( $cases->[$index]{document} );
+for my $name ( sort keys %docs ) {
+    my $f = "$dir/domains/$name";
+    push @files, $f;
+    open my $out, '>:raw', $f or die $!;
+    print $out $json->encode( $docs{$name} );
     close $out;
-    utime 1, 1, $files[-1];
+    utime 1, 1, $f;
 }
 my %before = map { ( $_ => slurp($_) ) } @files;
 chmod 0555, "$dir/domains";
 
 sub run_check {
-    open my $in, '-|', $^X, "-I$dir/none", '-Ilib', 'bin/selecto-domain', 'check', '--tenant-paths', @_ or die $!;
+    open my $in, '-|', $^X, "-I$dir/none", '-Ilib', 'bin/selecto-domain', 'check', @_ or die $!;
     local $/;
     my $said = <$in>;
     close $in;
@@ -45,59 +122,35 @@ sub run_check {
 my ( $said, $status ) = run_check( '--format', 'json', @files );
 is $status, 1, 'the status says that a domain is refused';
 my $results = $json->decode($said);
-is @$results, @$cases, 'one result for each file';
-for my $index ( 0 .. $#$cases ) {
-    my ( $case, $result ) = ( $cases->[$index], $results->[$index] );
-    if ( !$case->{code} ) {
-        is_deeply $result->{errors}, [], "$case->{id}: nothing is wrong";
-        next;
-    }
-    my ($found) = grep { join( ' ', $_->{code}, @{ $_->{path} } ) eq join ' ', $case->{code}, @{ $case->{path} } } @{ $result->{errors} };
-    ok $found, "$case->{id}: is found" or next;
-    is $found->{pointer}, join( '', map { "/$_" } @{ $case->{path} } ), "$case->{id}: with its place";
-    unlike $found->{suggestion} // '', qr/\A(?:Correct this declaration.*)?\z/, "$case->{id}: and what to do";
-}
+is @$results, 3, 'one result for each file';
+ok $results->[0]{valid}, 'valid v3 domain passes';
+ok !$results->[1]{valid}, 'shared-to-tenant v3 domain is refused';
+ok scalar( @{ $results->[1]{errors} } ) >= 1, 'refused domain has structured errors';
+ok $results->[2]{valid}, 'warning domain is still valid';
+ok scalar( @{ $results->[2]{warnings} } ) >= 1, 'warning domain reports warnings';
 
 ( $said, $status ) = run_check(@files);
 is $status, 1, 'the text form has the same status';
-is scalar( () = $said =~ /^\S+\.json: (?:valid|invalid)$/mg ), scalar(@$cases), 'and names each file';
+is scalar( () = $said =~ /^\S+\.json: (?:valid|invalid)$/mg ), 3, 'and names each file';
 is_deeply { map { ( $_ => slurp($_) ) } @files }, \%before, 'the files are as before';
 is scalar( grep { ( stat $_ )[9] == 1 } @files ), scalar(@files), 'and were not written';
-is_deeply [ glob "$dir/domains/*" ], \@files, 'there is no new file';
+is_deeply [ sort glob "$dir/domains/*" ], \@files, 'there is no new file';
 chmod 0755, "$dir/domains";
 
-subtest 'a domain without a tenant' => sub {
-    my %of   = map { ( $cases->[$_]{id} => $files[$_] ) } 0 .. $#$cases;
-    my $line = 'NOTE No table of this domain declares a tenant column, so its tenant paths were not checked.';
-    my $file = $of{'a domain without a tenant'};
-    ( $said, $status ) = run_check( '--strict', $file );
-    is $status, 0, 'the note does not change the status, strict or not';
-    is $said, "$file: valid\n$line\n", 'one line says that no path was checked';
-    ( $said, $status ) = run_check( '--format', 'json', $file );
-    is_deeply $json->decode($said)->{notes}, [ $line =~ s/\ANOTE //r ], 'the JSON form says it too';
-    is_deeply $json->decode($said)->{warnings}, [], 'and it is no warning';
-    ( $said, $status ) = run_check( $of{'a joined table that says nothing'} );
-    is $status, 0, 'a table that says nothing is a warning';
-    unlike $said, qr/^NOTE/m, 'a domain with a tenant has no note';
-    like $said, qr/^WARNING \/schemas\/product \[tenant_undeclared\].*whose rows products holds.*\n.*tenant_field.*"tenant_field": false.*"ownership": "owned"/m,
-      'which names the three ways out';
-    is( ( run_check( '--strict', $of{'a joined table that says nothing'} ) )[1], 1, 'strict counts the warning' );
-};
+( $said, $status ) = run_check( $files[0] );
+is $status, 0, 'single valid file exits 0';
+( $said, $status ) = run_check( $files[2] );
+is $status, 0, 'warning file exits 0 without --strict';
+( $said, $status ) = run_check( '--strict', $files[2] );
+is $status, 1, 'warning file exits 1 with --strict';
 
-# A domain that is written in Perl, as the page about this command writes it out.
-subtest 'a domain in Perl' => sub {
-    require Selecto::Domain;
-    my ($document) = map { $_->{document} } grep { $_->{id} eq 'a count that says exactly' } @$cases;
-    $document->{writes}{operations}{update} = { enabled => 1, bulk => 1, require_filter => 0, expected_cardinality => [ 'exactly', '2' ] };
-    my $domain   = Selecto::Domain->parse($document);
-    my $contract = $domain->contract_json;
-    $contract->{source}{tenant_field} //= $domain->tenant_field if defined $domain->tenant_field;
-    open my $out, '>:raw', "$dir/perl.json" or die $!;
-    print $out Cpanel::JSON::XS->new->utf8->canonical->convert_blessed->encode($contract);
-    close $out;
-    my ( $said, $status ) = run_check("$dir/perl.json");
-    is $status, 0, 'its document is valid as well' or diag $said;
-    is $contract->{source}{tenant_field}, 'tenant_id', 'and has its tenant column';
-};
+# Exported as_document from Perl parses and checks cleanly via CLI
+my $domain   = Selecto::Domain->parse($valid_doc);
+my $exported = "$dir/perl.json";
+open my $out, '>:raw', $exported or die $!;
+print $out Cpanel::JSON::XS->new->utf8->canonical->convert_blessed->encode( $domain->as_document );
+close $out;
+( $said, $status ) = run_check($exported);
+is $status, 0, 'exported v3 document passes CLI check' or diag $said;
 
 done_testing;

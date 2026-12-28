@@ -18,22 +18,32 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 sub relation {
     my ($table, %cols) = @_;
     return {
-        source_table => $table, primary_key => 'id', fields => [sort keys %cols],
-        columns => {map { ($_ => {type => $cols{$_}}) } keys %cols},
-        associations => {},
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %cols],
+        columns => {
+            map { ($_ => {type => $cols{$_}}) } keys %cols,
+        },
     };
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'Work Orders', domain_version => '1',
-    domain_fingerprint => 'sha256:api-missing-tenant-scope',
-    source => {%{relation('work_orders', id => 'integer', site_id => 'integer', title => 'string')},
-        tenant_field => 'site_id'},
-    schemas => {}, joins => {},
+    schema_version => 3,
+    name => 'Work_Orders',
+    label => 'Work Orders',
+    domain_version => '1',
+    source => {
+        %{relation('work_orders', id => 'integer', site_id => 'integer', title => 'string')},
+        rows => { tenant => 'site_id' },
+        columns => {
+            id => { type => 'integer' },
+            site_id => { type => 'integer' },
+            title => { type => 'string', write => ['update'] },
+        },
+    },
     writes => {
-        operations => {update => {enabled => 1}},
-        fields => {title => {updatable => 1}},
-        scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}},
+        update => {},
     },
 });
 

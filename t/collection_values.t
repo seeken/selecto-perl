@@ -64,26 +64,32 @@ my %DECIMAL = (
 my %BOOLEAN = ( sqlite => 'INTEGER' );
 
 my $domain = Selecto::Domain->new(
-    name   => 'Collection values',
-    table  => 'cv_parents',
+    name => 'Collection_values',
+    label => 'Collection values',
+    table => 'cv_parents',
+    rows => 'shared',
     fields => { id => 'integer', name => 'string' },
     associations => {
         children => {
-            table  => 'cv_children',
+            table => 'cv_children',
             fields => {
                 id => 'integer', parent_id => 'integer', label => 'string',
                 qty => 'integer', price => 'decimal', active => 'boolean',
             },
-            owner_key => 'id', related_key => 'parent_id',
-            cardinality => 'many', target_primary_key => 'id',
+            owner_key => 'id',
+            related_key => 'parent_id',
+            cardinality => 'many',
             associations => {
                 details => {
-                    table  => 'cv_details',
+                    table => 'cv_details',
                     fields => { id => 'integer', child_id => 'integer', note => 'string' },
-                    owner_key => 'id', related_key => 'child_id',
-                    cardinality => 'many', target_primary_key => 'id',
+                    owner_key => 'id',
+                    related_key => 'child_id',
+                    cardinality => 'many',
+                    rows => 'shared',
                 },
             },
+            rows => 'shared',
         },
     },
 );

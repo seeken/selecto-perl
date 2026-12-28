@@ -45,8 +45,12 @@ for my $backend (qw(sqlite postgresql)) {
         my @ages = (0, 1, 2, 4, 6, 12, 13);
         $dbh->do("INSERT INTO $table VALUES (?, ?)", undef, $_ + 1, month_ago($ages[$_])) for 0 .. $#ages;
         $dbh->do("INSERT INTO $table VALUES (?, NULL)", undef, scalar(@ages) + 1);
-        my $domain = Selecto::Domain->new(name => 'Orders', table => $table,
-            fields => {id => 'integer', received_on => 'date'});
+        my $domain = Selecto::Domain->new(
+    name => 'Orders',
+    rows => 'shared',
+    table => $table,
+    fields => {id => 'integer', received_on => 'date'},
+);
         my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($backend => (dbh => $dbh)));
         my $bucket = $x->bucket('received_on', {kind => 'month_ranges', ranges => [
             {minimum => 6, maximum => 12, label => 'half year'},

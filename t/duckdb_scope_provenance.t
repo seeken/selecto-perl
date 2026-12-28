@@ -24,11 +24,38 @@ sub outcome {
     return 'ok ' . (ref($value) eq 'ARRAY' ? join(',', @$value) : $value // '') if !$@;
     return blessed($@) && $@->can('code') ? $@->code . '/' . ((ref($@->details) eq 'HASH' ? $@->details->{reason} : undef) // '') : "died: $@";
 }
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'W',
-    source => {source_table => 'w', primary_key => 'id', fields => [qw(id k note)],
-        columns => {id => {type => 'integer'}, k => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {}, writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'},
-        delete => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'W',
+    source => {
+        source_table => 'w',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id k note)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            k => {
+                type => 'string',
+            },
+            note => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+        delete => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+});
 for my $case (['update', 'query_enforcement'], ['delete', 'query_enforcement'], ['delete', 'scope_predicate']) {
     my ($operation, $mode) = @$case;
     my $dbh = DBI->connect('dbi:DuckDB:dbname=:memory:', undef, undef, {RaiseError => 1, PrintError => 0, AutoCommit => 1});
@@ -48,9 +75,24 @@ $dbh->do('CREATE TABLE codes (id INTEGER PRIMARY KEY, code VARCHAR)');
 $dbh->do(q{INSERT INTO codes VALUES (1, '1'), (2, '01'), (3, ' 1'), (4, '1x'), (5, '10'), (6, '5')});
 my $codes = sub {
     my ($required) = @_;
-    my $engine = Selecto::Engine->new(adapter => Selecto->adapter(duckdb => (dbh => $dbh)), domain => Selecto::Domain->parse({schema_version => 1,
-        name => 'Codes', source => {source_table => 'codes', primary_key => 'id', fields => [qw(id code)],
-            columns => {id => {type => 'integer'}, code => {type => 'integer'}}, associations => {}}, schemas => {}, joins => {}})
+    my $engine = Selecto::Engine->new(adapter => Selecto->adapter(duckdb => (dbh => $dbh)), domain => Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Codes',
+        source => {
+            source_table => 'codes',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id code)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                code => {
+                    type => 'integer',
+                },
+            },
+        },
+    })
         ->with_required_predicate($required));
     return outcome(sub { [map { $_->[0] } @{$engine->all($engine->query->select('id')->order_by('id'))->{rows}}] });
 };

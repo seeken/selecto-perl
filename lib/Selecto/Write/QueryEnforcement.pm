@@ -459,6 +459,8 @@ sub _capture {
                 primary_key => $domain->primary_key,
                 fingerprint =>
                   ( $domain->_contract_view // {} )->{domain_fingerprint}
+                  // $domain->{_base_fingerprint}
+                  // $domain->fingerprint
             },
             applied_query_library => $query->applied_query_library
         }

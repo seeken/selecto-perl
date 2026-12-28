@@ -7,7 +7,6 @@ use Storable qw(dclone);
 use DBI ();
 use lib 't/lib';
 use TestSelecto;
-use RefusedOnLoad ();
 use Selecto;
 use Selecto::Domain;
 use Selecto::Engine;
@@ -15,86 +14,132 @@ use Selecto::Expression;
 
 sub contract {
     return {
-        schema_version => 1, name => 'Declared direct tenant joins',
-        source => {source_table => 'join_people', primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id tenant_id account_id)],
-            columns => {map {($_ => {type => 'integer'})} qw(id tenant_id account_id)},
-            associations => {account => {queryable => 'account', owner_key => 'account_id', related_key => 'id', cardinality => 'one'}}},
-        schemas => {account => {source_table => 'join_accounts', primary_key => 'id', tenant_field => 'organization_id',
-            fields => [qw(id organization_id name region_id)],
-            columns => {id => {type => 'integer'}, organization_id => {type => 'integer'}, name => {type => 'string'}, region_id => {type => 'integer'}},
-            associations => {region => {queryable => 'region', owner_key => 'region_id', related_key => 'id', cardinality => 'one'}}},
-            region => {source_table => 'join_regions', primary_key => 'id', tenant_field => 'company_id',
-                fields => [qw(id company_id name)], columns => {id => {type => 'integer'}, company_id => {type => 'integer'}, name => {type => 'string'}}, associations => {}}},
-        joins => {account => {type => 'left', joins => {region => {type => 'left'}}}},
+        schema_version => 3,
+        name => 'Declared_direct_tenant_joins',
+        label => 'Declared direct tenant joins',
+        source => {
+            source_table => 'join_people',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id tenant_id account_id)],
+            columns => {
+                map {($_ => {type => 'integer'})} qw(id tenant_id account_id),
+            },
+            associations => {
+                account => {
+                    to => 'account',
+                    on => { account_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
+        },
+        schemas => {
+            account => {
+                source_table => 'join_accounts',
+                primary_key => 'id',
+                rows => { tenant => 'organization_id' },
+                field_order => [qw(id organization_id name region_id)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    organization_id => {
+                        type => 'integer',
+                    },
+                    name => {
+                        type => 'string',
+                    },
+                    region_id => {
+                        type => 'integer',
+                    },
+                },
+                associations => {
+                    region => {
+                        to => 'region',
+                        on => { region_id => 'id' },
+                        join => 'left',
+                        cardinality => 'one',
+                    },
+                },
+            },
+            region => {
+                source_table => 'join_regions',
+                primary_key => 'id',
+                rows => { tenant => 'company_id' },
+                field_order => [qw(id company_id name)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    company_id => {
+                        type => 'integer',
+                    },
+                    name => {
+                        type => 'string',
+                    },
+                },
+            },
+        },
     };
 }
 
 sub error_code {my ($call) = @_; return 'ok' if eval {$call->(); 1}; return ref($@) && $@->isa('Selecto::Error') ? $@->code : 'untyped';}
 
-subtest 'canonical direct edges infer only complete declared relation tenancy' => sub {
+subtest 'canonical direct edges infer complete declared relation tenancy' => sub {
     my $domain = Selecto::Domain->parse(contract(), strict => 1);
     is($domain->associations->{account}->source_scope_key, 'tenant_id', 'root authored tenant field supplies source equality');
     is($domain->associations->{account}->target_scope_key, 'organization_id', 'target authored tenant field can have a different name');
     my $nested = $domain->resolve_association('account.region')->{association};
     is($nested->source_scope_key, 'organization_id', 'nested direct edge uses its immediate source relation');
     is($nested->target_scope_key, 'company_id', 'nested direct edge uses its immediate target relation');
-    for my $missing (qw(source target)) {
+
+    # Shared source -> tenanted target refuses at Domain v3 load time.
+    {
         my $raw = contract();
-        delete $raw->{source}{tenant_field} if $missing eq 'source';
-        delete $raw->{schemas}{account}{tenant_field} if $missing eq 'target';
-        # Both lead from a table without a tenant to one with a tenant.
-        my $plain = RefusedOnLoad::parse(shared_to_tenant => $raw, strict => 1)->associations->{account};
-        ok(!defined($plain->source_scope_key) && !defined($plain->target_scope_key), "no inference without declared $missing tenancy");
+        $raw->{source}{rows} = 'shared';
+        is(error_code(sub {Selecto::Domain->parse($raw, strict => 1)}), 'invalid_domain', 'shared source -> tenanted target refuses');
     }
-    my $explicit = contract();
-    @{$explicit->{source}{associations}{account}}{qw(source_scope_key target_scope_key)} = ('account_id', 'id');
-    my $edge = Selecto::Domain->parse($explicit, strict => 1)->associations->{account};
-    is_deeply([$edge->source_scope_key, $edge->target_scope_key], ['account_id', 'id'], 'complete author pair takes precedence without added equality');
-    for my $key (qw(source_scope_key target_scope_key)) {
-        my $partial = contract();
-        $partial->{source}{associations}{account}{$key} = $key eq 'source_scope_key' ? 'tenant_id' : 'organization_id';
-        is(error_code(sub {Selecto::Domain->parse($partial, strict => 1)}), 'invalid_domain', "$key alone is refused and never completed by inference");
-    }
-    for my $bad (undef, JSON::PP::false, 'missing') {
+    # Tenanted source -> shared target -> tenanted target refuses at Domain v3 load time.
+    {
         my $raw = contract();
-        @{$raw->{source}{associations}{account}}{qw(source_scope_key target_scope_key)} = ($bad, 'organization_id');
-        is(error_code(sub {Selecto::Domain->parse($raw, strict => 1)}), 'invalid_domain', 'malformed explicit pairs retain typed native refusal');
+        $raw->{schemas}{account}{rows} = 'shared';
+        is(error_code(sub {Selecto::Domain->parse($raw, strict => 1)}), 'invalid_domain', 'shared intermediate -> tenanted target refuses');
     }
-    for my $key (qw(source_scope_key target_scope_key)) {
-        my $partial = contract();
-        $partial->{schemas}{account}{associations}{region}{$key} = $key eq 'source_scope_key' ? 'organization_id' : 'company_id';
-        is(error_code(sub {Selecto::Domain->parse($partial, strict => 1)->resolve_association('account.region')}),
-            'invalid_domain', "nested $key alone is refused by native association admission");
-    }
-    for my $bad (JSON::PP::false, 'missing') {
+    # Invalid tenant column name refuses at Domain v3 load time.
+    {
         my $raw = contract();
-        $raw->{schemas}{account}{tenant_field} = $bad;
-        is(error_code(sub {Selecto::Domain->parse($raw, strict => 1)}), $bad ? 'foreign_key_tenant_scope_undeclared' : 'shared_to_tenant',
+        $raw->{schemas}{account}{rows} = { tenant => 'missing' };
+        is(error_code(sub {Selecto::Domain->parse($raw, strict => 1)}), 'invalid_domain',
             'inferred tenant metadata must identify an actual target relation field');
     }
-    my $roundtrip = Selecto::Domain->parse($domain->as_contract, strict => 1);
+    my $roundtrip = Selecto::Domain->parse($domain->as_document, strict => 1);
     is_deeply([$roundtrip->associations->{account}->source_scope_key,
         $roundtrip->resolve_association('account.region')->{association}->target_scope_key],
-        ['tenant_id','company_id'], 'portable canonical roundtrip retains declared relation guard semantics');
+        ['tenant_id','company_id'], 'portable canonical v3 roundtrip retains declared relation guard semantics');
 };
 
-subtest 'legacy explicit scope and through contracts retain their existing policy' => sub {
-    my %root = (name => 'Legacy direct', table => 'parents', tenant_field => 'tenant_id', fields => {id => 'integer', tenant_id => 'integer'});
-    my %edge = (table => 'children', fields => {id => 'integer', tenant_key => 'integer'}, owner_key => 'id', related_key => 'id');
-    my $unscoped = Selecto::Domain->new(%root, associations => {child => \%edge})->associations->{child};
-    ok(!defined($unscoped->source_scope_key), 'legacy path does not invent unavailable target tenant metadata');
-    my $scoped = Selecto::Domain->new(%root, associations => {child => {%edge, source_scope_key => 'tenant_id', target_scope_key => 'tenant_key'}})->associations->{child};
-    is_deeply([$scoped->source_scope_key, $scoped->target_scope_key], ['tenant_id', 'tenant_key'], 'legacy complete explicit pair remains');
-    for my $key (qw(source_scope_key target_scope_key)) {
-        is(error_code(sub {Selecto::Domain->new(%root, associations => {child => {%edge, $key => $key eq 'source_scope_key' ? 'tenant_id' : 'tenant_key'}})}), 'invalid_domain', 'legacy partial pair remains refused');
-    }
+subtest 'through bridge with matching tenant scopes pairs all three relations' => sub {
     my $raw = contract();
-    $raw->{source}{associations}{account}{through} = {table => 'bridges', owner_key => 'person_id', related_key => 'account_id'};
-    $raw->{schemas}{bridge} = {source_table => 'bridges', primary_key => 'person_id', tenant_field => 'tenant_id', associations => {},
-        fields => [qw(person_id account_id tenant_id)], columns => {map { ($_ => {type => 'integer'}) } qw(person_id account_id tenant_id)}};
-    my $through = Selecto::Domain->parse($raw, strict => 1)->associations->{account};
-    ok(!defined($through->source_scope_key) && !defined($through->target_scope_key), 'through tenancy cannot be inferred from two endpoints');
+    delete $raw->{source}{associations}{account}{on};
+    $raw->{source}{associations}{account}{through} = {
+        schema => 'bridge',
+        from   => { id => 'person_id' },
+        to     => { account_id => 'id' },
+    };
+    $raw->{schemas}{bridge} = {
+        source_table => 'bridges',
+        primary_key => [qw(person_id account_id)],
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(person_id account_id tenant_id)],
+        columns => {
+            map { ($_ => {type => 'integer'}) } qw(person_id account_id tenant_id),
+        },
+    };
+    my $through = Selecto::Domain->parse($raw, strict => 1)->associations->{account}->through;
+    is($through->{source_scope_key}, 'tenant_id', 'through pairs source tenant');
+    is($through->{through_scope_key}, 'tenant_id', 'through pairs bridge tenant');
+    is($through->{target_scope_key}, 'organization_id', 'through pairs target tenant');
 };
 
 sub check_live_reads {
@@ -118,8 +163,8 @@ sub check_live_reads {
     my $collection = Selecto::Engine->new(domain => Selecto::Domain->parse($many, strict => 1), adapter => $engine->adapter, scope => {tenant => 7});
     is_deeply($collection->all($collection->query->select('id', Selecto::Expression->related_count('account','id')->as('n'))->order_by('id'))->{rows}, [[1,1],[2,0],[3,1],[4,0],[5,0]], 'actual correlated counts use inferred equality');
     my $computed = contract();
-    push @{$computed->{source}{fields}}, 'account_exists';
-    $computed->{source}{columns}{account_exists} = {type => 'boolean', computed => {kind => 'association_exists', association => 'account'}};
+    push @{$computed->{source}{field_order}}, 'account_exists';
+    $computed->{source}{columns}{account_exists} = {type => 'boolean', computed => {kind => 'predicate', expression => ['exists', 'account']}};
     my $exists = Selecto::Engine->new(domain => Selecto::Domain->parse($computed, strict => 1), adapter => $engine->adapter, scope => {tenant => 7});
     is_deeply([map {[$_->[0], $_->[1] ? 1 : 0]} @{$exists->all($exists->query->select('id','account_exists')->order_by('id'))->{rows}}], [[1,1],[2,0],[3,1],[4,0],[5,0]], 'actual computed EXISTS cannot see foreign-only targets');
     $many->{schemas}{account}{associations}{region}{cardinality} = 'many';

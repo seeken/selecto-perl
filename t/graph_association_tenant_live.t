@@ -22,8 +22,16 @@ my $E  = 'Selecto::Expression';
 sub relation {
     my ( $table, $associations, @more ) = @_;
     my %columns = ( id => 'integer', tenant_id => 'integer', kind => 'string', @more );
-    return { source_table => $table, primary_key => 'id', tenant_field => 'tenant_id', fields => [ sort keys %columns ],
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, associations => $associations };
+    return {
+        source_table => $table,
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
+        },
+        associations => $associations,
+    };
 }
 
 sub writes {
@@ -37,13 +45,13 @@ sub engine {
     my (@conditions) = @_;
     my @line = ( 'gat_lines', {}, order_id => 'integer', qty => 'integer' );
     my $domain = Selecto::Domain->parse( {
-        schema_version => 1, name => 'orders', joins => {}, schemas => { lines => relation(@line) },
+        schema_version => 3,
+        name => 'orders',
+        schemas => {
+            lines => relation(@line),
+        },
         source => relation( 'gat_orders', { items => { queryable => 'lines', owner_key => 'id', related_key => 'order_id',
             cardinality => 'many', conditions => \@conditions } }, min_qty => 'integer' ),
-        writes => { writes(qw(kind min_qty)), relationships => { items => {
-            writable => $T, ownership => 'owned', cardinality => 'many', table => 'gat_lines', parent_key => 'id', child_key => 'order_id',
-            identity_fields => ['id'], allowed_ops => [qw(insert update delete)],
-            domain => { schema_version => 1, name => 'items', joins => {}, schemas => {}, source => relation(@line), writes => { writes(qw(id kind qty)) } } } } },
     } );
     return Selecto::Engine->new( domain => $domain, adapter => Selecto->adapter( postgresql => ( dbh => $db ) ), scope => { tenant => 7 } );
 }

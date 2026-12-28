@@ -8,6 +8,7 @@ use Selecto;
 use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
+use Selecto::Query;
 
 # Query members joined to their root by a text identity key (the tenant, or a
 # column the host's required predicate compares) group and correlate exactly
@@ -39,11 +40,17 @@ plan skip_all => 'no live PostgreSQL, MySQL or MariaDB is configured' unless @ba
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map { ($_ => {type => $columns{$_}}) } keys %columns,
+        },
+    };
 }
 
-my $grouped = {select => ['org_key', {as => 'total', aggregate => 'sum', field => 'amount'}], group_by => ['org_key']};
 for my $backend (@backends) {
     my ($name, $connect) = @$backend;
     my $dbh = $connect->();
@@ -56,37 +63,81 @@ for my $backend (@backends) {
     for my $bound (['engine tenant', 1], ['required predicate', 0]) {
         my ($label, $tenant) = @$bound;
         my $source = relation('selecto_mg_root', id => 'integer', org_key => 'string');
-        $source->{tenant_field} = 'org_key' if $tenant;
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'MemberGroups', source => $source,
-            schemas => {mem => relation('selecto_mg_mem', id => 'integer', parent_id => 'integer', org_key => 'string', amount => 'integer')},
-            joins => {},
-            query_members => {
-                ctes => {
-                    tot => {source => 'mem', query => $grouped, join => {owner_key => 'org_key', related_key => 'org_key', type => 'left'}},
-                    # The joined output spelled as an alias of the field, and
-                    # as a value expression over it.
-                    atot => {source => 'mem', query => {select => [{as => 'k', value => ['field', 'org_key']},
-                        {as => 'total', aggregate => 'sum', field => 'amount'}], group_by => ['org_key']},
-                        join => {owner_key => 'org_key', related_key => 'k', type => 'left'}},
-                    vtot => {source => 'mem', query => {select => [{as => 'k', value => ['coalesce', ['field', 'org_key'], ['literal', 'x']]},
-                        {as => 'total', aggregate => 'sum', field => 'amount'}], group_by => ['org_key']},
-                        join => {owner_key => 'org_key', related_key => 'k', type => 'left'}},
-                    tree => {kind => 'recursive', source => 'mem',
-                        base => {select => ['id', 'parent_id', 'org_key'], filter => ['is_null', 'parent_id']},
-                        step => {select => ['id', 'parent_id', 'org_key']},
-                        step_join => {owner_key => 'parent_id', related_key => 'id'},
-                        join => {owner_key => 'org_key', related_key => 'org_key', type => 'left'}},
-                },
-                subqueries => {stot => {source => 'mem', query => $grouped, on => [{left => 'org_key', right => 'org_key'}], type => 'left'}},
-                laterals => {lat => {source => 'mem', query => {select => ['amount'], order_by => [['id', 'asc']], limit => 10},
-                    correlations => {org_key => 'org_key'}, join_type => 'left'}},
-            }});
+        my $mem_source = relation('selecto_mg_mem', id => 'integer', parent_id => 'integer', org_key => 'string', amount => 'integer');
+        if ($tenant) {
+            $source->{rows} = { tenant => 'org_key' };
+            $mem_source->{rows} = { tenant => 'org_key' };
+        }
+        my $mem_domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'MemberGroupsMem',
+            source => $mem_source,
+        });
+        $mem_domain = $mem_domain->with_required_predicate($x->eq('org_key', 't1')) if $tenant;
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'MemberGroups',
+            source => $source,
+        });
         $domain = $domain->with_required_predicate($x->eq('org_key', 't1')) unless $tenant;
-        my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain,
+        my $adapter = Selecto->adapter($name => (dbh => $dbh));
+        my $engine = Selecto::Engine->new(adapter => $adapter, domain => $domain,
             ($tenant ? (scope => {tenant => 't1'}) : ()));
+        my $mem_engine = Selecto::Engine->new(adapter => $adapter, domain => $mem_domain,
+            ($tenant ? (scope => {tenant => 't1'}) : ()));
+        my $mq = sub { $tenant ? $mem_engine->query : Selecto::Query->new };
+        my %builders = (
+            tot => sub {
+                $_[0]->with_cte(
+                    tot => $mem_domain,
+                    $mq->()->select('org_key', $x->sum('amount')->as('total'))->group_by('org_key'),
+                    join => {owner_key => 'org_key', related_key => 'org_key', type => 'left'},
+                );
+            },
+            stot => sub {
+                $_[0]->subquery_join(
+                    stot => $mem_domain,
+                    $mq->()->select('org_key', $x->sum('amount')->as('total'))->group_by('org_key'),
+                    on => [{left => 'org_key', right => 'org_key'}],
+                    type => 'left',
+                );
+            },
+            atot => sub {
+                $_[0]->with_cte(
+                    atot => $mem_domain,
+                    $mq->()->select($x->value(['field', 'org_key'])->as('k'), $x->sum('amount')->as('total'))->group_by('org_key'),
+                    join => {owner_key => 'org_key', related_key => 'k', type => 'left'},
+                );
+            },
+            vtot => sub {
+                $_[0]->with_cte(
+                    vtot => $mem_domain,
+                    $mq->()->select($x->value(['coalesce', ['field', 'org_key'], ['literal', 'x']])->as('k'), $x->sum('amount')->as('total'))->group_by('org_key'),
+                    join => {owner_key => 'org_key', related_key => 'k', type => 'left'},
+                );
+            },
+            tree => sub {
+                $_[0]->with_recursive_cte(
+                    tree => $mem_domain,
+                    $mq->()->select('id', 'parent_id', 'org_key')->where($x->is_null('parent_id')),
+                    $mq->()->select('id', 'parent_id', 'org_key'),
+                    columns => [qw(id parent_id org_key)],
+                    join => {owner_key => 'org_key', related_key => 'org_key', type => 'left'},
+                    recursive_join => {owner_key => 'parent_id', related_key => 'id', type => 'inner'},
+                );
+            },
+            lat => sub {
+                $_[0]->lateral_join(
+                    lat => $mem_domain,
+                    $mq->()->select('amount')->order_by('id', 'asc')->limit(10),
+                    correlations => {org_key => 'org_key'},
+                    type => 'left',
+                );
+            },
+        );
         my $values = sub {
             my ($member, $column) = @_;
-            my $rows = eval { $engine->all($engine->query->with_member($member)->select('id', "$member.$column"))->{rows} };
+            my $rows = eval { $engine->all($builders{$member}->($engine->query)->select('id', "$member.$column"))->{rows} };
             return blessed($@) ? 'ERR ' . $@->code : defined($@) && $@ ne '' ? "died: $@" : join(',', sort map { $_->[1] // 'null' } @$rows);
         };
         is($values->('tot', 'total'), '1', "$name $label: a grouped CTE member sums only the exact key");

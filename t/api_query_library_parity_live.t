@@ -2,6 +2,7 @@ use 5.034;
 use strict;
 use warnings;
 use Test::More;
+use JSON::PP ();
 use Selecto::API::EngineHandler ();
 use Selecto::Domain ();
 use Selecto::Engine ();
@@ -16,10 +17,31 @@ my $dbh = TestPostgreSQL->connect;
 $dbh->do('CREATE TEMP TABLE records(id INTEGER PRIMARY KEY,name TEXT,score INTEGER,tenant_id INTEGER)');
 $dbh->do(q{INSERT INTO records VALUES(1,'Alpha',10,7),(2,'Other tenant',99,8),(3,'Gamma',30,7),(4,'Delta',20,7)});
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:query-library-parity', name => 'Records',
-    source => {source_table => 'records', primary_key => 'id', fields => [qw(id name score tenant_id)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}, score => {type => 'integer'}, tenant_id => {type => 'integer', internal => 1}}, associations => {}},
-    schemas => {}, joins => {}, required_selected => ['id'],
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Records',
+    source => {
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name score tenant_id)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            score => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
+        },
+    },
+    required_selected => ['id'],
     query_library => {
         projections => {identity => {fields => ['name']}, details => {projections => ['identity'], fields => ['score','name']}},
         segments => {
@@ -66,9 +88,12 @@ is_deeply $handler->query($engine,{view => 'directory'})->{query_library},
     'applied query-library metadata includes composed definitions';
 ok !eval { $handler->query($engine,{view => 'directory', parameters => {unknown => 1}}); 1 }, 'unknown parameters rejected';
 ok !eval { $handler->query($engine,{view => 'directory', parameters => {min => 'bad'}}); 1 }, 'invalid typed parameters rejected';
-my $hidden = $domain->contract;
+my $hidden = Selecto::Domain::dclone( $domain->as_document );
 $hidden->{query_library}{projections}{hidden} = {fields => ['tenant_id']};
-my $hidden_engine = Selecto::Engine->new(domain => Selecto::Domain->parse($hidden), adapter => $engine->adapter);
-ok !eval { $handler->query($hidden_engine,{projection => 'hidden'}); 1 }, 'named projection cannot expose internal fields';
+ok !eval {
+    my $hidden_engine = Selecto::Engine->new(domain => Selecto::Domain->parse($hidden), adapter => $engine->adapter);
+    $handler->query($hidden_engine,{projection => 'hidden'});
+    1;
+}, 'named projection cannot expose internal fields';
 $dbh->disconnect;
 done_testing;

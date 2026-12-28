@@ -28,26 +28,34 @@ sub engine {
     };
     my $domain = Selecto::Domain->parse(
         {
-            schema_version => 1,
-            name           => 'Spans',
-            source         => {
+            schema_version => 3,
+            name => 'Spans',
+            source => {
                 source_table => 'first_midnight_spans',
-                primary_key  => 'id',
-                fields       => [qw(id starts ends wall moment hours fraction past)],
-                columns      => {
-                    id       => { type => 'integer' },
-                    starts   => { type => 'date' },
-                    ends     => { type => 'date' },
-                    wall     => { type => 'naive_datetime' },
-                    moment   => { type => 'utc_datetime' },
-                    hours    => $between->( 'starts', 'ends',   'hour' ),
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id starts ends wall moment hours fraction past)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    starts => {
+                        type => 'date',
+                    },
+                    ends => {
+                        type => 'date',
+                    },
+                    wall => {
+                        type => 'naive_datetime',
+                    },
+                    moment => {
+                        type => 'utc_datetime',
+                    },
+                    hours => $between->( 'starts', 'ends',   'hour' ),
                     fraction => $between->( 'starts', 'ends',   'fractional_day' ),
-                    past     => $between->( 'starts', 'moment', 'hour' ),
+                    past => $between->( 'starts', 'moment', 'hour' ),
                 },
-                associations => {}
             },
-            schemas => {},
-            joins   => {}
         }
     );
     return Selecto::Engine->new( domain => $domain, adapter => $adapter );

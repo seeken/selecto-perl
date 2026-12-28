@@ -14,13 +14,37 @@ $db->do('PRAGMA temp_store=MEMORY');
 $db->do('CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT)');
 my $adapter = Selecto::SQLite->new(dbh=>$db);
 $adapter->write_capabilities; # Complete real driver feature discovery before counters.
-my $raw = {schema_version=>1, name=>'Items',
-    source=>{source_table=>'items', primary_key=>'id', fields=>[qw(id name)],
-        columns=>{id=>{type=>'integer'},name=>{type=>'string'}}, associations=>{}}, schemas=>{}, joins=>{},
-    writes=>{operations=>{insert=>{enabled=>JSON::PP::true},
-        update=>{enabled=>JSON::PP::true,bulk=>JSON::PP::true,expected_cardinality=>'many'},
-        delete=>{enabled=>JSON::PP::true,bulk=>JSON::PP::true,expected_cardinality=>'many'}},
-        fields=>{id=>{insertable=>JSON::PP::true},name=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true}}}};
+my $raw = {
+    schema_version => 3,
+    name => 'Items',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            name => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+        delete => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+};
 my $engine = Selecto::Engine->new(domain=>Selecto::Domain->parse($raw, strict=>1), adapter=>$adapter);
 sub reset_rows {
     $db->sqlite_set_authorizer(undef); $db->sqlite_update_hook(undef);

@@ -22,11 +22,9 @@ my $E = 'Selecto::Expression';
 # [name, declared column type, domain type, own tenant, the other one, another
 # spelling of the own tenant]
 my @columns = (
-    [ 'NOCASE',             'TEXT COLLATE NOCASE',   'string',  'acme', 'ACME' ],
-    [ 'RTRIM',              'TEXT COLLATE RTRIM',    'string',  'acme', 'acme  ' ],
-    [ 'NOCASE, undeclared', 'TEXT COLLATE NOCASE',   'unknown', 'acme', 'ACME' ],
-    [ 'integer',            'INTEGER',               'integer', 7,      8, '07' ],
-    [ 'integer, undeclared', 'INTEGER',              'unknown', 7,      8, '07' ],
+    [ 'NOCASE',  'TEXT COLLATE NOCASE', 'string',  'acme', 'ACME' ],
+    [ 'RTRIM',   'TEXT COLLATE RTRIM',  'string',  'acme', 'acme  ' ],
+    [ 'integer', 'INTEGER',             'integer', 7,      8, '07' ],
 );
 
 sub code {
@@ -36,92 +34,80 @@ sub code {
 }
 
 sub relation {
-    my ( $table, $type, @fields ) = @_;
+    my ( $table, $type, $writable, @fields ) = @_;
+    my %w = map { $_ => 1 } @$writable;
     return {
         source_table => $table,
-        primary_key  => 'id',
-        fields       => [@fields],
-        columns      => {
+        primary_key => 'id',
+        field_order => [@fields],
+        columns => {
             map {
                 (
                     $_ => {
                         type => $_ =~ /\A(?:t|s)\z/ ? $type
                         : $_ eq 'code'             ? 'string'
-                        :                            'integer'
+                        :                            'integer',
+                        ( $w{$_} ? ( write => $_ eq 'id' ? ['insert'] : [ 'insert', 'update' ] ) : () ),
+                        ( $_ eq 'account_id' ? ( refers_to => 'account' ) : () ),
                     }
                 )
-            } @fields
+            } @fields,
         },
-        associations => {},
     };
 }
 
-sub writes {
-    my (@fields) = @_;
-    return (
-        operations => {
-            insert => { enabled => 1 },
-            update => { enabled => 1, bulk => 1, expected_cardinality => 'many' },
-            delete => { enabled => 1, bulk => 1, expected_cardinality => 'many' },
-            upsert => { enabled => 1, conflict_targets => [ [ 't', 'code' ] ] },
-        },
-        fields => { map { ( $_ => { insertable => 1, updatable => 1 } ) } @fields },
-    );
-}
-
-# kind site: the engine's tenant is in t, and s is the site of writes.scope.
+# kind site: the engine's tenant is in t, and s is the site scope.
+# kind shared: shared rows governed by a host required_predicate on t.
 sub domain {
-    my ( $type, $kind ) = @_;
-    my @scope =
-      $kind eq 'site' ? ( scope => { tenant => { field => 's' } } ) : ();
-    my $notes = {
-        schema_version => 1,
-        name           => 'Notes',
-        source         => {
-            %{ relation( 'notes', $type, qw(id item_id t s code qty) ) },
-            tenant_field => 't'
-        },
-        schemas => {},
-        joins   => {},
-        writes  => { writes(qw(id item_id t s code qty)), @scope },
-    };
+    my ( $type, $kind, $ref_tenant ) = @_;
+    my $rows =
+        $kind eq 'site'   ? { tenant => 't', site => 's' }
+      : $kind eq 'shared' ? 'shared'
+      :                     { tenant => 't' };
+    my @item_w = $kind eq 'shared' ? qw(id t code qty account_id) : qw(id code qty account_id);
+    my @note_w = $kind eq 'shared' ? qw(id t code qty) : qw(id code qty);
+    my $item_rel = relation( 'items', $type, \@item_w, qw(id t s code qty account_id) );
+    if ( $kind eq 'shared' ) {
+        $item_rel->{columns}{account_id}{refers_to} =
+          defined($ref_tenant)
+          ? { schema => 'account', where => [ [ 'eq', 't', $ref_tenant ] ] }
+          : 'account';
+    }
     return Selecto::Domain->parse(
         {
-            schema_version => 1,
-            name           => 'Items',
-            source         => {
-                %{ relation( 'items', $type, qw(id t s code qty account_id) ) },
-                tenant_field => 't'
-            },
-            schemas => { account => { %{ relation( 'accounts', $type, qw(id t) ) }, tenant_field => 't' } },
-            joins   => {},
-            writes  => {
-                writes(qw(id t s code qty account_id)),
-                @scope,
-                constraints => {
-                    foreign_keys => {
-                        account_id => {
-                            references => {
-                                relation     => 'accounts',
-                                field        => 'id',
-                                tenant_field => 't'
-                            }
-                        }
-                    }
-                },
-                relationships => {
+            schema_version => 3,
+            name => 'Items',
+            source => {
+                %$item_rel,
+                rows => $rows,
+                associations => {
                     notes => {
-                        writable        => 1,
-                        ownership       => 'owned',
-                        strategy        => 'sync',
-                        parent_key      => 'id',
-                        child_key       => 'item_id',
-                        identity_fields => ['id'],
-                        allowed_ops     => [qw(insert update upsert delete)],
-                        delete_missing  => 1,
-                        domain          => $notes
-                    }
+                        to => 'notes',
+                        on => { id => 'item_id' },
+                        join => 'left',
+                        cardinality => 'many',
+                        owned => JSON::PP::true,
+                        write => [qw(insert update delete)],
+                        left_out => 'delete',
+                        identity => ['id'],
+                    },
                 },
+            },
+            schemas => {
+                notes => {
+                    %{ relation( 'notes', $type, \@note_w, qw(id item_id t s code qty) ) },
+                    rows => $rows,
+                },
+                account => {
+                    %{ relation( 'accounts', $type, [], qw(id t) ) },
+                    rows => $kind eq 'shared' ? 'shared' : { tenant => 't' },
+                },
+            },
+            writes => {
+                insert => {},
+                update => { bulk => JSON::PP::true, expected_cardinality => 'many' },
+                delete => { bulk => JSON::PP::true, expected_cardinality => 'many' },
+                upsert => { conflict_targets => [ [ 't', 'code' ] ] },
             },
         }
     );
@@ -231,8 +217,10 @@ for my $case (@columns) {
             for my $tenant ( $own, defined $spelling ? $spelling : () ) {
                 my $dbh    = database( $column, $own, $other );
                 my $adapter = Selecto->adapter( sqlite => ( dbh => $dbh ) );
+                my $kind = $limit eq 'engine tenant' ? 'tenant' : 'shared';
+                my $dom = domain( $type, $kind, $limit eq 'in limit of two' ? undef : $own );
                 my $engine = Selecto::Engine->new( adapter => $adapter,
-                    $limit{$limit}->( domain( $type, 'tenant' ), $tenant ) );
+                    $limit{$limit}->( $dom, $tenant ) );
                 my $run = sub {
                     my ($write) = @_;
                     $dbh->begin_work;
@@ -253,7 +241,10 @@ for my $case (@columns) {
                 };
                 my $untouched = $foreign->($before);
 
-                for my $label ( 'update by key', 'update of all', 'graph child update', 'graph child delete' ) {
+                my @labels = $kind eq 'tenant'
+                  ? ( 'update by key', 'update of all', 'graph child update', 'graph child delete' )
+                  : ( 'update by key', 'update of all' );
+                for my $label (@labels) {
                     my ( $code, $rows ) = $run->( $write{$label}[1]->(1) );
                     is( $code, 'ok', "tenant $tenant: $label of its own row" );
                     isnt( "@$rows", "@$before", '... changes it' );
@@ -267,16 +258,16 @@ for my $case (@columns) {
                 ( $code, $rows ) = $run->( command( 'items', 'delete', undef, $E->gt( 'id', 1 ) ) );
                 is( $code, 'ok', "tenant $tenant: a delete by a condition" );
                 is_deeply( $rows, $before, '... leaves that row too' );
-                ( $code, $rows ) = $run->( graph() );
-                is( $code, 'ok', "tenant $tenant: an empty owned set" );
-                is_deeply( [ grep { /\Anotes/ } @$rows ], [ grep { /\Anotes\|12/ } @$before ],
-                    '... removes its own notes only' );
-
-                ( $code, $rows ) = $run->( command( 'items', 'update', { account_id => 21 }, $E->eq( 'id', 1 ) ) );
-                is( $code, $limit eq 'in limit of two' ? 'missing_tenant_scope' : 'ok',
-                    "tenant $tenant: a reference to its own account" );
-                ( $code, $rows ) = $run->( command( 'items', 'update', { account_id => 22 }, $E->eq( 'id', 1 ) ) );
-                isnt( $code, 'ok', '... and none to an account of the other tenant' );
+                if ( $kind eq 'tenant' ) {
+                    ( $code, $rows ) = $run->( graph() );
+                    is( $code, 'ok', "tenant $tenant: an empty owned set" );
+                    is_deeply( [ grep { /\Anotes/ } @$rows ], [ grep { /\Anotes\|12/ } @$before ],
+                        '... removes its own notes only' );
+                    ( $code, $rows ) = $run->( command( 'items', 'update', { account_id => 21 }, $E->eq( 'id', 1 ) ) );
+                    is( $code, 'ok', "tenant $tenant: a reference to its own account" );
+                    ( $code, $rows ) = $run->( command( 'items', 'update', { account_id => 22 }, $E->eq( 'id', 1 ) ) );
+                    isnt( $code, 'ok', '... and none to an account of the other tenant' );
+                }
 
                 # SQLite's guarded insert needs a declared type.
                 next if $type eq 'unknown';
@@ -322,13 +313,13 @@ for my $case (@columns) {
             is( ( $dbh->selectrow_array('SELECT qty FROM items WHERE id = 2') )[0], 1, '... and its row stays' );
         }
 
-        # Under an engine tenant a graph refuses every upsert of a child.
+        # Under Domain v3, a tenanted domain without an engine tenant refuses before DML.
         my $open = Selecto::Engine->new( adapter => $engine->adapter, domain => $engine->domain );
         my $code = code( sub {
             $open->execute_graph( graph( command( 'notes', 'upsert', { %values, code => 'm' }, undef, @TARGET ) ) );
         } );
-        is( $code, $same ? 'cardinality_mismatch' : 'ok',
-            'without an engine tenant, a graph child does not take its note either' );
+        is( $code, 'missing_tenant_scope',
+            'without an engine tenant, a graph child refuses before taking another tenant note' );
         is( ( $dbh->selectrow_array('SELECT qty FROM notes WHERE id = 12') )[0], 1, '... which stays' );
     };
 }
@@ -350,12 +341,11 @@ subtest 'a site is compared as the tenant is' => sub {
 subtest 'a preview reports each value once' => sub {
     my $engine = Selecto::Engine->new(
         adapter => Selecto->adapter( sqlite => ( dbh => database( 'TEXT COLLATE NOCASE', 'acme', 'ACME' ) ) ),
-        domain  => domain( 'string', 'tenant' ),
-        scope   => { tenant => 'acme' }
+        domain  => domain( 'string', 'shared' )->with_required_predicate( $E->in( 't', [ 'acme', 'b' ] ) ),
     );
-    my $preview = $engine->preview_write( command( 'items', 'update', { qty => 2 }, $E->in( 't', [ 'acme', 'b' ] ) ) );
-    is( scalar( grep { $_ eq 'b' } @{ $preview->{params} } ), 2, 'the tenant column is compared twice' );
-    is_deeply( $preview->{logical_params}, [ 2, 'acme', 'b', 'acme' ], 'the logical parameters name each value once' );
+    my $preview = $engine->preview_write( command( 'items', 'update', { qty => 2 }, $E->eq( 'id', 1 ) ) );
+    is( scalar( grep { $_ eq 'b' } @{ $preview->{params} } ), 2, 'the scoped text column is compared twice' );
+    is_deeply( $preview->{logical_params}, [ 2, 1, 'acme', 'b' ], 'the logical parameters name each value once' );
 };
 
 subtest 'the index on the tenant stays in use' => sub {

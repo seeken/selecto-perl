@@ -299,8 +299,13 @@ subtest 'Selecto::BoundedQuery in autocommit' => sub {
     $dbh->do(q{INSERT INTO budget_txn_rows SELECT n, 'row ' || n FROM generate_series(1, 150) n});
     $dbh->do('CREATE TEMP VIEW budget_txn_slow AS SELECT id, label FROM budget_txn_rows WHERE pg_sleep(0.02) IS NOT NULL');
     my $engine = Selecto::Engine->new(adapter => $adapter,
-        domain => Selecto::Domain->new(name => 'Rows', table => 'budget_txn_rows', primary_key => 'id',
-            fields => {id => 'integer', label => 'string'}));
+        domain => Selecto::Domain->new(
+    name => 'Rows',
+    rows => 'shared',
+    table => 'budget_txn_rows',
+    primary_key => 'id',
+    fields => {id => 'integer', label => 'string'},
+));
     my $result;
     my $trips = trips($dbh, sub {
         $result = Selecto::BoundedQuery->all($engine, $engine->query->select('id', 'label')->order_by('id'),
@@ -313,8 +318,14 @@ subtest 'Selecto::BoundedQuery in autocommit' => sub {
     back_in_autocommit($dbh, '3s', 'after a bounded query');
 
     my $slow = Selecto::Engine->new(adapter => $adapter,
-        domain => Selecto::Domain->new(name => 'Slow rows', table => 'budget_txn_slow', primary_key => 'id',
-            fields => {id => 'integer', label => 'string'}));
+        domain => Selecto::Domain->new(
+    name => 'Slow_rows',
+    label => 'Slow rows',
+    table => 'budget_txn_slow',
+    rows => 'shared',
+    primary_key => 'id',
+    fields => {id => 'integer', label => 'string'},
+));
     isnt code(sub { Selecto::BoundedQuery->all($slow, $slow->query->select('id')->order_by('id'),
         max_rows => 10_000, timeout_ms => 100) }), 'ok', 'a bounded query past its budget fails';
     back_in_autocommit($dbh, '3s', 'after a bounded query timed out');

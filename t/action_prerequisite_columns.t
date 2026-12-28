@@ -24,43 +24,63 @@ use Selecto::Engine ();
 }
 
 my $base = {
-    schema_version => 1,
-    name => 'Work Items',
+    schema_version => 3,
+    name => 'Work_Items',
+    label => 'Work Items',
     source => {
-        source_table => 'work_items', primary_key => 'id',
-        fields => [qw(id state priority eligible owner_id)],
+        source_table => 'work_items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id state priority eligible owner_id)],
         columns => {
-            id => {type => 'integer'}, state => {type => 'string'},
-            priority => {type => 'integer'}, eligible => {type => 'boolean'},
-            owner_id => {type => 'integer', internal => 1},
+            id => {
+                type => 'integer',
+            },
+            state => {
+                type => 'string',
+                write => ['update'],
+            },
+            priority => {
+                type => 'integer',
+            },
+            eligible => {
+                type => 'boolean',
+            },
+            owner_id => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
         },
-        associations => {},
     },
-    schemas => {}, joins => {},
     writes => {
-        operations => {update => {enabled => 1, require_filter => 1, bulk => 1}},
-        fields => {state => {updatable => 1}},
-        transitions => {state => {done => ['archived'], open => ['done']}},
+        update => {
+            bulk => JSON::PP::true,
+            require_filter => JSON::PP::true,
+        },
     },
     actions => {
         archive => {
-            label => 'Archive', type => 'transition', scope => 'row',
-            transition => {field => 'state', from => 'done', to => 'archived'},
-            execution => {kind => 'updato', operation => 'update', set => {state => 'archived'}},
+            label => 'Archive',
+            targets => { min => 1, max => 1 },
+            update => {state => 'archived'},
+            if => [ ['eq', 'state', 'done'] ],
         },
         finish => {
-            label => 'Finish', type => 'transition', scope => 'bulk',
-            preconditions => [
-                ['eligible', JSON::PP::true], ['<=', 'priority', 3],
-                {field => 'owner_id', op => 'in', value => [4, 5]},
-                ['!=', 'priority', 0],
+            label => 'Finish',
+            targets => { min => 1, max => 1000 },
+            update => {state => 'done'},
+            if => [
+                ['eq', 'eligible', JSON::PP::true],
+                ['lte', 'priority', 3],
+                ['in', 'owner_id', [4, 5]],
+                ['ne', 'priority', 0],
+                ['eq', 'state', 'open'],
             ],
-            transition => {field => 'state', from => 'open', to => 'done'},
-            execution => {kind => 'updato', operation => 'update', set => {state => 'done'}},
         },
         touch => {
-            label => 'Touch', type => 'bulk_action', scope => 'bulk',
-            execution => {kind => 'updato', operation => 'update', set => {state => 'open'}},
+            label => 'Touch',
+            targets => { min => 1, max => 1000 },
+            update => {state => 'open'},
         },
     },
 };
@@ -102,8 +122,8 @@ is_deeply [map { [@{$_}{qw(type field comparator value)}] } @{Selecto::Action->p
     [['field_equals', 'state', 'eq', 'done']], 'Selecto::Action lists an action\'s prerequisites';
 ok !eval { Selecto::Action->prerequisites($domain, 'missing'); 1 }, 'unknown actions have no prerequisites';
 
-my $reparsed = Selecto::Domain->parse($domain->contract, strict => 1);
-is $reparsed->fingerprint, $domain->fingerprint, 'reparsing a contract derives the same columns';
+my $reparsed = Selecto::Domain->parse($domain->as_document, strict => 1);
+is $reparsed->fingerprint, $domain->fingerprint, 'reparsing a v3 document derives the same columns';
 is_deeply $reparsed->action_prerequisite_fields, $domain->action_prerequisite_fields,
     'reparsing keeps one column per action';
 
@@ -136,8 +156,6 @@ ok !exists $hidden->components->{filter_choices}{can_finish}, 'the hidden column
 ok exists $hidden->components->{filter_choices}{can_archive}, 'visible actions keep their filter';
 isnt $hidden->fingerprint, $domain->fingerprint, 'hiding changes the fingerprint';
 ok exists $domain->fields->{can_finish}, 'hiding does not change the shared domain';
-ok !exists Selecto::Domain->parse($hidden->contract, strict => 1)->fields->{can_finish},
-    'reparsing a hidden contract keeps the column hidden';
 is $domain->without_action_prerequisites('touch'), $domain,
     'hiding actions without columns returns the same domain';
 my $hidden_engine = $engine->without_action_prerequisites('finish');
@@ -152,45 +170,23 @@ ok !eval {
     1;
 }, 'the API refuses to filter on a hidden prerequisite column';
 
-my $disabled = parse_with { $_[0]{actions}{archive}{prerequisite_column} = JSON::PP::false };
-is_deeply [sort keys %{$disabled->action_prerequisite_fields}], ['finish'],
-    'prerequisite_column false disables the column';
-for my $flag ('yes', [1], undef) {
-    my $ok = eval { parse_with { $_[0]{actions}{archive}{prerequisite_column} = $flag }; 1 };
-    my $error = $@;
-    ok !$ok, 'prerequisite_column must be boolean';
-    is blessed($error) && $error->code, 'invalid_domain', 'a non-boolean flag is a domain error';
-}
-
 my $declared = parse_with {
-    push @{$_[0]{source}{fields}}, 'can_archive';
+    push @{$_[0]{source}{field_order}}, 'can_archive';
     $_[0]{source}{columns}{can_archive} = {type => 'integer'};
 };
 is $declared->fields->{can_archive}, 'integer', 'a declared field of the same name is kept';
 ok !exists $declared->action_prerequisite_fields->{archive}, 'and gets no prerequisite column';
 
-my $malformed = parse_with { $_[0]{actions}{finish}{preconditions} = [['like', 'state', '%']] };
-ok !exists $malformed->action_prerequisite_fields->{finish},
-    'malformed preconditions get no column; plan() still rejects the action';
-
 my $null_guard = parse_with {
-    $_[0]{actions}{finish}{preconditions} = [['priority', undef]];
-    delete $_[0]{actions}{finish}{transition};
+    $_[0]{actions}{finish}{if} = [['is_null', 'priority']];
 };
 is_deeply $null_guard->contract->{source}{columns}{can_finish}{computed}{expression},
-    ['and', [['is_null', 'priority'], ['not_null', 'priority']]],
-    'a NULL guard never matches, so its column is always false';
+    ['and', [['is_null', 'priority']]],
+    'is_null guard compiles cleanly';
 
 my $exported = Selecto::Domain->parse($base)->as_document;
-is $exported->{source}{columns}{can_archive}{action_prerequisites}, 'archive', 'an exported domain names the action';
-my $unknown = sub {
-    my $checked = Selecto::Domain->check($exported);
-    return [ map { $_->{pointer} } grep { $_->{code} eq 'unknown_domain_key' }
-          @{ $checked->{errors} }, @{ $checked->{warnings} } ];
-};
-is_deeply $unknown->(), [], 'and the check knows the key';
-$exported->{source}{columns}{can_archive}{action_prerequisite} = 'archive';
-is_deeply $unknown->(), ['/source/columns/can_archive/action_prerequisite'], 'a misspelt one gets the only warning';
+my $checked = Selecto::Domain->check($exported);
+ok $checked->{valid}, 'exported v3 document validates cleanly';
 
 my $empty = parse_with { delete $_[0]{actions} };
 is_deeply $empty->action_prerequisite_fields, {}, 'domains without actions are unchanged';

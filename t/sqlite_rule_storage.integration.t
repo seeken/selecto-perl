@@ -9,11 +9,35 @@ use Selecto::Write;
 use Selecto::Expression;
 BEGIN { eval {require DBI; require DBD::SQLite; 1} or plan skip_all => 'DBD::SQLite required' }
 sub contract {
-    return {name => 'Items', source => {source_table => 'items', primary_key => 'id', fields => [qw(id quantity reference)],
-        columns => {id => {type => 'integer'}, quantity => {type => 'integer'}, reference => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => 1}, update => {enabled => 1}}, fields => {quantity => {insertable => 1, updatable => 1}, reference => {insertable => 1, updatable => 1}}},
-        rules => {schema => 'selecto.data_rules.v1', definitions => {positive => {version => 1, test => {op => 'number.gt', bound => 0}}}, normalizers => {},
-            bindings => {positive => {subject => {scope => 'candidate', path => ['quantity']}, rule => {id => 'positive', version => 1}}}}};
+    return {
+        schema_version => 3,
+        name => 'Items',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id quantity reference)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                quantity => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+                reference => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+            rules => {schema => 'selecto.data_rules.v1', definitions => {positive => {version => 1, test => {op => 'number.gt', bound => 0}}}, normalizers => {},
+            bindings => {positive => {subject => {scope => 'candidate', path => ['quantity']}, rule => {id => 'positive', version => 1}}}},
+        },
+        writes => {
+            insert => {},
+            update => {},
+        },
+    };
 }
 for my $kind (qw(generated automatic_update ordinary)) {
     subtest $kind => sub {
@@ -28,9 +52,9 @@ for my $kind (qw(generated automatic_update ordinary)) {
         }
         my $raw = contract();
         if ($kind ne 'generated') {
-            $raw->{rules}{definitions}{reference} = {version => 1, test => {op => 'value.eq', value => 'AB'}};
-            $raw->{rules}{normalizers}{upper} = {version => 1, steps => [{op => 'text.uppercase', profile => 'ascii_v1'}]};
-            $raw->{rules}{bindings}{reference} = {subject => {scope => 'candidate', path => ['reference']},
+            $raw->{source}{rules}{definitions}{reference} = {version => 1, test => {op => 'value.eq', value => 'AB'}};
+            $raw->{source}{rules}{normalizers}{upper} = {version => 1, steps => [{op => 'text.uppercase', profile => 'ascii_v1'}]};
+            $raw->{source}{rules}{bindings}{reference} = {subject => {scope => 'candidate', path => ['reference']},
                 rule => {id => 'reference', version => 1}, normalizer => {id => 'upper', version => 1}};
         }
         my $mutations = 0;

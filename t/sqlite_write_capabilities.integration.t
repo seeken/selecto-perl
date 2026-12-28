@@ -38,16 +38,74 @@ my $full = $adapter->write_capabilities; # Actual native version discovery, outs
 is($full->{protocol_version}, 1, 'actual SQLite adapter reports the versioned protocol');
 ok($full->{generated_keys} && $full->{returning} && $full->{write_graph}, 'actual current SQLite reports proven returning graph/key support');
 my $child = {
-    schema_version=>1,name=>'Children',source=>{source_table=>'children',primary_key=>'id',fields=>[qw(id parent_id name)],
-        columns=>{id=>{type=>'integer'},parent_id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},
-    writes=>{operations=>{insert=>{enabled=>JSON::PP::true}},fields=>{name=>{insertable=>JSON::PP::true},parent_id=>{insertable=>JSON::PP::true}}},
+    schema_version => 3,
+    name => 'Children',
+    source => {
+        source_table => 'children',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id parent_id name)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            parent_id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            name => {
+                type => 'string',
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+    },
 };
 my $raw = {
-    schema_version=>1,name=>'Items',source=>{source_table=>'items',primary_key=>'id',fields=>[qw(id name)],
-        columns=>{id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},
-    writes=>{operations=>{insert=>{enabled=>JSON::PP::true},update=>{enabled=>JSON::PP::true}},
-        fields=>{id=>{insertable=>JSON::PP::true},name=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true}},
-        relationships=>{children=>{writable=>JSON::PP::true,table=>'children',parent_key=>'id',child_key=>'parent_id',allowed_ops=>['insert'],domain=>$child}}},
+    schema_version => 3,
+    name => 'Items',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            name => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+        },
+        associations => {
+            children => {
+                to => {
+                    source_table => 'children',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    field_order => [qw(id parent_id name)],
+                    columns => {
+                        id => { type => 'integer' },
+                        parent_id => { type => 'integer' },
+                        name => { type => 'string', write => ['insert'] },
+                    },
+                },
+                on => { id => 'parent_id' },
+                join => 'left',
+                cardinality => 'many',
+                owned => JSON::PP::true,
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+        update => {},
+    },
 };
 my $engine = Selecto::Engine->new(domain=>Selecto::Domain->parse($raw,strict=>1),adapter=>$adapter);
 sub insert { Selecto::Write::Command->new(operation=>'insert',relation=>'items',assignments=>{name=>'safe'},@_) }
@@ -97,9 +155,9 @@ for my $pair (@invalid_plan) {
 open my $fixture_file,'<',"$Bin/fixtures/data_rules_write_inputs_v1.json" or die $!;
 my $rules_fixture=JSON::PP->new->decode(do{local $/;<$fixture_file>});close $fixture_file;
 my $rules_raw=dclone($rules_fixture->{flat_domain});
-$_->{operations}=['insert','update'] for values %{$rules_raw->{rules}{bindings}};
-$rules_raw->{writes}{operations}{update}={enabled=>JSON::PP::true};
-$_->{updatable}=JSON::PP::true for values %{$rules_raw->{writes}{fields}};
+$_->{operations}=['insert','update'] for values %{$rules_raw->{source}{rules}{bindings}};
+$rules_raw->{writes}{update}={};
+$rules_raw->{source}{columns}{$_}{write}=['insert','update'] for qw(quantity reference);
 my $rules_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($rules_raw),adapter=>$adapter);
 refusal('missing capability precedes protected stored-candidate reads',{%$full,update=>0},sub{
     $rules_engine->execute_write(Selecto::Write::Command->new(operation=>'update',relation=>'line_items',
@@ -160,11 +218,33 @@ refusal('independent graph cannot infer another relation',$full,sub{$engine->exe
         {id=>'other',command=>Selecto::Write::Command->new(operation=>'insert',relation=>'children',assignments=>{name=>'unbound'})},
     ]))},'write_relation_mismatch');
 delete $adapter->{report};
-my $tenant_raw={schema_version=>1,name=>'Tenant items',source=>{source_table=>'tenant_items',primary_key=>'id',
-    tenant_field=>'tenant_id',fields=>[qw(id tenant_id name)],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},
-    schemas=>{},joins=>{},writes=>{operations=>{insert=>{enabled=>JSON::PP::true}},
-        fields=>{id=>{insertable=>JSON::PP::true},name=>{insertable=>JSON::PP::true}},
-        scope=>{tenant=>{field=>'tenant_id',satisfied_by=>['trusted_context']}}}};
+my $tenant_raw={
+    schema_version => 3,
+    name => 'Tenant_items',
+    label => 'Tenant items',
+    source => {
+        source_table => 'tenant_items',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id name)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            tenant_id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+    },
+};
 my $tenant_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($tenant_raw,strict=>1),adapter=>$adapter,scope=>{tenant=>7});
 $tenant_engine->execute_graph(Selecto::Write::Graph->new(nodes=>[
     {id=>'first',command=>Selecto::Write::Command->new(operation=>'insert',relation=>'tenant_items',assignments=>{id=>3,name=>'first scoped'})},

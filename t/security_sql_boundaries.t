@@ -9,14 +9,43 @@ use Selecto;
 
 sub join_domain {
     my ($through) = @_;
-    return Selecto::Domain->new(name => 'Synthetic bindings', table => 'records',
-        fields => {id => 'integer', child_id => 'integer'},
-        associations => {child => {
-            table => 'children', fields => {id => 'integer', active => 'integer', name => 'string'},
-            owner_key => $through ? 'id' : 'child_id', related_key => 'id', where => {active => 7},
-            ($through ? (through => {table => 'bridges', owner_key => 'record_id',
-                related_key => 'child_id', where => {active => 3}}) : ()),
-        }});
+    return Selecto::Domain->new(
+    name => 'Synthetic_bindings',
+    label => 'Synthetic bindings',
+    table => 'records',
+    rows => 'shared',
+    fields => {id => 'integer', child_id => 'integer'},
+    associations => {
+        child => {
+            table => 'children',
+            fields => {id => 'integer', active => 'integer', name => 'string'},
+            ($through ? (
+                through => {
+                    schema => 'bridges',
+                    from   => { id => 'record_id' },
+                    to     => { child_id => 'id' },
+                    where  => [['eq', 'active', 3]],
+                },
+            ) : (
+                on => { child_id => 'id' },
+            )),
+            where => [['eq', 'active', 7]],
+            rows => 'shared',
+        },
+    },
+    ($through ? (schemas => {
+        bridges => {
+            source_table => 'bridges',
+            primary_key  => ['record_id', 'child_id'],
+            rows         => 'shared',
+            columns      => {
+                record_id => { type => 'integer' },
+                child_id  => { type => 'integer' },
+                active    => { type => 'integer' },
+            },
+        },
+    }) : ()),
+);
 }
 
 for my $name (qw(sqlite mysql mariadb postgresql duckdb)) {
@@ -27,11 +56,9 @@ for my $name (qw(sqlite mysql mariadb postgresql duckdb)) {
             my $statement = $engine->compile($engine->query->select(
                 Selecto::Expression->literal(99)->as('value'), 'child.name')
                 ->where(Selecto::Expression->eq('id', 1)));
-            # On SQLite, MySQL and MariaDB the bridge pin (a column with no
-            # declared type) compares as identity, decided by the server: its
-            # value is bound for the collated and the byte comparison.
-            my $bridge = $name =~ /\A(?:sqlite|mysql|mariadb)\z/ ? [3, 3] : [3];
-            is_deeply $statement->params, $through ? [99, 7, @$bridge, 1] : [99, 7, 1],
+            # In Domain v3, every through join table is a typed schema so
+            # bridges.active binds once cleanly on every dialect.
+            is_deeply $statement->params, $through ? [99, 7, 3, 1] : [99, 7, 1],
                 'bindings follow SELECT, target JOIN, bridge JOIN, WHERE';
             if ($name eq 'postgresql' || $name eq 'duckdb') {
                 like $statement->sql, qr/SELECT \$1 AS/, 'selected literal has first numbered identity';
@@ -94,11 +121,29 @@ subtest 'live SQLite computed IN and NOT IN preserve row eligibility' => sub {
         {RaiseError => 1, PrintError => 0, sqlite_see_if_its_a_number => 1});
     $dbh->do('CREATE TABLE scoped_records(id INTEGER PRIMARY KEY, tenant_id INTEGER)');
     $dbh->do('INSERT INTO scoped_records VALUES (1,7),(2,2),(3,3)');
-    my $domain = Selecto::Domain->parse({name => 'Synthetic computed scope', source => {
-        source_table => 'scoped_records', primary_key => 'id', fields => [qw(id tenant_id eligible)],
-        columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'},
-            eligible => {type => 'boolean', computed => {kind => 'predicate', expression => ['eq', 'tenant_id', 7]}}},
-        associations => {}}, schemas => {}, joins => {}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Synthetic_computed_scope',
+        label => 'Synthetic computed scope',
+        source => {
+            source_table => 'scoped_records',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id tenant_id eligible)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                tenant_id => {
+                    type => 'integer',
+                },
+                eligible => {
+                    type => 'boolean',
+                    computed => {kind => 'predicate', expression => ['eq', 'tenant_id', 7]},
+                },
+            },
+        },
+    });
     my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
     my $predicate = Selecto::Expression->in('eligible', [2, 1]);
     is_deeply $engine->all($engine->query->select('id')->where($predicate)->order_by('id'))->{rows}, [[1]],

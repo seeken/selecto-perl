@@ -32,28 +32,53 @@ sub fill {
 fill();
 
 sub relation {
-    my ( $table, @fields ) = @_;
-    return ( source_table => $table, primary_key => 'id', tenant_field => 'tenant_id', fields => \@fields,
-        columns => { map { ( $_ => { type => $_ eq 'kind' ? 'string' : 'integer' } ) } @fields } );
+    my ( $table, $rows, @fields ) = @_;
+    return (
+        source_table => $table,
+        primary_key => 'id',
+        rows => $rows,
+        field_order => \@fields,
+        columns => {
+            map {
+                ( $_ => {
+                    type => $_ eq 'kind' ? 'string' : 'integer',
+                    ( $table eq 'orders' && $_ eq 'qty' ? ( write => ['update'] ) : () ),
+                } )
+            } @fields
+        },
+    );
 }
 
 sub domain {
     my (%more) = @_;
     my $free = delete $more{free};
-    my %lines = ( queryable => 'line', owner_key => 'id', related_key => 'order_id', cardinality => 'many' );
+    my $rows = $free ? 'shared' : { tenant => 'tenant_id' };
+    my %lines = ( to => 'line', on => { id => 'order_id' }, join => 'left', cardinality => 'many' );
     return Selecto::Domain->parse( {
-        schema_version => 1, name => 'Orders',
-        source => { relation(qw(orders id tenant_id kind qty)), associations => {
-            lines => \%lines,
-            small => { %lines, conditions => [ { left => 'qty', op => 'gte', right => 'qty', open => JSON::PP::true } ] } } },
-        schemas => { line => { relation(qw(lines id order_id tenant_id qty kind)), associations => {} } },
-        joins => { lines => { type => 'left' }, small => { type => 'left' } },
+        schema_version => 3,
+        name => 'Orders',
+        source => {
+            relation( 'orders', $rows, qw(id tenant_id kind qty) ),
+            associations => {
+                lines => \%lines,
+                small => {
+                    %lines,
+                    where => [ [ 'or', [ [ 'is_null', 'qty' ], [ 'lte', 'qty', [ 'this', 'qty' ] ] ] ] ],
+                },
+            },
+        },
+        schemas => {
+            line => {
+                relation( 'lines', $rows, qw(id order_id tenant_id qty kind) ),
+            },
+        },
         query_library => { segments => { either => { filters => [$either] } } },
         writes => {
-            operations => { map { ( $_ => { enabled => JSON::PP::true, bulk => JSON::PP::true, expected_cardinality => 'many' } ) } qw(update delete) },
-            fields => { qty => { updatable => JSON::PP::true } },
-            $free ? () : ( scope => { tenant => { field => 'tenant_id', required => JSON::PP::true, satisfied_by => ['trusted_context'] } } ) },
-        %more } );
+            update => { bulk => JSON::PP::true, expected_cardinality => 'many' },
+            delete => { bulk => JSON::PP::true, expected_cardinality => 'many' },
+        },
+        %more,
+    } );
 }
 my $adapter = Selecto->adapter( sqlite => ( dbh => $dbh ) );
 my $engine  = sub { my ( $domain, $tenant ) = @_; return Selecto::Engine->new( domain => $domain, adapter => $adapter, defined $tenant ? ( scope => { tenant => $tenant } ) : () ) };

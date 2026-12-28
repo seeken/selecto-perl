@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine;
@@ -65,8 +66,24 @@ $admin->do($_) for 'DROP SCHEMA IF EXISTS r49_a CASCADE', 'DROP SCHEMA IF EXISTS
 $admin->do($_) for 'CREATE SCHEMA r49_a', 'CREATE SCHEMA r49_b',
     'CREATE TABLE r49_a.r49_items (id INT PRIMARY KEY, note TEXT)', 'CREATE TABLE r49_b.r49_items (id INT PRIMARY KEY, note TEXT)',
     q{INSERT INTO r49_a.r49_items VALUES (1, 'a1'), (2, 'a2')}, q{INSERT INTO r49_b.r49_items VALUES (1, 'b1')};
-my $items = Selecto::Domain->parse({schema_version => 1, name => 'R49I', source => {source_table => 'r49_items', primary_key => 'id',
-    fields => [qw(id note)], columns => {id => {type => 'integer'}, note => {type => 'string'}}, associations => {}}, schemas => {}, joins => {}});
+my $items = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R49I',
+    source => {
+        source_table => 'r49_items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id note)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            note => {
+                type => 'string',
+            },
+        },
+    },
+});
 my $notes = sub { my ($e) = @_; join ',', map { $_->[1] } @{$e->all($e->query->select('id', 'note')->order_by('id'))->{rows}} };
 my $streamed = sub {
     my ($e) = @_;
@@ -108,11 +125,37 @@ SKIP: {
     $admin->do($_) for "CREATE DOMAIN r49_email AS $citext CHECK (VALUE LIKE '%\@%')",
         'CREATE TABLE r49_acct (id INT PRIMARY KEY, org TEXT NOT NULL, owner r49_email, note TEXT)',
         q{INSERT INTO r49_acct VALUES (1, 't1', 'alice@x', 'a'), (2, 't1', 'BLOCKED@x', 'b'), (3, 't1', 'blocked@x', 'c'), (4, 't2', 'bob@x', 'd')};
-    my $acct = Selecto::Domain->parse({schema_version => 1, name => 'R49A', source => {source_table => 'r49_acct', primary_key => 'id',
-        tenant_field => 'org', fields => [qw(id org owner note)],
-        columns => {id => {type => 'integer'}, org => {type => 'string'}, owner => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {}, writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-            fields => {note => {updatable => 1}}}})->with_required_predicate($x->ne('owner', 'blocked@x'));
+    my $acct = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R49A',
+        source => {
+            source_table => 'r49_acct',
+            primary_key => 'id',
+            rows => { tenant => 'org' },
+            field_order => [qw(id org owner note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org => {
+                    type => 'string',
+                },
+                owner => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+        },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+    })->with_required_predicate($x->ne('owner', 'blocked@x'));
     my $native = join ',', @{$admin->selectcol_arrayref(q{SELECT id FROM r49_acct WHERE org = 't1' AND owner <> 'blocked@x' ORDER BY id})};
     is($native, '1', 'natively the domain over citext compares case-insensitively');
     my $e = $engine->($acct, tenant => 't1');
@@ -127,22 +170,46 @@ SKIP: {
         q{INSERT INTO r49_root VALUES (1, 't1', 1), (2, 'T1', 1), (3, 't2', 2)},
         "CREATE TABLE r49_mem (id INT PRIMARY KEY, org $citext NOT NULL, k INT, amount INT)",
         q{INSERT INTO r49_mem VALUES (10, 't1', 1, 5), (11, 'T1', 1, 7), (12, 't2', 2, 100)};
-    my $rel = sub { my ($t, @f) = @_; +{source_table => $t, primary_key => 'id', tenant_field => 'org', fields => [map { $_->[0] } @f],
-        columns => {map { ($_->[0] => {type => $_->[1]}) } @f}, associations => {}} };
-    my $root = Selecto::Domain->parse({schema_version => 1, name => 'R49R', source => $rel->('r49_root', [id => 'integer'], [org => 'string'], [k => 'integer']),
-        schemas => {mem => $rel->('r49_mem', [id => 'integer'], [org => 'string'], [k => 'integer'], [amount => 'integer'])}, joins => {},
-        query_members => {ctes => {tot => {source => 'mem', query => {select => ['k', {as => 'total', aggregate => 'sum', field => 'amount'}],
-            group_by => ['k']}, join => {owner_key => 'k', related_key => 'k', type => 'left'}}}}});
+    my $rel = sub { my ($t, @f) = @_; +{
+        source_table => $t,
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [map { $_->[0] } @f],
+        columns => {
+            map { ($_->[0] => {type => $_->[1]}) } @f,
+        },
+    } };
+    my $root = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R49R',
+        source => {
+            %{$rel->('r49_root', [id => 'integer'], [org => 'string'], [k => 'integer'])},
+            associations => {
+                tot => { to => 'tot', on => { k => 'k' }, join => 'left', cardinality => 'one' },
+            },
+        },
+        schemas => {
+            mem => $rel->('r49_mem', [id => 'integer'], [org => 'string'], [k => 'integer'], [amount => 'integer']),
+            tot => {
+                query => { from => 'mem', select => ['k', {as => 'total', aggregate => 'sum', field => 'amount'}], group_by => ['k'] },
+                primary_key => 'k',
+                columns => { k => {type => 'integer'}, total => {type => 'bigint'} },
+            },
+        },
+    });
     my ($total) = $admin->selectrow_array(q{SELECT sum(amount) FROM r49_mem WHERE org = 't1'});
     my $er = $engine->($root, tenant => 't1');
-    is($outcome->(sub { join ',', map { "$_->[0]:$_->[1]" } @{$er->all($er->query->with_member('tot')->select('id', 'tot.total')->order_by('id'))->{rows}} }),
+    is($outcome->(sub { join ',', map { "$_->[0]:$_->[1]" } @{$er->all($er->query->select('id', 'tot.total')->order_by('id'))->{rows}} }),
         "applied 1:$total", 'a member CTE over a citext-org relation, under an alias the text-org root also uses, reads as natively');
 
     # M1: a CTE output and a member column carry the citext type.
     $admin->do($_) for "ALTER TABLE r49_root ADD COLUMN ci $citext", q{UPDATE r49_root SET ci = CASE id WHEN 1 THEN 'abc' WHEN 2 THEN 'ABC' ELSE 'x' END},
         q{UPDATE r49_root SET org = 't1'};
-    my $root2 = Selecto::Domain->parse({schema_version => 1, name => 'R49R2', source => $rel->('r49_root', [id => 'integer'], [org => 'string'], [k => 'integer'], [ci => 'string']),
-        schemas => {}, joins => {}});
+    my $root2 = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R49R2',
+        source => $rel->('r49_root', [id => 'integer'], [org => 'string'], [k => 'integer'], [ci => 'string']),
+    });
     my $e2 = $engine->($root2, tenant => 't1');
     is($outcome->(sub { $ids->($e2, $e2->query->with_cte('m', $root2, $e2->query->select('id', 'ci')->where($x->eq('id', 1)),
         join => {type => 'inner', owner_key => 'ci', related_key => 'ci'})->select('id')) }), 'applied 1,2', 'a CTE join on a citext output matches as natively');
@@ -159,15 +226,68 @@ SKIP: {
         q{INSERT INTO r49_acc VALUES (10, 't1', 'Gold'), (20, 't1', 'gold'), (30, 't2', 'SILVER')},
         "CREATE TABLE r49_lk (item_id INT, acc_id INT, site $citext, PRIMARY KEY (item_id, acc_id))",
         q{INSERT INTO r49_lk VALUES (1, 10, 'S1'), (1, 20, 's1'), (2, 20, 's1'), (3, 30, 'S1'), (2, 10, 'other')};
-    my $bridge = Selecto::Domain->parse({schema_version => 1, name => 'R49B', source => {source_table => 'r49_it', primary_key => 'id',
-        tenant_field => 'org', fields => [qw(id org)], columns => {id => {type => 'integer'}, org => {type => 'string'}},
-        associations => {accs => {queryable => 'acc', owner_key => 'id', related_key => 'id', cardinality => 'many',
-            through => {table => 'r49_lk', owner_key => 'item_id', related_key => 'acc_id', where => {site => 's1'}}}}},
-        schemas => {acc => {source_table => 'r49_acc', primary_key => 'id', fields => [qw(id org label)],
-            columns => {id => {type => 'integer'}, org => {type => 'string'}, label => {type => 'string'}}, associations => {}},
-            lk => {source_table => 'r49_lk', primary_key => 'item_id', fields => [qw(item_id acc_id site)],
-                columns => {item_id => {type => 'integer'}, acc_id => {type => 'integer'}, site => {type => 'string'}}, associations => {}}},
-        joins => {accs => {type => 'left'}}});
+    my $bridge = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R49B',
+        source => {
+            source_table => 'r49_it',
+            primary_key => 'id',
+            rows => { tenant => 'org' },
+            field_order => [qw(id org)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org => {
+                    type => 'string',
+                },
+            },
+            associations => {
+                accs => {
+                    to => 'acc',
+                    join => 'left',
+                    cardinality => 'many',
+                    through => {schema => 'lk', from => {id => 'item_id'}, to => {acc_id => 'id'}, where => [['eq', 'site', 's1']]},
+                },
+            },
+        },
+        schemas => {
+            acc => {
+                source_table => 'r49_acc',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id org label)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    org => {
+                        type => 'string',
+                    },
+                    label => {
+                        type => 'string',
+                    },
+                },
+            },
+            lk => {
+                source_table => 'r49_lk',
+                rows => 'shared',
+                primary_key => [qw(item_id acc_id)],
+                field_order => [qw(item_id acc_id site)],
+                columns => {
+                    item_id => {
+                        type => 'integer',
+                    },
+                    acc_id => {
+                        type => 'integer',
+                    },
+                    site => {
+                        type => 'string',
+                    },
+                },
+            },
+        },
+    });
     my $native_accs = join ',', @{$admin->selectcol_arrayref(q{SELECT a.id FROM r49_acc a WHERE a.id IN
         (SELECT l.acc_id FROM r49_it i JOIN r49_lk l ON i.id = l.item_id AND l.site = 's1' WHERE i.org = 't1') ORDER BY 1})};
     is($native_accs, '10,20', 'natively the citext bridge pin and tenant match case-insensitively');
@@ -190,9 +310,27 @@ SKIP: {
     # PostgreSQL follows a domain chain of any depth to citext's operators.
     for my $case (['r49_deep16', 'applied 3'], ['r49_deep17', 'applied 3']) {
         my ($table, $want) = @$case;
-        my $deep = Selecto::Domain->parse({schema_version => 1, name => 'R49D', source => {source_table => $table, primary_key => 'id',
-            tenant_field => 'org', fields => [qw(id org note)], columns => {id => {type => 'integer'}, org => {type => 'string'},
-            note => {type => 'string'}}, associations => {}}, schemas => {}, joins => {}})->with_required_predicate($x->ne('note', 'abc'));
+        my $deep = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'R49D',
+            source => {
+                source_table => $table,
+                primary_key => 'id',
+                rows => { tenant => 'org' },
+                field_order => [qw(id org note)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    org => {
+                        type => 'string',
+                    },
+                    note => {
+                        type => 'string',
+                    },
+                },
+            },
+        })->with_required_predicate($x->ne('note', 'abc'));
         my $ed = $engine->($deep, tenant => 't1');
         is($outcome->(sub { $ids->($ed, $ed->query->select('id')) }), $want, "a required <> on a citext domain chain ($table): $want");
     }
@@ -210,16 +348,49 @@ SKIP: {
         "CREATE TABLE r49_hc (id INT PRIMARY KEY, org TEXT NOT NULL, code $citext, note TEXT)",
         q{INSERT INTO r49_hc VALUES (1, 't1', 'abc', 'abc'), (2, 't1', 'ABC', 'abc'), (3, 't1', 'Abc', 'ABC'), (4, 't2', 'abc', 'abc')};
     my %t = (id => 'integer', org => 'string', k => 'integer', tag => 'string');
-    my $hm = {source_table => 'r49_hm', primary_key => 'id', tenant_field => 'org', fields => [qw(id org k tag)],
-        columns => {map { ($_ => {type => $t{$_}}) } qw(id org k tag)}, associations => {}};
-    my $hr = {source_table => 'r49_hr', primary_key => 'id', tenant_field => 'org', fields => [qw(id org k)],
-        columns => {map { ($_ => {type => $t{$_}}) } qw(id org k)}, associations => {}};
-    my $members = Selecto::Domain->parse({schema_version => 1, name => 'R49H', source => $hr, schemas => {mem => $hm}, joins => {},
-        query_members => {
-            ctes => {al => {source => 'mem', query => {select => ['k', {as => 't2', value => ['field', 'tag']}]},
-                join => {owner_key => 'k', related_key => 'k', type => 'inner'}}},
-            laterals => {la => {source => 'mem', query => {select => ['id', {as => 't2', value => ['field', 'tag']}],
-                order_by => [['id', 'asc']], limit => 5}, correlations => {k => 'k'}, join_type => 'inner'}}}});
+    my $hm = {
+        source_table => 'r49_hm',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [qw(id org k tag)],
+        columns => {
+            map { ($_ => {type => $t{$_}}) } qw(id org k tag),
+        },
+    };
+    my $hr = {
+        source_table => 'r49_hr',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [qw(id org k)],
+        columns => {
+            map { ($_ => {type => $t{$_}}) } qw(id org k),
+        },
+    };
+    my $members = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R49H',
+        source => {
+            %$hr,
+            associations => {
+                al => { to => 'al', on => { k => 'k' }, join => 'inner', cardinality => 'many' },
+                la => { to => 'la', on => { k => 'k' }, join => 'inner', cardinality => 'many' },
+            },
+        },
+        schemas => {
+            mem => $hm,
+            al => {
+                query => { from => 'mem', select => ['id', 'k', {as => 't2', value => ['field', 'tag']}] },
+                primary_key => 'id',
+                columns => { id => {type => 'integer'}, k => {type => 'integer'}, t2 => {type => 'string'} },
+            },
+            la => {
+                query => { from => 'mem', select => ['id', 'k', {as => 't2', value => ['field', 'tag']}],
+                    per => ['k'], order_by => [['id', 'asc']], limit => 5 },
+                primary_key => 'id',
+                columns => { id => {type => 'integer'}, k => {type => 'integer'}, t2 => {type => 'string'} },
+            },
+        },
+    });
     my $joined = q{SELECT r.id FROM r49_hr r JOIN r49_hm m ON r.k = m.k AND m.org = 't1' WHERE r.org = 't1'};
     for my $member (qw(al la)) {
         for my $case (['<>', 'gold', 'ne'], ['=', 'GOLD', 'eq']) {
@@ -227,10 +398,10 @@ SKIP: {
             my $native_ids = join ',', @{$admin->selectcol_arrayref("$joined AND m.tag $op '$value' ORDER BY 1")};
             my $predicate = $x->$method("$member.t2", $value);
             my $caller = $engine->($members, tenant => 't1');
-            is($outcome->(sub { $ids->($caller, $caller->query->with_member($member)->select('id')->where($predicate)) }),
+            is($outcome->(sub { $ids->($caller, $caller->query->select('id')->where($predicate)) }),
                 "applied $native_ids", "member $member value output: t2 $op '$value' as natively (caller filter)");
             my $host = $engine->($members->with_required_predicate($predicate), tenant => 't1');
-            is($outcome->(sub { $ids->($host, $host->query->with_member($member)->select('id')) }),
+            is($outcome->(sub { $ids->($host, $host->query->select('id')) }),
                 "applied $native_ids", "and as a host required predicate");
         }
     }
@@ -238,8 +409,17 @@ SKIP: {
         codealias => {type => 'string', computed => {kind => 'expression', expression => ['field', 'code']}},
         upc => {type => 'string', computed => {kind => 'expression', expression => ['upper', ['field', 'code']]}},
         code2 => {type => 'string', computed => {kind => 'expression', expression => ['coalesce', ['field', 'code'], ['literal', 'zz']]}});
-    my $computed = Selecto::Domain->parse({schema_version => 1, name => 'R49C', source => {source_table => 'r49_hc', primary_key => 'id',
-        tenant_field => 'org', fields => [sort keys %c], columns => \%c, associations => {}}, schemas => {}, joins => {}});
+    my $computed = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R49C',
+        source => {
+            source_table => 'r49_hc',
+            primary_key => 'id',
+            rows => { tenant => 'org' },
+            field_order => [sort keys %c],
+            columns => \%c,
+        },
+    });
     for my $case (['codealias', 'ne', 'abc', "code <> 'abc'"], ['codealias', 'eq', 'abc', "code = 'abc'"],
         ['upc', 'eq', 'ABC', "upper(code) = 'ABC'"], ['upc', 'eq', ['field', 'code'], 'upper(code) = code']) {
         my ($field, $method, $value, $where) = @$case;

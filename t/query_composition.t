@@ -55,9 +55,13 @@ for my $backend ('sqlite', ($ENV{SELECTO_PERL_TEST_POSTGRES_URL} ? 'postgresql' 
         }
         $dbh->do('CREATE TEMP TABLE compose_spec_people (id integer, tenant_id integer, active integer, name text)');
         $dbh->do(q{INSERT INTO compose_spec_people VALUES (1,7,1,'A'),(2,8,1,'B'),(3,7,0,'B'),(4,7,1,'B')});
-        my $domain = Selecto::Domain->new(name => 'Composition', table => 'compose_spec_people',
-            tenant_field => 'tenant_id', fields => {id => 'integer', tenant_id => 'integer', active => 'integer', name => 'string'},
-            required_predicate => $x->eq('active', 1));
+        my $domain = Selecto::Domain->new(
+    name => 'Composition',
+    rows => { tenant => 'tenant_id' },
+    table => 'compose_spec_people',
+    fields => {id => 'integer', tenant_id => 'integer', active => 'integer', name => 'string'},
+    required_predicate => $x->eq('active', 1),
+);
         my $adapter = $backend eq 'sqlite' ? Selecto::SQLite->new(dbh => $dbh) : Selecto::PostgreSQL->new(dbh => $dbh);
         my $scoped = Selecto::Engine->new(domain => $domain, adapter => $adapter)->with_tenant(7);
         for my $filter_mode (qw(compose replace clear empty_replace)) {

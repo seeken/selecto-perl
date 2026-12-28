@@ -30,13 +30,40 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
 }
 plan skip_all => 'no MySQL or MariaDB test database' unless @backends;
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Engines',
-    source => {source_table => 'selecto_engine_rows', primary_key => 'id', fields => [qw(id name note org_key)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, name => {type => 'string'}, note => {type => 'string'}},
-        associations => {}, tenant_field => 'org_key'},
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}, delete => {enabled => 1, bulk => 1}},
-        fields => {note => {updatable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Engines',
+    source => {
+        source_table => 'selecto_engine_rows',
+        primary_key => 'id',
+        field_order => [qw(id name note org_key)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            org_key => {
+                type => 'string',
+            },
+            name => {
+                type => 'string',
+            },
+            note => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
+        rows => { tenant => 'org_key' },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+        delete => {
+            bulk => JSON::PP::true,
+        },
+    },
+});
 my $update = sub { Selecto::Write::Command->new(operation => 'update', relation => 'selecto_engine_rows', assignments => {note => $_[1]},
     predicate => $x->eq('id', $_[0])) };
 for my $backend (@backends) {
@@ -80,12 +107,36 @@ for my $backend (@backends) {
     # AFTER INSERT trigger that SIGNALs all fail after the row is stored; on
     # MEMORY and MyISAM that row stayed. Every MySQL-family write now
     # requires InnoDB.
-    my $plain = Selecto::Domain->parse({schema_version => 1, name => 'EnginesLone',
-        source => {source_table => 'selecto_engine_lone', primary_key => 'id', fields => [qw(id note org_key)],
-            columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => 1}, upsert => {enabled => 1, conflict_targets => [['id']]}},
-            fields => {id => {insertable => 1}, org_key => {insertable => 1}, note => {insertable => 1, updatable => 1}}}});
+    my $plain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'EnginesLone',
+        source => {
+            source_table => 'selecto_engine_lone',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id note org_key)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                org_key => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+                note => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            upsert => {
+                conflict_targets => [['id']],
+            },
+        },
+    });
     my $lone_engine = Selecto::Engine->new(adapter => $adapter, domain => $plain);
     my %lone = (
         'an insert expecting 2 rows' => ['', sub { Selecto::Write::Command->new(operation => 'insert', relation => 'selecto_engine_lone',

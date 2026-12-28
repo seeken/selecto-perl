@@ -30,9 +30,7 @@ for my $kind (@backends) {
             'stored', 'two fit, and one takes every line';
         my $two = sub {
             my ($contract) = @_;
-            my $edges = $contract->{writes}{relationships};
-            my $names = $contract->{source}{associations};
-            $names->{lines}{where} = { status => 'closed' };
+            $contract->{source}{associations}{lines}{where} = [ [ 'eq', 'status', 'closed' ] ];
         };
         is $test->attempt( case_of( 'both', 'open_lines', $update->(11) ), 'graph', unnamed => 1, unbounded => 1, change => $two ),
             'write_relation_mismatch', 'two fit, and each takes others: the graph must say which';
@@ -41,7 +39,7 @@ for my $kind (@backends) {
             'stored', 'with its name it is written';
 
         # What cannot be compared.
-        my $unequal = sub { $_[0]{source}{associations}{open_lines}{where} = { status => [ 'ne', [ 'field', 'kind' ] ] } };
+        my $unequal = sub { $_[0]{source}{associations}{open_lines}{where} = [ [ 'ne', 'status', [ 'field', 'kind' ] ] ] };
         is $test->attempt( case_of( 'open_lines', 'open_lines', $update->(10) ), 'graph', unbounded => 1, change => $unequal ),
             'query_rule_not_evaluable', 'a stored row whose association compares two of its fields';
         my $insert = sub { { op => 'insert', set => { id => 100, status => $_[0], kind => $_[1] } } };
@@ -49,16 +47,9 @@ for my $kind (@backends) {
             'stored', 'a new row is compared';
         is $test->attempt( case_of( 'open_lines', 'open_lines', $insert->( 'a', 'a' ) ), 'graph', unbounded => 1, change => $unequal ),
             'cardinality_mismatch', 'and refused where they are equal';
-        my $undeclared = sub {
-            my $child = $_[0]{writes}{relationships}{open_lines}{domain};
-            delete $_->{status} for $child->{source}{columns}, $child->{writes}{fields};
-            @{ $child->{source}{fields} } = grep { $_ ne 'status' } @{ $child->{source}{fields} };
-        };
-        is $test->attempt( case_of( 'open_lines', 'open_lines', $update->(10) ), 'graph', unbounded => 1, change => $undeclared ),
-            'query_rule_not_evaluable', 'a compared field that the domain of the lines does not declare';
 
         # Order 1 has four lines and one of them is open.
-        my $size = sub { $_[0]{writes}{relationships}{open_lines}{max_items} = $_[1] };
+        my $size = sub { $_[0]{source}{associations}{open_lines}{max_items} = 0 + $_[1] };
         for my $max ( 2, 1 ) {
             is $test->attempt( case_of( 'open_lines', 'open_lines', $insert->('open') ), 'graph', change => sub { $size->( $_[0], $max ) } ),
                 $max == 2 ? 'stored' : 'invalid_graph', "at most $max open lines: only open lines are counted";

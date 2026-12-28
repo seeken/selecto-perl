@@ -6,9 +6,10 @@ use strict;
 use warnings;
 use Scalar::Util         qw(blessed refaddr);
 use Storable             qw(dclone);
-use Selecto::Domain      ();
-use Selecto::Domain::Ref ();
-use Selecto::Error       ();
+use Selecto::Domain           ();
+use Selecto::Domain::Ref      ();
+use Selecto::Domain::V3::Check ();
+use Selecto::Error            ();
 
 sub new {
     my ( $class, %args ) = @_;
@@ -218,10 +219,16 @@ sub _coerce_domain {
           blessed($value) && $value->isa('Selecto::Domain')
           ? $value
           : Selecto::Domain->parse( $value, strict => 1 );
-        my $contract = $domain->contract;
-        if ( defined $contract ) {
-            require Selecto::Domain::Overlay;
-            Selecto::Domain::Overlay->validate_contract_shapes($contract);
+        my $doc = $domain->as_document;
+        if ( defined $doc ) {
+            my $findings = Selecto::Domain::V3::Check->check_raw($doc);
+            if (@$findings) {
+                Selecto::Error->throw(
+                    $findings->[0]{code},
+                    $findings->[0]{message} // 'invalid domain document',
+                    { errors => $findings },
+                );
+            }
         }
         1;
     };

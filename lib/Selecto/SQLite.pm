@@ -1783,10 +1783,10 @@ sub _compile_text_search {
     for my $field (@$fields) {
         my $resolved = $self->_governed_dialect_field( $domain, $field );
         Selecto::Error->throw( 'unsupported_feature',
-'SQLite text search requires fields declared fts5 on the root FTS table'
+'SQLite text search requires string/fts5 fields on the root FTS table'
           )
           unless !$resolved->{association}
-          && ( $resolved->{type} // '' ) =~ /\A(?:fts5|text_search_document)\z/;
+          && ( $resolved->{type} // '' ) =~ /\A(?:string|citext|fts5|text_search_document)\z/;
         push @columns, $resolved->{field};
     }
     require Selecto::SQLite::FtsIndex;

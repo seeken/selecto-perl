@@ -7,29 +7,41 @@ use Scalar::Util qw(blessed);
 use Selecto;
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name => 'Work Items',
+    schema_version => 3,
+    name => 'Work_Items',
+    label => 'Work Items',
     source => {
-        source_table => 'work_items', primary_key => 'id',
-        fields => [qw(id state)],
-        columns => { id => { type => 'integer' }, state => { type => 'string' } },
-        associations => {},
+        source_table => 'work_items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id state)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            state => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
     },
-    schemas => {}, joins => {},
     writes => {
-        operations => { update => { enabled => 1, require_filter => 1, bulk => 1 } },
-        fields => { state => { updatable => 1 } },
-        transitions => { state => { done => ['archived'] } },
+        update => {
+            bulk => JSON::PP::true,
+            require_filter => JSON::PP::true,
+        },
     },
     actions => {
         archive => {
-            type => 'transition', scope => 'row', capability => 'work_items.archive',
-            transition => { field => 'state', from => 'done', to => 'archived' },
-            execution => { kind => 'updato', operation => 'update', set => { state => 'archived' } },
+            capability => 'work_items.archive',
+            targets => { min => 1, max => 1 },
+            update => { state => 'archived' },
+            if => [ ['eq', 'state', 'done'] ],
         },
         bulk_archive => {
-            type => 'bulk_action', scope => 'bulk', capability => 'work_items.bulk_archive',
-            execution => { kind => 'updato', operation => 'update', set => { state => 'archived' } },
+            capability => 'work_items.bulk_archive',
+            targets => { min => 1, max => 1000 },
+            update => { state => 'archived' },
         },
     },
     capabilities => {
@@ -88,106 +100,86 @@ eval {
 $error = $@;
 is($error->code, 'invalid_action_target', 'duplicate bulk targets fail closed');
 
-my $single_target_contract = $domain->contract;
-$single_target_contract->{actions}{bulk_archive}{selection} = {
-    min_rows => 1, max_rows => 1, presentation => 'row_dialog',
+my $bounded_target_doc = $domain->as_document;
+$bounded_target_doc->{actions}{bulk_archive}{targets} = {
+    min => 1, max => 2,
 };
-my $single_target_domain = Selecto::Domain->parse($single_target_contract, strict => 1);
+my $bounded_target_domain = Selecto::Domain->parse($bounded_target_doc, strict => 1);
 eval {
     Selecto::Action->plan(
-        $single_target_domain,
-        { action => 'bulk_archive', target => { ids => [2, 3] } },
+        $bounded_target_domain,
+        { action => 'bulk_archive', target => { ids => [2, 3, 4] } },
     );
 };
 $error = $@;
 is($error->code, 'action_cardinality_mismatch',
     'action planning enforces the domain maximum target cardinality');
-is_deeply($error->details, {maximum => 1, actual => 2},
+is_deeply($error->details, {maximum => 2, actual => 3},
     'cardinality errors report the configured maximum and actual rows');
 
-my $variant_contract = $domain->contract;
-$variant_contract->{source}{fields} = [qw(
+my $variant_doc = $domain->as_document;
+$variant_doc->{source}{field_order} = [qw(
     id state documents_complete checked_in_at medical_form_received follow_up_note priority
 )];
-$variant_contract->{source}{columns} = {
-    id => { type => 'integer' }, state => { type => 'string' },
-    documents_complete => { type => 'boolean' }, checked_in_at => { type => 'utc_datetime' },
-    medical_form_received => { type => 'boolean' }, follow_up_note => { type => 'string' },
-    priority => { type => 'integer' },
+$variant_doc->{source}{columns} = {
+    id => { type => 'integer' },
+    state => { type => 'string', write => ['update'] },
+    documents_complete => { type => 'boolean', write => ['update'] },
+    checked_in_at => { type => 'utc_datetime', write => ['update'] },
+    medical_form_received => { type => 'boolean', write => ['update'] },
+    follow_up_note => { type => 'string', write => ['update'] },
+    priority => { type => 'integer', write => ['update'] },
 };
-$variant_contract->{writes}{fields} = {
-    map { $_ => { updatable => JSON::PP::true } }
-        qw(state checked_in_at medical_form_received follow_up_note priority)
-};
-$variant_contract->{actions}{check_in_camper} = {
-    type => 'transition', scope => 'row',
-    transition => { field => 'state', from => 'done', to => 'archived' },
+$variant_doc->{actions}{check_in_camper} = {
+    targets => { min => 1, max => 1 },
+    if => [ ['eq', 'state', 'done'] ],
     inputs => {
-        checked_in_at => { type => 'utc_datetime', required => JSON::PP::false, default => ['system', 'now'] },
-        documents_complete => { type => 'boolean', required => JSON::PP::true, discriminator => JSON::PP::true },
-        follow_up_note => { type => 'string', required => JSON::PP::false },
+        checked_in_at => { type => 'utc_datetime', default => '2026-01-01T00:00:00Z' },
+        documents_complete => { type => 'boolean', required => JSON::PP::true },
+        follow_up_note => { type => 'string' },
     },
-    variants => [
+    cases => [
         {
-            id => 'standard_check_in', when => { documents_complete => JSON::PP::true },
-            execution => {
-                kind => 'updato', operation => 'update',
-                set => { state => 'archived', checked_in_at => ['input', 'checked_in_at'] },
-            },
+            when => { documents_complete => JSON::PP::true },
+            update => { state => 'archived', checked_in_at => ['input', 'checked_in_at'] },
         },
         {
-            id => 'missing_documents', when => { documents_complete => JSON::PP::false },
-            inputs => {
-                missing_documents => { type => 'collection', min_items => 1 },
-                follow_up_note => { type => 'string', required => JSON::PP::true },
-            },
-            execution => {
-                kind => 'updato', operation => 'update',
-                set => {
-                    state => 'archived', medical_form_received => JSON::PP::false,
-                    follow_up_note => ['input', 'follow_up_note'],
-                },
-                collection_patches => {
-                    missing_documents => {
-                        from_input => 'missing_documents',
-                        target => ['relationship', 'registration_missing_documents'],
-                        strategy => 'patch', identity => 'id', order_field => 'position',
-                    },
-                },
+            when => { documents_complete => JSON::PP::false },
+            update => {
+                state => 'archived',
+                medical_form_received => JSON::PP::false,
+                follow_up_note => ['input', 'follow_up_note'],
             },
         },
     ],
 };
-$variant_contract->{actions}{archive_by_case} = {
-    type => 'transition', scope => 'row',
-    transition => { field => 'state', from => 'done', to => 'archived' },
+$variant_doc->{actions}{archive_by_case} = {
+    targets => { min => 1, max => 1 },
+    if => [ ['eq', 'state', 'done'] ],
     inputs => {
         reason => { type => 'string', required => JSON::PP::true },
         urgent => { type => 'boolean', required => JSON::PP::true },
     },
-    execution => {
-        kind => 'updato', operation => 'update',
-        cases => [
-            { id => 'urgent', when => { urgent => JSON::PP::true }, set => { state => 'archived', priority => 99 } },
-            { id => 'ordinary', when => { urgent => JSON::PP::false }, set => { state => 'archived' } },
-        ],
-    },
+    cases => [
+        { when => { urgent => JSON::PP::true },  update => { state => 'archived', priority => 99 } },
+        { when => { urgent => JSON::PP::false }, update => { state => 'archived' } },
+    ],
 };
-my $variant_domain = Selecto::Domain->parse($variant_contract, strict => 1);
+my $variant_domain = Selecto::Domain->parse($variant_doc, strict => 1);
 
 my $standard = Selecto::Action->plan($variant_domain, {
     action => 'check_in_camper', target => 42, inputs => { documents_complete => 'true' },
 });
-is($standard->variant, 'standard_check_in', 'normalized boolean selects the standard variant');
+is($standard->execution_case, 'case_0', 'normalized boolean selects the first case');
 is_deeply(
     $standard->inputs,
-    { checked_in_at => ['system', 'now'], documents_complete => JSON::PP::true },
+    { checked_in_at => '2026-01-01T00:00:00Z', documents_complete => JSON::PP::true },
     'planner materializes defaults and normalized inputs',
 );
 is_deeply(
     $standard->changes,
-    { checked_in_at => ['system', 'now'], state => 'archived' },
-    'input references resolve inside variant changes',
+    { checked_in_at => '2026-01-01T00:00:00Z', state => 'archived' },
+    'input references resolve inside case changes',
 );
 
 my $missing = Selecto::Action->plan($variant_domain, {
@@ -195,24 +187,13 @@ my $missing = Selecto::Action->plan($variant_domain, {
     inputs => {
         documents_complete => JSON::PP::false,
         follow_up_note => 'Guardian will bring the waiver.',
-        missing_documents => [
-            { op => 'add', client_id => 'tmp-waiver', position => 1, document_type => 'waiver' },
-            { op => 'reorder', id => 17, position => 2 },
-        ],
     },
 });
-is($missing->variant, 'missing_documents', 'false discriminator selects the collection variant');
+is($missing->execution_case, 'case_1', 'false discriminator selects the second case');
 is_deeply(
-    $missing->collection_patches->{missing_documents},
-    {
-        target => ['relationship', 'registration_missing_documents'], strategy => 'patch',
-        identity => 'id', order_field => 'position',
-        entries => [
-            { op => 'add', client_id => 'tmp-waiver', position => 1, document_type => 'waiver' },
-            { op => 'reorder', id => 17, position => 2 },
-        ],
-    },
-    'selected variant binds collection patch metadata to normalized entries',
+    $missing->changes,
+    { state => 'archived', medical_form_received => JSON::PP::false, follow_up_note => 'Guardian will bring the waiver.' },
+    'selected case resolves its governed assignments',
 );
 
 my $urgent = Selecto::Action->plan($variant_domain, {
@@ -221,7 +202,7 @@ my $urgent = Selecto::Action->plan($variant_domain, {
 my $ordinary = Selecto::Action->plan($variant_domain, {
     action => 'archive_by_case', target => 7, inputs => { reason => 'certification', urgent => 'false' },
 });
-is($urgent->execution_case, 'urgent', 'urgent execution case is explicit in the public plan');
+is($urgent->execution_case, 'case_0', 'urgent execution case is explicit in the public plan');
 is_deeply($urgent->changes, { state => 'archived', priority => 99 }, 'urgent case adds governed priority');
 is_deeply($ordinary->changes, { state => 'archived' }, 'ordinary case keeps its narrower governed assignment');
 
@@ -231,58 +212,80 @@ eval {
     });
 };
 $error = $@;
-is($error->code, 'invalid_action_input', 'invalid discriminators fail closed before variant selection');
+is(blessed($error) && $error->can('code') ? $error->code : 'none', 'invalid_action_input', 'invalid discriminators fail closed before case selection');
 
-my $guarded_contract = $domain->contract;
-$guarded_contract->{actions}{archive}{preconditions} = [
-    ['state', 'done'], ['<=', 'id', 9], {field => 'id', op => 'in', value => [7, 8]},
+my $guarded_doc = $domain->as_document;
+$guarded_doc->{actions}{archive}{if} = [
+    ['eq', 'state', 'done'], ['lte', 'id', 9], ['in', 'id', [7, 8]],
 ];
-my $guarded_domain = Selecto::Domain->parse($guarded_contract, strict => 1);
-my $guarded = Selecto::Action->plan($guarded_domain, {action => 'archive', target => 7, preconditions => []});
-is_deeply($guarded->filters, [['id', 7], ['state', 'done'], ['id', 'lte', 9], ['id', 'in', [7, 8]], ['state', 'done']], 'declared guards supplement target and transition');
-is_deeply($guarded->preconditions->[1], {type => 'filter', field => 'id', comparator => 'lte', value => 9, reason => 'action_precondition'}, 'normalized guard metadata');
-is_deeply(Selecto::Action->capability_request($guarded, 'execute')->{preconditions}, $guarded->preconditions, 'policy receives declared guards');
-$guarded_contract->{actions}{archive}{preconditions} = [];
-is(scalar @{$guarded_domain->contract->{actions}{archive}{preconditions}}, 3, 'domain retains a copy');
+my $guarded_domain = Selecto::Domain->parse($guarded_doc, strict => 1);
+my $guarded = Selecto::Action->plan($guarded_domain, {action => 'archive', target => 7});
+is_deeply($guarded->filters, [['id', 7], ['state', 'done']], 'simple equality if-guards fold into filters');
+is_deeply(
+    $guarded->v3_if_filters,
+    [['lte', 'id', 9], ['in', 'id', [7, 8]]],
+    'non-equality if-guards are preserved in v3_if_filters',
+);
+$guarded_doc->{actions}{archive}{if} = [];
+is(scalar @{$guarded_domain->as_document->{actions}{archive}{if}}, 3, 'domain retains an independent copy of if-guards');
 
-for my $comparator (qw(eq neq gt gte lt lte in)) {
-    my $contract = $domain->contract;
-    $contract->{actions}{bulk_archive}{preconditions} = [[$comparator, 'id', $comparator eq 'in' ? [2, 3] : 2]];
-    my $plan = Selecto::Action->plan(Selecto::Domain->parse($contract), {action => 'bulk_archive', target => {ids => [2, 3]}});
-    is($plan->preconditions->[0]{comparator}, $comparator, "$comparator works without transition");
-    is(scalar @{$plan->filters}, 2, 'guard retains target');
-    is_deeply($plan->expected_cardinality, ['exactly', 2], 'bulk cardinality remains exact');
+for my $comparator (qw(eq ne gt gte lt lte in)) {
+    my $doc = $domain->as_document;
+    $doc->{actions}{bulk_archive}{if} = [[$comparator, 'id', $comparator eq 'in' ? [2, 3] : 2]];
+    my $plan = Selecto::Action->plan(Selecto::Domain->parse($doc), {action => 'bulk_archive', target => {ids => [2, 3]}});
+    is_deeply($plan->expected_cardinality, ['exactly', 2], "$comparator keeps exact bulk cardinality");
+    ok(
+        ($comparator eq 'eq' && scalar(@{$plan->filters}) == 2)
+        || ($comparator ne 'eq' && scalar(@{$plan->v3_if_filters // []}) == 1),
+        "$comparator guard is retained on the plan",
+    );
 }
 
 for my $attempt (
-    [{}, 'invalid_action_preconditions'], [[42], 'invalid_action_precondition'],
-    [[['', 1]], 'invalid_action_precondition_field'], [[['missing', 1]], 'action_precondition_field_not_found'],
-    [[['owner.id', 1]], 'action_precondition_field_not_found'], [[['like', 'state', '%']], 'invalid_action_precondition_comparator'],
-    [[{field => 'id', op => JSON::PP::false, value => 7}], 'invalid_action_precondition_comparator'],
-    [[{field => 'id', op => 0, value => 7}], 'invalid_action_precondition_comparator'],
-    [[['in', 'id', []]], 'invalid_action_precondition_value'], [[['in', 'id', 7]], 'invalid_action_precondition_value'],
+    [{}, 'invalid_domain'],
+    [[42], 'invalid_domain'],
+    [[['eq', '', 1]], 'invalid_domain'],
+    [[['eq', 'missing', 1]], 'invalid_domain'],
+    [[['like', 'state', '%']], 'invalid_domain'],
+    [[['in', 'id', []]], 'invalid_domain'],
+    [[['in', 'id', 7]], 'invalid_domain'],
 ) {
-    my $contract = $domain->contract;
-    $contract->{actions}{archive}{preconditions} = $attempt->[0];
-    eval { Selecto::Action->plan(Selecto::Domain->parse($contract), {action => 'archive', target => 7}) };
+    my $doc = $domain->as_document;
+    $doc->{actions}{archive}{if} = $attempt->[0];
+    eval { Selecto::Domain->parse($doc, strict => 1) };
     my $error = $@;
-    ok(blessed($error) && $error->isa('Selecto::Error'), 'malformed guard is rejected');
+    ok(blessed($error) && $error->isa('Selecto::Error'), 'malformed v3 if-guard is rejected at load time');
     is($error->code, $attempt->[1], 'rejection is explicit');
 }
 
 for my $operation (qw(insert upsert delete)) {
-    my $contract = $domain->contract;
-    $contract->{writes}{operations}{$operation} = {enabled => 1};
-    $contract->{writes}{fields}{state}{insertable} = 1;
-    my $action = $contract->{actions}{archive};
-    delete $action->{capability}; delete $action->{transition};
-    $action->{execution} = {kind => 'updato', operation => $operation, set => $operation eq 'delete' ? {} : {state => 'archived'}};
-    $action->{preconditions} = [['state', 'done']];
+    my $doc = $domain->as_document;
+    $doc->{source}{columns}{id}{write} = ['insert'];
+    $doc->{source}{columns}{state}{write} = ['insert', 'update'];
+    $doc->{writes}{$operation} = $operation eq 'upsert' ? { conflict_targets => [['id']] } : {};
+    delete $doc->{actions}{archive};
+    delete $doc->{capabilities}{'work_items.archive'};
+    $doc->{actions}{archive} = {
+        ($operation eq 'delete'
+            ? (targets => { min => 1, max => 1 }, delete => JSON::PP::true)
+            : $operation eq 'upsert'
+              ? (conflict_target => ['id'], upsert => { id => 7, state => 'archived' })
+              : (insert => { id => 7, state => 'archived' })),
+        if => [['eq', 'state', 'done']],
+    };
     my $plan;
-    eval { $plan = Selecto::Action->plan(Selecto::Domain->parse($contract), {action => 'archive', target => 7}) };
+    eval {
+        my $d = Selecto::Domain->parse($doc, strict => 1);
+        $plan = Selecto::Action->plan($d, {action => 'archive', ($operation eq 'delete' ? (target => 7) : ())});
+    };
     my $error = $@;
-    if ($operation eq 'delete') { is_deeply($plan->filters, [['id', 7], ['state', 'done']], 'delete keeps guard'); }
-    else { is($error->code, 'action_preconditions_unsupported_operation', "$operation rejects ignored guards"); }
+    if ($operation eq 'delete') {
+        is_deeply($plan->filters, [['id', 7], ['state', 'done']], 'delete keeps v3 if-guard');
+    }
+    else {
+        ok(blessed($error) && $error->isa('Selecto::Error') && $error->code eq 'invalid_domain',
+            "$operation rejects if-guard at load time in Domain v3");
+    }
 }
 
 done_testing;

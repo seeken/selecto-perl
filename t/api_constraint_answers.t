@@ -49,13 +49,22 @@ sub bakery (%options) {
         ($options{batch} ? (batch => 'string') : ()));
     $internal{batch} = 1 if ($options{batch} // '') eq 'internal';
     return Selecto::Domain->parse({
-        schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:loaves', name => 'Loaves',
-        source => {source_table => 'ca_loaves', primary_key => 'id', fields => [sort keys %type], associations => {},
-            columns => {map { ($_ => {type => $type{$_}, ($internal{$_} ? (internal => $T) : ())}) } keys %type}},
-        schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => $T}},
-            fields => {map { ($_ => {insertable => $T}) } grep { !$internal{$_} } keys %type},
-            ($options{unique_keys} ? (unique_keys => $options{unique_keys}) : ())},
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'Loaves',
+        source => {
+            source_table => 'ca_loaves',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [sort keys %type],
+            ($options{unique_keys} ? (unique_keys => $options{unique_keys}) : ()),
+            columns => {
+                map { ($_ => {type => $type{$_}, write => ['insert'], ($internal{$_} ? (hidden => $T) : ())}) } keys %type,
+            },
+        },
+        writes => {
+            insert => {},
+        },
     });
 }
 sub insert (%values) { return {operation => 'insert', assignments => {%values}} }
@@ -484,11 +493,25 @@ subtest 'DuckDB on a live database: unique violations, and a planted value' => s
         ['database_unique_violation', {constraint => 'unique'}], 'two fields that are no declared key';
 
     my $tags = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse({
-        schema_version => 1, domain_version => '1.0.0', name => 'Tags',
-        source => {source_table => 'ca_tags', primary_key => 'id', fields => [qw(id name kind note)], associations => {},
-            columns => {id => {type => 'integer'}, map { ($_ => {type => 'string'}) } qw(name kind note)}},
-        schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => $T}}, fields => {map { ($_ => {insertable => $T}) } qw(id name kind note)}},
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'Tags',
+        source => {
+            source_table => 'ca_tags',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name kind note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                map { ($_ => {type => 'string', write => ['insert']}) } qw(name kind note),
+            },
+        },
+        writes => {
+            insert => {},
+        },
     }));
     my $plain = $answer->(insert(id => 2, name => 'Bagel', note => 'missing'), $tags);
     isnt $plain->[0], 'database_unique_violation', 'a missing reference is not a unique violation';
@@ -507,11 +530,32 @@ subtest 'DuckDB on a live database: unique violations, and a planted value' => s
     $dbh->do($_) for 'CREATE TABLE ca_slots (shelf INTEGER, slot INTEGER, note VARCHAR, PRIMARY KEY (shelf, slot))',
         q{INSERT INTO ca_slots VALUES (1, 2, 'first')};
     my $slots = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse({
-        schema_version => 1, domain_version => '1.0.0', name => 'Slots',
-        source => {source_table => 'ca_slots', primary_key => [qw(shelf slot)], fields => [qw(shelf slot note)], associations => {},
-            columns => {shelf => {type => 'integer'}, slot => {type => 'integer'}, note => {type => 'string'}}},
-        schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => $T}}, fields => {map { ($_ => {insertable => $T}) } qw(shelf slot note)}},
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'Slots',
+        source => {
+            source_table => 'ca_slots',
+            rows => 'shared',
+            primary_key => [qw(shelf slot)],
+            field_order => [qw(shelf slot note)],
+            columns => {
+                shelf => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                slot => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                note => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+        },
     }));
     my $pair = ['database_unique_violation', {constraint => 'unique', fields => [qw(shelf slot)]}];
     is_deeply $answer->(insert(shelf => 1, slot => 2, note => 'again'), $slots), $pair, 'a declared primary key of two fields';

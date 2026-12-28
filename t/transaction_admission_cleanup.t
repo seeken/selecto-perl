@@ -20,7 +20,12 @@ sub caught {
     return eval { $work->(); 1 } ? undef : $@;
 }
 sub domain {
-    return Selecto::Domain->new(name => 'Admission', table => 'items', fields => {id => 'integer'});
+    return Selecto::Domain->new(
+    name => 'Admission',
+    rows => 'shared',
+    table => 'items',
+    fields => {id => 'integer'},
+);
 }
 
 sub check_admission {

@@ -311,6 +311,7 @@ sub apply_segments {
       :                    undef;
     $predicate->{_query_filter_list} = 1 if @predicates > 1;
     if ($predicate) {
+        $predicate->{_domain_authored} = 1;
         my $existing = $query->predicate;
         if ($existing) {
             $predicate = Selecto::Expression->all( [ $existing, $predicate ] );

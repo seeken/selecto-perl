@@ -107,26 +107,83 @@ subtest 'conditions and normalizers of such a rule apply' => sub {
 # Orders belong to a tenant. A list and its entries are shared by all tenants: an
 # engine with a tenant does not take an upsert for the child of a graph.
 my %table = (order => 'selecto_upr_orders', list => 'selecto_upr_lists', entry => 'selecto_upr_entries');
+sub entry_table {
+    my (%more) = @_;
+    my $rules = delete $more{rules};
+    my $uks   = delete $more{unique_keys};
+    return {
+        source_table => $table{entry},
+        primary_key  => 'id',
+        rows         => 'shared',
+        field_order  => [qw(id name list_id note)],
+        columns      => {
+            id      => { type => 'integer', write => ['insert'] },
+            name    => { type => 'string',  write => [ 'insert', 'update' ] },
+            list_id => { type => 'integer' },
+            note    => { type => 'string',  write => [ 'insert', 'update' ] },
+        },
+        ( $rules ? ( rules => $rules ) : () ),
+        ( $uks   ? ( unique_keys => $uks ) : () ),
+    };
+}
+
 sub document {
     my ($kind, %more) = @_;
     my @fields = ('id', ($kind eq 'order' ? 'org_id' : ()), 'name', ($kind eq 'entry' ? 'list_id' : ()), ($kind eq 'list' ? () : 'note'));
     my $child  = delete $more{child};
+    my $rules  = delete $more{rules};
     my @target = $kind eq 'order' ? qw(org_id id) : ('id');
-    return {schema_version => 1, name => "Upsert $kind",
-        source => {source_table => $table{$kind}, primary_key => 'id', ($kind eq 'order' ? (tenant_field => 'org_id') : ()), fields => [@fields],
-            columns => {map { ($_ => {type => /id\z/ ? 'integer' : 'string'}) } @fields}, associations => {}},
-        schemas => {}, joins => {},
-        writes => {($kind eq 'order' ? (scope => {tenant => {required => $true, field => 'org_id', satisfied_by => ['trusted_context']}}) : ()),
-            operations => {(map { ($_ => {enabled => $true}) } qw(insert update delete)),
-                upsert => {enabled => $true, conflict_targets => [[@target]]}},
-            fields => {map { ($_ => {insertable => $true, updatable => $true}) } @fields},
-            ($child ? (relationships => {entries => {writable => $true, allowed_ops => [qw(insert update upsert)],
-                table => $table{entry}, parent_key => 'id', child_key => 'list_id', cardinality => 'many',
-                domain => $child}}) : ())},
-        actions => {save => {type => 'create', inputs => {id => {type => 'integer'}, name => {type => 'string'}},
-            execution => {kind => 'updato', operation => 'upsert', conflict_target => [@target],
-                set => {id => ['input', 'id'], name => ['input', 'name']}}}},
-        %more};
+    my %cols;
+    for my $f (@fields) {
+        my %col = ( type => ( $f =~ /id\z/ ? 'integer' : 'string' ) );
+        if ( $f eq 'id' ) {
+            $col{write} = ['insert'];
+        }
+        elsif ( $f ne 'org_id' && $f ne 'list_id' ) {
+            $col{write} = [ 'insert', 'update' ];
+        }
+        $cols{$f} = \%col;
+    }
+    my %source = (
+        source_table => $table{$kind},
+        primary_key  => 'id',
+        rows         => ( $kind eq 'order' ? { tenant => 'org_id' } : 'shared' ),
+        field_order  => [@fields],
+        columns      => \%cols,
+        ( $rules ? ( rules => $rules ) : () ),
+    );
+    my %schemas;
+    if ($child) {
+        $source{associations}{entries} = {
+            to          => 'entry',
+            on          => { id => 'list_id' },
+            join        => 'left',
+            cardinality => 'many',
+            owned       => $true,
+            write       => [qw(insert update)],
+        };
+        $schemas{entry} = $child;
+    }
+    return {
+        schema_version => 3,
+        name           => "Upsert_$kind",
+        source         => \%source,
+        ( %schemas ? ( schemas => \%schemas ) : () ),
+        writes         => {
+            insert => { returning => ['id'] },
+            update => { returning => ['id'] },
+            delete => {},
+            upsert => { returning => ['id'], conflict_targets => [ [@target] ] },
+        },
+        actions => {
+            save => {
+                conflict_target => [@target],
+                inputs          => { id => { type => 'integer' }, name => { type => 'string' } },
+                upsert          => { id => [ 'input', 'id' ], name => [ 'input', 'name' ] },
+            },
+        },
+        %more,
+    };
 }
 sub command {
     my ($operation, $kind, $values, %more) = @_;
@@ -149,7 +206,7 @@ for my $name (TestDatabases::names()) {
         $dbh->do("CREATE TABLE $table{entry} (id INTEGER PRIMARY KEY, name VARCHAR(40), list_id INTEGER, note VARCHAR(40), UNIQUE (name))");
         my $adapter = Selecto->adapter($name => (dbh => $dbh));
         my $engine = sub { Selecto::Engine->new(domain => Selecto::Domain->parse($_[0]), adapter => $adapter,
-            ($_[0]{source}{tenant_field} ? (write_context => {tenant_id => 7}) : ())) };
+            (ref($_[0]{source}{rows}) eq 'HASH' ? (scope => {tenant => 7}) : ())) };
         my $reset = sub {
             $dbh->do("DELETE FROM $table{$_}") for sort keys %table;
             $dbh->do("INSERT INTO $table{order} (id, org_id, name) VALUES (1, 7, 'old'), (1, 8, 'other')");
@@ -190,7 +247,7 @@ for my $name (TestDatabases::names()) {
             my ($rules, $value) = @_;
             my $with = {rules => $rules};
             my $e = $engine->(document('order', %$with));
-            my $nested = $engine->(document('list', child => document('entry', %$with)));
+            my $nested = $engine->(document('list', child => entry_table(%$with)));
             my @ways;
             for my $id (5, 1) {
                 my $row = $id == 1 ? 'a stored row' : 'a new row';
@@ -202,7 +259,7 @@ for my $name (TestDatabases::names()) {
                     ["an action on $row", 'order', $id, 'write_capability_missing', sub {
                         $e->execute_action($e->plan_action({action => 'save', inputs => {id => $id, name => $value}})) }],
                     ["the root of a graph, $row", 'list', $id, 'required_data_rule_pending', sub {
-                        $engine->(document('list', %$with, child => document('entry')))->execute_graph($graph->($up->('list'),
+                        $engine->(document('list', %$with, child => entry_table()))->execute_graph($graph->($up->('list'),
                             command('insert', 'entry', {id => 9, name => 'entry'}))) }],
                     ["a child in a graph, $row", 'entry', $id, 'required_data_rule_pending', sub {
                         $nested->execute_graph($graph->(command('update', 'list', {name => 'root'},
@@ -245,11 +302,11 @@ for my $name (TestDatabases::names()) {
         # A rule beside the field, with `on`.
         for my $on (['insert'], ['update']) {
             my $raw = document('order');
-            $raw->{writes}{fields}{name}{rules} = [{nonblank => $true, stage => 'input', on => $on}];
+            $raw->{source}{columns}{name}{rules} = [{nonblank => $true, stage => 'input', on => $on}];
             my $bad = command('upsert', 'order', {id => 5, org_id => 7, name => ''});
             $refused->("a field rule on @$on", 'data_rule_failed', sub { $engine->($raw)->execute_write($bad) });
             $raw = document('order');
-            $raw->{writes}{fields}{name}{rules} = [{nonblank => $true, on => $on}];
+            $raw->{source}{columns}{name}{rules} = [{nonblank => $true, on => $on}];
             $refused->("a candidate field rule on @$on", 'write_capability_missing', sub { $engine->($raw)->execute_write($bad) });
         }
 
@@ -257,7 +314,7 @@ for my $name (TestDatabases::names()) {
         for my $operations (['insert'], ['update'], ['upsert'], undef) {
             my $names = $operations ? "@$operations" : 'no operation';
             for my $stage (qw(candidate transaction evidence)) {
-                my $e = $engine->(document('list', child => document('entry'),
+                my $e = $engine->(document('list', child => entry_table(),
                     rules => contract(entries => binding($stage, $operations, path => 'entries', rule => 'some'))));
                 for my $id (5, 1) {
                     my $root = command('upsert', 'list', {id => $id, name => 'root'});
@@ -289,7 +346,8 @@ for my $name (TestDatabases::names()) {
             my ($field, $stage, $operations) = @_;
             my $raw = document('order', rules => contract(tidy => binding($stage, $operations, path => $field,
                 normalizer => {id => 'trim', version => 1})));
-            $raw->{writes}{operations}{upsert}{conflict_targets} = [[qw(org_id name)]];
+            $raw->{writes}{upsert}{conflict_targets} = [[qw(org_id name)]];
+            $raw->{actions}{save}{conflict_target}   = [qw(org_id name)];
             return $engine->($raw);
         };
         my $judge = sub {
@@ -306,7 +364,7 @@ for my $name (TestDatabases::names()) {
                 my $names = $operations ? "@$operations" : 'no operation';
                 is($judge->('name', $stage, $operations, ['note'], name => ' a '), 'required_data_rule_pending',
                     "$stage rule for $names: a changed conflict field refuses the upsert of the host");
-                is($judge->('note', $stage, $operations, ['id'], note => ' b '), 'required_data_rule_pending',
+                is($judge->('note', $stage, $operations, ['name'], note => ' b '), 'required_data_rule_pending',
                     "$stage rule for $names: so does a changed field that is not updated");
                 is($judge->('note', $stage, $operations, ['note'], note => ' b '), 'passed: b',
                     "$stage rule for $names: a changed field that is updated passes");
@@ -330,15 +388,17 @@ for my $name (TestDatabases::names()) {
         is_deeply($dbh->selectall_arrayref("SELECT id, org_id, name, note FROM $table{order} ORDER BY org_id"),
             [[1, 7, 'old', 'n'], [1, 8, 'other', undef]], 'the stored row of the normalized key is updated');
         $reset->();
-        my $entry = document('entry', rules => contract(tidy => binding('input', ['update'], normalizer => {id => 'trim', version => 1})));
-        $entry->{writes}{operations}{upsert}{conflict_targets} = [['name']];
+        my $entry = entry_table(
+            rules       => contract(tidy => binding('input', ['update'], normalizer => {id => 'trim', version => 1})),
+            unique_keys => { by_name => ['name'] },
+        );
         my $list = document('list', child => $entry);
-        $list->{writes}{relationships}{entries}{max_items} = 1;
+        $list->{source}{associations}{entries}{max_items} = 1;
         my $bounded = sub {
             $engine->($list)->execute_graph($graph->(command('update', 'list', {name => 'root'},
                 predicate => Selecto::Expression->eq('id', 1), expected_count => 1),
                 Selecto::Write::Command->new(operation => 'upsert', relation => $table{entry}, assignments => {id => 1, name => $_[0]},
-                    metadata => {conflict_target => ['name'], upsert_update_fields => ['id']})));
+                    metadata => {conflict_target => ['name'], upsert_update_fields => ['note']})));
         };
         ok(eval { $bounded->(' old '); 1 }, 'a bounded collection finds the stored child by its normalized key')
             or diag(blessed($@) ? $@->code . ': ' . $@->message : $@);
@@ -356,13 +416,15 @@ for my $name (TestDatabases::names()) {
         for my $operations (['insert'], ['update'], ['upsert'], undef) {
             my $names = $operations ? "@$operations" : 'no operation';
             for my $bound ('a rule', 'max_items', 'unique_by') {
-                my $child = document('entry', rules => contract($tidy->($operations)));
-                $child->{writes}{operations}{upsert}{conflict_targets} = [['name']];
+                my $child = entry_table(
+                    rules       => contract($tidy->($operations)),
+                    unique_keys => { by_name => ['name'] },
+                );
                 my $rules = contract(notes => binding('candidate', ['update'], path => 'entries', rule => 'distinct'));
                 $rules->{definitions}{distinct} = {version => 1, test => {op => 'collection.unique_by', paths => [['note']]}};
                 my $list = document('list', child => $child, ($bound eq 'a rule' ? (rules => $rules) : ()));
-                $list->{writes}{relationships}{entries}{max_items} = 2 if $bound eq 'max_items';
-                $list->{writes}{relationships}{entries}{unique_by} = [['note']] if $bound eq 'unique_by';
+                $list->{source}{associations}{entries}{max_items} = 2 if $bound eq 'max_items';
+                $list->{source}{associations}{entries}{unique_by} = [['note']] if $bound eq 'unique_by';
                 my $write = sub {
                     my (%values) = @_;
                     $twins->();
@@ -397,11 +459,16 @@ for my $name (TestDatabases::names()) {
         # would meet the row of another node, once that is written, is refused.
         my $family = sub {
             my ($bound, $root, @children) = @_;
-            my $child = document('entry');
-            $child->{writes}{operations}{upsert}{conflict_targets} = [['name'], ['id'], [qw(list_id note)], [qw(list_id name)]];
+            my $child = entry_table(
+                unique_keys => {
+                    by_name      => ['name'],
+                    by_list_note => [qw(list_id note)],
+                    by_list_name => [qw(list_id name)],
+                },
+            );
             my $rules = contract(notes => binding('candidate', undef, path => 'entries', rule => 'some'));
             my $list = document('list', child => $child, ($bound eq 'a rule' ? (rules => $rules) : ()));
-            $list->{writes}{relationships}{entries}{max_items} = 9 if $bound eq 'max_items';
+            $list->{source}{associations}{entries}{max_items} = 9 if $bound eq 'max_items';
             my $n = 0;
             return sub { $engine->($list)->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => $root},
                 map { {id => 'entry' . ++$n, command => $_, bindings => [{from => 'root', key => 'id', field => 'list_id'}]} } @children])) };

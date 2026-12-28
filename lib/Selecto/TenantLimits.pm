@@ -63,7 +63,7 @@ sub tenant_tables {
                 next unless ref($relation) eq 'HASH';
                 my ( $table, $field ) = @{$relation}{qw(source_table tenant_field)};
                 $tables{ Selecto::Identifier::bare_table($table) } = $field
-                  if defined($table) && defined($field);
+                  if defined($table) && defined($field) && !ref($field);
             }
             $tables{ Selecto::Identifier::bare_table( $domain->table ) } =
               $domain->tenant_field
@@ -124,6 +124,7 @@ sub _bridge_tenants {
         next unless ref($relation) eq 'HASH';
         my ( $table, $field ) = @{$relation}{qw(source_table tenant_field)};
         next unless defined $table;
+        $field = undef if ref($field);
         my $bare = Selecto::Identifier::bare_table($table);
         $names{$bare}{$table}{ $field // '' } = 1;
         next unless defined $field;
@@ -267,15 +268,25 @@ sub _columns {
       ? ( [ "$tenant", "$tenant" eq $family->{site} ? 'site' : 'tenant' ] )
       : ()
       if $family && !$family->{root};
+    my @cols;
+    my %seen;
+    if ( defined $tenant ) {
+        push @cols, [ "$tenant", 'tenant' ];
+        $seen{"$tenant"} = 1;
+    }
+    if ( $family && ref( $family->{scopes} ) eq 'HASH' ) {
+        for my $sname ( sort keys %{ $family->{scopes} } ) {
+            next if $sname eq 'tenant';
+            my $col = $family->{scopes}{$sname};
+            next unless defined($col) && !$seen{"$col"}++;
+            push @cols, [ "$col", $sname ];
+        }
+    }
     my $scope = ( $domain->_write_tenant_scope_view // {} )->{field};
-    return (
-        ( defined($tenant) ? [ "$tenant", 'tenant' ] : () ),
-        (
-            defined($scope) && !( defined($tenant) && "$scope" eq "$tenant" )
-            ? [ "$scope", defined($tenant) ? 'site' : 'tenant' ]
-            : ()
-        )
-    );
+    if ( defined($scope) && !$seen{"$scope"}++ ) {
+        push @cols, [ "$scope", defined($tenant) ? 'site' : 'tenant' ];
+    }
+    return @cols;
 }
 
 # Whether the roles of a domain's columns are told apart.

@@ -9,13 +9,21 @@ sub raw {
     my ($n) = @_;
     my @fields = map { 'f' . $_ } 1 .. $n;
     return {
-        schema_version => 1, name => 'Synthetic wide writes',
-        source => {source_table => 'items', primary_key => 'f1', fields => \@fields,
-            columns => {map {($_ => {type => 'integer'})} @fields}, associations => {}},
-        schemas => {}, joins => {}, writes => {
-            operations => {insert => {enabled => JSON::PP::true}},
-            fields => {map {($_ => {insertable => JSON::PP::true, required => JSON::PP::true})} @fields},
-            unique_keys => {identity => ['f1']},
+        schema_version => 3,
+        name => 'Synthetic_wide_writes',
+        label => 'Synthetic wide writes',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'f1',
+            unique_keys => { identity => ['f1'] },
+            field_order => \@fields,
+            columns => {
+                map {($_ => {type => 'integer', write => ['insert'], required => JSON::PP::true})} @fields,
+            },
+        },
+        writes => {
+            insert => {},
         },
     };
 }
@@ -77,7 +85,8 @@ subtest 'a new domain governs the next write on the same engine' => sub {
     my $e = engine(raw(10));
     $e->governed_write(command(10));
     my $changed = raw(10);
-    $changed->{writes}{fields}{f2}{insertable} = JSON::PP::false;
+    delete $changed->{source}{columns}{f2}{write};
+    delete $changed->{source}{columns}{f2}{required};
     $e->{domain} = Selecto::Domain->parse($changed);
     my $err = error(sub {$e->governed_write(command(10))});
     is($err->code, 'write_field_not_writable', 'a prior success cannot authorize a changed domain');
@@ -89,7 +98,7 @@ subtest 'prepared evidence stays tied to its domain and command' => sub {
     my $c = $e->write_command(operation => 'insert', assignments => command(10)->assignments);
     ok(Selecto::WriteRules->verify_write_command($e, $c), 'original preparation is recognized');
     my $different = raw(10);
-    $different->{name} = 'Another domain with identical writable fields';
+    $different->{name} = 'Another_domain_with_identical_writable_fields';
     my $err = error(sub {Selecto::WriteRules->verify_write_command(engine($different), $c)});
     is($err->code, 'invalid_write', 'identical assignments cannot borrow another domain preparation');
     $c->{assignments}{f1} = '2';

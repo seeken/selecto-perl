@@ -26,9 +26,8 @@ my $domain = TestSelecto::writable_domain(
 );
 $domain = Selecto::Domain->parse(
     {
-        %{ $domain->contract },
-        domain_version     => '1.0.0',
-        domain_fingerprint => $domain->fingerprint
+        %{ $domain->as_document },
+        domain_version => '1.0.0',
     },
     strict => 1
 );

@@ -7,11 +7,34 @@ use Storable qw(dclone);
 use Selecto::Domain ();
 use Selecto::FieldPolicy ();
 
-my $raw = {schema_version => 1, name => 'Policy', source => {
-    source_table => 'policy_rows', primary_key => 'id', fields => [qw(id status secret)],
-    columns => {id => {type => 'integer'}, status => {type => 'string'}, secret => {type => 'string', internal => JSON::PP::true}},
-    associations => {}}, writes => {operations => {insert => {enabled => JSON::PP::true}, update => {enabled => JSON::PP::true}},
-    fields => {status => {insertable => JSON::PP::true, updatable => JSON::PP::true, required => JSON::PP::true}}}};
+my $raw = {
+    schema_version => 3,
+    name => 'Policy',
+    source => {
+        source_table => 'policy_rows',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id status secret)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            status => {
+                type => 'string',
+                write => ['insert', 'update'],
+                required => JSON::PP::true,
+            },
+            secret => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+        },
+    },
+    writes => {
+        insert => {},
+        update => {},
+    },
+};
 my $domain = Selecto::Domain->parse($raw, strict => 1);
 my $policy = Selecto::FieldPolicy->new(domain => $domain);
 my $snapshot = {id => 9_007_199_254_740_993, status => {nested => ['A']}, secret => 'host-only'};
@@ -112,8 +135,8 @@ for my $bad (undef, [], {status=>'maybe'}, {status=>'enabled',reason=>[]}, {stat
     is($hooks,0,'malformed host decision invokes no serialization or object hook');
 }
 my $large_raw=dclone($raw);my@ids=map{"field$_"}1..100;
-$large_raw->{source}{fields}=['id',@ids];$large_raw->{source}{columns}={id=>{type=>'integer'},map{($_=>{type=>'string'})}@ids};
-$large_raw->{writes}{fields}={map{($_=>{updatable=>1})}@ids};
+$large_raw->{source}{field_order}=['id',@ids];$large_raw->{source}{columns}={id=>{type=>'integer'},map{($_=>{type=>'string',write=>['update']})}@ids};
+$large_raw->{writes}={update=>{}};
 my $large_domain=Selecto::Domain->parse($large_raw,strict=>1);my$emitted=0;
 my $amplifier=Selecto::FieldPolicy->new(domain=>$large_domain,authorize=>sub{$emitted++;{status=>'disabled',reason=>'L'x5000}});
 my $ok=eval{$amplifier->resolve(profile=>[map{{field=>$_,edit_capability=>'edit'}}@ids]);1};my$error=$@;

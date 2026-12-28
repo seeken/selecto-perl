@@ -20,13 +20,52 @@ use Selecto::API::Spa;
     }
 }
 sub domain {
-    return Selecto::Domain->parse({schema_version => 1, name => 'Clock records',
-        source => {source_table => 'r2_events', primary_key => 'id', fields => [qw(id instant)],
-            columns => {id => {type => 'integer'}, instant => {type => 'utc_datetime'}},
-            associations => {children => {queryable => 'children', owner_key => 'id', related_key => 'event_id', cardinality => 'many'}}},
-        schemas => {children => {source_table => 'r2_children', primary_key => 'id', fields => [qw(id event_id instant)],
-            columns => {id => {type => 'integer'}, event_id => {type => 'integer'}, instant => {type => 'utc_datetime'}}, associations => {}}},
-        joins => {children => {type => 'left'}}});
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Clock_records',
+        label => 'Clock records',
+        source => {
+            source_table => 'r2_events',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id instant)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                instant => {
+                    type => 'utc_datetime',
+                },
+            },
+            associations => {
+                children => {
+                    to => 'children',
+                    on => { id => 'event_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
+        },
+        schemas => {
+            children => {
+                source_table => 'r2_children',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id event_id instant)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    event_id => {
+                        type => 'integer',
+                    },
+                    instant => {
+                        type => 'utc_datetime',
+                    },
+                },
+            },
+        },
+    });
 }
 sub post {
     my ($e, $query, %options) = @_;
@@ -46,8 +85,22 @@ subtest 'SQLite compares equivalent instants in UTC' => sub {
     is_deeply $r->{rows}, [[1], [2]], 'both representations match UTC today';
     $dbh->do('CREATE TABLE epoch_events (stamp REAL)');
     $dbh->do('INSERT INTO epoch_events VALUES (0)');
-    my $epoch_domain = Selecto::Domain->parse({name => 'Epoch events', source => {source_table => 'epoch_events',
-        primary_key => 'stamp', fields => ['stamp'], columns => {stamp => {type => 'epoch_datetime'}}, associations => {}}, schemas => {}, joins => {}});
+    my $epoch_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Epoch_events',
+        label => 'Epoch events',
+        source => {
+            source_table => 'epoch_events',
+            rows => 'shared',
+            primary_key => 'stamp',
+            field_order => ['stamp'],
+            columns => {
+                stamp => {
+                    type => 'epoch_datetime',
+                },
+            },
+        },
+    });
     my $epoch_engine = Selecto::Engine->new(domain => $epoch_domain, adapter => $e->adapter);
     my $epoch = $epoch_engine->all($epoch_engine->query->select(Selecto::Expression->datetime_format('stamp', 'iso8601')));
     is $epoch->{rows}[0][0], '1970-01-01T00:00:00Z', 'UTC formatting retains numeric epoch conversion';
@@ -96,7 +149,22 @@ subtest 'PostgreSQL instant identity and native context transaction' => sub {
     is_deeply $r->{data}{rows}[0], ['2026-03-15T03:30:00Z', [['2026-03-15T03:30:00Z']]], 'nested values retain the same instant';
     post($e, {select => ['id']}, supports => {as_of => 0});
     $dbh->do('CREATE TEMP VIEW r2_tx AS SELECT txid_current() AS id');
-    my $tx_domain = Selecto::Domain->parse({schema_version => 1, name => 'Clock transaction', source => {source_table => 'r2_tx', primary_key => 'id', fields => ['id'], columns => {id => {type => 'integer'}}, associations => {}}, schemas => {}, joins => {}});
+    my $tx_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Clock_transaction',
+        label => 'Clock transaction',
+        source => {
+            source_table => 'r2_tx',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id'],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+            },
+        },
+    });
     my $tx_e = Selecto::Engine->new(domain => $tx_domain, adapter => $a);
      $dbh->do("GRANT SELECT ON r2_tx TO $role");
     my %ctx = (role => $role, settings => {TimeZone => 'Asia/Tokyo'});

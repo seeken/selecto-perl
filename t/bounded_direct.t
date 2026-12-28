@@ -49,8 +49,14 @@ subtest 'PostgreSQL direct bounded execution' => sub {
     $dbh->do('INSERT INTO direct_rows SELECT n, ' . q{'row ' || n} . ' FROM generate_series(1, 150) n');
     $dbh->do('CREATE TEMP VIEW slow_rows AS SELECT id, label FROM direct_rows WHERE pg_sleep(0.02) IS NOT NULL');
     $dbh->commit;
-    my $domain = Selecto::Domain->new(name => 'Direct rows', table => 'direct_rows', primary_key => 'id',
-        fields => {id => 'integer', label => 'string'});
+    my $domain = Selecto::Domain->new(
+    name => 'Direct_rows',
+    label => 'Direct rows',
+    table => 'direct_rows',
+    rows => 'shared',
+    primary_key => 'id',
+    fields => {id => 'integer', label => 'string'},
+);
     my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (temporary_relations => 1,default_timezone => 'UTC', dbh => $dbh)));
     my $timeout = sub { ($dbh->selectrow_array('SHOW statement_timeout'))[0] };
     my @sql;
@@ -102,8 +108,14 @@ subtest 'PostgreSQL direct bounded execution' => sub {
 
     # A page that times out fails alone: its savepoint keeps the host's transaction usable.
     my $slow = Selecto::Engine->new(adapter => Selecto->adapter(postgresql => (temporary_relations => 1,default_timezone => 'UTC', dbh => $dbh)),
-        domain => Selecto::Domain->new(name => 'Slow rows', table => 'slow_rows', primary_key => 'id',
-            fields => {id => 'integer', label => 'string'}));
+        domain => Selecto::Domain->new(
+    name => 'Slow_rows',
+    label => 'Slow rows',
+    table => 'slow_rows',
+    rows => 'shared',
+    primary_key => 'id',
+    fields => {id => 'integer', label => 'string'},
+));
     my $slow_page = $slow->query->select('id', 'label')->order_by('id')->limit(26);
     isnt code(sub { Selecto::BoundedQuery->all($slow, $slow_page, max_rows => 10_000, timeout_ms => 100) }), 'ok',
         'a page past its budget fails';
@@ -144,18 +156,30 @@ subtest 'PostgreSQL direct bounded execution' => sub {
     $ac->do(q{INSERT INTO api_direct_rows VALUES (1234, 'paid', 12.50, '2025-03-01')});
     $ac->do(q{SET TIME ZONE 'America/Los_Angeles'});
     my $api_domain = Selecto::Domain->parse({
-        schema_version => 1, name => 'API Direct', domain_version => '1',
-        domain_fingerprint => 'sha256:api-direct-test',
+        schema_version => 3,
+        name => 'API_Direct',
+        label => 'API Direct',
+        domain_version => '1',
         source => {
-            source_table => 'api_direct_rows', primary_key => 'id',
-            fields => [qw(id status total shipped_on)],
+            source_table => 'api_direct_rows',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id status total shipped_on)],
             columns => {
-                id => {type => 'integer'}, status => {type => 'string'},
-                total => {type => 'decimal'}, shipped_on => {type => 'date'},
+                id => {
+                    type => 'integer',
+                },
+                status => {
+                    type => 'string',
+                },
+                total => {
+                    type => 'decimal',
+                },
+                shipped_on => {
+                    type => 'date',
+                },
             },
-            associations => {},
         },
-        schemas => {}, joins => {},
     }, strict => 1);
     my $api_adapter = Selecto->adapter(postgresql => (dbh => $ac, canonical_values => 1));
     my $api_engine  = Selecto::Engine->new(domain => $api_domain, adapter => $api_adapter);
@@ -210,18 +234,30 @@ subtest 'PostgreSQL direct bounded execution' => sub {
 
 subtest 'direct own-transaction and pipelined bounded API reads (synthetic handle)' => sub {
     my $domain = Selecto::Domain->parse({
-        schema_version => 1, name => 'Synthetic API Direct', domain_version => '1',
-        domain_fingerprint => 'sha256:synth-api-direct',
+        schema_version => 3,
+        name => 'Synthetic_API_Direct',
+        label => 'Synthetic API Direct',
+        domain_version => '1',
         source => {
-            source_table => 'orders', primary_key => 'id',
-            fields => [qw(id status total shipped_on)],
+            source_table => 'orders',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id status total shipped_on)],
             columns => {
-                id => {type => 'integer'}, status => {type => 'string'},
-                total => {type => 'decimal'}, shipped_on => {type => 'date'},
+                id => {
+                    type => 'integer',
+                },
+                status => {
+                    type => 'string',
+                },
+                total => {
+                    type => 'decimal',
+                },
+                shipped_on => {
+                    type => 'date',
+                },
             },
-            associations => {},
         },
-        schemas => {}, joins => {},
     }, strict => 1);
     my $make_req = sub {
         return {

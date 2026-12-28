@@ -23,6 +23,7 @@ my @AT     = @InstantOracle::AT;
 my @VALUES = @InstantOracle::VALUES;
 my @IDS    = 1 .. @AT;
 my $WALL   = '2026-06-10 12:00:00';
+my $WALL_Z = '2026-06-10T12:00:00Z';
 my $OTHER  = '2026-06-10T05:30:00-01:00';
 
 # id, the four ways an event stores its time, a time without a zone, its date,
@@ -37,16 +38,16 @@ sub words {
 
 my %COMPUTED = (
     picked => [ 'coalesce', [ 'field', 'seen' ], [ 'field', 'seen' ] ],
-    fixed  => [ 'case', [ [ 'gt', 'id', 4 ], [ 'field', 'seen' ] ], [ 'else', [ 'literal', $WALL, 'utc_datetime' ] ] ],
+    fixed  => [ 'case', [ [ 'gt', 'id', 4 ], [ 'field', 'seen' ] ], [ 'else', [ 'literal', $WALL_Z, 'utc_datetime' ] ] ],
     # Neither stored alike nor shown alike.
     mixed => [
         'case',
         [ [ 'in', 'id', [ 1, 5, 9, 13, 17 ] ], [ 'field', 'naive' ] ],
         [ [ 'in', 'id', [ 2, 6, 10, 14, 18 ] ], [ 'cast', [ 'field', 'words' ], 'utc_datetime' ] ],
         [ [ 'in', 'id', [ 3, 7, 11, 15, 19 ] ], [ 'field', 'seen' ] ],
-        [ 'else', [ 'field', 'local_at' ] ]
+        [ 'else', [ 'cast', [ 'field', 'local_at' ], 'utc_datetime' ] ]
     ],
-    early => [ 'case', [ [ 'lt', 'seen', $WALL ], [ 'literal', 1, 'integer' ] ], [ 'else', [ 'literal', 0, 'integer' ] ] ],
+    early => [ 'case', [ [ 'lt', 'seen', $WALL_Z ], [ 'literal', 1, 'integer' ] ], [ 'else', [ 'literal', 0, 'integer' ] ] ],
 );
 
 sub document {
@@ -60,36 +61,57 @@ sub document {
         local_at => { type => 'naive_datetime' },
         on_day   => { type => 'date' },
         words    => { type => 'string' },
-        val      => { type => 'integer' },
+        val      => { type => 'integer', write => ['update'] },
     );
     my %also = (
         ( map { ( $_ => { type => 'utc_datetime', computed => { kind => 'expression', expression => $COMPUTED{$_} } } ) } qw(picked fixed mixed) ),
-        either => { type => 'utc_datetime', computed => { kind => 'coalesce_fields', fields => [qw(twin.naive seen)] } },
+        either => { type => 'utc_datetime', computed => { kind => 'expression', expression => [ 'coalesce', [ 'field', 'twin.naive' ], [ 'field', 'seen' ] ] } },
         early  => { type => 'integer', computed => { kind => 'expression', expression => $COMPUTED{early} } },
     );
+    my %twin_cols = %columns;
+    $twin_cols{val} = { type => 'integer' };
     return {
-        schema_version => 1,
-        name           => 'Events',
-        schemas        => {
+        schema_version => 3,
+        name => 'Events',
+        schemas => {
             twins => {
-                source_table => 'ivc_events', primary_key => 'id', fields => [ @fields, 'picked' ],
-                columns => { %columns, picked => $also{picked} }, associations => {}
-            }
+                source_table => 'ivc_events',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [ @fields, 'picked' ],
+                columns => {
+                    %twin_cols,
+                    picked => $also{picked},
+                },
+            },
         },
-        joins  => { twin => { type => 'left' }, echoes => { type => 'left' } },
         source => {
-            source_table => 'ivc_events', primary_key => 'id', fields => [ @fields, sort keys %also ],
-            columns => { %columns, %also },
+            source_table => 'ivc_events',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [ @fields, sort keys %also ],
+            columns => {
+                %columns,
+                %also,
+            },
             associations => {
-                twin   => { queryable => 'twins', owner_key => 'id', related_key => 'id', cardinality => 'one' },
-                echoes => { queryable => 'twins', owner_key => 'id', related_key => 'id', cardinality => 'many' },
+                twin => {
+                    to => 'twins',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+                echoes => {
+                    to => 'twins',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
             },
         },
         writes => {
-            operations => {
-                map { $_ => { enabled => $yes, bulk => $yes, expected_cardinality => 'many' } } qw(update delete)
-            },
-            fields => { val => { updatable => $yes } },
+            update => { bulk => $yes, expected_cardinality => 'many' },
+            delete => { bulk => $yes, expected_cardinality => 'many' },
         },
     };
 }
@@ -103,7 +125,7 @@ my %SUBJECT = (
     epoch  => [ $E->field('epoch') ],
     'twin.seen' => [ $E->field('twin.seen') ],
     ( map { ( $_ => [ $E->field($_) ] ) } qw(picked either twin.picked) ),
-    fixed => [ $E->field('fixed'), sub { $_[0] > 4 ? $_[1] : InstantOracle::instant( $WALL, $_[2] ) } ],
+    fixed => [ $E->field('fixed'), sub { $_[0] > 4 ? $_[1] : InstantOracle::instant( $WALL_Z, $_[2] ) } ],
     mixed => [ $E->field('mixed'), sub { my ( $id, $at, $read ) = @_;
         return InstantOracle::instant( words($id), $read ) if $id % 4 == 2;
         return InstantOracle::instant( InstantOracle::shown( $at, 'UTC' ), $read ) if $id % 4 == 0;
@@ -262,7 +284,8 @@ for my $kind (qw(postgresql duckdb sqlite mysql mariadb)) {
 
             # The condition of a CASE, and a computed one.
             my $noon = InstantOracle::instant( $WALL, $read );
-            $same->( 'a computed CASE', join( ' ', grep { $AT[ $_ - 1 ] < $noon } @IDS ),
+            my $noon_z = InstantOracle::instant( $WALL_Z, $read );
+            $same->( 'a computed CASE', join( ' ', grep { $AT[ $_ - 1 ] < $noon_z } @IDS ),
                 sub { $_[0]->select('id')->where( $E->eq( 'early', 1 ) )->order_by( 'id', 'asc' ) } );
             $same->( 'exists', join( ' ', grep { $AT[ $_ - 1 ] < $noon } @IDS ),
                 sub { $_[0]->select('id')->where( $E->exists( 'twin', $E->lt( 'picked', $WALL ) ) )->order_by( 'id', 'asc' ) } );
@@ -382,11 +405,11 @@ for my $kind (qw(sqlite postgresql)) {
         my $contract = document();
         delete $contract->{source}{columns}{$_} for my @computed = grep { $contract->{source}{columns}{$_}{computed} } keys %{ $contract->{source}{columns} };
         my %computed = map { ( $_ => 1 ) } @computed;
-        $contract->{source}{fields} = [ grep { !$computed{$_} } @{ $contract->{source}{fields} } ];
-        @{$contract}{qw(schemas joins)} = ( {}, {} );
+        $contract->{source}{field_order} = [ grep { !$computed{$_} } @{ $contract->{source}{field_order} } ];
+        $contract->{schemas} = {};
         $contract->{source}{associations} = {};
         $contract->{source}{columns}{$_} = { type => $_ } for my @types = qw(decimal boolean uuid float);
-        push @{ $contract->{source}{fields} }, @types;
+        push @{ $contract->{source}{field_order} }, @types;
         my $domain = Selecto::Domain->parse($contract);
         my @values = ( @VALUES, '2026-06-10T12:00:00.500Z', '2026-06-10 12:00:00+05', 1781092800, '1781092800', '1781092800.25', 1.5, '1.50', 0, '', 'text', undef, $yes, JSON::PP::false, '2026-13-01T00:00:00Z' );
         my ( $cached, $compiled ) = map {
@@ -400,7 +423,7 @@ for my $kind (qw(sqlite postgresql)) {
             } );
         };
         my @wrong;
-        for my $column ( @{ $contract->{source}{fields} } ) {
+        for my $column ( @{ $contract->{source}{field_order} } ) {
             for my $filter ( sort keys %FILTER ) {
                 $statement->( $cached, $FILTER{$filter}->( $E->field($column), $_ ) ) for @VALUES[ 0, 3 ], 7, 'other';
                 for my $value (@values) {

@@ -49,28 +49,56 @@ sub world {
     $dbh->do('CREATE TABLE parts (id INTEGER PRIMARY KEY, thing_id INTEGER, v)');
     $dbh->do(q{INSERT INTO things VALUES (1, 'kept', 'kept')});
     $dbh->do(q{INSERT INTO parts VALUES (1, 1, 'kept')});
-    my %all   = map { ( $_ => { enabled => $yes } ) } qw(insert update);
     my $table = sub {
         my ( $name, @fields ) = @_;
-        return { source_table => $name, primary_key => 'id', fields => [@fields], associations => {},
-            columns => { map { ( $_ => { type => /\A[vw]\z/ ? $type : 'integer' } ) } @fields } };
+        return {
+            source_table => $name,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [@fields],
+            columns => {
+                map {
+                    ( $_ => {
+                        type => /\A[vw]\z/ ? $type : 'integer',
+                        ( $_ eq 'id' ? ( write => ['insert'] ) : $_ eq 'thing_id' ? () : ( write => [ 'insert', 'update' ] ) ),
+                    } )
+                } @fields,
+            },
+        };
     };
-    my $grant = sub { return { map { ( $_ => { insertable => $yes, updatable => $yes } ) } @_ } };
+    my $source = $table->(qw(things id v w));
+    $source->{rules} = $rules if $rules;
+    $source->{associations} = {
+        parts => {
+            to          => 'parts',
+            on          => { id => 'thing_id' },
+            cardinality => 'many',
+            join        => 'left',
+            owned       => $yes,
+            write       => [ 'insert', 'update' ],
+            left_out    => 'keep',
+            max_items   => 5,
+            identity    => ['id'],
+        },
+    };
     my $domain = Selecto::Domain->parse( {
-        schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:things', name => 'Things', ( $rules ? ( rules => $rules ) : () ), source => $table->(qw(things id v w)), schemas => {}, joins => {},
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Things',
+        source => $source,
+        schemas => {
+            parts => $table->(qw(parts id thing_id v)),
+        },
         actions => {
-            put => { type => 'detail_action', inputs => { v => { type => 'string' } },
-                execution => { kind => 'updato', operation => 'update', set => { v => [ 'input', 'v' ] } } },
+            put => {
+                inputs => { v => { type => 'string' } },
+                update => { v => [ 'input', 'v' ] },
+            },
         },
         writes => {
-            operations => { %all, upsert => { enabled => $yes, conflict_targets => [ ['id'] ] } },
-            fields     => $grant->(qw(id v w)),
-            relationships => { parts => {
-                cardinality => 'many', ownership => 'owned', writable => $yes, parent_key => 'id', child_key => 'thing_id', identity_fields => ['id'], max_items => 5,
-                allowed_ops => [qw(insert update)], write => { modes => [qw(append_only delta)], omission => 'unchanged' },
-                domain => { schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:parts', name => 'Parts', source => $table->(qw(parts id thing_id v)), schemas => {}, joins => {},
-                    writes => { operations => {%all}, fields => $grant->(qw(id thing_id v)) } },
-            } },
+            insert => {},
+            update => {},
+            upsert => { conflict_targets => [ ['id'] ] },
         },
     } );
     return ( $dbh, Selecto::Engine->new( domain => $domain, adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ) ) );

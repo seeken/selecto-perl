@@ -228,6 +228,13 @@ sub _plan {
         { action => $action_id }
     ) unless ref($action) eq 'HASH';
     my $limits = _limits( $options{limits} );
+
+    require Selecto::Action::V3;
+    if ( Selecto::Action::V3->is_v3_action($action) ) {
+        my $v3_input = blessed($input) && $input->isa('Selecto::Domain') ? $input : $contract;
+        return Selecto::Action::V3->plan( $v3_input, $action_id, $action, $intent, %options );
+    }
+
     _check_target_limit( $action, $intent->{target}, $limits );
 
     my ( $inputs, $variant, $execution ) =
@@ -474,13 +481,14 @@ sub validate_plan_limits {
       ref( $plan->expected_cardinality ) eq 'ARRAY'
       ? @{ $plan->expected_cardinality }
       : ();
+    my $allow_zero = ( $plan->operation // '' ) =~ /\A(?:host|events)\z/;
     Selecto::Error->throw( 'invalid_action_plan',
         'action cardinality must be a positive exact count' )
       unless defined($kind)
       && $kind eq 'exactly'
       && defined($count)
       && !ref($count)
-      && "$count" =~ /\A[1-9][0-9]*\z/;
+      && ( $allow_zero ? "$count" =~ /\A(?:0|[1-9][0-9]*)\z/ : "$count" =~ /\A[1-9][0-9]*\z/ );
     Selecto::Error->throw(
         'action_cardinality_mismatch',
         'action exceeds its target limit',
@@ -518,6 +526,22 @@ sub prerequisites {
     my ( $class, $contract, $action ) = @_;
     _object( $contract, 'domain contract' );
     _object( $action,   'domain action' );
+    if ( ref( $action->{if} ) eq 'ARRAY' && !defined( $action->{preconditions} ) ) {
+        my @guards;
+        for my $cond ( @{ $action->{if} } ) {
+            next unless ref($cond) eq 'ARRAY' && @$cond >= 2;
+            my $op = $cond->[0];
+            my $col = $cond->[1];
+            next if ref($col);
+            push @guards, {
+                type       => 'field_equals',
+                field      => $col,
+                comparator => ( $op eq 'ne' ? 'neq' : $op ),
+                ( @$cond >= 3 ? ( value => $cond->[2] ) : () ),
+            };
+        }
+        return \@guards;
+    }
     my $guards     = _declared_preconditions( $contract, $action );
     my $transition = $action->{transition};
     return $guards unless defined $transition;

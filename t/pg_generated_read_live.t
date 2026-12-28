@@ -40,10 +40,27 @@ plan skip_all => 'DBD::Pg is not installed' unless eval { require DBD::Pg; 1 };
 
 my $domain = sub {
     my ($table) = @_;
-    return Selecto::Domain->parse({schema_version => 1, name => "D$table", source => {source_table => $table, primary_key => 'id',
-        tenant_field => 'org', fields => [qw(id org note)],
-        columns => {id => {type => 'integer'}, org => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {}});
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => "D$table",
+        source => {
+            source_table => $table,
+            primary_key => 'id',
+            rows => { tenant => 'org' },
+            field_order => [qw(id org note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                },
+            },
+        },
+    });
 };
 sub statement {
     return Selecto::Statement->new(sql => $_[0], params => $_[1] // [], columns => $_[2] // ['n'], adapter_name => 'postgresql');

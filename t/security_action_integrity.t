@@ -17,31 +17,79 @@ sub error_code {
 }
 sub contract {
     return {
-        schema_version => 1, name => 'Security actions',
-        source => {source_table => 'security_actions', primary_key => 'id',
-            fields => [qw(id alternate tenant_id name touched payload)],
-            columns => {id => {type => 'integer'}, alternate => {type => 'string'},
-                tenant_id => {type => 'integer'}, name => {type => 'string'},
-                touched => {type => 'utc_datetime'}, payload => {type => 'json'}}, associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1, bulk => 1},
-            upsert => {enabled => 1, conflict_targets => [['id'], ['alternate'], [qw(tenant_id alternate)]]}},
-            fields => {map {$_ => {insertable => 1, updatable => 1}} qw(id alternate tenant_id name touched payload)}},
+        schema_version => 3,
+        name => 'Security_actions',
+        label => 'Security actions',
+        source => {
+            source_table => 'security_actions',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id alternate tenant_id name touched payload)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                alternate => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                tenant_id => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                touched => {
+                    type => 'utc_datetime',
+                    write => ['insert', 'update'],
+                },
+                payload => {
+                    type => 'json',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+            },
+            upsert => {
+                conflict_targets => [['id'], ['alternate'], [qw(tenant_id alternate)]],
+            },
+        },
         actions => {
-            bulk => {type => 'bulk_action', scope => 'bulk', capability => 'edit',
-                execution => {kind => 'updato', operation => 'update', set => {name => 'edited'}}},
-            mark => {type => 'action', scope => 'row', inputs => {time => {type => 'utc_datetime',
-                    default => ['system', 'now']}},
-                execution => {kind => 'updato', operation => 'update', set => {touched => ['input', 'time']}}},
-            json => {type => 'action', scope => 'row', inputs => {value => {type => 'json', required => 1}},
-                execution => {kind => 'updato', operation => 'update', set => {payload => ['input', 'value']}}},
-            sync => {type => 'create', inputs => {choice => {type => 'string', required => 1}},
-                execution => {kind => 'updato', operation => 'upsert', conflict_target => ['id'],
-                    set => {id => 1, alternate => 'a', name => 'changed'}},
-                variants => [{id => 'alternate', when => {choice => 'alternate'},
-                    execution => {kind => 'updato', operation => 'upsert', conflict_target => ['alternate'],
-                        set => {id => 1, alternate => 'a', name => 'changed'}}}]},
-        }, capabilities => {edit => {operations => ['action', 'update'], action => 'bulk'}},
+            bulk => {
+                capability => 'edit',
+                targets => { min => 1, max => 1000 },
+                update => {name => 'edited'},
+            },
+            mark => {
+                inputs => {time => {type => 'utc_datetime'}},
+                targets => { min => 1, max => 1 },
+                update => {touched => ['input', 'time']},
+            },
+            mark_now => {
+                targets => { min => 1, max => 1 },
+                update => {touched => ['now']},
+            },
+            json => {
+                inputs => {value => {type => 'json', required => JSON::PP::true}},
+                targets => { min => 1, max => 1 },
+                update => {payload => ['input', 'value']},
+            },
+            sync => {
+                inputs => {choice => {type => 'string', required => JSON::PP::true}},
+                upsert => {},
+                cases => [
+                    { when => { choice => 'alternate' }, conflict_target => ['alternate'], upsert => {id => 1, alternate => 'a', name => 'changed'} },
+                    { when => { choice => 'base' }, conflict_target => ['id'], upsert => {id => 1, alternate => 'a', name => 'changed'} },
+                ],
+            },
+        },
+        capabilities => {edit => {operations => ['action', 'update'], action => 'bulk'}},
     };
 }
 sub engine {
@@ -67,9 +115,9 @@ subtest 'R10 every governed upsert uses the declared exact identity' => sub {
     for my $target (['id'], ['alternate'], [qw(tenant_id alternate)]) {
         is(error_code(sub {$engine->preview_write(upsert($target))}), '', 'declared target accepted');
     }
-    my $raw = contract(); delete $raw->{writes}{operations}{upsert}{conflict_targets};
-    is(error_code(sub {engine($raw)->preview_write(upsert(['id']))}), 'conflict_target_not_declared',
-        'absent allowlist fails closed');
+    my $raw = contract(); delete $raw->{writes}{upsert};
+    is(error_code(sub {engine($raw)->preview_write(upsert(['id']))}), 'write_operation_not_enabled',
+        'absent upsert fails closed');
     is(error_code(sub {Selecto::API::EngineHandler->new->write_command($engine, {
         operation => 'upsert', assignments => {id => 1, alternate => 'a', name => 'changed'},
         conflict_target => ['name'], upsert_update_fields => ['name']})}),
@@ -106,7 +154,7 @@ subtest 'R09 MySQL and MariaDB prove the upsert identity before any mutation' =>
 subtest 'R12 selected conflict identity survives planning and grant binding' => sub {
     my $engine = engine();
     my $plan = $engine->plan_action({action => 'sync', inputs => {choice => 'alternate'}});
-    is_deeply($engine->action_command($plan)->metadata->{conflict_target}, ['alternate'], 'variant identity preserved');
+    is_deeply($engine->action_command($plan)->metadata->{conflict_target}, ['alternate'], 'case identity preserved');
     my $copy = Selecto::Action::Plan->new(%{$plan->to_hash});
     is_deeply($engine->action_command($copy)->metadata->{conflict_target}, ['alternate'], 'serialized plan retains identity');
     my $grant = $engine->grant_action($plan, phase => 'preview');
@@ -114,25 +162,11 @@ subtest 'R12 selected conflict identity survives planning and grant binding' => 
     is(error_code(sub {$engine->preview_action($plan, grant => $grant)}), 'action_grant_mismatch',
         'identity mutation invalidates prior grant');
     my $raw = contract();
-    delete $raw->{actions}{sync}{variants};
-    $raw->{actions}{sync}{execution}{cases} = [{id => 'alternate_case', when => {choice => 'alternate'}, conflict_target => ['alternate']}];
-    my $case_engine = engine($raw);
-    my $case = $case_engine->plan_action({action => 'sync', inputs => {choice => 'alternate'}});
-    is_deeply($case_engine->action_command($case)->metadata->{conflict_target}, ['alternate'], 'case identity preserved');
-    $raw = contract();
-    $raw->{actions}{sync}{variants}[0]{execution}{conflict_target} = ['id'];
-    $raw->{actions}{sync}{variants}[0]{execution}{cases} = [{id => 'chosen_case', when => {choice => 'alternate'}, conflict_target => ['alternate']}];
-    my $combined = engine($raw);
-    my $selected = $combined->plan_action({action => 'sync', inputs => {choice => 'alternate'}});
-    is_deeply($combined->action_command($selected)->metadata->{conflict_target}, ['alternate'],
-        'case override inside selected variant is authoritative');
-    $raw = contract();
-    delete $raw->{actions}{sync}{variants};
-    delete $raw->{actions}{sync}{execution}{conflict_target};
-    $raw->{writes}{operations}{upsert}{conflict_targets} = [['alternate']];
-    my $fallback = engine($raw);
-    is_deeply($fallback->plan_action({action => 'sync', inputs => {choice => 'base'}})->to_hash->{conflict_target},
-        ['alternate'], 'sole-target fallback is resolved and serialized while planning');
+    delete $raw->{actions}{sync}{cases};
+    $raw->{actions}{sync}{upsert} = {id => 1, alternate => 'a', name => 'changed'};
+    $raw->{writes}{upsert}{conflict_targets} = [['alternate']];
+    is(error_code(sub { engine($raw) }), 'invalid_domain',
+        'Domain v3 refuses an upsert action without an explicit conflict_target at load time');
 };
 
 subtest 'R14 caller references never become authored instructions' => sub {
@@ -141,8 +175,8 @@ subtest 'R14 caller references never become authored instructions' => sub {
         is(error_code(sub {$engine->plan_action({action => 'mark', target => 1, inputs => {time => $input}})}),
             'invalid_action_input', 'scalar input refuses referenced request data');
     }
-    my $default = $engine->plan_action({action => 'mark', target => 1});
-    like($engine->preview_action($default)->{statement}{sql}, qr/CURRENT_TIMESTAMP/, 'trusted default still executes');
+    my $default = $engine->plan_action({action => 'mark_now', target => 1});
+    like($engine->preview_action($default)->{statement}{sql}, qr/CURRENT_TIMESTAMP/, 'trusted now still executes');
     my $literal = $engine->plan_action({action => 'mark', target => 1, inputs => {time => '2026-10-02T12:00:00Z'}});
     unlike($engine->preview_action($literal)->{statement}{sql}, qr/CURRENT_TIMESTAMP/, 'caller timestamp stays literal');
     my $json = $engine->plan_action({action => 'json', target => 1, inputs => {value => ['system', 'now']}});
@@ -153,14 +187,6 @@ subtest 'R14 caller references never become authored instructions' => sub {
     $default->system_values({});
     is(error_code(sub {$engine->preview_action($default, grant => $grant)}), 'action_grant_mismatch',
         'instruction provenance is covered by the grant digest');
-    my $variant_raw = contract();
-    $variant_raw->{actions}{mark}{inputs} = {choice => {type => 'string', default => 'yes'}};
-    $variant_raw->{actions}{mark}{variants} = [{id => 'timed', when => {choice => 'yes'},
-        inputs => {time => {type => 'utc_datetime', default => ['system', 'now']}}}];
-    my $variant_engine = engine($variant_raw);
-    my $variant_default = $variant_engine->plan_action({action => 'mark', target => 1});
-    like($variant_engine->preview_action($variant_default)->{statement}{sql}, qr/CURRENT_TIMESTAMP/,
-        'variant-authored temporal default survives intent revalidation');
     my $nested = $engine->plan_action({action => 'json' , target => 1,
         inputs => {value => {nested => [['system', 'now']]}}});
     my $preview = $engine->preview_action($nested)->{statement};
@@ -195,7 +221,7 @@ subtest 'R04 bulk ceilings apply before normalization and authorization' => sub 
     is($calls, 0, 'malformed hand-built plan still never invokes resolver');
     for my $action_max (undef, 2, 10) {
         my $raw = contract();
-        $raw->{actions}{bulk}{selection} = {max_rows => $action_max} if defined $action_max;
+        $raw->{actions}{bulk}{targets} = {min => 1, max => $action_max} if defined $action_max;
         my $limits = Selecto::Limits->new(max_action_targets => 3);
         my $limited = engine($raw, 'sqlite', limits => $limits);
         my $maximum = defined($action_max) && $action_max < 3 ? $action_max : 3;
@@ -234,15 +260,14 @@ subtest 'R12 live selected variant updates the intended identity' => sub {
     my $raw = contract();
     # Both submitted identities name existing, different rows. The chosen
     # alternate identity must control the update, and id is insert-only.
-    $raw->{writes}{fields}{id}{updatable} = 0;
-    $raw->{actions}{sync}{variants}[0]{execution}{set} = {id => 1, alternate => 'b', name => 'selected'};
+    $raw->{actions}{sync}{cases}[0]{upsert} = {id => 1, alternate => 'b', name => 'selected'};
     my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw),
         adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
     my $plan = $engine->plan_action({action => 'sync', inputs => {choice => 'alternate'}});
     is($engine->execute_action($plan)->{result}->affected_rows, 1, 'selected upsert executes');
     is_deeply($dbh->selectall_arrayref('SELECT id,alternate,name FROM security_actions ORDER BY id'),
         [[1,'a','first'], [2,'b','selected']], 'only alternate-target row changes');
-    my $mark = $engine->plan_action({action => 'mark', target => 2});
+    my $mark = $engine->plan_action({action => 'mark_now', target => 2});
     $engine->execute_action($mark);
     like($dbh->selectrow_array('SELECT touched FROM security_actions WHERE id=2'), qr/^\d{4}-\d{2}-\d{2}/,
         'authored timestamp still executes through the governed action path');

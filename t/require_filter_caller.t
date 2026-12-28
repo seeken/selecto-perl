@@ -29,35 +29,33 @@ sub notes {
 sub raw {
     my (%with) = @_;
     my $tenant = delete( $with{tenant} ) // 1;
-    my %flag   = map { ( $_ => { enabled => JSON::PP::true, bulk => JSON::PP::true, require_filter => JSON::PP::true,
-                expected_cardinality => 'many' } ) } qw(update delete);
+    my %flag = map {
+        ( $_ => { bulk => JSON::PP::true, require_filter => JSON::PP::true, expected_cardinality => 'many' } )
+    } qw(update delete);
     return {
-        name   => 'orders',
+        schema_version => 3,
+        name => 'orders',
         source => {
             source_table => 'orders',
-            primary_key  => 'id',
-            fields       => [qw(id org_id state note code)],
-            columns      => {
-                id     => { type => 'integer' },
-                org_id => { type => 'integer' },
-                map { ( $_ => { type => 'string' } ) } qw(state note code)
+            primary_key => 'id',
+            field_order => [qw(id org_id state note code)],
+            columns => {
+                id => {
+                    type  => 'integer',
+                    write => ['insert'],
+                },
+                org_id => {
+                    type => 'integer',
+                    ( $tenant ? () : ( write => ['insert', 'update'] ) ),
+                },
+                state => { type => 'string', write => ['insert', 'update'] },
+                note  => { type => 'string', write => ['insert', 'update'] },
+                code  => { type => 'string', write => ['insert', 'fill'] },
             },
-            associations => {},
-            ( $tenant ? ( tenant_field => 'org_id' ) : () )
+            rows => ($tenant ? { tenant => 'org_id' } : 'shared'),
         },
-        schemas => {},
-        writes  => {
-            operations => \%flag,
-            fields     => {
-                note => { updatable => JSON::PP::true },
-                code => { updatable => JSON::PP::true, write_once => JSON::PP::true }
-            },
-            ( $tenant
-                ? ( scope => { tenant => { field => 'org_id',
-                            satisfied_by => ['trusted_context'], required => JSON::PP::true } } )
-                : () )
-        },
-        %with
+        writes => \%flag,
+        %with,
     };
 }
 
@@ -101,7 +99,7 @@ sub written {
     is notes(), $rows, $label;
 }
 
-my @required = ( required_filters => [ [ 'state', 'open' ] ] );
+my @required = ( required_filters => [ [ 'eq', 'state', 'open' ] ] );
 my $one      = $E->eq( 'id', 1 );
 
 for my $case (
@@ -191,7 +189,7 @@ is eval { $portable->( [ 'id', 1 ] ); 1 } ? '' : ref($@) ? $@->code . ' ' . $@->
 
 # Without the flag a write is held to its limits only, as before.
 my $free = raw();
-delete $free->{writes}{operations}{$_}{require_filter} for qw(update delete);
+delete $free->{writes}{$_}{require_filter} for qw(update delete);
 written(
     sub {
         Selecto::Engine->new(

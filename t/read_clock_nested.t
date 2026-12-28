@@ -47,17 +47,11 @@ for my $backend (qw(postgresql duckdb)) {
             $where = $resume;
             return;
         };
-        my $build    = sub {$host->(builder => $_[0]); $_[0]->query->select('id')};
-        my $contract = $json->decode($json->encode(TestReadClock::domain()->contract));
-        $contract->{$_->[0]} = $_->[1] for ['domain_version', '1'], ['domain_fingerprint', 'sha256:nested'], ['query_members', {
-            ctes       => {map {($_ => {query => {kind => 'declared_callback'}, join => {owner_key => 'id', related_key => 'id', type => 'inner'}})} qw(built around)},
-            subqueries => {derived => {query => {kind => 'declared_callback'}, type => 'inner', on => [{left => 'id', right => 'id'}]}}}];
-        $e = Selecto::Engine->new(domain => Selecto::Domain->parse($contract),
+        my $e_domain = TestReadClock::domain();
+        $e = Selecto::Engine->new(domain => $e_domain,
             adapter => Selecto->adapter($backend => dbh => $db, temporary_relations => 1,
                 ($postgresql ? (allowed_roles => [$role], allowed_settings => ['TimeZone']) : ())),
-            telemetry => Selecto::Telemetry->new(observer => sub {$host->(observer => $e)}),
-            member_builders => {'ctes:built' => $build, 'subqueries:derived' => $build,
-                'ctes:around' => sub {$_[0]->query->select('id')->with_member('built')}});
+            telemetry => Selecto::Telemetry->new(observer => sub {$host->(observer => $e)}));
 
         my $today = $x->date_shortcut('day', 'today');
         my $one   = $x->eq('id', 1);
@@ -123,37 +117,6 @@ for my $backend (qw(postgresql duckdb)) {
             dated      => $q->('id')->where($today),
             as_of      => $q->('id', 'age')->where($one)->as_of('2026-03-20'),
         );
-        my @derived = ('derived', group => 'subqueries');
-        my %place   = (
-            'the read'   => sub {$_[0]->with_member('built')},
-            'another member' => sub {$_[0]->with_member('around')},
-            'a subquery' => sub {$_[0]->subquery_join('child', $e->domain, $q->('id')->with_member('built'), on => [{left => 'id', right => 'id'}])},
-            'a CTE'      => sub {$_[0]->with_cte('child', $e->domain, $q->('id')->with_member(@derived), join => {owner_key => 'id', related_key => 'id'})},
-        );
-        my $operand = $q->('id')->union_all($q->('id')->where($today)->with_member(@derived));
-        my %mode = (
-            compile => [sub {
-                my $statement = $e->compile($_[0], driver_values => 1);
-                return $json->encode([$statement->sql, $statement->params]) =~ s/selecto_\w*\d+/name/gr;
-            }],
-            all    => [sub {$rows->($e->all($_[0]))}],
-            stream => [sub {$drain->($e->stream($_[0]))}],
-            ($postgresql ? (
-                'bounded stream'     => [sub {$drain->($e->stream($_[0], bounded => 1))}],
-                'all, in a context'  => [sub {$rows->($e->all($_[0], db_context => \%context))}, $in_context],
-                'bounded, in a context' => [sub {$drain->($e->stream($_[0], bounded => 1, db_context => \%context))}, $in_context],
-            ) : ()),
-        );
-        for my $mode (sort keys %mode) {
-            my ($run, $expected) = @{$mode{$mode}};
-            for my $outer (sort keys %outer) {
-                for my $place (sort keys %place) {
-                    my $query = $place{$place}->($outer{$outer});
-                    $check->("$mode, $outer, member of $place", 'builder', sub {$run->($query)}, $expected);
-                }
-            }
-            $check->("$mode, member of a set operand", 'builder', sub {$run->($operand)}, $expected);
-        }
 
         # Observers also run while a handler has set the clock of its request.
         my %handled = (
@@ -189,35 +152,54 @@ for my $backend (qw(postgresql duckdb)) {
         }
     };
 }
-# Host code that compiles on the adapter directly keeps the tenant scope of the
-# engine whose read called it, as it does outside the clock changes: here the
-# root has no tenant field and the joined peer does.
-subtest 'an adapter compile in a member builder keeps the engine tenant' => sub {
+# Host code that compiles on the adapter directly inside a telemetry observer
+# keeps the tenant scope of the engine whose read called it.
+subtest 'an adapter compile in a telemetry observer keeps the engine tenant' => sub {
     my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
     $db->do('CREATE TABLE host_peers (id INTEGER PRIMARY KEY, tenant_id INTEGER, peer_id INTEGER)');
     $db->do('INSERT INTO host_peers VALUES (1, 7, 2), (2, 8, 1), (3, 7, 1)');
     my $source = sub {
-        {source_table => 'host_peers', primary_key => 'id', fields => [qw(id tenant_id peer_id)],
-         columns => {map {($_ => {type => 'integer'})} qw(id tenant_id peer_id)}, @_};
+        {
+            source_table => 'host_peers',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            field_order => [qw(id tenant_id peer_id)],
+            columns => {
+                map {($_ => {type => 'integer'})} qw(id tenant_id peer_id),
+            },
+            @_,
+        };
     };
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'HostPeers',
-        joins => {peer => {type => 'left'}},
-        schemas => {peer => $source->(associations => {}, tenant_field => 'tenant_id')},
-        source => $source->(associations => {peer => {queryable => 'peer', owner_key => 'peer_id', related_key => 'id'}}, tenant_field => 'tenant_id'),
-        query_members => {ctes => {o => {query => {kind => 'declared_callback'},
-            join => {owner_key => 'id', related_key => 'id', type => 'inner'}}}}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'HostPeers',
+        schemas => {
+            peer => $source->(),
+        },
+        source => $source->(associations => {
+            peer => { to => 'peer', on => { peer_id => 'id' }, join => 'left', cardinality => 'one' },
+        }),
+    });
     my $adapter = Selecto->adapter(sqlite => dbh => $db);
-    my %seen;
-    my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 7},
-        member_builders => {'ctes:o' => sub {
-            my ($scoped) = @_;
-            my $query = $scoped->query->select('id', 'peer.id', 'peer.tenant_id')->order_by('id');
-            my $statement = $adapter->compile($scoped->read_domain, $query);
-            $seen{params} = $statement->params;
-            $seen{rows} = [$db->selectall_array($statement->sql, undef, @{$statement->params})];
-            return $scoped->query->select('id');
-        }});
-    is_deeply $engine->all($engine->query->select('id')->with_member('o'))->{rows}, [[1], [3]], 'the outer read';
+    my ( %seen, $in_observer );
+    my $engine;
+    $engine = Selecto::Engine->new(
+        domain    => $domain,
+        adapter   => $adapter,
+        scope     => { tenant => 7 },
+        telemetry => Selecto::Telemetry->new(
+            observer => sub {
+                return if $in_observer || %seen;
+                $in_observer = 1;
+                my $query     = $engine->query->select('id', 'peer.id', 'peer.tenant_id')->order_by('id');
+                my $statement = $adapter->compile($engine->read_domain, $query);
+                $seen{params} = $statement->params;
+                $seen{rows}   = [$db->selectall_array($statement->sql, undef, @{$statement->params})];
+                $in_observer  = 0;
+            },
+        ),
+    );
+    is_deeply $engine->all($engine->query->select('id')->order_by('id'))->{rows}, [[1], [3]], 'the outer read';
     is_deeply $seen{params}, [7], 'the tenant is bound, and the peer has the tenant of its row';
     is_deeply $seen{rows}, [[1, undef, undef], [3, 1, 7]], 'and no other tenant\'s peer is joined';
 };

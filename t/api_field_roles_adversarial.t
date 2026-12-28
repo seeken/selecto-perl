@@ -21,15 +21,27 @@ use Selecto::API::EngineHandler;
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0',
-    domain_fingerprint => 'sha256:adversarial-field-roles', name => 'Adversarial field roles',
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Adversarial_field_roles',
+    label => 'Adversarial field roles',
     source => {
-        source_table => 'records', primary_key => 'id', fields => [qw(id name)],
-        columns => {id => {type => 'integer'}, name => {
-            type => 'string', filterable => JSON::PP::false, sortable => JSON::PP::false,
-            groupable => JSON::PP::false,
-        }}, associations => {},
-    }, schemas => {}, joins => {},
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+                filterable => JSON::PP::false,
+                sortable => JSON::PP::false,
+                groupable => JSON::PP::false,
+            },
+        },
+    },
     query_library => {
         projections => {public => {fields => [qw(id name)]}},
         segments => {name_probe => {filters => [['eq', 'name', 'private']]},
@@ -92,9 +104,17 @@ $result = $handler->query($engine, {select => ['id'], limit => 0});
 is_deeply $result->{rows}, [], 'zero-sized page returns no rows';
 ok !$result->{has_more}, 'zero-sized page reports no observed continuation';
 is $adapter->{executions}, $executions, 'zero-sized page avoids database execution';
-my $hidden_contract = dclone($domain->contract);
-$hidden_contract->{source}{columns}{name}{hidden} = JSON::PP::true;
-my $hidden_domain = Selecto::Domain->parse($hidden_contract, strict => 1);
+my $hidden_doc = Selecto::Domain::V3::Decode->copy($domain->{v3_document});
+$hidden_doc->{source}{columns}{name}{hidden} = JSON::PP::true;
+my $load_err = eval { Selecto::Domain->parse($hidden_doc, strict => 1); undef } // $@;
+is ref($load_err) && $load_err->can('code') ? $load_err->code : undef, 'invalid_domain',
+    'v3 refuses query_library projections/orderings/parameterized segments referencing a hidden field at load time';
+is $load_err->details->{reason}, 'hidden_field_used', 'load-time refusal reports hidden_field_used';
+
+$hidden_doc->{query_library} = {
+    segments => {name_probe => {filters => [['eq', 'name', 'private']]}},
+};
+my $hidden_domain = Selecto::Domain->parse($hidden_doc, strict => 1);
 ok !$hidden_domain->field_is_public('name'), 'an explicit hidden marker withholds a field';
 my $hidden_engine = Selecto::Engine->new(domain => $hidden_domain, adapter => $adapter);
 for my $intent (
@@ -102,14 +122,10 @@ for my $intent (
     {select => ['id'], filters => [{field => 'name', op => 'eq', value => 'private'}]},
     {select => ['id'], order_by => [{field => 'name'}]},
     {select => ['name'], group_by => ['name']},
-    {projection => 'public'},
-    {select => ['id'], segments => ['name_guess'], parameters => {guess => 'private'}},
-    {select => ['id'], ordering => 'name_probe'},
-    {view => 'name_probe'},
 ) {
     my $accepted = eval {$handler->query($hidden_engine, $intent); 1};
     my $error = $@;
-    ok !$accepted, 'hidden marker refuses public query role or named route';
+    ok !$accepted, 'hidden marker refuses public query role';
     is ref($error) ? $error->code : undef, 'hidden_field', 'hidden marker uses the public secrecy code';
 }
 ok eval {$handler->query($hidden_engine, {select => ['id'], segments => ['name_probe']}); 1},

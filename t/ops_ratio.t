@@ -8,7 +8,32 @@ use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::SQLite;
 use Selecto::RatioMeasures;
-my $c={schema_version=>1,name=>'Orders',source=>{source_table=>'orders',primary_key=>'id',fields=>[qw(id mode quoted_amount piece_count)],columns=>{id=>{type=>'integer'},mode=>{type=>'string'},quoted_amount=>{type=>'decimal',unit=>{kind=>'currency',code=>'USD'}},piece_count=>{type=>'integer',unit=>{kind=>'count'}}},associations=>{}},schemas=>{},joins=>{}};
+my $c={
+    schema_version => 3,
+    name => 'Orders',
+    source => {
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id mode quoted_amount piece_count)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            mode => {
+                type => 'string',
+            },
+            quoted_amount => {
+                type => 'decimal',
+                unit => {kind=>'currency',code=>'USD'},
+            },
+            piece_count => {
+                type => 'integer',
+                unit => {kind=>'count'},
+            },
+        },
+    },
+};
 my $before=Selecto::Domain->parse($c,strict=>1)->fingerprint;
 $c->{ratio_measures}{amount_per_piece}={label=>'Amount per piece',numerator=>{field=>'quoted_amount',function=>'sum'},denominator=>{field=>'piece_count',function=>'sum'}};
 my $d=Selecto::Domain->parse($c,strict=>1);
@@ -24,26 +49,29 @@ for my $bad (['numerator','function','avg'],['numerator','field','mode'],['denom
  my $copy=dclone($c);$copy->{ratio_measures}{amount_per_piece}{$bad->[0]}{$bad->[1]}=$bad->[2];
  ok !eval{Selecto::Domain->parse($copy,strict=>1);1},'invalid ratio operand refused';
 }
-for my $mark (qw(hidden internal redacted related)) {
+# In Domain v3, ratio_measures may not reference hidden columns or hidden paths.
+for my $mark (qw(hidden related)) {
  my $copy=dclone($c);
- if ($mark eq 'redacted') { $copy->{redact_fields}=['quoted_amount'] }
- elsif ($mark eq 'related') {
-  push @{$copy->{source}{fields}},'site_id';
+ if ($mark eq 'related') {
+  push @{$copy->{source}{field_order}},'site_id';
   $copy->{source}{columns}{site_id}={type=>'integer'};
-  $copy->{source}{associations}{site}={queryable=>'sites',owner_key=>'site_id',related_key=>'id',cardinality=>'one'};
-  $copy->{schemas}{sites}={source_table=>'sites',primary_key=>'id',fields=>[qw(id fee)],columns=>{id=>{type=>'integer'},fee=>{type=>'integer'}},associations=>{}};
-  $copy->{joins}{site}={type=>'left'};
-  $copy->{redact_fields}=['site.fee'];
+  $copy->{source}{associations}{site}={to=>'sites',on=>{site_id=>'id'},join=>'left',cardinality=>'one'};
+  $copy->{schemas}{sites}={
+      source_table => 'sites',
+      rows => 'shared',
+      primary_key => 'id',
+      field_order => [qw(id fee)],
+      columns => {
+          id => { type => 'integer' },
+          fee => { type => 'integer' },
+      },
+  };
+  $copy->{hidden_paths}=['site.fee'];
   $copy->{ratio_measures}{amount_per_piece}{numerator}{field}='site.fee';
  }
- else { $copy->{source}{columns}{quoted_amount}{$mark}=1 }
- my $domain=eval{Selecto::Domain->parse($copy,strict=>1)};
- ok $domain,"an operand may be $mark" or do { diag $@; next };
- my $hidden=$copy->{ratio_measures}{amount_per_piece}{numerator}{field};
- ok !$domain->field_is_public($hidden),"the $mark operand itself stays hidden";
- next if $mark eq 'related';
- my $engine=Selecto::Engine->new(domain=>$domain,adapter=>Selecto::SQLite->new(dbh=>$dbh));
- my $ratio=Selecto::RatioMeasures->expression(Selecto::RatioMeasures->definitions($domain)->{amount_per_piece});
- is_deeply $engine->all($engine->query->select('mode',$ratio->as('amount_per_piece'))->group_by(['mode'])->order_by('mode'))->{rows},[['air',20],['road',undef]],"a ratio over a $mark operand is answered";
+ else { $copy->{source}{columns}{quoted_amount}{hidden}=JSON::PP::true }
+ my $ok=eval{Selecto::Domain->parse($copy,strict=>1);1};
+ my $err=$@;
+ ok !$ok && $err && $err->details->{reason} eq 'hidden_field_used',"ratio_measures over $mark operand is refused at load time";
 }
 done_testing;

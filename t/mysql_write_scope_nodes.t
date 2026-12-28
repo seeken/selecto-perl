@@ -31,10 +31,30 @@ package TestScopeCatalog {
 
 my $x      = 'Selecto::Expression';
 my %fields = (id => 'integer', code => 'integer', k => 'string', note => 'string');
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Scoped', schemas => {}, joins => {},
-    source => {source_table => 'scoped', primary_key => 'id', fields => [sort keys %fields], associations => {},
-        columns => {map {($_ => {type => $fields{$_}})} keys %fields}},
-    writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Scoped',
+    source => {
+        source_table => 'scoped',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %fields],
+        columns => {
+            map {
+                $_ => {
+                    type => $fields{$_},
+                    ( $_ eq 'note' ? ( write => ['insert', 'update'] ) : () ),
+                }
+            } keys %fields,
+        },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+});
 
 # The condition a read and a write of the same scope compile to, with its
 # values, or the refusal.

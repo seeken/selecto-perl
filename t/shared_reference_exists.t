@@ -17,26 +17,66 @@ my $E    = 'Selecto::Expression';
 my $MISS = 'cardinality_mismatch';
 
 sub relation {
-    my ( $table, $tenant, @fields ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ 'id', @fields ],
-        ( $tenant ? ( tenant_field => 'tenant_id' ) : () ),
-        columns => { map { ( $_ => { type => 'integer' } ) } 'id', @fields } };
+    my ( $table, $rows, $key, @fields ) = @_;
+    my %cols;
+    for my $f ( 'id', @fields ) {
+        my %col = ( type => 'integer' );
+        if ( $f eq 'id' ) {
+            $col{write} = ['insert'];
+        }
+        elsif ( $f ne 'tenant_id' && $f ne 'order_id' ) {
+            $col{write} = ['insert', 'update'];
+        }
+        $col{refers_to} = 'colours' if $key && $f eq 'colour_id';
+        $cols{$f} = \%col;
+    }
+    return {
+        source_table => $table,
+        primary_key => 'id',
+        field_order => [ 'id', @fields ],
+        rows => $rows,
+        columns => \%cols,
+        ( $key ? () : (
+            associations => {
+                colour => { to => 'colours', on => { colour_id => 'id' }, join => 'left', cardinality => 'one' },
+            },
+        ) ),
+    };
 }
 
 sub domain {
-    my ( $name, $table, $tenant, $key, $fields, $relationships ) = @_;
-    my $source = relation( $table, $tenant, @$fields );
-    $source->{associations}{colour} = { queryable => 'colours', owner_key => 'colour_id', related_key => 'id', cardinality => 'one' }
-      unless $key;
-    return { schema_version => 1, name => $name, source => $source,
-        schemas => $key ? {} : { colours => relation('colours') },
+    my ( $tenant, $key ) = @_;
+    my @tenant = $tenant ? ('tenant_id') : ();
+    my $source = relation( 'orders', ( $tenant ? { tenant => 'tenant_id' } : 'shared' ), $key, @tenant, 'colour_id', 'size' );
+    $source->{associations}{lines} = {
+        to => 'lines',
+        on => { id => 'order_id' },
+        join => 'left',
+        cardinality => 'many',
+        owned => JSON::PP::true,
+        write => [qw(insert update)],
+    };
+    return {
+        schema_version => 3,
+        name => 'Orders',
+        source => $source,
+        schemas => {
+            colours => {
+                source_table => 'colours',
+                primary_key => 'id',
+                rows => 'shared',
+                field_order => ['id'],
+                columns => { id => { type => 'integer' } },
+            },
+            lines => relation( 'lines', ( $tenant ? 'owned' : 'shared' ), $key, qw(order_id colour_id) ),
+        },
         writes => {
-            operations => { insert => { enabled => JSON::PP::true }, update => { enabled => JSON::PP::true, bulk => JSON::PP::true } },
-            fields => { map { ( $_ => { insertable => JSON::PP::true, updatable => JSON::PP::true } ) } 'id', @$fields },
-            ( $key ? ( constraints => { foreign_keys => { colour_id => { source => 'input',
-                references => { relation => 'colours', field => 'id', tenant_field => JSON::PP::false } } } } ) : () ),
-            ( $relationships ? ( relationships => $relationships ) : () ),
-        } };
+            insert => {},
+            update => {
+                bulk => JSON::PP::true,
+            },
+        },
+    };
 }
 
 sub code_of {
@@ -47,11 +87,7 @@ sub code_of {
 
 for my $case ( [ 'a shared table', 1, 1 ], [ 'a key without tenants', 0, 1 ], [ 'an association without tenants', 0, 0 ] ) {
     my ( $name, $tenant, $key ) = @$case;
-    my @tenant = $tenant ? 'tenant_id' : ();
-    my $lines  = domain( 'Lines', 'lines', 0, $key, [qw(order_id colour_id)] );
-    my $domain = Selecto::Domain->parse( domain( 'Orders', 'orders', $tenant, $key, [ @tenant, 'colour_id', 'size' ],
-        { lines => { writable => JSON::PP::true, ownership => 'owned', cardinality => 'many', allowed_ops => [qw(insert update)],
-            identity_fields => ['id'], parent_key => 'id', child_key => 'order_id', domain => $lines } } ) );
+    my $domain = Selecto::Domain->parse( domain( $tenant, $key ) );
     my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0 } );
     $dbh->do($_) for 'CREATE TABLE colours (id INTEGER PRIMARY KEY)', 'INSERT INTO colours VALUES (1)',
       'CREATE TABLE orders (id INTEGER PRIMARY KEY, tenant_id INTEGER, colour_id INTEGER, size INTEGER)',

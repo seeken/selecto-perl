@@ -21,8 +21,16 @@ my $native_available = eval {
 
 sub relation {
     my ($table, $types, %extra) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %$types],
-        columns => {map { ($_ => {type => $types->{$_}}) } keys %$types}, associations => {}, %extra};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %$types],
+        columns => {
+            map { ($_ => {type => $types->{$_}}) } keys %$types,
+        },
+        %extra,
+    };
 }
 
 sub exercise {
@@ -42,20 +50,29 @@ sub exercise {
     $dbh->do('INSERT INTO cov_notes VALUES (?,?,?,?,?,?)', undef, @$_) for
         [10, 1, 1, 'memo', 2, 'h1'], [11, 1, 1, 'memo', 4, 'h2'], [12, 2, 1, 'mark', 7, 'h3'],
         [13, 3, 1, 'memo', 8, 'h4'], [10, 1, 2, 'private-kind', 900, 'h5'];
-    my $document = {schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:coverage-items', name => 'Coverage items',
+    my $document = {
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Coverage_items',
+        label => 'Coverage items',
         source => relation('cov_items', {id => 'integer', tenant_id => 'integer', area => 'string', stage => 'string',
-            points => 'integer', due_on => 'date', secret => 'string', locked => 'string'}, tenant_field => 'tenant_id',
-            associations => {notes => {queryable => 'notes', owner_key => 'id', related_key => 'item_id', cardinality => 'many'}}),
-        schemas => {notes => relation('cov_notes', {id => 'integer', item_id => 'integer', tenant_id => 'integer',
-            kind => 'string', weight => 'integer', secret => 'string'}, tenant_field => 'tenant_id')},
-        joins => {notes => {type => 'left'}}, redact_fields => ['secret', 'notes.secret'],
-        retarget => {targets => {notes => {label => 'Notes'}}}};
-    push @{$document->{source}{fields}}, 'age';
+            points => 'integer', due_on => 'date', secret => 'string', locked => 'string'},
+            rows => {tenant => 'tenant_id'},
+            associations => {notes => {to => 'notes', on => {id => 'item_id'}, join => 'left', cardinality => 'many'}}),
+        schemas => {
+            notes => relation('cov_notes', {id => 'integer', item_id => 'integer', tenant_id => 'integer',
+            kind => 'string', weight => 'integer', secret => 'string'}, rows => {tenant => 'tenant_id'}),
+        },
+        retarget => {targets => {notes => {label => 'Notes'}}},
+    };
+    $document->{source}{columns}{secret}{hidden} = $true;
+    $document->{schemas}{notes}{columns}{secret}{hidden} = $true;
+    push @{$document->{source}{field_order}}, 'age';
     $document->{source}{columns}{age} = {type => 'integer', computed => {
         kind => 'temporal_delta', from => 'due_on', to => 'now', unit => 'day'}};
     $document->{source}{columns}{locked}{groupable} = $false;
     $document->{source}{columns}{stage}{value_order} = ['open', 'done'];
-    $document->{source}{columns}{points}{value_order} = ['7', '2', '3', '4', '5', '6'];
+    $document->{source}{columns}{points}{value_order} = [7, 2, 3, 4, 5, 6];
     my $domain = Selecto::Domain->parse($document, strict => 1);
     my $adapter = Selecto->adapter($backend => dbh => $dbh);
     my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => {tenant => 1});

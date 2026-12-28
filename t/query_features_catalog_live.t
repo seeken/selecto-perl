@@ -71,7 +71,7 @@ my %fields = (
     active_customers    => { id => 'integer', name => 'string' },
     blocked_customers   => { id => 'integer', name => 'string' },
     first_order_cohorts => { cohort_start => 'utc_datetime' },
-    products            => { name => 'string', metadata => 'jsonb' },
+    products            => { name => 'string', metadata => 'json' },
     archived_orders     =>
       { order_number => 'string', total => 'decimal', inserted_at => 'utc_datetime' },
     orders => {
@@ -84,14 +84,16 @@ my %fields = (
 );
 my %domain = map {
     $_ => Selecto::Domain->new(
-        name   => $_,
-        table  => $_,
-        fields => $fields{$_},
-        (
+    name => $_,
+    rows => 'shared',
+    table => $_,
+    fields => $fields{$_},
+    (
             $_ ne 'attendees' ? () : (
                 associations => {
                     orders => {
                         table       => 'orders',
+                        rows        => 'shared',
                         fields      => $fields{orders},
                         owner_key   => 'attendee_id',
                         related_key => 'attendee_id',
@@ -100,7 +102,7 @@ my %domain = map {
                 }
             )
         ),
-    )
+)
 } keys %fields;
 
 sub engine {

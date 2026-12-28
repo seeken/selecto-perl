@@ -27,11 +27,26 @@ use Selecto::Query;
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'In golden',
-    source => {source_table => 'records', primary_key => 'id', fields => [qw(id name price)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}, price => {type => 'decimal'}},
-        associations => {}},
-    schemas => {}, joins => {},
+    schema_version => 3,
+    name => 'In_golden',
+    label => 'In golden',
+    source => {
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name price)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            price => {
+                type => 'decimal',
+            },
+        },
+    },
 });
 my %adapters = map { $_ => Selecto->adapter($_ => (dbh => InGolden::DBH->new)) } qw(postgresql sqlite);
 my %marker = (postgresql => sub { '$' . $_[0] }, sqlite => sub { '?' });
@@ -164,9 +179,9 @@ subtest 'IN lists are refused at the same limits' => sub {
     is_deeply error_of(sub { api_query('name', ['a', 'y' x 4097]) }),
         refusal('expression member exceeds its resource limit', 4096), 'one value byte over refused (API)';
 
-    is_deeply error_of(sub { ast_query('id', []) }), refusal('in filter requires a non-empty literal list'),
+    is_deeply error_of(sub { ast_query('id', []) }), refusal('in filter requires a non-empty value list'),
         'empty AST list refused';
-    is_deeply error_of(sub { ast_query('id', [1, [2]]) }), refusal('in filter requires a non-empty literal list'),
+    is_deeply error_of(sub { ast_query('id', [1, [2]]) }), refusal('in filter requires literal or reference items'),
         'reference member refused (AST)';
     is_deeply error_of(sub { api_query('id', [1, [2]]) }), refusal('expression member must be a scalar'),
         'reference member refused (API)';

@@ -35,17 +35,29 @@ sub code_of { my $error = error_of(@_); return $error ? $error->code : 'ok'; }
 
 sub task_contract {
     return {
-        schema_version => 1, name => 'Tasks',
+        schema_version => 3,
+        name => 'Tasks',
         source => {
-            source_table => $TASKS, primary_key => 'id',
-            fields => [qw(id project_id label)],
-            columns => {id => {type => 'integer'}, project_id => {type => 'integer'}, label => {type => 'string'}},
-            associations => {},
+            source_table => $TASKS,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id project_id label)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                project_id => {
+                    type => 'integer',
+                },
+                label => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
         },
-        schemas => {}, joins => {},
         writes => {
-            operations => {insert => {enabled => 1}, update => {enabled => 1}},
-            fields => {label => {insertable => 1, updatable => 1}},
+            insert => {},
+            update => {},
         },
     };
 }
@@ -53,72 +65,121 @@ sub task_contract {
 sub project_contract {
     my (%o) = @_;
     return {
-        schema_version => 1, name => 'Projects', domain_version => '1',
-        domain_fingerprint => 'sha256:required-predicate-write-guard',
+        schema_version => 3,
+        name => 'Projects',
+        domain_version => '1',
         source => {
-            source_table => $PROJECTS, primary_key => 'id',
-            fields => [qw(id site_id team_id region title state)],
+            source_table => $PROJECTS,
+            primary_key => 'id',
+            field_order => [qw(id site_id team_id region title state)],
             columns => {
-                id => {type => 'integer'}, site_id => {type => 'integer'}, team_id => {type => 'integer'},
-                region => {type => 'string'}, title => {type => 'string'}, state => {type => 'string'},
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                site_id => {
+                    type => 'integer',
+                    ($o{tenant} ? () : (write => ['insert'])),
+                },
+                team_id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                region => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                title => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                state => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
             },
-            ($o{tenant} ? (tenant_field => 'site_id') : ()),
-            associations => {team => {queryable => 'team', owner_key => 'team_id', related_key => 'id'}},
+            rows => ($o{tenant} ? { tenant => 'site_id' } : 'shared'),
+            associations => {
+                team => {
+                    to => 'team',
+                    on => { team_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+                tasks => {
+                    to => 'task',
+                    on => { id => 'project_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => ['insert', 'update'],
+                },
+            },
         },
         schemas => {
             team => {
-                source_table => $TEAMS, primary_key => 'id', fields => [qw(id region)],
-                columns => {id => {type => 'integer'}, region => {type => 'string'}},
-                associations => {},
+                source_table => $TEAMS,
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id region)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    region => {
+                        type => 'string',
+                    },
+                },
+            },
+            task => {
+                source_table => $TASKS,
+                rows => ($o{tenant} ? 'owned' : 'shared'),
+                primary_key => 'id',
+                field_order => [qw(id project_id label)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    project_id => {
+                        type => 'integer',
+                    },
+                    label => {
+                        type => 'string',
+                        write => ['insert', 'update'],
+                    },
+                },
             },
         },
-        joins => {},
         writes => {
-            operations => {
-                insert => {enabled => 1},
-                update => {enabled => 1, bulk => 1},
-                delete => {enabled => 1, bulk => 1},
-                upsert => {enabled => 1, conflict_targets => [['id'], [qw(id site_id)]]},
+            insert => {},
+            update => {
+                bulk => JSON::PP::true,
             },
-            fields => {
-                id => {insertable => 1},
-                site_id => {insertable => 1},
-                team_id => {insertable => 1},
-                region => {insertable => 1, updatable => 1},
-                title => {insertable => 1, updatable => 1},
-                state => {insertable => 1, updatable => 1},
+            delete => {
+                bulk => JSON::PP::true,
             },
-            transitions => {state => {open => ['closed']}},
-            ($o{tenant} ? (scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}}) : ()),
-            relationships => {
-                tasks => {
-                    writable => 1, ownership => 'owned', table => $TASKS,
-                    parent_key => 'id', child_key => 'project_id',
-                    allowed_ops => ['insert', 'update'],
-                    domain => task_contract(),
-                },
+            upsert => {
+                conflict_targets => [['id'], [qw(id site_id)]],
             },
         },
         actions => {
             close => {
-                type => 'transition', scope => 'row',
-                transition => {field => 'state', from => 'open', to => 'closed'},
-                execution => {kind => 'updato', operation => 'update', set => {state => 'closed'}},
+                targets => { min => 1, max => 1 },
+                update => {state => 'closed'},
+                if => [ ['eq', 'state', 'open'] ],
             },
             open_west => {
-                type => 'create', label => 'Open west project',
-                execution => {kind => 'updato', operation => 'insert',
-                    set => {id => 50, site_id => 10, region => 'west', title => 'action west', state => 'open'}},
+                label => 'Open west project',
+                insert => {id => 50, ($o{tenant} ? () : (site_id => 10)), region => 'west', title => 'action west', state => 'open'},
             },
             open_east => {
-                type => 'create', label => 'Open east project',
-                execution => {kind => 'updato', operation => 'insert',
-                    set => {id => 51, site_id => 10, region => 'east', title => 'action east', state => 'open'}},
+                label => 'Open east project',
+                insert => {id => 51, ($o{tenant} ? () : (site_id => 10)), region => 'east', title => 'action east', state => 'open'},
             },
             sync => {
-                type => 'create', label => 'Sync project',
-                execution => {kind => 'updato', operation => 'upsert', conflict_target => ['id'],
-                    set => {id => 1, site_id => 10, region => 'west', title => 'synced', state => 'open'}},
+                label => 'Sync project',
+                conflict_target => ['id'],
+                upsert => {id => 1, ($o{tenant} ? () : (site_id => 10)), region => 'west', title => 'synced', state => 'open'},
             },
         },
     };

@@ -23,8 +23,24 @@ END { eval { $admin->do($_) for @clean } }
 $admin->do($_) for @clean, 'CREATE TABLE sw_t (id INT PRIMARY KEY, org TEXT NOT NULL)', q{INSERT INTO sw_t SELECT i, 't1' FROM generate_series(1, 5) i}, 'CREATE TABLE sw_l (hit INT PRIMARY KEY)',
     q{CREATE FUNCTION public.sw_boom(i int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN IF i = 4 THEN RAISE EXCEPTION 'row four'; END IF; RETURN i; END $$},
     q{CREATE VIEW sw_bad AS SELECT public.sw_boom(id) AS id, org FROM (SELECT * FROM sw_t ORDER BY id OFFSET 0) s};
-my $domain = sub { Selecto::Domain->parse({schema_version => 1, name => "D$_[0]", source => {source_table => $_[0], primary_key => 'id', tenant_field => 'org', fields => [qw(id org)],
-    columns => {id => {type => 'integer'}, org => {type => 'string'}}, associations => {}}, schemas => {}, joins => {}}) };
+my $domain = sub { Selecto::Domain->parse({
+    schema_version => 3,
+    name => "D$_[0]",
+    source => {
+        source_table => $_[0],
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [qw(id org)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            org => {
+                type => 'string',
+            },
+        },
+    },
+}) };
 my $open = sub {
     my ($table) = @_;
     my $dbh = TestPostgreSQL->connect;

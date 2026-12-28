@@ -421,11 +421,13 @@ subtest 'fluent dispatch failures poison transactions before adapter execution' 
     my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '',
         {RaiseError => 1, PrintError => 0, AutoCommit => 1});
     $dbh->do('CREATE TABLE records (id INTEGER PRIMARY KEY, label TEXT)');
-    my $contract = TestSelecto::writable_domain(name => 'Dispatch lifecycle', table => 'records',
-        fields => {id => 'integer', label => 'string'})->contract;
-    $contract->{actions} = {relabel => {type => 'bulk_action', scope => 'bulk',
+    my $contract = TestSelecto::writable_domain(name => 'Dispatch_lifecycle', table => 'records',
+        fields => {id => 'integer', label => 'string'})->as_document;
+    $contract->{actions} = {relabel => {
+        targets => { min => 1, max => 1000 },
         inputs => {reason => {type => 'string', required => JSON::PP::true}},
-        execution => {kind => 'updato', operation => 'update', set => {label => ['input', 'reason']}}}};
+        update => {label => ['input', 'reason']},
+    }};
     my $domain = Selecto::Domain->parse($contract);
     my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto::SQLite->new(dbh => $dbh));
     my @failures = (
@@ -490,11 +492,14 @@ subtest 'public engine derivations retain transaction failure and stream ownersh
         {RaiseError => 1, PrintError => 0, AutoCommit => 1});
     $dbh->do('CREATE TABLE records (id INTEGER PRIMARY KEY, tenant_id INTEGER, label TEXT)');
     $dbh->do(q{INSERT INTO records VALUES (1, 7, 'ready')});
-    my $contract = TestSelecto::writable_domain(name => 'Derived lifecycle', table => 'records',
-        tenant_field => 'tenant_id', fields => {id => 'integer', tenant_id => 'integer', label => 'string'})->contract;
-    $contract->{actions} = {finish => {label => 'Finish', type => 'bulk_action', scope => 'bulk',
-        preconditions => [['label', 'ready']],
-        execution => {kind => 'updato', operation => 'update', set => {label => 'done'}}}};
+    my $contract = TestSelecto::writable_domain(name => 'Derived_lifecycle', table => 'records',
+        tenant_field => 'tenant_id', fields => {id => 'integer', tenant_id => 'integer', label => 'string'})->as_document;
+    $contract->{actions} = {finish => {
+        label => 'Finish',
+        targets => { min => 1, max => 1000 },
+        if => [['eq', 'label', 'ready']],
+        update => {label => 'done'},
+    }};
     my $domain = Selecto::Domain->parse($contract);
     my $adapter = Lifecycle::DerivationSQLite->new(dbh => $dbh);
     my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter)->with_tenant(7);
@@ -503,7 +508,6 @@ subtest 'public engine derivations retain transaction failure and stream ownersh
         ['with_scope', sub { $_[0]->with_scope(tenant => 7) }],
         ['with_read_context', sub { $_[0]->with_read_context({tenant_id => 7}) }],
         ['require_tenant_filter', sub { $_[0]->require_tenant_filter('tenant_id', 7) }],
-        ['without_action_prerequisites', sub { $_[0]->without_action_prerequisites('finish') }],
         ['with_write_context', sub { $_[0]->with_write_context({tenant_id => 7}) }],
         ['with_tenant', sub { $_[0]->with_tenant(7) }],
         ['apply_tenant_scope', sub { $_[0]->with_read_context({tenant_id => 7})->apply_tenant_scope }],

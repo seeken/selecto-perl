@@ -27,11 +27,14 @@ sub relation {
     my ( $table, $fields, $associations, %more ) = @_;
     return {
         source_table => $table,
-        primary_key  => 'id',
-        fields       => $fields,
-        columns      => { map { ( $_ => { type => $_ eq 'name' ? 'string' : 'integer' } ) } @$fields },
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => $fields,
+        columns => {
+            map { ( $_ => { type => $_ eq 'name' ? 'string' : 'integer' } ) } @$fields,
+        },
         associations => $associations,
-        %more
+        %more,
     };
 }
 
@@ -39,20 +42,19 @@ sub answers {
     my ( $association, $below ) = @_;
     my $domain = Selecto::Domain->parse(
         {
-            schema_version => 1,
-            name           => 'Orders',
-            source         => relation(
+            schema_version => 3,
+            name => 'Orders',
+            source => relation(
                 'orders',
                 [qw(id tenant_id channel_id name)],
-                { $association => { queryable => 'channels', owner_key => 'channel_id', related_key => 'id' } },
-                tenant_field => 'tenant_id'
+                { $association => { to => 'channels', on => { channel_id => 'id' }, join => 'left', cardinality => 'one' } },
+                rows => { tenant => 'tenant_id' },
             ),
             schemas => {
                 channels => relation( 'channels', [qw(id campaign_id name)],
-                    { $below => { queryable => 'campaigns', owner_key => 'campaign_id', related_key => 'id' } } ),
+                    { $below => { to => 'campaigns', on => { campaign_id => 'id' }, join => 'left', cardinality => 'one' } } ),
                 campaigns => relation( 'campaigns', [qw(id name)], {} ),
             },
-            joins => { $association => { type => 'left', joins => { $below => { type => 'left' } } } },
         }
     );
     my $engine = Selecto::Engine->new(

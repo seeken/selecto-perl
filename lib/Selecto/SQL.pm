@@ -899,6 +899,8 @@ sub _compile_single {
     }
     my $sources = $self->_query_sources( $domain, $query );
     local $self->{_query_sources} = $sources;
+    require Selecto::Domain::V3::QueryGuard;
+    Selecto::Domain::V3::QueryGuard->enforce( $domain, $query, $sources );
     my ( $with_sql, $cte_params ) =
       $self->_compile_cte_prefix( $query, $domain );
     my @params = @$cte_params;
@@ -940,6 +942,10 @@ sub _compile_single {
     $with_sql =
       $self->_append_values_ctes( $with_sql, \@params, $domain, $sources,
         $physical, \%cte_names, @association_paths, );
+    require Selecto::Domain::V3::Derived;
+    $with_sql = Selecto::Domain::V3::Derived->append_derived_ctes(
+        $self, $with_sql, \@params, $domain, \@association_paths
+    );
     my @columns = map { $self->_selection_name($_) } @$selections;
     my ( %column_counts, %explicit_aliases );
 
@@ -1330,16 +1336,30 @@ sub _association_joins {
         if ( my $through = $association->through ) {
             my $bridge_alias = $self->_through_alias($path);
             my @bridge_on;
-            my @target_on = (
+            my @target_on;
+
+            # Support single or composite through.to keys
+            if ( ref( $through->{to} ) eq 'HASH' && keys %{ $through->{to} } ) {
+                for my $bcol ( sort keys %{ $through->{to} } ) {
+                    my $tcol = $through->{to}{$bcol};
+                    push @target_on,
+                        $self->_qualified( $bridge_alias, $bcol )
+                      . ' = '
+                      . $self->_join_target_key(
+                        $self->_qualified( $target_alias, $tcol ),
+                        $through->{target_key_cast},
+                      );
+                }
+            }
+            else {
+                push @target_on,
                     $self->_qualified( $bridge_alias, $through->{related_key} )
                   . ' = '
                   . $self->_join_target_key(
-                    $self->_qualified(
-                        $target_alias, $association->related_key
-                    ),
+                    $self->_qualified( $target_alias, $association->related_key ),
                     $through->{target_key_cast},
-                  ),
-            );
+                  );
+            }
 
             # The target ON occurs inside the nested join, before the bridge ON.
             # Accumulate anonymous parameters in that emitted SQL order.
@@ -1347,18 +1367,55 @@ sub _association_joins {
               $self->_constant_join_predicates( $target_alias,
                 $association->_pins, $params, $association->fields,
                 $association->table );
+            my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+              && defined( $association->queryable )
+              && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+              ? $domain->{v3_tables}{ $association->queryable }{columns}
+              : undef;
+            my ( $tgt_only_v3, $tgt_corr_v3 ) = $self->_compile_v3_assoc_where(
+                $domain, $association->v3_where, $target_alias, $parent_alias, $params, $tgt_cols
+            );
+            push @target_on, @$tgt_only_v3;
+            push @target_on,
+              $self->_compile_v3_many_required( $domain, $path, $target_alias, $params );
             push @target_on,
               $self->_tenant_bound_sql( $association, $target_alias, $params );
+            push @target_on,
+              $self->_v3_unbound_scopes_sql( $association, $target_alias, $params );
             my ( $bridge_bound, $bridge_pair ) =
               $self->_bridge_bound_sql( $domain, $path, $bridge_alias,
                 $parent_alias, $target_alias, $params );
             push @target_on, @$bridge_bound;
-            push @bridge_on,
-              $self->_association_owner_sql( $domain, $path, $params ) . ' = '
-              . $self->_qualified( $bridge_alias, $through->{owner_key} );
+
+            # Support single or composite through.from keys
+            if ( ref( $through->{from} ) eq 'HASH' && keys %{ $through->{from} } ) {
+                for my $ocol ( sort keys %{ $through->{from} } ) {
+                    my $bcol = $through->{from}{$ocol};
+                    push @bridge_on,
+                        $self->_qualified( $parent_alias, $ocol ) . ' = '
+                      . $self->_qualified( $bridge_alias, $bcol );
+                }
+            }
+            else {
+                push @bridge_on,
+                  $self->_association_owner_sql( $domain, $path, $params ) . ' = '
+                  . $self->_qualified( $bridge_alias, $through->{owner_key} );
+            }
+            push @bridge_on, @$tgt_corr_v3;
             push @bridge_on,
               $self->_constant_join_predicates( $bridge_alias,
                 $through->{where}, $params, undef, $through->{table} );
+            if ( ref( $through->{v3_where} ) eq 'ARRAY' && @{ $through->{v3_where} } ) {
+                my $br_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+                  && defined( $through->{schema} )
+                  && ref( $domain->{v3_tables}{ $through->{schema} } ) eq 'HASH'
+                  ? $domain->{v3_tables}{ $through->{schema} }{columns}
+                  : undef;
+                my ( $b_only, $b_corr ) = $self->_compile_v3_assoc_where(
+                    $domain, $through->{v3_where}, $bridge_alias, $parent_alias, $params, $br_cols
+                );
+                push @bridge_on, @$b_only, @$b_corr;
+            }
             if ( defined $through->{source_scope_key} ) {
                 my $exact = $self->_association_identity_exact( $association,
                     $through->{target_scope_key}, undef );
@@ -1383,6 +1440,8 @@ sub _association_joins {
                     $exact
                   );
             }
+            push @bridge_on,
+              $self->_v3_extra_scope_pairs_sql( $association, $parent_alias, $target_alias );
             push @bridge_on, ( map { $_->($params) } @$bridge_pair ),
               $self->_tenant_pair_sql( $association, $parent_alias,
                 $target_alias, $params );
@@ -1404,24 +1463,38 @@ sub _association_joins {
             # subquery, which such a database does not take in an outer join.
             my ($owner) = $self->_tenant_owner( $association, $parent_alias );
             my $reached = $owner && $owner->{reached} && !$self->_joins_outer_columns;
-            my $compile_owner = sub {
-                my $owner_sql =
-                  $self->_association_owner_sql( $domain, $path, $params );
-                if ( defined( $association->values ) ) {
-                    my $owner_path =
-                      @segments
-                      ? join( '.', @segments, $association->owner_key )
-                      : $association->owner_key;
-                    $owner_sql = _text_case_sql(
-                        $owner_sql,
-                        $domain->_field_metadata_view($owner_path)->{text_case},
+            my $okeys = $association->owner_keys;
+            my $rkeys = $association->related_keys;
+            my $compile_key_pairs = sub {
+                my ($alias_for_target) = @_;
+                if ( @$okeys == 1 ) {
+                    my $owner_sql =
+                      $self->_association_owner_sql( $domain, $path, $params );
+                    if ( defined( $association->values ) ) {
+                        my $owner_path =
+                          @segments
+                          ? join( '.', @segments, $okeys->[0] )
+                          : $okeys->[0];
+                        $owner_sql = _text_case_sql(
+                            $owner_sql,
+                            $domain->_field_metadata_view($owner_path)->{text_case},
+                        );
+                    }
+                    return (
+                        $owner_sql . ' = '
+                        . $self->_qualified( $alias_for_target, $rkeys->[0] )
                     );
                 }
-                return $owner_sql;
+                my @eqs;
+                for my $i ( 0 .. $#$okeys ) {
+                    push @eqs,
+                        $self->_qualified( $parent_alias, $okeys->[$i] )
+                      . ' = '
+                      . $self->_qualified( $alias_for_target, $rkeys->[$i] );
+                }
+                return @eqs;
             };
 
-            # A preserved target's derived WHERE appears before its ON.
-            my $owner_sql = $preserves_target ? undef : $compile_owner->();
             my $lateral_lookup =
               ( $association->join_strategy // '' ) eq 'lateral_lookup';
             Selecto::Error->throw( 'unsupported_feature',
@@ -1436,21 +1509,28 @@ sub _association_joins {
             # the target's own restrictions (association where, tenant bound)
             # filter the target first, in a derived table; ON keeps only the
             # conditions that pair the two sides.
-            my @target_on = (
-                defined($owner_sql)
-                ? $owner_sql . ' = '
-                  . $self->_qualified( $lookup_alias,
-                    $association->related_key )
-                : undef,
-                $self->_join_condition_sql(
-                    $association, $parent_alias, $lookup_alias
-                ),
-            );
+            my @target_on;
+            push @target_on, $compile_key_pairs->($lookup_alias) unless $preserves_target;
+            push @target_on,
+              $self->_join_condition_sql(
+                $association, $parent_alias, $lookup_alias
+              );
             my @target_only;
             push @target_only,
               $self->_constant_join_predicates( $lookup_alias,
                 $association->_pins, $params, $association->fields,
                 $association->table );
+            my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+              && defined( $association->queryable )
+              && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+              ? $domain->{v3_tables}{ $association->queryable }{columns}
+              : undef;
+            my ( $v3_only, $v3_corr ) = $self->_compile_v3_assoc_where(
+                $domain, $association->v3_where, $lookup_alias, $parent_alias, $params, $tgt_cols
+            );
+            push @target_only, @$v3_only;
+            push @target_only,
+              $self->_compile_v3_many_required( $domain, $path, $lookup_alias, $params );
             if ($preserves_target) {
 
                 # The tenant pair is in ON, which a preserved row escapes, so the
@@ -1459,13 +1539,13 @@ sub _association_joins {
                 push @target_only,
                   $self->_tenant_bound_sql( $association, $lookup_alias,
                     $params, preserved => 1 );
-                $target_on[0] =
-                    $compile_owner->() . ' = '
-                  . $self->_qualified( $lookup_alias,
-                    $association->related_key );
+                push @target_only,
+                  $self->_v3_unbound_scopes_sql( $association, $lookup_alias, $params );
+                unshift @target_on, $compile_key_pairs->($lookup_alias);
+                push @target_on, @$v3_corr;
             }
             else {
-                push @target_on, @target_only;
+                push @target_on, @target_only, @$v3_corr;
             }
             if ( defined $association->source_scope_key ) {
                 push @target_on,
@@ -1484,12 +1564,17 @@ sub _association_joins {
                   );
             }
             push @target_on,
+              $self->_v3_extra_scope_pairs_sql( $association, $parent_alias, $lookup_alias );
+            push @target_on,
               $self->_tenant_pair_sql( $association, $parent_alias,
                 $lookup_alias, $params );
             $self->_own_tenant( $association, $parent_alias, $target_alias );
-            push @target_on,
-              $self->_tenant_bound_sql( $association, $lookup_alias, $params )
-              unless $preserves_target;
+            if ( !$preserves_target ) {
+                push @target_on,
+                  $self->_tenant_bound_sql( $association, $lookup_alias, $params );
+                push @target_on,
+                  $self->_v3_unbound_scopes_sql( $association, $lookup_alias, $params );
+            }
             @target_only = grep { defined && length } @target_only;
             if ( $reached && $join_type ne 'inner' ) {
 
@@ -1893,6 +1978,7 @@ sub _field_form {
     my ( $self, $domain, $path ) = @_;
     return undef if ref($path) || !defined($path);
     my ( $source, $column, @rest ) = split /\./, "$path", -1;
+    return undef if !defined($domain) || ( !defined($column) && defined $self->{_v3_local_alias} );
     if (   defined($column)
         && !@rest
         && ref( $self->{_query_sources} ) eq 'HASH'
@@ -2602,6 +2688,7 @@ sub _compile_retargeted {
       @{ $self->{_selecto_enclosing} // [] };
     my $key =
       Selecto::Expression->field("$target->{path}.$target->{primary_key}");
+    $key->{_domain_authored} = 1;
     my $context = Selecto::Query->new(
         selections => [$key],
         (
@@ -2621,6 +2708,11 @@ sub _compile_retargeted {
     my $association = $target->{association};
     my $through     = $association->through;
     my %seen;
+    my $target_scopes = $association->target_scopes // {};
+    my @extra_scope_cols = map { $target_scopes->{$_} } sort keys %$target_scopes;
+    my @cond_eq_cols = map { $_->{right} }
+      grep { ref($_) eq 'HASH' && ( $_->{op} // '' ) eq 'eq' && defined( $_->{right} ) }
+      @{ $association->conditions // [] };
     my @identity = grep {
         defined($_) && !ref($_) && $_ ne $target->{primary_key} && !$seen{$_}++
       } $association->target_tenant_field,
@@ -2628,7 +2720,9 @@ sub _compile_retargeted {
           $through
         ? $through->{target_scope_key}
         : $association->target_scope_key
-      );
+      ),
+      @extra_scope_cols,
+      @cond_eq_cols;
     my $exists                = $spec->{strategy} eq 'exists' || @identity;
     my @identity_correlations = map {
         {
@@ -2674,10 +2768,11 @@ sub _compile_retargeted {
     # the association reaches, and the key alone does not identify them
     # either: it is applied to the target rows themselves, as on the join
     # (byte-exact on dialects whose collations fold text).
-    my $where  = $association->_pins;
-    my @policy = ref($where) eq 'HASH' && keys(%$where)
-      ? (
-        sub {
+    my $where    = $association->_pins;
+    my $v3_where = $association->v3_where;
+    my @policy;
+    if ( ref($where) eq 'HASH' && keys(%$where) ) {
+        push @policy, sub {
             my ($params) = @_;
             return join(
                 ' AND ',
@@ -2687,9 +2782,21 @@ sub _compile_retargeted {
                     $association->table
                 )
             );
-        }
-      )
-      : ();
+        };
+    }
+    if ( ref($v3_where) eq 'ARRAY' && @$v3_where ) {
+        my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+          && defined( $association->queryable )
+          && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+          ? $domain->{v3_tables}{ $association->queryable }{columns}
+          : undef;
+        push @policy, sub {
+            my ($params) = @_;
+            my ( $only, $corr ) = $self->_compile_v3_assoc_where(
+                $domain, $v3_where, $outer_alias, $outer_alias, $params, $tgt_cols );
+            return @$only ? join( ' AND ', @$only ) : '1 = 1';
+        };
+    }
 
     return $self->_compile_single(
         $target_domain,
@@ -2753,9 +2860,124 @@ sub _retarget_owner {
 sub _association_source_sql {
     my ( $self, $association ) = @_;
     return
-      defined( $association->values )
+      ( defined( $association->values ) || defined( $association->derived ) )
       ? $self->_sql_name( $association->table )
       : $self->_physical_source_sql( $association->table );
+}
+
+sub _compile_v3_assoc_where {
+    my ( $self, $domain, $where_list, $target_alias, $owner_alias, $params, $target_columns ) = @_;
+    return ( [], [] ) unless ref($where_list) eq 'ARRAY' && @$where_list;
+    my ( @target_only, @correlating );
+    local $self->{_v3_local_alias}   = $target_alias;
+    local $self->{_v3_this_alias}    = $owner_alias;
+    local $self->{_v3_local_columns} = $target_columns;
+    local $self->{_selecto_in_host}  = 1;
+    for my $raw (@$where_list) {
+        if (   ref($raw) eq 'ARRAY'
+            && @$raw == 3
+            && !ref( $raw->[0] ) && $raw->[0] eq 'eq'
+            && !ref( $raw->[1] ) && defined( $raw->[1] )
+            && defined( $raw->[2] ) && !ref( $raw->[2] )
+            && ref($target_columns) eq 'HASH'
+            && ref( $target_columns->{ $raw->[1] } ) eq 'HASH'
+            && ( $target_columns->{ $raw->[1] }{type} // '' ) =~ /\A(?:utc_datetime|timestamptz|datetime|epoch_datetime)\z/
+            && _offset_instant_bound( $raw->[2] ) )
+        {
+            my $cspec = $target_columns->{ $raw->[1] };
+            push @target_only, $self->_constant_instant_sql(
+                $self->_qualified( $target_alias, $raw->[1] ),
+                {
+                    instant => {
+                        type    => $cspec->{type},
+                        ( defined( $cspec->{storage} ) ? ( storage => $cspec->{storage} ) : () ),
+                    },
+                    value => $raw->[2],
+                },
+                $params,
+            );
+            next;
+        }
+        my $expr = Selecto::Expression->from_filter_ast($raw);
+        my $sql  = $self->_compile_expression( $domain, $expr, $params );
+        $sql = "($sql)" if $expr->kind =~ /\A(?:and|or)\z/;
+        if ( _uses_this_expr($expr) ) {
+            push @correlating, $sql;
+        }
+        else {
+            push @target_only, $sql;
+        }
+    }
+    return ( \@target_only, \@correlating );
+}
+
+sub _uses_this_expr {
+    my ($node) = @_;
+    if ( blessed($node) && $node->isa('Selecto::Expression') ) {
+        return 1 if $node->kind eq 'this';
+        return scalar grep { _uses_this_expr($_) } @{ $node->arguments };
+    }
+    return scalar grep { _uses_this_expr($_) } @$node if ref($node) eq 'ARRAY';
+    return 0;
+}
+
+sub _compile_v3_many_required {
+    my ( $self, $domain, $path, $target_alias, $params ) = @_;
+    my $reqs = $domain->{v3_required_filters};
+    return () unless ref($reqs) eq 'ARRAY' && @$reqs;
+    my @out;
+    my $prefix = "$path.";
+    local $self->{_v3_local_alias} = $target_alias;
+    for my $entry (@$reqs) {
+        my $ma = $entry->{many_assocs} // [];
+        next unless @$ma == 1 && $ma->[0] eq $path;
+        my $stripped = Selecto::Domain::_strip_assoc_prefix( $entry->{raw}, $prefix );
+        my $expr     = Selecto::Expression->from_filter_ast($stripped);
+        push @out, '(' . $self->_compile_expression( $domain, $expr, $params ) . ')';
+    }
+    return @out;
+}
+
+sub _v3_extra_scope_pairs_sql {
+    my ( $self, $association, $parent_alias, $target_alias ) = @_;
+    my $pairs = $association->scope_pairs;
+    return () unless ref($pairs) eq 'ARRAY' && @$pairs;
+    my @out;
+    for my $pair (@$pairs) {
+        my ( $src_col, $tgt_col, $sname ) = @$pair;
+        next if $sname eq 'tenant'; # already paired via source_scope_key / tenant_pair_sql
+        push @out,
+          $self->_identity_equal_sql(
+            $self->_qualified( $parent_alias, $src_col ),
+            $self->_qualified( $target_alias, $tgt_col ),
+            $self->_association_identity_exact( $association, $tgt_col, $src_col )
+          );
+    }
+    return @out;
+}
+
+sub _v3_unbound_scopes_sql {
+    my ( $self, $association, $target_alias, $params ) = @_;
+    my $unbound = $association->unbound_target_scopes;
+    return () unless ref($unbound) eq 'ARRAY' && @$unbound;
+    my $engine_scopes = $self->{_selecto_scopes} // {};
+    my @out;
+    for my $entry (@$unbound) {
+        my ( $sname, $tgt_col ) = @$entry;
+        next if $sname eq 'tenant'; # handled by _tenant_bound_sql
+        next unless exists $engine_scopes->{$sname};
+        push @$params, $engine_scopes->{$sname};
+        push @out,
+            $self->_qualified( $target_alias, $tgt_col )
+          . ' = '
+          . $self->placeholder( scalar @$params );
+    }
+    return @out;
+}
+
+sub _not_in_list_sql {
+    my ( $self, $operand, $markers ) = @_;
+    return "$operand NOT IN (" . join( ', ', @$markers ) . ')';
 }
 
 # Records a relation as the compiled SQL names it (dialect-quoted, with any
@@ -2799,6 +3021,9 @@ sub _nullif_sql {
 # (PostgreSQL names the schema it resolves to).
 sub _relation_sql {
     my ( $self, $prefix, $table ) = @_;
+    if ( defined($table) && $table =~ /\A([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\z/ ) {
+        return $self->_sql_name($1) . '.' . $self->_sql_name($2);
+    }
     return ( defined($prefix) ? $self->_sql_name($prefix) . '.' : '' )
       . $self->_sql_name($table);
 }
@@ -4767,12 +4992,14 @@ sub execute_graph_unsafe {
                 # decide identity (exact on dialects with folding collations).
                 local $self->{_selecto_trusted_predicates} =
                   [ _host_scope($command) ];
-                my $rows =
-                  $self->execute_query(
-                    $self->_compile_read_anchor(
-                        $query, sub { $self->compile( $domain, $_[0] ) }
-                    )
-                  )->{rows};
+                my $rows = do {
+                    local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                    $self->execute_query(
+                        $self->_compile_read_anchor(
+                            $query, sub { $self->compile( $domain, $_[0] ) }
+                        )
+                    )->{rows};
+                };
                 Selecto::Error->throw( 'cardinality_mismatch',
                     'read anchor must resolve exactly one governed row' )
                   unless @$rows == 1;
@@ -5270,6 +5497,26 @@ sub _compile_expression {
         push @$params, $arguments->[0];
         return $self->placeholder( scalar @$params );
     }
+    if ( $kind eq 'context' ) {
+        my $name = $arguments->[0];
+        my $ctx  = $self->{_selecto_context} // {};
+        Selecto::Error->throw(
+            'missing_context',
+            "required context value $name is missing",
+            { name => $name }
+        ) unless exists $ctx->{$name};
+        push @$params, $ctx->{$name};
+        return $self->placeholder( scalar @$params );
+    }
+    if ( $kind eq 'this' ) {
+        my $col = $arguments->[0];
+        Selecto::Error->throw(
+            'invalid_query',
+            'this reference is only valid inside an association where clause',
+            { column => $col }
+        ) unless defined $self->{_v3_this_alias};
+        return $self->_qualified( $self->{_v3_this_alias}, $col );
+    }
     if (   $kind eq 'eq'
         || $kind eq 'ne'
         || $kind eq 'gt'
@@ -5422,14 +5669,14 @@ sub _compile_expression {
         return $self->_compile_json_contains( $operand_sql,
             $self->placeholder( scalar @$params ), $params, );
     }
-    if ( $kind eq 'in' ) {
+    if ( $kind eq 'in' || $kind eq 'not_in' ) {
         my $values = $arguments->[1];
         Selecto::Error->throw( 'invalid_query',
-            'IN requires at least one value' )
+            uc($kind) . ' requires at least one value' )
           unless ref($values) eq 'ARRAY' && @$values;
 
         # Anonymous markers bind by SQL occurrence, including parameters from
-        # computed/association-existence operands on the left of IN.
+        # computed/association-existence operands on the left of IN/NOT IN.
         my $instant = $self->_bound_instant( $domain, $arguments->[0] );
         my $derived = !$instant
           && !$self->_truncated_instant( $domain, $arguments->[0] )
@@ -5442,7 +5689,9 @@ sub _compile_expression {
           if ( $instant || $derived ) && $arguments->[2];
         my $truncated = $self->_truncated_instant( $domain, $arguments->[0] );
         my @markers = map {
-            $instant
+            blessed($_) && $_->isa('Selecto::Expression')
+              ? $self->_compile_expression( $domain, $_, $params )
+              : $instant
               ? $self->_compile_instant_bound( $domain, $instant, $_, $params )
               : $truncated
               ? $self->_compile_truncated_bound( $domain, $arguments->[0], $_,
@@ -5451,18 +5700,25 @@ sub _compile_expression {
               ? $self->_compile_instant_literal( $_, $params )
               : do { push @$params, $_; $self->placeholder( scalar @$params ) }
         } @$values;
-        my @guards = map {
-            $self->_instant_range_guard( $domain, $arguments->[0],
-                $values->[$_], $operand, $markers[$_], '=' )
-        } 0 .. $#$values;
-        return '(' . join( ' OR ', map {
-            my $comparison = "$operand = $markers[$_]";
-            defined($guards[$_]) ? "($guards[$_] AND ($comparison))" : "($comparison)";
-        } 0 .. $#$values ) . ')' if grep { defined } @guards;
-        my $guard =
-          $self->_instant_in_guard( $domain, $arguments->[0], $values, $params );
-        my $list = $self->_in_list_sql( $operand, \@markers );
-        return defined($guard) ? "($guard AND $list)" : $list;
+        if ( $kind eq 'in' ) {
+            my @guards = map {
+                blessed( $values->[$_] )
+                  ? undef
+                  : $self->_instant_range_guard( $domain, $arguments->[0],
+                    $values->[$_], $operand, $markers[$_], '=' )
+            } 0 .. $#$values;
+            return '(' . join( ' OR ', map {
+                my $comparison = "$operand = $markers[$_]";
+                defined($guards[$_]) ? "($guards[$_] AND ($comparison))" : "($comparison)";
+            } 0 .. $#$values ) . ')' if grep { defined } @guards;
+            my $guard =
+              ( grep { blessed($_) } @$values )
+              ? undef
+              : $self->_instant_in_guard( $domain, $arguments->[0], $values, $params );
+            my $list = $self->_in_list_sql( $operand, \@markers );
+            return defined($guard) ? "($guard AND $list)" : $list;
+        }
+        return $self->_not_in_list_sql( $operand, \@markers );
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
         my $expressions = $arguments->[0];
@@ -6027,6 +6283,16 @@ sub _compile_related_collection_at {
         push @target_on,
           $self->_constant_join_predicates( $alias, $association->_pins,
             $params, $association_fields, $association->table );
+        if ( ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where } ) {
+            my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+              && defined( $association->queryable )
+              && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+              ? $domain->{v3_tables}{ $association->queryable }{columns}
+              : undef;
+            my ( $w_only, $w_corr ) = $self->_compile_v3_assoc_where(
+                $domain, $association->v3_where, $alias, $parent_alias, $params, $tgt_cols );
+            push @target_on, @$w_only, @$w_corr;
+        }
         push @target_on,
           $self->_tenant_bound_sql( $association, $alias, $params );
         my ( $bridge_bound, $bridge_pair ) =
@@ -6041,6 +6307,16 @@ sub _compile_related_collection_at {
         push @predicates,
           $self->_constant_join_predicates( $bridge_alias, $through->{where},
             $params, undef, $through->{table} );
+        if ( ref( $through->{v3_where} ) eq 'ARRAY' && @{ $through->{v3_where} } ) {
+            my $br_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+              && defined( $through->{schema} )
+              && ref( $domain->{v3_tables}{ $through->{schema} } ) eq 'HASH'
+              ? $domain->{v3_tables}{ $through->{schema} }{columns}
+              : undef;
+            my ( $b_only, $b_corr ) = $self->_compile_v3_assoc_where(
+                $domain, $through->{v3_where}, $bridge_alias, $parent_alias, $params, $br_cols );
+            push @predicates, @$b_only, @$b_corr;
+        }
         push @predicates, ( map { $_->($params) } @$bridge_pair ),
           $self->_tenant_pair_sql( $association, $parent_alias, $alias,
             $params );
@@ -6052,6 +6328,16 @@ sub _compile_related_collection_at {
         push @predicates,
           $self->_constant_join_predicates( $alias, $association->_pins,
             $params, $association_fields, $association->table );
+        if ( ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where } ) {
+            my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+              && defined( $association->queryable )
+              && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+              ? $domain->{v3_tables}{ $association->queryable }{columns}
+              : undef;
+            my ( $w_only, $w_corr ) = $self->_compile_v3_assoc_where(
+                $domain, $association->v3_where, $alias, $parent_alias, $params, $tgt_cols );
+            push @predicates, @$w_only, @$w_corr;
+        }
         push @predicates,
           $self->_tenant_pair_sql( $association, $parent_alias, $alias,
             $params ),
@@ -6512,6 +6798,7 @@ sub _compile_related_collection_sql {
 # SQLite uses the declared key type to restore affinity lost by CASE.
 sub _computed_owner_key_type {
     my ( $self, $domain, $path ) = @_;
+    return unless defined($domain) && !defined( $self->{_v3_local_alias} );
     return
       unless ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH';
     my $resolved = $domain->resolve($path);
@@ -6559,6 +6846,53 @@ sub _association_owner_sql {
 sub _field_sql {
     my ( $self, $domain, $path, $params ) = @_;
     my @segments = split /\./, "$path", -1;
+    if ( @segments == 1 && defined $self->{_v3_local_alias} ) {
+        my $col =
+          ref( $self->{_v3_local_columns} ) eq 'HASH'
+          ? $self->{_v3_local_columns}{ $segments[0] }
+          : undef;
+        if (   ref($col) eq 'HASH'
+            && ref( $col->{computed} ) eq 'HASH'
+            && !$self->{_v3_local_computed_seen}{ $segments[0] } )
+        {
+            local $self->{_v3_local_computed_seen} = {
+                %{ $self->{_v3_local_computed_seen} // {} },
+                $segments[0] => 1,
+            };
+            my $comp = $col->{computed};
+            my $kind = $comp->{kind} // '';
+            my $expr = $comp->{expression};
+            if ( !blessed($expr) ) {
+                if ( $kind eq 'temporal_delta' || $kind eq 'bucket' ) {
+                    require Selecto::Domain::Synthetic;
+                    require Selecto::ValueExpression;
+                    my $cols = $self->{_v3_local_columns};
+                    my $raw_expr = Selecto::Domain::Synthetic->expand(
+                        $segments[0],
+                        $comp,
+                        sub {
+                            my $c = $cols->{ $_[0] };
+                            return ref($c) eq 'HASH' ? $c->{type} : undef;
+                        }
+                    );
+                    $expr = ref($raw_expr) eq 'ARRAY' ? Selecto::ValueExpression->parse($raw_expr) : $raw_expr;
+                }
+                elsif ( $kind eq 'expression' && ref($expr) eq 'ARRAY' ) {
+                    require Selecto::ValueExpression;
+                    $expr = Selecto::ValueExpression->parse($expr);
+                }
+            }
+            return '(' . $self->_compile_value_expression( $domain, $expr, $params ) . ')'
+              if defined($expr);
+            if ( $kind eq 'predicate' && defined( $comp->{expression} ) ) {
+                my $pred = blessed( $comp->{expression} )
+                  ? $comp->{expression}
+                  : Selecto::Expression->from_filter_ast( $comp->{expression} );
+                return '(' . $self->_compile_expression( $domain, $pred, $params ) . ')';
+            }
+        }
+        return $self->_qualified( $self->{_v3_local_alias}, $segments[0] );
+    }
     if (   @segments == 2
         && ref( $self->{_query_sources} ) eq 'HASH'
         && exists( $self->{_query_sources}{ $segments[0] } ) )
@@ -6712,6 +7046,13 @@ sub _value_field_type {
         return $type;
     }
     my @segments = split /\./, "$path", -1;
+    if (   @segments == 1
+        && defined( $self->{_v3_local_alias} )
+        && ref( $self->{_v3_local_columns} ) eq 'HASH'
+        && ref( $self->{_v3_local_columns}{ $segments[0] } ) eq 'HASH' )
+    {
+        return $self->{_v3_local_columns}{ $segments[0] }{type};
+    }
     if (   @segments == 2
         && ref( $self->{_query_sources} ) eq 'HASH'
         && exists( $self->{_query_sources}{ $segments[0] } ) )
@@ -6815,6 +7156,16 @@ sub _compile_computed_field {
     push @predicates,
       $self->_constant_join_predicates( $alias, $association->_pins, $params,
         $association->fields, $association->table );
+    if ( ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where } ) {
+        my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+          && defined( $association->queryable )
+          && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+          ? $domain->{v3_tables}{ $association->queryable }{columns}
+          : undef;
+        my ( $w_only, $w_corr ) = $self->_compile_v3_assoc_where(
+            $domain, $association->v3_where, $alias, $self->_root_alias, $params, $tgt_cols );
+        push @predicates, @$w_only, @$w_corr;
+    }
     push @predicates,
       $self->_tenant_pair_sql( $association, $self->_root_alias, $alias,
         $params ),
@@ -7064,7 +7415,7 @@ sub _compile_temporal_operand {
       $node->[0] eq 'field'
       ? ( $self->{_selecto_field_prefix} // '' ) . $node->[1]
       : undef;
-    my $type = defined($path) ? $domain->resolve($path)->{type} : undef;
+    my $type = defined($path) ? $self->_value_field_type( $domain, $path ) : undef;
     my $form = $self->_value_form( $domain, $node );
     if ( defined($form) && ( $form eq 'instant' || $elapsed && $self->_derived_operand( $domain, $path ) ) ) {
         my $sql = $self->_compile_instant_value( $domain, $node, $params );
@@ -7088,8 +7439,15 @@ sub _compile_temporal_operand {
 # Anything but a stored column.
 sub _derived_operand {
     my ( $self, $domain, $path ) = @_;
-    return !defined($path)
-      || ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH';
+    return 1 unless defined $path;
+    if (   defined( $self->{_v3_local_alias} )
+        && index( $path, '.' ) < 0
+        && ref( $self->{_v3_local_columns} ) eq 'HASH'
+        && ref( $self->{_v3_local_columns}{$path} ) eq 'HASH' )
+    {
+        return ref( $self->{_v3_local_columns}{$path}{computed} ) eq 'HASH';
+    }
+    return ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH';
 }
 
 # The zone and today of the read being compiled. Compilers read them only here,
@@ -7412,8 +7770,31 @@ sub _join_target_key {
 # tenant column of the target is held as well where the host limits it.
 sub _tenant_pair_sql {
     my ( $self, @arguments ) = @_;
-    return ( $self->_declared_pair_sql(@arguments),
-        $self->_held_columns_sql(@arguments) );
+    return (
+        $self->_declared_pair_sql(@arguments),
+        $self->_v3_owner_extra_scopes_sql(@arguments),
+        $self->_held_columns_sql(@arguments)
+    );
+}
+
+# For Domain v3 multi-scope targets (e.g. rows => { tenant => 'tenant_id', site => 'site_id' })
+# reached through an owned or single-scope intermediate relation, pair each secondary scope
+# column against the owning ancestor (e.g. s0.site_id = j_lines__item.site_id).
+sub _v3_owner_extra_scopes_sql {
+    my ( $self, $association, $parent_alias, $target_alias, $params ) = @_;
+    my $tgt_scopes = $association->target_scopes;
+    return () unless ref($tgt_scopes) eq 'HASH' && keys(%$tgt_scopes) > 1;
+    my $src_scopes = $association->source_scopes // {};
+    my $owner      = ( $self->{_selecto_tenant_owners} // {} )->{$parent_alias} // return ();
+    my @out;
+    for my $sname ( sort keys %$tgt_scopes ) {
+        next if $sname eq 'tenant';
+        next if exists $src_scopes->{$sname};
+        my $tcol = $tgt_scopes->{$sname};
+        my $ocol = $owner->{columns}{$tcol} // next;
+        push @out, $self->_owner_column_sql( $owner, $ocol, $association, $tcol, $target_alias, $params );
+    }
+    return @out;
 }
 
 # The tenant columns that a relation with a tenant stores beside the one it declares,
@@ -7733,6 +8114,7 @@ my %CONDITION_OPERATOR = ( lt => '<', lte => '<=', gt => '>', gte => '>=' );
 # bound also matches a NULL target column. Conditions only narrow the join.
 sub _join_condition_sql {
     my ( $self, $association, $owner_alias, $target_alias ) = @_;
+    return if ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where };
     my $conditions = $association->conditions or return;
     my $fields     = $association->fields;
     return map {
@@ -7907,11 +8289,27 @@ sub _host_operand_exact {
       && $operand->isa('Selecto::Expression')
       && $operand->kind ne 'literal';
     if ( $operand->kind eq 'field' ) {
-        my $resolved = eval { $domain->resolve( $operand->arguments->[0] ) };
+        my $fname = $operand->arguments->[0];
+        if ( defined( $self->{_v3_local_alias} ) && index( $fname, '.' ) < 0 ) {
+            if ( ref( $self->{_v3_local_columns} ) eq 'HASH'
+                && ref( $self->{_v3_local_columns}{$fname} ) eq 'HASH' )
+            {
+                return $self->_identity_type( $self->{_v3_local_columns}{$fname}{type} );
+            }
+            return 2;
+        }
+        my $resolved = eval { $domain->resolve($fname) };
         return
           ref($resolved) eq 'HASH'
           ? $self->_identity_type( $resolved->{type} )
           : 0;
+    }
+    if ( $operand->kind eq 'this' ) {
+        my $resolved = eval { $domain->resolve( $operand->arguments->[0] ) };
+        return
+          ref($resolved) eq 'HASH'
+          ? $self->_identity_type( $resolved->{type} )
+          : 2;
     }
     my $class = $self->_operand_class( $domain, $operand );
     return $class eq 'string' ? 1 : 0 if defined $class;
@@ -8710,6 +9108,14 @@ sub _compile_row_guards {
           : ' AND CASE WHEN '
           . join( ' AND ', @tenant_sql )
           . ' THEN 0 ELSE 1 END = 1';
+        my $v3_where_sql = '';
+        if ( ref( $guard->{v3_where} ) eq 'ARRAY' && @{ $guard->{v3_where} } ) {
+            my ( $w_only, $w_corr ) = $self->_compile_v3_assoc_where(
+                undef, $guard->{v3_where}, 'selecto_fk_parent', undef, $params
+            );
+            my @w = ( @$w_only, @$w_corr );
+            $v3_where_sql = join( '', map { " AND $_" } @w ) if @w;
+        }
         ( $guard->{outside} ? 'NOT ' : '' )
           . $self->_foreign_key_exists_sql(
             'SELECT 1 FROM '
@@ -8724,7 +9130,8 @@ sub _compile_row_guards {
                 Selecto::Identifier::checked( $guard->{target_field} )
               )
               . " = $value"
-              . $tenant_sql,
+              . $tenant_sql
+              . $v3_where_sql,
         );
     } @guards;
 }
@@ -8918,6 +9325,26 @@ sub _compile_mutation_expression {
     if ( $kind eq 'literal' ) {
         push @$params, $arguments->[0];
         return $self->placeholder( scalar @$params );
+    }
+    if ( $kind eq 'context' ) {
+        my $name = $arguments->[0];
+        my $ctx  = $self->{_selecto_context} // {};
+        Selecto::Error->throw(
+            'missing_context',
+            "required context value $name is missing",
+            { name => $name }
+        ) unless exists $ctx->{$name};
+        push @$params, $ctx->{$name};
+        return $self->placeholder( scalar @$params );
+    }
+    if ( $kind eq 'this' ) {
+        my $col = $arguments->[0];
+        Selecto::Error->throw(
+            'invalid_query',
+            'this reference is only valid inside an association where clause',
+            { column => $col }
+        ) unless defined $self->{_v3_this_alias};
+        return $self->_qualified( $self->{_v3_this_alias}, $col );
     }
     return 'CURRENT_TIMESTAMP' if $kind eq 'current_timestamp';
     if ( $kind eq 'default' ) {

@@ -44,12 +44,38 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
         return $dbh;
     }];
 }
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Units',
-    source => {source_table => 'selecto_units', primary_key => 'id', fields => [qw(id name note org_key)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, name => {type => 'string'}, note => {type => 'string'}},
-        associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {org_key => {updatable => 1}, note => {updatable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Units',
+    source => {
+        source_table => 'selecto_units',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name note org_key)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            org_key => {
+                type => 'string',
+                write => ['update'],
+            },
+            name => {
+                type => 'string',
+            },
+            note => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+});
 my $update = sub { Selecto::Write::Command->new(operation => 'update', relation => 'selecto_units', assignments => {note => $_[1]},
     predicate => $x->eq('id', $_[0])) };
 my $graph = sub { Selecto::Write::Graph->new(nodes => [{id => 'a', command => $update->(1, 'g')}, {id => 'b', command => $update->(99, 'g')}]) };

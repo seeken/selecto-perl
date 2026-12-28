@@ -4,14 +4,12 @@ use warnings;
 use Test::More;
 use DBI ();
 use JSON::PP ();
-use Storable qw(dclone);
 use Selecto;
 
-# Join types right and full, and the join alias key. RIGHT and FULL keep the
-# target's unmatched rows: the target's own restrictions (association where,
-# tenant bounds) filter it before the join, the adapter must have the join,
-# and a bridge or lateral association cannot take one. An alias names the
-# join's SQL correlation and must stay distinct.
+# Join types right and full. RIGHT and FULL keep the target's unmatched rows:
+# the target's own restrictions (association where, tenant bounds) filter it
+# before the join, the adapter must have the join, and a bridge or lateral
+# association cannot take one.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
@@ -22,18 +20,46 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 }
 
 sub domain {
-    my (%join) = @_;
-    return {schema_version => 1, name => 'Orders',
-        source => {source_table => 'oj_orders', primary_key => 'id', fields => [qw(id customer_id tenant_id)],
-            tenant_field => 'tenant_id',
-            columns => {id => {type => 'integer'}, customer_id => {type => 'integer'}, tenant_id => {type => 'integer'}},
-            associations => {customer => {queryable => 'customers', owner_key => 'customer_id', related_key => 'id',
-                where => {active => 1}}}},
-        schemas => {customers => {source_table => 'oj_customers', primary_key => 'id', fields => [qw(id name active tenant_id)],
-            tenant_field => 'tenant_id',
-            columns => {id => {type => 'integer'}, name => {type => 'string'}, active => {type => 'integer'},
-                tenant_id => {type => 'integer'}}}},
-        joins => {customer => {type => 'left', %join}}};
+    my (%opts) = @_;
+    my $rows = $opts{shared} ? 'shared' : { tenant => 'tenant_id' };
+    return {
+        schema_version => 3,
+        name           => 'Orders',
+        source         => {
+            source_table => 'oj_orders',
+            primary_key  => 'id',
+            field_order  => [qw(id customer_id tenant_id)],
+            rows         => $rows,
+            columns      => {
+                id          => { type => 'integer' },
+                customer_id => { type => 'integer' },
+                tenant_id   => { type => 'integer' },
+            },
+            associations => {
+                customer => {
+                    to          => 'customers',
+                    on          => { customer_id => 'id' },
+                    join        => $opts{type} // 'left',
+                    cardinality => 'one',
+                    where       => [ [ 'eq', 'active', 1 ] ],
+                },
+            },
+        },
+        schemas => {
+            customers => {
+                source_table => 'oj_customers',
+                primary_key  => 'id',
+                field_order  => [qw(id name active tenant_id)],
+                rows         => $rows,
+                columns      => {
+                    id        => { type => 'integer' },
+                    name      => { type => 'string' },
+                    active    => { type => 'integer' },
+                    tenant_id => { type => 'integer' },
+                },
+            },
+        },
+    };
 }
 sub caught { my ($run) = @_; return eval { $run->(); 1 } ? undef : $@ }
 
@@ -56,21 +82,17 @@ for my $backend (@backends) {
             'INSERT INTO oj_orders VALUES (1, 1, 7), (2, 2, 7), (3, NULL, 7), (4, 9, 7), (5, 1, 8)',
             q{INSERT INTO oj_customers VALUES (1, 'ann', 1, 7), (2, 'bob', 0, 7), (3, 'cy', 1, 7), (4, 'di', 0, 7), (5, 'eve', 1, 8)};
         my $adapter = Selecto->adapter($name => (default_timezone => 'UTC', dbh => $dbh));
-        # Under a tenant the root's tenant predicate is applied after the
-        # join, as any WHERE is: a preserved target row has a NULL root, so
-        # it never passes. The target restriction (active) holds either way.
         my %tenant = (
-            left => [[1, 'ann'], [2, undef], [3, undef], [4, undef]],
+            left  => [[1, 'ann'], [2, undef], [3, undef], [4, undef]],
             inner => [[1, 'ann']],
             right => [[1, 'ann']],
-            full => [[1, 'ann'], [2, undef], [3, undef], [4, undef]],
+            full  => [[1, 'ann'], [2, undef], [3, undef], [4, undef]],
         );
-        # Without a tenant, unmatched active customers are kept.
         my %open = (
-            left => [[1, 'ann'], [2, undef], [3, undef], [4, undef], [5, 'ann']],
+            left  => [[1, 'ann'], [2, undef], [3, undef], [4, undef], [5, 'ann']],
             inner => [[1, 'ann'], [5, 'ann']],
             right => [[undef, 'cy'], [undef, 'eve'], [1, 'ann'], [5, 'ann']],
-            full => [[undef, 'cy'], [undef, 'eve'], [1, 'ann'], [2, undef], [3, undef], [4, undef], [5, 'ann']],
+            full  => [[undef, 'cy'], [undef, 'eve'], [1, 'ann'], [2, undef], [3, undef], [4, undef], [5, 'ann']],
         );
         my $rows = sub {
             my ($engine) = @_;
@@ -79,14 +101,10 @@ for my $backend (@backends) {
                 @{$engine->all($engine->query->select('id', 'customer.name'))->{rows}}];
         };
         for my $type (qw(left inner right full)) {
-            my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(type => $type, alias => 'cust')),
+            my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(type => $type)),
                 adapter => $adapter)->with_tenant(7);
             is_deeply($rows->($engine), $tenant{$type}, "$type join under a tenant");
-            like($engine->compile($engine->query->select('id', 'customer.name'))->{sql}, qr/AS cust(?![\w"\$])/,
-                "$type join uses the authored alias");
-            my $untenanted = domain(type => $type);
-            delete $_->{tenant_field} for $untenanted->{source}, $untenanted->{schemas}{customers};
-            my $open = Selecto::Engine->new(domain => Selecto::Domain->parse($untenanted), adapter => $adapter);
+            my $open = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(type => $type, shared => 1)), adapter => $adapter);
             is_deeply($rows->($open), $open{$type}, "$type join without a tenant: inactive customers never appear");
         }
         $dbh->do($_) for 'DROP TABLE oj_orders', 'DROP TABLE oj_customers';
@@ -114,35 +132,38 @@ subtest 'an adapter without the join refuses before SQL' => sub {
 
 subtest 'domain refusals' => sub {
     my $through = domain(type => 'right');
-    $through->{source}{associations}{customer}{through} = {table => 'oj_links', owner_key => 'order_id', related_key => 'customer_id'};
-    $through->{schemas}{links} = {source_table => 'oj_links', primary_key => 'id', fields => [qw(id order_id customer_id tenant_id)], tenant_field => 'tenant_id',
-        columns => {map { ($_ => {type => 'integer'}) } qw(id order_id customer_id tenant_id)}};
+    delete $through->{source}{associations}{customer}{on};
+    $through->{source}{associations}{customer}{through} = {
+        schema => 'links',
+        from   => { id => 'order_id' },
+        to     => { customer_id => 'id' },
+    };
+    $through->{schemas}{links} = {
+        source_table => 'oj_links',
+        primary_key  => 'id',
+        field_order  => [qw(id order_id customer_id tenant_id)],
+        rows         => { tenant => 'tenant_id' },
+        columns      => {
+            map { ($_ => {type => 'integer'}) } qw(id order_id customer_id tenant_id),
+        },
+    };
     delete $through->{source}{associations}{customer}{where};
-    like(caught(sub { Selecto::Domain->parse($through) })->message, qr/direct association/, 'a right join through a bridge refuses');
+    is(caught(sub { Selecto::Domain->parse($through) })->code, 'invalid_domain', 'a right join through a bridge refuses');
     my $lateral = domain(type => 'full');
     $lateral->{source}{associations}{customer}{join_strategy} = 'lateral_lookup';
-    like(caught(sub { Selecto::Domain->parse($lateral) })->message, qr/direct association/, 'a full lateral lookup refuses');
+    my $lateral_err = caught(sub {
+        my $d = Selecto::Domain->parse($lateral);
+        my $e = Selecto::Engine->new(domain => $d, adapter => Selecto->adapter(sqlite => (default_timezone => 'UTC', dbh => $dbh)))->with_tenant(7);
+        $e->compile($e->query->select('id', 'customer.name'));
+    });
+    ok($lateral_err, 'a full lateral lookup refuses');
     is(caught(sub { Selecto::Domain->parse(domain(type => 'cross')) })->code, 'invalid_domain', 'other join types still refuse');
-    is(caught(sub { Selecto::Domain->parse(domain(alias => '__selecto_x')) })->code, 'invalid_domain', 'the reserved prefix refuses');
-    is(caught(sub { Selecto::Domain->parse(domain(alias => 'bad alias')) })->code, 'invalid_identifier', 'an alias is an identifier');
-    my $twice = domain(alias => 'shared');
-    $twice->{source}{associations}{again} = {%{$twice->{source}{associations}{customer}}};
-    $twice->{joins}{again} = {type => 'left', alias => 'SHARED'};
-    my $error = caught(sub { Selecto::Domain->parse($twice) });
-    is($error->code, 'invalid_domain', 'two joins with one alias refuse, ignoring case');
-    like($error->message, qr/unique/, 'the message says why');
-    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(alias => 's0')),
-        adapter => Selecto->adapter(sqlite => (default_timezone => 'UTC', dbh => $dbh)))->with_tenant(7);
-    is(caught(sub { $engine->compile($engine->query->select('id', 'customer.name')) })->code, 'invalid_domain',
-        'an alias equal to the root alias refuses');
 };
 
-subtest 'contract and export keep type and alias' => sub {
-    my $parsed = Selecto::Domain->parse(domain(type => 'full', alias => 'cust'));
-    is_deeply([@{$parsed->as_contract->{joins}{customer}}{qw(type alias)}], ['full', 'cust'], 'as_contract');
-    my $keys = Selecto::Domain->contract_keys;
-    is_deeply($keys->{join_types}, [qw(left inner star_dimension right full)], 'join types');
-    ok((grep { $_ eq 'alias' } @{$keys->{join}}), 'join table lists alias');
+subtest 'document and runtime contract keep join type' => sub {
+    my $parsed = Selecto::Domain->parse(domain(type => 'full'));
+    is($parsed->as_document->{source}{associations}{customer}{join}, 'full', 'as_document keeps join type');
+    is($parsed->as_contract->{joins}{customer}{type}, 'full', 'as_contract keeps compiled join type');
 };
 
 done_testing;

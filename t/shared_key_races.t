@@ -41,14 +41,36 @@ sub connection {
 sub engine {
     my ( $name, $dbh, $table, $tenant ) = @_;
     my %other    = ( skr_users => 'skr_profiles', skr_profiles => 'skr_users' );
-    my $relation = sub { return { source_table => $_[0], primary_key => 'id', tenant_field => 'tenant_id', fields => [qw(id tenant_id up)],
-        columns => { map { ( $_ => { type => 'integer' } ) } qw(id tenant_id up) }, associations => {} } };
+    my $relation = sub {
+        return {
+            source_table => $_[0],
+            primary_key  => 'id',
+            rows         => { tenant => 'tenant_id' },
+            field_order  => [qw(id tenant_id up)],
+            columns      => {
+                id        => { type => 'integer', write => ['insert'] },
+                tenant_id => { type => 'integer' },
+                up        => { type => 'integer', write => [ 'insert', 'update' ] },
+            },
+        };
+    };
     my $source = $relation->($table);
-    $source->{associations} = { other => { queryable => 'other', owner_key => 'id', related_key => 'id', cardinality => 'one' } };
-    my $domain = Selecto::Domain->parse( { schema_version => 1, domain_version => '1', name => $table, joins => {}, source => $source,
-        schemas => { other => $relation->( $other{$table} ) },
-        writes  => { operations => { map { ( $_ => { enabled => $T } ) } qw(insert update) }, fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } qw(id tenant_id up) },
-            scope => { tenant => { required => $T, field => 'tenant_id', satisfied_by => ['trusted_context'] } } } } );
+    $source->{associations} = {
+        other => {
+            to          => 'other',
+            on          => { id => 'id' },
+            join        => 'left',
+            cardinality => 'one',
+        },
+    };
+    my $domain = Selecto::Domain->parse( {
+        schema_version => 3,
+        domain_version => '1',
+        name           => $table,
+        source         => $source,
+        schemas        => { other => $relation->( $other{$table} ) },
+        writes         => { insert => {}, update => {} },
+    } );
     return Selecto::Engine->new( domain => $domain, adapter => Selecto->adapter( $name => dbh => $dbh ), scope => { tenant => $tenant } );
 }
 

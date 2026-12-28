@@ -9,9 +9,28 @@ use Selecto::SQLite;
 use Selecto::API::EngineHandler;
 use Selecto::QueryLibrary;
 use Selecto::API;
-my $contract={schema_version=>1,domain_version=>'1.0.0',domain_fingerprint=>'sha256:ops-defaults',name=>'Orders',source=>{source_table=>'orders',primary_key=>'id',fields=>[qw(id kind)],columns=>{id=>{type=>'integer'},kind=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},query_library=>{
+my $contract={
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Orders',
+    source => {
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id kind)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            kind => {
+                type => 'string',
+            },
+        },
+    },
+    query_library => {
  segments=>{standalone=>{filters=>[['eq','kind','Standalone']]},group_members=>{filters=>[['eq','kind','GroupMember']]}},
- segment_picker_groups=>{count_as=>{label=>'Count as',default=>'standalone',choices=>[{segment=>'standalone',label=>'Standalone orders'},{segment=>'group_members',label=>'Group members'}]}}}};
+ segment_picker_groups=>{count_as=>{label=>'Count as',default=>'standalone',choices=>[{segment=>'standalone',label=>'Standalone orders'},{segment=>'group_members',label=>'Group members'}]}}},
+};
 my $domain=Selecto::Domain->parse($contract,strict=>1);
 my $dbh=DBI->connect('dbi:SQLite:dbname=:memory:','','',{RaiseError=>1});
 $dbh->do('CREATE TABLE orders(id INTEGER, kind TEXT)');$dbh->do(q{INSERT INTO orders VALUES(1,'Standalone'),(2,'GroupMember')});

@@ -9,11 +9,11 @@ use Selecto;
 use Selecto::Engine     ();
 use Selecto::Expression ();
 use Selecto::Query      ();
-use RefusedOnLoad ();
 
-# Orders have labels through a join table; all three have a tenant. A row of the
-# join table that names the order of one tenant and the tenant of another joins
-# nothing, whether or not the engine has a tenant.
+# Orders have labels through a join table; orders and links have a tenant,
+# labels are shared. A row of the join table that names the order of one tenant
+# and the tenant of another joins nothing, whether or not the engine has a
+# tenant (using `tenants => 'all'` for cross-tenant host reads).
 
 my $E      = 'Selecto::Expression';
 my @tables = (
@@ -29,23 +29,47 @@ my @tables = (
 
 sub relation {
     my ( $table, $fields, %rest ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => $fields, columns => { map { ( $_ => { type => $_ eq 'name' ? 'string' : 'integer' } ) } @$fields }, associations => {}, %rest };
+    return {
+        source_table => $table,
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => $fields,
+        columns      => {
+            map { ( $_ => { type => $_ eq 'name' ? 'string' : 'integer' } ) } @$fields,
+        },
+        %rest,
+    };
 }
 
 sub contract {
     my (%o) = @_;
-    my @tenant = ( tenant_field => 'tenant_id' );
+    my @tenant = ( rows => { tenant => 'tenant_id' } );
     return {
-        schema_version => 1, name => 'Orders', domain_version => '1',
-        source => relation( jtp_orders => [qw(id tenant_id)], ( $o{shared} ? () : @tenant ),
-            associations => { labels => { queryable => 'label', owner_key => 'id', related_key => 'id', cardinality => 'many',
-                through => { table => 'jtp_links', owner_key => 'order_id', related_key => 'label_id' } } } ),
+        schema_version => 3,
+        name           => 'Orders',
+        domain_version => '1',
+        ( $o{all_tenants} ? ( tenants => 'all' ) : () ),
+        source         => relation(
+            jtp_orders => [qw(id tenant_id)],
+            ( $o{shared} ? () : @tenant ),
+            associations => {
+                labels => {
+                    to          => 'label',
+                    join        => 'left',
+                    cardinality => 'many',
+                    through     => {
+                        schema => 'link',
+                        from   => { id => 'order_id' },
+                        to     => { label_id => 'id' },
+                    },
+                },
+            },
+        ),
         schemas => {
             label => relation( jtp_labels => [qw(id name)] ),
             link  => relation( 'jtp_links', [qw(id tenant_id order_id label_id)], @tenant ),
             ( $o{other} ? ( other => relation( 'archive.jtp_links', [qw(id tenant_id)] ), sales => relation( 'sales.jtp_links', [qw(id tenant_id)], @tenant ) ) : () ),
         },
-        joins => { labels => { type => 'left' } },
     };
 }
 my $q = sub { return Selecto::Query->new->select(@_) };
@@ -57,8 +81,9 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
     if ($mysql) { $dbh->do("DROP TABLE IF EXISTS $_") for @names }
     $dbh->do( $mysql ? $_ : s/\ACREATE TABLE/CREATE TEMP TABLE/r ) for @tables;
     my $adapter = Selecto->adapter( $name => ( dbh => $dbh, temporary_relations => 1 ) );
+    my $host    = Selecto::Engine->new( domain => Selecto::Domain->parse( contract( all_tenants => 1 ) ), adapter => $adapter );
     my $open    = sub { return Selecto::Engine->new( domain => Selecto::Domain->parse( contract() ), adapter => $adapter, @_ ) };
-    my ( $host, $seven, $eight ) = ( $open->(), map { $open->( scope => { tenant => $_ } ) } 7, 8 );
+    my ( $seven, $eight ) = map { $open->( scope => { tenant => $_ } ) } 7, 8;
     my %queries = (
         'a join'        => [ $q->( 'id', 'labels.name' )->order_by('id'), [ [ 1, 'red' ], [ 2, 'blue' ], [ 3, undef ], [ 4, undef ] ] ],
         'a filter'      => [ $q->('id')->where( $E->eq( 'labels.name', 'red' ) ), [ [1] ] ],
@@ -68,7 +93,7 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
     );
     for my $key ( sort keys %queries ) {
         my ( $query, $rows ) = @{ $queries{$key} };
-        is_deeply $host->all($query)->{rows}, $rows, "$name: $key without a tenant";
+        is_deeply $host->all($query)->{rows}, $rows, "$name: $key without a tenant (tenants => all)";
         my %tenant = ( 1 => 7, 2 => 8, 3 => 7, 4 => 8 );
         for my $case ( [ 7, $seven ], [ 8, $eight ] ) {
             is_deeply $case->[1]->all($query)->{rows}, [ grep { $tenant{ $_->[0] } == $case->[0] } @$rows ], "$name: $key: tenant $case->[0] reads its part of them";
@@ -77,15 +102,8 @@ for my $name (qw(sqlite postgresql duckdb mysql mariadb)) {
     if ($mysql) { $dbh->do("DROP TABLE $_") for @names }
 }
 
-# Where nothing tells the tenant column of the join table, a row with a tenant
-# cannot be compared with it. A row without one has nothing to compare. These domains
-# do not load.
-my $sql = sub {
-    my $engine = Selecto::Engine->new( domain => RefusedOnLoad::parse( shift, contract(@_) ), adapter => Selecto->adapter( sqlite => ( dbh => bless( {}, 'NoDatabase' ) ) ) );
-    return $engine->compile( $q->( 'id', 'labels.name' ) )->sql;
-};
-ok !eval { $sql->( invalid_tenant_field => other => 1 ); 1 }, 'two declarations that disagree';
-is blessed($@) && $@->details->{code}, 'ambiguous_join_table_tenant', 'refuse the read without a tenant too';
-is $sql->( shared_to_tenant => other => 1, shared => 1 ), $sql->( shared_to_tenant => shared => 1 ), 'unless the row before has no tenant';
+# Domain v3 refuses shared source -> tenanted bridge at parse time.
+ok !eval { Selecto::Domain->parse( contract( shared => 1 ) ); 1 }, 'shared source through tenanted link refuses at load';
+is blessed($@) && $@->code, 'invalid_domain', 'refusal code is invalid_domain';
 
 done_testing;

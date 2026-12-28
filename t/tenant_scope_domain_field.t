@@ -15,10 +15,27 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
 $dbh->do('CREATE TABLE sites_items (id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, name TEXT)');
 $dbh->do(q{INSERT INTO sites_items VALUES (1, 5, 'a'), (2, 6, 'b'), (3, 5, 'c')});
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'SiteItems', tenant_required => JSON::PP::true,
-    source => {source_table => 'sites_items', primary_key => 'id', fields => [qw(id site_id name)], tenant_field => 'site_id',
-        columns => {id => {type => 'integer'}, site_id => {type => 'integer'}, name => {type => 'string'}}},
-    schemas => {}, joins => {}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'SiteItems',
+    source => {
+        source_table => 'sites_items',
+        primary_key => 'id',
+        field_order => [qw(id site_id name)],
+        rows => { tenant => 'site_id' },
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            site_id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+        },
+    },
+})->with_tenant_field('site_id');
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
 sub ids { my ($e) = @_; return [map { $_->[0] } @{$e->all($e->query->select('id')->order_by('id'))->{rows}}] }
 sub code { my ($run) = @_; return eval { $run->(); 1 } ? undef : $@->code }

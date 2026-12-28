@@ -40,8 +40,15 @@ sub code_of {
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map { ($_ => {type => $columns{$_}}) } keys %columns,
+        },
+    };
 }
 
 sub contract {
@@ -51,23 +58,42 @@ sub contract {
     my $customer = {%{relation($t{customers}, id => 'integer', tenant_id => 'string', name => 'string')},
         tenant_field => 'tenant_id'};
     return {
-        schema_version => 1, name => 'Orders', domain_version => '1',
-        source => {%{relation($t{orders}, id => 'integer', tenant_id => 'string', code => 'string', total => 'integer',
-            customer_id => 'integer')}, tenant_field => 'tenant_id', associations => {
-                lines => {queryable => 'line', owner_key => 'id', related_key => 'order_id', cardinality => 'many'},
-                customer => {queryable => 'customer', owner_key => 'customer_id', related_key => 'id'},
-            }},
-        schemas => {line => $line, customer => $customer},
-        joins => {},
+        schema_version => 3,
+        name => 'Orders',
+        domain_version => '1',
+        source => {
+            %{relation($t{orders}, id => 'integer', tenant_id => 'string', code => 'string', total => 'integer',
+            customer_id => 'integer')},
+            rows => { tenant => 'tenant_id' },
+            associations => {
+                lines => {
+                    to => 'line',
+                    on => { id => 'order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+                customer => {
+                    to => 'customer',
+                    on => { customer_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
+        },
+        schemas => {
+            line => $line,
+            customer => $customer,
+        },
         writes => {
-            operations => {insert => {enabled => 1}, update => {enabled => 1, bulk => 1, expected_cardinality => 'many'},
-                delete => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-            fields => {map { ($_ => {insertable => 1, updatable => 1}) } qw(id tenant_id code total customer_id)},
-            relationships => {lines => {writable => 1, ownership => 'owned', cardinality => 'many', parent_key => 'id', child_key => 'order_id',
-                allowed_ops => [qw(insert update delete)],
-                domain => {schema_version => 1, name => 'Lines', source => $line, schemas => {}, joins => {},
-                    writes => {operations => {map { ($_ => {enabled => 1}) } qw(insert update delete)},
-                        fields => {id => {insertable => 1}, tenant_id => {insertable => 1}, qty => {insertable => 1, updatable => 1}}}}}},
+            insert => {},
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+            delete => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
         },
     };
 }
@@ -195,15 +221,32 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
             my @spellings = ('7', '07', '7 ', ' 7');
             $dbh->do('INSERT INTO selecto_tc_mix_customers VALUES (?, ?, ?)', undef, $_ + 1, $spellings[$_], "c$_") for 0 .. $#spellings;
             my $domain = Selecto::Domain->parse({
-                schema_version => 1, name => 'MixedOrders', domain_version => '1',
-                source => {%{relation('selecto_tc_mix_orders', id => 'integer', tenant_id => 'integer', code => 'string',
-                    customer_id => 'integer')}, tenant_field => 'tenant_id', associations => {
-                        customer => {queryable => 'customer', owner_key => 'customer_id', related_key => 'id'}}},
-                schemas => {customer => {%{relation('selecto_tc_mix_customers', id => 'integer', tenant_id => 'string',
-                    name => 'string')}, tenant_field => 'tenant_id'}},
-                joins => {},
-                writes => {operations => {insert => {enabled => 1}},
-                    fields => {map { ($_ => {insertable => 1}) } qw(id tenant_id code customer_id)}},
+                schema_version => 3,
+                name => 'MixedOrders',
+                domain_version => '1',
+                source => {
+                    %{relation('selecto_tc_mix_orders', id => 'integer', tenant_id => 'integer', code => 'string',
+                    customer_id => 'integer')},
+                    rows => { tenant => 'tenant_id' },
+                    associations => {
+                        customer => {
+                            to => 'customer',
+                            on => { customer_id => 'id' },
+                            join => 'left',
+                            cardinality => 'one',
+                        },
+                    },
+                },
+                schemas => {
+                    customer => {
+                        %{relation('selecto_tc_mix_customers', id => 'integer', tenant_id => 'string',
+                    name => 'string')},
+                        rows => { tenant => 'tenant_id' },
+                    },
+                },
+                writes => {
+                    insert => {},
+                },
             });
             my $id = 100;
             for my $case (['the number 7', 7], ['the text 7', '7']) {
@@ -233,11 +276,17 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
                 $dbh->do(q{INSERT INTO selecto_tc_host VALUES (1, 't1', 'a'), (2, 'T1', 'a'), (3, 't1 ', 'a'), (4, 't2', 'a')});
             };
             my $changed = sub { [map { $_->[0] } @{$dbh->selectall_arrayref(q{SELECT id FROM selecto_tc_host WHERE name = 'x' ORDER BY id})}] };
-            my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Host',
+            my $domain = Selecto::Domain->parse({
+                schema_version => 3,
+                name => 'Host',
                 source => relation('selecto_tc_host', id => 'integer', org_key => 'string', name => 'string'),
-                schemas => {}, joins => {},
-                writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-                    fields => {name => {updatable => 1}}}});
+                writes => {
+                    update => {
+                        bulk => JSON::PP::true,
+                        expected_cardinality => 'many',
+                    },
+                },
+            });
             my $adapter = Selecto->adapter($backend => (dbh => $dbh));
             my $update = sub { Selecto::Write::Command->new(operation => 'update', relation => 'selecto_tc_host',
                 assignments => {name => 'x'}, predicate => $x->in('id', [1, 2, 3, 4]), @_) };

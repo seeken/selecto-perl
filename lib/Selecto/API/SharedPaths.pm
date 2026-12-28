@@ -75,7 +75,7 @@ sub _link {
     my @relations = ref($contract) eq 'HASH' ? ( $contract->{source}, values %{ $contract->{schemas} // {} } ) : ();
     my @known     = grep { ref($_) eq 'HASH' && Selecto::Identifier::same_table( $_->{source_table}, $table ) } @relations;
     return 'unknown' unless @known;
-    return ( grep { defined $_->{tenant_field} } @known ) ? 'tenant' : 'shared';
+    return ( grep { defined( $_->{tenant_field} ) && !ref( $_->{tenant_field} ) } @known ) ? 'tenant' : 'shared';
 }
 
 # The fields that a computed column reads, and one unnamed field of each relation.

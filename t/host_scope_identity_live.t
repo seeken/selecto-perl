@@ -49,8 +49,17 @@ sub code_of {
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map {
+                ($_ => ref($columns{$_}) eq 'HASH' ? $columns{$_} : {type => $columns{$_}})
+            } keys %columns,
+        },
+    };
 }
 
 for my $backend (@backends) {
@@ -66,11 +75,18 @@ for my $backend (@backends) {
             $dbh->do(q{INSERT INTO selecto_hs_times VALUES (1, '2024-01-01 10:00:00', '2024-01-01', 'a'),
                 (2, '2024-01-01 10:00:00', '2024-01-01', 'a'), (3, '2024-01-01 10:00:00.5', '2024-01-02', 'a')});
         };
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Times',
-            source => relation('selecto_hs_times', id => 'integer', at => 'naive_datetime', day => 'date', name => 'string'),
-            schemas => {}, joins => {},
-            writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-                fields => {name => {updatable => 1}}}});
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Times',
+            source => relation('selecto_hs_times', id => 'integer', at => 'naive_datetime', day => 'date',
+                name => {type => 'string', write => ['update']}),
+            writes => {
+                update => {
+                    bulk => JSON::PP::true,
+                    expected_cardinality => 'many',
+                },
+            },
+        });
         my $adapter = Selecto->adapter($name => (dbh => $dbh));
         my $changed = sub { [map { $_->[0] } @{$dbh->selectall_arrayref(q{SELECT id FROM selecto_hs_times WHERE name = 'x' ORDER BY id})}] };
         for my $case (
@@ -122,16 +138,29 @@ for my $backend (@backends) {
             $dbh->do('CREATE TABLE selecto_hs_children (id INT PRIMARY KEY, root_id INT, note VARCHAR(20))');
             $dbh->do(q{INSERT INTO selecto_hs_roots VALUES (1, 't1', 'own'), (2, 'T1', 'upper'), (3, 't1 ', 'padded')});
         };
-        my $child = {schema_version => 1, name => 'Children',
-            source => relation('selecto_hs_children', id => 'integer', root_id => 'integer', note => 'string'),
-            schemas => {}, joins => {},
-            writes => {operations => {insert => {enabled => 1}}, fields => {id => {insertable => 1}, note => {insertable => 1}}}};
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Roots',
-            source => relation('selecto_hs_roots', id => 'integer', org_key => 'string', name => 'string'),
-            schemas => {}, joins => {},
-            writes => {operations => {update => {enabled => 1}}, fields => {name => {updatable => 1}},
-                relationships => {children => {writable => 1, parent_key => 'id', child_key => 'root_id',
-                    allowed_ops => ['insert'], domain => $child}}}});
+        my $roots_source = relation('selecto_hs_roots', id => 'integer', org_key => 'string',
+            name => {type => 'string', write => ['update']});
+        $roots_source->{associations} = {
+            children => {
+                to => relation('selecto_hs_children',
+                    id => {type => 'integer', write => ['insert']},
+                    root_id => 'integer',
+                    note => {type => 'string', write => ['insert']}),
+                on => {id => 'root_id'},
+                join => 'left',
+                cardinality => 'many',
+                owned => JSON::PP::true,
+                write => ['insert'],
+            },
+        };
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Roots',
+            source => $roots_source,
+            writes => {
+                update => {},
+            },
+        });
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain);
         my $limited = Selecto::Engine->new(adapter => $engine->adapter, domain => $domain->with_required_predicate($x->eq('org_key', 't1')));
         my $anchor = sub {
@@ -172,12 +201,17 @@ for my $backend (@backends) {
 
         # A data-rule candidate read applies the command's scope as host identity.
         $reset->();
-        my $ruled = Selecto::Domain->new(name => 'Rules', table => 'selecto_hs_roots',
-            fields => {id => 'integer', org_key => 'string', name => 'string'},
-            rules => {schema => 'selecto.data_rules.v1',
+        my $ruled = Selecto::Domain->new(
+    name => 'Rules',
+    rows => 'shared',
+    table => 'selecto_hs_roots',
+    fields => {id => 'integer', org_key => 'string', name => {type => 'string', write => ['update']}},
+    writes => {update => {}},
+    rules => {schema => 'selecto.data_rules.v1',
                 definitions => {name => {version => 1, test => {op => 'presence.required'}}}, normalizers => {},
                 bindings => {stored => {subject => {scope => 'candidate', path => ['name']},
-                    rule => {id => 'name', version => 1}, operations => ['update']}}});
+                    rule => {id => 'name', version => 1}, operations => ['update']}}},
+);
         my $rule_engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $ruled);
         for my $id (2, 3) {
             my $command = Selecto::Write::Command->new(operation => 'update', relation => 'selecto_hs_roots',
@@ -190,11 +224,19 @@ for my $backend (@backends) {
         $dbh->do('DROP TABLE IF EXISTS selecto_hs_roots');
     };
 
-    # Custom type names that merely contain 'char' or 'text' are not text:
-    # a TIMESTAMP(3) declared context_ts and a DECIMAL declared charge_amount
-    # compare as PostgreSQL does (the server decides), while the listed text
-    # synonyms stay exact.
-    subtest "$name custom names containing char or text are decided by the server" => sub {
+    # Domain v3 enforces canonical column type spellings (rejecting custom or
+    # SQL-synonym type names); canonical non-text types (naive_datetime, decimal)
+    # compare as PostgreSQL does, while string stays exact.
+    subtest "$name canonical v3 column types compare as PostgreSQL and non-canonical types are refused" => sub {
+        for my $bad_type ('context_ts', 'charge_amount', 'char varying', 'national varchar') {
+            is(code_of(sub {
+                Selecto::Domain->parse({
+                    schema_version => 3,
+                    name => 'BadCt',
+                    source => relation('selecto_hs_ct', id => 'integer', col => $bad_type),
+                });
+            }), 'invalid_domain', "Domain v3 refuses non-canonical type '$bad_type'");
+        }
         my $stamp = $my ? 'TIMESTAMP(3) NULL' : 'TIMESTAMP(3)';
         my $reset = sub {
             $dbh->do('DROP TABLE IF EXISTS selecto_hs_ct');
@@ -202,22 +244,28 @@ for my $backend (@backends) {
             $dbh->do(q{INSERT INTO selecto_hs_ct VALUES (1, '2024-01-01 10:00:00', 1.00, 't1', 't1', 'a'),
                 (2, '2024-01-01 10:00:00', 1.00, 'T1', 'T1', 'a'), (3, '2024-01-01 10:00:00.5', 2.50, 't1 ', 't1 ', 'a')});
         };
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Ct',
-            source => relation('selecto_hs_ct', id => 'integer', at => 'context_ts', amt => 'charge_amount',
-                label => 'char varying', code => 'national varchar', name => 'string'),
-            schemas => {}, joins => {},
-            writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-                fields => {name => {updatable => 1}}}});
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Ct',
+            source => relation('selecto_hs_ct', id => 'integer', at => 'naive_datetime', amt => 'decimal',
+                label => 'string', code => 'string', name => {type => 'string', write => ['update']}),
+            writes => {
+                update => {
+                    bulk => JSON::PP::true,
+                    expected_cardinality => 'many',
+                },
+            },
+        });
         my $adapter = Selecto->adapter($name => (dbh => $dbh));
         for my $case (
-            ['context_ts <>', $x->ne('at', '2024-01-01 10:00:00'), [3]],
-            ['context_ts NOT IN', $x->not($x->in('at', ['2024-01-01 10:00:00'])), [3]],
-            ['context_ts =', $x->eq('at', '2024-01-01 10:00:00'), [1, 2]],
-            ['charge_amount <>', $x->ne('amt', '1'), [3]],
-            ['charge_amount NOT IN', $x->not($x->in('amt', ['1'])), [3]],
-            ['charge_amount =', $x->eq('amt', '1'), [1, 2]],
-            ['char varying =', $x->eq('label', 't1'), [1]],
-            ['national varchar =', $x->eq('code', 't1'), [1]],
+            ['naive_datetime <>', $x->ne('at', '2024-01-01 10:00:00'), [3]],
+            ['naive_datetime NOT IN', $x->not($x->in('at', ['2024-01-01 10:00:00'])), [3]],
+            ['naive_datetime =', $x->eq('at', '2024-01-01 10:00:00'), [1, 2]],
+            ['decimal <>', $x->ne('amt', '1'), [3]],
+            ['decimal NOT IN', $x->not($x->in('amt', ['1'])), [3]],
+            ['decimal =', $x->eq('amt', '1'), [1, 2]],
+            ['string label =', $x->eq('label', 't1'), [1]],
+            ['string code =', $x->eq('code', 't1'), [1]],
         ) {
             my ($label, $predicate, $expected) = @$case;
             $reset->();
@@ -234,21 +282,40 @@ for my $backend (@backends) {
         $dbh->do('DROP TABLE IF EXISTS selecto_hs_ct');
     };
 
-    # Declared type names: only known non-text types compare plainly. A uuid
-    # (stored as text), a custom name and parameterised or synonym text names
-    # compare exactly, as PostgreSQL does.
-    subtest "$name declared tenant type names compare exactly unless known non-text" => sub {
+    # Declared tenant type names: canonical v3 uuid and string types compare
+    # exactly, as PostgreSQL does; non-canonical custom/SQL spellings are refused.
+    subtest "$name declared tenant type names compare exactly" => sub {
+        for my $bad_type ('tenant_code', 'varchar(255)', 'char(16)', 'character varying', 'VARCHAR(40)') {
+            is(code_of(sub {
+                my $bad_source = {
+                    %{relation('selecto_hs_keys', id => 'integer', tk => $bad_type, name => 'string')},
+                    rows => {tenant => 'tk'},
+                };
+                Selecto::Domain->parse({schema_version => 3, name => 'BadKeys', source => $bad_source});
+            }), 'invalid_domain', "Domain v3 refuses non-canonical tenant type '$bad_type'");
+        }
         my $key = 'aaaaaaaa-0000-0000-0000-000000000001';
-        for my $type ('uuid', 'tenant_code', 'varchar(255)', 'char(16)', 'character varying', 'VARCHAR(40)') {
+        for my $type ('uuid', 'string') {
             $dbh->do('DROP TABLE IF EXISTS selecto_hs_keys');
             $dbh->do('CREATE TABLE selecto_hs_keys (id INT PRIMARY KEY, tk VARCHAR(40) NOT NULL, pin CHAR(36) NOT NULL, vpin VARCHAR(40) NOT NULL, name VARCHAR(20))');
             $dbh->do('INSERT INTO selecto_hs_keys VALUES (?, ?, ?, ?, ?)', undef, @$_) for
                 [1, $key, $key, $key, 'a'], [2, uc($key), uc($key), uc($key), 'a'], [3, "$key ", "$key ", "$key ", 'a'];
-            my $source = {%{relation('selecto_hs_keys', id => 'integer', tk => $type, pin => $type, vpin => $type, name => 'string')},
-                tenant_field => 'tk'};
-            my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Keys', source => $source, schemas => {}, joins => {},
-                writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-                    fields => {name => {updatable => 1}}}});
+            my $source = {
+                %{relation('selecto_hs_keys', id => 'integer', tk => $type, pin => $type, vpin => $type,
+                    name => {type => 'string', write => ['update']})},
+                rows => {tenant => 'tk'},
+            };
+            my $domain = Selecto::Domain->parse({
+                schema_version => 3,
+                name => 'Keys',
+                source => $source,
+                writes => {
+                    update => {
+                        bulk => JSON::PP::true,
+                        expected_cardinality => 'many',
+                    },
+                },
+            });
             my $adapter = Selecto->adapter($name => (dbh => $dbh));
             my $engine = Selecto::Engine->new(adapter => $adapter, domain => $domain, scope => {tenant => $key});
             is_deeply([map { $_->[0] } @{$engine->all($engine->query->select('id')->order_by('id'))->{rows}}], [1],
@@ -281,11 +348,24 @@ for my $backend (@backends) {
         $dbh->do('CREATE TABLE selecto_hs_pair_lines (id INT PRIMARY KEY, order_id INT, tenant_id VARCHAR(8) NOT NULL)');
         $dbh->do('INSERT INTO selecto_hs_pair_orders VALUES (1, 7)');
         $dbh->do(q{INSERT INTO selecto_hs_pair_lines VALUES (10, 1, '7'), (11, 1, '07'), (12, 1, ' 7'), (13, 1, '7.0')});
-        my $source = {%{relation('selecto_hs_pair_orders', id => 'integer', tenant_id => 'integer')}, tenant_field => 'tenant_id',
-            associations => {lines => {queryable => 'line', owner_key => 'id', related_key => 'order_id', cardinality => 'many'}}};
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'PairOrders', source => $source, joins => {},
-            schemas => {line => {%{relation('selecto_hs_pair_lines', id => 'integer', order_id => 'integer', tenant_id => 'tenant_code')},
-                tenant_field => 'tenant_id'}}});
+        my $source = {
+            %{relation('selecto_hs_pair_orders', id => 'integer', tenant_id => 'integer')},
+            rows => {tenant => 'tenant_id'},
+            associations => {
+                lines => {to => 'line', on => {id => 'order_id'}, join => 'left', cardinality => 'many'},
+            },
+        };
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'PairOrders',
+            source => $source,
+            schemas => {
+                line => {
+                    %{relation('selecto_hs_pair_lines', id => 'integer', order_id => 'integer', tenant_id => 'string')},
+                    rows => { tenant => 'tenant_id' },
+                },
+            },
+        });
         my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain, scope => {tenant => 7});
         is_deeply($engine->all($engine->query->select('id', 'lines.id')->order_by('lines.id'))->{rows}, [[1, 10]],
             'tenant 7 joins only the line stored as exactly 7');

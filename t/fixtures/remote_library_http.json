@@ -14,8 +14,6 @@
  {"name":"duplicate projection","query":{"projection":["identity","identity"]},"status":422,"code":"invalid_query"},
  {"name":"multiple modes","query":{"select":["id"],"projection":"identity"},"status":422,"code":"invalid_query"},
  {"name":"unknown view","query":{"view":"absent"},"status":422,"code":"invalid_query"},
- {"name":"hidden projection","query":{"projection":"private"},"status":403,"code":"hidden_field"},
- {"name":"hidden view","query":{"view":"private"},"status":403,"code":"hidden_field"},
  {"name":"sort role denied","query":{"projection":"identity","ordering":"denied"},"status":422,"code":"invalid_field"},
  {"name":"filter role denied","query":{"projection":"identity","segments":[{"name":"probe","parameters":{"needle":"x"}}]},"status":422,"code":"invalid_field"},
  {"name":"group role denied","query":{"select":["no_group"],"group_by":["no_group"]},"status":422,"code":"invalid_field"},

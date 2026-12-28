@@ -19,19 +19,67 @@ my $WITH_OFFSET = '2026-06-10T12:00:00-06:00';    # 18:00 UTC
 
 sub domain {
     my ($field, $value, %through) = @_;
-    my $events = {source_table => 'pin_events', primary_key => 'id', fields => [qw(id owner_id naive aware)],
-        columns => {id => {type => 'integer'}, owner_id => {type => 'integer'},
-            naive => {type => 'utc_datetime', storage => 'naive_utc'}, aware => {type => 'utc_datetime'}},
-        associations => {}};
-    my %event = (queryable => 'events', owner_key => 'id', related_key => 'owner_id',
-        where => {$field => $value}, %through);
-    return Selecto::Domain->parse({schema_version => 1, name => 'Pins',
-        source => {source_table => 'pin_owners', primary_key => 'id', fields => [qw(id has_event)],
-            columns => {id => {type => 'integer'},
-                has_event => {type => 'boolean', computed => {kind => 'association_exists', association => 'events'}}},
-            associations => {event => {%event}, events => {%event, cardinality => 'many'}}},
-        schemas => {events => $events},
-        joins => {event => {type => 'left'}, events => {type => 'left'}}});
+    my $events = {
+        source_table => 'pin_events',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id owner_id naive aware)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            owner_id => {
+                type => 'integer',
+            },
+            naive => {
+                type => 'utc_datetime',
+                storage => 'naive_utc',
+            },
+            aware => {
+                type => 'utc_datetime',
+            },
+        },
+    };
+    my %event = (
+        to    => 'events',
+        on    => { id => 'owner_id' },
+        where => [ [ 'eq', $field, $value ] ],
+        %through,
+    );
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Pins',
+        source => {
+            source_table => 'pin_owners',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id has_event)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                has_event => {
+                    type => 'boolean',
+                    computed => { kind => 'predicate', expression => [ 'exists', 'events' ] },
+                },
+            },
+            associations => {
+                event => {
+                    %event,
+                    join => 'left',
+                    cardinality => 'one',
+                },
+                events => {
+                    %event,
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
+        },
+        schemas => {
+            events => $events,
+        },
+    });
 }
 
 sub answers {
@@ -70,8 +118,10 @@ subtest 'SQLite' => sub {
     $dbh->do(qq{INSERT INTO pin_events VALUES ($event_of{$_}, 1, '2026-06-10 $_:00:00', '2026-06-10T$_:00:00Z')}) for 12, 18;
     my $adapter = Selecto::SQLite->new(dbh => $dbh);
     check('offset', $adapter, 18, $_, $WITH_OFFSET) for qw(naive aware);
-    check('as stored', $adapter, 12, 'naive', '2026-06-10 12:00:00');
+    check('Z as stored (naive_utc)', $adapter, 12, 'naive', '2026-06-10T12:00:00Z');
     check('Z as stored', $adapter, 12, 'aware', '2026-06-10T12:00:00Z');
+    ok(!eval { domain('naive', '2026-06-10 12:00:00'); 1 },
+        'Domain v3 refuses bare wall-clock timestamp on utc_datetime column');
     my $found = Selecto::Engine->new(domain => domain('naive', $WITH_OFFSET), adapter => $adapter)
         ->execute(Selecto::Query->new->select($E->field('event.id')));
     is_deeply $found->{rows}, [[2]], 'compiled again';
@@ -91,9 +141,9 @@ subtest 'PostgreSQL' => sub {
         $dbh->do("SET TIME ZONE '$zone'");
         my $adapter = Selecto::PostgreSQL->new(dbh => $dbh);
         check("offset, session $zone", $adapter, 18, $_, $WITH_OFFSET) for qw(naive aware);
-        check("no offset, session $zone", $adapter, 12, 'naive', '2026-06-10 12:00:00');
+        check("Z, session $zone", $adapter, 12, 'naive', '2026-06-10T12:00:00Z');
     }
-    check('no offset, session time', Selecto::PostgreSQL->new(dbh => $dbh), 18, 'aware', '2026-06-10 12:00:00');
+    check('Z, session time', Selecto::PostgreSQL->new(dbh => $dbh), 12, 'aware', '2026-06-10T12:00:00Z');
 };
 
 subtest 'DuckDB' => sub {

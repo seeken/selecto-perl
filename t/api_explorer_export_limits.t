@@ -13,8 +13,14 @@ my $json = JSON::PP->new->utf8->canonical;
 my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError=>1, PrintError=>0});
 $db->do('CREATE TABLE export_rows (id INTEGER PRIMARY KEY, x TEXT, y TEXT)');
 $db->do('INSERT INTO export_rows VALUES (?,?,?)', undef, $_, "x$_", "y$_") for 1..24;
-my $domain = Selecto::Domain->new(name=>'Export rows', table=>'export_rows', primary_key=>'id',
-    fields=>{id=>'integer', x=>'string', y=>'string'});
+my $domain = Selecto::Domain->new(
+    name => 'Export_rows',
+    label => 'Export rows',
+    table => 'export_rows',
+    rows => 'shared',
+    primary_key => 'id',
+    fields => {id=>'integer', x=>'string', y=>'string'},
+);
 my $engine = Selecto::Engine->new(domain=>$domain, adapter=>Selecto->adapter(sqlite=>dbh=>$db));
 sub explorer {
     Selecto::API::Explorer->new(base_path=>'/bounded', id=>'bounded', publication=>'test',

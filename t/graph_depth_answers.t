@@ -24,26 +24,54 @@ my $E = 'Selecto::Expression';
 my @LEVELS = qw(boards cards pins tags);
 
 # %$has: the depth (1 to 3) of a rule, a revision or a count.
+sub level_table {
+    my ( $depth, $has ) = @_;
+    my %columns = (
+        id    => { type => 'integer', write => ['insert'] },
+        label => { type => 'string',  write => [ 'insert', 'update' ] },
+        ( $depth ? ( parent_id => { type => 'integer' } ) : ( tenant_id => { type => 'integer' } ) ),
+    );
+    my %table = (
+        source_table => "gd_$LEVELS[$depth]",
+        primary_key  => 'id',
+        rows         => $depth ? 'owned' : { tenant => 'tenant_id' },
+        field_order  => [ sort keys %columns ],
+        columns      => \%columns,
+        ( ( $has->{revision} // -1 ) == $depth ? ( row_revision => { columns => ['label'] } ) : () ),
+    );
+    $table{rules} = {
+        schema      => 'selecto.data_rules.v1',
+        normalizers => {},
+        definitions => { short => { version => 1, test => { op => 'text.length', unit => 'unicode_scalar', max => 6 } } },
+        bindings    => { short => { subject => { scope => 'candidate', path => ['label'] }, rule => { id => 'short', version => 1 }, operations => [qw(insert update delete)] } },
+    } if ( $has->{rule} // -1 ) == $depth;
+    $table{associations} = {
+        $LEVELS[ $depth + 1 ] => {
+            to          => level_table( $depth + 1, $has ),
+            on          => { id => 'parent_id' },
+            join        => 'left',
+            cardinality => 'many',
+            owned       => $T,
+            write       => [qw(insert update delete)],
+            ( ( $has->{count} // -1 ) == $depth + 1 ? ( min_items => 1, max_items => 9 ) : $has->{depth} ? ( max_items => 9 ) : () ),
+        },
+    } if $depth < ( $has->{depth} // 3 );
+    return \%table;
+}
+
 sub level {
     my ( $depth, $has ) = @_;
-    my %columns = ( id => 'integer', label => 'string', $depth ? ( parent_id => 'integer' ) : ( tenant_id => 'integer' ) );
-    my %domain = ( schema_version => 1, name => $LEVELS[$depth], schemas => {}, joins => {},
-        source => { source_table => "gd_$LEVELS[$depth]", primary_key => 'id', fields => [ sort keys %columns ], associations => {},
-            ( $depth ? () : ( tenant_field => 'tenant_id' ) ), columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns } },
-        writes => { operations => { upsert => { enabled => $T, conflict_targets => [ ['id'] ] }, map { ( $_ => { enabled => $T } ) } qw(insert update delete) },
-            ( $depth ? () : ( scope => { tenant => { required => $T, field => 'tenant_id', satisfied_by => ['trusted_context'] } } ) ),
-            fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } grep { $depth || $_ ne 'tenant_id' } keys %columns },
-            ( ( $has->{revision} // -1 ) == $depth ? ( row_revision => { columns => ['label'] } ) : () ) } );
-    $domain{rules} = { schema => 'selecto.data_rules.v1', normalizers => {}, definitions => { short => { version => 1, test => { op => 'text.length', unit => 'unicode_scalar', max => 6 } } },
-        bindings => { short => { subject => { scope => 'candidate', path => ['label'] }, rule => { id => 'short', version => 1 }, operations => [qw(insert update delete)] } } }
-      if ( $has->{rule} // -1 ) == $depth;
-    $domain{writes}{relationships} = { $LEVELS[ $depth + 1 ] => {
-        writable => $T, ownership => 'composition', cardinality => 'many', table => "gd_$LEVELS[$depth+1]", child_key => 'parent_id', parent_key => 'id',
-        identity_fields => ['id'], allowed_ops => [qw(insert update delete upsert)],
-        ( ( $has->{count} // -1 ) == $depth + 1 ? ( min_items => 1, max_items => 9 ) : $has->{depth} ? ( max_items => 9 ) : () ),
-        domain => level( $depth + 1, $has ) } }
-      if $depth < ( $has->{depth} // 3 );
-    return \%domain;
+    return {
+        schema_version => 3,
+        name           => $LEVELS[$depth],
+        source         => level_table( $depth, $has ),
+        writes         => {
+            insert => { returning => 'all' },
+            update => { returning => 'all' },
+            delete => { returning => 'all' },
+            upsert => { returning => 'all', conflict_targets => [ [ 'tenant_id', 'id' ] ] },
+        },
+    };
 }
 
 sub answer {
@@ -59,7 +87,7 @@ sub node {
     return { id => $LEVELS[$depth], ( $depth ? ( bindings => [ { field => 'parent_id', from => $LEVELS[ $depth - 1 ], key => 'id' } ] ) : () ),
         command => Selecto::Write::Command->new( operation => $operation, relation => "gd_$LEVELS[$depth]", expected_count => 1,
             assignments => $operation eq 'delete' ? {} : { label => 'ours', ( $operation =~ /sert/ ? ( id => $id ) : () ) },
-            ( $operation =~ /sert/ ? () : ( predicate => $E->eq( id => $id ) ) ), metadata => { returning => ['id'],
+            ( $operation =~ /sert/ ? () : ( predicate => $E->eq( id => $id ) ) ), metadata => { ( $depth ? () : ( returning => ['id'] ) ),
                 ( $operation eq 'upsert' ? ( conflict_target => ['id'], upsert_update_fields => ['label'] ) : () ), ( @revision && $operation ne 'insert' ? ( row_revision => $revision[0] ) : () ) } ) };
 }
 

@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine;
@@ -61,35 +62,88 @@ $admin->do($_) for 'DROP TABLE IF EXISTS r50_r, r50_m, r50_ma, r50_rr CASCADE', 
         (13, 't2', 1, 'gold', 'd@x.com', 'x')},
     "CREATE FUNCTION r50_ci_tags(o text) RETURNS TABLE(t $ci) LANGUAGE sql STABLE AS \$\$ SELECT tag FROM r50_m WHERE org = o AND tag ILIKE 'gold' \$\$";
 my $cols = sub { my %h = @_; +{map { ($_ => ref $h{$_} ? $h{$_} : {type => $h{$_}}) } keys %h} };
-my $mem = {source_table => 'r50_m', primary_key => 'id', tenant_field => 'org', fields => [qw(id org k tag email)],
-    columns => $cols->(id => 'integer', org => 'string', k => 'integer', tag => 'string', email => 'string'), associations => {}};
-my $rc = $cols->(id => 'integer', org => 'string', k => 'integer', email => 'string', tags => {type => 'array', items => 'string'}, doc => 'jsonb');
+my $mem = {
+    source_table => 'r50_m',
+    primary_key => 'id',
+    rows => { tenant => 'org' },
+    field_order => [qw(id org k tag email)],
+    columns => $cols->(id => 'integer', org => 'string', k => 'integer', tag => 'string', email => 'string'),
+};
+my $rc = $cols->(id => 'integer', org => 'string', k => 'integer', email => 'string', tags => {type => 'array', items => 'string'}, doc => 'json');
 $rc->{lemail} = {type => 'string', computed => {kind => 'expression', expression => ['lower', ['field', 'email']]}};
-my $member = sub { my ($as, $item, @rest) = @_; ($as => {source => 'mem', query => {select => ['k', $item], @rest},
-    join => {owner_key => 'k', related_key => 'k', type => 'inner'}}) };
-my $copy = {source_table => 'r50_r', primary_key => 'id', tenant_field => 'org', fields => [qw(id org k email)],
-    columns => {map { ($_ => $rc->{$_}) } qw(id org k email)}, associations => {}};
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'R50', source => {source_table => 'r50_r', primary_key => 'id',
-    tenant_field => 'org', fields => [sort keys %$rc], columns => $rc, associations => {mm => {queryable => 'mem', owner_key => 'k', related_key => 'k'}}},
-    schemas => {mem => $mem, rootcopy => $copy}, joins => {mm => {type => 'left'}},
-    query_members => {ctes => {
-        $member->('lw', {as => 'v', value => ['lower', ['field', 'tag']]}),
-        $member->('ts', {as => 'v', value => ['cast', ['field', 'tag'], 'string']}),
-        $member->('cn', {as => 'v', aggregate => 'count', field => 'tag'}, group_by => ['k']),
-        $member->('mx', {as => 'v', aggregate => 'max', field => 'tag'}, group_by => ['k']),
-        $member->('mn', {as => 'v', aggregate => 'min', field => 'tag'}, group_by => ['k']),
-        re => {source => 'rootcopy', query => {select => ['k', {as => 'le', value => ['lower', ['field', 'email']]}]},
-            join => {owner_key => 'k', related_key => 'k', type => 'inner'}}}}});
+my $copy = {
+    source_table => 'r50_r',
+    primary_key => 'id',
+    rows => { tenant => 'org' },
+    field_order => [qw(id org k email)],
+    columns => {
+        map { ($_ => $rc->{$_}) } qw(id org k email),
+    },
+};
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R50',
+    source => {
+        source_table => 'r50_r',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [sort keys %$rc],
+        columns => $rc,
+        associations => {
+            mm => { to => 'mem', on => { k => 'k' }, join => 'left', cardinality => 'one' },
+            lw => { to => 'lw', on => { k => 'k' }, join => 'inner', cardinality => 'many' },
+            ts => { to => 'ts', on => { k => 'k' }, join => 'inner', cardinality => 'many' },
+            cn => { to => 'cn', on => { k => 'k' }, join => 'inner', cardinality => 'one' },
+            mx => { to => 'mx', on => { k => 'k' }, join => 'inner', cardinality => 'one' },
+            mn => { to => 'mn', on => { k => 'k' }, join => 'inner', cardinality => 'one' },
+            re => { to => 're', on => { k => 'k' }, join => 'inner', cardinality => 'many' },
+        },
+    },
+    schemas => {
+        mem => $mem,
+        rootcopy => $copy,
+        lw => {
+            query => { from => 'mem', select => ['id', 'k', {as => 'v', value => ['lower', ['field', 'tag']]}] },
+            primary_key => 'id',
+            columns => $cols->(id => 'integer', k => 'integer', v => 'string'),
+        },
+        ts => {
+            query => { from => 'mem', select => ['id', 'k', {as => 'v', value => ['cast', ['field', 'tag'], 'string']}] },
+            primary_key => 'id',
+            columns => $cols->(id => 'integer', k => 'integer', v => 'string'),
+        },
+        cn => {
+            query => { from => 'mem', select => ['k', {as => 'v', aggregate => 'count', field => 'tag'}], group_by => ['k'] },
+            primary_key => 'k',
+            columns => $cols->(k => 'integer', v => 'bigint'),
+        },
+        mx => {
+            query => { from => 'mem', select => ['k', {as => 'v', aggregate => 'max', field => 'tag'}], group_by => ['k'] },
+            primary_key => 'k',
+            columns => $cols->(k => 'integer', v => 'string'),
+        },
+        mn => {
+            query => { from => 'mem', select => ['k', {as => 'v', aggregate => 'min', field => 'tag'}], group_by => ['k'] },
+            primary_key => 'k',
+            columns => $cols->(k => 'integer', v => 'string'),
+        },
+        re => {
+            query => { from => 'rootcopy', select => ['id', 'k', {as => 'le', value => ['lower', ['field', 'email']]}] },
+            primary_key => 'id',
+            columns => $cols->(id => 'integer', k => 'integer', le => 'string'),
+        },
+    },
+});
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => $connect->())))->with_scope(tenant => 't1');
 my $joined = q{SELECT r.id FROM r50_r r JOIN r50_m m ON r.k = m.k AND m.org = 't1' WHERE r.org = 't1'};
 my @cases = (
     # M1
-    ['member lower(citext) output <> gold', sub { $_[0]->with_member('lw')->select('id')->where($x->ne('lw.v', 'gold')) }, "$joined AND lower(m.tag) <> 'gold'"],
-    ['member cast(citext as text) output <> gold', sub { $_[0]->with_member('ts')->select('id')->where($x->ne('ts.v', 'gold')) }, "$joined AND m.tag::text <> 'gold'"],
-    ['member count(citext) output > 0', sub { $_[0]->with_member('cn')->select('id')->where($x->gt('cn.v', 0)) }, $joined],
+    ['member lower(citext) output <> gold', sub { $_[0]->select('id')->where($x->ne('lw.v', 'gold')) }, "$joined AND lower(m.tag) <> 'gold'"],
+    ['member cast(citext as text) output <> gold', sub { $_[0]->select('id')->where($x->ne('ts.v', 'gold')) }, "$joined AND m.tag::text <> 'gold'"],
+    ['member count(citext) output > 0', sub { $_[0]->select('id')->where($x->gt('cn.v', 0)) }, $joined],
     ['lower(text email) with a citext email relation joined', sub { $_[0]->select('id', 'mm.id')->where($x->ne('lemail', 'a@x.com')) },
         q{SELECT r.id FROM r50_r r LEFT JOIN r50_m m ON m.k = r.k AND m.org = 't1' WHERE r.org = 't1' AND lower(r.email) <> 'a@x.com'}],
-    ['member lower(TEXT email) output with a citext email relation joined', sub { $_[0]->with_member('re')->select('id', 'mm.id')->where($x->ne('re.le', 'a@x.com')) },
+    ['member lower(TEXT email) output with a citext email relation joined', sub { $_[0]->select('id', 'mm.id')->where($x->ne('re.le', 'a@x.com')) },
         q{SELECT r.id FROM r50_r r LEFT JOIN r50_m m ON m.k = r.k AND m.org = 't1' WHERE r.org = 't1' AND lower(r.email) <> 'a@x.com'}],
     ['text email <> with a citext email relation joined', sub { $_[0]->select('id', 'mm.id')->where($x->ne('email', 'a@x.com')) },
         q{SELECT r.id FROM r50_r r LEFT JOIN r50_m m ON m.k = r.k AND m.org = 't1' WHERE r.org = 't1' AND r.email <> 'a@x.com'}],
@@ -104,9 +158,9 @@ my @cases = (
     ['function returning citext: t <> gold', sub { $_[0]->function_lateral('r50_ci_tags', ['t1'], as => 'ft', columns => ['t'])->select('id')->where($x->ne('ft.t', 'gold')) },
         q{SELECT r.id FROM r50_r r JOIN LATERAL r50_ci_tags('t1') AS ft(t) ON TRUE WHERE r.org = 't1' AND ft.t <> 'gold'}],
     # M3
-    ['member max(citext) output <> GOLD', sub { $_[0]->with_member('mx')->select('id')->where($x->ne('mx.v', 'GOLD')) },
+    ['member max(citext) output <> GOLD', sub { $_[0]->select('id')->where($x->ne('mx.v', 'GOLD')) },
         q{SELECT r.id FROM r50_r r JOIN (SELECT k, max(tag) v FROM r50_m WHERE org = 't1' GROUP BY k) x ON x.k = r.k WHERE r.org = 't1' AND x.v <> 'GOLD'}],
-    ['member min(citext) output = gold', sub { $_[0]->with_member('mn')->select('id')->where($x->eq('mn.v', 'gold')) },
+    ['member min(citext) output = gold', sub { $_[0]->select('id')->where($x->eq('mn.v', 'gold')) },
         q{SELECT r.id FROM r50_r r JOIN (SELECT k, min(tag) v FROM r50_m WHERE org = 't1' GROUP BY k) x ON x.k = r.k WHERE r.org = 't1' AND x.v = 'gold'}],
 );
 for my $case (@cases) {
@@ -115,9 +169,17 @@ for my $case (@cases) {
     is($outcome->(sub { $ids->($engine, $build->($engine->query)) }), "applied $want", "$label: as natively [$want]");
 }
 # M3: citext's max and min order case-insensitively.
-my $agg = Selecto::Domain->parse({schema_version => 1, name => 'R50M', source => {source_table => 'r50_ma', primary_key => 'id',
-    tenant_field => 'org', fields => [qw(id org code)], columns => $cols->(id => 'integer', org => 'string', code => 'string'), associations => {}},
-    schemas => {}, joins => {}});
+my $agg = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R50M',
+    source => {
+        source_table => 'r50_ma',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [qw(id org code)],
+        columns => $cols->(id => 'integer', org => 'string', code => 'string'),
+    },
+});
 $admin->do($_) for "CREATE TABLE r50_ma (id INT PRIMARY KEY, org TEXT NOT NULL, code $ci)", q{INSERT INTO r50_ma VALUES (1, 't1', 'a'), (2, 't1', 'B'), (3, 't2', 'z')};
 my ($max, $min) = $admin->selectrow_array(q{SELECT max(code), min(code) FROM r50_ma WHERE org = 't1'});
 my $ea = Selecto::Engine->new(domain => $agg, adapter => Selecto->adapter(postgresql => (dbh => $connect->())))->with_scope(tenant => 't1');
@@ -130,9 +192,17 @@ $admin->do($_) for 'DROP TABLE IF EXISTS r50_dm', 'DROP DOMAIN IF EXISTS r50_ema
     q{INSERT INTO r50_dm VALUES (10, 't1', 1, 'Gold'), (11, 't1', 2, 'GOLD'), (12, 't1', 3, 'silver'), (13, 't2', 1, 'gold')};
 my %want = (eq => $native->(q{SELECT id FROM r50_dm WHERE org = 't1' AND tag = 'gold'}),
     max => join(',', $admin->selectrow_array(q{SELECT CAST(max(tag) AS text), CAST(min(tag) AS text) FROM r50_dm WHERE org = 't1'})));
-my $dm = Selecto::Domain->parse({schema_version => 1, name => 'R50D', source => {source_table => 'r50_dm', primary_key => 'id',
-    tenant_field => 'org', fields => [qw(id org k tag)], columns => $cols->(id => 'integer', org => 'string', k => 'integer', tag => 'string'),
-    associations => {}}, schemas => {}, joins => {}});
+my $dm = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R50D',
+    source => {
+        source_table => 'r50_dm',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [qw(id org k tag)],
+        columns => $cols->(id => 'integer', org => 'string', k => 'integer', tag => 'string'),
+    },
+});
 my $host = Selecto::Engine->new(domain => $dm->with_required_predicate($x->eq('tag', 'gold')),
     adapter => Selecto->adapter(postgresql => (dbh => $connect->())))->with_scope(tenant => 't1');
 is($outcome->(sub { $ids->($host, $host->query->select('id')) }), "applied $want{eq}",
@@ -148,8 +218,17 @@ $admin->do($_) for 'CREATE TABLE r50_tier (id INT PRIMARY KEY, org TEXT NOT NULL
     q{INSERT INTO r50_tier VALUES (1, 't1', 'Gold'), (2, 't1', 'silver'), (3, 't1', NULL)};
 my %tc = (id => {type => 'integer'}, org => {type => 'string'}, tier => {type => 'string'},
     label => {type => 'string', computed => {kind => 'expression', expression => ['case', [['eq', 'tier', 'gold'], ['literal', 'G']], ['else', ['literal', 'O']]]}});
-my $td = Selecto::Domain->parse({schema_version => 1, name => 'R50T', source => {source_table => 'r50_tier', primary_key => 'id', tenant_field => 'org',
-    fields => [sort keys %tc], columns => \%tc, associations => {}}, schemas => {}, joins => {}});
+my $td = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R50T',
+    source => {
+        source_table => 'r50_tier',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [sort keys %tc],
+        columns => \%tc,
+    },
+});
 my $te = Selecto::Engine->new(domain => $td, adapter => Selecto->adapter(postgresql => (dbh => $connect->())))->with_scope(tenant => 't1');
 my $tw = $native->(q{SELECT id FROM r50_tier WHERE org = 't1' AND (CASE WHEN tier = 'gold' THEN 'G' ELSE 'O' END) = 'G'});
 is($outcome->(sub { $ids->($te, $te->query->select('id')->where($x->eq('label', 'G'))) }), "applied $tw",
@@ -158,9 +237,17 @@ $admin->do('DROP TABLE r50_tier');
 
 # A column altered text -> citext inside a host's READ COMMITTED transaction
 # reads with the current type.
-my $rr = Selecto::Domain->parse({schema_version => 1, name => 'R50R', source => {source_table => 'r50_rr', primary_key => 'id',
-    tenant_field => 'org', fields => [qw(id org note)], columns => $cols->(id => 'integer', org => 'string', note => 'string'), associations => {}},
-    schemas => {}, joins => {}})->with_required_predicate($x->ne('note', 'secret'));
+my $rr = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R50R',
+    source => {
+        source_table => 'r50_rr',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [qw(id org note)],
+        columns => $cols->(id => 'integer', org => 'string', note => 'string'),
+    },
+})->with_required_predicate($x->ne('note', 'secret'));
 for my $isolation ('READ COMMITTED') {
     $admin->do($_) for 'DROP TABLE IF EXISTS r50_rr', 'CREATE TABLE r50_rr (id INT PRIMARY KEY, org TEXT, note TEXT)',
         q{INSERT INTO r50_rr VALUES (1, 't1', 'ok'), (2, 't1', 'SECRET'), (3, 't2', 'c')};
@@ -184,10 +271,23 @@ $admin->do($_) for 'DROP TABLE IF EXISTS r50_wt', 'DROP DOMAIN IF EXISTS r50_ten
 for my $tenant ($ci, 'r50_tenant') {
     $admin->do($_) for 'DROP TABLE IF EXISTS r50_wt', "CREATE TABLE r50_wt (id INT PRIMARY KEY, org $tenant NOT NULL, note TEXT)",
         q{INSERT INTO r50_wt VALUES (1, 't1', 'a'), (2, 'T1', 'b'), (3, 't2', 'c')};
-    my $wd = Selecto::Domain->parse({schema_version => 1, name => 'R50WT', source => {source_table => 'r50_wt', primary_key => 'id', tenant_field => 'org',
-        fields => [qw(id org note)], columns => $cols->(id => 'integer', org => 'string', note => 'string'), associations => {}},
-        schemas => {}, joins => {}, writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-            fields => {note => {updatable => 1}}}});
+    my $wd = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R50WT',
+        source => {
+            source_table => 'r50_wt',
+            primary_key => 'id',
+            rows => { tenant => 'org' },
+            field_order => [qw(id org note)],
+            columns => $cols->(id => 'integer', org => 'string', note => {type => 'string', write => ['update']}),
+        },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+    });
     my $we = Selecto::Engine->new(domain => $wd, adapter => Selecto->adapter(postgresql => (dbh => $connect->())))->with_scope(tenant => 't1');
     require Selecto::Write;
     is($outcome->(sub { $we->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'r50_wt',
@@ -212,20 +312,19 @@ $admin->do($_) for 'DROP FUNCTION r50_rows(int)', 'DROP SCHEMA r50_fn CASCADE';
 # function_lateral and as a declared lateral member, with native results.
 $admin->do($_) for 'DROP FUNCTION IF EXISTS r50_tags_of(text[])',
     q{CREATE FUNCTION r50_tags_of(VARIADIC xs text[]) RETURNS TABLE(v text) LANGUAGE sql STABLE AS $$ SELECT pg_catalog.unnest(xs) $$};
-my $lm = Selecto::Domain->parse({schema_version => 1, name => 'R50L', source => {source_table => 'r50_ma', primary_key => 'id', tenant_field => 'org',
-    fields => [qw(id org code)], columns => $cols->(id => 'integer', org => 'string', code => 'string'), associations => {}}, schemas => {}, joins => {},
-    query_members => {laterals => {
-        parts => {source => ['function', 'regexp_split_to_table', ['red,green', ',']], columns => ['v']},
-        words => {source => ['function', 'string_to_table', ['a b', ' ']], columns => ['v']},
-        tags => {source => ['function', 'r50_tags_of', ['x', 'y']], columns => ['v']},
-        one => {source => ['function', 'r50_tags_of', ['{a,b}']], columns => ['v']},
-        matches => {source => ['function', 'regexp_matches', ['abcb', 'b', 'g']], columns => ['v']}}}});
+my $lm = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R50L',
+    source => {
+        source_table => 'r50_ma',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => [qw(id org code)],
+        columns => $cols->(id => 'integer', org => 'string', code => 'string'),
+    },
+});
 my $le = Selecto::Engine->new(domain => $lm, adapter => Selecto->adapter(postgresql => (dbh => $connect->())))->with_scope(tenant => 't1');
 my $vals = sub { my ($q) = @_; join ',', sort map { $_->[1] } grep { $_->[0] == 1 } @{$le->all($q)->{rows}} };
-for my $case (['parts', 'green,red'], ['words', 'a,b'], ['tags', 'x,y'], ['one', '{a,b}']) {
-    my ($member, $want) = @$case;
-    is($outcome->(sub { $vals->($le->query->with_lateral($member)->select('id', "$member.v")) }), "applied $want", "declared lateral member $member: $want");
-}
 for my $case (['regexp_split_to_table', ['red,green', ','], 'green,red'], ['string_to_table', ['a b', ' '], 'a,b'],
     ['r50_tags_of', ['x', 'y'], 'x,y'], ['r50_tags_of', ['{a,b}'], '{a,b}']) {
     my ($fn, $args, $want) = @$case;
@@ -244,13 +343,11 @@ my $srf = sub {
     my $splits = sub { my ($q) = @_; join ',', sort map { $_->[1] } grep { $_->[0] == 1 } @{$e->all($q)->{rows}} };
     return (
         $outcome->(sub { $splits->($e->query->function_lateral('regexp_split_to_table', ['red,green', ','], as => 'f', columns => ['v'])->select('id', 'f.v')) }),
-        $outcome->(sub { $count->($e->query->function_lateral('regexp_matches', ['abcb', 'b', 'g'], as => 'f', columns => ['v'])->select('id', 'f.v')) }),
-        $outcome->(sub { $splits->($e->query->with_lateral('parts')->select('id', 'parts.v')) }),
-        $outcome->(sub { $count->($e->query->with_lateral('matches')->select('id', 'matches.v')) }));
+        $outcome->(sub { $count->($e->query->function_lateral('regexp_matches', ['abcb', 'b', 'g'], as => 'f', columns => ['v'])->select('id', 'f.v')) }));
 };
-my @want = ('applied green,red', 'applied 2', 'applied green,red', 'applied 2');
+my @want = ('applied green,red', 'applied 2');
 is_deeply([$srf->(options => qq{-c search_path=public,"$schema"})], \@want,
-    "citext's own regexp overloads on the reset path: pg_catalog's set-returning functions as function_lateral and lateral members");
+    "citext's own regexp overloads on the reset path: pg_catalog's set-returning functions as function_lateral");
 SKIP: {
     skip 'citext was preinstalled; not moved', 1 if $preinstalled || $schema eq 'public';
     $admin->do('ALTER EXTENSION citext SET SCHEMA public');

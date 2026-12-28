@@ -207,25 +207,71 @@ $dbh->do('CREATE TEMP TABLE b6_p (id SERIAL PRIMARY KEY, title TEXT)');
 $dbh->do('CREATE TEMP TABLE b6_c (id SERIAL PRIMARY KEY, parent_id INTEGER, flag BOOLEAN)');
 my $temp = Selecto::PostgreSQL->new( temporary_relations => 1, dbh => $dbh );
 
-sub domain {
-    my ( $name, $table, $columns, $writes ) = @_;
-    my %columns = ( id => 'integer', %$columns );
-    return { schema_version => 1, domain_version => '1.0.0', name => $name,
-        source => { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ],
-            columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, associations => {} },
-        schemas => {}, joins => {}, writes => $writes };
-}
-
-my $child = domain( 'C', 'b6_c', { parent_id => 'integer', flag => 'boolean' }, {
-    operations => { insert => { enabled => $T } },
-    fields => { flag => { insertable => $T }, parent_id => { insertable => $T } } } );
-$child->{rules} = { schema => 'selecto.data_rules.v1', normalizers => {},
+my $child_rules = {
+    schema      => 'selecto.data_rules.v1',
+    normalizers => {},
     definitions => { set => { version => 1, test => { op => 'value.eq', value => $T } } },
-    bindings => { set => { subject => { scope => 'candidate', path => ['flag'] }, rule => { id => 'set', version => 1 } } } };
-my $parent = domain( 'P', 'b6_p', { title => 'string' }, {
-    operations => { insert => { enabled => $T } }, fields => { title => { insertable => $T } },
-    relationships => { kids => { writable => $T, cardinality => 'many', ownership => 'owned', allowed_ops => ['insert'],
-        max_items => 9, child_key => 'parent_id', domain => $child } } } );
+    bindings    => { set => { subject => { scope => 'candidate', path => ['flag'] }, rule => { id => 'set', version => 1 } } },
+};
+my $child = {
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name           => 'C',
+    source         => {
+        source_table => 'b6_c',
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [qw(flag id parent_id)],
+        columns      => {
+            id        => { type => 'integer' },
+            parent_id => { type => 'integer', write => ['insert'] },
+            flag      => { type => 'boolean', write => ['insert'] },
+        },
+        rules => $child_rules,
+    },
+    writes => { insert => {} },
+};
+my $parent = {
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name           => 'P',
+    source         => {
+        source_table => 'b6_p',
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [qw(id title)],
+        columns      => {
+            id    => { type => 'integer' },
+            title => { type => 'string', write => ['insert'] },
+        },
+        associations => {
+            kids => {
+                to          => 'kids_tbl',
+                on          => { id => 'parent_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $T,
+                write       => ['insert'],
+                max_items   => 9,
+            },
+        },
+    },
+    schemas => {
+        kids_tbl => {
+            source_table => 'b6_c',
+            rows         => 'shared',
+            primary_key  => 'id',
+            field_order  => [qw(flag id parent_id)],
+            columns      => {
+                id        => { type => 'integer' },
+                parent_id => { type => 'integer' },
+                flag      => { type => 'boolean', write => ['insert'] },
+            },
+            rules => $child_rules,
+        },
+    },
+    writes => { insert => {} },
+};
 my $child_engine  = Selecto::Engine->new( domain => Selecto::Domain->parse($child),  adapter => $temp );
 my $parent_engine = Selecto::Engine->new( domain => Selecto::Domain->parse($parent), adapter => $temp );
 my $handler = Selecto::API::EngineHandler->new;

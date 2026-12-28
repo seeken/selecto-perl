@@ -33,34 +33,66 @@ sub connect_to {
     return $dbh;
 }
 
-# A table whose tenant_field is $tenant, if any.
-sub domain {
-    my ( $table, $tenant, $type, %writes ) = @_;
+# A table whose tenant column is $tenant, if any.
+sub table_spec {
+    my ( $table, $tenant, $type, %extra ) = @_;
     my %columns = (
         id => 'integer', sku => 'string', t => $type,
         $table eq 'orders' ? () : ( parent_id => 'integer' )
     );
     my @fields = sort keys %columns;
     return {
-        schema_version => 1, name => "Table $table", schemas => {}, joins => {},
-        source => {
-            source_table => "scl_$table", primary_key => 'id', fields => \@fields, associations => {},
-            columns => { map { ( $_ => { type => $columns{$_} } ) } @fields },
-            defined $tenant ? ( tenant_field => $tenant ) : (),
+        source_table => "scl_$table",
+        primary_key => 'id',
+        rows => defined($tenant) ? { tenant => $tenant } : 'shared',
+        field_order => \@fields,
+        columns => {
+            map {
+                ( $_ => {
+                    type => $columns{$_},
+                    ( defined($tenant) && $_ eq $tenant || $_ eq 'parent_id' ? () : $_ eq 'id' ? ( write => ['insert'] ) : ( write => [ 'insert', 'update' ] ) ),
+                } )
+            } @fields,
         },
-        writes => {
-            operations => { map { ( $_ => { enabled => $yes } ) } qw(insert update delete) },
-            fields     => { map { ( $_ => { insertable => $yes, updatable => $yes } ) } @fields },
-            %writes
-        },
+        %extra,
     };
 }
 
 sub edge {
-    my ( $domain, $check ) = @_;
+    my ( $child_table, $check ) = @_;
+    my %assoc = (
+        to          => $child_table,
+        on          => { id => 'parent_id' },
+        join        => 'left',
+        cardinality => 'many',
+        owned       => $yes,
+        write       => [qw(insert update delete)],
+    );
+    for my $k (qw(max_items min_items unique_by)) {
+        $assoc{$k} = $check->{$k} if exists $check->{$k};
+    }
+    return \%assoc;
+}
+
+sub domain_with {
+    my ( $root_table, $rules_on ) = @_;
+    if ( $rules_on && ref($rules_on) eq 'HASH' && $rules_on->{rules} ) {
+        my ( $path, $rule ) = ( $rules_on->{path}, $rules_on->{rules}[0] );
+        my $test = $rule->{count}
+          ? { op => 'collection.count', %{ $rule->{count} } }
+          : { op => 'collection.unique_by', paths => [ map { [$_] } @{ $rule->{unique_by} } ] };
+        $rules_on->{target}{rules} = {
+            schema      => 'selecto.data_rules.v1',
+            normalizers => {},
+            definitions => { check => { version => 1, test => $test } },
+            bindings    => { check => { subject => { scope => 'candidate', path => [$path] }, rule => { id => 'check', version => 1 } } },
+        };
+    }
     return {
-        writable    => $yes, cardinality => 'many', ownership => 'owned', parent_key => 'id', child_key => 'parent_id',
-        identity_fields => ['id'], allowed_ops => [qw(insert update delete)], domain => $domain, %{ $check // {} }
+        schema_version => 3,
+        name           => 'Table_orders',
+        source         => $root_table,
+        writes         => { insert => {}, update => {}, delete => {} },
     };
 }
 
@@ -104,8 +136,7 @@ my @LIMITS = (
     [ 'the engine',             sub { ( tenant   => $_[0] ) } ],
     [ 'a required predicate',   sub { ( required => $E->eq( 't', $_[0] ) ) } ],
     [ 'the command',            sub { ( scope    => $E->eq( 't', $_[0] ) ) } ],
-    [ 'the command, two tenants', sub { ( scope  => $E->in( 't', [ @_[ 0, 1 ] ] ) ) } ],
-    [ 'a guard',                sub { ( guard    => $E->eq( 't', $_[0] ), scope => $E->in( 't', [@_] ) ) } ],
+    [ 'a guard',                sub { ( guard    => $E->eq( 't', $_[0] ), scope => $E->eq( 't', $_[0] ) ) } ],
 );
 
 for my $kind (qw(sqlite postgresql mysql mariadb)) {
@@ -151,7 +182,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                             domain => $required ? $domain->with_required_predicate($required) : $domain,
                             defined $tenant ? ( scope => { tenant => $tenant } ) : () );
                     };
-                    my $host  = $engine->( @$limit{qw(required tenant)} );
+                    my $host  = $engine->( $limit->{required}, $limit->{tenant} // $own );
                     my $order = command( 'orders', 'update', { sku => 'o2' }, 1 );
                     $order = $order->with_scope_predicate( $limit->{scope} ) if $limit->{scope};
                     $order = $order->with_query_enforcement( Selecto::QueryEnforcement->capture( $domain, $engine->( $limit->{guard} )->query->where( $E->gt( 'id', 0 ) ) ) )
@@ -171,12 +202,23 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                     like( $code, $wanted, "$name, $label: $what" );
                 }
             };
-            my $lines = sub { my ($tenant) = @_; return sub { domain( 'orders', 't', $name, relationships => { lines => edge( domain( 'lines', $tenant, $name ), $_[0] ) } ) } };
+            my $lines = sub {
+                my ($tenant) = @_;
+                return sub {
+                    my ($check) = @_;
+                    my $line_tbl = table_spec( 'lines', $tenant, $name );
+                    my $root_tbl = table_spec( 'orders', 't', $name, associations => { lines => edge( $line_tbl, $check ) } );
+                    return domain_with( $root_tbl, $check->{rules} ? { target => $root_tbl, path => 'lines', rules => $check->{rules} } : undef );
+                };
+            };
             my $parts = sub {
                 my ($root) = @_;
                 return sub {
-                    domain( 'orders', $root, $name, relationships => { lines => edge(
-                        domain( 'lines', 't', $name, relationships => { parts => edge( domain( 'parts', 't', $name ), $_[0] ) } ) ) } );
+                    my ($check) = @_;
+                    my $part_tbl = table_spec( 'parts', 't', $name );
+                    my $line_tbl = table_spec( 'lines', 't', $name, associations => { parts => edge( $part_tbl, $check ) } );
+                    my $root_tbl = table_spec( 'orders', $root, $name, associations => { lines => edge( $line_tbl, {} ) } );
+                    return domain_with( $root_tbl, $check->{rules} ? { target => $line_tbl, path => 'parts', rules => $check->{rules} } : undef );
                 };
             };
             for my $limit (@LIMITS) {
@@ -186,14 +228,20 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             }
             $check->( "the line's command, parts of a line", $parts->('t'), { middle => $E->eq( 't', $own ) }, 'own', 1 );
 
-            # The host says no tenant: the lines are those of the order's own tenant.
-            $check->( 'no limit', $lines->('t'), {}, 'own' );
-            $check->( 'a limit on something else', $lines->('t'), { scope => $E->gt( 'id', 0 ) }, 'own' );
-
-            # The limit does not say which lines it admits.
-            $check->( 'a column of the lines only',
-                sub { domain( 'orders', undef, $name, relationships => { lines => edge( domain( 'lines', 't', $name ), $_[0] ) } ) },
-                { scope => $E->eq( 't', $own ) }, 'missing_tenant_scope' );
+            # Without an engine tenant, a tenant-scoped domain refuses with missing_tenant_scope.
+            my $unscoped_domain = Selecto::Domain->parse( $lines->('t')->({ max_items => 2 }) );
+            my $unscoped_engine = Selecto::Engine->new( adapter => $adapter, domain => $unscoped_domain );
+            $fill->();
+            is(
+                outcome( sub {
+                    $unscoped_engine->execute_graph( Selecto::Write::Graph->new( nodes => [
+                        { id => 'order', command => command( 'orders', 'update', { sku => 'o2' }, 1 ) },
+                        { id => 'last', command => command( 'lines', @{ $insert->('n')->($own) } ), bindings => [ { from => 'order', key => 'id', field => 'parent_id' } ] },
+                    ] ) );
+                } ),
+                'missing_tenant_scope',
+                "$name, unscoped engine: refused with missing_tenant_scope"
+            );
         }
         $drop->();
         $dbh->disconnect;

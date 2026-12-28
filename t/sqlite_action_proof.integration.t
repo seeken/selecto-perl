@@ -10,12 +10,38 @@ use Selecto::Action;
 use Selecto::Action::Plan;
 BEGIN { eval {require DBI; require DBD::SQLite; 1} or plan skip_all => 'DBD::SQLite required' }
 sub document {
-    return {name=>'Accepted action proof',source=>{source_table=>'items',primary_key=>'id',fields=>[qw(id reference)],
-        columns=>{id=>{type=>'integer'},reference=>{type=>'string'}}},schemas=>{},writes=>{operations=>{insert=>{enabled=>1}},
-        fields=>{reference=>{insertable=>1}}},actions=>{create=>{type=>'detail_action',inputs=>{reference=>{type=>'string'}},
-        execution=>{kind=>'updato',operation=>'insert',set=>{reference=>['input','reference']}}}},rules=>{schema=>'selecto.data_rules.v1',
+    return {
+        schema_version => 3,
+        name => 'Accepted_action_proof',
+        label => 'Accepted action proof',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id reference)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                reference => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+            },
+            rules => {schema=>'selecto.data_rules.v1',
         definitions=>{null=>{version=>1,test=>{op=>'value.eq',value=>undef}}},normalizers=>{empty=>{version=>1,steps=>[{op=>'text.empty_to_null'}]}},
-        bindings=>{null=>{subject=>{scope=>'action_input',action=>'create',path=>['reference']},rule=>{id=>'null',version=>1},normalizer=>{id=>'empty',version=>1}}}}};
+        bindings=>{null=>{subject=>{scope=>'action_input',action=>'create',path=>['reference']},rule=>{id=>'null',version=>1},normalizer=>{id=>'empty',version=>1}}}},
+        },
+        writes => {
+            insert => {},
+        },
+        actions => {
+            create => {
+                inputs => {reference=>{type=>'string'}},
+                insert => {reference=>['input','reference']},
+            },
+        },
+    };
 }
 sub error { my $work=shift; return eval{$work->();1} ? 'ok' : ref($@) && $@->can('code') ? $@->code : "$@" }
 sub memory {
@@ -57,16 +83,16 @@ subtest 'accepted evidence remains bound to the exact plan and contract' => sub 
     $p=accepted_plan($e);my $grant;is error(sub{$grant=$e->grant_action($p)}),'ok','original plan remains eligible for a grant';
     $p->changes->{reference}='tampered';
     is error(sub{$e->execute_action($p,grant=>$grant)}),'action_grant_mismatch','grant mismatch keeps its public precedence';
-    $p=accepted_plan($e);my $raw=document();$raw->{name}='Different domain';
+    $p=accepted_plan($e);my $raw=document();$raw->{name}='Different_domain';
     my $other=Selecto::Engine->new(domain=>Selecto::Domain->parse($raw),adapter=>$e->adapter);
     is error(sub{$other->execute_action($p)}),'action_plan_mismatch','different domain cannot reuse acceptance';
     is $$n,0,'changed plans prepare no target mutation';
 })};
 subtest 'ACTION_INPUT and stored stages share one protected proof budget' => sub {
-    my $raw=document();$raw->{rules}={schema=>'selecto.data_rules.v1',definitions=>{text=>{version=>1,test=>{op=>'presence.required'}}},normalizers=>{},bindings=>{}};
+    my $raw=document();$raw->{source}{rules}={schema=>'selecto.data_rules.v1',definitions=>{text=>{version=>1,test=>{op=>'presence.required'}}},normalizers=>{},bindings=>{}};
     for my $stage(qw(action_input candidate)) {
-        $raw->{rules}{normalizers}{$stage}={version=>1,steps=>[map{+{op=>'text.trim',profile=>'ascii_v1'}}1..300]};
-        $raw->{rules}{bindings}{$stage}={subject=>{scope=>$stage,path=>['reference'],($stage eq 'action_input'?(action=>'create'):())},
+        $raw->{source}{rules}{normalizers}{$stage}={version=>1,steps=>[map{+{op=>'text.trim',profile=>'ascii_v1'}}1..300]};
+        $raw->{source}{rules}{bindings}{$stage}={subject=>{scope=>$stage,path=>['reference'],($stage eq 'action_input'?(action=>'create'):())},
             rule=>{id=>'text',version=>1},normalizer=>{id=>$stage,version=>1},enforcement=>'advisory',condition=>{op=>'presence.absent'}};
     }
     memory($raw,sub {
@@ -84,11 +110,11 @@ subtest 'ACTION_INPUT and stored stages share one protected proof budget' => sub
 sub budget_document {
     my ($input_steps, $candidate_steps) = @_;
     my $raw = document();
-    $raw->{rules} = {schema=>'selecto.data_rules.v1', definitions=>{text=>{version=>1,test=>{op=>'presence.required'}}}, normalizers=>{}, bindings=>{}};
+    $raw->{source}{rules} = {schema=>'selecto.data_rules.v1', definitions=>{text=>{version=>1,test=>{op=>'presence.required'}}}, normalizers=>{}, bindings=>{}};
     for my $pair (['action_input',$input_steps], ['candidate',$candidate_steps]) {
         my ($stage,$steps) = @$pair;
-        $raw->{rules}{normalizers}{$stage} = {version=>1,steps=>[map {+{op=>'text.trim',profile=>'ascii_v1'}} 1..$steps]};
-        $raw->{rules}{bindings}{$stage} = {subject=>{scope=>$stage,path=>['reference'],($stage eq 'action_input'?(action=>'create'):())},
+        $raw->{source}{rules}{normalizers}{$stage} = {version=>1,steps=>[map {+{op=>'text.trim',profile=>'ascii_v1'}} 1..$steps]};
+        $raw->{source}{rules}{bindings}{$stage} = {subject=>{scope=>$stage,path=>['reference'],($stage eq 'action_input'?(action=>'create'):())},
             rule=>{id=>'text',version=>1},normalizer=>{id=>$stage,version=>1},enforcement=>'advisory',condition=>{op=>'presence.absent'}};
     }
     return $raw;

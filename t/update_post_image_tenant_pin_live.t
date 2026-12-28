@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine;
@@ -45,21 +46,40 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map { ($_ => {type => $columns{$_}}) } keys %columns,
+        },
+    };
 }
 
 sub document {
     my (%o) = @_;
-    return {schema_version => 1, name => 'TenantPin',
-        source => {%{relation('selecto_pin_rows', id => 'integer', org_key => 'string', status => 'string', title => 'string')},
-            ($o{tenant_field} || $o{scope} ? (tenant_field => 'org_key') : ())},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-            fields => {status => {updatable => 1}, title => {updatable => 1}},
-            ($o{scope} || $o{may_leave} ? (scope => {($o{scope} ? (tenant => {field => 'org_key', satisfied_by => ['trusted_context']}) : ()),
-                ($o{may_leave} ? (may_leave => $o{may_leave}) : ())}) : ())},
-        ($o{required} ? (required_filters => $o{required}) : ())};
+    my $tenanted = $o{tenant_field} || $o{scope};
+    my $src = relation('selecto_pin_rows', id => 'integer', org_key => 'string', status => 'string', title => 'string');
+    $src->{rows} = $tenanted ? { tenant => 'org_key' } : 'shared';
+    $src->{columns}{id}{write}     = ['insert'];
+    $src->{columns}{org_key}{write} = ['insert', 'update'] unless $tenanted;
+    $src->{columns}{status}{write} = ['insert', 'update'];
+    $src->{columns}{title}{write}  = ['insert', 'update'];
+    return {
+        schema_version => 3,
+        name => 'TenantPin',
+        source => $src,
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+                returning => ['id'],
+                ($o{may_leave} ? (may_leave => $o{may_leave}) : ()),
+            },
+        },
+        ($o{required} ? (required_filters => $o{required}) : ()),
+    };
 }
 
 for my $backend (@backends) {
@@ -88,15 +108,21 @@ for my $backend (@backends) {
     my $adapter = Selecto->adapter($name => (dbh => $dbh));
     my %pins = (
         'contract required_filters' => sub {
-            Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document(@_, required => [['org_key', 't1']])))
+            my (%o) = @_;
+            Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document(%o, required => [['eq', 'org_key', 't1']])),
+                ($o{tenant_field} ? (scope => {tenant => 't1'}) : ()))
         },
         'write_context required_filters' => sub {
-            Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document(@_)),
-                write_context => {required_filters => [['org_key', 't1']]})
+            my (%o) = @_;
+            Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document(%o)),
+                write_context => {required_filters => [['org_key', 't1']]},
+                ($o{tenant_field} ? (scope => {tenant => 't1'}) : ()))
         },
         'with_required_predicate' => sub {
+            my (%o) = @_;
             Selecto::Engine->new(adapter => $adapter,
-                domain => Selecto::Domain->parse(document(@_))->with_required_predicate($x->eq('org_key', 't1')))
+                domain => Selecto::Domain->parse(document(%o))->with_required_predicate($x->eq('org_key', 't1')),
+                ($o{tenant_field} ? (scope => {tenant => 't1'}) : ()))
         },
     );
     my $run = sub {
@@ -150,7 +176,7 @@ for my $backend (@backends) {
         for my $spelling (sort keys %spellings) {
             for my $path (qw(single batch graph returning)) {
                 $reset->(1);
-                my $engine = Selecto::Engine->new(adapter => $adapter,
+                my $engine = Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'},
                     domain => Selecto::Domain->parse(document(tenant_field => 1))->with_required_predicate($spellings{$spelling}));
                 is($run->($engine, $path, {title => 'evil'}, returning => $path eq 'returning'), 'query_rule_violation',
                     "$name tenant pin spelled as $spelling ($path): a trigger moving the row is refused");
@@ -161,8 +187,9 @@ for my $backend (@backends) {
         for my $filter ($x->not($x->ne('status', 'open')), $x->any($x->eq('status', 'open')), $x->in('status', ['open'])) {
             for my $may_leave (undef, ['status']) {
                 $reset->(0);
-                my $engine = Selecto::Engine->new(adapter => $adapter,
-                    domain => Selecto::Domain->parse(document(tenant_field => 1, may_leave => $may_leave))->with_required_predicate(
+                my $engine = Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'},
+                    domain => Selecto::Domain->parse(document(tenant_field => 1,
+                        ($may_leave ? (required => [['eq', 'status', 'open']], may_leave => $may_leave) : ())))->with_required_predicate(
                         $x->all($x->eq('org_key', 't1'), $filter)));
                 my $label = "$name a " . $filter->kind . ' status filter' . ($may_leave ? ' that may be left' : '');
                 is($run->($engine, 'single', {status => 'closed'}), $may_leave ? 'applied' : 'query_rule_violation', "$label: open -> closed");
@@ -174,8 +201,8 @@ for my $backend (@backends) {
     # A required filter on another column, alone or beside the tenant pin:
     # status 'open' -> 'closed' applies only when the status may be left.
     for my $case (
-        ['a status filter', [['status', 'open']]],
-        ['a status filter beside the tenant pin', [['org_key', 't1'], ['status', 'open']]],
+        ['a status filter', [['eq', 'status', 'open']]],
+        ['a status filter beside the tenant pin', [['eq', 'org_key', 't1'], ['eq', 'status', 'open']]],
     ) {
         for my $may_leave (undef, ['status']) {
             my ($label, $required) = @$case;
@@ -184,7 +211,7 @@ for my $backend (@backends) {
             my $rows = $may_leave ? '1:t1:closed:a 2:t2:open:a' : '1:t1:open:a 2:t2:open:a';
             for my $path (qw(single batch graph)) {
                 $reset->(0);
-                my $engine = Selecto::Engine->new(adapter => $adapter,
+                my $engine = Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'},
                     domain => Selecto::Domain->parse(document(tenant_field => 1, required => $required, may_leave => $may_leave)));
                 is($run->($engine, $path, {status => 'closed'}), $code, "$name $label ($path): open -> closed");
                 is($state->(), $rows, "$name $label ($path): as the answer says");
@@ -201,7 +228,7 @@ for my $backend (@backends) {
     unless ($lite) {
         $reset->(1);
         my $engine = Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'},
-            domain => Selecto::Domain->parse(document(scope => 1, required => [['org_key', 't1']])));
+            domain => Selecto::Domain->parse(document(scope => 1, required => [['eq', 'org_key', 't1']])));
         is($run->($engine, 'single', {title => 'evil'}), 'query_rule_violation',
             "$name writes.scope.tenant + required pin: a trigger moving the row is refused");
         is($state->(), '1:t1:open:a 2:t2:open:a', "$name writes.scope.tenant + required pin: and nothing changed");
@@ -216,15 +243,33 @@ for my $backend (@backends) {
         $dbh->do(q{INSERT INTO selecto_pin_parent VALUES (1, 't1', 'p')});
         $dbh->do('ALTER TABLE selecto_pin_rows ADD COLUMN parent_id INT');
         $dbh->do('UPDATE selecto_pin_rows SET parent_id = 1');
-        my $child = document(tenant_field => 1, required => [['org_key', 't1']]);
-        push @{$child->{source}{fields}}, 'parent_id';
-        $child->{source}{columns}{parent_id} = {type => 'integer'};
-        my $parent = Selecto::Domain->parse({schema_version => 1, name => 'PinParent',
-            source => {%{relation('selecto_pin_parent', id => 'integer', org_key => 'string', title => 'string')}, tenant_field => 'org_key'}, schemas => {}, joins => {},
-            writes => {operations => {update => {enabled => 1}}, fields => {title => {updatable => 1}},
-                relationships => {rows => {writable => 1, ownership => 'owned', table => 'selecto_pin_rows', parent_key => 'id', child_key => 'parent_id',
-                    allowed_ops => ['update'], domain => $child}}}});
-        my $engine = Selecto::Engine->new(adapter => $adapter, domain => $parent);
+        my $child = relation('selecto_pin_rows', id => 'integer', parent_id => 'integer', org_key => 'string', status => 'string', title => 'string');
+        $child->{rows} = { tenant => 'org_key' };
+        $child->{columns}{title}{write} = ['insert', 'update'];
+        my $parent_src = relation('selecto_pin_parent', id => 'integer', org_key => 'string', title => 'string');
+        $parent_src->{rows} = { tenant => 'org_key' };
+        $parent_src->{columns}{title}{write} = ['insert', 'update'];
+        $parent_src->{associations} = {
+            rows => {
+                to => 'pin_rows',
+                on => { id => 'parent_id' },
+                join => 'left',
+                cardinality => 'many',
+                owned => JSON::PP::true,
+                write => ['update'],
+                where => [['eq', 'org_key', 't1']],
+            },
+        };
+        my $parent = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'PinParent',
+            source => $parent_src,
+            schemas => { pin_rows => $child },
+            writes => {
+                update => {},
+            },
+        });
+        my $engine = Selecto::Engine->new(adapter => $adapter, domain => $parent, scope => {tenant => 't1'});
         my $graph = sub {
             my ($title) = @_;
             Selecto::Write::Graph->new(nodes => [

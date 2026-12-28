@@ -38,32 +38,113 @@ sub domain {
         tenant_id => {type => 'integer'}, peer_id => {type => 'integer'},
         day => {type => 'date'}, naive => {type => 'naive_datetime'},
         instant => {type => 'utc_datetime'}, epoch => {type => 'epoch_datetime'},
-        code => {type => 'integer', computed => {kind => 'coalesce_fields', fields => ['peer.id', 'id']}},
+        code => {type => 'integer', computed => {kind => 'expression', expression => ['coalesce', ['field', 'peer.id'], ['field', 'id']]}},
         doc => {type => 'json'},
         in_march => {type => 'boolean', computed => {kind => 'predicate', expression => ['on', 'instant', '2026-03']}},
-        age => {type => 'integer', computed => {kind => 'temporal_delta', from => 'day', to => 'now'}},
+        age => {type => 'integer', computed => {kind => 'temporal_delta', from => 'day', to => 'now', unit => 'day'}},
         hours => {type => 'decimal', computed => {kind => 'temporal_delta', from => 'instant', to => 'now', unit => 'hour'}},
         day_hours => {type => 'decimal', computed => {kind => 'temporal_delta', from => 'day', to => 'now', unit => 'hour'}},
-        local_day => {type => 'integer', computed => {kind => 'temporal_delta', from => 'naive', to => 'instant'}});
-    my $relation = {source_table => 'pf_clock', primary_key => 'id',
-        fields => [sort keys %columns], columns => \%columns, associations => {}};
+        local_day => {type => 'integer', computed => {kind => 'temporal_delta', from => 'naive', to => 'instant', unit => 'day'}});
+    my $relation = {
+        source_table => 'pf_clock',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => \%columns,
+    };
     my @peer = qw(id tenant_id peer_id day naive instant);
-    my @tenant = $options{tenant} ? (tenant_field => 'tenant_id') : ();
-    return Selecto::Domain->parse({schema_version => 1, name => 'Clock proof',
-        source => {%$relation, @tenant,
+    my $rows = $options{tenant} ? { tenant => 'tenant_id' } : 'shared';
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Clock_proof',
+        label => 'Clock proof',
+        source => {
+            %$relation,
+            rows => $rows,
             associations => {
-                peer => {queryable => 'peer', owner_key => 'peer_id', related_key => 'id'},
-                followers => {queryable => 'peer', owner_key => 'id', related_key => 'peer_id', cardinality => 'many'},
-                label => {queryable => 'label', owner_key => 'id', related_key => 'id'},
-                stored => {queryable => 'stored', owner_key => 'id', related_key => 'id'},
-                pinned => {queryable => 'peer', owner_key => 'id', related_key => 'id', where => {instant => '2026-03-15 05:30:00'}},
-                undated => {queryable => 'peer', owner_key => 'id', related_key => 'id', where => {instant => undef}}}},
+                peer => {
+                    to => 'peer',
+                    on => { peer_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+                followers => {
+                    to => 'peer',
+                    on => { id => 'peer_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+                label => {
+                    to => 'label',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+                stored => {
+                    to => 'stored',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+                pinned => {
+                    to => 'peer',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                    where => [ [ 'eq', 'instant', '2026-03-15T05:30:00Z' ] ],
+                },
+                undated => {
+                    to => 'peer',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                    where => [ [ 'is_null', 'instant' ] ],
+                },
+            },
+        },
         schemas => {
-            peer => {%$relation, @tenant, fields => \@peer, columns => {map {$_ => $columns{$_}} @peer}},
-            label => {values => [{id => 1, name => 'one', since => '2026-03-15 05:30:00'}], primary_key => 'id', fields => [qw(id name since)],
-                columns => {id => {type => 'integer'}, name => {type => 'string'}, since => {type => 'utc_datetime'}}, associations => {}},
-            stored => {%$relation, @tenant, fields => [qw(id tenant_id instant)], columns => {id => {type => 'integer'}, tenant_id => {type => 'integer'}, instant => {type => 'timestamptz'}}}},
-        joins => {map {$_ => {type => 'left'}} qw(peer followers label stored pinned undated)}});
+            peer => {
+                %$relation,
+                rows => $rows,
+                field_order => \@peer,
+                columns => {
+                    map {$_ => $columns{$_}} @peer,
+                },
+            },
+            label => {
+                values => [{id => 1, name => 'one', since => '2026-03-15T05:30:00Z'}],
+                primary_key => 'id',
+                field_order => [qw(id name since)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    name => {
+                        type => 'string',
+                    },
+                    since => {
+                        type => 'utc_datetime',
+                    },
+                },
+            },
+            stored => {
+                %$relation,
+                rows => $rows,
+                field_order => [qw(id tenant_id instant)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    tenant_id => {
+                        type => 'integer',
+                    },
+                    instant => {
+                        type => 'utc_datetime',
+                    },
+                },
+            },
+        },
+    });
 }
 
 sub engine {
@@ -105,13 +186,12 @@ sub cases {
 
         # A time without a zone is an instant only in the zone of the read.
         ['related rows filtered by an instant', $q->('id', $x->related_collection('followers', ['id'], filters => [['instant', '2026-03-15 05:30:00']])->as('r'))->order_by('id'), 1],
-        ['inline values with an instant', $q->('id', 'label.name')->order_by('id'), 1],
+        ['inline values with an instant', $q->('id', 'label.name')->order_by('id'), 0],
 
-        # The database shows a stored instant, and reads the pin of a join, in
-        # its own session's zone, which the sample reports but does not set.
-        ['instant under its database type', $q->('id', 'stored.instant')->order_by('id'), 0],
+        # In Domain v3, utc_datetime is formatted in the read timezone; explicit Z pins need no clock.
+        ['instant under its database type', $q->('id', 'stored.instant')->order_by('id'), 1],
         ['join pinned to an instant', $q->('id', 'pinned.id')->order_by('id'), 0],
-        ['join pinned to no instant', $q->('id', 'undated.id')->order_by('id'), 0],
+        ['join pinned to no instant', $q->('id', 'undated.id')->order_by('id'), 1],
         ['date cast to an instant', $q->($x->value(['cast', ['field', 'day'], 'utc_datetime'])->as('v'))->order_by('id'), 1],
 
         ['computed value', $q->('id', 'code')->order_by('id'), 0],

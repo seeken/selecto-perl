@@ -50,11 +50,22 @@ $dbh->do('INSERT INTO co_loaves VALUES (1, ?, ?, ?, 1)', undef, 'Rye', $planted,
 
 sub domain ($name, $table, $types, %writes) {
     return Selecto::Domain->parse({
-        schema_version => 1, domain_version => '1.0.0', domain_fingerprint => "sha256:$table", name => $name,
-        source => {source_table => $table, primary_key => 'id', fields => [sort keys %$types], associations => {},
-            columns => {map { ($_ => {type => $types->{$_}}) } keys %$types}},
-        schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => $T}}, fields => {map { ($_ => {insertable => $T}) } keys %$types}, %writes},
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => $name,
+        source => {
+            source_table => $table,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [sort keys %$types],
+            columns => {
+                map { ($_ => {type => $types->{$_}, write => ['insert']}) } keys %$types,
+            },
+            %writes,
+        },
+        writes => {
+            insert => {},
+        },
     });
 }
 my $adapter = Selecto->adapter(postgresql => (dbh => $dbh));

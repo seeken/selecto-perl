@@ -8,8 +8,19 @@ plan skip_all => 'SQLite unavailable' unless eval {require DBI;require DBD::SQLi
 
 sub domain {
     my ($table, $fields) = @_;
-    return {name => $table, source => {source_table => $table, primary_key => 'id', fields => [@$fields],
-        columns => {map {$_ => {type => $_ eq 'name' ? 'string' : 'integer'}} @$fields}, associations => {}}, schemas => {}};
+    return {
+        schema_version => 3,
+        name => $table,
+        source => {
+            source_table => $table,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [@$fields],
+            columns => {
+                map {$_ => {type => $_ eq 'name' ? 'string' : 'integer'}} @$fields,
+            },
+        },
+    };
 }
 for my $tenant_owner (0, 1) {
     for my $retain (0, 1) {
@@ -17,22 +28,51 @@ for my $tenant_owner (0, 1) {
         my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0});
         $db->do('PRAGMA temp_store=MEMORY');
         $db->do('PRAGMA foreign_keys=ON');
-        $db->do('CREATE TABLE parents(id INTEGER PRIMARY KEY,name TEXT)');
-        $db->do('CREATE TABLE children(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES parents(id),name TEXT)');
-        $db->do(q{INSERT INTO parents VALUES(1,'one'),(2,'two')});
-        $db->do(q{INSERT INTO children VALUES(11,1,'kept'),(12,1,'omitted'),(21,2,'other-parent'),(31,NULL,'orphan')});
-        my $child = domain('children', [qw(id parent_id name)]);
-        $child->{writes} = {operations => {update => {enabled => 1, require_filter => 1}, delete => {enabled => 1, require_filter => 1}},
-            fields => {name => {updatable => 1}}};
-        my $parent = domain('parents', [qw(id name)]);
-        $parent->{writes} = {operations => {update => {enabled => 1, require_filter => 1}}, fields => {name => {updatable => 1}},
-            relationships => {children => {writable => 1, cardinality => 'many', ownership => 'owned', allowed_ops => ['update','delete'],
-                domain => $child, child_key => 'parent_id', identity_fields => ['id'], strategy => 'sync', delete_missing => 1}}};
-        if ($tenant_owner) {
-            ($parent->{source}{tenant_field}, $child->{source}{tenant_field}) = ('id', 'parent_id');
-            $parent->{writes}{scope}{tenant} = {field => 'id', satisfied_by => ['trusted_context']};
-            $child->{writes}{scope}{tenant} = {field => 'parent_id', satisfied_by => ['trusted_context']};
-        }
+        $db->do('CREATE TABLE parents(id INTEGER PRIMARY KEY,tenant_id INTEGER,name TEXT)');
+        $db->do('CREATE TABLE children(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES parents(id),tenant_id INTEGER,name TEXT)');
+        $db->do(q{INSERT INTO parents VALUES(1,1,'one'),(2,2,'two')});
+        $db->do(q{INSERT INTO children VALUES(11,1,1,'kept'),(12,1,1,'omitted'),(21,2,2,'other-parent'),(31,NULL,2,'orphan')});
+        my $parent = {
+            schema_version => 3,
+            name => 'parents',
+            source => {
+                source_table => 'parents',
+                rows => $tenant_owner ? { tenant => 'tenant_id' } : 'shared',
+                primary_key => 'id',
+                field_order => [qw(id tenant_id name)],
+                columns => {
+                    id => { type => 'integer' },
+                    tenant_id => { type => 'integer' },
+                    name => { type => 'string', write => ['update'] },
+                },
+                associations => {
+                    children => {
+                        to => {
+                            source_table => 'children',
+                            rows => $tenant_owner ? { tenant => 'tenant_id' } : 'shared',
+                            primary_key => 'id',
+                            field_order => [qw(id parent_id tenant_id name)],
+                            columns => {
+                                id => { type => 'integer' },
+                                parent_id => { type => 'integer' },
+                                tenant_id => { type => 'integer' },
+                                name => { type => 'string', write => ['update'] },
+                            },
+                        },
+                        on => { id => 'parent_id' },
+                        join => 'left',
+                        cardinality => 'many',
+                        owned => JSON::PP::true,
+                        write => ['update', 'delete'],
+                        left_out => 'delete',
+                        identity => ['id'],
+                    },
+                },
+            },
+            writes => {
+                update => { require_filter => JSON::PP::true },
+            },
+        };
         my $adapter = Selecto->adapter(sqlite => (dbh => $db));
         my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($parent), adapter => $adapter,
             $tenant_owner ? (scope => {tenant => 1}) : ());
@@ -53,7 +93,7 @@ for my $tenant_owner (0, 1) {
         is_deeply $db->selectall_arrayref('SELECT id,name FROM parents ORDER BY id'), [[1,'accepted'],[2,'two']],
             'root result and other parent remain exact';
         my $unscoped_child = domain('children', [qw(id parent_id name)]);
-        $unscoped_child->{writes} = {operations => {delete => {enabled => 1, bulk => 1, require_filter => 1}}};
+        $unscoped_child->{writes} = {delete => {bulk => JSON::PP::true, require_filter => JSON::PP::true}};
         my $ordinary = Selecto::Engine->new(domain => Selecto::Domain->parse($unscoped_child), adapter => $adapter);
         my $before = $db->selectall_arrayref('SELECT * FROM children ORDER BY id');
         my $ok = eval {$ordinary->execute_write(Selecto::Write::Command->new(operation => 'delete', relation => 'children', expected_count => undef));1};

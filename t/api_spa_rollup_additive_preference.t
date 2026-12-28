@@ -81,31 +81,49 @@ plan skip_all => 'DBD::SQLite is not installed'
 
 my $domain = Selecto::Domain->parse(
     {
-        schema_version => 1,
+        schema_version => 3,
         domain_version => '1.0.0',
-        name           => 'Orders',
-        source         => {
+        name => 'Orders',
+        source => {
             source_table => 'orders',
-            primary_key  => 'id',
-            fields       => [
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [
                 qw(id status channel tier item_count subtotal discount expedited ordered_on customer_code)
             ],
             columns => {
-                id            => { type => 'integer' },
-                status        => { type => 'string' },
-                channel       => { type => 'string' },
-                tier          => { type => 'string' },
-                item_count    => { type => 'integer' },
-                subtotal      => { type => 'decimal' },
-                discount      => { type => 'integer' },
-                expedited     => { type => 'boolean' },
-                ordered_on    => { type => 'date' },
-                customer_code => { type => 'string' },
+                id => {
+                    type => 'integer',
+                },
+                status => {
+                    type => 'string',
+                },
+                channel => {
+                    type => 'string',
+                },
+                tier => {
+                    type => 'string',
+                },
+                item_count => {
+                    type => 'integer',
+                },
+                subtotal => {
+                    type => 'decimal',
+                },
+                discount => {
+                    type => 'integer',
+                },
+                expedited => {
+                    type => 'boolean',
+                },
+                ordered_on => {
+                    type => 'date',
+                },
+                customer_code => {
+                    type => 'string',
+                },
             },
-            associations => {},
         },
-        schemas => {},
-        joins   => {},
     }
 );
 

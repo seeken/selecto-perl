@@ -8,19 +8,48 @@ use Selecto::Write::Operation;
 plan skip_all => 'DBD::SQLite is not installed' unless eval {require DBI;require DBD::SQLite;1};
 
 sub domain {
-    return {name => 'items', source => {source_table => 'items', primary_key => 'id', tenant_field => 'tenant_id',
-        fields => [qw(id tenant_id account_id name quantity)],
-        columns => {map {$_=>{type=>$_ eq 'name'||$_ eq 'tenant_id'?'string':'integer'}} qw(id tenant_id account_id name quantity)},
-        associations => {}}, schemas => {}, writes => {
-        operations => {map {$_ => {enabled=>JSON::PP::true,returning=>'all',
-            ($_ eq 'upsert'?(conflict_targets=>[[qw(tenant_id name)]]):())}} qw(insert update upsert delete)},
-        fields => {tenant_id=>{insertable=>JSON::PP::true,immutable=>JSON::PP::true},
-            account_id=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true},
-            name=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true,required_on=>['insert']},
-            quantity=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true}},
-        scope=>{tenant=>{field=>'tenant_id',required=>JSON::PP::true,satisfied_by=>['trusted_context']}},
-        constraints=>{foreign_keys=>{account_id=>{source=>['context','account_id'],required=>JSON::PP::true,
-            references=>{relation=>'accounts',field=>'id'}}}}}};
+    return {
+        schema_version => 3,
+        name => 'items',
+        source => {
+            source_table => 'items',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id tenant_id account_id name quantity)],
+            columns => {
+                id => { type => 'integer' },
+                tenant_id => { type => 'string' },
+                account_id => {
+                    type => 'integer',
+                    value_from => { context => 'account_id', on => ['insert', 'update'] },
+                    refers_to => 'accounts',
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                    required => JSON::PP::true,
+                },
+                quantity => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
+        schemas => {
+            accounts => {
+                source_table => 'accounts',
+                primary_key => 'id',
+                rows => 'shared',
+                columns => { id => { type => 'integer' } },
+            },
+        },
+        writes => {
+            insert => { returning => 'all' },
+            update => { returning => 'all' },
+            upsert => { returning => 'all', conflict_targets => [[qw(tenant_id name)]] },
+            delete => { returning => 'all' },
+        },
+    };
 }
 my $db=DBI->connect('dbi:SQLite:dbname=:memory:','','',{RaiseError=>1,PrintError=>0});
 $db->do('PRAGMA temp_store=MEMORY');
@@ -104,7 +133,7 @@ my $other_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($other_raw)
 eval {compile(op()->update({name=>'bad-source'})->filter(['id',1])->enforce_query($other_engine->query->where(Selecto::Expression->eq('id',1))))};
 isa_ok $@,'Selecto::Error','captured query from another source refuses';
 is $@->code,'query_source_mismatch','source refusal has precise code';
-my $open_raw=domain();delete $open_raw->{source}{tenant_field};delete $open_raw->{writes}{scope};
+my $open_raw=domain();$open_raw->{source}{rows}='shared';
 my $open_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($open_raw),adapter=>$adapter);
 eval {Selecto::Write::Operation->new($open_raw)->insert({name=>'empty'})->enforce_query($open_engine->query)};
 is $@->code,'query_enforcement_requires_filter','empty query cannot produce enforcement evidence';
@@ -117,9 +146,33 @@ is_deeply $db->selectall_arrayref(q{SELECT name,quantity FROM items WHERE name I
     [['not_null',11],['ordinary-string',10]],'literal operator spelling never broadens native captured write scope';
 $db->do('CREATE TABLE peculiar(id INTEGER PRIMARY KEY,is_null TEXT,name TEXT)');
 $db->do(q{INSERT INTO peculiar VALUES(1,'one',NULL),(2,'two','ordinary')});
-my $peculiar={name=>'peculiar',source=>{source_table=>'peculiar',primary_key=>'id',fields=>[qw(id is_null name)],
-    columns=>{id=>{type=>'integer'},is_null=>{type=>'string'},name=>{type=>'string'}},associations=>{}},schemas=>{},
-    writes=>{operations=>{update=>{enabled=>JSON::PP::true,returning=>'all'}},fields=>{name=>{updatable=>JSON::PP::true}}}};
+my $peculiar={
+    schema_version => 3,
+    name => 'peculiar',
+    source => {
+        source_table => 'peculiar',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id is_null name)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            is_null => {
+                type => 'string',
+            },
+            name => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
+    },
+    writes => {
+        update => {
+            returning => 'all',
+        },
+    },
+};
 my $peculiar_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($peculiar),adapter=>$adapter);
 my $null_capture=Selecto::Write::Operation->new($peculiar)->update({name=>'selected'})
     ->enforce_query($peculiar_engine->query->where(Selecto::Expression->is_null('name')));
@@ -151,9 +204,9 @@ my $projected_operation=Selecto::Write::Operation->new($projected)->with_tenant(
     ->enforce_query($engine->query->where(Selecto::Expression->eq('name','not_null')));
 is $engine->execute_write(compile($projected_operation)->{command})->affected_rows,1,'public projected write domain preserves captured query source identity without native read re-import';
 is $db->selectrow_array(q{SELECT quantity FROM items WHERE name='not_null'}),13,'projected captured write has actual guarded storage effect';
-my $versioned_raw=domain();$versioned_raw->{domain_fingerprint}='published-v1';
+my $versioned_raw=domain();$versioned_raw->{domain_version}='1.0.0';
 my $versioned_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($versioned_raw),adapter=>$adapter);
-my $wrong_version=Selecto::Domain->project($versioned_raw,'write');$wrong_version->{domain_fingerprint}='published-v2';
+my $wrong_version=Selecto::Domain->project($versioned_raw,'write');$wrong_version->{domain_version}='2.0.0';
 eval {compile(Selecto::Write::Operation->new($wrong_version)->with_tenant({tenant_id=>'tenant-a'})
     ->update({quantity=>14})->filter(['name','not_null'])
     ->enforce_query($versioned_engine->query->where(Selecto::Expression->eq('name','not_null'))))};

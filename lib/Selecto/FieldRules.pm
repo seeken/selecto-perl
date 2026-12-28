@@ -400,6 +400,19 @@ sub lower {
                         'inputs',       $_
                     ]
                 } sort keys %$inputs;
+                if ( ref( $actions->{$action}{groups} ) eq 'HASH' ) {
+                    for my $gname ( sort keys %{ $actions->{$action}{groups} } ) {
+                        my $g = $actions->{$action}{groups}{$gname};
+                        next unless ref($g) eq 'HASH' && ref( $g->{inputs} ) eq 'HASH';
+                        push @locations, map {
+                            [
+                                "$action.$gname.$_", $g->{inputs}{$_},
+                                'action_input',      $action,
+                                'inputs',            $_
+                            ]
+                        } sort keys %{ $g->{inputs} };
+                    }
+                }
             },
             [ 'actions', $action, 'inputs' ]
         );
@@ -467,12 +480,13 @@ sub lower {
                           unless ref($options) eq 'HASH';
                         for my $bound (qw(min_items max_items)) {
                             next unless exists $options->{$bound};
+                            my $raw_bound = $options->{$bound};
                             _fail(
 'relationship item bounds must be nonnegative integers'
                               )
-                              unless defined( $options->{$bound} )
-                              && !ref( $options->{$bound} )
-                              && $options->{$bound} =~ /\A[0-9]{1,9}\z/;
+                              unless defined($raw_bound)
+                              && !ref($raw_bound)
+                              && "$raw_bound" =~ /\A[0-9]{1,9}\z/;
                         }
                         next unless exists $options->{unique_by};
                         my $groups = $options->{unique_by};
@@ -601,15 +615,21 @@ sub lower {
                               // [qw(insert update upsert)];
 
                             if ( defined $action ) {
-                                my $operation =
-                                  $actions->{$action}{execution}{operation};
+                                my $act = $actions->{$action};
+                                my ($operation) = grep { exists $act->{$_} } qw(insert update upsert delete host events);
+                                if ( !defined($operation) && ref( $act->{cases} ) eq 'ARRAY' && @{ $act->{cases} } ) {
+                                    ($operation) = grep { exists $act->{cases}[0]{$_} } qw(insert update upsert delete host events);
+                                }
+                                $operation //= ref( $act->{execution} ) eq 'HASH'
+                                  ? $act->{execution}{operation}
+                                  : undef;
                                 _fail(
-'action input rules require an execution.operation'
+'action input rules require an action operation (insert, update, upsert, delete, host, or events)'
                                   )
                                   unless defined($operation)
                                   && !ref($operation)
                                   && $operation =~
-                                  /\A(?:insert|update|upsert|delete)\z/;
+                                  /\A(?:insert|update|upsert|delete|host|events)\z/;
                                 Selecto::Error->throw( 'rule_never_applies',
 "action $action input rule excludes operation $operation"
                                   )
@@ -692,6 +712,15 @@ sub lower {
             sub { Selecto::DataRules->parse($candidate) },
             ['rules'] );
         $raw->{rules} = $parsed->{raw} if $parsed;
+    }
+    # Lower owned child domains recursively as well.
+    if ( ref( $writes->{relationships} ) eq 'HASH' ) {
+        for my $rel ( sort keys %{ $writes->{relationships} } ) {
+            my $rspec = $writes->{relationships}{$rel};
+            next unless ref($rspec) eq 'HASH' && ref( $rspec->{domain} ) eq 'HASH';
+            my ($child_lowered) = $class->lower( $rspec->{domain}, shared => 1 );
+            $rspec->{domain} = $child_lowered;
+        }
     }
     $SOURCE_PATHS{$raw} = \%source_paths;
     return ( $raw, \%origins );

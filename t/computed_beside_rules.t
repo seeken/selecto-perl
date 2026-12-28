@@ -21,28 +21,52 @@ my %computed = (
 
 sub document {
     my ($kind, $condition) = @_;
-    my %tenant  = (tenant_field => 'tenant_id');
-    my %columns = (id => {type => 'integer'}, tenant_id => {type => 'integer'}, kind => {type => 'string'},
-        name => {type => 'string'}, size => {type => 'integer'}, ($kind ? (calc => $computed{$kind}) : ()));
+    my %columns = (
+        id        => { type => 'integer', write => ['insert'] },
+        tenant_id => { type => 'integer' },
+        kind      => { type => 'string',  write => [ 'insert', 'update' ] },
+        name      => { type => 'string',  write => [ 'insert', 'update' ] },
+        size      => { type => 'integer', write => ['insert'] },
+        ($kind ? (calc => $computed{$kind}) : ()),
+    );
     return {
-        schema_version => 1, name => 'orders', domain_version => '1', domain_fingerprint => 'sha256:computed',
-        source => {source_table => 'cr_orders', primary_key => 'id', %tenant,
-            fields => [sort keys %columns], columns => \%columns,
-            associations => {lines => {queryable => 'lines', owner_key => 'id', related_key => 'order_id',
-                    cardinality => 'many'}}},
-        schemas => {lines => {source_table => 'cr_lines', primary_key => 'id', %tenant,
-                fields => [qw(id tenant_id order_id)],
-                columns => {map { ($_ => {type => 'integer'}) } qw(id tenant_id order_id)}, associations => {}}},
-        joins  => {lines => {type => 'left'}},
-        writes => {
-            operations => {map { ($_ => {enabled => $true}) } qw(insert update)},
-            scope      => {tenant => {field => 'tenant_id', required => $true}},
-            fields     => {(map { ($_ => {insertable => $true}) } qw(id tenant_id size)),
-                map { ($_ => {insertable => $true, updatable => $true}) } qw(kind name)}},
-        rules => {schema => 'selecto.data_rules.v1', normalizers => {},
+        schema_version => 3,
+        name => 'orders',
+        domain_version => '1',
+        source => {
+            source_table => 'cr_orders',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            field_order => [sort keys %columns],
+            columns => \%columns,
+            associations => {
+                lines => {
+                    to => 'lines',
+                    on => { id => 'order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
+            rules => {schema => 'selecto.data_rules.v1', normalizers => {},
             definitions => {nonblank => {version => 1, test => {op => 'text.nonblank'}}},
             bindings    => {name => {subject => {scope => 'candidate', path => ['name']},
                     rule => {id => 'nonblank', version => 1}, condition => $condition}}},
+        },
+        schemas => {
+            lines => {
+                source_table => 'cr_lines',
+                rows => { tenant => 'tenant_id' },
+                primary_key => 'id',
+                field_order => [qw(id tenant_id order_id)],
+                columns => {
+                    map { ($_ => {type => 'integer'}) } qw(id tenant_id order_id),
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+        },
     };
 }
 

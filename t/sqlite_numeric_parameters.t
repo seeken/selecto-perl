@@ -23,8 +23,12 @@ use TestSelecto;
 
 my $x = 'Selecto::Expression';
 my $json = JSON::PP->new->canonical;
-my $domain = Selecto::Domain->new(name => 'Amounts', table => 'amounts',
-    fields => {id => 'integer', amount => 'decimal'});
+my $domain = Selecto::Domain->new(
+    name => 'Amounts',
+    rows => 'shared',
+    table => 'amounts',
+    fields => {id => 'integer', amount => 'decimal'},
+);
 my $adapter = Selecto->adapter(sqlite => dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 sub error_code {

@@ -26,50 +26,86 @@ my $E = 'Selecto::Expression';
 
 sub relation {
     my ( $table, %columns ) = @_;
-    return { source_table => $table, primary_key => 'id', tenant_field => 'tenant_id',
-        fields => [ sort keys %columns ], columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns },
-        associations => {} };
-}
-
-my $SCOPE = { tenant => { required => $T, field => 'tenant_id', satisfied_by => ['trusted_context'] } };
-
-# %o: unique (a declared unique key), parent (a declared reference to a card).
-sub cards {
-    my (%o) = @_;
-    my $source = relation( 'merge_cards', id => 'integer', board_id => 'integer', tenant_id => 'integer',
-        status => 'string', ref => 'string', code => 'string', label => 'string', qty => 'integer', vendor_id => 'integer',
-        parent_id => 'integer', due_at => 'naive_datetime', weight => 'float' );
-    $source->{associations} = { vendor => { queryable => 'vendors', owner_key => 'vendor_id', related_key => 'id',
-        cardinality => 'one', where => { active => $T } } };
-    $source->{associations}{parent} = { queryable => 'cards', owner_key => 'parent_id', related_key => 'id', cardinality => 'one' }
-      if $o{parent};
     return {
-        schema_version => 1, domain_version => '1.0.0', name => 'Cards', source => $source, joins => {},
-        schemas => { vendors => relation( 'merge_vendors', id => 'integer', tenant_id => 'integer', active => 'boolean' ),
-            cards => relation( 'merge_cards', id => 'integer', tenant_id => 'integer' ) },
-        writes => {
-            ( $o{unique} ? ( unique_keys => { card_code => [qw(board_id code)] } ) : () ),
-            operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) }, scope => $SCOPE,
-            fields => {
-                map( { ( $_ => { insertable => $T, immutable => $T } ) } qw(board_id tenant_id) ),
-                map { ( $_ => { insertable => $T, updatable => $T } ) } qw(id status ref code label qty vendor_id parent_id due_at weight),
-            },
+        source_table => $table,
+        primary_key  => 'id',
+        rows         => { tenant => 'tenant_id' },
+        field_order  => [ sort keys %columns ],
+        columns      => {
+            map { ( $_ => ref( $columns{$_} ) eq 'HASH' ? $columns{$_} : { type => $columns{$_} } ) } keys %columns,
         },
     };
 }
 
+# %o: unique (a declared unique key), parent (a declared reference to a card).
 sub boards {
+    my (%o) = @_;
+    my $cards = relation(
+        'merge_cards',
+        id        => { type => 'integer', write => ['insert'] },
+        board_id  => 'integer',
+        tenant_id => 'integer',
+        status    => { type => 'string',         write => [ 'insert', 'update' ] },
+        ref       => { type => 'string',         write => [ 'insert', 'update' ] },
+        code      => { type => 'string',         write => [ 'insert', 'update' ] },
+        label     => { type => 'string',         write => [ 'insert', 'update' ] },
+        qty       => { type => 'integer',        write => [ 'insert', 'update' ] },
+        vendor_id => { type => 'integer',        write => [ 'insert', 'update' ] },
+        parent_id => { type => 'integer',        write => [ 'insert', 'update' ] },
+        due_at    => { type => 'naive_datetime', write => [ 'insert', 'update' ] },
+        weight    => { type => 'float',          write => [ 'insert', 'update' ] },
+    );
+    $cards->{unique_keys} = { card_code => [qw(board_id code)] } if $o{unique};
+    $cards->{associations} = {
+        vendor => {
+            to          => 'vendors',
+            on          => { vendor_id => 'id' },
+            join        => 'left',
+            cardinality => 'one',
+            where       => [ [ 'eq', 'active', $T ] ],
+        },
+        (
+            $o{parent}
+            ? (
+                parent => {
+                    to          => 'cards',
+                    on          => { parent_id => 'id' },
+                    join        => 'left',
+                    cardinality => 'one',
+                }
+              )
+            : ()
+        ),
+    };
+    my $source = relation(
+        'merge_boards',
+        id        => 'integer',
+        tenant_id => 'integer',
+        title     => { type => 'string', write => ['update'] },
+    );
+    $source->{associations} = {
+        cards => {
+            to          => 'cards',
+            on          => { id => 'board_id' },
+            join        => 'left',
+            cardinality => 'many',
+            owned       => $T,
+            write       => [qw(insert update delete)],
+        },
+    };
     return Selecto::Domain->parse( {
-    schema_version => 1, domain_version => '1.0.0', name => 'Boards', schemas => {}, joins => {},
-    source => relation( 'merge_boards', id => 'integer', tenant_id => 'integer', title => 'string' ),
-    writes => {
-        operations => { update => { enabled => $T } }, scope => $SCOPE,
-        fields => { title => { updatable => $T } },
-        relationships => { cards => { writable => $T, ownership => 'owned', cardinality => 'many', table => 'merge_cards',
-            allowed_ops => [qw(insert update delete)], child_key => 'board_id', parent_key => 'id',
-            identity_fields => ['id'], domain => cards(@_) } },
-    },
-} );
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'Boards',
+        source         => $source,
+        schemas        => {
+            vendors => relation( 'merge_vendors', id => 'integer', tenant_id => 'integer', active => 'boolean' ),
+            cards   => $cards,
+        },
+        writes => {
+            update => { returning => ['id'] },
+        },
+    } );
 }
 our $boards = boards();
 

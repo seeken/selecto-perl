@@ -18,19 +18,60 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 # on an independently authored in-memory orchard.
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', name => 'Orchard',
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Orchard',
     source => {
-        source_table => 'trees', primary_key => 'id',
-        fields => [qw(id name grove_id height age tag)],
+        source_table => 'trees',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name grove_id height age tag)],
         columns => {
-            id => {type => 'integer'}, name => {type => 'string'}, grove_id => {type => 'integer'},
-            height => {type => 'integer'}, age => {type => 'integer'}, tag => {type => 'string', internal => 1},
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            grove_id => {
+                type => 'integer',
+            },
+            height => {
+                type => 'integer',
+            },
+            age => {
+                type => 'integer',
+            },
+            tag => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
         },
-        associations => {grove => {queryable => 'groves', owner_key => 'grove_id', related_key => 'id', cardinality => 'one'}},
+        associations => {
+            grove => {
+                to => 'groves',
+                on => { grove_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+        },
     },
-    schemas => {groves => {source_table => 'groves', primary_key => 'id', fields => [qw(id name)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}}, associations => {}}},
-    joins => {grove => {type => 'left'}},
+    schemas => {
+        groves => {
+            source_table => 'groves',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+            },
+        },
+    },
 });
 
 my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});

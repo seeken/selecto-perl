@@ -44,54 +44,88 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     domain_version => '1.0.0',
-    name           => 'Orders',
-    source         => {
+    name => 'Orders',
+    source => {
         source_table => 'orders',
-        primary_key  => 'id',
-        fields       => [qw(id customer_id product_id status quantity total_cents internal_margin)],
-        columns      => {
-            id              => { type => 'integer' },
-            customer_id     => { type => 'integer' },
-            product_id      => { type => 'integer' },
-            status          => { type => 'string' },
-            quantity        => { type => 'integer' },
-            total_cents     => { type => 'integer' },
-            internal_margin => { type => 'integer', internal => 1 },
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id customer_id product_id status quantity total_cents internal_margin)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            customer_id => {
+                type => 'integer',
+            },
+            product_id => {
+                type => 'integer',
+            },
+            status => {
+                type => 'string',
+            },
+            quantity => {
+                type => 'integer',
+            },
+            total_cents => {
+                type => 'integer',
+            },
+            internal_margin => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
         },
         associations => {
-            customer => { queryable => 'customers', owner_key => 'customer_id', related_key => 'id', cardinality => 'one' },
-            product  => { queryable => 'products',  owner_key => 'product_id',  related_key => 'id', cardinality => 'one' },
+            customer => {
+                to => 'customers',
+                on => { customer_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+            product => {
+                to => 'products',
+                on => { product_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
         },
     },
     schemas => {
         customers => {
             source_table => 'customers',
-            primary_key  => 'id',
-            fields       => [qw(id name region)],
-            columns      => {
-                id     => { type => 'integer' },
-                name   => { type => 'string' },
-                region => { type => 'string' },
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name region)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+                region => {
+                    type => 'string',
+                },
             },
-            associations => {},
         },
         products => {
             source_table => 'products',
-            primary_key  => 'id',
-            fields       => [qw(id name category)],
-            columns      => {
-                id       => { type => 'integer' },
-                name     => { type => 'string' },
-                category => { type => 'string' },
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name category)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+                category => {
+                    type => 'string',
+                },
             },
-            associations => {},
         },
-    },
-    joins => {
-        customer => { type => 'left' },
-        product  => { type => 'left' },
     },
 });
 

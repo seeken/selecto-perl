@@ -13,7 +13,6 @@ use Selecto::API::RemoteQuery   ();
 use Selecto::API::Spa           ();
 use Selecto::BoundedQuery       ();
 use Selecto::CannedPage         ();
-use Selecto::CoDomain           ();
 use Selecto::Domain             ();
 use Selecto::Engine             ();
 use Selecto::Expression         ();
@@ -169,34 +168,31 @@ my %LINKS = (
     products => {
         orders     => [qw(orders id product_id many)],
         main_order => [qw(orders main_order_id id one)],
-        web_orders => [ qw(orders id product_id many), { where => { kind => 'web' } } ],
-        dear_orders => [ qw(orders id product_id many), { conditions => [ { left => 'price', op => 'lt', right => 'total' } ] } ],
+        web_orders => [ qw(orders id product_id many), { where => [ [ 'eq', 'kind', 'web' ] ] } ],
         brand      => [qw(brands brand_id id one)],
-        parent     => [ qw(products parent_id id one), { source_scope_key => 'site_id', target_scope_key => 'site_id' } ],
+        parent     => [qw(products parent_id id one)],
         parts      => [qw(products id parent_id many)],
-        notes      => [qw(notes id product_id many)],
+        notes      => [ qw(notes id product_id many), { owned => $T } ],
         offers     => [qw(deals brand_id brand_id many)],
-        buyers     => [ qw(buyers id id many), { through => { table => 'orders', owner_key => 'product_id', related_key => 'buyer_id' } } ],
-        web_buyers => [ qw(buyers id id many), { through => { table => 'orders', owner_key => 'product_id', related_key => 'buyer_id', where => { kind => 'web' } } } ],
+        buyers     => [ qw(buyers id id many), { through => { schema => 'orders', from => { id => 'product_id' }, to => { buyer_id => 'id' } } } ],
+        web_buyers => [ qw(buyers id id many), { through => { schema => 'orders', from => { id => 'product_id' }, to => { buyer_id => 'id' }, where => [ [ 'eq', 'kind', 'web' ] ] } } ],
     },
     orders => { product => [qw(products product_id id one)], buyer => [qw(buyers buyer_id id one)] },
-    brands => { fans   => [ qw(buyers id id many), { through => { table => 'fans', owner_key => 'brand_id', related_key => 'buyer_id' } } ] },
-    buyers => { brands => [ qw(brands id id many), { through => { table => 'fans', owner_key => 'buyer_id', related_key => 'brand_id' } } ] },
-    deals => { brand => [qw(brands brand_id id one)] },
+    brands => { fans   => [ qw(buyers id id many), { through => { schema => 'fans', from => { id => 'brand_id' }, to => { buyer_id => 'id' } } } ] },
+    buyers => { brands => [ qw(brands id id many), { through => { schema => 'fans', from => { id => 'buyer_id' }, to => { brand_id => 'id' } } } ] },
+    deals  => { brand  => [qw(brands brand_id id one)] },
     notes => {}, tags => {}, links => {}, fans => {},
 );
 
-# Joins from a shared table back to one with a tenant, which a domain should not
-# have. They load, so what they show has to be right as well.
 my %BACK = (
     brands => { products => [qw(products id brand_id many)], deals => [qw(deals id brand_id many)] },
     buyers => {
         orders   => [qw(orders id buyer_id many)],
-        products => [ qw(products id id many), { through => { table => 'orders', owner_key => 'buyer_id', related_key => 'product_id' } } ],
+        products => [ qw(products id id many), { through => { schema => 'orders', from => { id => 'buyer_id' }, to => { product_id => 'id' } } } ],
     },
 );
 my %UNDECLARED = ( products => {
-    tags => [ qw(tags id id many), { through => { table => 'links', owner_key => 'product_id', related_key => 'tag_id' } } ],
+    tags      => [ qw(tags id id many), { through => { schema => 'links', from => { id => 'product_id' }, to => { tag_id => 'id' } } } ],
     own_links => [qw(links id product_id many)],
 } );
 
@@ -222,64 +218,81 @@ sub contract {
             my $type = $COLUMNS{$table}{$name};
             $columns{$name} = { type => $type ne 'tenant' ? $type : $o{text} ? 'string' : 'integer' };
             $columns{$name}{nullable} = $T if $name =~ /_id\z/;
-            $columns{$name}{ $o{withheld} } = $T if $name eq 'secret' && $o{withheld} =~ /\A(?:hidden|internal)\z/;
-            $columns{$name}{$_} = $F for $name eq 'secret' && $o{withheld} eq 'closed' ? qw(selectable filterable sortable groupable aggregatable) : ();
+            $columns{$name}{hidden}   = $T if $name eq 'secret' && ( ( $o{withheld} // '' ) eq 'hidden' || ( ( $o{withheld} // '' ) eq 'by_path' && $table eq $root ) );
         }
         my $links = links_of( $table, \%o );
         my %computed = $table eq 'products' && !( $o{without}{products} )
-          ? ( sold => [ 'association_aggregate', 'orders', function => 'sum', field => 'total' ],
-            best   => [ 'association_aggregate', 'buyers', function => 'max', field => 'score' ],
-            wanted => [ 'association_exists', 'web_orders' ] )
+          ? (
+            sold   => { type => 'integer', computed => { kind => 'association_aggregate', association => 'orders', function => 'sum', field => 'total' } },
+            best   => { type => 'integer', computed => { kind => 'association_aggregate', association => 'buyers', function => 'max', field => 'score' } },
+            wanted => { type => 'boolean', computed => { kind => 'predicate', expression => [ 'exists', 'web_orders' ] } },
+          )
           : $table eq 'brands' && !$o{without}{brands} ? (
-            liked => [ 'association_aggregate', 'fans', function => 'max', field => 'score' ],
-            $o{back} ? ( dealt => [ 'association_aggregate', 'deals', function => 'count', field => 'id' ] ) : (),
+            liked => { type => 'integer', computed => { kind => 'association_aggregate', association => 'fans', function => 'max', field => 'score' } },
           )
           : ();
-        %computed = () if $table ne $root;    # a joined one is refused
+        %computed = () if $table ne $root;
         for my $name ( sort keys %computed ) {
-            my ( $kind, $association, %rest ) = @{ $computed{$name} };
-            $columns{$name} = { type => $kind eq 'association_exists' ? 'boolean' : 'integer', computed => { kind => $kind, association => $association, %rest } };
+            $columns{$name} = $computed{$name};
         }
-        $schemas->{$table} = {
-            source_table => table_name($table), primary_key => 'id', fields => [ sort keys %columns ], columns => \%columns,
-            ( $TENANT{$table} ? ( tenant_field => 'tenant_id' ) : () ),
-            ( ( $o{withheld} // '' ) eq 'redacted' && $columns{secret} ? ( redact_fields => ['secret'] ) : () ),
-            associations => { map {
+        my $rows = $TENANT{$table}
+          ? ( $o{two} && $table eq 'products' ? { tenant => 'tenant_id', site => 'site_id' } : { tenant => 'tenant_id' } )
+          : $table eq 'notes' ? 'owned'
+          :                     'shared';
+        my $assocs = {
+            map {
                 my ( $to, $owner, $related, $many, $rest ) = @{ $links->{$_} };
                 my %rest = %{ $rest // {} };
-                $rest{through} = { %{ $rest{through} }, table => table_name( $rest{through}{table} ) } if $rest{through};
-                ( $_ => { queryable => $to, owner_key => $owner, related_key => $related, cardinality => $many, %rest } );
-            } sort keys %$links },
+                ( $_ => {
+                    to          => $to,
+                    join        => 'left',
+                    cardinality => $many,
+                    ( $rest{through} ? () : ( on => { $owner => $related } ) ),
+                    %rest,
+                } );
+            } sort keys %$links
+        };
+        $schemas->{$table} = {
+            source_table => table_name($table),
+            primary_key  => 'id',
+            rows         => $rows,
+            field_order  => [ sort keys %columns ],
+            columns      => \%columns,
+            ( %$assocs ? ( associations => $assocs ) : () ),
         };
     }
     my $source = { %{ $schemas->{$root} } };
-
-    # Nor is one of the root's own table computed where it is joined again.
-    my $again = $schemas->{$root} = { %$source, columns => { %{ $source->{columns} } } };
+    my $again  = $schemas->{$root} = { %$source, columns => { %{ $source->{columns} } } };
     delete $again->{columns}{$_} for grep { $again->{columns}{$_}{computed} } keys %{ $again->{columns} };
-    $again->{fields} = [ sort keys %{ $again->{columns} } ];
-    my @first  = sort keys %{ $source->{associations} };
+    $again->{field_order} = [ sort keys %{ $again->{columns} } ];
+
+    my @first  = sort keys %{ $source->{associations} // {} };
     my @paths  = targets( $root, \%o );
-    my $public = sub { grep { $_ ne 'secret' } @{ $_[0]{fields} } };
-    my %writes = $o{two} ? ( scope => { tenant => { field => 'site_id', satisfied_by => ['trusted_context'] } } ) : ();
-    $source->{fts5_index} = { table => 'tw_search', key => 'id' } if ( $o{search} // '' ) eq 'sqlite' && $source->{columns}{name};
-    my @near = grep { !$source->{associations}{$_}{through} } @first;
-    my @secret = ( $o{withheld} // '' ) =~ /\Aby_/ ? grep { /secret\z/ } $source->{columns}{secret} ? 'secret' : (), map { $schemas->{ $_->{table} }{columns}{secret} ? "$_->{path}.secret" : () } paths( $root, 2, \%o ) : ();
+    my $public = sub { grep { $_ ne 'secret' } @{ $_[0]{field_order} } };
+    my @near   = grep { !( $source->{associations}{$_} // {} )->{through} } @first;
+    my @secret = ( $o{withheld} // '' ) eq 'by_path'
+      ? grep { /\./ && /secret\z/ }
+          map { $schemas->{ $_->{table} }{columns}{secret} ? "$_->{path}.secret" : () } paths( $root, 2, \%o )
+      : ();
     return {
-        schema_version => 1, domain_version => '1', domain_fingerprint => "sha256:two-worlds-$root", name => "Shop $root",
-        ( $o{withheld} // '' ) eq 'by_path' ? ( redact_fields => \@secret ) : (),
-        ( $o{withheld} // '' ) eq 'by_column' ? ( columns => { map { ( $_ => { hidden => $T } ) } @secret } ) : (),
-        source => $source, schemas => $schemas, joins => _joins( $root, 2, \%o ),
-        retarget => { targets => { map { ( $_ => { label => $_ } ) } @paths } },
+        schema_version => 3,
+        domain_version => '1',
+        name           => "Shop_$root",
+        ( ( $o{withheld} // '' ) eq 'by_path' && @secret ? ( hidden_paths => \@secret ) : () ),
+        source        => $source,
+        schemas       => $schemas,
+        ( @paths ? ( retarget => { targets => { map { ( $_ => { label => $_ } ) } @paths } } ) : () ),
         query_library => {
-            projections => { plain => { fields => [ grep { !$source->{columns}{$_}{computed} } $public->($source) ] }, whole => { fields => [ $public->($source) ] },
-                map { ( "found_$_" => { fields => [ 'id', 'name', $_ eq 'none' ? () : "$_.id" ] } ) } $source->{columns}{name} ? ( 'none', @near ) : () },
-            segments    => { map { ( "with_$_" => { filters => [ [ 'exists', $_ ] ] }, "named_$_" => { filters => [ [ 'gt', "$_.id", 1 ] ] } ) } @first },
+            projections => {
+                plain => { fields => [ grep { !$source->{columns}{$_}{computed} } $public->($source) ] },
+                whole => { fields => [ $public->($source) ] },
+                map { ( "found_$_" => { fields => [ 'id', 'name', $_ eq 'none' ? () : "$_.id" ] } ) }
+                  $source->{columns}{name} ? ( 'none', @near ) : (),
+            },
+            segments => {
+                map { ( "with_$_" => { filters => [ [ 'exists', $_ ] ] }, "named_$_" => { filters => [ [ 'gt', "$_.id", 1 ] ] } ) } @first,
+            },
         },
-        ( $root eq 'products' && !$o{without}{products} ? ( query_members => _members() ) : () ),
-        ( %writes ? ( writes => \%writes ) : () ),
-        ( $o{search} && $source->{columns}{name} ? ( co_domains => { map { ( "with_$_" => { domain => $root, projection => "found_$_",
-            search => { fields => ['name'], mode => 'prefix', configuration => 'simple' }, result => { value_field => 'id', label_field => 'name' } } ) } 'none', @near } ) : () ),
         ( $o{required_filters} ? ( required_filters => $o{required_filters} ) : () ),
     };
 }
@@ -320,8 +333,8 @@ sub paths {
         my ( $to, undef, undef, $many, $rest ) = @{ $links->{$_} };
         my $at = {
             path => length $from->{path} ? "$from->{path}.$_" : $_, table => $to, many => $from->{many} || $many eq 'many' ? 1 : 0, direct => $many eq 'many' ? 1 : 0,
-            bridge => $from->{bridge} || $rest->{through} && $TENANT{ $rest->{through}{table} } ? 1 : 0,
-            shared => $from->{shared} && !$TENANT{$to} && !( $rest->{through} && $TENANT{ $rest->{through}{table} } ) ? 1 : 0,
+            bridge => $from->{bridge} || $rest->{through} && $TENANT{ $rest->{through}{schema} } ? 1 : 0,
+            shared => $from->{shared} && !$TENANT{$to} && !( $rest->{through} && $TENANT{ $rest->{through}{schema} } ) ? 1 : 0,
         };
         ( $at, paths( $to, $depth - 1, $o, $at ) );
     } sort keys %$links;
@@ -344,7 +357,7 @@ sub vocabulary {
     my @fields;
     for my $at ( { path => '', table => $root, many => 0, shared => 1, bridge => 0 }, @paths ) {
         my $relation = length $at->{path} ? $contract->{schemas}{ $at->{table} } : $contract->{source};
-        for my $name ( @{ $relation->{fields} } ) {
+        for my $name ( @{ $relation->{field_order} } ) {
             my $computed = $relation->{columns}{$name}{computed};
             push @fields, { %$at, path => length $at->{path} ? "$at->{path}.$name" : $name, name => $name, type => $relation->{columns}{$name}{type},
                 computed => $computed ? 1 : 0, shared => $at->{shared} && !$computed ? 1 : 0, secret => $name eq 'secret' ? 1 : 0 };
@@ -627,7 +640,7 @@ sub mark {
 
 # --- The routes, whose requests are JSON.
 
-our @ROUTES = qw(query query query objects resource remote remote bounded_query explorer grouped pivot summary retargeted csv json spa spa spa_group spa_count spa_export canned canned nested lookup);
+our @ROUTES = qw(query query query objects resource remote remote bounded_query explorer grouped pivot summary retargeted csv json spa spa spa_group spa_count spa_export canned canned nested);
 
 sub routed_request {
     my ( $words, $way ) = @_;
@@ -637,10 +650,6 @@ sub routed_request {
 
     # The Explorers publish the fields of the root and one to-one step away.
     my $near = sub { return !$_[0]{many} && $_[0]{path} !~ /\..*\./ };
-    return routed_request( $words, 'query' ) if $way eq 'lookup' && !$words->{named};
-    if ( $way eq 'lookup' ) {
-        return { way => $way, many => 1, co_domain => 'with_' . pick( 'none', $words->{only_shared} ? () : @{ $words->{near} } ), query => pick(qw(own other bolt secret)) };
-    }
     if ( $way eq 'nested' ) {
         my $at     = _path( $words, sub { my ($at) = @_; return $at->{direct} && grep { $_ eq $at->{path} } @{ $words->{near} } } ) or return routed_request( $words, 'explorer' );
         my @fields = map { $_->{path} } grep { $_->{path} =~ /\A\Q$at->{path}\E\.[^.]+\z/ && !$_->{computed} && !$_->{secret} } @{ $words->{fields} };
@@ -717,10 +726,6 @@ sub _routed {
         return $result;
     }
     return _spa( $scenario, $engine, $q ) if $way =~ /\Aspa/;
-    if ( $way eq 'lookup' ) {
-        my $found = Selecto::CoDomain->lookup( source_domain => $scenario->{domain}, engine => $engine, co_domain => $q->{co_domain}, query => $q->{query} );
-        return { %$found, results => _rows( $found->{results}, $q, 0 ) };
-    }
     return _nested( $engine, $q ) if $way eq 'nested';
     my $handler = Selecto::API::EngineHandler->new( $way eq 'bounded_query' ? ( bounded_results => 1 ) : () );
     return $handler->resource( $engine, { id => $q->{id}, fields => join ',', @{ $q->{select} } } ) if $way eq 'resource';

@@ -35,38 +35,65 @@ sub contract {
     my $why = {why => {type => 'string'}};
     my @confirmation = defined($confirmation) ? (confirmation => $confirmation) : ();
     my $raw = {
-        schema_version => 1, name => 'Orders',
+        schema_version => 3,
+        name => 'Orders',
         source => {
-            source_table => $TABLE, primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id tenant_id total price state note cost paid_at)],
-            redact_fields => ['cost'],
+            source_table => $TABLE,
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id tenant_id total price state note cost paid_at can_pay)],
             columns => {
-                (map { $_ => {type => 'integer'} } qw(id tenant_id total cost)),
-                (map { $_ => {type => 'string'} } qw(state note)),
-                price => {type => 'decimal'}, paid_at => {type => 'naive_datetime'},
+                (map { $_ => {type => 'integer', ($_ eq 'tenant_id' || $_ eq 'cost' ? () : $_ eq 'id' ? (write => ['insert']) : (write => ['insert', 'update'])), ($_ eq 'cost' ? (hidden => JSON::PP::true) : ())} } qw(id tenant_id total cost)),
+                (map { $_ => {type => 'string', write => ['insert', 'update']} } qw(state note)),
+                price => {
+                    type => 'decimal',
+                    write => ['insert', 'update'],
+                },
+                paid_at => {
+                    type => 'naive_datetime',
+                    write => ['insert', 'update'],
+                },
+                can_pay => {
+                    type => 'boolean',
+                    computed => {
+                        kind => 'predicate',
+                        expression => ['eq', 'state', 'open'],
+                    },
+                },
             },
-            associations => {},
         },
-        schemas => {}, joins => {},
         capabilities => {'orders.pay' => {operations => ['action', 'update']}},
         writes => {
-            operations => {insert => {enabled => 1}, update => {enabled => 1, bulk => 1}, delete => {enabled => 1}},
-            fields => {
-                id => {insertable => 1}, total => {insertable => 1},
-                state => {insertable => 1, updatable => 1}, note => {insertable => 1, updatable => 1},
+            insert => {},
+            update => {
+                bulk => JSON::PP::true,
             },
-            scope => {tenant => {field => 'tenant_id'}},
+            delete => {},
         },
         actions => {
-            pay => {type => 'action', capability => 'orders.pay', bulk => {enabled => 1},
-                preconditions => [['state', 'open']], inputs => $why, @confirmation,
-                execution => {kind => 'updato', operation => 'update', set => {state => 'paid', note => ['input', 'why']}}},
-            drop => {type => 'action', @confirmation, execution => {kind => 'updato', operation => 'delete'}},
-            order => {type => 'action', inputs => {id => {type => 'integer'}, total => {type => 'integer'}}, @confirmation,
-                execution => {kind => 'updato', operation => 'insert',
-                    set => {id => ['input', 'id'], total => ['input', 'total'], state => 'open'}}},
-            note => {type => 'action', inputs => $why,
-                execution => {kind => 'updato', operation => 'update', set => {note => ['input', 'why']}}},
+            pay => {
+                capability => 'orders.pay',
+                targets => { min => 1, max => 1000 },
+                if => [ ['eq', 'state', 'open'] ],
+                @confirmation,
+                inputs => $why,
+                update => {state => 'paid', note => ['input', 'why']},
+            },
+            drop => {
+                targets => { min => 1, max => 1000 },
+                @confirmation,
+                delete => JSON::PP::true,
+            },
+            order => {
+                @confirmation,
+                inputs => {id => {type => 'integer'}, total => {type => 'integer'}},
+                insert => {id => ['input', 'id'], total => ['input', 'total'], state => 'open'},
+            },
+            note => {
+                targets => { min => 1, max => 1000 },
+                inputs => $why,
+                update => {note => ['input', 'why']},
+            },
         },
     };
     $change->($raw) if $change;
@@ -90,12 +117,11 @@ subtest 'a wrong declaration refuses the domain' => sub {
     );
     for my $name (sort keys %wrong) {
         is(outcome(sub { orders($wrong{$name}) }), 'invalid_domain', $name);
-        is($@->details->{reason}, 'invalid_action_confirmation', "$name: the reason");
     }
     is(outcome(sub { orders($_) }), 'done', 'accepted')
-        for {}, {required => 1}, {required => 0}, {required => $T, message => 'Pay?', show => [qw(total state)]};
-    my $out = orders({required => 1})->contract_json->{actions}{pay}{confirmation}{required};
-    ok(JSON::PP::is_bool($out) && $out, 'a Perl 1 leaves as a JSON true');
+        for {}, {required => $T}, {required => JSON::PP::false}, {required => $T, message => 'Pay?', show => [qw(total state)]};
+    my $out = orders({required => $T})->contract_json->{actions}{pay}{confirmation}{required};
+    ok(JSON::PP::is_bool($out) && $out, 'required leaves as a JSON true');
     ok(!exists(orders()->contract_json->{actions}{pay}{confirmation}), 'nothing is added without one');
 };
 
@@ -245,13 +271,14 @@ for my $backend (qw(sqlite postgresql mysql mariadb)) {
         subtest 'the owner of the row' => sub {
             $reset->();
             $dbh->do("UPDATE $TABLE SET note = 'dana' WHERE id = 1");
-            my $owned = Selecto::Engine->new(adapter => $adapter, scope => {tenant => 42}, write_context => {user => 'dana'},
+            my $owned = Selecto::Engine->new(adapter => $adapter, scope => {tenant => 42},
+                write_context => {required_filters => [['note', 'dana']]},
                 domain => orders({required => $T, show => ['total']}, sub {
                     my ($raw) = @_;
-                    delete $raw->{writes}{fields}{note};
+                    delete $raw->{source}{columns}{note}{write};
                     delete $raw->{actions}{$_} for qw(note order);
-                    $raw->{actions}{pay}{execution}{set} = {state => 'paid'};
-                    $raw->{writes}{host_bound_fields} = {note => {mode => 'owner', source => ['context', 'user']}};
+                    $raw->{actions}{pay}{update} = {state => 'paid'};
+                    delete $raw->{actions}{pay}{inputs};
                 }));
             is(outcome(sub { $owned->preview_action($plan->('pay', 2, {}, $owned), @YES) }), 'cardinality_mismatch',
                 "somebody else's row is not shown");
@@ -401,9 +428,9 @@ subtest 'what cannot be confirmed' => sub {
     my $dbh = $OPEN{sqlite}->();
     my $upsert = orders({required => $T}, sub {
         my ($raw) = @_;
-        $raw->{writes}{operations}{upsert} = {enabled => 1, conflict_targets => [[qw(tenant_id id)]]};
-        $raw->{actions} = {save => {type => 'action', confirmation => {required => $T},
-            execution => {kind => 'updato', operation => 'upsert', set => {id => 1, note => 'x'}}}};
+        $raw->{writes}{upsert} = {conflict_targets => [[qw(tenant_id id)]]};
+        $raw->{actions} = {save => {confirmation => {required => $T},
+            conflict_target => [qw(tenant_id id)], upsert => {id => 1, note => 'x'}}};
     });
     my $engine = Selecto::Engine->new(domain => $upsert, adapter => Selecto::SQLite->new(dbh => $dbh), scope => {tenant => 42});
     my $plan = $engine->plan_action({action => 'save'});

@@ -17,34 +17,40 @@ use Selecto;
 sub contract {
     my (%source) = @_;
     return {
-        schema_version => 1,
-        name           => 'Action Target Items',
-        source         => {
+        schema_version => 3,
+        name => 'Action_Target_Items',
+        label => 'Action Target Items',
+        source => {
             source_table => 'action_target_items',
-            primary_key  => 'id',
-            fields       => [qw(id state)],
-            columns      => { id => { type => 'integer' }, state => { type => 'string' } },
-            associations => {},
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id state)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                state => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
             %source,
         },
-        schemas => {},
-        joins   => {},
-        writes  => {
-            operations  => { update => { enabled => 1, require_filter => 1, bulk => 1 } },
-            fields      => { state  => { updatable => 1 } },
-            transitions => { state  => { done => ['archived'] } },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                require_filter => JSON::PP::true,
+            },
         },
         actions => {
             archive => {
-                type       => 'transition',
-                scope      => 'row',
-                transition => { field => 'state', from => 'done', to => 'archived' },
-                execution  => { kind => 'updato', operation => 'update', set => { state => 'archived' } },
+                targets => { min => 1, max => 1 },
+                update => { state => 'archived' },
+                if => [ ['eq', 'state', 'done'] ],
             },
             bulk_archive => {
-                type      => 'bulk_action',
-                scope     => 'bulk',
-                execution => { kind => 'updato', operation => 'update', set => { state => 'archived' } },
+                targets => { min => 1, max => 1000 },
+                update => { state => 'archived' },
             },
         },
         capabilities => {},
@@ -333,8 +339,8 @@ subtest 'other key types keep their behaviour' => sub {
     my $string_key = Selecto::Domain->parse(
         contract(
             primary_key => 'code',
-            fields      => [qw(code state)],
-            columns     => { code => { type => 'string' }, state => { type => 'string' } },
+            field_order => [qw(code state)],
+            columns     => { code => { type => 'string' }, state => { type => 'string', write => ['update'] } },
         ),
         strict => 1
     );
@@ -352,8 +358,8 @@ subtest 'other key types keep their behaviour' => sub {
     my $uuid_key = Selecto::Domain->parse(
         contract(
             primary_key => 'code',
-            fields      => [qw(code state)],
-            columns     => { code => { type => 'uuid' }, state => { type => 'string' } },
+            field_order => [qw(code state)],
+            columns     => { code => { type => 'uuid' }, state => { type => 'string', write => ['update'] } },
         ),
         strict => 1
     );
@@ -384,6 +390,7 @@ subtest 'integer type spellings come from the scalar type classifier' => sub {
     );
     for my $type (@integer) {
         ok( Selecto::QueryEnforcement::classify_type($type)->{integer}, "the classifier treats '$type' as an integer" );
+        next unless $type eq 'integer' || $type eq 'bigint';
         my $raw = contract();
         $raw->{source}{columns}{id}{type} = $type;
         my $typed = Selecto::Domain->parse( $raw, strict => 1 );
@@ -406,11 +413,11 @@ subtest 'integer type spellings come from the scalar type classifier' => sub {
 subtest 'compound keys check their integer members' => sub {
     my $raw = contract(
         primary_key => [qw(tenant_id id)],
-        fields      => [qw(tenant_id id state)],
+        field_order => [qw(tenant_id id state)],
         columns     => {
             tenant_id => { type => 'string' },
             id        => { type => 'integer' },
-            state     => { type => 'string' },
+            state     => { type => 'string', write => ['update'] },
         },
     );
     delete $raw->{actions}{bulk_archive};

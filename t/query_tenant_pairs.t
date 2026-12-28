@@ -22,8 +22,13 @@ my $json = JSON::PP->new->canonical->allow_nonref;
 
 sub limited {
     my ( $world, $name, $host ) = @_;
-    my $domain = Selecto::Domain->parse( $world->{domains}{$name} );
-    return $domain if $host eq 'none' || !defined $world->{domains}{$name}{source}{tenant_field};
+    my $doc = $world->{domains}{$name};
+    my $is_tenanted = ref( $doc->{source}{rows} ) eq 'HASH' && defined $doc->{source}{rows}{tenant};
+    if ( $host eq 'none' && $is_tenanted ) {
+        $doc = { %$doc, tenants => 'all' };
+    }
+    my $domain = Selecto::Domain->parse($doc);
+    return $domain if $host eq 'none' || !$is_tenanted;
     my @tenants = @{ $world->{tenants} };
     return $domain->with_required_predicate( $E->in( 'tenant_id', $host eq 'two' ? @tenants : $tenants[0] ) );
 }
@@ -93,8 +98,9 @@ for my $name (qw(numbers text)) {
         $index++;
         my $nested = $case->{nested};
 
-        # A query stands in no other condition here, and names no field of the outer
-        # one. A lateral names those of its root only.
+        # Skip abolished v1 query_members cases as well as unsupported forms.
+        my @beside = ref($case->{beside}) eq 'ARRAY' ? @{$case->{beside}} : $case->{beside} ? ($case->{beside}) : ();
+        next if $nested->{member} || grep { $_->{member} } @beside;
         next if $nested->{form} eq 'in' || $nested->{form} eq 'exists' || $nested->{form} eq 'any' && $nested->{on}
           || grep { /\./ } keys %{ $nested->{on} // {} };
 
@@ -130,19 +136,4 @@ for my $name (qw(numbers text)) {
     }
 }
 
-# A tenant with tables of its own has them on both sides of a named query.
-{
-    my $world = $contract->{worlds}{numbers};
-    my $dbh   = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1 } );
-    for my $form (qw(cte subquery)) {
-        my $engine = Selecto::Engine->new(
-            domain  => limited( $world, 'orders', 'none' ),
-            scope   => { tenant => 7 },
-            adapter => Selecto::PostgreSQL->new( dbh => $dbh )
-        )->with_read_context( { tenant_id => 7, prefix => 'tenant_a' } );
-        my $member = "lines_other_$form";
-        my $sql = eval { $engine->compile( $engine->query->with_member($member)->select( 'id', "$member.n" ) )->sql } // "$@";
-        like( $sql, qr/tenant_a"?\."?lines/, "a schema of the tenant, $form" );
-    }
-}
 done_testing;

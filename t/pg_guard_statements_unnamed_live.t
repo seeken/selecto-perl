@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Selecto;
 use Selecto::Engine;
 use Selecto::Domain;
@@ -35,9 +36,25 @@ $admin->do($_) for @clean, 'CREATE TABLE r63_t (id INT PRIMARY KEY, org TEXT NOT
         INSERT INTO public.r63_seen SELECT p.name, p.statement FROM pg_catalog.pg_prepared_statements p; RETURN NEW; END $$},
     'CREATE TRIGGER r63_look BEFORE UPDATE ON r63_t FOR EACH ROW EXECUTE FUNCTION public.r63_look()';
 my @fields = qw(id org note);
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'R63', source => {source_table => 'r63_t', primary_key => 'id', tenant_field => 'org',
-    fields => \@fields, columns => {map { ($_ => {type => $_ eq 'id' ? 'integer' : 'string'}) } @fields}, associations => {}}, schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R63',
+    source => {
+        source_table => 'r63_t',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => \@fields,
+        columns => {
+            map { ($_ => {type => $_ eq 'id' ? 'integer' : 'string', ($_ eq 'note' ? (write => ['update']) : ())}) } @fields,
+        },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+});
 {
     $admin->do('DELETE FROM r63_seen');
     my $dbh = TestPostgreSQL->connect;

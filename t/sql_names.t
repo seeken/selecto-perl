@@ -173,8 +173,13 @@ for my $backend (qw(sqlite duckdb postgresql)) {
         my $temp = $backend eq 'postgresql' ? 'TEMP ' : '';
         $dbh->do(qq{CREATE ${temp}TABLE sql_names_probe (id INTEGER PRIMARY KEY, "Name" TEXT, "select" TEXT, "order" INTEGER, plain TEXT)});
         $dbh->do(q{INSERT INTO sql_names_probe VALUES (1, 'a', 's1', 2, 'p1'), (2, 'b', 's2', 1, 'p2'), (3, 'c', 's2', 3, 'p3')});
-        my $domain = Selecto::Domain->new(name => 'sql_names_probe', table => 'sql_names_probe', primary_key => 'id',
-            fields => {id => 'integer', Name => 'string', select => 'string', order => 'integer', plain => 'string'});
+        my $domain = Selecto::Domain->new(
+    name => 'sql_names_probe',
+    rows => 'shared',
+    table => 'sql_names_probe',
+    primary_key => 'id',
+    fields => {id => 'integer', Name => 'string', select => 'string', order => 'integer', plain => 'string'},
+);
         my $engine = Selecto::Engine->new(domain => $domain,
             adapter => Selecto->adapter($backend => dbh => $dbh, $backend eq 'postgresql' ? (temporary_relations => 1) : ()));
         my $query = $engine->query->select(qw(id Name select order plain))

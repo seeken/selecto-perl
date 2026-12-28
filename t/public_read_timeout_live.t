@@ -57,17 +57,17 @@ for my $specification ( [ 'mysql', 'SELECTO_PERL_TEST_MYSQL_URL', 'max_execution
             my $public = delete $options{public};
             my $made   = Selecto::Engine->new(
                 domain => Selecto::Domain->parse( {
-                    name   => 'Notes',
+                    schema_version => 3,
+                    name => 'Notes',
                     source => {
                         source_table => $table,
-                        primary_key  => 'id',
-                        tenant_field => 'tenant_id',
-                        fields       => [qw(id tenant_id)],
-                        columns      => { map { $_ => { type => 'integer' } } qw(id tenant_id) },
-                        associations => {}
+                        primary_key => 'id',
+                        rows => { tenant => 'tenant_id' },
+                        field_order => [qw(id tenant_id)],
+                        columns => {
+                            map { $_ => { type => 'integer' } } qw(id tenant_id),
+                        },
                     },
-                    schemas => {},
-                    joins   => {}
                 } ),
                 adapter => Selecto->adapter( $backend => ( dbh => $dbh, %options ) ),
                 scope   => { tenant => 7 }

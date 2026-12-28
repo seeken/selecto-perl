@@ -18,8 +18,6 @@ my %COMPARATOR = (
     less_than             => 'lt',
     less_than_or_equal    => 'lte',
     is_not_null           => 'not_null',
-    on                    => 'between',
-    date_shortcut         => 'between',
 );
 
 # These return the number of the rows with a value, or a share of them.
@@ -42,8 +40,8 @@ sub comparable {
         next if $listed{ _comparator($operator) };
         next
           if $operator =~ /\A(?:on|date_shortcut)\z/
-          && $listed{gte}
-          && ( $listed{lt} || $listed{lte} );
+          && ( $listed{between}
+            || ( $listed{gte} && ( $listed{lt} || $listed{lte} ) ) );
         return 0;
     }
     return 1;

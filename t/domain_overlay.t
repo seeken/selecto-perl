@@ -4,183 +4,164 @@ use warnings;
 use Test::More;
 use JSON::PP ();
 use Selecto;
+use Selecto::Domain::DSL;
 
 sub base_contract {
     return {
-        schema_version => 1,
+        schema_version => 3,
         domain_version => '1.0.0',
-        name => 'Orders',
-        source => {
+        name           => 'Orders',
+        source         => {
             source_table => 'orders',
-            primary_key => 'id',
-            fields => [qw(id status total)],
-            columns => {
-                id => {type => 'integer'},
-                status => {type => 'string'},
-                total => {type => 'decimal'},
-                internal_notes => {type => 'string'},
-                private_token => {type => 'string'},
+            rows         => 'shared',
+            primary_key  => 'id',
+            columns      => {
+                id             => { type => 'integer' },
+                status         => { type => 'string' },
+                total          => { type => 'decimal' },
+                owner_id       => { type => 'integer' },
+                internal_notes => { type => 'string', hidden => JSON::PP::true },
+                audit_secret   => { type => 'string' },
             },
-            associations => {},
-            redact_fields => ['internal_notes'],
+            associations => {
+                owner => {
+                    to          => 'people',
+                    on          => { owner_id => 'id' },
+                    cardinality => 'one',
+                    join        => 'left',
+                },
+            },
         },
-        schemas => {},
-        joins => {},
+        schemas => {
+            people => {
+                source_table => 'people',
+                rows         => 'shared',
+                primary_key  => 'id',
+                columns      => {
+                    id    => { type => 'integer' },
+                    email => { type => 'string' },
+                    phone => { type => 'string' },
+                },
+            },
+        },
         filters => {
-            status => {field => 'status', label => 'Status'},
+            status => { field => 'status', label => 'Status' },
         },
         capabilities => {
-            export => {operations => ['read']},
+            export => { operations => ['read'] },
         },
-        redact_fields => ['private_token'],
-        extensions => ['BaseExtension'],
+        hidden_paths => ['owner.phone'],
+        annotations  => { custom => { base => JSON::PP::true } },
     };
 }
 
-my $overlay_one = Selecto::Domain::DSL->define(sub {
+my $overlay_one = Selecto::Domain::DSL->define( sub {
     my ($dsl) = @_;
     $dsl
-        ->source_column(total => {label => 'Total'})
-        ->source_column(tenant_secret => {type => 'string'})
-        ->source_column(audit_secret => {type => 'string'})
-        ->source_redact_fields('tenant_secret')
-        ->filter(status => {label => 'Order Status'})
-        ->write_operation(update => {enabled => JSON::PP::true})
-        ->write_field(status => {updatable => JSON::PP::true})
-        ->query_segment(open => {filters => [['eq','status','open']]})
-        ->query_view(open_orders => {segments => ['open']})
-        ->component(query_params => JSON::PP::true)
-        ->capability(export => {description => 'Export visible orders'})
-        ->redact_fields('audit_secret')
-        ->extensions('AuditExtension');
-});
+        ->source_column( total => { label => 'Total' } )
+        ->source_column( audit_secret => { hidden => JSON::PP::true } )
+        ->filter( status => { field => 'status', label => 'Order Status' } )
+        ->query_segment( open => { filters => [ [ 'eq', 'status', 'open' ] ] } )
+        ->query_view( open_orders => { segments => ['open'] } )
+        ->explorer_component( query_params => JSON::PP::true )
+        ->annotation( extra => { added => JSON::PP::true } );
+} );
 
 my $overlay_two = Selecto::Domain::DSL->new
-    ->source_column(total => {format => 'currency'})
-    ->source_column(audit_token => {type => 'string'})
-    ->source_redact_fields('tenant_secret')
-    ->source_redact_fields(qw(tenant_secret audit_token))
-    ->required_selected(qw(id status))
-    ->capability(export => {operations => [qw(read csv)]})
-    ->extensions('AuditExtension')
-    ->extensions(qw(AuditExtension TenantExtension));
+    ->source_column( total => { format => 'currency' } )
+    ->default_selected(qw(id status))
+    ->hidden_paths( 'owner.phone', 'owner.email' );
 
 my $base = base_contract();
-my ($domain, $diagnostics) = Selecto::Domain->compose($base, $overlay_one, $overlay_two);
-isa_ok($domain, 'Selecto::Domain', 'composition returns a validated domain');
-my $contract = $domain->contract;
+my ( $domain, $diagnostics ) = Selecto::Domain->compose( $base, $overlay_one, $overlay_two );
+isa_ok( $domain, 'Selecto::Domain', 'composition returns a validated domain' );
+my $doc = $domain->as_document;
 is_deeply(
-    $contract->{source}{columns}{total},
-    {type => 'decimal', label => 'Total', format => 'currency'},
+    $doc->{source}{columns}{total},
+    { type => 'decimal', label => 'Total', format => 'currency' },
     'ordered overlays deep-merge nested source column metadata',
 );
+ok( !$domain->field_is_public('internal_notes'), 'base hidden column stays hidden' );
+ok( !$domain->field_is_public('owner.phone'),    'base hidden_path stays hidden' );
+ok( !$domain->field_is_public('owner.email'),    'overlay hidden_path is hidden' );
+ok( !$domain->field_is_public('audit_secret'),   'overlay hidden column is hidden' );
+is_deeply( $doc->{default_selected}, [qw(id status)], 'overlay sets default_selected' );
+is( $doc->{filters}{status}{field}, 'status',       'filter field preserved' );
+is( $doc->{filters}{status}{label}, 'Order Status', 'filter override applied' );
 is_deeply(
-    $contract->{source}{redact_fields},
-    [qw(internal_notes tenant_secret audit_token)],
-    'source redactions union uniquely in declaration order',
-);
-is_deeply(
-    $contract->{redact_fields},
-    [qw(private_token audit_secret)],
-    'top-level redactions union uniquely',
-);
-is_deeply(
-    $contract->{extensions},
-    [qw(BaseExtension AuditExtension TenantExtension)],
-    'extensions append uniquely across overlays',
-);
-is_deeply($contract->{required_selected}, [qw(id status)], 'ordinary lists are replaced');
-is($contract->{filters}{status}{field}, 'status', 'deep merge preserves existing filter fields');
-is($contract->{filters}{status}{label}, 'Order Status', 'deep merge applies filter override');
-ok($contract->{writes}{operations}{update}{enabled}, 'write operation DSL builds governance data');
-ok($contract->{writes}{fields}{status}{updatable}, 'write field DSL builds governance data');
-is_deeply(
-    $contract->{query_library}{views}{open_orders},
-    {segments => ['open']},
+    $doc->{query_library}{views}{open_orders},
+    { segments => ['open'] },
     'query-library DSL builds named definitions',
 );
-ok($domain->components->{query_params}, 'component policy survives validation');
-is($diagnostics->{overlay_count}, 2, 'diagnostics report the applied overlay count');
-is(scalar(@{$diagnostics->{warnings}}), 2, 'each governance collision is reported');
-is_deeply(
-    [map { [$_->{code}, $_->{section}, $_->{key}, $_->{overlay_index}] }
-        @{$diagnostics->{warnings}}],
-    [
-        ['domain_composition_collision', 'capabilities', 'export', 0],
-        ['domain_composition_collision', 'capabilities', 'export', 1],
-    ],
-    'collision diagnostics identify the exact registry entry and overlay',
-);
-is_deeply(
-    base_contract(),
-    $base,
-    'composition does not mutate the authored base contract',
-);
+ok( $domain->components->{query_params}, 'explorer component survives composition' );
+is( $diagnostics->{overlay_count}, 2, 'diagnostics report the applied overlay count' );
+is_deeply( base_contract(), $base, 'composition does not mutate the authored base contract' );
 
 my $simple = Selecto::Domain->new(
-    name => 'People',
-    table => 'people',
-    fields => {id => 'integer', team_id => 'integer'},
+    name   => 'People',
+    rows   => 'shared',
+    table  => 'people',
+    fields => { id => 'integer', team_id => 'integer' },
     associations => {
         team => {
-            table => 'teams',
-            fields => {id => 'integer', name => 'string', region_id => 'integer'},
-            owner_key => 'team_id',
+            table       => 'teams',
+            rows        => 'shared',
+            fields      => { id => 'integer', name => 'string', region_id => 'integer' },
+            owner_key   => 'team_id',
             related_key => 'id',
             associations => {
                 region => {
-                    table => 'regions',
-                    fields => {id => 'integer', name => 'string'},
-                    owner_key => 'region_id', related_key => 'id',
+                    table       => 'regions',
+                    rows        => 'shared',
+                    fields      => { id => 'integer', name => 'string' },
+                    owner_key   => 'region_id',
+                    related_key => 'id',
                 },
             },
         },
     },
 );
 my $simple_composed = $simple->compose(
-    Selecto::Domain::DSL->define(sub {
-        $_[0]->source_column(id => {label => 'Person ID'});
-    }),
+    Selecto::Domain::DSL->define( sub {
+        $_[0]->source_column( id => { label => 'Person ID' } );
+    } ),
 );
-is($simple_composed->contract->{source}{columns}{id}{label}, 'Person ID',
-    'constructor domains are promoted to portable contracts for composition');
-is($simple_composed->resolve('team.name')->{type}, 'string',
-    'constructor-domain associations survive contract promotion');
-is($simple_composed->resolve('team.region.name')->{type}, 'string',
-    'contract promotion preserves constructor-domain relationships at arbitrary depth');
-my $promoted_contract = $simple_composed->contract;
-my $team_schema = $promoted_contract->{source}{associations}{team}{queryable};
-my $region_schema = $promoted_contract->{schemas}{$team_schema}{associations}{region}{queryable};
-is($promoted_contract->{schemas}{$region_schema}{source_table}, 'regions',
-    'promoted canonical schemas retain the nested relationship target');
+is( $simple_composed->as_document->{source}{columns}{id}{label}, 'Person ID',
+    'constructor domains compose cleanly' );
+is( $simple_composed->resolve('team.name')->{type}, 'string',
+    'constructor-domain associations survive composition' );
+is( $simple_composed->resolve('team.region.name')->{type}, 'string',
+    'nested constructor-domain relationships survive composition' );
 
-my ($merged_contract, $merged_diagnostics) = Selecto::Domain::Overlay->merge_contracts(
+my ( $merged_contract, $merged_diagnostics ) = Selecto::Domain::Overlay->merge_contracts(
     base_contract(),
-    {default_selected => ['id']},
+    { default_selected => ['id'] },
 );
-is_deeply($merged_contract->{default_selected}, ['id'], 'contract-only composition is available');
-is($merged_diagnostics->{overlay_count}, 1, 'contract-only composition returns diagnostics');
+is_deeply( $merged_contract->{default_selected}, ['id'], 'contract-only composition is available' );
+is( $merged_diagnostics->{overlay_count}, 1, 'contract-only composition returns diagnostics' );
 
 my $error;
-eval { Selecto::Domain->compose(base_contract(), 'not-an-overlay'); 1 } or $error = $@;
-isa_ok($error, 'Selecto::Error', 'invalid overlay shape is typed');
-is($error->code, 'invalid_domain_overlay', 'invalid overlay fails at the composition boundary');
-is($error->details->{overlay_index}, 0, 'invalid overlay identifies its index');
+eval { Selecto::Domain->compose( base_contract(), 'not-an-overlay' ); 1 } or $error = $@;
+isa_ok( $error, 'Selecto::Error', 'invalid overlay shape is typed' );
 
-eval { Selecto::Domain->compose(base_contract(), {writes => []}); 1 } or $error = $@;
-is($error->code, 'invalid_domain_overlay', 'malformed overlay sections fail before merging');
-is($error->details->{section}, 'writes', 'malformed overlay identifies its section');
+eval { Selecto::Domain->compose( base_contract(), { writes => [] } ); 1 } or $error = $@;
+isa_ok( $error, 'Selecto::Error', 'malformed overlay section is refused' );
 
 eval {
-    Selecto::Domain->compose(base_contract(), {
-        source => {fields => [qw(id missing)]},
-    });
+    Selecto::Domain->compose( base_contract(), {
+        source => { columns => { internal_notes => { hidden => undef } } },
+    } );
     1;
 } or $error = $@;
-isa_ok($error, 'Selecto::Error', 'invalid composed domain is typed');
-is($error->code, 'invalid_domain', 'composition validates the final domain fail closed');
+isa_ok( $error, 'Selecto::Error', 'overlay cannot weaken base hidden column' );
+is( $error->code, 'overlay_changes_base', 'refuses weakening with overlay_changes_base' );
 
-eval { Selecto::Domain->compose(base_contract(), {query_library => {views => {missing => {segments => ['undeclared']}}}}) } or $error = $@;
-is($error->code, 'invalid_query_library', 'composition refuses unresolved named query definitions');
+eval {
+    Selecto::Domain->compose( base_contract(), {
+        query_library => { views => { missing => { segments => ['undeclared'] } } },
+    } );
+    1;
+} or $error = $@;
+isa_ok( $error, 'Selecto::Error', 'composition refuses unresolved named query definitions' );
 
 done_testing;

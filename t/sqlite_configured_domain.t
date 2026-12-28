@@ -18,10 +18,68 @@ $db->do('CREATE TABLE other_records(id INTEGER PRIMARY KEY, tenant_id INTEGER, n
 $db->do(q{INSERT INTO records VALUES(1,7,'A','open'),(2,8,'B','done')});
 $db->do(q{INSERT INTO other_records VALUES(900,7,'Other','open')});
 my $adapter=Selecto->adapter(sqlite=>dbh=>$db);
-my $base={schema_version=>1,name=>'Records',source=>{source_table=>'records',primary_key=>'id',tenant_field=>'tenant_id',fields=>[qw(id tenant_id name state)],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'integer'},name=>{type=>'string'},state=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},
- writes=>{operations=>{insert=>{enabled=>JSON::PP::true}},fields=>{name=>{insertable=>JSON::PP::true},state=>{insertable=>JSON::PP::true},tenant_id=>{insertable=>JSON::PP::true}}},
- actions=>{finish=>{type=>'transition',scope=>'row',transition=>{field=>'state',from=>'open',to=>'done'},execution=>{kind=>'updato',operation=>'update',set=>{state=>'done'}}}}};
-sub engine { Selecto::Engine->new(domain=>Selecto::Domain->parse(dclone($base)),adapter=>$adapter) }
+my $base={
+    schema_version => 3,
+    name => 'Records',
+    tenants => 'all',
+    source => {
+        source_table => 'records',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id name state)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            state => {
+                type => 'string',
+            },
+        },
+    },
+};
+my $action_base={
+    schema_version => 3,
+    name => 'Records',
+    source => {
+        source_table => 'records',
+        primary_key => 'id',
+        rows => 'shared',
+        field_order => [qw(id tenant_id name state)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+                write => ['insert'],
+            },
+            state => {
+                type => 'string',
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+    },
+    actions => {
+        finish => {
+            targets => { min => 1, max => 1 },
+            update => {state=>'done'},
+            if => [ ['eq', 'state', 'open'] ],
+        },
+    },
+};
+sub engine { Selecto::Engine->new(domain=>Selecto::Domain->parse(dclone($_[0] // $base)),adapter=>$adapter) }
 sub caught { my($run)=@_;my$ok=eval{$run->();1};return $ok?undef:$@ }
 my $events=0;
 $db->sqlite_set_authorizer(sub { $events++; return 0 });
@@ -39,16 +97,21 @@ my $scoped=$e->with_scope(tenant=>7);
 is_deeply($scoped->all($q)->{rows},[[1]],'approved scoped copy installs trusted tenant predicate');
 is_deeply($e->all($q)->{rows},[[1],[2]],'approved scoped copy preserves original working engine');
 my $error=caught(sub{$scoped->with_scope(tenant=>8)});is($error->code,'tenant_mismatch','approved transition still refuses another tenant');
-$e=engine();my $hidden=$e->without_action_prerequisites('finish');
+$e=engine($action_base);my $hidden=$e->without_action_prerequisites('finish');
 ok(!exists($hidden->domain->fields->{can_finish}),'approved prerequisite removal changes the derived domain');
 is_deeply($hidden->all($hidden->query->select('id'))->{rows},[[1],[2]],'approved prerequisite copy remains executable');
 ok(exists($e->domain->fields->{can_finish}),'approved prerequisite copy leaves source domain usable');
 is_deeply($e->all($e->query->select('can_finish'))-> {rows},[[1],[0]],'original computed prerequisite executes after derived copy');
 {package DerivedDomain;use parent -norequire, q{Selecto::Domain};}
-my $derived=DerivedDomain->new(name=>'Derived',table=>'records',fields=>{id=>'integer'});
+my $derived=DerivedDomain->new(name=>'Derived',table=>'records',rows=>'shared',fields=>{id=>'integer'});
 my $derived_engine=Selecto::Engine->new(domain=>$derived,adapter=>$adapter);
 is_deeply($derived_engine->all($derived_engine->query->select('id'))->{rows},[[1],[2]],'constructed domain subclass retains ordinary native execution');
-my $direct=$adapter->compile(Selecto::Domain->new(name=>'Other',table=>'other_records',fields=>{id=>'integer'}),Selecto::Query->new->select('id'));
+my $direct=$adapter->compile(Selecto::Domain->new(
+    name => 'Other',
+    rows => 'shared',
+    table => 'other_records',
+    fields => {id=>'integer'},
+),Selecto::Query->new->select('id'));
 is_deeply($adapter->execute_query($direct)->{rows},[[900]],'trusted raw adapter remains an independent execution surface');
 $db->sqlite_set_authorizer(undef);
 is($db->selectrow_array('PRAGMA temp_store'),2,'TEMP is memory');is($db->selectall_arrayref('PRAGMA database_list')->[0][2],'','main database is memory');

@@ -1068,6 +1068,7 @@ sub _contract ($self) {
         Selecto::Error->throw( 'invalid_import_contract',
             "Importer field $name match_only must be boolean" )
           if exists( $spec->{match_only} )
+          && !JSON::PP::is_bool( $spec->{match_only} )
           && ( ref( $spec->{match_only} )
             || $spec->{match_only} !~ /\A(?:0|1)\z/ );
         my $write = $self->domain->writes->{fields}{$name};

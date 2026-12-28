@@ -28,11 +28,27 @@ push @backends, ['postgresql', sub {
 }, sub { require Selecto::PostgreSQL; Selecto::PostgreSQL->new(dbh => $_[0]) }] if $db && eval { require DBD::Pg; 1 };
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', name => 'Flags',
-    source => {source_table => 'selecto_test_flags', primary_key => 'id', fields => [qw(id paid label)],
-        columns => {id => {type => 'integer'}, paid => {type => 'boolean', nullable => JSON::PP::true},
-            label => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Flags',
+    source => {
+        source_table => 'selecto_test_flags',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id paid label)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            paid => {
+                type => 'boolean',
+                nullable => JSON::PP::true,
+            },
+            label => {
+                type => 'string',
+            },
+        },
+    },
 }, strict => 1);
 my $json = JSON::PP->new->canonical;
 

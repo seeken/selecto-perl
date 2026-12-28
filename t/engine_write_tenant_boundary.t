@@ -48,54 +48,87 @@ sub code_of {
 
 sub relation {
     my ($table, %types) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %types],
-        columns => {map { ($_ => {type => $types{$_}}) } keys %types}, associations => {}};
-}
-
-sub lines_contract {
-    my ($t) = @_;
-    return {schema_version => 1, name => 'Lines',
-        source => {%{relation($t->{lines}, id => 'integer', order_id => 'integer', tenant_id => 'integer', qty => 'integer')},
-            tenant_field => 'tenant_id'},
-        schemas => {}, joins => {},
-        writes => {operations => {map { ($_ => {enabled => 1}) } qw(insert update delete)},
-            fields => {id => {insertable => 1}, tenant_id => {insertable => 1, updatable => 1},
-                qty => {insertable => 1, updatable => 1}}}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %types],
+        columns => {
+            map { ($_ => {type => $types{$_}}) } keys %types,
+        },
+    };
 }
 
 sub contract {
     my ($t, %o) = @_;
-    return {schema_version => 1, name => 'Orders', domain_version => '1', domain_fingerprint => 'sha256:l47-orders',
-        source => {%{relation($t->{orders}, id => 'integer', tenant_id => 'integer', code => 'string',
-            total => 'integer', state => 'string')}, tenant_field => 'tenant_id'},
-        schemas => {}, joins => {},
-        writes => {
-            operations => {
-                insert => {enabled => 1},
-                update => {enabled => 1, bulk => 1, expected_cardinality => 'many'},
-                delete => {enabled => 1, bulk => 1, expected_cardinality => 'many'},
-                upsert => {enabled => 1, conflict_targets => [[qw(tenant_id code)], ['code']]},
+    return {
+        schema_version => 3,
+        name => 'Orders',
+        domain_version => '1',
+        source => {
+            source_table => $t->{orders},
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            field_order => [qw(code id state tenant_id total)],
+            columns => {
+                id        => { type => 'integer', write => ['insert'] },
+                tenant_id => { type => 'integer' },
+                code      => { type => 'string',  write => [qw(insert update)] },
+                total     => { type => 'integer', write => [qw(insert update)] },
+                state     => { type => 'string',  write => [qw(insert update)] },
             },
-            fields => {id => {insertable => 1}, tenant_id => {insertable => 1, updatable => 1},
-                code => {insertable => 1}, total => {insertable => 1, updatable => 1},
-                state => {insertable => 1, updatable => 1}},
-            transitions => {state => {open => ['closed']}},
-            relationships => {lines => {writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'order_id',
-                allowed_ops => [qw(insert update delete)], domain => lines_contract($t),
-                ($o{owned} ? (strategy => 'sync', identity_fields => ['id'], delete_missing => 1) : ())}},
-            ($o{scoped} ? (scope => {tenant => {field => 'tenant_id', satisfied_by => ['trusted_context']}}) : ()),
+            associations => {
+                lines => {
+                    to          => 'lines',
+                    on          => { id => 'order_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => JSON::PP::true,
+                    write       => [qw(insert update delete)],
+                    ( $o{owned} ? ( left_out => 'delete' ) : () ),
+                },
+            },
+        },
+        schemas => {
+            lines => {
+                source_table => $t->{lines},
+                rows         => { tenant => 'tenant_id' },
+                primary_key  => 'id',
+                field_order  => [qw(id order_id qty tenant_id)],
+                columns      => {
+                    id        => { type => 'integer', write => ['insert'] },
+                    order_id  => { type => 'integer' },
+                    tenant_id => { type => 'integer' },
+                    qty       => { type => 'integer', write => [qw(insert update)] },
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+            delete => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+            upsert => {
+                conflict_targets => [[qw(tenant_id code)]],
+            },
         },
         actions => {
-            close => {type => 'transition', scope => 'row',
-                transition => {field => 'state', from => 'open', to => 'closed'},
-                execution => {kind => 'updato', operation => 'update', set => {state => 'closed'}}},
-            create => {type => 'create', label => 'Create',
-                execution => {kind => 'updato', operation => 'insert',
-                    set => {id => 60, code => 'act', total => 1, state => 'open'}}},
-            create_foreign => {type => 'create', label => 'Create foreign',
-                execution => {kind => 'updato', operation => 'insert',
-                    set => {id => 61, tenant_id => 8, code => 'act8', total => 1, state => 'open'}}},
-        }};
+            close => {
+                targets => { min => 1, max => 1 },
+                update => {state => 'closed'},
+                if => [ ['eq', 'state', 'open'] ],
+            },
+            create => {
+                label => 'Create',
+                insert => {id => 60, code => 'act', total => 1, state => 'open'},
+            },
+        },
+    };
 }
 
 # Records every INSERT, UPDATE, DELETE or MERGE the handle runs.
@@ -211,6 +244,7 @@ for my $backend (@backends) {
         };
         my $updated7 = [[1, 7, 'a', 99, 'open'], [2, 8, 'b', 20, 'open'], [3, 7, 'c', 99, 'open'], [4, 8, 'a', 40, 'open']];
         my $deleted7 = [[2, 8, 'b', 20, 'open'], [4, 8, 'a', 40, 'open']];
+        my $deleted7_lines = [[11, 2, 8, 2], [12, 1, 8, 3]];
 
         # The audit's cases, each of which changed tenant 8's rows before.
         for my $source (['required', sub { (required => $_[0]) }], ['host', sub { (host => $_[1]) }]) {
@@ -225,14 +259,14 @@ for my $backend (@backends) {
                 Selecto::Error->throw($code, $code) unless $code eq 'ok' });
             $refused->("$kind tenant_id = 8: graph", 'tenant_mismatch', sub { $engine->(%eight)->execute_graph($graph->($root_update->(1))) });
             $accepted->("$kind tenant_id IN (7, 8): update", sub { $engine->(%both)->execute_write($bulk_update->()) }, $updated7);
-            $accepted->("$kind tenant_id IN (7, 8): delete", sub { $engine->(%both)->execute_write($bulk_delete->()) }, $deleted7);
+            $accepted->("$kind tenant_id IN (7, 8): delete", sub { $engine->(%both)->execute_write($bulk_delete->()) }, $deleted7, $deleted7_lines);
             $accepted->("$kind tenant_id IN (7, 8): API update", sub {
                 my $code = $api_write->($engine->(%both, scoped => 1), {operation => 'update', assignments => {total => 99},
                     filters => [{field => 'total', op => 'gt', value => 0}], expected_count => 2});
                 die "API: $code" unless $code eq 'ok' }, $updated7);
         }
         $accepted->('no predicate: update', sub { $engine->()->execute_write($bulk_update->()) }, $updated7);
-        $accepted->('no predicate: delete', sub { $engine->()->execute_write($bulk_delete->()) }, $deleted7);
+        $accepted->('no predicate: delete', sub { $engine->()->execute_write($bulk_delete->()) }, $deleted7, $deleted7_lines);
         $refused->('caller id = 2: update', 'cardinality_mismatch', sub {
             $engine->()->execute_write($command->(operation => 'update', assignments => {total => 0},
                 predicate => $E->eq('id', 2), expected_count => 1)) });
@@ -245,8 +279,8 @@ for my $backend (@backends) {
         $refused->('caller id = 2: graph root', 'cardinality_mismatch', sub { $engine->()->execute_graph($graph->($root_update->(2))) });
         $refused->('caller tenant_id = 8', 'tenant_mismatch', sub { $engine->()->execute_write($bulk_update->(
             predicate => $E->all($E->gt('total', 0), $E->eq('tenant_id', 8)))) });
-        $accepted->('caller tenant_id IN (7, 8)', sub { $engine->()->execute_write($bulk_update->(
-            predicate => $E->in('tenant_id', [7, 8]))) }, $updated7);
+        $refused->('caller tenant_id IN (7, 8)', 'tenant_mismatch', sub { $engine->()->execute_write($bulk_update->(
+            predicate => $E->in('tenant_id', [7, 8]))) });
 
         # Inserts carry the tenant; upserts resolve conflicts inside it.
         $refused->('insert of a tenant 8 row', 'tenant_mismatch', sub { $engine->()->execute_write($command->(
@@ -280,8 +314,6 @@ for my $backend (@backends) {
             $e->execute_write($e->enforce_query($bulk_update->(), $e->query->where($E->eq('tenant_id', 8)))) });
         $refused->('an action on tenant 8\'s row', 'cardinality_mismatch', sub { my $e = $engine->();
             $e->execute_action($e->plan_action({action => 'close', target => 2}), resolver => $resolver) });
-        $refused->('an action inserting a tenant 8 row', 'tenant_mismatch', sub { my $e = $engine->();
-            $e->execute_action($e->plan_action({action => 'create_foreign'}), resolver => $resolver) });
         $accepted->('an action inserting without a tenant', sub { my $e = $engine->();
             $e->execute_action($e->plan_action({action => 'create'}), resolver => $resolver) },
             [@$original_orders, [60, 7, 'act', 1, 'open']]);

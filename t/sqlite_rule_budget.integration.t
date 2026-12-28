@@ -24,9 +24,35 @@ sub document {
             normalizer => {id => $stage, version => 1}, enforcement => 'advisory', condition => {op => 'presence.absent'}};
     }
     $rules->{bindings}{positive} = {subject => {scope => $spec{failure}, path => ['quantity']}, rule => {id => 'positive', version => 1}} if $spec{failure};
-    return {name => 'Shared native rule work', source => {source_table => 'items', primary_key => 'id', fields => [qw(id quantity label)],
-        columns => {id => {type => 'integer'}, quantity => {type => 'integer'}, label => {type => 'string'}}}, schemas => {},
-        writes => {operations => {insert => {enabled => 1}}, fields => {map { ($_ => {insertable => 1}) } qw(id quantity label)}}, rules => $rules};
+    return {
+        schema_version => 3,
+        name => 'Shared_native_rule_work',
+        label => 'Shared native rule work',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id quantity label)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                quantity => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                label => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+            },
+            rules => $rules,
+        },
+        writes => {
+            insert => {},
+        },
+    };
 }
 sub command { Selecto::Write::Command->new(operation => 'insert', relation => 'items', assignments => {id => $_[0], quantity => $_[1], label => $_[2]}) }
 sub with_memory {
@@ -87,15 +113,13 @@ my $fixture = JSON::PP->new->decode(do { local $/; <$fixture_file> });
 sub graph_document {
     my ($failure, $steps) = @_;
     my $raw = dclone($fixture->{nested_domain});
-    $raw->{rules} = document(transaction => $steps // 300)->{rules};
-    $raw->{writes}{fields}{id} = {insertable => 1};
-    $_->{subject}{path} = ['reference'] for values %{$raw->{rules}{bindings}};
-    my $child = $raw->{writes}{relationships}{items}{domain};
-    push @{$child->{source}{fields}}, 'label';
-    $child->{source}{columns}{label} = {type => 'string'};
-    $child->{writes}{fields}{label} = {insertable => 1, updatable => 1};
-    $child->{writes}{fields}{id} = {insertable => 1};
-    $child->{rules} = document(candidate => $failure ? 1 : 300, $failure ? (failure => 'candidate') : ())->{rules};
+    $raw->{source}{rules} = document(transaction => $steps // 300)->{source}{rules};
+    $raw->{source}{columns}{id}{write} = ['insert'];
+    $_->{subject}{path} = ['reference'] for values %{$raw->{source}{rules}{bindings}};
+    my $child = $raw->{schemas}{items};
+    $child->{columns}{label} = {type => 'string', write => ['insert', 'update']};
+    $child->{columns}{id}{write} = ['insert'];
+    $child->{rules} = document(candidate => $failure ? 1 : 300, $failure ? (failure => 'candidate') : ())->{source}{rules};
     return $raw;
 }
 for my $failure (0,1) {

@@ -20,26 +20,31 @@ my $E = 'Selecto::Expression';
 sub document {
     my ( $name, $table, %change ) = @_;
     return {
-        schema_version => 1,
+        schema_version => 3,
         domain_version => '1',
-        name           => $name,
-        source         => {
+        name => $name,
+        source => {
             source_table => $table,
-            primary_key  => 'id',
-            fields       => [qw(id name amount tenant_id)],
-            columns      => {
-                id        => { type => 'integer' },
-                name      => { type => 'string' },
-                amount    => { type => $change{amount} // 'integer' },
-                tenant_id => { type => 'integer' }
+            primary_key => 'id',
+            field_order => [qw(id name amount tenant_id)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+                amount => {
+                    type => $change{amount} // 'integer',
+                },
+                tenant_id => {
+                    type => 'integer',
+                },
             },
-            associations => {},
-            ( $change{tenant} ? ( tenant_field => 'tenant_id' ) : () )
+            rows => ($change{tenant} ? { tenant => 'tenant_id' } : 'shared'),
         },
-        schemas => {},
-        joins   => {},
-        ( $change{limit} ? ( required_filters => [ [ 'tenant_id', $change{limit} ] ] ) : () ),
-        ( $change{with} ? %{ $change{with} } : () )
+        ( $change{limit} ? ( required_filters => [ [ 'eq', 'tenant_id', $change{limit} ] ] ) : () ),
+        ( $change{with} ? %{ $change{with} } : () ),
     };
 }
 sub domain { return Selecto::Domain->parse( document(@_) ) }
@@ -215,8 +220,12 @@ for my $backend ( sort keys %connect ) {
             $check->( map( { $engine->( $_, mode => 'strict' ) } $premium, domain( premium => 'xd_premium' ) ), $rows, 'strict' );
             $check->( map( { $engine->( $_, compile_cache => 1 ) } $premium, domain( premium => 'xd_premium' ) ), $rows, 'compile cache' );
             my $native = sub {
-                return Selecto::Domain->new( name => 'native', table => 'xd_premium',
-                    fields => { id => 'integer', name => 'string', amount => 'integer' } );
+                return Selecto::Domain->new(
+    name => 'native',
+    rows => 'shared',
+    table => 'xd_premium',
+    fields => { id => 'integer', name => 'string', amount => 'integer' },
+);
             };
             $check->( map( { $engine->( $native->() ) } 1 .. 2 ), $rows, 'constructed twice' );
             my $text = JSON::PP->new->encode( document( premium => 'xd_premium' ) );
@@ -245,20 +254,32 @@ for my $backend ( sort keys %connect ) {
                 'the first of two copies was used' );
         };
 
-        subtest 'text that no query reads is not part of the definition' => sub {
+        subtest 'annotations that no query reads are not part of the definition' => sub {
             my $variant = sub {
                 my ( $label, $version, %tenant ) = @_;
                 my $source = document( premium => 'xd_premium' );
-                @$source{qw(domain_version domain_fingerprint)} = ( $version, "published-$version" );
-                $source->{source}{columns}{name} = { type => 'string', label => $label, description => "$label of the row" };
-                $source->{schemas}{other} = { source_table => 'xd_blocked', primary_key => 'id', fields => [ 'id', 'label' ],
-                    columns => { id => { type => 'integer' }, label => { type => 'string', label => $label, %tenant } } };
+                $source->{annotations} = { ui_label => $label, published => $version };
+                $source->{schemas}{other} = {
+                    source_table => 'xd_blocked',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    field_order => [ 'id', 'label' ],
+                    columns => {
+                        id => {
+                            type => 'integer',
+                        },
+                        label => {
+                            type => 'string',
+                            %tenant,
+                        },
+                    },
+                };
                 return $engine->( Selecto::Domain->parse($source) );
             };
             my ( $english, $german ) = ( $variant->( 'Name', '1.0.0' ), $variant->( 'Bezeichnung', '1.0.1' ) );
             my $flat = $english->query->select('id')->order_by('id');
-            is_deeply( $german->all($flat)->{rows}, [ [1], [3] ], 'other labels and another version' );
-            fails( mixed_query_domains => sub { $variant->( 'Name', '1.0.0', type => 'text' )->all($flat) },
+            is_deeply( $german->all($flat)->{rows}, [ [1], [3] ], 'different annotations keep the same definition' );
+            fails( mixed_query_domains => sub { $variant->( 'Name', '1.0.0', type => 'citext' )->all($flat) },
                 'but another type of a column with the name label' );
         };
 
@@ -273,13 +294,16 @@ for my $backend ( sort keys %connect ) {
             is_deeply( $base->with_tenant( { tenant_id => 10 } )->apply_tenant_scope->all($flat)->{rows}, [ [1] ], 'a read context' );
             fails( mixed_tenant_scopes => sub { $base->all( $ten->query->select('id') ) }, 'but not back to the unlimited engine' );
 
-            my $actions = $engine->( domain( premium => 'xd_premium', with => {
-                writes  => { operations => { update => { enabled => 1, require_filter => 1 } }, fields => { name => { updatable => 1 } } },
+            my $actions_doc = document( premium => 'xd_premium', with => {
+                writes  => { update => { require_filter => JSON::PP::true } },
                 actions => { finish => {
-                    label => 'Finish', type => 'transition', scope => 'row', preconditions => [ [ '<=', 'amount', 5 ] ],
-                    execution => { kind => 'updato', operation => 'update', set => { name => 'done' } }
-                } }
-            } ) );
+                    label => 'Finish', targets => { min => 1, max => 1 },
+                    if => [ [ 'lte', 'amount', 5 ] ],
+                    update => { name => 'done' },
+                } },
+            } );
+            $actions_doc->{source}{columns}{name}{write} = ['update'];
+            my $actions = $engine->( Selecto::Domain->parse($actions_doc) );
             my $hidden = $actions->without_action_prerequisites('finish');
             isnt( $hidden->domain, $actions->domain, 'hidden prerequisites give another domain object' );
             is_deeply( $hidden->all( $actions->query->select('id')->order_by('id') )->{rows}, [ [1], [3] ], 'which runs a query of its base' );

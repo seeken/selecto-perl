@@ -17,13 +17,40 @@ use Selecto::Write;
 # them as PostgreSQL does, whatever form the text of the column has.
 my $E = 'Selecto::Expression';
 my $YES = JSON::PP::true;
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Ticks', schemas => {}, joins => {},
-    source => {source_table => 'selecto_ticks', primary_key => 'id', fields => [qw(id at other ep val)],
-        columns => {id => {type => 'integer'}, at => {type => 'utc_datetime'},
-            other => {type => 'utc_datetime', storage => 'naive_utc'}, ep => {type => 'epoch_datetime'},
-            val => {type => 'integer'}},
-        associations => {}},
-    writes => {operations => {update => {enabled => $YES, bulk => $YES}}, fields => {val => {updatable => $YES}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Ticks',
+    source => {
+        source_table => 'selecto_ticks',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id at other ep val)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            at => {
+                type => 'utc_datetime',
+            },
+            other => {
+                type => 'utc_datetime',
+                storage => 'naive_utc',
+            },
+            ep => {
+                type => 'epoch_datetime',
+            },
+            val => {
+                type => 'integer',
+                write => ['insert', 'update'],
+            },
+        },
+    },
+    writes => {
+        update => {
+            bulk => $YES,
+        },
+    },
+});
 
 # id => [seconds after 12:00:00, the forms of its text on SQLite]
 my @ROWS = (
@@ -130,12 +157,40 @@ subtest 'SQLite: just below a second' => sub {
         ['2027-01-01 00:00:00'], ['2027-01-01T00:00:00.000Z', '2027-01-01 00:00:00'], ['2027-01-01 23:59:59'],
         ['2026-06-10 06:00:00.9996-06:00', '2026-06-10 12:00:00'], ['2026-06-10 12:00:00.9996', '2026-06-10 12:00:00'],
         ['2026-06-10 12:00:01'], ['9999-12-31 23:59:59'], ['9999-12-31 23:59:59.999999', '9999-12-31 23:59:59'];
-    my $near = Selecto::Domain->parse({schema_version => 1, name => 'Near', schemas => {}, joins => {},
-        source => {source_table => 'selecto_near', primary_key => 'id', fields => [qw(id at day val days)],
-            columns => {id => {type => 'integer'}, at => {type => 'utc_datetime'}, day => {type => 'date'}, val => {type => 'integer'},
-                days => {type => 'integer', computed => {kind => 'temporal_delta', from => 'day', to => 'at'}}},
-            associations => {}},
-        writes => {operations => {update => {enabled => $YES, bulk => $YES}}, fields => {val => {updatable => $YES}}}});
+    my $near = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Near',
+        source => {
+            source_table => 'selecto_near',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id at day val days)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                at => {
+                    type => 'utc_datetime',
+                },
+                day => {
+                    type => 'date',
+                },
+                val => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+                days => {
+                    type => 'integer',
+                    computed => {kind => 'temporal_delta', from => 'day', to => 'at', unit => 'day'},
+                },
+            },
+        },
+        writes => {
+            update => {
+                bulk => $YES,
+            },
+        },
+    });
     my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
     $dbh->do('CREATE TABLE selecto_near (id INTEGER PRIMARY KEY, at TEXT, day TEXT, val INTEGER)');
     $dbh->do('INSERT INTO selecto_near VALUES (?, ?, ?, 0)', undef, $_ + 1, $near[$_][0], '2026-12-01') for 0 .. $#near;
@@ -217,9 +272,25 @@ subtest 'SQLite: epochs just below a second' => sub {
     my %text = (1798761599 => '2026-12-31 23:59:59', '1798761599.9994' => '2026-12-31 23:59:59.9994',
         '1798761599.9999' => '2026-12-31 23:59:59.9999', 1798761600 => '2027-01-01 00:00:00',
         '1781092800.9996' => '2026-06-10 12:00:00.9996', 1781092801 => '2026-06-10 12:00:01');
-    my $near = Selecto::Domain->parse({schema_version => 1, name => 'Near epochs', schemas => {}, joins => {},
-        source => {source_table => 'selecto_near_epochs', primary_key => 'id', fields => [qw(id at)],
-            columns => {id => {type => 'integer'}, at => {type => 'epoch_datetime'}}, associations => {}}});
+    my $near = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Near_epochs',
+        label => 'Near epochs',
+        source => {
+            source_table => 'selecto_near_epochs',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id at)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                at => {
+                    type => 'epoch_datetime',
+                },
+            },
+        },
+    });
     my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
     $dbh->do('CREATE TABLE selecto_near_epochs (id INTEGER PRIMARY KEY, at NUMERIC)');
     my @epochs = sort { $a <=> $b } keys %text;

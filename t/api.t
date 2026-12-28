@@ -9,24 +9,33 @@ use Selecto::API ();
 use Selecto::Domain ();
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     domain_version => '2.1.0',
-    domain_fingerprint => 'sha256:certification-api-v1',
-    name => 'Certification API',
+    name => 'Certification_API',
+    label => 'Certification API',
     source => {
         source_table => 'selecto_cert_api',
+        rows => 'shared',
         primary_key => 'id',
-        fields => ['id', 'label'],
+        field_order => ['id', 'label'],
         columns => {
-            id => { type => 'integer' },
-            label => { type => 'string' },
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+            },
         },
-        associations => {},
     },
-    schemas => {},
-    joins => {},
-    writes => { operations => { update => { enabled => JSON::PP::true } } },
-    actions => { archive => { type => 'row_action', scope => 'row' } },
+    writes => {
+        update => {},
+    },
+    actions => {
+        archive => {
+            targets => { min => 1, max => 1 },
+            host => { command => 'archive' },
+        },
+    },
 });
 
 my $body = Selecto::API::canonical_json({
@@ -49,9 +58,9 @@ is(
 
 my $api = Selecto::API->new(domain => $domain, base_path => '/api/v1/certification');
 is_deeply($api->manifest->{domain}, {
-    fingerprint => 'sha256:certification-api-v1',
-    name => 'Certification API',
-    schema_version => 1,
+    fingerprint => $domain->fingerprint,
+    name => 'Certification_API',
+    schema_version => 3,
     version => '2.1.0',
 }, 'manifest binds the canonical domain identity');
 is(

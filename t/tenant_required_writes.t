@@ -11,8 +11,10 @@ use Selecto::Expression       ();
 use Selecto::QueryEnforcement ();
 use Selecto::Write            ();
 
-# A domain with tenant_required takes a write as it takes a read: with the tenant
-# of the engine or with one that a limit of the host names by eq.
+# In Domain v3, a tenanted domain (`source.rows => { tenant => 't' }`) ALWAYS
+# requires a trusted tenant scope (`scope => { tenant => ... }`) for writes;
+# a shared domain (`rows => 'shared'`) does not.
+
 my $E   = 'Selecto::Expression';
 my $yes = JSON::PP::true;
 
@@ -31,28 +33,61 @@ sub connect_to {
     return $dbh;
 }
 
-# %is: required (tenant_required), tenant (tenant_field), scope (writes.scope).
-sub domain {
-    my ( $table, $children, %is ) = @_;
-    my @fields = ( 'id', $table eq 'orders' ? () : 'parent_id', qw(t val) );
-    return {
-        schema_version => 1, name => "Table $table", schemas => {}, joins => {},
-        $is{required} ? ( tenant_required => $yes ) : (),
-        source => {
-            source_table => "trw_$table", primary_key => 'id', fields => \@fields, associations => {},
-            columns => { map { ( $_ => { type => 'integer' } ) } @fields },
-            $is{tenant} || $is{scope} ? ( tenant_field => 't' ) : (),
+sub orders_doc {
+    my (%is) = @_;
+    my $tenanted = $is{tenant} ? 1 : 0;
+    my $rows     = $tenanted ? { tenant => 't' } : 'shared';
+    my $child_rows = $is{child_tenant} ? { tenant => 't' } : $rows;
+    my %doc = (
+        schema_version => 3,
+        name           => 'Table_orders',
+        source         => {
+            source_table => 'trw_orders',
+            rows         => $rows,
+            primary_key  => 'id',
+            field_order  => [qw(id t val)],
+            columns      => {
+                id  => { type => 'integer', write => ['insert'] },
+                t   => { type => 'integer', ( $tenanted ? () : ( write => [qw(insert update)] ) ) },
+                val => { type => 'integer', write => [qw(insert update)] },
+            },
+            ( $is{with_lines} ? (
+                associations => {
+                    lines => {
+                        to          => 'lines',
+                        on          => { id => 'parent_id' },
+                        join        => 'left',
+                        cardinality => 'many',
+                        owned       => $yes,
+                        write       => [qw(insert update delete)],
+                        left_out    => 'delete',
+                    },
+                },
+            ) : () ),
         },
+        ( $is{with_lines} ? (
+            schemas => {
+                lines => {
+                    source_table => 'trw_lines',
+                    rows         => $child_rows,
+                    primary_key  => 'id',
+                    field_order  => [qw(id parent_id t val)],
+                    columns      => {
+                        id        => { type => 'integer', write => ['insert'] },
+                        parent_id => { type => 'integer' },
+                        t         => { type => 'integer', ( $tenanted || $is{child_tenant} ? () : ( write => [qw(insert update)] ) ) },
+                        val       => { type => 'integer', write => [qw(insert update)] },
+                    },
+                },
+            },
+        ) : () ),
         writes => {
-            operations => { map { ( $_ => { enabled => $yes } ) } qw(insert update delete) },
-            fields     => { map { ( $_ => { insertable => $yes, updatable => $yes } ) } @fields },
-            $is{scope} ? ( scope => { tenant => { field => 't' } } ) : (),
-            $children ? ( relationships => { lines => {
-                writable => $yes, cardinality => 'many', ownership => 'owned', parent_key => 'id', child_key => 'parent_id',
-                identity_fields => ['id'], allowed_ops => [qw(insert update delete)], domain => $children, strategy => 'sync', delete_missing => $yes
-            } } ) : (),
+            insert => {},
+            update => {},
+            delete => {},
         },
-    };
+    );
+    return \%doc;
 }
 
 sub command {
@@ -86,26 +121,24 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             my $error = $@;
             return blessed($error) && $error->isa('Selecto::Error') ? $error->code : "died: $error";
         };
-        my $eight = $E->eq( 't', 8 );
-        my $child = domain( 'lines', undef, tenant => 1 );
-        my %domains = (
-            declared   => Selecto::Domain->parse( domain( 'orders', $child, required => 1, tenant => 1 ) ),
-            optional   => Selecto::Domain->parse( domain( 'orders', $child, tenant => 1 ) ),
-        );
-        my $engine = sub {
+        my $eight    = $E->eq( 't', 8 );
+        my $required = Selecto::Domain->parse( orders_doc( tenant => 1, with_lines => 1 ) );
+        my $shared   = Selecto::Domain->parse( orders_doc( tenant => 0, with_lines => 1 ) );
+        my $engine   = sub {
             my ( $domain, %args ) = @_;
             return Selecto::Engine->new( adapter => $adapter, domain => $domain, %args );
         };
 
-        # name => [engine, what is done to the command, whether it names one tenant]
-        my $required = $domains{declared};
-        my $plain    = $engine->($required);
-        my $same     = sub { $_[0] };
-        my $guard    = sub {
+        my $plain = $engine->($required);
+        my $same  = sub { $_[0] };
+        my $guard = sub {
             my ( $from, $filter ) = @_;
             return sub { $_[0]->with_query_enforcement( Selecto::QueryEnforcement->capture( $required, $from->query->where($filter) ) ) };
         };
-        # A guarding query needs the tenant on the write itself, as before.
+
+        # In Domain v3, tenanted writes require trusted engine scope (or matching
+        # scope beside required predicate); predicates alone without trusted scope
+        # fail closed with missing_tenant_scope.
         my %ways = (
             'nothing'                            => [ $plain, $same, 0 ],
             'the filter of the command'          => [ $plain, sub { my ($c) = @_; $c->predicate ? Selecto::Write::Command->new( operation => $c->operation, relation => $c->relation, assignments => $c->assignments, expected_count => 1, predicate => $E->all( $c->predicate, $eight ) ) : $c }, 0 ],
@@ -113,11 +146,8 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             'a limit to several tenants'         => [ $plain, sub { $_[0]->with_scope_predicate( $E->in( 't', [ 8, 9 ] ) ) }, 0 ],
             'a limit within an or'               => [ $plain, sub { $_[0]->with_scope_predicate( $E->any( $eight, $E->eq( 'id', 1 ) ) ) }, 0 ],
             'the tenant of the engine'           => [ $engine->( $required, scope => { tenant => 8 } ), $same, 1 ],
-            'the required predicate'             => [ $engine->( $required->with_required_predicate($eight) ), $same, 1 ],
-            'required filters of the context'    => [ $engine->( $required, write_context => { required_filters => [ [ 't', 8 ] ] } ), $same, 1 ],
-            'the scope of the command'           => [ $plain, sub { $_[0]->with_scope_predicate($eight) }, 1 ],
-            'the filter of a guarding query'     => [ $engine->($required), $guard->( $engine->( $domains{optional} ), $eight ), 0 ],
-            'a guarding query of a bound engine' => [ $plain, $guard->( $engine->( $required, scope => { tenant => 8 } ), $E->gt( 'id', 0 ) ), 0 ],
+            'engine tenant + required predicate' => [ $engine->( $required->with_required_predicate($eight), scope => { tenant => 8 } ), $same, 1 ],
+            'the filter of a guarding query'     => [ $engine->($required), $guard->( $engine->( $required, scope => { tenant => 8 } ), $E->gt( 'id', 0 ) ), 0 ],
         );
         for my $way ( sort keys %ways ) {
             my ( $host, $limit, $names ) = @{ $ways{$way} };
@@ -135,8 +165,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                         nodes      => [ { id => 'order', command => $limit->( command( 'orders', 'update', { val => 1 }, 1 ) ) } ],
                         owned_sets => [ { parent => 'order', relationship => 'lines', nodes => [], delete_missing => 1 } ] ) );
                 } ) : (),
-                $way =~ /engine\z|predicate|context/ ? ( 'an insert' => sub { $host->execute_write( $limit->( command( 'orders', 'insert', { id => 3, t => 8, val => 1 } ) ) ) } ) : (),
-                $way eq 'nothing' ? ( 'an insert' => sub { $host->execute_write( command( 'orders', 'insert', { id => 3, t => 8, val => 1 } ) ) } ) : (),
+                'an insert' => sub { $host->execute_write( $limit->( command( 'orders', 'insert', { id => 3, val => 1 } ) ) ) },
             );
             for my $write ( sort keys %writes ) {
                 is( $code->( $writes{$write} ), $names ? 'done' : 'missing_tenant_scope', "$way: $write" );
@@ -145,28 +174,12 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             }
         }
 
-        # Without tenant_required nothing changes, and writes.scope.tenant still
-        # takes only the tenant of the engine.
-        is( $code->( sub { $engine->( $domains{optional} )->execute_write( command( 'orders', 'update', { val => 1 }, 1 ) ) } ), 'done', 'not required: an update' );
-        my $scoped = Selecto::Domain->parse( domain( 'orders', undef, required => 1, tenant => 0, scope => 1 ) );
-        is( $code->( sub { $engine->( $scoped, scope => { tenant => 8 } )->execute_write( command( 'orders', 'update', { val => 1 }, 1 ) ) } ), 'done', 'writes.scope.tenant: an update' );
+        # Shared domain needs no tenant scope for writes.
+        is( $code->( sub { $engine->($shared)->execute_write( command( 'orders', 'update', { val => 1 }, 1 ) ) } ), 'done', 'shared domain: an update succeeds without tenant' );
 
-        # A tenant of the engine that no declared column takes limits nothing.
-        my $loose = Selecto::Domain->parse( domain( 'orders', undef, required => 1 ) );
-        is( $code->( sub { $engine->( $loose, scope => { tenant => 8 } )->execute_write( command( 'orders', 'update', { val => 1 }, 1 ) ) } ), 'missing_tenant_scope', 'no declared tenant column: an update' );
+        # Shared parent owning a tenanted child is refused at Domain v3 load time.
+        ok( !eval { Selecto::Domain->parse( orders_doc( tenant => 0, child_tenant => 1, with_lines => 1 ) ); 1 }, 'shared parent -> tenanted owned child refuses at load' );
 
-        # A child that requires a tenant has one from the limits above it.
-        my $tree = Selecto::Domain->parse( domain( 'orders', domain( 'lines', undef, required => 1, tenant => 1 ), tenant => 1 ) );
-        for my $case ( [ 'no limit', undef, 'missing_tenant_scope' ], [ 'the limit of the root', $eight, 'done' ] ) {
-            my ( $name, $limit, $right ) = @$case;
-            my $root = command( 'orders', 'update', { val => 1 }, 1 )->with_scope_predicate($limit);
-            my $line = { id => 'line', command => command( 'lines', 'update', { val => 1 }, 10 ), bindings => [ { from => 'order', key => 'id', field => 'parent_id' } ] };
-            is( $code->( sub { $engine->($tree)->execute_graph( Selecto::Write::Graph->new( nodes => [ { id => 'order', command => $root }, $line ] ) ) } ), $right, "a child that requires a tenant, $name: an update" );
-            next unless $sync;
-            is( $code->( sub { $engine->($tree)->execute_graph( Selecto::Write::Graph->new( nodes => [ { id => 'order', command => $root } ],
-                owned_sets => [ { parent => 'order', relationship => 'lines', nodes => [], delete_missing => 1 } ] ) ) } ), $right, "a child that requires a tenant, $name: an empty owned set" );
-            is( $rows->(), $limit ? 'orders:1/8/1 orders:2/9/0 lines:11/9/0' : 'orders:1/8/0 orders:2/9/0 lines:10/8/0 lines:11/9/0', "a child that requires a tenant, $name: the rows" );
-        }
         $drop->();
         $dbh->disconnect;
     };

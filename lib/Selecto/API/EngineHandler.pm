@@ -2814,7 +2814,7 @@ sub _filter_leaf ( $self, $domain, $filter ) {
               || grep { !defined($_) || ref($_) || !$declared{"$_"} } @values;
         }
         my $when = Selecto::Expression->field( $conditional->{when_field} );
-        return Selecto::Expression->any(
+        my $cond_expr = Selecto::Expression->any(
             [
                 Selecto::Expression->all(
                     [ Selecto::Expression->not_null($when), $present, ]
@@ -2824,6 +2824,8 @@ sub _filter_leaf ( $self, $domain, $filter ) {
                 ),
             ]
         );
+        $cond_expr->{_domain_authored} = 1;
+        return $cond_expr;
     }
     my $definition = _visible_field_definition( $domain, $field, 'filter' );
     $self->_assert_comparable( $domain, $field, $operator );
@@ -3153,8 +3155,10 @@ sub _query_filter_expression ( $self, $filter, $operator, $definition,
         return Selecto::Expression->date_shortcut($operand, $shortcut)
           if ($definition->{type} // '') =~ /\A(?:utc_datetime|epoch_datetime)\z/
           && Selecto::DateShortcut->terms($shortcut)->{kind} eq 'range';
-        return Selecto::DateShortcut->expression( $operand, $shortcut,
+        my $shortcut_expr = Selecto::DateShortcut->expression( $operand, $shortcut,
             $self->today );
+        $shortcut_expr->{_domain_authored} = 1 if blessed($shortcut_expr);
+        return $shortcut_expr;
     }
     Selecto::Error->throw( 'invalid_api_query',
         "Unsupported filter operator $operator" )

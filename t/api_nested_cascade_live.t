@@ -73,30 +73,62 @@ sub seed {
 
 # --- domains -----------------------------------------------------------
 
+sub table_spec {
+    my ( $table, $fields, %o ) = @_;
+    my %columns  = ( id => 'integer', %$fields );
+    my %writable = map { ( $_ => 1 ) } @{ $o{writable} // [] };
+    my %spec     = (
+        source_table => $table,
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [ sort keys %columns ],
+        columns      => {
+            map {
+                (
+                    $_ => {
+                        type => $columns{$_},
+                        ( $writable{$_} ? ( write => [ 'insert', 'update' ] ) : () ),
+                    }
+                )
+            } keys %columns,
+        },
+    );
+    $spec{unique_keys}  = { conflict => $o{conflict} } if $o{conflict};
+    $spec{rules}        = $o{rules}                    if $o{rules};
+    $spec{associations} = $o{associations}             if $o{associations};
+    return \%spec;
+}
+
 sub domain {
     my ( $name, $table, $fields, %o ) = @_;
-    my %columns = ( id => 'integer', %$fields );
     my $doc = {
-        schema_version => 1, domain_version => '1.0.0', name => $name,
-        source => { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ],
-            columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, associations => {} },
-        schemas => {}, joins => {},
-        writes => {
-            operations => { ( map { ( $_ => { enabled => $T } ) } qw(insert update delete) ),
-                ( $o{conflict} ? ( upsert => { enabled => $T, conflict_targets => [ $o{conflict} ] } ) : () ) },
-            fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } @{ $o{writable} } },
-            ( $o{relationships} ? ( relationships => $o{relationships} ) : () ),
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => $name,
+        source         => table_spec( $table, $fields, %o ),
+        writes         => {
+            insert => { returning => 'all' },
+            update => { returning => 'all' },
+            delete => { returning => 'all' },
+            ( $o{conflict} ? ( upsert => { conflict_targets => [ $o{conflict} ], returning => 'all' } ) : () ),
         },
     };
-    $doc->{rules} = $o{rules} if $o{rules};
     $doc->{actions} = $o{actions} if $o{actions};
     return $doc;
 }
 
 sub edge {
-    my ( $key, $domain, %more ) = @_;
-    return { writable => $T, cardinality => 'many', ownership => 'owned', child_key => $key, max_items => 5,
-        allowed_ops => [qw(insert update delete upsert)], %more, domain => $domain };
+    my ( $key, $table, %more ) = @_;
+    return {
+        to          => $table,
+        on          => { id => $key },
+        join        => 'left',
+        cardinality => 'many',
+        owned       => $T,
+        write       => [qw(insert update delete)],
+        max_items   => 5,
+        %more,
+    };
 }
 
 # A required candidate rule: the field stays below the bound.
@@ -108,15 +140,22 @@ sub below {
             rule => { id => 'below', version => 1 } } } };
 }
 
-sub marks { domain( 'Marks', 'cl_marks', { item_id => 'integer', n => 'integer' },
-    writable => [ 'n', ( $_[0] ? 'item_id' : () ) ], conflict => [qw(item_id n)] ) }
+sub marks {
+    return table_spec( 'cl_marks', { item_id => 'integer', n => 'integer' },
+        writable => [ 'n', ( $_[0] ? 'item_id' : () ) ], conflict => [qw(item_id n)] );
+}
 
 sub items {
     my (%o) = @_;
-    return domain( 'Items', 'cl_items', { order_id => 'integer', position => 'integer', qty => 'integer' },
-        writable => [ qw(position qty), ( $o{scalar} ? 'order_id' : () ) ], conflict => [qw(order_id position)],
-        ( $o{rules} ? ( rules => $o{rules} ) : () ),
-        ( $o{scalar} ? () : ( relationships => { marks => edge( item_id => marks() ) } ) ) );
+    my %opts = (
+        writable => [ qw(position qty), ( $o{scalar} ? 'order_id' : () ) ],
+        conflict => [qw(order_id position)],
+        ( $o{rules}  ? ( rules => $o{rules} ) : () ),
+        ( $o{scalar} ? () : ( associations => { marks => edge( item_id => marks() ) } ) ),
+    );
+    return $o{scalar}
+      ? domain( 'Items', 'cl_items', { order_id => 'integer', position => 'integer', qty => 'integer' }, %opts )
+      : table_spec( 'cl_items', { order_id => 'integer', position => 'integer', qty => 'integer' }, %opts );
 }
 
 sub orders {
@@ -124,7 +163,7 @@ sub orders {
     return domain( 'Orders', 'cl_orders', { reference => 'string', total => 'integer' },
         writable => [qw(reference total)], ( $o{conflict} ? ( conflict => $o{conflict} ) : () ),
         ( $o{rules} ? ( rules => $o{rules} ) : () ), ( $o{actions} ? ( actions => $o{actions} ) : () ),
-        ( $o{scalar} ? () : ( relationships => {
+        ( $o{scalar} ? () : ( associations => {
             items => edge( order_id => items( rules => $o{item_rules} ), %{ $o{edge} // {} } ) } ) ) );
 }
 
@@ -233,9 +272,9 @@ subtest 'an empty child list' => sub {
 subtest 'a self-referencing tree table' => sub {
     storage( parent => $both );
     my %fields = ( reference => 'string', total => 'integer', parent_id => 'integer' );
-    my $leaf = domain( 'Leaves', 'cl_orders', \%fields, writable => [qw(reference total)], rules => below( total => 10 ) );
+    my $leaf = table_spec( 'cl_orders', \%fields, writable => [qw(reference total)], rules => below( total => 10 ) );
     my $tree = domain( 'Tree', 'cl_orders', \%fields, writable => [qw(reference total)], rules => below( total => 10 ),
-        relationships => { children => edge( parent_id => $leaf ) } );
+        associations => { children => edge( parent_id => $leaf ) } );
     my $error = nested( $tree, { reference => 'top', total => 1, children => [ { reference => 'a', total => 2 }, { reference => 'b' , total => 3 } ] } );
     ok( !$error, 'accepted' ) or diag show($error);
     is_deeply( rows()->{cl_orders}, [ [ 1, 'top', 1, undef ], [ 2, 'a', 2, 1 ], [ 3, 'b', 3, 1 ] ], 'the tree is stored' );
@@ -299,7 +338,7 @@ subtest 'an accepted insert-only graph updates and deletes no tuple (ordinary ta
 
 # --- refused as before: a graph that does not only insert --------------
 
-my $sync = { strategy => 'sync', delete_missing => $T, identity_fields => ['id'] };
+my $sync = { left_out => 'delete', identity => ['id'] };
 my %order  = ( reference => 'r', total => 3 );
 my $insert = sub { [ o => command( insert => 'cl_orders', {%order} ) ] };
 my $update = sub { [ o => command( update => 'cl_orders', { reference => 'x' }, id => 900 ) ] };
@@ -465,11 +504,19 @@ subtest 'scalar inserts, batches and an action over a read anchor keep their ans
             rule => { id => 'few', version => 1 } } } };
 
     # An action over a read-anchor root that adds a child row.
-    my $action = { add => { type => 'detail_action',
-        inputs => { items => { type => 'collection', required => $T } },
-        execution => { kind => 'updato', operation => 'update', set => {},
-            collection_patches => { items => { target => [ 'relationship', 'items' ], from_input => 'items',
-                strategy => 'ordered', identity => 'id', order_field => 'position' } } } } };
+    my $action = {
+        add => {
+            inputs => { items => { type => 'collection', required => $T } },
+            update => {},
+            collection_patches => {
+                items => {
+                    target      => 'items',
+                    from_input  => 'items',
+                    order_field => 'position',
+                },
+            },
+        },
+    };
     my $act = sub {
         my $engine = engine( orders( actions => $action ) );
         return $engine->execute_action( $engine->plan_action( { action => 'add', target => 900,

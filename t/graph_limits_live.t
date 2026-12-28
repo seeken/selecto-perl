@@ -21,30 +21,51 @@ use TestSavedViews            ();
 my $T = JSON::PP::true;
 my $E = 'Selecto::Expression';
 
-sub relation {
-    my ( $table, %columns ) = @_;
-    my $tenant = $columns{tenant_id} ? { tenant_field => 'tenant_id' } : {};
-    return { source_table => $table, primary_key => 'id', %$tenant, fields => [ sort keys %columns ], associations => {},
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns } };
-}
-
 # %o: tenant (the child has a tenant column), min_items (a collection flag).
 sub boards {
     my (%o) = @_;
-    my %card = ( id => 'integer', board_id => 'integer', label => 'string', ( $o{tenant} ? ( tenant_id => 'integer' ) : () ) );
-    my %operations = ( operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) } );
-    my %scope = ( scope => { tenant => { required => $T, field => 'tenant_id', satisfied_by => ['trusted_context'] } } );
+    my %card_cols = (
+        id       => { type => 'integer', write => ['insert'] },
+        board_id => { type => 'integer' },
+        label    => { type => 'string', write => [ 'insert', 'update' ] },
+        ( $o{tenant} ? ( tenant_id => { type => 'integer' } ) : () ),
+    );
     return Selecto::Domain->parse( {
-        schema_version => 1, name => 'boards', schemas => {}, joins => {},
-        source => relation( 'gl_boards', id => 'integer', tenant_id => 'integer', title => 'string' ),
-        writes => { %operations, %scope, fields => { title => { updatable => $T } },
-            relationships => { cards => {
-                writable => $T, ownership => 'owned', cardinality => 'many', table => 'gl_cards', child_key => 'board_id',
-                parent_key => 'id', identity_fields => ['id'], allowed_ops => [qw(insert update delete)],
-                ( $o{min_items} ? ( min_items => $o{min_items} ) : () ),
-                domain => { schema_version => 1, name => 'cards', schemas => {}, joins => {}, source => relation( 'gl_cards', %card ),
-                    writes => { %operations, ( $o{tenant} ? %scope : () ),
-                        fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } keys %card } } } } } },
+        schema_version => 3,
+        name => 'boards',
+        source => {
+            source_table => 'gl_boards',
+            primary_key  => 'id',
+            rows         => { tenant => 'tenant_id' },
+            field_order  => [qw(id tenant_id title)],
+            columns      => {
+                id        => { type => 'integer', write => ['insert'] },
+                tenant_id => { type => 'integer' },
+                title     => { type => 'string',  write => [ 'insert', 'update' ] },
+            },
+            associations => {
+                cards => {
+                    to => {
+                        source_table => 'gl_cards',
+                        primary_key  => 'id',
+                        rows         => $o{tenant} ? { tenant => 'tenant_id' } : 'owned',
+                        field_order  => [ sort keys %card_cols ],
+                        columns      => \%card_cols,
+                    },
+                    on          => { id => 'board_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => $T,
+                    write       => [qw(insert update delete)],
+                    ( $o{min_items} ? ( min_items => $o{min_items} ) : () ),
+                },
+            },
+        },
+        writes => {
+            insert => { returning => 'all' },
+            update => { returning => 'all' },
+            delete => { returning => 'all' },
+        },
     } );
 }
 
@@ -52,8 +73,7 @@ sub card {
     my ( $id, $operation, $assignments, $predicate ) = @_;
     return { id => "card$id", bindings => [ { field => 'board_id', from => 'board', key => 'id' } ],
         command => Selecto::Write::Command->new( operation => $operation, relation => 'gl_cards', assignments => $assignments,
-            expected_count => 1, ( $operation eq 'insert' ? () : ( predicate => $predicate // $E->eq( id => $id ) ) ),
-            metadata => { returning => ['id'] } ) };
+            expected_count => 1, ( $operation eq 'insert' ? () : ( predicate => $predicate // $E->eq( id => $id ) ) ) ) };
 }
 
 sub graph {

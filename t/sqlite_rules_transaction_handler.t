@@ -13,15 +13,35 @@ use Selecto::SQLite;
 # work in autocommit is refused before business DML for stored-rule writes.
 sub domain {
     my ($rules) = @_;
-    return {name => 'Handler', source => {source_table => 'items', primary_key => 'id',
-        fields => [qw(id name)], columns => {id => {type => 'integer'}, name => {type => 'string'}}, associations => {}},
-        schemas => {}, writes => {operations => {map { $_ => {enabled => JSON::PP::true,
-                ($_ eq 'upsert' ? (conflict_targets => [['id']]) : ())} } qw(insert update upsert)},
-            fields => {id => {insertable => JSON::PP::true}, name => {insertable => JSON::PP::true, updatable => JSON::PP::true}}},
-        ($rules ? (rules => {schema => 'selecto.data_rules.v1',
-            definitions => {nonblank => {version => 1, test => {op => 'text.nonblank'}}}, normalizers => {},
-            bindings => {name => {subject => {scope => 'candidate', path => ['name']}, operations => [qw(insert update upsert)],
-                rule => {id => 'nonblank', version => 1}}}}) : ())};
+    return {
+        schema_version => 3,
+        name => 'Handler',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+            ($rules ? (rules => {schema => 'selecto.data_rules.v1',
+                definitions => {nonblank => {version => 1, test => {op => 'text.nonblank'}}}, normalizers => {},
+                bindings => {name => {subject => {scope => 'candidate', path => ['name']}, operations => [qw(insert update upsert)],
+                    rule => {id => 'nonblank', version => 1}}}}) : ()),
+        },
+        writes => {
+            insert => {},
+            update => {},
+            upsert => { conflict_targets => [['id']] },
+        },
+    };
 }
 sub code_of {
     my ($work) = @_;

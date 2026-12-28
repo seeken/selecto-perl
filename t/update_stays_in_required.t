@@ -30,40 +30,90 @@ my %STEP = ( id => 'integer', job_id    => 'integer', state  => 'string', title 
 
 sub relation {
     my ( $table, $columns, %o ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %$columns ], associations => {},
-        columns => { map { ( $_ => { type => $columns->{$_} } ) } keys %$columns }, %o };
+    my $rows = delete $o{rows} // 'shared';
+    my $tenant_col = ref($rows) eq 'HASH' ? $rows->{tenant} : undef;
+    my $owner_col  = delete $o{owner_col};
+    my %cols;
+    for my $c ( sort keys %$columns ) {
+        my %col = ( type => $columns->{$c} );
+        if ( $c eq 'id' ) {
+            $col{write} = ['insert'];
+        }
+        elsif ( ( !defined($tenant_col) || $c ne $tenant_col ) && ( !defined($owner_col) || $c ne $owner_col ) ) {
+            $col{write} = [ 'insert', 'update' ];
+        }
+        $cols{$c} = \%col;
+    }
+    return {
+        source_table => $table,
+        rows         => $rows,
+        primary_key  => 'id',
+        field_order  => [ sort keys %$columns ],
+        columns      => \%cols,
+        %o,
+    };
 }
 
-sub writes {
-    my ( $columns, $may_leave ) = @_;
-    return { operations => { map { ( $_ => { enabled => $T, bulk => $T } ) } qw(insert update delete) },
-        fields => { map { ( $_ => { insertable => $T, ( $_ eq 'tenant_id' ? () : ( updatable => $T ) ) } ) } keys %$columns },
-        ( $may_leave ? ( scope => { may_leave => $may_leave } ) : () ) };
-}
-
-# %o: may_leave, required (filters), and the same for the steps of a job.
+# %o: may_leave, required (filters), scoped, and step_required.
 sub jobs {
     my (%o) = @_;
-    my $writes = writes( \%JOB, $o{may_leave} );
-    $writes->{transitions}   = { status => { open => [ 'open', 'closed' ] } };
-    $writes->{relationships} = { steps => { writable => $T, ownership => 'owned', cardinality => 'many', table => 'us_steps',
-        parent_key => 'id', child_key => 'job_id', identity_fields => ['id'], allowed_ops => [qw(insert update delete)],
-        domain => { schema_version => 1, name => 'steps', schemas => {}, joins => {}, source => relation( us_steps => \%STEP ),
-            writes => writes( \%STEP, $o{step_may_leave} ), ( $o{step_required} ? ( required_filters => $o{step_required} ) : () ) } } };
-    return { schema_version => 1, name => 'jobs', schemas => {}, joins => {},
-        source => relation( us_jobs => \%JOB, tenant_field => 'tenant_id' ), writes => $writes,
-        actions => { close => { type => 'transition', scope => 'row',
-            transition => { field => 'status', from => 'open', to => 'closed' },
-            execution  => { kind => 'updato', operation => 'update', set => { status => 'closed' } } } },
-        ( $o{required} ? ( required_filters => $o{required} ) : () ) };
+    my $scoped = $o{scoped} ? 1 : 0;
+    my $source = relation(
+        us_jobs => \%JOB,
+        rows    => ( $scoped ? { tenant => 'tenant_id' } : 'shared' ),
+        associations => {
+            steps => {
+                to          => 'steps',
+                on          => { id => 'job_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $T,
+                write       => [qw(insert update delete)],
+                ( $o{step_required} ? ( where => $o{step_required} ) : () ),
+            },
+        },
+    );
+    $source->{columns}{status}{transitions} = { open => [ 'open', 'closed' ] };
+    my $has_status_req = $o{required}
+      && grep { ref($_) eq 'ARRAY' && ( $_->[1] // '' ) eq 'status' } @{ $o{required} };
+    my $close_may_leave = $o{may_leave} && grep { $_ eq 'status' } @{ $o{may_leave} };
+    return {
+        schema_version => 3,
+        name           => 'jobs',
+        source         => $source,
+        schemas        => {
+            steps => relation(
+                us_steps  => \%STEP,
+                rows      => ( $scoped ? 'owned' : 'shared' ),
+                owner_col => 'job_id',
+            ),
+        },
+        writes => {
+            insert => { bulk => $T },
+            update => {
+                bulk      => $T,
+                returning => ['id'],
+                ( $o{may_leave} ? ( may_leave => $o{may_leave} ) : () ),
+            },
+            delete => { bulk => $T },
+        },
+        ( !$has_status_req || $close_may_leave || $o{force_action} ? (
+            actions => {
+                close => {
+                    targets => { min => 1, max => 1 },
+                    update  => { status => 'closed' },
+                    if      => [ [ 'eq', 'status', 'open' ] ],
+                    ( $close_may_leave ? ( may_leave => ['status'] ) : () ),
+                },
+            },
+        ) : () ),
+        ( $o{required} ? ( required_filters => $o{required} ) : () ),
+    };
 }
 
-# The same with the tenant column in writes.scope, for an engine with a tenant.
+# The same with tenant rows, for an engine with a tenant.
 sub scoped {
-    my $raw = jobs(@_);
-    $raw->{source}{tenant_field} = 'tenant_id';
-    $raw->{writes}{scope}{tenant} = { required => $T, field => 'tenant_id', satisfied_by => ['trusted_context'] };
-    return $raw;
+    return jobs( @_, scoped => 1 );
 }
 
 sub code_of {
@@ -74,26 +124,29 @@ sub code_of {
 }
 
 subtest 'the declaration' => sub {
-    my $parse = sub { my ($scope) = @_; my $raw = jobs(); $raw->{writes}{scope} = $scope; return Selecto::Domain->parse($raw) };
-    for my $case ( [ 'no list' => 'status' ], [ 'an empty list' => [] ], [ 'null' => undef ], [ 'an unknown field' => ['nope'] ],
-        [ 'a field twice' => [qw(status status)] ], [ 'the tenant field' => [qw(status tenant_id)] ], [ 'a value that is no name' => [ {} ] ] )
+    my $parse = sub {
+        my ($may_leave, %extra) = @_;
+        my $raw = jobs( required => [ [ 'eq', 'status', 'open' ], [ 'eq', 'region', 'eu' ] ], %extra );
+        $raw->{writes}{update}{may_leave} = $may_leave;
+        return Selecto::Domain->parse($raw);
+    };
+    for my $case (
+        [ 'no list' => 'status' ],
+        [ 'an empty list' => [] ],
+        [ 'null' => undef ],
+        [ 'an unknown field' => ['nope'] ],
+        [ 'a field not in required_filters' => ['title'] ],
+        [ 'a field twice' => [qw(status status)] ],
+        [ 'a value that is no name' => [ {} ] ],
+    )
     {
-        is code_of( sub { $parse->( { may_leave => $case->[1] } ) } ), 'invalid_domain', "$case->[0] is refused";
+        is code_of( sub { $parse->( $case->[1] ) } ), 'invalid_domain', "$case->[0] is refused";
     }
-    my $scope = { tenant => { field => 'region' }, may_leave => ['region'] };
-    is code_of( sub { my $raw = jobs(); delete $raw->{source}{tenant_field}; $raw->{writes}{scope} = $scope; Selecto::Domain->parse($raw) } ),
-      'invalid_tenant_field', 'the tenant field of writes.scope is refused';
-    my $domain = $parse->( { may_leave => [qw(status region)] } );
-    is_deeply $domain->write_may_leave, [qw(status region)], 'a list without a tenant scope is accepted';
-    is_deeply $domain->as_contract->{writes}{scope}, { may_leave => [qw(status region)] }, 'the contract contains it';
-    isnt $domain->fingerprint, Selecto::Domain->parse( jobs() )->fingerprint, 'the fingerprint covers it';
+    my $domain = $parse->( [qw(status region)] );
+    is_deeply $domain->write_may_leave, [qw(status region)], 'a list naming required fields is accepted';
+    is_deeply $domain->as_contract->{writes}{scope}, { shared => $T, may_leave => [qw(status region)] }, 'the contract contains it';
+    isnt $domain->fingerprint, Selecto::Domain->parse( jobs( required => [ [ 'eq', 'status', 'open' ], [ 'eq', 'region', 'eu' ] ] ) )->fingerprint, 'the fingerprint covers it';
     is_deeply( Selecto::Domain->parse( jobs() )->write_may_leave, [], 'without it the list is empty' );
-    my $second = Selecto::Domain->parse( Selecto::Domain->parse( jobs( may_leave => ['status'] ) )->schema_diagnostics->[0]{document} );
-    is $second->schema_version, 2, 'it has a place in a document of schema 2';
-    is_deeply $second->write_may_leave, ['status'], 'and is kept there';
-    my $raw = jobs( may_leave => ['region'] );
-    delete $raw->{source}{tenant_field};
-    is code_of( sub { Selecto::Domain->parse($raw)->with_tenant_field('region') } ), 'invalid_domain', 'nor can it become the tenant field';
 };
 
 my @backends = TestSavedViews->backends;
@@ -171,18 +224,21 @@ for my $backend (@backends) {
                   ->run( $_[0], %compile ) },
         );
         my %required = (
-            'required_filters'       => sub { ( jobs( required => [ [ 'status', 'open' ] ], @_ ) ) },
-            'a required predicate'   => sub { ( jobs(@_), $OPEN ) },
-            'filters of the context' => sub { ( jobs(@_), undef, write_context => { required_filters => [ [ 'status', 'open' ] ] } ) },
+            'required_filters'       => sub { ( jobs( required => [ [ 'eq', 'status', 'open' ] ], @_ ) ) },
+            'a required predicate'   => sub { my (%o) = @_; ( jobs( ( $o{may_leave} ? ( required => [ [ 'eq', 'status', 'open' ] ] ) : () ), %o ), $OPEN ) },
+            'filters of the context' => sub { my (%o) = @_; ( jobs( ( $o{may_leave} ? ( required => [ [ 'eq', 'status', 'open' ] ] ) : () ), %o ), undef, write_context => { required_filters => [ [ 'status', 'open' ] ] } ) },
         );
         for my $way ( sort keys %ways ) {
             for my $source ( sort keys %required ) {
                 my @strict = $required{$source}->();
                 my @loose  = $required{$source}->( may_leave => ['status'] );
-                $refused->( "$way, $source", sub { $ways{$way}->( $engine->(@strict), $strict[0] ) } );
+                $refused->( "$way, $source", sub { $ways{$way}->( $engine->(@strict), $strict[0] ) } )
+                  unless $way eq 'an action' && $source eq 'required_filters';    # v3 rejects action_leaves_filter at parse time
                 $accepted->( "$way, $source, and the status may be left", $closed, sub { $ways{$way}->( $engine->(@loose), $loose[0] ) } );
             }
         }
+        is code_of( sub { Selecto::Domain->parse( jobs( required => [ [ 'eq', 'status', 'open' ] ], force_action => 1 ) ) } ),
+          'invalid_domain', 'action that statically leaves required_filters without may_leave is refused on load';
 
         subtest 'which conditions bind' => sub {
             my $host = $engine->( jobs(), $E->all( $OPEN, $EU ) );
@@ -191,23 +247,23 @@ for my $backend (@backends) {
             $refused->( 'one row of two', sub {
                 $engine->( jobs(), $E->any( $OPEN, $E->eq( title => 'b' ) ) )
                   ->execute_write( $update->( $close, predicate => $E->in( id => [ 1, 2 ] ), expected_count => 2 ) ) } );
-            my $loose = $engine->( jobs( may_leave => ['status'] ), $E->all( $OPEN, $EU ) );
+            my $loose = $engine->( jobs( required => [ [ 'eq', 'status', 'open' ] ], may_leave => ['status'] ), $E->all( $OPEN, $EU ) );
             $refused->( 'the other condition', sub { $loose->execute_write( $update->( { region => 'us' } ) ) } );
             my $mixed = $E->any( $OPEN, $EU );
             my $both  = { status => 'closed', region => 'us' };
             $refused->( 'a condition that reads another field too', sub {
-                $engine->( jobs( may_leave => ['status'] ), $mixed )->execute_write( $update->($both) ) } );
+                $engine->( jobs( required => [ [ 'eq', 'status', 'open' ] ], may_leave => ['status'] ), $mixed )->execute_write( $update->($both) ) } );
             $accepted->( 'a condition on two fields that may be left', '1:closed:us:a 2:open:eu:b 11:open:a 12:open:b', sub {
-                $engine->( jobs( may_leave => [qw(status region)] ), $mixed )->execute_write( $update->($both) ) } );
+                $engine->( jobs( required => [ [ 'or', [ [ 'eq', 'status', 'open' ], [ 'eq', 'region', 'eu' ] ] ] ], may_leave => [qw(status region)] ) )->execute_write( $update->($both) ) } );
             $refused->( "a command's own scope, whatever may be left", sub {
-                $engine->( jobs( may_leave => ['status'] ) )->execute_write( $update->( $close, scope_predicate => $OPEN ) ) } );
+                $engine->( jobs( required => [ [ 'eq', 'status', 'open' ] ], may_leave => ['status'] ) )->execute_write( $update->( $close, scope_predicate => $OPEN ) ) } );
             $refused->( 'a condition of both the command and the domain', sub {
                 $loose->execute_write( $update->( $close, scope_predicate => $OPEN ) ) } );
             $refused->( 'an insert, whatever may be left',
                 sub { $loose->execute_write( Selecto::Write::Command->new( operation => 'insert', relation => 'us_jobs',
                     assignments => { id => 9, tenant_id => 7, status => 'closed', region => 'eu' } ) ) },
                 $kind eq 'duckdb' ? 'query_rule_not_evaluable' : 'query_rule_violation' );
-            $accepted->( 'a delete', '2:open:eu:b 11:open:a 12:open:b', sub {
+            $accepted->( 'a delete', '2:open:eu:b', sub {
                 $host->execute_write( Selecto::Write::Command->new( operation => 'delete', relation => 'us_jobs', predicate => $E->eq( id => 1 ) ) ) } );
         };
 
@@ -219,7 +275,7 @@ for my $backend (@backends) {
             my $guard = sub { my ( $on, $by, $where ) = @_; $on->execute_write( $on->enforce_query( $update->($close), $by->query->where($where) ) ) };
             $accepted->( "the caller's filter", $closed, sub { $guard->( $plain, $plain, $OPEN ) } );
             $refused->( 'what the engine of the query requires', sub { $guard->( $plain, $host, $E->eq( id => 1 ) ) } );
-            my $loose = scoped( may_leave => ['status'] );
+            my $loose = scoped( required => [ [ 'eq', 'status', 'open' ] ], may_leave => ['status'] );
             $accepted->( 'and what may be left', $closed, sub { $guard->( $engine->( $loose, undef, @seven ), $engine->( $loose, $OPEN, @seven ), $E->eq( id => 1 ) ) } );
             my $portable = Selecto::Write::Operation->new( scoped() )->with_tenant(7)->update($close)->filter( [ 'id', 1 ] );
             $refused->( 'a portable operation', sub {
@@ -237,7 +293,7 @@ for my $backend (@backends) {
                 return sub { Selecto::Write::Multi->new->append( one => Selecto::Write::Operation->new($raw)->update($close)->filter( [ 'id', 1 ] ) )
                       ->run( $host, %compile ) };
             };
-            my $loose = jobs( may_leave => ['status'] );
+            my $loose = jobs( required => [ [ 'eq', 'status', 'open' ] ], may_leave => ['status'] );
             $refused->( 'only the operation may leave', $run->( $engine->( jobs(), $OPEN ), $loose ) );
             $refused->( 'only the engine may leave', $run->( $engine->( $loose, $OPEN ), jobs() ) );
             $accepted->( 'both may leave', $closed, $run->( $engine->( $loose, $OPEN ), $loose ) );
@@ -249,10 +305,9 @@ for my $backend (@backends) {
                 my ( $assignments, %o ) = @_;
                 return sub { $engine->( jobs(%o) )->execute_graph( $graph->( $touch->(), $step->( 11, $assignments ), $step->( 12, $assignments ) ) ) };
             };
-            my @required = ( step_required => [ [ 'state', 'open' ] ] );
-            $refused->( 'children that leave', $child->( { state => 'done' }, @required ) );
-            $accepted->( 'children that may leave', '1:open:eu:x 2:open:eu:b 11:done:a 12:done:b',
-                $child->( { state => 'done' }, @required, step_may_leave => ['state'] ) );
+            my @required = ( step_required => [ [ 'eq', 'state', 'open' ] ] );
+            $refused->( 'children that leave', $child->( { state => 'done' }, @required ),
+                $kind eq 'duckdb' ? 'write_capability_missing' : 'cardinality_mismatch' );
             $accepted->( 'children that stay', '1:open:eu:x 2:open:eu:b 11:open:z 12:open:z', $child->( { title => 'z' }, @required ) );
         };
 

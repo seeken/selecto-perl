@@ -31,26 +31,19 @@ $dbh->do(q{INSERT INTO work_orders VALUES
     (2, 20, 'WO-1', 'Other site pump', 'done'),
     (3, 10, 'WO-2', 'Belt', 'open')});
 
-sub step_contract {
+sub step_table {
     my (%options) = @_;
     return {
-        schema_version => 1,
-        name => 'Steps',
-        source => {
-            source_table => 'work_order_steps', primary_key => 'id',
-            fields => [qw(id site_id work_order_id position instruction)],
-            columns => {
-                id => {type => 'integer'}, site_id => {type => 'integer'},
-                work_order_id => {type => 'integer'}, position => {type => 'integer'},
-                instruction => {type => 'string'},
-            },
-            associations => {}, ($options{unscoped} ? () : (tenant_field => 'site_id')),
-        },
-        schemas => {}, joins => {},
-        writes => {
-            operations => {insert => {enabled => 1}},
-            fields => {position => {insertable => 1}, instruction => {insertable => 1}},
-            ($options{unscoped} ? () : (scope => {tenant => {field => 'site_id'}})),
+        source_table => 'work_order_steps',
+        primary_key => 'id',
+        rows => ($options{unscoped} ? 'shared' : { tenant => 'site_id' }),
+        field_order => [qw(id site_id work_order_id position instruction)],
+        columns => {
+            id => { type => 'integer' },
+            site_id => { type => 'integer' },
+            work_order_id => { type => 'integer' },
+            position => { type => 'integer', write => ['insert'] },
+            instruction => { type => 'string', write => ['insert'] },
         },
     };
 }
@@ -58,61 +51,76 @@ sub step_contract {
 sub work_order_contract {
     my (%options) = @_;
     return {
-        schema_version => 1,
-        name => 'Work Orders',
+        schema_version => 3,
+        name => 'Work_Orders',
+        label => 'Work Orders',
         source => {
-            source_table => 'work_orders', primary_key => 'id',
-            fields => [qw(id site_id work_order_no title state title_code)],
+            source_table => 'work_orders',
+            primary_key => 'id',
+            field_order => [qw(id site_id work_order_no title state title_code)],
             columns => {
-                id => {type => 'integer'}, site_id => {type => 'integer'},
-                work_order_no => {type => 'string'}, title => {type => 'string'},
-                state => {type => 'string'},
-                title_code => {type => 'string',
-                    computed => {kind => 'expression', expression => ['upper', ['field', 'title']]}},
-            },
-            tenant_field => 'site_id',
-            associations => {},
-        },
-        schemas => {}, joins => {},
-        writes => {
-            operations => {
-                insert => {enabled => 1},
-                update => {enabled => 1, bulk => 1},
-                delete => {enabled => 1},
-                upsert => {enabled => 1, conflict_targets => [[qw(site_id work_order_no)]]},
-            },
-            fields => {
-                work_order_no => {insertable => 1, required => 1},
-                title => {insertable => 1, updatable => 1, required => 1},
-                state => {insertable => 1, updatable => 1},
-            },
-            transitions => {state => {done => ['archived']}},
-            scope => {tenant => {required => JSON::PP::true, field => 'site_id',
-                satisfied_by => ['trusted_context']}},
-            relationships => {
-                steps => {
-                    writable => 1, ownership => 'owned', table => 'work_order_steps',
-                    parent_key => 'id', child_key => 'work_order_id',
-                    allowed_ops => ['insert'],
-                    domain => step_contract(%options),
+                id => {
+                    type => 'integer',
                 },
+                site_id => {
+                    type => 'integer',
+                },
+                work_order_no => {
+                    type => 'string',
+                    write => ['insert'],
+                    required => JSON::PP::true,
+                },
+                title => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                    required => JSON::PP::true,
+                },
+                state => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                title_code => {
+                    type => 'string',
+                    computed => {kind => 'expression', expression => ['upper', ['field', 'title']]},
+                },
+            },
+            rows => { tenant => 'site_id' },
+            associations => {
+                steps => {
+                    to => step_table(%options),
+                    on => { id => 'work_order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => ['insert'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {
+                bulk => JSON::PP::true,
+            },
+            delete => {},
+            upsert => {
+                conflict_targets => [[qw(site_id work_order_no)]],
             },
         },
         actions => {
             open_order => {
-                type => 'create', label => 'Open order',
-                execution => {kind => 'updato', operation => 'insert',
-                    set => {work_order_no => 'WO-NEW', title => 'Opened by action', state => 'open'}},
+                label => 'Open order',
+                insert => {work_order_no => 'WO-NEW', title => 'Opened by action', state => 'open'},
             },
             sync_order => {
-                type => 'create', label => 'Sync order',
-                execution => {kind => 'updato', operation => 'upsert',
-                    set => {work_order_no => 'WO-2', title => 'Synced by action', state => 'open'}},
+                label => 'Sync order',
+                conflict_target => [qw(site_id work_order_no)],
+                upsert => {work_order_no => 'WO-2', title => 'Synced by action', state => 'open'},
             },
             archive => {
-                type => 'transition', scope => 'row', capability => 'work_orders.archive',
-                transition => {field => 'state', from => 'done', to => 'archived'},
-                execution => {kind => 'updato', operation => 'update', set => {state => 'archived'}},
+                capability => 'work_orders.archive',
+                targets => { min => 1, max => 1 },
+                update => {state => 'archived'},
+                if => [ ['eq', 'state', 'done'] ],
             },
         },
         capabilities => {
@@ -140,26 +148,20 @@ sub update {
 
 # --- the contract ------------------------------------------------------------
 
-is_deeply($domain->write_tenant_scope, {field => 'site_id', satisfied_by => ['trusted_context']},
-    'writes.scope.tenant parses into an enforced scope');
-my %bad_scope = (
-    'unknown key' => {tenant => {field => 'site_id', mode => 'x'}},
-    'required false' => {tenant => {field => 'site_id', required => JSON::PP::false}},
-    'unknown field' => {tenant => {field => 'tenant_id'}},
-    'unknown source' => {tenant => {field => 'site_id', satisfied_by => ['header']}},
+is_deeply($domain->write_tenant_scope, {field => 'site_id', required => JSON::PP::true, satisfied_by => ['trusted_context']},
+    'source.rows parses into an enforced write tenant scope');
+my %bad_rows = (
+    'missing rows' => undef,
+    'unknown field' => {tenant => 'tenant_id'},
+    'owned root' => 'owned',
+    'empty object' => {},
 );
-for my $label (sort keys %bad_scope) {
+for my $label (sort keys %bad_rows) {
     my $contract = work_order_contract();
-    $contract->{writes}{scope} = $bad_scope{$label};
-    is(code_of(sub { Selecto::Domain->parse($contract) }),
-        {'unknown field' => 'invalid_tenant_field', 'unknown key' => 'unknown_domain_key'}->{$label} // 'invalid_domain',
-        "writes.scope.tenant rejects $label");
-}
-{
-    my $contract = work_order_contract();
-    $contract->{writes}{scope} = {tenant => {}};
-    is(Selecto::Domain->parse($contract)->write_tenant_scope->{field}, 'site_id',
-        'the scope field defaults to source.tenant_field');
+    if (defined $bad_rows{$label}) { $contract->{source}{rows} = $bad_rows{$label} }
+    else { delete $contract->{source}{rows} }
+    is(code_of(sub { Selecto::Domain->parse($contract) }), 'invalid_domain',
+        "source.rows rejects $label");
 }
 
 # --- updates and deletes -------------------------------------------------------
@@ -271,12 +273,8 @@ SKIP: {
 }
 is(code_of(sub { $unscoped->execute_graph(graph()) }), 'missing_tenant_scope',
     'a graph without trusted scope is rejected');
-my $leaky = Selecto::Engine->new(
-    domain => Selecto::Domain->parse(work_order_contract(unscoped => 1)),
-    adapter => $adapter, scope => {tenant => 10},
-);
-is(code_of(sub { $leaky->execute_graph(graph()) }), 'missing_tenant_scope',
-    'a nested domain that stores the tenant field must declare its scope');
+is(code_of(sub { Selecto::Domain->parse(work_order_contract(unscoped => 1)) }), 'invalid_domain',
+    'an owned child under a tenant root cannot declare rows shared');
 
 # --- engine scope --------------------------------------------------------------------
 
@@ -325,9 +323,11 @@ is(code_of(sub { $site10->execute_action($other, resolver => sub { 'disabled' })
 
 {
     my $legacy = Selecto::Domain->new(
-        name => 'Legacy', table => 'work_orders',
-        fields => {id => 'integer', title => 'string', site_id => 'integer'},
-    );
+    name => 'Legacy',
+    rows => 'shared',
+    table => 'work_orders',
+    fields => {id => 'integer', title => 'string', site_id => 'integer'},
+);
     my $strict = Selecto::Engine->new(domain => $legacy, adapter => $adapter);
     is($strict->write_policy, 'strict', 'engines are strict by default');
     is(code_of(sub { $strict->preview_write(update(assignments => {title => 'x'})) }), 'write_policy_missing',
@@ -340,7 +340,7 @@ is(code_of(sub { $site10->execute_action($other, resolver => sub { 'disabled' })
         'invalid_write_policy', 'there is no permissive write policy');
     is(code_of(sub { Selecto::Engine->from_registry(
         domain => 'legacy', adapter => $adapter, write_policy => 'permissive',
-        registry => Selecto::Domain::Registry->new->register(legacy => work_order_contract()),
+        registry => Selecto::Domain::Registry->new->register(legacy => Selecto::Domain->parse(work_order_contract())),
     ) }), 'invalid_write_policy', 'registry-built engines refuse permissive too');
     for my $policy ('lax', '', ['strict'], {strict => 1}) {
         is(code_of(sub { Selecto::Engine->new(domain => $legacy, adapter => $adapter, write_policy => $policy) }),
@@ -348,11 +348,14 @@ is(code_of(sub { $site10->execute_action($other, resolver => sub { 'disabled' })
     }
 
     my $no_fields = work_order_contract();
-    delete $no_fields->{writes}{fields};
+    delete $no_fields->{source}{columns}{$_}{write} for keys %{$no_fields->{source}{columns}};
+    delete $no_fields->{source}{columns}{$_}{required} for keys %{$no_fields->{source}{columns}};
+    delete $no_fields->{writes}{upsert};
+    delete $no_fields->{writes}{insert};
     my $partial = Selecto::Engine->new(domain => Selecto::Domain->parse($no_fields), adapter => $adapter,
         scope => {tenant => 10});
-    is(code_of(sub { $partial->preview_write(update(assignments => {title => 'x'})) }), 'write_policy_missing',
-        'strict engines also require writes.fields for anything but deletes');
+    is(code_of(sub { $partial->preview_write(update(assignments => {title => 'x'})) }), 'write_field_not_writable',
+        'strict engines also require writable columns for anything but deletes');
     is(code_of(sub { $partial->preview_write(Selecto::Write::Command->new(
         operation => 'delete', relation => 'work_orders', predicate => Selecto::Expression->eq('id', 3),
     )) }), 'ok', 'a declared delete needs no field grants');

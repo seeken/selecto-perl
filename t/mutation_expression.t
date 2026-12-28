@@ -118,28 +118,30 @@ $error = exception {
 is($error->code, 'invalid_write', 'DEFAULT cannot be smuggled into a nested expression');
 
 my $governed_domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     domain_version => '1.0.0',
-    domain_fingerprint => 'sha256:mutation-test',
     name => 'Items',
     source => {
-        source_table => 'items', primary_key => 'id',
-        fields => [qw(id total updated_at)],
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id total updated_at)],
         columns => {
-            id => { type => 'integer' }, total => { type => 'decimal' },
-            updated_at => { type => 'naive_datetime' },
+            id => {
+                type => 'integer',
+            },
+            total => {
+                type => 'decimal',
+                write => ['update'],
+            },
+            updated_at => {
+                type => 'naive_datetime',
+                write => ['update'],
+            },
         },
-        associations => {},
     },
-    schemas => {}, joins => {},
     writes => {
-        operations => { update => { enabled => 1 } },
-        fields => {
-            id => { updatable => 0 },
-            total => { updatable => 1 },
-            updated_at => { updatable => 1 },
-        },
-        relationships => {},
+        update => {},
     },
 }, strict => 1);
 my $engine = Selecto::Engine->new(

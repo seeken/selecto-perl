@@ -33,9 +33,34 @@ $admin->do('INSERT INTO r65_t VALUES (1, ?, ?), (2, ?, ?)', undef, 'café', 'min
 my $domain = sub {
     my ($table) = @_;
     my @f = qw(id org note);
-    Selecto::Domain->parse({schema_version => 1, name => "D$table", source => {source_table => $table, primary_key => 'id', tenant_field => 'org', fields => \@f,
-        columns => {id => {type => 'integer'}, org => {type => 'string'}, note => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}});
+    Selecto::Domain->parse({
+        schema_version => 3,
+        name => "D$table",
+        source => {
+            source_table => $table,
+            primary_key => 'id',
+            rows => { tenant => 'org' },
+            field_order => \@f,
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+        },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+    });
 };
 my ($dsn, @auth) = TestPostgreSQL->connection;
 my %how = (

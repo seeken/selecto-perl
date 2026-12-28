@@ -11,7 +11,9 @@ use Selecto::Engine ();
 use Selecto::PostgreSQL ();
 
 my $domain = Selecto::Domain->new(
-    name => 'Places', table => 'places',
+    name => 'Places',
+    rows => 'shared',
+    table => 'places',
     fields => {id => 'integer', name => 'string', city => 'string'},
 );
 my $engine = Selecto::Engine->new(

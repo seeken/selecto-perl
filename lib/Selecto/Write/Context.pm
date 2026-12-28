@@ -406,7 +406,7 @@ sub foreign_key_guards {
 
     # Whether an association pairs the tenant of the root with a column of the
     # relation, which then has tenants.
-    my %tenant_columns = map { defined($_) ? ( $class->identifier($_) => 1 ) : () }
+    my %tenant_columns = map { defined($_) && !ref($_) ? ( $class->identifier($_) => 1 ) : () }
       $source->{tenant_field}, ref($scope) eq 'HASH' ? $scope->{field} : undef;
     my $paired = sub {
         my ($relation) = @_;
@@ -472,7 +472,7 @@ sub foreign_key_guards {
         }
         my ( $tenant_field, $shared );
         my %fields = map {
-            defined( $_->[1] ) ? ( $class->identifier( $_->[1] ) => 1 ) : ()
+            defined( $_->[1] ) && !ref( $_->[1] ) ? ( $class->identifier( $_->[1] ) => 1 ) : ()
         } @candidates;
         if ( defined( my $declared = $target->{tenant_field} ) ) {
             $shared = 1
@@ -562,7 +562,9 @@ sub foreign_key_guards {
               ? $class->identifier( $scope->{field} )
               : undef;
             my $root_field =
-              ref($root) eq 'HASH' && defined( $root->{tenant_field} )
+              ref($root) eq 'HASH'
+              && defined( $root->{tenant_field} )
+              && !ref( $root->{tenant_field} )
               ? $class->identifier( $root->{tenant_field} )
               : undef;
             my $other_column =
@@ -653,6 +655,29 @@ sub _scope {
         'operation snapshot and domain must be objects' )
       unless ref($snapshot) eq 'HASH' && ref( $snapshot->{domain} ) eq 'HASH';
     my $writes = $snapshot->{domain}{writes};
+    if (   defined( $snapshot->{domain}{schema_version} )
+        && !ref( $snapshot->{domain}{schema_version} )
+        && $snapshot->{domain}{schema_version} == 3
+        && ( !defined($writes) || ref($writes) eq 'HASH' && !defined( $writes->{scope} ) && !defined( $writes->{scopes} ) ) )
+    {
+        my $all_tenants = defined( $snapshot->{domain}{tenants} )
+          && !ref( $snapshot->{domain}{tenants} )
+          && $snapshot->{domain}{tenants} eq 'all';
+        my $source = $snapshot->{domain}{source};
+        if (  !$all_tenants
+            && ref($source) eq 'HASH'
+            && ref( $source->{rows} ) eq 'HASH'
+            && defined( $source->{rows}{tenant} )
+            && !ref( $source->{rows}{tenant} ) )
+        {
+            return {
+                required     => JSON::PP::true,
+                field        => $source->{rows}{tenant},
+                satisfied_by => ['trusted_context'],
+            };
+        }
+        return undef;
+    }
     return undef unless defined $writes;
     _fail( 'invalid_domain', 'write policy must be an object' )
       unless ref($writes) eq 'HASH';

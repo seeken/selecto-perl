@@ -200,13 +200,34 @@ subtest 'parameter admission matches the reference at every threshold' => sub {
 sub code_of { my ($run) = @_; return eval { $run->(); 1 } ? 'ok' : blessed($@) && $@->can('code') ? $@->code : "$@" }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'Budget equivalence',
-    source => {source_table => 'records', primary_key => 'id', fields => [qw(id name tenant_id)],
-        columns => {id => {type => 'integer'}, name => {type => 'string', text_case => 'uppercase'},
-            tenant_id => {type => 'integer'}}, associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {insert => {enabled => 1}, update => {enabled => 1}},
-        fields => {id => {insertable => 1}, name => {insertable => 1, updatable => 1}, tenant_id => {insertable => 1}}},
+    schema_version => 3,
+    name => 'Budget_equivalence',
+    label => 'Budget equivalence',
+    source => {
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name tenant_id)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            name => {
+                type => 'string',
+                text_case => 'uppercase',
+                write => ['insert', 'update'],
+            },
+            tenant_id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+        update => {},
+    },
 });
 
 {

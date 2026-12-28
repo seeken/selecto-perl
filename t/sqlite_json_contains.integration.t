@@ -19,10 +19,25 @@ for my $index (0 .. $#documents) {
     $dbh->do('INSERT INTO documents VALUES (?, ?)', undef, $index + 1, $documents[$index]);
 }
 my $adapter = Selecto->adapter(sqlite => dbh => $dbh);
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'JSON documents', source => {
-    source_table => 'documents', primary_key => 'id', fields => [qw(id body)],
-    columns => {id => {type => 'integer'}, body => {type => 'jsonb'}}, associations => {},
-}, schemas => {}, joins => {}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'JSON_documents',
+    label => 'JSON documents',
+    source => {
+        source_table => 'documents',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id body)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            body => {
+                type => 'json',
+            },
+        },
+    },
+});
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 my $x = 'Selecto::Expression';
 sub ids {

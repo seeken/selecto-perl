@@ -54,7 +54,13 @@ for my $backend (@backends) {
         $dbh->do( 'INSERT INTO jts_docs VALUES (' . ++$id . ', ' . ( defined ? "'$_'" : 'NULL' ) . ')' ) for @docs, $many;
         my $engine = Selecto::Engine->new(
             adapter => Selecto->adapter( $kind => ( dbh => $dbh ) ),
-            domain  => Selecto::Domain->new( name => 'docs', table => 'jts_docs', primary_key => 'id', fields => { id => 'integer', doc => 'json' } )
+            domain  => Selecto::Domain->new(
+    name => 'docs',
+    rows => 'shared',
+    table => 'jts_docs',
+    primary_key => 'id',
+    fields => { id => 'integer', doc => 'json' },
+)
         );
         my $read = sub {
             my ($segments) = @_;

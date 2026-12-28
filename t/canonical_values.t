@@ -31,24 +31,81 @@ my $adapter = Local::CanonicalAdapter->new(dbh => $dbh, canonical_sql => 1);
 my $x = 'Selecto::Expression';
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'Events',
+    schema_version => 3,
+    name => 'Events',
     source => {
-        source_table => 'events', primary_key => 'id',
-        fields => [qw(id label amount ratio day at aware stored active flag_date total_label)],
+        source_table => 'events',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id label amount ratio day at aware stored active flag_date total_label)],
         columns => {
-            id => {type => 'integer'}, label => {type => 'string'}, amount => {type => 'decimal'},
-            ratio => {type => 'float'}, day => {type => 'date'}, at => {type => 'naive_datetime'},
-            aware => {type => 'utc_datetime'}, stored => {type => 'utc_datetime', storage => 'naive_utc'},
-            active => {type => 'boolean'}, flag_date => {type => 'epoch_datetime'},
-            total_label => {type => 'decimal', computed => {kind => 'coalesce_fields',
-                fields => ['place.amount', 'amount']}},
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+            },
+            amount => {
+                type => 'decimal',
+            },
+            ratio => {
+                type => 'float',
+            },
+            day => {
+                type => 'date',
+            },
+            at => {
+                type => 'naive_datetime',
+            },
+            aware => {
+                type => 'utc_datetime',
+            },
+            stored => {
+                type => 'utc_datetime',
+                storage => 'naive_utc',
+            },
+            active => {
+                type => 'boolean',
+            },
+            flag_date => {
+                type => 'epoch_datetime',
+            },
+            total_label => {
+                type => 'decimal',
+                computed => {
+                    kind => 'expression',
+                    expression => [ 'coalesce', [ 'field', 'place.amount' ], [ 'field', 'amount' ] ],
+                },
+            },
         },
-        associations => {place => {queryable => 'places', owner_key => 'id', related_key => 'id'}},
+        associations => {
+            place => {
+                to => 'places',
+                on => { id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+        },
     },
-    schemas => {places => {source_table => 'places', primary_key => 'id', fields => [qw(id amount opened)],
-        columns => {id => {type => 'integer'}, amount => {type => 'decimal'}, opened => {type => 'utc_datetime'}},
-        associations => {}}},
-    joins => {place => {type => 'left'}},
+    schemas => {
+        places => {
+            source_table => 'places',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id amount opened)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                amount => {
+                    type => 'decimal',
+                },
+                opened => {
+                    type => 'utc_datetime',
+                },
+            },
+        },
+    },
 }, strict => 1);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 
@@ -97,7 +154,7 @@ subtest 'each declared type has its formatter' => sub {
     like($sql, qr/\Q WHEN 1184 THEN CASE WHEN pg_catalog.isfinite($at) THEN $local || COALESCE(NULLIF(CASE WHEN $at >= '1972-01-08 00:00:00+00' THEN pg_catalog.to_char($at, 'OF') ELSE pg_catalog.to_char($at, 'OF') || CASE WHEN $seconds = 0 THEN '' ELSE pg_catalog.to_char(pg_catalog.abs($seconds), '":"FM00') END || CASE WHEN $at < '0001-01-02 00:00:00+00' AND pg_catalog.to_char($at, 'BC') = 'BC' THEN 'TBC' ELSE '' END END, '+00'), '') ELSE CAST($at AS TEXT) END ELSE CAST((s0."at") AS TEXT) END AS "at", \E/,
         'and timestamptz: the session offset unless +00, with its seconds before 1972 and TBC');
     like($sql, qr/ AS aware, CASE .* AT TIME ZONE /, 'every datetime has both');
-    like($sql, qr/(?<![\w"\$.])s0\.active, .* AS flag_date, COALESCE\(/, 'the others are untouched');
+    like($sql, qr/(?<![\w"\$.])s0\.active, .* AS flag_date, \(?COALESCE\(/, 'the others are untouched');
     unlike($sql, qr/~|regexp|'!'/, 'no regular expressions or sentinels');
 
     my $zoned = $engine->compile($engine->query->select('id', 'aware', 'day')->use_timezone('Asia/Tokyo'));

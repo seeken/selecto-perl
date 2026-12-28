@@ -405,7 +405,11 @@ subtest 'Selecto::Domain->parse hostile & mutated inputs' => sub {
         my $spec = {
             name   => pick( [ 'Fuzz', '', undef, $tbl ] ),
             source => pick( [
-                { source_table => $tbl, primary_key => $col, fields => { $col => $type } },
+                {
+                    source_table => $tbl,
+                    rows => 'shared',
+                    primary_key => $col,
+                },
                 { table => $tbl, fields => { $col => $type } },
                 make_hostile_value(2),
             ] ),

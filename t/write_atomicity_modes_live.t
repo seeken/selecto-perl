@@ -42,12 +42,38 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
         return $dbh;
     }];
 }
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Atomic',
-    source => {source_table => 'selecto_atomic', primary_key => 'id', fields => [qw(id name note org_key)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, name => {type => 'string'}, note => {type => 'string'}},
-        associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {org_key => {updatable => 1}, note => {updatable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Atomic',
+    source => {
+        source_table => 'selecto_atomic',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name note org_key)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            org_key => {
+                type => 'string',
+                write => ['update'],
+            },
+            name => {
+                type => 'string',
+            },
+            note => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+});
 
 for my $backend (@backends) {
     my ($name, $connect) = @$backend;

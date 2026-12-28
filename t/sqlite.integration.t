@@ -52,7 +52,9 @@ $dbh->do('CREATE TABLE selecto_perl_test_flags (id integer primary key, batch te
 $dbh->do(q{INSERT INTO selecto_perl_test_flags VALUES
     (1, 'mixed', 1), (2, 'mixed', 0), (3, 'mixed', NULL), (4, 'nulls', NULL)});
 my $flags_domain = Selecto::Domain->new(
-    name => 'Flags', table => 'selecto_perl_test_flags',
+    name => 'Flags',
+    rows => 'shared',
+    table => 'selecto_perl_test_flags',
     fields => {id => 'integer', batch => 'string', active => 'boolean'},
 );
 my $flags_engine = Selecto::Engine->new(domain => $flags_domain, adapter => $adapter);
@@ -178,7 +180,9 @@ ok($stream->closed, 'the live stream releases its statement handle');
 $dbh->do('CREATE TABLE selecto_perl_test_employees (id integer primary key, manager_id integer, name text not null)');
 $dbh->do(q{INSERT INTO selecto_perl_test_employees VALUES (1, NULL, 'CEO'), (2, 1, 'Lead'), (3, 2, 'Engineer')});
 my $employees = Selecto::Domain->new(
-    name => 'Employees', table => 'selecto_perl_test_employees',
+    name => 'Employees',
+    rows => 'shared',
+    table => 'selecto_perl_test_employees',
     fields => {id => 'integer', manager_id => 'integer', name => 'string'},
 );
 my $employee_engine = Selecto::Engine->new(domain => $employees, adapter => $adapter);
@@ -206,20 +210,27 @@ $dbh->do('INSERT INTO selecto_perl_test_deep_roots VALUES (1, 10)');
 $dbh->do('INSERT INTO selecto_perl_test_deep_children VALUES (10, 100)');
 $dbh->do(q{INSERT INTO selecto_perl_test_deep_grandchildren VALUES (100, 'deep-value')});
 my $deep_domain = Selecto::Domain->new(
-    name => 'Deep roots', table => 'selecto_perl_test_deep_roots',
+    name => 'Deep_roots',
+    label => 'Deep roots',
+    table => 'selecto_perl_test_deep_roots',
+    rows => 'shared',
     fields => {id => 'integer', child_id => 'integer'},
     associations => {
         child => {
             table => 'selecto_perl_test_deep_children',
             fields => {id => 'integer', grandchild_id => 'integer'},
-            owner_key => 'child_id', related_key => 'id',
+            owner_key => 'child_id',
+            related_key => 'id',
             associations => {
                 grandchild => {
                     table => 'selecto_perl_test_deep_grandchildren',
                     fields => {id => 'integer', label => 'string'},
-                    owner_key => 'grandchild_id', related_key => 'id',
+                    owner_key => 'grandchild_id',
+                    related_key => 'id',
+                    rows => 'shared',
                 },
             },
+            rows => 'shared',
         },
     },
 );
@@ -238,42 +249,78 @@ $dbh->do('INSERT INTO selecto_perl_test_invoices VALUES (1, 10), (2, 20)');
 $dbh->do(q{INSERT INTO selecto_perl_test_tags VALUES (5, 10, 'valid'), (6, 20, 'cross-tenant')});
 $dbh->do('INSERT INTO selecto_perl_test_invoice_tags VALUES (1, 5, 10), (1, 6, 10), (1, 6, 20)');
 $dbh->do(q{INSERT INTO selecto_perl_test_invoice_notes VALUES (7, 1, 10, 'valid'), (8, 1, 20, 'cross-tenant')});
-my $through_domain = Selecto::Domain->new(
-    name => 'Scoped invoice tags',
-    table => 'selecto_perl_test_invoices',
-    primary_key => 'id',
-    tenant_field => 'tenant_id',
-    fields => {id => 'integer', tenant_id => 'integer'},
-    associations => {
+my $through_domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Scoped_invoice_tags',
+    label => 'Scoped invoice tags',
+    tenants => 'all',
+    source => {
+        source_table => 'selecto_perl_test_invoices',
+        rows => { tenant => 'tenant_id' },
+        primary_key => 'id',
+        columns => {
+            id => { type => 'integer' },
+            tenant_id => { type => 'integer' },
+        },
+        associations => {
+            tags => {
+                to => 'tags',
+                cardinality => 'many',
+                join => 'left',
+                through => {
+                    schema => 'invoice_tags',
+                    from => { id => 'invoice_id' },
+                    to => { tag_id => 'id' },
+                },
+            },
+            invoice_tags => {
+                to => 'invoice_tags',
+                on => { id => 'invoice_id' },
+                cardinality => 'many',
+                join => 'left',
+            },
+            notes => {
+                to => 'notes',
+                on => { id => 'invoice_id' },
+                cardinality => 'many',
+                join => 'left',
+            },
+        },
+    },
+    schemas => {
         tags => {
-            table => 'selecto_perl_test_tags',
-            fields => {id => 'integer', tenant_id => 'integer', label => 'string'},
-            owner_key => 'id', related_key => 'id', target_primary_key => 'id',
-            cardinality => 'many', join_type => 'left',
-            through => {
-                table => 'selecto_perl_test_invoice_tags',
-                owner_key => 'invoice_id', related_key => 'tag_id',
-                source_scope_key => 'tenant_id', through_scope_key => 'tenant_id',
-                target_scope_key => 'tenant_id',
+            source_table => 'selecto_perl_test_tags',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            columns => {
+                id => { type => 'integer' },
+                tenant_id => { type => 'integer' },
+                label => { type => 'string' },
             },
         },
         invoice_tags => {
-            table => 'selecto_perl_test_invoice_tags', target_tenant_field => 'tenant_id',
-            fields => {invoice_id => 'integer', tag_id => 'integer', tenant_id => 'integer'},
-            owner_key => 'id', related_key => 'invoice_id', cardinality => 'many', join_type => 'left',
+            source_table => 'selecto_perl_test_invoice_tags',
+            rows => { tenant => 'tenant_id' },
+            primary_key => ['invoice_id', 'tag_id'],
+            columns => {
+                invoice_id => { type => 'integer' },
+                tag_id => { type => 'integer' },
+                tenant_id => { type => 'integer' },
+            },
         },
         notes => {
-            table => 'selecto_perl_test_invoice_notes',
-            fields => {
-                id => 'integer', invoice_id => 'integer', tenant_id => 'integer',
-                body => 'string',
+            source_table => 'selecto_perl_test_invoice_notes',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            columns => {
+                id => { type => 'integer' },
+                invoice_id => { type => 'integer' },
+                tenant_id => { type => 'integer' },
+                body => { type => 'string' },
             },
-            owner_key => 'id', related_key => 'invoice_id', target_primary_key => 'id',
-            cardinality => 'many', join_type => 'left',
-            source_scope_key => 'tenant_id', target_scope_key => 'tenant_id',
         },
     },
-);
+});
 my $through_engine = Selecto::Engine->new(
     domain => $through_domain,
     adapter => Selecto->adapter(sqlite => (dbh => $dbh)),

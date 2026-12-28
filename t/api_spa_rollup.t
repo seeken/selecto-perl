@@ -70,29 +70,47 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     domain_version => '1.0.0',
-    name           => 'Sales',
-    source         => {
+    name => 'Sales',
+    source => {
         source_table => 'sales',
-        primary_key  => 'id',
-        fields       => [qw(id region category subcategory qty amount price active occurred_on tag)],
-        columns      => {
-            id          => { type => 'integer' },
-            region      => { type => 'string' },
-            category    => { type => 'string' },
-            subcategory => { type => 'string' },
-            qty         => { type => 'integer' },
-            amount      => { type => 'decimal' },
-            price       => { type => 'integer' },
-            active      => { type => 'boolean' },
-            occurred_on => { type => 'date' },
-            tag         => { type => 'string' },
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id region category subcategory qty amount price active occurred_on tag)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            region => {
+                type => 'string',
+            },
+            category => {
+                type => 'string',
+            },
+            subcategory => {
+                type => 'string',
+            },
+            qty => {
+                type => 'integer',
+            },
+            amount => {
+                type => 'decimal',
+            },
+            price => {
+                type => 'integer',
+            },
+            active => {
+                type => 'boolean',
+            },
+            occurred_on => {
+                type => 'date',
+            },
+            tag => {
+                type => 'string',
+            },
         },
-        associations => {},
     },
-    schemas => {},
-    joins   => {},
 });
 
 my $dbh = DBI->connect(
@@ -569,22 +587,26 @@ subtest 'Too many groups refusal across all paths' => sub {
 
 subtest 'field literally named grouping falls back cleanly on native ROLLUP adapter' => sub {
     my $g_domain = Selecto::Domain->parse({
-        schema_version => 1,
+        schema_version => 3,
         domain_version => '1.0.0',
-        name           => 'Items',
-        source         => {
+        name => 'Items',
+        source => {
             source_table => 'g_items',
-            primary_key  => 'id',
-            fields       => [qw(id grouping qty)],
-            columns      => {
-                id       => { type => 'integer' },
-                grouping => { type => 'string' },
-                qty      => { type => 'integer' },
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id grouping qty)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                grouping => {
+                    type => 'string',
+                },
+                qty => {
+                    type => 'integer',
+                },
             },
-            associations => {},
         },
-        schemas => {},
-        joins   => {},
     });
     $dbh->do('CREATE TABLE g_items (id INTEGER PRIMARY KEY, grouping TEXT, qty INTEGER)');
     $dbh->do("INSERT INTO g_items VALUES (1, 'A', 10), (2, 'B', 20)");

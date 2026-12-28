@@ -19,12 +19,21 @@ my $zone = 'America/Denver';
 sub domain {
     my %columns = (id => {type => 'integer'}, instant => {type => 'utc_datetime'},
         epoch => {type => 'epoch_datetime'}, wall => {type => 'naive_datetime'},
-        legacy => {type => 'datetime'}, day => {type => 'date'},
+        legacy => {type => 'naive_datetime'}, day => {type => 'date'},
         naive_utc => {type => 'utc_datetime', storage => 'naive_utc'},
         computed => {type => 'utc_datetime', computed => {kind => 'expression', expression => ['field', 'instant']}});
-    return Selecto::Domain->parse({schema_version => 1, domain_version => '1', domain_fingerprint => 'sha256:period-on-tests', name => 'Periods',
-        source => {source_table => 'period_events', primary_key => 'id',
-            fields => [sort keys %columns], columns => \%columns, associations => {}}, schemas => {}, joins => {}});
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Periods',
+        source => {
+            source_table => 'period_events',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [sort keys %columns],
+            columns => \%columns,
+        },
+    });
 }
 sub engine {
     my ($backend, $dbh) = @_;

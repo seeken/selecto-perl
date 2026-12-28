@@ -27,13 +27,15 @@ sub prepare {
         }
         if ( $kind eq 'not' ) { push @pending, $args->[0]; next; }
         _unsupported()
-          unless $kind =~ /\A(?:eq|ne|gt|gte|lt|lte|in|is_null|not_null)\z/;
+          unless $kind =~ /\A(?:eq|ne|gt|gte|lt|lte|in|not_in|is_null|not_null)\z/;
         my $operand = $args->[0];
         _unsupported() unless blessed($operand) && $operand->kind eq 'field';
         my $field = $operand->arguments->[0];
         _unsupported() unless exists( $types->{$field} ) && $field !~ /\./;
         my $type = lc( $types->{$field} // '' );
-        $type = 'string' if $type eq 'text';
+        $type = 'string'  if $type eq 'text' || $type eq 'citext';
+        $type = 'integer' if $type eq 'bigint';
+        $type = 'decimal' if $type eq 'float';
         _unsupported()
           unless $type =~ /\A(?:integer|decimal|string|boolean|uuid)\z/;
         Selecto::Error->throw(
@@ -52,7 +54,7 @@ sub prepare {
         $used{$field}   = $type;
         next if $kind eq 'is_null' || $kind eq 'not_null';
         my @expected;
-        if ( $kind eq 'in' ) {
+        if ( $kind eq 'in' || $kind eq 'not_in' ) {
             _unsupported()
               unless ref( $args->[1] ) eq 'ARRAY' && @{ $args->[1] };
             @expected = @{ $args->[1] };
@@ -103,7 +105,9 @@ sub check_assigned {
     }
     return if !defined($value) || blessed($value) && $value->isa('Selecto::Expression');
     $type = lc( $type // '' );
-    $type = 'string' if $type eq 'text';
+    $type = 'string'  if $type eq 'text' || $type eq 'citext';
+    $type = 'integer' if $type eq 'bigint';
+    $type = 'decimal' if $type eq 'float';
     _invalid_value( $field, $type )
       if $type =~ /\A(?:integer|decimal|string|boolean|uuid)\z/
       ? !_holds( $type, $value )

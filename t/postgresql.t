@@ -59,7 +59,10 @@ ok($adapter->supports('json_rowset'), 'implemented JSON-rowset capability is dec
 ok($adapter->supports('stream'), 'implemented streaming capability is declared supported');
 ok($adapter->supports('row_locks'), 'PostgreSQL declares governed row locks');
 my $domain = Selecto::Domain->new(
-    name => 'People', table => 'people', fields => {id => 'integer'},
+    name => 'People',
+    rows => 'shared',
+    table => 'people',
+    fields => {id => 'integer'},
 );
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 my $locked = $engine->query->select('id')

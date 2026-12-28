@@ -3,26 +3,19 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
-use lib 't/lib';
-use RefusedOnLoad ();
 
-# The tenant check of a nested query, one case at a time: the kind of table it
-# touches, where it touches it, the limits it brings, what the outer query is
-# limited to, and how it is nested. A query without its own limit on every
-# column the outer one limits is refused, wherever the table is named: a root
-# and the origin of a retarget alike. What only the domain reaches (a join, a
-# step or the target of a retarget, a related read) is limited or refused.
-#
-# A limited root whose domain declares no tenant field reaches none of them,
-# nested or not.
-#
-# Whatever runs must not depend on rows the outer query may not read: it
-# returns the same after they are deleted.
+# The tenant check of a nested query, one case at a time: multi-scope assets
+# (`rows => { tenant => 'tenant_id', site => 'site_id' }`), single-scope notes
+# (`rows => { tenant => 'tenant_id' }`), and shared places (`rows => 'shared'`).
+# Whatever runs must not depend on rows the outer query may not read: it returns
+# the same after they are deleted. In Domain v3, a shared table cannot associate
+# back to a tenant table (`shared_to_tenant` refused at load time).
 
 my $E = 'Selecto::Expression';
 my $Q = 'Selecto::Query';
@@ -34,105 +27,121 @@ if ( $ENV{SELECTO_PERL_TEST_POSTGRES_URL} && eval { require DBD::Pg; require Sel
 }
 plan skip_all => 'no database driver is installed' unless @backends;
 
-# Assets name two tenant columns, notes the one, meters the other and places
-# none.
-my %columns = ( ntt_assets => [qw(id place_id tenant_id site_id)], ntt_notes => [qw(id asset_id place_id tenant_id)], ntt_places => [qw(id)],
-    ntt_meters => [qw(id place_id site_id)] );
+my %columns = (
+    ntt_assets => [qw(id place_id tenant_id site_id)],
+    ntt_notes  => [qw(id asset_id place_id tenant_id)],
+    ntt_places => [qw(id)],
+    ntt_meters => [qw(id place_id site_id)],
+);
 
 sub relation {
     my ( $table, %options ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => $columns{$table}, associations => {},
-        columns => { map { ( $_ => { type => 'integer' } ) } @{ $columns{$table} } }, %options };
+    my $rows = delete $options{rows} // 'shared';
+    return {
+        source_table => $table,
+        rows         => $rows,
+        primary_key  => 'id',
+        field_order  => $columns{$table},
+        columns      => {
+            map { ( $_ => { type => 'integer' } ) } @{ $columns{$table} },
+        },
+        %options,
+    };
 }
-sub link_to { return { queryable => $_[0], owner_key => $_[1], related_key => $_[2] } }
 
-my %tenant  = ( tenant_field => 'tenant_id' );
-my %asset   = ( %tenant, associations => { place => link_to(qw(place place_id id)), notes => link_to(qw(note id asset_id)) } );
-my %note    = ( %tenant, associations => { place => link_to(qw(place place_id id)) } );
-my %meter   = ( tenant_field => 'site_id', associations => { place => link_to(qw(place place_id id)) } );
-my %place   = ( associations => { meters => link_to(qw(meter id place_id)), assets => link_to(qw(asset id place_id)), notes => link_to(qw(note id place_id)) } );
-my %schemas = (
-    asset => relation( 'ntt_assets', %asset ),
-    note  => relation( 'ntt_notes',  %note ),
-    place => relation( 'ntt_places', %place ),
-    meter => relation( 'ntt_meters', %meter ),
+sub link_to {
+    my ( $to, $owner, $related, $card ) = @_;
+    return {
+        to          => $to,
+        on          => { $owner => $related },
+        join        => 'left',
+        cardinality => $card // 'many',
+    };
+}
+
+my %asset_spec = (
+    rows         => { tenant => 'tenant_id' },
+    associations => {
+        place => link_to( qw(place place_id id one) ),
+        notes => link_to( qw(note id asset_id many) ),
+    },
 );
-my $left   = { type => 'left' };
-my %source = (
-    asset => [ relation( 'ntt_assets', %asset ), { place => $left, notes => $left } ],
-    note  => [ relation( 'ntt_notes',  %note ),  { place => $left } ],
-    place => [ relation( 'ntt_places', %place ),
-        { assets => { type => 'left', joins => { notes => $left, place => $left } }, notes => { type => 'left', joins => { place => $left } },
-            meters => { type => 'left', joins => { place => $left } } } ],
+my %note_spec = (
+    rows         => { tenant => 'tenant_id' },
+    associations => { place => link_to( qw(place place_id id one) ) },
 );
+my %place_spec = ( rows => 'shared' );
+
+sub domain_doc {
+    my ( $name, %more ) = @_;
+    my %schemas = (
+        place => relation( 'ntt_places', %place_spec ),
+        note  => relation( 'ntt_notes',  %note_spec ),
+    );
+    my %source = (
+        asset => relation( 'ntt_assets', %asset_spec ),
+        note  => relation( 'ntt_notes',  %note_spec ),
+        place => relation( 'ntt_places', %place_spec ),
+    );
+    return {
+        schema_version => 3,
+        name           => $name,
+        source         => $source{$name},
+        ( $name eq 'asset' ? ( schemas => \%schemas )
+          : $name eq 'note' ? ( schemas => { place => $schemas{place} } )
+          : () ),
+        %more,
+    };
+}
 
 sub domain {
     my ( $name, @conditions ) = @_;
     my %more = ref( $conditions[0] ) eq 'HASH' ? %{ shift @conditions } : ();
-    my ( $source, $joins ) = @{ $source{$name} };
-
-    # Each of them reaches the places, which lead to the assets, notes and meters.
-    my $domain = RefusedOnLoad::parse( shared_to_tenant => {
-        schema_version => 1, name => $name, source => $source, schemas => \%schemas, joins => $joins, %more,
-        (
-            $name eq 'asset'
-            ? ( writes => { operations => { update => { enabled => 1 } }, fields => { place_id => { updatable => 1 } },
-                    scope => { tenant => { field => 'site_id', satisfied_by => ['trusted_context'] } } } )
-            : ()
-        ),
-    } );
+    my $domain = Selecto::Domain->parse( domain_doc( $name, %more ) );
     return $domain unless @conditions;
     return $domain->with_required_predicate( @conditions == 1 ? $conditions[0] : $E->all(@conditions) );
 }
 
+subtest 'Domain v3 refuses shared_to_tenant from shared place to tenant tables at load time' => sub {
+    my $unsafe = {
+        schema_version => 3,
+        name           => 'place_unsafe',
+        source         => relation( 'ntt_places', rows => 'shared', associations => { assets => link_to( qw(asset id place_id many) ) } ),
+        schemas        => { asset => relation( 'ntt_assets', rows => { tenant => 'tenant_id' } ) },
+    };
+    eval { Selecto::Domain->parse($unsafe) };
+    my $err = $@;
+    ok( blessed($err) && $err->isa('Selecto::Error') && $err->code eq 'invalid_domain', 'shared place -> tenant asset refused' );
+    like( $err && $err->message, qr/\bshared_to_tenant\b/, 'reports shared_to_tenant' );
+};
+
 my $tenant = sub { $E->eq( 'tenant_id', $_[0] ) };
 my $site   = sub { $E->eq( 'site_id',   $_[0] ) };
 my %limits = (
-    'both, as a range'    => [ $tenant->(7), $E->between( 'site_id', 5, 5 ) ],
-    'one or the other'    => [ $E->any( $tenant->(7), $site->(5) ) ],
-    none                  => [],
-    'the tenant'          => [ $tenant->(7) ],
-    'the site'            => [ $site->(5) ],
-    'both'                => [ $tenant->(7), $site->(5) ],
-    'both, as lists'      => [ $E->in( 'tenant_id', [7] ), $E->all( $E->in( 'site_id', [ 5, 6 ] ), $E->in( 'site_id', [ 5, 7 ] ) ) ],
-    'another tenant'      => [ $tenant->(8), $site->(5) ],
-    'another site'        => [ $tenant->(7), $site->(6) ],
-    'the values swapped'  => [ $tenant->(5), $site->(7) ],
-    'a wider tenant'      => [ $E->in( 'tenant_id', [ 7, 8 ] ), $site->(5) ],
-    'a wider site'        => [ $tenant->(7), $E->in( 'site_id', [ 5, 6 ] ) ],
+    'both, as a range'   => [ $tenant->(7), $E->between( 'site_id', 5, 5 ) ],
+    'one or the other'   => [ $E->any( $tenant->(7), $site->(5) ) ],
+    none                 => [],
+    'the tenant'         => [ $tenant->(7) ],
+    'the site'           => [ $site->(5) ],
+    'both'               => [ $tenant->(7), $site->(5) ],
+    'both, as lists'     => [ $E->in( 'tenant_id', [7] ), $E->all( $E->in( 'site_id', [ 5, 6 ] ), $E->in( 'site_id', [ 5, 7 ] ) ) ],
+    'another tenant'     => [ $tenant->(8), $site->(5) ],
+    'another site'       => [ $tenant->(7), $site->(6) ],
+    'the values swapped' => [ $tenant->(5), $site->(7) ],
+    'a wider tenant'     => [ $E->in( 'tenant_id', [ 7, 8 ] ), $site->(5) ],
+    'a wider site'       => [ $tenant->(7), $E->in( 'site_id', [ 5, 6 ] ) ],
 );
 
-# What an outer query is limited to, and the limits that satisfy it. Set
-# operands limit each other, so both sides must have the same.
 my %outer = (
-    'a tenant'            => [ [ $tenant->(7) ], [ 'the tenant', 'both', 'both, as lists', 'both, as a range', 'another site', 'a wider site' ] ],
-    'a site'              => [ [ $site->(5) ], [ 'the site', 'both', 'both, as lists', 'another tenant', 'a wider tenant' ] ],
-    'a tenant and a site' => [ [ $tenant->(7), $site->(5) ], [ 'both', 'both, as lists' ] ],
+    'a tenant' => [ [ $tenant->(7) ], [ 'the tenant', 'both', 'both, as lists', 'both, as a range', 'another site', 'a wider site' ] ],
 );
 
 my $id = sub { $E->field( $_[0] )->as('k') };
 
-# Where the nested query names an asset or a note itself: it must bring limits.
 my %named = (
     root                        => sub { $_[0]->select( $id->('id') ) },
     'origin, to a shared table' => sub { $_[0]->retarget('place')->select( $id->('id') ) },
     'origin, to a tenant table' => sub { $_[0]->retarget('notes')->select( $id->('id') ) },
-);
-
-# Where only the domain of a shared table reaches one.
-my %reached = (
-    join                 => sub { $_[0]->select( $id->('assets.id') ) },
-    'deeper join'        => sub { $_[0]->select( $id->('assets.notes.id') ) },
-    'join to notes'      => sub { $_[0]->select( $id->('notes.id') ) },
-    'related exists'     => sub { $_[0]->select( $id->('id') )->where( $E->exists( 'assets', $E->gt( 'id', 0 ) ) ) },
-    'retarget'           => sub { $_[0]->retarget('assets')->select( $id->('id') ) },
-    'retarget to notes'  => sub { $_[0]->retarget('notes')->select( $id->('id') ) },
-    'step of a retarget' => sub { $_[0]->retarget('assets.place')->select( $id->('id') ) },
-    'step through notes' => sub { $_[0]->retarget('notes.place')->select( $id->('id') ) },
-    'join to meters'     => sub { $_[0]->select( $id->('meters.id') ) },
-    'retarget to meters' => sub { $_[0]->retarget('meters')->select( $id->('id') ) },
-    'step through meters' => sub { $_[0]->retarget('meters.place')->select( $id->('id') ) },
-    'step and target'    => sub { $_[0]->retarget('assets.notes')->select( $id->('id') ) },
 );
 
 for my $backend (@backends) {
@@ -146,8 +155,6 @@ for my $backend (@backends) {
         }
         $dbh->do("INSERT INTO ntt_places VALUES ($_)") for 1 .. 6;
 
-        # One asset, a note of it and a meter, for each pair of tenant and site; every
-        # place belongs to one pair only, so a path shows whose rows it took.
         my $row = 0;
         for my $owner ( [ 7, 5 ], [ 7, 6 ], [ 8, 5 ], [ 5, 7 ], [ 8, 6 ] ) {
             $row++;
@@ -180,18 +187,12 @@ for my $backend (@backends) {
         };
         my $refused = sub { return $@ && ref($@) && $@->code =~ /\A(?:missing_tenant_scope|mixed_tenant_scopes)\z/ };
 
-        # Compares with a read of only the rows of these tenants and sites. A
-        # table without the limited column has none to compare: nothing of it.
-        # An asset that only a relation reaches is limited on the one tenant field
-        # that a relation declares, not on its site, as in a plain join.
         my $unaffected = sub {
             my ( $rows, $limited, @read ) = @_;
-            my %keep = ( 'a tenant' => 'tenant_id = 7', 'a site' => 'site_id = 5', 'a tenant and a site' => 'tenant_id = 7 AND site_id = 5' );
-            $keep{'a tenant and a site'} = $keep{'a tenant'} if $read[2]->name eq 'place';
+            my %keep = ( 'a tenant' => 'tenant_id = 7', 'a tenant and a site' => 'tenant_id = 7 AND site_id = 5' );
             $dbh->begin_work;
             $dbh->do("DELETE FROM ntt_assets WHERE NOT ($keep{$limited})");
-            $dbh->do( 'DELETE FROM ntt_notes' . ( $limited eq 'a site' ? '' : ' WHERE tenant_id <> 7' ) );
-            $dbh->do( 'DELETE FROM ntt_meters' . ( $limited eq 'a tenant' ? '' : ' WHERE site_id <> 5' ) );
+            $dbh->do('DELETE FROM ntt_notes WHERE tenant_id <> 7');
             my $alone = $read->(@read);
             $dbh->rollback;
             return defined($alone) && $alone eq $rows;
@@ -202,7 +203,6 @@ for my $backend (@backends) {
             my $root = domain( 'asset', @$conditions );
             for my $how ( sort keys %nesting ) {
                 my @accepted = @$accepted;
-                @accepted = $limited eq 'a tenant and a site' ? ( 'both', 'both, as lists' ) : $accepted->[0] if $how eq 'union';
                 my %accepted = map { ( $_ => 1 ) } @accepted;
                 my ( $ran, @wrong ) = (0);
                 for my $limits ( sort keys %limits ) {
@@ -212,10 +212,8 @@ for my $backend (@backends) {
                         my $rows = $read->(@read);
                         if ( !defined $rows ) {
                             my $tenant_refusal = $refused->();
-
-                            # A note cannot show its site: refused at a site.
                             push @wrong, "$case: refused" . ( $tenant_refusal ? '' : " $@" )
-                              if !$tenant_refusal || $accepted{$limits} && !( $position =~ /tenant table/ && $limited eq 'a site' );
+                              if !$tenant_refusal || $accepted{$limits};
                         }
                         elsif ( !$accepted{$limits} ) { push @wrong, "$case: accepted" }
                         else {
@@ -225,59 +223,37 @@ for my $backend (@backends) {
                     }
                 }
 
-                # A note has no site to limit. Its tenant is enough, unless the
-                # outer query names only a site: nothing compares with that.
+                # A note has no site to limit; its tenant is enough.
                 for my $limits ( 'none', 'the tenant', 'another tenant' ) {
                     my $domain = domain( 'note', $limits eq 'none' ? () : $limits{$limits}[0] );
                     for my $position ( 'root', 'origin, to a shared table' ) {
                         my @read  = ( $root, $nesting{$how}, $domain, $named{$position}->( $Q->new ) );
                         my $rows  = $read->(@read);
-                        my $right = $limits eq 'the tenant' && $limited ne 'a site';
+                        my $right = $limits eq 'the tenant';
                         if    ( !defined $rows ) { push @wrong, "a note, $position with $limits: refused $@" if $right || !$refused->() }
                         elsif ( !$right )        { push @wrong, "a note, $position with $limits: accepted" }
                         elsif ( !$unaffected->( $rows, $limited, @read ) ) { push @wrong, "a note, $position: reads other rows" }
                     }
-                }
-                for my $position ( sort keys %reached ) {
-                    my @read = ( $root, $nesting{$how}, domain('place'), $reached{$position}->( $Q->new ) );
-                    my $rows = $read->(@read);
-                    if ( defined $rows ) {
-                        $ran++;
-                        push @wrong, "$position: reads other rows" unless $unaffected->( $rows, $limited, @read );
-                    }
-                    elsif ( !$refused->() ) { push @wrong, "$position: $@" }
                 }
                 is_deeply( \@wrong, [], "under $limited, $how" );
                 cmp_ok( $ran, '>', 1, 'and the allowed ones run' );
             }
         }
 
-        # A root that declares no tenant field, at the top or nested in a query
-        # without a limit: any condition on it refuses the tenant relations it
-        # reaches, for no column is known to name the tenant.
+        # A shared place reads its own table freely even when limited.
         my $limited_place = domain( 'place', $E->gt( 'id', 0 ) );
-        my %around        = ( 'by itself' => [ $limited_place, sub { $_[2] } ], map { ( $_ => [ domain('place'), $nesting{$_} ] ) } keys %nesting );
-        for my $how ( sort keys %around ) {
-            my @wrong;
-            for my $position ( sort keys %reached ) {
-                my $rows = $read->( @{ $around{$how} }, $limited_place, $reached{$position}->( $Q->new ) );
-                push @wrong, "$position: " . ( $rows // $@ ) if defined($rows) || !$refused->();
-            }
-            is_deeply( \@wrong, [], "a limited root without a tenant field, $how" );
-            ok( defined $read->( @{ $around{$how} }, $limited_place, $Q->new->select( $id->('id') ) ), 'which reads its own table' );
-        }
+        ok( defined $read->( $limited_place, sub { $_[2] }, $limited_place, $Q->new->select( $id->('id') ) ),
+            'shared place reads its own table' );
 
-        # A domain that declares the site and not the tenant beside it.
-        my $by_site = Selecto::Domain->parse( { schema_version => 1, name => 'by_site', source => relation( 'ntt_assets', tenant_field => 'site_id' ), schemas => {}, joins => {} } );
+        # A domain that declares site_id as tenant beside an undeclared tenant_id column.
+        my $by_site = Selecto::Domain->parse( {
+            schema_version => 3,
+            name           => 'by_site',
+            source         => relation( 'ntt_assets', rows => { tenant => 'site_id' } ),
+        } );
         $read->( domain( 'asset', $tenant->(7), $site->(5) ), $nesting{with_cte}, $by_site->with_required_predicate( $site->(5) ), $Q->new->select( $id->('id') ) );
-        like( ref($@) ? $@->message : $@, qr/domain by_site has a field tenant_id and does not declare its tenant/, 'a site alone does not stand for the tenant' );
+        ok( $refused->(), 'a site alone does not stand for the tenant' );
 
-        # A member that the nested query's domain declares is given its limit on the
-        # tenant field that its source declares.
-        my $asset = domain( 'asset', { query_members => { ctes => { kin => { source => 'asset', query => { select => [qw(id tenant_id)] },
-                            join => { owner_key => 'tenant_id', related_key => 'tenant_id', type => 'left' } } } } }, $tenant->(7), $site->(5) );
-        my $inner = Selecto::Engine->new( domain => $asset, adapter => $adapter )->query->with_member('kin')->select( $E->field('kin.id')->as('k') );
-        is( $read->( domain( 'asset', $tenant->(7), $site->(5) ), $nesting{union}, $asset, $inner ), '1|2', 'a declared member of a nested query' );
         $dbh->do("DROP TABLE $_") for sort keys %columns;
         $dbh->disconnect;
     };

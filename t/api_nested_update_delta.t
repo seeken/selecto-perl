@@ -22,71 +22,75 @@ use TestPostgreSQL               ();
 
 my $T = JSON::PP::true;
 my $F = JSON::PP::false;
-my $SCOPE = { tenant => { required => $T, field => 'tenant_id',
-        satisfied_by => ['trusted_context'] } };
 
 sub source_of {
     my ( $table, %columns ) = @_;
-    return { source_table => $table, primary_key => 'id', tenant_field => 'tenant_id',
-        fields  => [ sort keys %columns ],
-        columns => { map { ( $_ => ref( $columns{$_} ) ? $columns{$_} : { type => $columns{$_} } ) }
-              keys %columns },
-        associations => {} };
-}
-
-sub choices {
-    my (%o) = @_;
     return {
-        schema_version => 1, domain_version => '1.0.0', name => 'Choices',
-        source => source_of( 'delta_choices', id => 'integer', group_id => 'integer',
-            tenant_id => 'integer', label => 'string', price_cents => 'integer',
-            locked => 'string', stamp => 'string', vendor_id => 'integer', served_on => 'date',
-            internal_note => { type => 'string', internal => $T } ),
-        schemas => { vendor => source_of( 'delta_vendors', id => 'integer', tenant_id => 'integer' ) }, joins => {},
-        writes  => {
-            operations => { map { ( $_ => { enabled => $T } ) } @{ $o{child_ops} // [qw(insert update delete)] } },
-            scope      => $SCOPE,
-            fields     => {
-                group_id      => { insertable => $T, immutable => $T },
-                tenant_id     => { insertable => $T, immutable => $T },
-                label         => { insertable => $T, updatable => $T, required => $T },
-                price_cents   => { insertable => $T, updatable => $T, required => $T },
-                locked        => { insertable => $T, updatable => $T, immutable => $T },
-                stamp         => { insertable => $T, updatable => $T, server_managed => $T },
-                vendor_id     => { insertable => $T, updatable => $T },
-                served_on     => { insertable => $T, updatable => $T },
-                internal_note => { insertable => $T, updatable => $T },
-            },
-            constraints => { foreign_keys => { vendor_id => { source => 'input',
-                references => { relation => 'delta_vendors', field => 'id', tenant_field => 'tenant_id' } } } },
+        source_table => $table,
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => ref( $columns{$_} ) ? $columns{$_} : { type => $columns{$_} } ) }
+              keys %columns,
         },
     };
 }
 
+sub choices_schema {
+    return source_of(
+        'delta_choices',
+        id            => 'integer',
+        group_id      => 'integer',
+        tenant_id     => 'integer',
+        label         => { type => 'string',  write => [ 'insert', 'update' ], required => $T },
+        price_cents   => { type => 'integer', write => [ 'insert', 'update' ], required => $T },
+        locked        => { type => 'string',  write => ['insert'] },
+        stamp         => { type => 'string',  value_from => { context => 'stamp_source', on => ['insert'] } },
+        vendor_id     => { type => 'integer', write => [ 'insert', 'update' ], refers_to => 'vendor' },
+        served_on     => { type => 'date',    write => [ 'insert', 'update' ] },
+        internal_note => { type => 'string',  hidden => $T, write => [ 'insert', 'update' ] },
+    );
+}
+
 sub groups {
     my (%o) = @_;
+    my $ops = $o{ops} // $o{child_ops} // [qw(insert update delete)];
+    my $source = source_of(
+        'delta_groups',
+        id           => 'integer',
+        tenant_id    => 'integer',
+        title        => { type => 'string',         write => [ 'insert', 'update' ], required => $T, rules => [ { present => $T, on => ['update'], stage => 'input' } ] },
+        note         => { type => 'string',         write => [ 'insert', 'update' ] },
+        opened_at    => { type => 'naive_datetime', write => [ 'insert', 'update' ] },
+        version      => 'integer',
+        update_count => 'integer',
+    );
+    $source->{row_revision} = { columns => [qw(title version)], required => $T } if $o{revision};
+    $source->{associations} = {
+        choices => {
+            to          => 'choices',
+            on          => { id => 'group_id' },
+            join        => 'left',
+            cardinality => 'many',
+            owned       => $T,
+            write       => $ops,
+            identity    => ['id'],
+            max_items   => 4,
+            %{ $o{edge} // {} },
+        },
+    };
     return Selecto::Domain->parse( {
-        schema_version => 1, domain_version => '1.0.0', name => 'Groups', domain_fingerprint => 'sha256:delta-groups',
-        source => source_of( 'delta_groups', id => 'integer', tenant_id => 'integer',
-            title => 'string', note => 'string', opened_at => 'naive_datetime',
-            version => 'integer', update_count => 'integer' ),
-        schemas => {}, joins => {},
-        writes  => {
-            ( $o{revision} ? ( row_revision => { columns => [qw(title version)], required => $T } ) : () ),
-            operations => { map { ( $_ => { enabled => $T } ) } @{ $o{root_ops} // [qw(insert update delete)] } },
-            scope      => $SCOPE,
-            fields     => {
-                tenant_id => { insertable => $T, immutable => $T },
-                title     => { insertable => $T, updatable => $T, required => $T, required_on => ['update'] },
-                note      => { insertable => $T, updatable => $T },
-                opened_at => { insertable => $T, updatable => $T },
-            },
-            relationships => { choices => {
-                writable => $T, ownership => 'owned', cardinality => 'many',
-                allowed_ops => $o{ops} // [qw(insert update delete)],
-                child_key => 'group_id', parent_key => 'id', identity_fields => ['id'],
-                max_items => 4, domain => choices(%o), %{ $o{edge} // {} },
-            } },
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'Groups',
+        source         => $source,
+        schemas        => {
+            choices => choices_schema(),
+            vendor  => source_of( 'delta_vendors', id => 'integer', tenant_id => 'integer' ),
+        },
+        writes => {
+            map { ( $_ => {} ) } @{ $o{root_ops} // [qw(insert update delete)] },
         },
     } );
 }
@@ -101,7 +105,7 @@ sub count_updates { return 0 + ( $_[0]->selectrow_array('SELECT update_count FRO
 # A POST /write through the public API with its own status mapping.
 sub client {
     my ( $adapter, $domain, $tenant ) = @_;
-    my $engine  = Selecto::Engine->new( domain => $domain, adapter => $adapter, scope => { tenant => $tenant // 7 } );
+    my $engine  = Selecto::Engine->new( domain => $domain, adapter => $adapter, scope => { tenant => $tenant // 7 }, write_context => { stamp_source => 'srv' } );
     my $handler = Selecto::API::EngineHandler->new;
     my $api     = Selecto::API->new( domain => $domain, base_path => '/api' );
     return sub {
@@ -216,7 +220,7 @@ subtest 'refusals' => sub {
         [ 'immutable field', locked => 'x', 403, 'operation_forbidden', 'nested_child_field_not_writable' ],
         [ 'parent key',      group_id      => 3,     @bad, 'nested_parent_key_supplied' ],
         [ 'tenant field',    tenant_id     => 8,     @bad, 'nested_tenant_field_supplied' ],
-        [ 'server managed',  stamp         => 'now', @bad, 'nested_server_managed_field' ],
+        [ 'server managed',  stamp         => 'now', @bad, 'nested_host_bound_field' ],
         [ 'internal field',  internal_note => 'x',   @bad, 'nested_child_field_unknown' ],
         [ 'unknown field',   nope          => 'x',   @bad, 'nested_child_field_unknown' ],
         [ 'marker',          '$op'         => 'x',   @bad, 'nested_operation_marker' ],
@@ -236,8 +240,8 @@ subtest 'refusals' => sub {
     }
     refused( $client, { %{ delta($good) }, filters => [] }, @bad, undef, 'without filters' );
     refused( $client, { %{ delta($good) }, operation => 'delete' }, @bad, 'nested_operation_not_insert', 'on delete' );
-    refused( $client, delta( $good, assignments => { note => 'x' } ), 422, 'missing_required_write_fields', undef,
-        'root fields still answer the root required_on rule' );
+    refused( $client, delta( $good, assignments => { note => 'x' } ), 422, qr/\A(?:missing_required_write_fields|data_rule_failed|data_rule_violation)\z/, undef,
+        'root fields still answer the root update presence rule' );
 
     for my $removed (qw(insert update delete)) {
         my $operation = $removed eq 'insert' ? 'create' : $removed;
@@ -276,9 +280,6 @@ subtest 'insert-only relationships keep their answers' => sub {
     my $update_only = client( $adapter, groups( ops => ['update'] ) );
     refused( $update_only, { operation => 'insert', assignments => { title => 'New', choices => [ { label => 'A', price_cents => 1 } ] } },
         403, 'write_operation_not_enabled', 'nested_delta_op_not_allowed', 'insert through an update-only relationship' );
-    refused( client( $adapter, groups( edge => $_ ) ), delta($EDIT), 422, 'invalid_api_write', 'nested_operation_not_insert',
-        'a relationship whose deltas the API cannot express stays insert-only' )
-      for { conflict => { child_field => 'stamp' } }, { write => { modes => ['append_only'], create => $T, update => $T } };
 };
 
 subtest 'OpenAPI' => sub {

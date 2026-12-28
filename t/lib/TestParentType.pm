@@ -7,7 +7,6 @@ use DBI                         ();
 use JSON::PP                    ();
 use Scalar::Util                qw(blessed);
 use Selecto;
-use RefusedOnLoad ();
 use Selecto::API::EngineHandler ();
 use Selecto::Domain             ();
 use Selecto::Engine             ();
@@ -153,26 +152,31 @@ sub contract {
         if ( ref($node) eq 'ARRAY' ) { $walk->($_) for @$node; return }
         return unless ref($node) eq 'HASH';
         $node->{source_table} = table( $node->{source_table} ) if $node->{source_table};
-        $node->{relation}     = table( $node->{relation} )     if $node->{relation};
-        $_->{source} //= 'input' for values %{ ( $node->{constraints} // {} )->{foreign_keys} // {} };
-        if ( my $tenant = $node->{operations} && ( $node->{scope} // {} )->{tenant} ) {
-            $tenant->{required} = JSON::PP::true;
-            $node->{operations}{update}{bulk} = JSON::PP::true if $node->{operations}{update};
-            if ( $self->tenantless ) {
-                delete $node->{scope};
-                $node->{fields}{tenant_id} = { insertable => JSON::PP::true };
-                delete $_->{references}{tenant_field} for values %{ ( $node->{constraints} // {} )->{foreign_keys} // {} };
+        if ( $self->tenantless && exists $node->{rows} && ref( $node->{rows} ) eq 'HASH' ) {
+            $node->{rows} = 'shared';
+            if ( ref( $node->{columns} ) eq 'HASH' && ref( $node->{columns}{tenant_id} ) eq 'HASH' ) {
+                $node->{columns}{tenant_id}{write} = ['insert']
+                  if grep { ref( $node->{columns}{$_} ) eq 'HASH' && $node->{columns}{$_}{write} } keys %{ $node->{columns} };
             }
         }
-        delete $node->{tenant_field} if $self->tenantless && $node->{columns};
-        for my $edge ( values %{ $node->{relationships} // {} } ) {
-            @{$edge}{qw(strategy delete_missing)} = ( 'sync', JSON::PP::true ) if $o{sync};
-            delete $edge->{max_items} if $o{unbounded};
-            $edge->{domain}{domain_version} = '1';
+        if ( ref( $node->{associations} ) eq 'HASH' ) {
+            for my $edge ( values %{ $node->{associations} } ) {
+                next unless ref($edge) eq 'HASH';
+                if ( $edge->{owned} ) {
+                    $edge->{left_out} = 'delete' if $o{sync};
+                    delete $edge->{max_items} if $o{unbounded};
+                }
+            }
         }
         $walk->($_) for values %$node;
     };
     $walk->($contract);
+    if ( ref( $contract->{writes} ) eq 'HASH' ) {
+        $contract->{writes}{update}{bulk} = JSON::PP::true if ref( $contract->{writes}{update} ) eq 'HASH';
+        for my $op (qw(insert update upsert)) {
+            $contract->{writes}{$op}{returning} //= ['id'] if ref( $contract->{writes}{$op} ) eq 'HASH';
+        }
+    }
     return $contract;
 }
 
@@ -180,7 +184,7 @@ sub engine {
     my ( $self, $domain, $root, %o ) = @_;
     my $contract = $self->contract( $domain, $root, %o );
     $o{change}->($contract) if $o{change};
-    return Selecto::Engine->new( domain => RefusedOnLoad::any($contract),
+    return Selecto::Engine->new( domain => Selecto::Domain->parse($contract),
         adapter => $self->adapter, ( $self->tenantless ? () : ( scope => { tenant => 7 } ) ) );
 }
 
@@ -225,7 +229,9 @@ sub attempt {
         local $@;
         eval { $write->{kind} eq 'alone' ? $self->alone($case) : $self->below( $case, $way ); 1 } ? 'stored'
           : blessed($@) && $@->isa('Selecto::Error')
-          ? ( $@->code eq 'invalid_domain' && ( $@->details->{code} // '' ) !~ /\Aforeign_key_(?:tenant_scope_undeclared|condition_unknown)\z/
+          ? ( $@->code eq 'invalid_domain'
+            && ( $@->details->{code} // '' ) !~ /\Aforeign_key_(?:tenant_scope_undeclared|condition_unknown)\z/
+            && ( $@->details->{reason} // '' ) ne 'reference_declared_twice'
             && $@->message !~ /must be given as a value/ ? 'invalid_domain: ' . $@->message : $@->code )
           : "died: $@";
     };
@@ -278,7 +284,7 @@ sub below {
                     ( $row->{op} eq 'upsert' ? ( conflict_target => $row->{conflict}, upsert_update_fields => $row->{update_fields} ) : () ) } ) };
         return $id;
     };
-    my $edges = $self->contract( $case->{domain}, $parent->{table} )->{writes}{relationships};
+    my $edges = $engine->domain->as_contract->{writes}{relationships};
     my $walk;
     $walk = sub {
         my ( $row, $table, $from, $edge, $under ) = @_;
@@ -300,7 +306,7 @@ sub below {
 sub _nested {
     my ( $self, $engine, $case, $way ) = @_;
     my ( $parent, $children ) = @{ $case->{write} }{qw(parent children)};
-    my ($relationship) = keys %{ $self->contract( $case->{domain}, $parent->{table} )->{writes}{relationships} };
+    my ($relationship) = keys %{ $engine->domain->as_contract->{writes}{relationships} };
     my @rows = map { my %set = %{ $_->{set} }; delete $set{id}; \%set } @$children;
     my %set = %{ $parent->{set} // {} };
     delete $set{name} if $way eq 'nested_update';

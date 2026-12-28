@@ -27,24 +27,29 @@ sub same { my ( $got, $expected, $about ) = @_; return is $J->encode($got), $J->
 sub relation {
     my ( $table, $columns, %more ) = @_;
     return {
-        source_table => $table, primary_key => 'id', fields => [ sort keys %$columns ],
-        columns      => { map { ( $_ => { type => $columns->{$_}, nullable => $T } ) } keys %$columns },
-        associations => {}, %more,
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %$columns ],
+        columns => {
+            map { ( $_ => { type => $columns->{$_}, nullable => $T } ) } keys %$columns,
+        },
+        %more,
     };
 }
 my $domain = Selecto::Domain->parse(
     {
-        schema_version     => 1,
-        domain_version     => '1.0.0',
-        domain_fingerprint => 'sha256:group-spelling',
-        name               => 'Orders',
-        source             => relation(
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'Orders',
+        source => relation(
             $orders, { id => 'integer', tenant_id => 'integer', product_id => 'integer', size => 'integer', shop => 'string' },
             tenant_field => 'tenant_id',
             associations => { product => { queryable => 'products', owner_key => 'product_id', related_key => 'id', cardinality => 'one' } },
         ),
-        schemas => { products => relation( $products, { id => 'integer', name => 'string' } ) },
-        joins   => { product => { type => 'left' } },
+        schemas => {
+            products => relation( $products, { id => 'integer', name => 'string' } ),
+        },
     }
 );
 

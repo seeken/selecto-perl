@@ -27,12 +27,33 @@ package VersionedDBH {
 }
 
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->new(
-    name => 'Orders', table => 'orders', fields => {id => 'integer'},
-    associations => {items => {table => 'items', target_primary_key => 'id',
-        fields => {id => 'integer', order_id => 'integer', seq => 'integer'},
-        owner_key => 'id', related_key => 'order_id', cardinality => 'many', join_type => 'left'}},
-);
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Orders',
+    source => {
+        source_table => 'orders',
+        primary_key => 'id',
+        rows => 'shared',
+        columns => { id => { type => 'integer' } },
+        associations => {
+            items => {
+                to => {
+                    source_table => 'items',
+                    primary_key => 'id',
+                    rows => 'shared',
+                    columns => {
+                        id => { type => 'integer' },
+                        order_id => { type => 'integer' },
+                        seq => { type => 'integer' },
+                    },
+                },
+                on => { id => 'order_id' },
+                cardinality => 'many',
+                join => 'left',
+            },
+        },
+    },
+});
 for my $name (qw(mysql mariadb)) {
     my $dbh = bless TestSelecto::DBH->new, 'VersionedDBH';
     $dbh->{version} = $name eq 'mysql' ? '8.4.11' : '11.4.13-MariaDB';

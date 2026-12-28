@@ -22,7 +22,7 @@ my $NOTES = TestParentType::table('notes');
 sub engine {
     my ( $test, $domain, $change ) = @_;
     return $test->engine( $domain, 'notes', change => sub {
-        @{ $_[0] }{qw(name domain_fingerprint)} = ( 'Notes', 'sha256:notes' );
+        $_[0]{name} = 'Notes';
         $change->(@_) if $change;
     } );
 }
@@ -70,7 +70,7 @@ for my $domain (qw(choice_fk_customers choice)) {
                 is_deeply $test->snapshot, $before, 'nothing is stored';
             }
             my $hidden = engine( $test, $domain,
-                sub { $_[0]{source}{columns}{parent_type}{internal} = JSON::PP::true } );
+                sub { $_[0]{source}{columns}{parent_type}{hidden} = JSON::PP::true } );
             my $body = { operation => 'insert', assignments => { id => 40, parent_id => 6 } };
             my ( $status, $answer, $bytes ) = post( $hidden, $body );
             is_deeply [ $status, @{ $answer->{error} }{qw(code details)} ], [ 422, 'invalid_domain', {} ],

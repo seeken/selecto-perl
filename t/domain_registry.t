@@ -9,19 +9,20 @@ use TestSelecto;
 sub domain_contract {
     my ($name) = @_;
     return {
-        schema_version => 1,
+        schema_version => 3,
         domain_version => '1.2.0',
-        domain_fingerprint => 'sha256:orders-authored',
         name => $name // 'Orders',
         source => {
             source_table => 'orders',
+            rows => 'shared',
             primary_key => 'id',
-            fields => ['id'],
-            columns => {id => {type => 'integer'}},
-            associations => {},
+            field_order => ['id'],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+            },
         },
-        schemas => {},
-        joins => {},
     };
 }
 
@@ -38,7 +39,7 @@ my $registry = Selecto->domain_registry(name => 'Example::Domains')
         my ($id, $context) = @_;
         return Selecto::Domain::Registry->forbidden unless $context->{allowed};
         return Selecto::Domain::Registry->ok(
-            domain_contract('Secure Orders'),
+            domain_contract('Secure_Orders'),
             {version => '2.0.0', source => 'provider'},
         );
     });
@@ -50,12 +51,13 @@ isa_ok($orders_ref, 'Selecto::Domain::Ref', 'resolution returns opaque provenanc
 is($orders_ref->id, 'orders', 'reference carries the opaque id');
 is($orders_ref->registry_name, 'Example::Domains', 'reference identifies its registry');
 is($orders_ref->version, '1.2.0', 'reference derives the authored domain version');
-is($orders_ref->fingerprint, 'sha256:orders-authored',
-    'reference derives the authored fingerprint');
+my $expected_fp = Selecto::Domain->parse(domain_contract())->fingerprint;
+is($orders_ref->fingerprint, $expected_fp,
+    'reference derives the computed v3 fingerprint');
 is_deeply($orders_ref->metadata, {source => 'static'}, 'reference retains provider metadata');
 
 my ($secure, $secure_ref) = $registry->resolve('secure_orders', {allowed => 1});
-is($secure->name, 'Secure Orders', 'provider can resolve from trusted context');
+is($secure->name, 'Secure_Orders', 'provider can resolve from trusted context');
 is($secure_ref->version, '2.0.0', 'provider metadata can supply provenance version');
 is_deeply($secure_ref->metadata, {source => 'provider'},
     'reserved provenance fields are removed from reference metadata');
@@ -63,14 +65,14 @@ is_deeply($secure_ref->metadata, {source => 'provider'},
 my $opaque = $registry->ref('orders');
 my ($from_ref, $resolved_ref) = $registry->resolve_ref($opaque);
 is($from_ref->name, 'Orders', 'opaque references can be resolved by their owning registry');
-is($resolved_ref->fingerprint, 'sha256:orders-authored', 'resolved ref receives full provenance');
+is($resolved_ref->fingerprint, $expected_fp, 'resolved ref receives full provenance');
 is_deeply(
     $resolved_ref->to_hash,
     {
         id => 'orders',
         registry => 'Example::Domains',
         version => '1.2.0',
-        fingerprint => 'sha256:orders-authored',
+        fingerprint => $expected_fp,
         metadata => {source => 'static'},
     },
     'references expose a data-only portable projection',
@@ -108,7 +110,7 @@ my $bad_results = Selecto::Domain::Registry->new(name => 'Bad::Results')
         return Selecto::Domain::Registry->ok({name => 'Invalid'});
     })
     ->register_provider(bad_shape => sub {
-        my $contract = domain_contract('Bad Shape');
+        my $contract = domain_contract('Bad_Shape');
         $contract->{writes} = [];
         return Selecto::Domain::Registry->ok($contract);
     })

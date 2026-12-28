@@ -23,21 +23,61 @@ sub declaration {
     my (%options) = @_;
     my %types = (id => 'integer', company_id => 'integer', owner_id => 'integer', parent_id => 'integer', name => 'string',
         url => 'string', created_by => 'integer', modified_by => 'integer', version => 'integer', memo => 'string');
-    return {name => 'SavedPanels', source => {source_table => 'sv_panels', primary_key => 'id', tenant_field => 'company_id',
-        fields => [sort keys %types], columns => {map { $_ => {type => $types{$_}} } keys %types}, associations => {}},
-        schemas => {parent => {source_table => 'sv_parents', primary_key => 'id', tenant_field => 'company_id',
-            fields => [qw(id company_id)], columns => {id => {type => 'integer'}, company_id => {type => 'integer'}}, associations => {}}},
-        writes => {operations => {map { $_ => {enabled => JSON::PP::true, returning => 'all'} } qw(insert update delete)},
-            fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true} }
-                grep { !/\A(?:company_id|owner_id|created_by|modified_by)\z/ } keys %types},
-            row_revision => $options{revision} // {columns => [qw(name url memo version modified_by)]},
-            host_bound_fields => {
-                owner_id => {mode => 'owner', source => ['context', 'user_id']},
-                created_by => {mode => 'created_by', source => ['context', 'actor_id']},
-                modified_by => {mode => 'modified_by', source => ['context', 'actor_id']}},
-            unique_keys => {sv_owner_name => [qw(owner_id name)]},
-            constraints => {foreign_keys => {parent_id => {source => ['context', 'writable_parent'], required => JSON::PP::true,
-                references => {relation => 'sv_parents', field => 'id', tenant_field => 'company_id'}}}}}};
+    my %cols;
+    for my $c ( keys %types ) {
+        my %col = ( type => $types{$c} );
+        if ( $c eq 'owner_id' ) {
+            # scope column (rows.owner) — managed by Selecto from scope.owner
+        }
+        elsif ( $c eq 'created_by' ) {
+            $col{value_from} = { context => 'actor_id', on => ['insert'] };
+        }
+        elsif ( $c eq 'modified_by' ) {
+            $col{value_from} = { context => 'actor_id', on => ['insert', 'update'] };
+        }
+        elsif ( $c eq 'parent_id' ) {
+            $col{value_from} = { context => 'writable_parent', on => ['insert', 'update'] };
+            $col{refers_to}  = 'parent';
+            $col{required}   = JSON::PP::true;
+        }
+        elsif ( $c eq 'id' ) {
+            $col{write} = ['insert'];
+        }
+        elsif ( $c ne 'company_id' ) {
+            $col{write} = ['insert', 'update'];
+        }
+        $cols{$c} = \%col;
+    }
+    return {
+        schema_version => 3,
+        name => 'SavedPanels',
+        source => {
+            source_table => 'sv_panels',
+            primary_key => 'id',
+            rows => { tenant => 'company_id', owner => 'owner_id' },
+            row_revision => $options{revision} // { columns => [qw(name url memo version modified_by)] },
+            unique_keys => { sv_owner_name => [qw(owner_id name)] },
+            field_order => [sort keys %types],
+            columns => \%cols,
+        },
+        schemas => {
+            parent => {
+                source_table => 'sv_parents',
+                primary_key => 'id',
+                rows => { tenant => 'company_id' },
+                field_order => [qw(id company_id)],
+                columns => {
+                    id => { type => 'integer' },
+                    company_id => { type => 'integer' },
+                },
+            },
+        },
+        writes => {
+            insert => { returning => 'all' },
+            update => { returning => 'all' },
+            delete => { returning => 'all' },
+        },
+    };
 }
 use TestSavedViews ();
 my @backends = TestSavedViews->backends;
@@ -54,7 +94,7 @@ for my $backend (@backends) {
         my $engine = sub {
             my (%options) = @_;
             Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(declaration(%options)),
-                scope => {tenant => 7}, write_context => {user_id => $options{user} // 11,
+                scope => {tenant => 7, owner => $options{user} // 11}, write_context => {user_id => $options{user} // 11,
                     actor_id => $options{actor} // 101, writable_parent => $options{parent} // 1});
         };
         my $e = $engine->();
@@ -105,13 +145,18 @@ for my $backend (@backends) {
         my $required = $engine->(revision => {columns => ['name'], required => JSON::PP::true});
         refuses('row_revision_required', sub { $required->execute_write($command->('update', 1, {name => 'No token'})) }, 'required token update refused');
         refuses('row_revision_required', sub { $required->execute_write($command->('delete', 1, {})) }, 'required token delete refused');
-        for my $field (qw(owner_id created_by modified_by)) {
+        for my $field (qw(created_by modified_by)) {
             for my $op (qw(insert update)) {
                 refuses('host_bound_field', sub { $e->execute_write($command->($op, 1,
                     {id => 2, name => 'Spoof', version => 1, $field => 11})) }, "$field cannot be supplied on $op");
             }
         }
-        refuses('host_bound_field', sub { $handler->write($e, {operation => 'update', assignments => {owner_id => 11}, filters => [{field => 'id', op => 'eq', value => 1}]}) }, 'API assignment gets named host-bound refusal');
+        refuses('tenant_mismatch', sub { $e->execute_write($command->('insert', 2,
+            {id => 2, name => 'Spoof', version => 1, owner_id => 12})) }, 'mismatched owner_id scope cannot be supplied on insert');
+        refuses('write_field_not_writable', sub { $e->execute_write($command->('update', 1,
+            {name => 'Spoof', owner_id => 11})) }, 'owner_id scope cannot be updated');
+        refuses('host_bound_field', sub { $handler->write($e, {operation => 'update', assignments => {modified_by => 11}, filters => [{field => 'id', op => 'eq', value => 1}]}) }, 'API assignment gets named host-bound refusal');
+        refuses('write_field_not_writable', sub { $handler->write($e, {operation => 'update', assignments => {owner_id => 11}, filters => [{field => 'id', op => 'eq', value => 1}]}) }, 'API assignment refuses owner_id scope update');
         refuses('cardinality_mismatch', sub { $engine->(user => 12)->execute_write($command->('update', 1, {name => 'Other owner'})) }, 'owner scope pins update');
         refuses('cardinality_mismatch', sub { $engine->(user => 12)->execute_write($command->('delete', 1, {})) }, 'owner scope pins delete');
         refuses('foreign_key_source_mismatch', sub { $e->execute_write($command->('update', 1, {parent_id => 2})) }, 'child cannot choose a parent outside trusted destination');
@@ -126,15 +171,18 @@ for my $backend (@backends) {
             ->filter(['id', 1])->row_revision($read->($e, 1)->{row_revisions}[0])->compile(context => $e->write_context);
         is($e->execute_write($portable->{command})->affected_rows, 1, 'portable command retains revision and trusted fills through governance');
         refuses('host_bound_field', sub { $e->execute_write($portable->{command}->with_assignments({%{$portable->{command}->assignments}, modified_by => 999})) }, 'editing compiler-generated fields cannot forge trusted origin');
-        my $column = $engine->(revision => {column => 'version'});
-        is($read->($column, 1)->{row_revisions}[0], '1', 'single-column token is its exact stored value');
-        is($column->execute_write($command->('update', 1, {version => 2}, '1'))->affected_rows, 1, 'single-column comparison updates atomically');
+        my $column = $engine->(revision => {columns => ['version']});
+        my $v1_token = $read->($column, 1)->{row_revisions}[0];
+        like($v1_token, qr/\Asha256:[0-9a-f]{64}\z/, 'single-column revision returns sha256 token');
+        is($column->execute_write($command->('update', 1, {version => 2}, $v1_token))->affected_rows, 1, 'single-column comparison updates atomically');
         for my $op (qw(update delete)) {
-            refuses('stale_revision', sub { $column->execute_write($command->($op, 1, {name => 'Old version'}, '1')) }, "column revision refuses stale $op");
-            my $missing = refuses('stale_revision', sub { $column->execute_write($command->($op, 999, {name => 'Missing'}, '1')) }, "column revision refuses missing $op");
+            refuses('stale_revision', sub { $column->execute_write($command->($op, 1, {name => 'Old version'}, $v1_token)) }, "column revision refuses stale $op");
+            my $missing = refuses('stale_revision', sub { $column->execute_write($command->($op, 999, {name => 'Missing'}, $v1_token)) }, "column revision refuses missing $op");
             is($missing->details->{reason}, 'missing', 'single-column missing reason');
         }
-        is($column->execute_write($command->('delete', 1, {}, '2'))->affected_rows, 1, 'fresh column revision deletes');
+        my $v2_token = $read->($column, 1)->{row_revisions}[0];
+        isnt($v2_token, $v1_token, 'version bump changes revision token');
+        is($column->execute_write($command->('delete', 1, {}, $v2_token))->affected_rows, 1, 'fresh column revision deletes');
         $dbh->do('DROP TABLE sv_panels');
         $dbh->do('DROP TABLE sv_parents');
         $dbh->disconnect;

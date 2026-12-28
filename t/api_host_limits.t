@@ -25,17 +25,36 @@ $dbh->do($_) for (
 );
 my $true = JSON::PP::true();
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'Items', domain_fingerprint => 'sha256:host-limits',
+    schema_version => 3,
+    name => 'Items',
     source => {
-        source_table => 'items', primary_key => 'id', tenant_field => 'tenant_id',
-        fields => [qw(id tenant_id vault title)], redact_fields => ['vault'],
-        columns => {id => {type => 'integer'}, tenant_id => {type => 'integer', internal => $true},
-            vault => {type => 'string'}, title => {type => 'string'}},
-        associations => {},
+        source_table => 'items',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id vault title)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => 'integer',
+                hidden => JSON::PP::true,
+            },
+            vault => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+            title => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
     },
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => $true, returning => 'all'}}, fields => {title => {updatable => $true}},
-        scope => {tenant => {field => 'tenant_id'}}},
+    writes => {
+        update => {
+            returning => 'all',
+        },
+    },
 })->with_required_predicate(Selecto::Expression->eq(vault => $limit));
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)),
     scope => {tenant => $tenant});

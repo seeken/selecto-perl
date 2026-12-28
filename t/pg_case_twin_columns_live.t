@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine;
@@ -45,11 +46,30 @@ my $seed = sub {
 };
 my $domain = sub {
     my ($table, $tenant, $fields, %more) = @_;
-    Selecto::Domain->parse({schema_version => 1, name => "T$table", source => {source_table => $table, primary_key => 'id',
-        tenant_field => $tenant, fields => $fields, columns => {map { ($_ => {type => $_ eq 'id' ? 'integer' : 'string'}) } @$fields},
-        associations => {}}, schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'},
-            delete => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}, %more});
+    Selecto::Domain->parse({
+        schema_version => 3,
+        name => "T$table",
+        source => {
+            source_table => $table,
+            primary_key => 'id',
+            rows => { tenant => $tenant },
+            field_order => $fields,
+            columns => {
+                map { ($_ => {type => $_ eq 'id' ? 'integer' : 'string', ($_ eq 'note' ? (write => ['update']) : ())}) } @$fields,
+            },
+        },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+            delete => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+        %more,
+    });
 };
 my $dbh = TestPostgreSQL->connect;
 $dbh->do('SET client_min_messages TO warning');
@@ -113,15 +133,42 @@ for my $case (['r56_cv', 'ORG', 'org'], ['r56_cw', 'org', 'ORG']) {
 # A CTE member projecting the text twin keeps the text twin's operator.
 {
     my @fields = @both;
-    my $rel = {source_table => 'r56_cv', primary_key => 'id', tenant_field => 'org', fields => \@fields,
-        columns => {map { ($_ => {type => $_ eq 'id' ? 'integer' : 'string'}) } @fields}, associations => {}};
-    my $join = {owner_key => 'id', related_key => 'id', type => 'inner'};
-    my $d = Selecto::Domain->parse({schema_version => 1, name => 'R56M', source => $rel, schemas => {c2 => $rel}, joins => {},
-        query_members => {ctes => {m => {source => 'c2', query => {select => ['id', 'org']}, join => $join},
-            r => {source => 'c2', query => {select => ['id', {as => 'o', value => ['field', 'org']}]}, join => $join}}}});
+    my $rel = {
+        source_table => 'r56_cv',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => \@fields,
+        columns => {
+            map { ($_ => {type => $_ eq 'id' ? 'integer' : 'string'}) } @fields,
+        },
+    };
+    my $d = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R56M',
+        source => {
+            %$rel,
+            associations => {
+                m => {to => 'm', on => {id => 'id'}, join => 'inner', cardinality => 'one'},
+                r => {to => 'r', on => {id => 'id'}, join => 'inner', cardinality => 'one'},
+            },
+        },
+        schemas => {
+            c2 => $rel,
+            m => {
+                query => {from => 'c2', select => ['id', 'org']},
+                primary_key => 'id',
+                columns => {id => {type => 'integer'}, org => {type => 'string'}},
+            },
+            r => {
+                query => {from => 'c2', select => ['id', {as => 'o', value => ['field', 'org']}]},
+                primary_key => 'id',
+                columns => {id => {type => 'integer'}, o => {type => 'string'}},
+            },
+        },
+    });
     my $e = $engine->($d, 't1');
     my $member = sub { my ($name, $predicate) = @_;
-        $attempt->(sub { join ',', map { $_->[0] } @{$e->all($e->query->with_member($name)->select('id')->where($predicate)->order_by('id'))->{rows}} }) };
+        $attempt->(sub { join ',', map { $_->[0] } @{$e->all($e->query->select('id')->where($predicate)->order_by('id'))->{rows}} }) };
     $seed->();
     is($member->('m', $x->eq('m.org', 't1')), '1', 'a member projecting the text twin compares as text');
     is($member->('r', $x->eq('r.o', 'T1')), '', 'a renamed member output of the text twin compares as text');

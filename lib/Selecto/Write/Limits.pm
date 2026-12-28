@@ -56,6 +56,12 @@ sub column_allows {
     my $column = ref($columns) eq 'HASH' ? $columns->{$field} : undef;
     return 1 unless ref($column) eq 'HASH' && defined $column->{write};
     my $write = $column->{write};
+    if ( ref($write) eq 'ARRAY' ) {
+        my %w = map { $_ => 1 } @$write;
+        return $operation eq 'update'
+          ? ( $w{update} || $w{fill} ? 1 : 0 )
+          : ( $w{insert} ? 1 : 0 );
+    }
     return _true($write) unless ref($write) eq 'HASH';
     my $flag = $write->{ $operation eq 'update' ? 'updatable' : 'insertable' };
     return !defined($flag) || _true($flag);

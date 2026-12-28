@@ -23,13 +23,32 @@ sub exercise {
         [1, 'A', '2026-06-01 12:30:45', '2026-06-01T12:30:45Z'],
         [2, 'A', '2026-06-01 12:30:45', '2026-06-01T12:30:45Z'],
         [3, 'B', '2026-06-02 13:00:00', '2026-06-02T13:00:00Z'];
-    my $domain = Selecto::Domain->parse({schema_version => 1, domain_version => '1',
-        domain_fingerprint => 'sha256:temporal-items',
-        name => 'Temporal items', source => {source_table => 'temporal_items', primary_key => 'id',
-            fields => [qw(id area wall instant)], associations => {}, columns => {
-                id => {type => 'integer'}, area => {type => 'string'},
-                wall => {type => 'naive_datetime'}, instant => {type => 'utc_datetime'}}},
-        schemas => {}, joins => {}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        domain_version => '1',
+        name => 'Temporal_items',
+        label => 'Temporal items',
+        source => {
+            source_table => 'temporal_items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id area wall instant)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                area => {
+                    type => 'string',
+                },
+                wall => {
+                    type => 'naive_datetime',
+                },
+                instant => {
+                    type => 'utc_datetime',
+                },
+            },
+        },
+    });
     my $engine = Selecto::Engine->new(domain => $domain,
         adapter => Selecto->adapter($backend => dbh => $dbh));
     my $host = Selecto::API::Explorer->new(base_path => '/temporal', id => 'temporal',

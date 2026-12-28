@@ -31,12 +31,34 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
 }
 plan skip_all => 'no MySQL or MariaDB test database' unless @backends;
 
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'OutsideDriver',
-    source => {source_table => 'selecto_outside_rows', primary_key => 'id', fields => [qw(id org_key note)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-        fields => {note => {updatable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'OutsideDriver',
+    source => {
+        source_table => 'selecto_outside_rows',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id org_key note)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            org_key => {
+                type => 'string',
+            },
+            note => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
+    },
+    writes => {
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+        },
+    },
+});
 
 for my $backend (@backends) {
     my ($name, $connect) = @$backend;

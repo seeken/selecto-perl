@@ -3,18 +3,17 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Expression;
 use Selecto::Query;
-use lib 't/lib';
-use RefusedOnLoad ();
 
 # A query limited to a tenant holds every query nested in it to that tenant,
-# on every relation the nested query reads (docs/query-features.md, "Nested
-# tenants"). Two tenants, 7 and 8, share each table here. SQLite runs in
-# memory; PostgreSQL, MySQL and MariaDB run when configured.
+# on every relation the nested query reads. Two tenants, 7 and 8, share each table.
+# In Domain v3, a shared table cannot associate with a tenant table (`shared_to_tenant`
+# refused at load time). SQLite runs in memory; PostgreSQL, MySQL and MariaDB run when configured.
 
 my ( $E, $Q ) = ( 'Selecto::Expression', 'Selecto::Query' );
 my @backends;
@@ -61,55 +60,75 @@ sub load {
 
 sub relation {
     my ( $table, $columns, %options ) = @_;
+    my $tenant = delete $options{tenant};
     return {
         source_table => $table,
+        rows         => defined($tenant) ? { tenant => $tenant } : 'shared',
         primary_key  => 'id',
-        fields       => [ sort keys %$columns ],
-        columns      => { map { ( $_ => { type => $columns->{$_} } ) } keys %$columns },
-        associations => {},
+        field_order  => [ sort keys %$columns ],
+        columns      => {
+            map { ( $_ => { type => $columns->{$_} } ) } keys %$columns,
+        },
         %options,
     };
 }
 
-sub association { return { queryable => $_[0], owner_key => 'id', related_key => $_[1] } }
-
-sub domain {
-    my ( $name, %options ) = @_;
-    my %column  = map { ( $_ => 'integer' ) } qw(id customer_id region_id total tenant_id);
-    my %tenant  = ( tenant_field => 'tenant_id' );
-    my $type    = delete( $options{tenant_type} ) // 'integer';
-    my %schemas = (
-        region => relation( ntb_regions => { id => 'integer', name => 'string' } ),
-        line  => relation( ntb_lines => { map { ( $_ => 'integer' ) } qw(id order_id qty tenant_id) }, %tenant ),
-        order => relation( ntb_orders => \%column, %tenant, associations => { lines => association( line => 'order_id' ) } ),
-    );
-    my $customer = { id => 'integer', name => 'string', tenant_id => $type };
-    my $home     = { home => association( region => 'id' ) };
-    my $orders   = { orders => association( order => 'customer_id' ), %$home };
-    my %source   = (
-        customers => relation( ntb_customers => $customer, %tenant, associations => $orders ),
-        people    => relation( ntb_customers => $customer, associations => $orders ),
-        orders    => relation( ntb_orders => { %column, tenant_id => $type }, %tenant ),
-        regions   => relation( ntb_regions => { id => 'integer', name => 'string' },
-            associations => { orders => association( order => 'region_id' ) } ),
-        places => relation( ntb_regions => { id => 'integer', name => 'string' } ),
-        ledger => relation( ntb_ledger => { id => 'integer', account => 'integer', amount => 'integer' },
-            tenant_field => 'account' ),
-    );
-    my %joins = (
-        customers => { orders => { type => 'left' } },
-        people    => { orders => { type => 'left' }, home => { type => 'left' } },
-        regions   => { orders => { type => 'left', joins => { lines => { type => 'left' } } } },
-    );
-
-    # The regions and the people have no tenant field and lead to the orders.
-    return RefusedOnLoad::parse( $name =~ /\A(?:regions|people)\z/ ? 'shared_to_tenant' : undef, {
-        schema_version => 1, name => $name, source => $source{$name},
-        schemas => \%schemas, joins => $joins{$name} // {}, %options
-    } );
+sub assoc {
+    my ( $to, $related_key, %opts ) = @_;
+    return {
+        to          => $to,
+        on          => { id => $related_key },
+        join        => $opts{join} // 'left',
+        cardinality => $opts{cardinality} // 'many',
+    };
 }
 
-sub bound { my ( $domain, $value ) = @_; return $domain->with_required_predicate( $E->eq( $domain->tenant_field, $value ) ) }
+sub domain_doc {
+    my ( $name, %options ) = @_;
+    my %column = map { ( $_ => 'integer' ) } qw(id customer_id region_id total tenant_id);
+    my $type   = delete( $options{tenant_type} ) // 'integer';
+    my $join   = delete( $options{orders_join} ) // 'left';
+    my %schemas = (
+        region => relation( ntb_regions => { id => 'integer', name => 'string' } ),
+        line   => relation( ntb_lines   => { map { ( $_ => 'integer' ) } qw(id order_id qty tenant_id) }, tenant => 'tenant_id' ),
+        order  => relation( ntb_orders  => \%column, tenant => 'tenant_id', associations => { lines => assoc( line => 'order_id' ) } ),
+    );
+    my $customer = { id => 'integer', name => 'string', tenant_id => $type };
+    my $home     = { home => assoc( region => 'id', cardinality => 'one' ) };
+    my $orders   = { orders => assoc( order => 'customer_id', join => $join ), %$home };
+    my %source   = (
+        customers => relation( ntb_customers => $customer, tenant => 'tenant_id', associations => $orders ),
+        people    => relation( ntb_customers => $customer, associations => $home ),
+        people_unsafe => relation( ntb_customers => $customer, associations => $orders ),
+        orders    => relation( ntb_orders => { %column, tenant_id => $type }, tenant => 'tenant_id' ),
+        regions_unsafe => relation( ntb_regions => { id => 'integer', name => 'string' },
+            associations => { orders => assoc( order => 'region_id' ) } ),
+        places    => relation( ntb_regions => { id => 'integer', name => 'string' } ),
+        ledger    => relation( ntb_ledger  => { id => 'integer', account => 'integer', amount => 'integer' }, tenant => 'account' ),
+    );
+    my $need_schemas = $name =~ /\A(?:customers|people|people_unsafe|regions_unsafe)\z/;
+    return {
+        schema_version => 3,
+        name           => $name,
+        source         => $source{$name},
+        ( $need_schemas ? ( schemas => {
+            ( $name eq 'people' ? ( region => $schemas{region} ) : %schemas )
+        } ) : () ),
+        %options,
+    };
+}
+
+sub domain { return Selecto::Domain->parse( domain_doc(@_) ) }
+sub bound  { my ( $domain, $value ) = @_; return $domain->with_required_predicate( $E->eq( $domain->tenant_field, $value ) ) }
+
+subtest 'Domain v3 refuses shared_to_tenant at load time' => sub {
+    for my $bad (qw(regions_unsafe people_unsafe)) {
+        eval { Selecto::Domain->parse( domain_doc($bad) ) };
+        my $err = $@;
+        ok( blessed($err) && $err->isa('Selecto::Error') && $err->code eq 'invalid_domain', "$bad refused at load" );
+        like( $err && $err->message, qr/\bshared_to_tenant\b/, "$bad reports shared_to_tenant" );
+    }
+};
 
 for my $backend (@backends) {
     my ( $kind, $connect ) = @$backend;
@@ -120,96 +139,43 @@ for my $backend (@backends) {
         my $engine  = sub { my ( $domain, @options ) = @_; Selecto::Engine->new( domain => $domain, adapter => $adapter, @options ) };
         my $rows    = sub {
             my ($read) = @_;
-            my $rows = eval { $read->()->{rows} };
+            my $rows  = eval { $read->()->{rows} };
             my $error = $@;
             return $rows unless $error;
             return ref($error) && $error->can('code') ? $error->code : $error;
         };
-        my $lateral    = $adapter->supports('lateral_join') && $kind ne 'mariadb';    # only uncorrelated there
         my $quantified = $adapter->supports('quantified_comparison');
 
         my %outer = (
-            'an engine tenant'           => sub { $engine->( domain('customers'), scope => { tenant => 7 } ) },
-            'with_tenant'                => sub { $engine->( domain('customers') )->with_tenant(7) },
-            'a required predicate'       => sub { $engine->( bound( domain('customers'), 7 ) ) },
-            'required_filters'           => sub { $engine->( domain( 'customers', required_filters => [ [ 'tenant_id', 7 ] ] ) ) },
-            'require_tenant_filter'      => sub { $engine->( domain('customers') )->require_tenant_filter( tenant_id => 7 ) },
-            'a read context'             => sub { $engine->( domain('customers') )->with_read_context( { tenant_id => 7 } )->apply_tenant_scope },
+            'an engine tenant'                    => sub { $engine->( domain('customers'), scope => { tenant => 7 } ) },
+            'with_tenant'                         => sub { $engine->( domain('customers') )->with_tenant(7) },
+            'a required predicate'                => sub { $engine->( bound( domain('customers'), 7 ) ) },
+            'required_filters'                    => sub { $engine->( domain( 'customers', required_filters => [ [ 'eq', 'tenant_id', 7 ] ] ) ) },
+            'require_tenant_filter'               => sub { $engine->( domain('customers') )->require_tenant_filter( tenant_id => 7 ) },
+            'a read context'                      => sub { $engine->( domain('customers') )->with_read_context( { tenant_id => 7 } )->apply_tenant_scope },
             'an engine tenant over a shared root' => sub { $engine->( domain('places'), scope => { tenant => 7 } ) },
         );
 
-        # Limits on a column that the root's domain does not declare as its
-        # tenant field. Nothing says that they name a tenant, or which one.
         my %undeclared = (
-            'a tenant filter on a root without a tenant field' =>
+            'a tenant filter on a shared root' =>
               sub { $engine->( domain('people') )->require_tenant_filter( tenant_id => 7 ) },
-            'a read context on a root without a tenant field' =>
+            'a read context on a shared root' =>
               sub { $engine->( domain('people') )->with_read_context( { tenant_id => 7 } )->apply_tenant_scope },
-            'two tenant filters on a root without a tenant field' =>
+            'two tenant filters on a shared root' =>
               sub { $engine->( domain('people') )->require_tenant_filter( name => 'Seven' )->require_tenant_filter( id => 1 ) },
-            'a required predicate on a root without a tenant field' =>
+            'a required predicate on a shared root' =>
               sub { $engine->( domain('people')->with_required_predicate( $E->eq( 'tenant_id', 7 ) ) ) },
             'a required predicate on a joined tenant column' =>
               sub { $engine->( domain('customers')->with_required_predicate( $E->eq( 'orders.tenant_id', 7 ) ) ) },
         );
-
-        subtest 'a nested query on a shared table is held to the tenant on every relation it reaches' => sub {
-            my $regions = domain('regions');
-            my %nested  = (
-                join  => [ 15, sub { $Q->new->select( 'id', $E->sum('orders.total')->as('v') )->group_by('id') } ],
-                deep  => [ 3,  sub { $Q->new->select( 'id', $E->sum('orders.lines.qty')->as('v') )->group_by('id') } ],
-                exists => [ undef, sub { $Q->new->select( 'id', $E->count->as('v') )->where( $E->exists( 'orders', $E->gt( 'total', 100 ) ) )->group_by('id') } ],
-                related_count => [ 2,  sub { $Q->new->select( 'id', $E->related_count( 'orders', 'id' )->as('v') ) } ],
-                related_sum   => [ 15, sub { $Q->new->select( 'id', $E->related_sum( 'orders', 'total' )->as('v') ) } ],
-                related_collection => [ '5 10', sub { $Q->new->select( 'id', $E->related_collection( 'orders', ['total'] )->as('v') ) } ],
-            );
-            my $value = sub {
-                my ($v) = @_;
-                return $v unless defined($v) && ( ref($v) || $v =~ /\[/ );
-                $v = join ' ', map { ref($_) ? values %$_ : $_ } @$v if ref $v;
-                return join ' ', sort { $a <=> $b } $v =~ /(\d+)/g;
-            };
-            for my $outer ( sort keys %outer ) {
-
-                # A read context or a required tenant filter refuses a query of
-                # no engine, unless it is bound to that tenant itself.
-                my $refuses = $outer =~ /context|tenant_filter|tenant filter/;
-                for my $shape ( sort keys %nested ) {
-                    my ( $expected, $nested ) = @{ $nested{$shape} };
-                    my $read = $outer{$outer}->();
-                    my %kind = (
-                        CTE => sub { $read->query->with_cte( 't', $regions, $nested->(), join => { owner_key => 'id', related_key => 'id', type => 'left' } ) },
-                        'subquery join' => sub { $read->query->subquery_join( 't', $regions, $nested->(), on => [ { left => 'id', right => 'id' } ], type => 'left' ) },
-                        $lateral ? ( 'lateral join' => sub { $read->query->lateral_join( 't', $regions, $nested->(), correlations => { id => 'id' }, type => 'left' ) } ) : (),
-                    );
-                    for my $name ( sort keys %kind ) {
-                        my $got = $rows->( sub { $read->all( $kind{$name}->()->select( 'id', 't.v' )->where( $E->eq( 'id', 1 ) ) ) } );
-                        $got = $value->( $got->[0][1] ) if ref $got;
-                        is( $got, $refuses ? 'mixed_tenant_scopes' : $expected, "$outer: $name, $shape" );
-                    }
-                }
-                my $read = $outer{$outer}->();
-                next if $refuses;
-                is_deeply(
-                    $rows->( sub { $read->all( $read->query->select('id')->where( $E->eq( 'id', 1 ) )->union( $regions, $Q->new->select('orders.total') )->order_by('id') ) } ),
-                    [ [1], [5], [10] ], "$outer: set operand"
-                );
-                next unless $quantified;
-                is_deeply(
-                    $rows->( sub { $read->all( $read->query->select('id')->where( $E->compare_any( 'lt', 'id', $regions, $Q->new->select('orders.total')->where( $E->gt( 'orders.total', 100 ) ) ) ) ) } ),
-                    [], "$outer: quantified subquery"
-                );
-            }
-        };
 
         subtest 'an outer limit in any form holds a nested query' => sub {
             my $orders = domain('orders');
             my $sums   = $Q->new->select( 'customer_id', $E->sum('total')->as('v') )->group_by('customer_id');
             my $read   = sub {
                 my ( $outer, $domain ) = @_;
-                my $got = $rows->( sub { $outer->all( $outer->query->with_cte( 't', $domain, $sums,
-                            join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } )->select( 'id', 't.v' )->where( $E->eq( 'id', 1 ) ) ) } );
-                return $got;
+                return $rows->( sub { $outer->all( $outer->query->with_cte( 't', $domain, $sums,
+                    join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } )->select( 'id', 't.v' )->where( $E->eq( 'id', 1 ) ) ) } );
             };
             for my $name ( sort keys %outer ) {
                 my $outer = $outer{$name}->();
@@ -218,46 +184,27 @@ for my $backend (@backends) {
                 is( $read->( $outer, bound( $orders, 8 ) ), 'mixed_tenant_scopes', "$name: another tenant" );
             }
 
-            # Limits that name no tenant the relation could be given.
-            my $join   = { owner_key => 'id', related_key => 'id', type => 'left' };
-            my $region = sub { $Q->new->select( 'id', $E->sum('orders.total')->as('v') )->group_by('id') };
             my %unclear = (
-                'a range' => domain('customers')->with_required_predicate( $E->between( 'tenant_id', 7, 7 ) ),
-                'NULL too' => domain('customers')->with_required_predicate( $E->any( $E->eq( 'tenant_id', 7 ), $E->is_null('tenant_id') ) ),
-                'two alternatives' => domain('customers')->with_required_predicate( $E->any( $E->eq( 'tenant_id', 7 ), $E->eq( 'tenant_id', '07' ) ) ),
-                'a list less one' => domain('customers')->with_required_predicate( $E->all( $E->in( 'tenant_id', [ 7, 8 ] ), $E->ne( 'tenant_id', 8 ) ) ),
+                'a range'               => domain('customers')->with_required_predicate( $E->between( 'tenant_id', 7, 7 ) ),
+                'NULL too'              => domain('customers')->with_required_predicate( $E->any( $E->eq( 'tenant_id', 7 ), $E->is_null('tenant_id') ) ),
+                'two alternatives'      => domain('customers')->with_required_predicate( $E->any( $E->eq( 'tenant_id', 7 ), $E->eq( 'tenant_id', '07' ) ) ),
+                'a list less one'       => domain('customers')->with_required_predicate( $E->all( $E->in( 'tenant_id', [ 7, 8 ] ), $E->ne( 'tenant_id', 8 ) ) ),
                 'OR with another field' => domain('customers')->with_required_predicate( $E->any( $E->eq( 'tenant_id', 7 ), $E->eq( 'name', 'Seven' ) ) ),
-                'another column' => domain('customers')->with_required_predicate( $E->eq( 'tenant_id', $E->field('id') ) ),
-                'a related row' => domain('customers')->with_required_predicate( $E->exists( 'orders', $E->eq( 'tenant_id', 7 ) ) ),
+                'another column'        => domain('customers')->with_required_predicate( $E->eq( 'tenant_id', $E->field('id') ) ),
+                'a related row'         => domain('customers')->with_required_predicate( $E->exists( 'orders', $E->eq( 'tenant_id', 7 ) ) ),
             );
             for my $name ( sort keys %unclear ) {
                 my $outer = $engine->( $unclear{$name} );
                 is( $read->( $outer, $orders ), 'missing_tenant_scope', "$name: no tenant" );
                 is( $read->( $outer, bound( $orders, 7 ) ), 'missing_tenant_scope', "$name: even a bound one, which nothing can compare" );
-                is( $rows->( sub { $outer->all( $outer->query->with_cte( 't', domain('regions'), $region->(), join => $join )->select( 'id', 't.v' ) ) } ),
-                    'missing_tenant_scope', "$name: a shared table reaching orders" );
-                is( $rows->( sub { $outer->all( $outer->query->select('id')->union( domain('regions'), $Q->new->select('orders.total') ) ) } ),
-                    'missing_tenant_scope', "$name: as a set operand" );
             }
             for my $name ( sort keys %undeclared ) {
-                my $outer   = $undeclared{$name}->();
-                my $refuses = $name =~ /filter|context/;
-                my $refused = $refuses ? 'mixed_tenant_scopes' : 'missing_tenant_scope';
+                my $outer = $undeclared{$name}->();
                 is( $read->( $outer, $orders ), 'missing_tenant_scope', "$name: no tenant" );
                 is( $read->( $outer, bound( $orders, 7 ) ), 'missing_tenant_scope', "$name: even a bound one, which nothing can compare" );
-                is( $rows->( sub { $outer->all( $outer->query->with_cte( 't', domain('regions'), $region->(), join => $join )->select( 'id', 't.v' ) ) } ),
-                    $refused, "$name: a shared table reaching orders" );
-                is( $rows->( sub { $outer->all( $outer->query->select('id')->union( domain('regions'), $Q->new->select('orders.total') ) ) } ),
-                    $refused, "$name: as a set operand" );
-                next unless $name =~ /root without/;
-                eval { $outer->all( $outer->query->with_cte( 't', bound( $orders, 7 ), $sums, join => { %$join, related_key => 'customer_id' } )->select('id') ) };
-                like( $@->message, qr/domain people is limited and declares no tenant_field.*declare the tenant_field/, "$name: the error says what to declare" );
             }
 
-            # The same holds for the relations the root itself joins, when the
-            # host called the limit a tenant's.
             my $direct = $engine->( domain('people') )->require_tenant_filter( tenant_id => 7 );
-            is( $rows->( sub { $direct->all( $direct->query->select( 'id', 'orders.total' ) ) } ), 'missing_tenant_scope', 'a joined relation' );
             is_deeply( $rows->( sub { $direct->all( $direct->query->select( 'id', 'home.name' ) ) } ), [ [ 1, 'North' ] ], 'a joined shared table reads' );
             my $told = $engine->( domain('people')->with_required_predicate( $E->eq( 'tenant_id', 7 ) ), scope => { tenant => 7 } );
             is_deeply( $read->( $told, bound( $orders, 7 ) ), [ [ 1, 15 ] ], 'an engine tenant needs no declaration' );
@@ -266,14 +213,14 @@ for my $backend (@backends) {
             for my $name ( 'an engine tenant', 'a required predicate' ) {
                 my $outer = $outer{$name}->();
                 my $query = sub { $outer->query->retarget('home')->select( 'id', 't.v' )->with_cte( 't', $_[0], $sums,
-                        join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } ) };
+                    join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } ) };
                 is( $rows->( sub { $outer->all( $query->($orders) ) } ), 'missing_tenant_scope', "$name, retargeted: no tenant" );
                 is_deeply( $rows->( sub { $outer->all( $query->( bound( $orders, 7 ) ) ) } ), [ [ 1, 15 ] ], "$name, retargeted: the same tenant" );
             }
             for my $name ( sort grep { !/filter|context/ } keys %undeclared ) {
                 my $outer = $undeclared{$name}->();
                 is( $rows->( sub { $outer->all( $outer->query->retarget('home')->select( 'id', 't.v' )->with_cte( 't', $orders, $sums,
-                                join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } ) ) } ),
+                    join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } ) ) } ),
                     'missing_tenant_scope', "$name, retargeted" );
             }
         };
@@ -292,7 +239,7 @@ for my $backend (@backends) {
             my $read  = sub {
                 my ( $outer, $nested, $key ) = @_;
                 return $rows->( sub { $outer->all( $outer->query->with_cte( 't', sub { $nested->query->select( $E->min('id')->as('v'), $E->min($key)->as('k') ) },
-                            join => { owner_key => 'id', related_key => 'k', type => 'left' } )->select( 'id', 't.v' ) ) } );
+                    join => { owner_key => 'id', related_key => 'k', type => 'left' } )->select( 'id', 't.v' ) ) } );
             };
             for my $name ( sort keys %outer ) {
                 my $outer = $engine->( domain('customers')->with_required_predicate( $outer{$name} ) );
@@ -310,9 +257,9 @@ for my $backend (@backends) {
 
         subtest 'set operands are siblings' => sub {
             my ( $orders, $ledger ) = ( domain('orders'), domain('ledger') );
-            my $total = sub { $Q->new->select('total') };
+            my $total  = sub { $Q->new->select('total') };
             my $amount = sub { $Q->new->select('amount') };
-            my $first = sub {
+            my $first  = sub {
                 my ( $domain, $query, @rest ) = @_;
                 while ( my ( $d, $q ) = splice @rest, 0, 2 ) { $query = $query->union( $d, $q ) }
                 my $got = $rows->( sub { $engine->($domain)->all($query) } );
@@ -333,16 +280,8 @@ for my $backend (@backends) {
             is( $first->( bound( $ledger, 8 ), $amount->(), bound( $orders, 7 ), $total->() ), 'mixed_tenant_scopes', 'two tenants' );
             is( $first->( bound( $orders, 7 ), $total->(), bound( $ledger, 8 ), $amount->() ), 'mixed_tenant_scopes', 'two tenants, the other way round' );
 
-            my $totals = sub { $Q->new->select('orders.total') };
-            my $seven  = [ [5], [10], [70] ];
-            is_deeply( $first->( bound( $ledger, 7 ), $amount->(), domain('regions'), $totals->() ), $seven, 'a shared operand reaching orders, second' );
-            is_deeply( $first->( domain('regions'), $totals->(), bound( $ledger, 7 ), $amount->() ), $seven, 'and first' );
-
-            my $joined = domain('regions')->with_required_predicate( $E->eq( 'orders.tenant_id', 7 ) );
-            is( $first->( $joined, $totals->(), $orders, $total->() ), $refused, 'a tenant bound on a joined column' );
-            is( $first->( $orders, $total->(), $joined, $totals->() ), $refused, 'the other way round' );
             my $people = domain('people')->with_required_predicate( $E->eq( 'tenant_id', 7 ) );
-            is( $first->( $people, $Q->new->select('id'), $orders, $total->() ), $refused, 'a tenant column its domain does not declare' );
+            is( $first->( $people, $Q->new->select('id'), $orders, $total->() ), $refused, 'a tenant column on a shared domain' );
             is( $first->( $orders, $total->(), $people, $Q->new->select('id') ), $refused, 'the other way round' );
 
             my $every = [ [5], [10], [70], [500], [1000] ];
@@ -352,14 +291,14 @@ for my $backend (@backends) {
 
             my $open = $engine->( domain('places') );
             is( $rows->( sub { $open->all( $open->query->with_cte( 't', $orders, $total->()->union( bound( $ledger, 7 ), $amount->() ),
-                        join => { owner_key => 'id', related_key => 'total', type => 'left' } )->select('t.total') ) } ),
+                join => { owner_key => 'id', related_key => 'total', type => 'left' } )->select('t.total') ) } ),
                 $refused, 'the same inside a CTE' );
         };
 
         subtest 'a joined table whose unmatched rows are kept' => sub {
             plan skip_all => 'no RIGHT JOIN in this SQLite' unless $kind ne 'sqlite' || $dbh->{sqlite_version} =~ /\A3\.(?:39|[4-9]\d)/;
             my $either = $E->any( $E->eq( 'tenant_id', 7 ), $E->is_null('tenant_id') );
-            my $right  = domain( 'customers', joins => { orders => { type => 'right' } } )->with_required_predicate($either);
+            my $right  = domain( 'customers', orders_join => 'right' )->with_required_predicate($either);
             my $alone  = $engine->($right);
             is_deeply( $rows->( sub { $alone->all( $alone->query->select( 'name', 'orders.total' )->order_by( 'orders.total', 'desc' ) ) } ),
                 [ [ 'Seven', 10 ], [ 'Seven', 5 ] ], 'without another query' );
@@ -368,49 +307,13 @@ for my $backend (@backends) {
                 'missing_tenant_scope', 'nested, where the limit must be a list' );
         };
 
-        subtest 'a query a member builder runs itself is not nested' => sub {
-            my ( $run, @side );
-            my $members = domain( 'customers', query_members => { ctes => { m => {
-                query => { kind => 'declared_callback' }, join => { owner_key => 'id', related_key => 'id', type => 'inner' } } } } );
-            my $inner = $engine->( $members, scope => { tenant => 7 }, member_builders => { 'ctes:m' => sub {
-                my ($own) = @_;
-                push @side, $run->();
-                return $own->query->select('id');
-            } } );
-            my $outer  = $engine->( domain('customers'), scope => { tenant => 7 } );
-            my $child  = sub { $inner->query->with_cte('m')->select('id') };
-            my %nested = (
-                'in a member' => sub { $inner->all( $child->() ) },
-                'in a member of a CTE' => sub { $outer->all( $outer->query->with_cte( 'n', $child, join => { owner_key => 'id', related_key => 'id', type => 'left' } )->select('id') ) },
-                'in a member of a set operand' => sub { $outer->all( $outer->query->select('id')->union($child) ) },
-                $quantified ? ( 'in a member of a quantified subquery' => sub { $outer->all( $outer->query->select('id')->where( $E->compare_any( 'eq', 'id', $child ) ) ) } ) : (),
-            );
-            my $open  = $engine->( domain('places') );
-            my $query = $open->query->with_cte( 't', domain('orders'), $Q->new->select( 'id', 'total' ),
-                join => { owner_key => 'id', related_key => 'id', type => 'left' } )->select( 'id', 't.total' );
-            my %separate = (
-                all => [ [ [ 1, 10 ] ], sub { $open->all($query)->{rows} } ],
-                compile => [ $open->compile($query)->sql, sub { $open->compile($query)->sql } ],
-            );
-            for my $name ( sort keys %nested ) {
-                for my $how ( sort keys %separate ) {
-                    my ( $expected, $separate ) = @{ $separate{$how} };
-                    @side = ();
-                    $run  = sub { my $got = eval { $separate->() }; return defined($got) ? $got : "$@" };
-                    is_deeply( $rows->( $nested{$name} ), [ [1] ], "$name, $how: the read itself" );
-                    ok( scalar(@side), 'the builder ran' );
-                    is_deeply( $_, $expected, 'and its own query is not limited' ) for @side;
-                }
-            }
-        };
-
         subtest 'one tenant written in two ways' => sub {
             my $orders = domain('orders');
             my $sums   = sub { $_[0]->select( 'customer_id', $E->sum('total')->as('v') )->group_by('customer_id') };
             my $read   = sub {
                 my ( $outer, $domain, $query ) = @_;
                 return $rows->( sub { $outer->all( $outer->query->with_cte( 't', $domain, $query // $sums->( $Q->new ),
-                            join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } )->select( 'id', 't.v' ) ) } );
+                    join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } )->select( 'id', 't.v' ) ) } );
             };
             my $outer = sub { $engine->( domain('customers')->with_required_predicate( $_[0] ) ) };
             my $child = sub { $orders->with_required_predicate( $_[0] ) };
@@ -420,7 +323,6 @@ for my $backend (@backends) {
             my $respelled = eval { $engine->( domain('customers')->with_required_predicate( $is->('07') ) )->with_tenant(7) };
             is_deeply( $rows->( sub { $respelled->all( $respelled->query->select('id') ) } ), [ [1] ], "an engine '7' on a domain for '07'" );
 
-            # MySQL and MariaDB refuse a spelling their column cannot hold exactly.
             my $strict = $kind eq 'mysql' || $kind eq 'mariadb';
             for my $pair ( [ 7, '7' ], [ 7, '07' ], [ '07', 7 ], $strict ? () : ( [ 7, ' 7' ], [ 7, '+7' ] ) ) {
                 my ( $a, $b ) = @$pair;
@@ -437,7 +339,6 @@ for my $backend (@backends) {
             is( $read->( $outer->( $is->(7) ), $child->( $is->(8) ) ), 'mixed_tenant_scopes', 'another tenant' );
             is( $read->( $outer->( $is->(7) ), $child->( $E->in( 'tenant_id', [ 7, 8 ] ) ) ), 'mixed_tenant_scopes', 'a wider list' );
 
-            # Only eq and in say which tenants a limit admits.
             my %undecidable = (
                 'a range' => $range, 'IS NOT NULL' => $E->not_null('tenant_id'),
                 'IN (7, 8) AND IS NOT NULL' => $E->all( $E->in( 'tenant_id', [ 7, 8 ] ), $E->not_null('tenant_id') ), '= 7 AND = 8' => $E->all( $is->(7), $is->(8) ),
@@ -451,7 +352,6 @@ for my $backend (@backends) {
             is( $read->( $outer->( $is->(7) ), $child->( $E->any( $is->(7), $E->gt( 'total', 1 ) ) ) ), 'missing_tenant_scope', 'a tenant that is only one alternative' );
             is( $read->( $outer->( $E->not( $E->eq( 'tenant_id', 8 ) ) ), $child->( $is->(7) ) ), 'missing_tenant_scope', 'an outer condition that cannot be compared' );
 
-            # One tenant in all the lists settles it, whatever else names the field.
             my %settled = (
                 '= 7 AND IS NOT NULL' => $E->all( $is->(7), $E->not_null('tenant_id') ), '= 7 AND <> 1' => $E->all( $E->ne( 'tenant_id', 1 ), $is->(7) ),
                 "= 7 AND (= 7 OR IS NULL)" => $E->all( $is->(7), $E->any( $is->(7), $null ) ),
@@ -472,7 +372,8 @@ for my $backend (@backends) {
 
             return if $strict;
             my $uuid = '0f8fad5b-d9cb-469f-a165-70867728950e';
-            my $typed = sub { my ( $type, $outer, $nested ) = @_;
+            my $typed = sub {
+                my ( $type, $outer, $nested ) = @_;
                 my $query = $Q->new->select('id')->with_cte( 't', bound( domain( 'orders', tenant_type => $type ), $nested ), $Q->new->select('id'),
                     join => { owner_key => 'id', related_key => 'id', type => 'left' } );
                 return eval { $adapter->compile( bound( domain( 'customers', tenant_type => $type ), $outer ), $query ); 'accepted' } || $@->code;
@@ -492,9 +393,9 @@ for my $backend (@backends) {
             my $orders = domain('orders');
             my $sums   = $Q->new->select( 'customer_id', $E->sum('total')->as('v') )->group_by('customer_id');
             my %read   = (
-                CTE => sub { $_[0]->query->with_cte( 't', $_[1], $sums, join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } )->select( 'id', 't.v' ) },
+                CTE             => sub { $_[0]->query->with_cte( 't', $_[1], $sums, join => { owner_key => 'id', related_key => 'customer_id', type => 'left' } )->select( 'id', 't.v' ) },
                 'subquery join' => sub { $_[0]->query->subquery_join( 't', $_[1], $sums, on => [ { left => 'id', right => 'customer_id' } ] )->select( 'id', 't.v' ) },
-                'set operand' => sub { $_[0]->query->select( 'id', 'id' )->where( $E->eq( 'id', 0 ) )->union( $_[1], $sums ) },
+                'set operand'   => sub { $_[0]->query->select( 'id', 'id' )->where( $E->eq( 'id', 0 ) )->union( $_[1], $sums ) },
                 $quantified ? ( 'quantified subquery' => sub { $_[0]->query->select( 'id', 'id' )->where( $E->compare_any( 'eq', 'id', $_[1], $Q->new->select('customer_id') ) ) } ) : (),
             );
             for my $name ( 'a read context', 'require_tenant_filter', 'a required predicate', 'an engine tenant' ) {

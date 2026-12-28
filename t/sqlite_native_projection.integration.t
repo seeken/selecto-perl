@@ -18,8 +18,36 @@ sub document {
     }
     $rules->{bindings}{stored}={subject=>{scope=>'candidate',path=>[$args{consume_id}?'id':'quantity']},rule=>{id=>$args{consume_id}?'null':'positive',version=>1},
         $args{advisory}?(enforcement=>'advisory',condition=>{op=>'presence.absent'}):()};
-    return {name=>'Native projection',source=>{source_table=>'items',primary_key=>'id',fields=>[qw(id quantity active)],columns=>{id=>{type=>'integer'},quantity=>{type=>'integer'},active=>{type=>'boolean'}}},schemas=>{},
-        writes=>{operations=>{insert=>{enabled=>1},update=>{enabled=>1}},fields=>{map {($_=>{insertable=>1,updatable=>1})} qw(id quantity active)}},rules=>$rules};
+    return {
+        schema_version => 3,
+        name => 'Native_projection',
+        label => 'Native projection',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id quantity active)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                quantity => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+                active => {
+                    type => 'boolean',
+                    write => ['insert', 'update'],
+                },
+            },
+            rules => $rules,
+        },
+        writes => {
+            insert => {},
+            update => {},
+        },
+    };
 }
 sub memory {
     my ($schema,$raw,$work)=@_;my $db=DBI->connect('dbi:SQLite:dbname=:memory:',undef,undef,{RaiseError=>1,PrintError=>0});
@@ -49,15 +77,15 @@ subtest 'normalizing raw INPUT cannot fabricate a consumed generated NULL'=>sub 
     });
 };
 subtest 'raw INPUT validation precedes prospective native conversion'=>sub {
-    my $raw=document();$raw->{rules}{definitions}{number}={version=>1,test=>{op=>'type.is',type=>'integer'}};
-    $raw->{rules}{bindings}{input}={subject=>{scope=>'input',path=>['id']},rule=>{id=>'number',version=>1}};
+    my $raw=document();$raw->{source}{rules}{definitions}{number}={version=>1,test=>{op=>'type.is',type=>'integer'}};
+    $raw->{source}{rules}{bindings}{input}={subject=>{scope=>'input',path=>['id']},rule=>{id=>'number',version=>1}};
     memory(['CREATE TABLE items(id INTEGER PRIMARY KEY DESC,quantity INTEGER,active BOOLEAN)'],$raw,sub {
         my($writer,$db)=@_;pending($db,sub {$writer->execute_write(Selecto::Write::Command->new(operation=>'insert',relation=>'items',assignments=>{id=>'',quantity=>2}))},'data_rule_failed');
     });
 };
 subtest 'actual stored BOOLEAN text stays unknown until explicitly replaced'=>sub {
-    my $raw=document();$raw->{rules}{definitions}{false}={version=>1,test=>{op=>'value.eq',value=>JSON::PP::false}};
-    $raw->{rules}{bindings}{stored}={subject=>{scope=>'candidate',path=>['active']},rule=>{id=>'false',version=>1}};
+    my $raw=document();$raw->{source}{rules}{definitions}{false}={version=>1,test=>{op=>'value.eq',value=>JSON::PP::false}};
+    $raw->{source}{rules}{bindings}{stored}={subject=>{scope=>'candidate',path=>['active']},rule=>{id=>'false',version=>1}};
     memory(['CREATE TABLE items(id INTEGER PRIMARY KEY,quantity INTEGER,active BOOLEAN)',"INSERT INTO items VALUES(1,1,'false')"],$raw,sub {
         my($writer,$db)=@_;my $bad=Selecto::Write::Command->new(operation=>'update',relation=>'items',assignments=>{quantity=>2},predicate=>Selecto::Expression->eq('id',1),expected_count=>1);
         pending($db,sub {$writer->execute_write($bad)});is_deeply $db->selectrow_arrayref('SELECT active,typeof(active) FROM items'),['false','text'],'no presentation boolean is fabricated';

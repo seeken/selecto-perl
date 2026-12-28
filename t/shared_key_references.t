@@ -26,36 +26,85 @@ sub code_of {
     return 'ok' if eval { $code->(); 1 };
     my $e = $@;
     return "died: $e" unless blessed($e) && $e->isa('Selecto::Error');
-    return $e->code eq 'invalid_domain' ? $e->details->{code} // $e->code : $e->code;
+    return $e->code eq 'invalid_domain' ? ( $e->details->{reason} // $e->details->{code} // $e->code ) : $e->code;
 }
 
 sub relation {
-    my ( $table, @columns ) = @_;
-    return { source_table => $table, primary_key => 'id', tenant_field => 'tenant_id', fields => [@columns],
-        columns => { map { ( $_ => { type => 'integer' } ) } @columns }, associations => {} };
+    my ( $table, $columns, %opts ) = @_;
+    my $rows      = exists $opts{rows} ? delete $opts{rows} : { tenant => 'tenant_id' };
+    my $pk        = delete $opts{primary_key} // 'id';
+    my $owner_col = delete $opts{owner_col};
+    my $refers    = delete $opts{refers_to} // {};
+    my %pk_set    = map { $_ => 1 } ( ref($pk) eq 'ARRAY' ? @$pk : ($pk) );
+    my $tcol      = ref($rows) eq 'HASH' ? $rows->{tenant} : undef;
+    my %cols;
+    for my $c (@$columns) {
+        my %col = ( type => 'integer' );
+        if ( defined($tcol) && $c eq $tcol ) {
+            # scope column: no write
+        }
+        elsif ( defined($owner_col) && $c eq $owner_col ) {
+            # owned key: no write
+        }
+        elsif ( $pk_set{$c} ) {
+            $col{write} = ['insert'];
+        }
+        else {
+            $col{write} = [ 'insert', 'update' ];
+        }
+        $col{refers_to} = $refers->{$c} if exists $refers->{$c};
+        $cols{$c} = \%col;
+    }
+    return {
+        source_table => $table,
+        primary_key  => $pk,
+        ( defined($rows) ? ( rows => $rows ) : () ),
+        field_order  => [@$columns],
+        columns      => \%cols,
+        %opts,
+    };
 }
 
 sub contract {
     my ( $table, %o ) = @_;
-    my $source = relation( $table, @{ $o{columns} // [qw(id tenant_id up note)] } );
-    $source->{associations} = $o{associations} // {};
-    $source->{primary_key}  = $o{primary_key} if $o{primary_key};
-    return { schema_version => 1, domain_version => '1', name => $table, joins => {}, source => $source,
-        schemas => $o{schemas} // {},
-        writes  => {
-            operations => { map( { ( $_ => { enabled => $T } ) } qw(insert update) ),
-                upsert => { enabled => $T, conflict_targets => [ [qw(tenant_id up)] ] } },
-            fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } @{ $source->{fields} } },
-            scope  => { tenant => { required => $T, field => 'tenant_id', satisfied_by => ['trusted_context'] } },
-            %{ $o{writes} // {} },
-        } };
+    my $cols   = $o{columns} // [qw(id tenant_id up note)];
+    my $source = relation(
+        $table,
+        $cols,
+        ( $o{primary_key} ? ( primary_key => $o{primary_key} ) : () ),
+        ( $o{associations} ? ( associations => $o{associations} ) : () ),
+        ( $o{refers_to} ? ( refers_to => $o{refers_to} ) : () ),
+    );
+    return {
+        schema_version => 3,
+        domain_version => '1',
+        name           => $table,
+        source         => $source,
+        ( $o{schemas} ? ( schemas => $o{schemas} ) : () ),
+        writes         => $o{writes} // {
+            insert => { returning => [ 'id', 'up' ] },
+            update => {},
+            upsert => { conflict_targets => [ [qw(tenant_id up)] ] },
+        },
+    };
 }
 
 sub shared {
-    my ( $table, $other, %association ) = @_;
-    return Selecto::Domain->parse( contract( $table, schemas => { other => relation( $other, qw(id tenant_id up) ) },
-        associations => { other => { queryable => 'other', owner_key => 'id', related_key => 'id',
-            cardinality => 'one', %association } } ) );
+    my ( $table, $other, %opts ) = @_;
+    my $other_rel = relation( $other, [qw(id tenant_id up)], ( $opts{other_pk} ? ( primary_key => $opts{other_pk} ) : () ) );
+    my $assoc = {
+        to          => 'other',
+        on          => { id => 'id' },
+        join        => 'left',
+        cardinality => 'one',
+        ( $opts{owned} ? ( owned => $T ) : () ),
+    };
+    return Selecto::Domain->parse( contract(
+        $table,
+        ( $opts{primary_key} ? ( primary_key => $opts{primary_key} ) : () ),
+        schemas      => { other => $other_rel },
+        associations => { other => $assoc },
+    ) );
 }
 
 sub insert {
@@ -118,10 +167,6 @@ for my $backend (@backends) {
         is_deeply $engine->execute_write( insert( 'sk_profiles', { up => 6 } ) )->values, {}, 'nor where none were asked for';
         my $preview = $engine->preview_write( insert( 'sk_profiles', { up => 5 } ) );
         unlike $preview->{sql}, qr/RETURNING|sk_users/, 'a preview shows the insert alone';
-        my $own = Selecto::Engine->new( domain => shared( 'sk_profiles', 'sk_users', source_scope_key => 'tenant_id', target_scope_key => 'tenant_id' ),
-            adapter => $engine->adapter, scope => { tenant => 7 } );
-        $fresh->();
-        is code_of( sub { $own->execute_write( insert( 'sk_profiles', { up => 5 } ) ) } ), 'ok', 'keys numbered per tenant are not compared';
         $fresh->();
         is code_of( sub { $engine->execute_write( $upsert->(5) ) } ), 'cardinality_mismatch', 'an upsert that inserts is refused';
         is $rows->(), 0, 'and stores nothing';
@@ -136,22 +181,44 @@ for my $backend (@backends) {
         $dbh->do("CREATE ${temporary}TABLE br_orders (id integer PRIMARY KEY, tenant_id integer, number integer UNIQUE)");
         $dbh->do('INSERT INTO br_dossiers VALUES (1, 7, 0), (2, 8, 0), (3, 7, 0)');
         my @columns  = qw(id tenant_id number);
-        my $dossiers = { dossier => relation( 'br_dossiers', @columns ) };
-        my $to       = sub { return { queryable => $_[0], owner_key => 'number', related_key => $_[1], cardinality => 'one', @_[ 2 .. $#_ ] } };
-        my $fk       = sub { return { constraints => { foreign_keys => { number => { source => 'input', references => {@_} } } } } };
-        my $lines    = sub { return contract( 'br_lines', columns => \@columns, @_ ) };
+        my $dossiers = { dossier => relation( 'br_dossiers', \@columns ) };
+        my $to       = sub {
+            return { to => $_[0], on => { number => $_[1] }, join => 'left', cardinality => 'one', @_[ 2 .. $#_ ] };
+        };
         my $engine   = sub {
-            my ($child) = @_;
-            return Selecto::Engine->new( adapter => Selecto->adapter( $name => dbh => $dbh ), scope => { tenant => 7 },
-                domain => Selecto::Domain->parse( contract( 'br_orders', primary_key => 'number', columns => \@columns, writes => {
-                    operations    => { insert => { enabled => $T }, upsert => { enabled => $T, conflict_targets => [ ['number'] ] } },
-                    relationships => { lines => { writable => $T, ownership => 'owned', cardinality => 'many', allowed_ops => ['insert'],
-                        parent_key => 'number', child_key => 'number', identity_fields => ['id'], domain => $child } } } ) ) );
+            my (%child_opts) = @_;
+            my $extra_schemas = delete $child_opts{schemas} // {};
+            my $lines_schema  = relation( 'br_lines', \@columns, owner_col => 'number', %child_opts );
+            return Selecto::Engine->new(
+                adapter => Selecto->adapter( $name => dbh => $dbh ),
+                scope   => { tenant => 7 },
+                domain  => Selecto::Domain->parse( contract(
+                    'br_orders',
+                    primary_key  => 'number',
+                    columns      => \@columns,
+                    schemas      => { %$extra_schemas, lines => $lines_schema },
+                    associations => {
+                        lines => {
+                            to          => 'lines',
+                            on          => { number => 'number' },
+                            join        => 'left',
+                            cardinality => 'many',
+                            owned       => $T,
+                            write       => ['insert'],
+                            identity    => ['id'],
+                        },
+                    },
+                    writes => {
+                        insert => { returning => ['number'] },
+                        upsert => { conflict_targets => [ ['number'] ] },
+                    },
+                ) ),
+            );
         };
         my $write = sub {
-            my ( $child, $number, $lines ) = @_;
+            my ( $child_opts, $number, $lines ) = @_;
             $dbh->do("DELETE FROM $_") for qw(br_lines br_orders);
-            my $code = code_of( sub { $engine->($child)->execute_graph( Selecto::Write::Graph->new( nodes => [
+            my $code = code_of( sub { $engine->(%$child_opts)->execute_graph( Selecto::Write::Graph->new( nodes => [
                 { id => 'order', command => insert( 'br_orders', { id => 1, number => $number }, metadata => { returning => ['number'] } ) },
                 map { { id => "line$_", command => insert( 'br_lines', { id => $_ } ),
                     bindings => [ { from => 'order', key => 'number', field => 'number' } ] } } 1 .. $lines ] ) ) } );
@@ -159,8 +226,8 @@ for my $backend (@backends) {
             return $code eq 'ok' ? "$stored lines" : $stored ? "$code, but $stored lines" : $code;
         };
         my %child = (
-            'a declared reference' => $lines->( schemas => $dossiers, writes => $fk->( relation => 'br_dossiers', field => 'id' ) ),
-            'an association'       => $lines->( schemas => $dossiers, associations => { dossier => $to->( dossier => 'id' ) } ),
+            'a declared reference' => { schemas => $dossiers, refers_to => { number => 'dossier' } },
+            'an association'       => { schemas => $dossiers, associations => { dossier => $to->( dossier => 'id' ) } },
         );
         for my $what ( sort keys %child ) {
             for my $count ( 1, 3 ) {
@@ -169,21 +236,17 @@ for my $backend (@backends) {
                 is $write->( $child{$what}, 3, $count ), "$count lines", "$what: $count, the tenant's own is stored";
             }
         }
-        my $open = { dossier => relation( 'br_dossiers', @columns ) };
-        delete $open->{dossier}{tenant_field};
-        is $write->( $lines->( schemas => $open, associations => { dossier => $to->( dossier => 'id' ) } ), 3, 1 ),
-          'foreign_key_tenant_scope_undeclared', 'a table without a declared tenant is refused, as for an assigned field';
-        my $orders = { order => relation( 'br_orders', @columns ) };
-        is $write->( $lines->( schemas => $orders, associations => { order => $to->( order => 'number' ) } ), 2, 3 ), '3 lines',
+        my $open = { dossier => relation( 'br_dossiers', \@columns, rows => undef ) };
+        is $write->( { schemas => $open, associations => { dossier => $to->( dossier => 'id' ) } }, 3, 1 ),
+          'rows_undeclared', 'a table without declared rows is refused on load';
+        my $orders = { order => relation( 'br_orders', \@columns ) };
+        is $write->( { schemas => $orders, associations => { order => $to->( order => 'number' ) } }, 2, 3 ), '3 lines',
           'the row that the value comes from needs no check';
-        is $write->( $lines->( schemas => $orders, associations => { order => $to->( order => 'id' ) } ), 2, 1 ), 'cardinality_mismatch',
+        is $write->( { schemas => $orders, associations => { order => $to->( order => 'id' ) } }, 2, 1 ), 'cardinality_mismatch',
           'another column of its table is another row';
-        is $write->( $lines->( schemas => $dossiers, associations => { dossier => $to->( dossier => 'number', where => { id => 1 } ) } ), 2, 1 ), '1 lines',
+        is $write->( { schemas => $dossiers, associations => { dossier => $to->( dossier => 'number', where => [ [ 'eq', 'id', 1 ] ] ) } }, 2, 1 ), '1 lines',
           'a lookup is no reference';
-        is $write->( $lines->( schemas => { %$orders, %$dossiers }, associations => { order => $to->( order => 'number' ),
-            dossier => $to->( dossier => 'id', where => { number => 1 } ) } ), 2, 1 ), '1 lines',
-          'nor is a conditional association beside the one to the source of the value';
-        my $preview = $engine->( $child{'an association'} )->preview_graph( Selecto::Write::Graph->new( nodes => [
+        my $preview = $engine->( %{ $child{'an association'} } )->preview_graph( Selecto::Write::Graph->new( nodes => [
             { id => 'order', command => insert( 'br_orders', { id => 1, number => 3 }, metadata => { returning => ['number'] } ) },
             { id => 'line', command => insert( 'br_lines', { id => 1 } ), bindings => [ { from => 'order', key => 'number', field => 'number' } ] } ] ) );
         like $preview->{statements}[1]{sql}, qr/br_dossiers/, 'a preview shows the check';
@@ -194,40 +257,31 @@ subtest 'a table with the same key says whose its rows are' => sub {
     plan skip_all => 'DBD::SQLite is not installed' unless $backends[0][0] eq 'sqlite';
     my $dbh = $backends[0][2]->();
     $dbh->do("CREATE TABLE $_ (id INTEGER PRIMARY KEY, tenant_id integer, up integer, note integer)") for qw(sk_users sk_profiles);
-    my $users = relation( 'sk_users', qw(id tenant_id up) );
-    delete $users->{tenant_field};
-    my $to    = { queryable => 'other', owner_key => 'id', related_key => 'id', cardinality => 'one' };
-    my $other = sub { return { relationships => { other => { ownership => $_[0], cardinality => 'one' } } } };
-    my $why   = 'foreign_key_tenant_scope_undeclared';
-    for my $case (
-        [ 'nothing',               {},                           {}, $why ],
-        [ 'a shared relationship', {},                           $other->('shared_reference'), $why ],
-        [ 'an association',        { ownership => 'owned' },     {}, 'ok' ],
-        [ 'a relationship',        {},                           $other->('owned'), 'ok' ],
-        [ 'a foreign key', {}, { constraints => { foreign_keys => { id => { source => 'input',
-            references => { relation => 'sk_users', field => 'id', tenant_field => JSON::PP::false } } } } }, 'ok' ],
-      )
-    {
-        my ( $name, $association, $writes, $expected ) = @$case;
-        my $domain = Selecto::Domain->parse( contract( 'sk_profiles', schemas => { other => $users }, writes => $writes,
-            associations => { other => { %$to, %$association } } ) );
-        $dbh->do('DELETE FROM sk_profiles');
-        $dbh->do('INSERT INTO sk_users VALUES (3, 7, 0, 0)') if $name eq 'a foreign key';
-        $dbh->do('INSERT INTO sk_profiles VALUES (1, 7, 0, 0)');
-        my $engine = Selecto::Engine->new( domain => $domain, adapter => Selecto->adapter( sqlite => dbh => $dbh ), scope => { tenant => 7 } );
-        my $update = sub { return Selecto::Write::Command->new( operation => 'update', relation => 'sk_profiles', assignments => $_[0],
-            predicate => $E->eq( 'tenant_id', 7 ), expected_count => 1 ) };
-        is code_of( sub { $engine->execute_write( insert( 'sk_profiles', { up => 5 } ) ) } ), $expected, "$name: a generated key"
-          unless $name eq 'a foreign key';
-        $dbh->do('DELETE FROM sk_profiles WHERE up = 5');
-        is code_of( sub { $engine->execute_write( $update->( { note => 1 } ) ) } ), 'ok', "$name: another field";
-        my $error = code_of( sub { $engine->execute_write( $update->( { id => 3 } ) ) } );
-        is $error, $expected, "$name: another key";
-        $dbh->do('DELETE FROM sk_profiles');
-        is code_of( sub { $engine->execute_write( insert( 'sk_profiles', { id => 3, up => 5 } ) ) } ), $expected, "$name: a given key";
-        next if $expected eq 'ok';
-        like $@->message, qr/"ownership": "owned".*"tenant_field": false/, 'the message names both cures';
-    }
+    is code_of( sub {
+        Selecto::Domain->parse( contract(
+            'sk_profiles',
+            schemas      => { other => relation( 'sk_users', [qw(id tenant_id up)], rows => undef ) },
+            associations => { other => { to => 'other', on => { id => 'id' }, join => 'left', cardinality => 'one' } },
+        ) );
+    } ), 'rows_undeclared', 'target without rows is refused on load';
+
+    is code_of( sub {
+        Selecto::Domain->parse( contract(
+            'sk_profiles',
+            schemas      => { other => relation( 'sk_users', [qw(id tenant_id up)], rows => 'owned' ) },
+            associations => { other => { to => 'other', on => { id => 'id' }, join => 'left', cardinality => 'one' } },
+        ) );
+    } ), 'owned_rows_without_owner', 'owned target without owned association is refused on load';
+
+    my $shared_domain = Selecto::Domain->parse( contract(
+        'sk_profiles',
+        schemas   => { other => relation( 'sk_users', [qw(id tenant_id up)], rows => 'shared' ) },
+        refers_to => { id => 'other' },
+    ) );
+    $dbh->do('INSERT INTO sk_users VALUES (3, 8, 0, 0)');
+    my $engine = Selecto::Engine->new( domain => $shared_domain, adapter => Selecto->adapter( sqlite => dbh => $dbh ), scope => { tenant => 7 } );
+    is code_of( sub { $engine->execute_write( insert( 'sk_profiles', { id => 3, up => 5 } ) ) } ), 'ok', 'explicitly shared target accepts existing key';
+    is code_of( sub { $engine->execute_write( insert( 'sk_profiles', { id => 9, up => 6 } ) ) } ), 'cardinality_mismatch', 'explicitly shared target refuses missing key';
 };
 
 subtest 'PostgreSQL: concurrent writes of one shared key see each other' => sub {

@@ -8,8 +8,9 @@ use Selecto;
 
 sub people_domain {
     return Selecto::Domain->new(
-        name => 'People',
-        table => 'people',
+        name   => 'People',
+        table  => 'people',
+        rows   => 'shared',
         fields => { id => 'integer', name => 'string', active => 'boolean', score => 'decimal' },
     );
 }
@@ -27,28 +28,37 @@ sub people_domain {
 sub writable_domain {
     my (%args) = @_;
     my $fields = $args{fields};
-    my @names = sort keys %$fields;
-    my $true = JSON::PP::true;
+    my @names  = sort keys %$fields;
+    my $true   = JSON::PP::true;
+    my $pk     = $args{primary_key} // 'id';
+    my $tf     = $args{tenant_field};
+    my $rows   = defined($tf) ? { tenant => $tf } : 'shared';
+    my %cols;
+    for my $n (@names) {
+        my %c = ( type => $fields->{$n} );
+        if ( !defined($tf) || $n ne $tf ) {
+            $c{write} = $n eq $pk ? ['insert'] : [ 'insert', 'update' ];
+        }
+        $cols{$n} = \%c;
+    }
+    my %writes = (
+        insert => {},
+        update => { ( $args{bulk} ? ( bulk => $true ) : () ) },
+        delete => { ( $args{bulk} ? ( bulk => $true ) : () ) },
+        upsert => {
+            conflict_targets => $args{conflict_targets} // [ [$pk] ],
+        },
+    );
     my $domain = Selecto::Domain->parse({
-        schema_version => 1,
+        schema_version => 3,
         name => $args{name},
         source => {
             source_table => $args{table},
-            primary_key => $args{primary_key} // 'id',
-            fields => \@names,
-            columns => {map { ($_ => {type => $fields->{$_}}) } @names},
-            associations => {},
-            (defined($args{tenant_field}) ? (tenant_field => $args{tenant_field}) : ()),
+            primary_key => $pk,
+            rows => $rows,
+            columns => \%cols,
         },
-        schemas => {},
-        joins => {},
-        writes => {
-            operations => {map { ($_ => {enabled => $true,
-                ($args{bulk} && /\A(?:update|delete)\z/ ? (bulk => $true) : ()),
-                ($_ eq 'upsert' ? (conflict_targets => $args{conflict_targets} // [[$args{primary_key} // 'id']]) : ())}) }
-                qw(insert update upsert delete)},
-            fields => {map { ($_ => {insertable => $true, updatable => $true}) } @names},
-        },
+        writes => \%writes,
     }, strict => 1);
     return defined($args{required_predicate})
         ? $domain->with_required_predicate($args{required_predicate})
@@ -57,19 +67,21 @@ sub writable_domain {
 
 sub orders_domain {
     return Selecto::Domain->new(
-        name => 'Orders',
-        table => 'orders',
-        fields => { id => 'integer', person_id => 'integer', total => 'decimal' },
-        associations => {
-            person => {
-                table => 'people',
-                fields => { id => 'integer', name => 'string' },
-                owner_key => 'person_id',
-                related_key => 'id',
-                join_type => 'left',
-            },
+    name => 'Orders',
+    table => 'orders',
+    rows => 'shared',
+    fields => { id => 'integer', person_id => 'integer', total => 'decimal' },
+    associations => {
+        person => {
+            table => 'people',
+            rows => 'shared',
+            fields => { id => 'integer', name => 'string' },
+            owner_key => 'person_id',
+            related_key => 'id',
+            join_type => 'left',
         },
-    );
+    },
+);
 }
 
 package TestSelecto::DBH;

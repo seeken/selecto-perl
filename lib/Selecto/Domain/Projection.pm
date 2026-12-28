@@ -28,9 +28,9 @@ my @UI =
 my @API =
   qw(writes rules actions events capabilities source_relationships choice_sources co_domains detail_actions editors);
 my %OBJECT = map { $_ => 1 }
-  qw(source schemas joins domain_data columns custom_columns json_schemas subfilters window_functions pagination retarget filters functions query_members query_library published_views writes rules actions events capabilities source_relationships choice_sources co_domains detail_actions editors components path_aliases);
+  qw(source schemas joins domain_data columns custom_columns json_schemas subfilters window_functions pagination retarget filters functions query_members query_library published_views writes rules actions events capabilities source_relationships choice_sources co_domains detail_actions editors components path_aliases ratio_measures annotations);
 my %LIST = map { $_ => 1 }
-  qw(extensions default_selected required_selected required_filters required_order_by required_group_by redact_fields);
+  qw(default_selected required_selected required_filters required_order_by required_group_by redact_fields hidden_paths);
 my %NUMERIC  = map { $_ => 1 } qw(integer float decimal);
 my %TEMPORAL = map { $_ => 1 }
   qw(date time datetime naive_datetime naive_datetime_usec utc_datetime utc_datetime_usec);
@@ -345,6 +345,33 @@ sub project {
     if ( $projection eq 'query_contract' ) {
         return Selecto::Domain::QueryContract->copy_declaration(
             _query_contract($contract) );
+    }
+    if ( ( $contract->{schema_version} // 0 ) == 3 ) {
+        my $result = {
+            schema_version => 3,
+            name           => $contract->{name},
+            source         => $contract->{source},
+        };
+        _take( $result, $contract, qw(label description domain_version tenants schemas extensions annotations) );
+        if ( $projection eq 'query' ) {
+            _take( $result, $contract,
+                qw(required_filters path_aliases functions query_library ratio_measures retarget published_views co_domains) );
+        }
+        elsif ( $projection eq 'write' ) {
+            _take( $result, $contract, qw(required_filters writes rules actions capabilities co_domains) );
+            $result->{rules} //= ( ref( $contract->{source} ) eq 'HASH' && ref( $contract->{source}{rules} ) eq 'HASH' )
+              ? $contract->{source}{rules}
+              : {};
+        }
+        elsif ( $projection eq 'ui' ) {
+            _take( $result, $contract,
+                qw(required_filters hidden_paths path_aliases query_library ratio_measures retarget published_views writes rules actions co_domains) );
+        }
+        else {
+            _take( $result, $contract,
+                qw(required_filters hidden_paths path_aliases functions query_library ratio_measures retarget published_views writes rules actions co_domains) );
+        }
+        return Selecto::Domain::QueryContract->copy_declaration($result);
     }
     my $result = {
         schema_version => $contract->{schema_version} // 1,

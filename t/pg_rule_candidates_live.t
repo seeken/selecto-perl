@@ -17,12 +17,43 @@ my ($dsn,$user,$password)=Selecto::Certification::_connection_parts($ENV{SELECTO
 my $db=DBI->connect($dsn,$user,$password,{RaiseError=>1,PrintError=>0});
 my $table='selecto_pg_rule_scalar_'.$$;
 $db->do("CREATE TABLE $table(id BIGINT PRIMARY KEY,amount NUMERIC(5,2),active BOOLEAN,label TEXT)");
-my $domain=Selecto::Domain->parse({name=>'Protected scalar rules',source=>{source_table=>$table,primary_key=>'id',
-    fields=>[qw(id amount active label)],columns=>{id=>{type=>'integer'},amount=>{type=>'decimal'},active=>{type=>'boolean'},label=>{type=>'string'}},associations=>{}},schemas=>{},
-    writes=>{operations=>{map {$_=>{enabled=>JSON::PP::true}} qw(insert update)},fields=>{
-        id=>{insertable=>JSON::PP::true},amount=>{insertable=>JSON::PP::true,updatable=>JSON::PP::true,rules=>[{gt=>0},{lte=>'1.24'}]},
-        active=>{insertable=>JSON::PP::true,rules=>[{type=>'boolean'}]},
-        label=>{insertable=>JSON::PP::true,normalize=>['trim','uppercase'],rules=>[{pattern=>'[A-Z]+'}]}}}});
+my $domain=Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Protected_scalar_rules',
+    label => 'Protected scalar rules',
+    source => {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id amount active label)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            amount => {
+                type => 'decimal',
+                write => ['insert', 'update'],
+                rules => [{gt => 0}, {lte => '1.24'}],
+            },
+            active => {
+                type => 'boolean',
+                write => ['insert'],
+                rules => [{type => 'boolean'}],
+            },
+            label => {
+                type => 'string',
+                write => ['insert'],
+                normalize => ['trim', 'uppercase'],
+                rules => [{pattern => '[A-Z]+'}],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+        update => {},
+    },
+});
 my $engine=Selecto::Engine->new(domain=>$domain,adapter=>Selecto::PostgreSQL->new(dbh=>$db));
 sub command { Selecto::Write::Command->new(operation=>'insert',relation=>$table,assignments=>{id=>$_[0],amount=>$_[1],active=>JSON::PP::true,label=>' ab '}) }
 sub code { my ($work)=@_;return 'ok' if eval {$work->();1};die $@ unless ref($@) && $@->can('code');$@->code }

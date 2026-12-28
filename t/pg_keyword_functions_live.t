@@ -22,8 +22,19 @@ END { eval { $admin->do($_) for @clean } }
 $admin->do($_) for @clean, 'CREATE TABLE r60_kw (id INT PRIMARY KEY, org TEXT NOT NULL, v VARCHAR(20))',
     q{INSERT INTO r60_kw VALUES (1, 't1', 'abc')};
 my @f = qw(id org v);
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'R60', source => {source_table => 'r60_kw', primary_key => 'id', tenant_field => 'org',
-    fields => \@f, columns => {map { ($_ => {type => $_ eq 'id' ? 'integer' : 'string'}) } @f}, associations => {}}, schemas => {}, joins => {}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'R60',
+    source => {
+        source_table => 'r60_kw',
+        primary_key => 'id',
+        rows => { tenant => 'org' },
+        field_order => \@f,
+        columns => {
+            map { ($_ => {type => $_ eq 'id' ? 'integer' : 'string'}) } @f,
+        },
+    },
+});
 my $e = Selecto::Engine->new(domain => $domain, adapter => Selecto::PostgreSQL->new(dbh => TestPostgreSQL->connect))->with_scope(tenant => 't1');
 for my $spec ({kind => 'text_prefix', prefix_length => 2}, {kind => 'text_prefix', prefix_length => 2, exclude_articles => 1}) {
     my $rows = $e->all($e->query->select($x->bucket('v', $spec)->as('b')))->{rows};

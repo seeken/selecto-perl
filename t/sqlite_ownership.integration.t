@@ -12,15 +12,50 @@ BEGIN { eval {require DBI; require DBD::SQLite; 1} or plan skip_all => 'DBD::SQL
 
 sub domain {
     my ($collection) = @_;
-    my $child = {name => 'Children', source => {source_table => 'children', primary_key => 'id', fields => [qw(id owner reference)],
-        columns => {id => {type => 'integer'}, owner => {type => 'string'}, reference => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1}, delete => {enabled => 1}}, fields => {reference => {updatable => 1}}}};
-    my $raw = {name => 'Parents', source => {source_table => 'parents', primary_key => 'id', fields => [qw(id reference)],
-        columns => {id => {type => 'string'}, reference => {type => 'string'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1}}, fields => {reference => {updatable => 1}}, relationships => {children => {
-            writable => 1, ownership => 'owned', parent_key => 'id', child_key => 'owner', allowed_ops => [qw(update delete)],
-            domain => $child, strategy => 'sync', delete_missing => 1, identity_fields => ['id']}}}};
-    $raw->{rules} = {schema => 'selecto.data_rules.v1', definitions => {count => {version => 1, test => {op => 'collection.count', exact => 1}}}, normalizers => {},
+    my $raw = {
+        schema_version => 3,
+        name => 'Parents',
+        source => {
+            source_table => 'parents',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id reference)],
+            columns => {
+                id => {
+                    type => 'string',
+                },
+                reference => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+            associations => {
+                children => {
+                    to => {
+                        source_table => 'children',
+                        rows => 'shared',
+                        primary_key => 'id',
+                        field_order => [qw(id owner reference)],
+                        columns => {
+                            id => { type => 'integer' },
+                            owner => { type => 'string' },
+                            reference => { type => 'string', write => ['update'] },
+                        },
+                    },
+                    on => { id => 'owner' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => [qw(update delete)],
+                    left_out => 'delete',
+                },
+            },
+        },
+        writes => {
+            update => {},
+        },
+    };
+    $raw->{source}{rules} = {schema => 'selecto.data_rules.v1', definitions => {count => {version => 1, test => {op => 'collection.count', exact => 1}}}, normalizers => {},
         bindings => {count => {subject => {scope => 'candidate', path => ['children']}, rule => {id => 'count', version => 1}}}} if $collection;
     return Selecto::Domain->parse($raw);
 }
@@ -83,15 +118,17 @@ subtest 'declared owner keys remain stable even when ordinary field grants allow
     $db->do('CREATE TABLE children(id INTEGER PRIMARY KEY,owner TEXT REFERENCES parents(id),reference TEXT)');
     $db->do("INSERT INTO parents VALUES('a','prior')");
     $db->do("INSERT INTO children VALUES(1,'a','prior')");
-    my $raw = domain(0)->contract;
-    $raw->{writes}{fields}{id} = {updatable => 1};
-    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => Selecto::SQLite->new(dbh => $db));
+    my $raw = domain(0)->as_document;
+    $raw->{source}{columns}{id}{write} = ['update'];
+    eval { Selecto::Domain->parse($raw) };
+    is ref($@) && $@->can('code') ? $@->code : "$@", 'invalid_domain', 'Domain v3 statically rejects making an owned parent primary key updatable';
+    my $engine = Selecto::Engine->new(domain => domain(0), adapter => Selecto::SQLite->new(dbh => $db));
     my $mutations = 0;
     $db->sqlite_trace(sub {$mutations++ if $_[0] =~ /\A\s*(?:UPDATE|DELETE\s+FROM)\s+["`\[]?(?:parents|children)\b/i});
     eval {$engine->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => Selecto::Write::Command->new(
         operation => 'update', relation => 'parents', assignments => {id => 'b'}, predicate => Selecto::Expression->eq('id', 'a'))}],
         owned_sets => [{parent => 'root', relationship => 'children', nodes => [], delete_missing => 1}]))};
-    is ref($@) && $@->can('code') ? $@->code : "$@", 'ownership_storage_not_evaluable', 'owned cleanup cannot switch to a newly assigned parent key';
+    is ref($@) && $@->can('code') ? $@->code : "$@", 'write_field_not_writable', 'owned cleanup refuses updating the parent key';
     is $mutations, 0, 'stable-owner refusal precedes root DML';
     is $db->selectrow_array('SELECT owner FROM children'), 'a', 'actual original member retained';
     $db->disconnect;

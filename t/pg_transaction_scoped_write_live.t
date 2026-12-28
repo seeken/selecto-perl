@@ -48,12 +48,24 @@ my $outcome = sub {
 my $rows = sub { my ($dbh, $sql) = @_; join ' ', map { join ':', map { $_ // 'NULL' } @$_ } @{$dbh->selectall_arrayref($sql)} };
 my $writable = sub {
     my ($table, $key, %columns) = @_;
-    return Selecto::Domain->parse({schema_version => 1, name => 'R3',
-        source => {source_table => $table, primary_key => $key, fields => [sort keys %columns],
-            columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => 1}, update => {enabled => 1}},
-            fields => {map { ($_ => {insertable => 1, ($_ eq 'note' ? (updatable => 1) : ())}) } keys %columns}}});
+    my %pk = map { $_ => 1 } (ref($key) eq 'ARRAY' ? @$key : ($key));
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'R3',
+        source => {
+            source_table => $table,
+            rows => 'shared',
+            primary_key => $key,
+            field_order => [sort keys %columns],
+            columns => {
+                map { ($_ => {type => $columns{$_}, write => $pk{$_} ? ['insert'] : ['insert', 'update']}) } keys %columns,
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+        },
+    });
 };
 
 # citext in its own schema, off the search path, unless it is installed
@@ -111,11 +123,32 @@ subtest 'R13: guarded inserts keep ordinary row triggers' => sub {
         q{CREATE FUNCTION r3t_aud() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO r3t_audit (row_id) VALUES (NEW.id); RETURN NULL; END $$},
         'CREATE TRIGGER r3t_upd BEFORE INSERT OR UPDATE ON r3t FOR EACH ROW EXECUTE FUNCTION r3t_upd()',
         'CREATE TRIGGER r3t_aud AFTER INSERT OR UPDATE ON r3t FOR EACH ROW EXECUTE FUNCTION r3t_aud()';
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'T',
-        source => {source_table => 'r3t', primary_key => 'id', tenant_field => 'org_key', fields => [qw(id org_key note)],
-            columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {insert => {enabled => 1}}, fields => {id => {insertable => 1}, org_key => {insertable => 1}, note => {insertable => 1}}}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'T',
+        source => {
+            source_table => 'r3t',
+            primary_key => 'id',
+            rows => { tenant => 'org_key' },
+            field_order => [qw(id org_key note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                org_key => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+        },
+    });
     for my $mode (qw(own host)) {
         my $dbh = $connect->();
         my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (temporary_relations => 1,dbh => $dbh)))
@@ -179,10 +212,27 @@ subtest 'R33: a CTE named like a real relation never hides it' => sub {
     my $adapter = Selecto->adapter(postgresql => (temporary_relations => 1,dbh => $dbh));
     my $parse = sub {
         my ($table) = @_;
-        Selecto::Domain->parse({schema_version => 1, name => "D$table",
-            source => {source_table => $table, primary_key => 'id', tenant_field => 'org_key', fields => [qw(id org_key note)],
-                columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-            schemas => {}, joins => {}});
+        Selecto::Domain->parse({
+            schema_version => 3,
+            name => "D$table",
+            source => {
+                source_table => $table,
+                primary_key => 'id',
+                rows => { tenant => 'org_key' },
+                field_order => [qw(id org_key note)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    org_key => {
+                        type => 'string',
+                    },
+                    note => {
+                        type => 'string',
+                    },
+                },
+            },
+        });
     };
     my $engine = Selecto::Engine->new(domain => $parse->('r3c'), adapter => $adapter)->with_scope(tenant => 't1');
     my $query = eval { $engine->query->with_cte('r3c', $parse->('r3c_other'), Selecto::Query->new->select('id', 'org_key', 'note'),

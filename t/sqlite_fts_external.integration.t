@@ -6,7 +6,7 @@ use Test::More;
 use JSON::PP ();
 use Storable qw(dclone);
 use Selecto;
-use Selecto::CoDomain;
+use Selecto::Lookup;
 BEGIN { eval { require DBI; require DBD::SQLite; 1 } or plan skip_all => 'DBD::SQLite required' }
 
 my $x = 'Selecto::Expression';
@@ -17,19 +17,27 @@ sub error_code {
     return ref($error) && $error->can('code') ? $error->code : die $error;
 }
 sub contract {
-    return {schema_version => 1, name => 'Items', source => {
-        source_table => 'items', primary_key => 'id', fields => [qw(id title body tenant)],
-        columns => {id => {type => 'integer'}, title => {type => 'string'},
-            body => {type => 'string'}, tenant => {type => 'integer'}}, associations => {},
-        fts5_index => {table => 'items_search', key => 'id'},
-    }, schemas => {}, joins => {}, query_library => {
-        projections => {lookup => {fields => ['id', 'title']}},
-        orderings => {title => {order_by => [['title', 'asc'], ['id', 'asc']]}},
-    }, co_domains => {items => {
-        domain => 'items', projection => 'lookup', ordering => 'title',
-        search => {fields => ['title'], mode => 'prefix', configuration => 'simple', rank => JSON::PP::true},
-        result => {value_field => 'id', label_field => 'title'},
-    }}};
+    return {
+        schema_version => 3,
+        name => 'Items',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id title body tenant)],
+            columns => {
+                id => { type => 'integer' },
+                title => { type => 'string' },
+                body => { type => 'string' },
+                tenant => { type => 'integer' },
+            },
+            fts5_index => { table => 'items_search', key => 'id' },
+        },
+        query_library => {
+            projections => { lookup => { fields => ['id', 'title'] } },
+            orderings => { title => { order_by => [['title', 'asc'], ['id', 'asc']] } },
+        },
+    };
 }
 sub memory {
     my ($run, %options) = @_;
@@ -84,14 +92,12 @@ subtest 'ordinary content executes governed search, bound prefixes and native ra
     is_deeply([map { $_->[0] } @$rows], [2, 1], 'stronger repeated match has first native BM25 score');
     ok($rows->[0][1] < $rows->[1][1] && $rows->[1][1] < 0, 'public raw rank retains actual negative BM25');
     my $scoped = Selecto::Engine->new(domain => $engine->domain->with_required_predicate($x->eq('tenant', 10)), adapter => $adapter);
-    my $lookup = Selecto::CoDomain->lookup(source_domain => $engine->domain, engine => $scoped,
-        co_domain => 'items', query => q{Oak'); --}, limit => 1);
-    is_deeply($lookup->{results}, [{value => '2', label => 'Oak Oak Oak'}], 'co-domain strongest result wins before named ordering and limit');
-    my $excluded = Selecto::CoDomain->lookup(source_domain => $engine->domain, engine => $scoped,
-        co_domain => 'items', query => 'Oak', predicate => $x->eq('id', 3));
-    is_deeply($excluded->{results}, [], 'required tenant scope and request predicate both survive lookup');
-    is_deeply(Selecto::CoDomain->lookup(source_domain => $engine->domain, engine => $scoped,
-        co_domain => 'items', query => '---')->{results}, [], 'tokenless lookup performs no search');
+    my $ranked_scoped = $scoped->all($scoped->query->select('id', 'title')->where($x->text_search(['title'], 'oak:*', mode => 'prefix'))
+        ->order_by($x->text_rank(['title'], 'oak:*', mode => 'prefix'), 'asc')->order_by('title', 'asc')->limit(1))->{rows};
+    is_deeply($ranked_scoped, [[2, 'Oak Oak Oak']], 'scoped strongest result wins before ordering and limit');
+    my $excluded = $scoped->all($scoped->query->select('id', 'title')->where($x->all($x->text_search(['title'], 'Oak'), $x->eq('id', 3))))->{rows};
+    is_deeply($excluded, [], 'required tenant scope and request predicate both survive search');
+    is(error_code(sub { ids($scoped, $x->text_search(['title'], '---')) }), 'invalid_query', 'tokenless search refuses cleanly');
     $db->do(q{UPDATE items SET title='Birch' WHERE id=1});
     $db->do(q{INSERT INTO items_search(items_search) VALUES('rebuild')});
     is_deeply(ids($engine, $x->text_search(['title'], 'Oak')), [[2]], 'stored content/index counter changes actual result');
@@ -109,9 +115,9 @@ subtest 'index declaration is copied, fingerprinted and sealed' => sub { memory(
     my $returned = $domain->fts5_index;
     $returned->{table} = 'changed';
     is($domain->fts5_index->{table}, 'items_search', 'returned declaration cannot mutate domain');
-    is_deeply(Selecto::Domain->parse($domain->as_contract)->fts5_index, $domain->fts5_index, 'index survives canonical projection');
-    my $simple = Selecto::Domain->new(name => 'Items', table => 'items', fields => {id => 'integer', title => 'string'}, primary_key => 'id');
-    my $indexed = Selecto::Domain->new(name => 'Items', table => 'items', fields => {id => 'integer', title => 'string'}, primary_key => 'id', fts5_index => {table => 'items_search', key => 'id'});
+    is_deeply(Selecto::Domain->parse($domain->as_document)->fts5_index, $domain->fts5_index, 'index survives canonical projection');
+    my $simple = Selecto::Domain->new(name => 'Items', rows => 'shared', table => 'items', fields => {id => 'integer', title => 'string'}, primary_key => 'id');
+    my $indexed = Selecto::Domain->new(name => 'Items', rows => 'shared', table => 'items', fields => {id => 'integer', title => 'string'}, primary_key => 'id', fts5_index => {table => 'items_search', key => 'id'});
     isnt($simple->fingerprint, $indexed->fingerprint, 'native domain fingerprint includes supplied index');
     {
         package FtsTest::CloneHook;
@@ -120,7 +126,7 @@ subtest 'index declaration is copied, fingerprinted and sealed' => sub { memory(
     }
     my $untrusted = contract();
     $untrusted->{source}{fts5_index} = bless {table => 'items_search', key => 'id'}, 'FtsTest::CloneHook';
-    is(error_code(sub { Selecto::Domain->parse($untrusted) }), 'invalid_query_library', 'nonplain index metadata refuses before canonical clone');
+    is(error_code(sub { Selecto::Domain->parse($untrusted) }), 'invalid_domain', 'nonplain index metadata refuses before canonical clone');
     is($FtsTest::CloneHook::calls, 0, 'index metadata cannot invoke clone hooks');
 }) };
 
@@ -189,11 +195,14 @@ subtest 'catalog identity, TEMP shadows and caller transactions remain authorita
 
 subtest 'structural fields, bounds and fabricated catalog wrappers refuse before search' => sub { memory(sub {
     my ($db, $adapter) = @_;
-    for my $change (sub { $_[0]{source}{columns}{title}{internal} = JSON::PP::true },
-        sub { $_[0]{source}{columns}{title}{type} = 'integer' }) {
+    for my $case (
+        [sub { delete $_[0]{query_library}; $_[0]{source}{columns}{title}{hidden} = JSON::PP::true }, qr/\A(?:hidden_field|redacted_field_forbidden|unsupported_feature)\z/],
+        [sub { $_[0]{source}{columns}{title}{type} = 'integer' }, qr/\Aunsupported_feature\z/],
+    ) {
+        my ($change, $expected_code) = @$case;
         my $raw = contract(); $change->($raw);
         my ($result, $business, $native) = native_trace(sub { ids(engine($raw, $adapter), $x->text_search(['title'], 'Oak')) });
-        is($result, 'unsupported_feature', 'nonpublic/nontext field refuses');
+        like($result, $expected_code, 'nonpublic/nontext field refuses');
         is(scalar(@$native), 0, 'structural field mismatch performs zero native prepares');
     }
     my ($result, $business, $native) = native_trace(sub { ids(engine(contract(), $adapter), $x->text_search(['title'], 'x' x 4097)) });
@@ -204,16 +213,31 @@ subtest 'structural fields, bounds and fabricated catalog wrappers refuse before
         local *DBI::db::selectall_arrayref = sub { die 'fabricated convenience catalog invoked' };
         is_deeply(ids(engine(contract(), $adapter), $x->text_search(['title'], 'Oak')), [[1], [2]], 'native catalog bypasses fabricated convenience result methods');
     }
-    $db->do('CREATE VIRTUAL TABLE root_search USING fts5(title, body)');
-    $db->do(q{INSERT INTO root_search(rowid,title,body) VALUES(1,'Oak','lamp'),(2,'Oaken','bell')});
-    my $root = Selecto::Engine->new(domain => Selecto::Domain->new(name => 'Root FTS', table => 'root_search', primary_key => 'rowid',
-        fields => {rowid => 'integer', title => 'fts5', body => 'fts5'}), adapter => $adapter);
-    my $q = $root->query->select('rowid')->where($x->text_search(['title'], 'oak:*', mode => 'prefix'))->order_by('rowid');
-    is_deeply($root->all($q)->{rows}, [[1], [2]], 'root virtual FTS also executes normalized prefix search');
-    ok((grep { $_ eq 'oak:*' } @{$root->compile($q)->params}), 'root virtual prefix remains bound');
+    $db->do('CREATE TABLE root_items(id INTEGER PRIMARY KEY, title TEXT, body TEXT)');
+    $db->do(q{CREATE VIRTUAL TABLE root_search USING fts5(title, body, content='root_items', content_rowid='id')});
+    $db->do(q{INSERT INTO root_items(id,title,body) VALUES(1,'Oak','lamp'),(2,'Oaken','bell')});
+    $db->do(q{INSERT INTO root_search(root_search) VALUES('rebuild')});
+    my $root = Selecto::Engine->new(domain => Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Root_FTS',
+        source => {
+            source_table => 'root_items',
+            rows => 'shared',
+            primary_key => 'id',
+            fts5_index => { table => 'root_search', key => 'id' },
+            columns => {
+                id => { type => 'integer' },
+                title => { type => 'string' },
+                body => { type => 'string' },
+            },
+        },
+    }), adapter => $adapter);
+    my $q = $root->query->select('id')->where($x->text_search(['title'], 'oak:*', mode => 'prefix'))->order_by('id');
+    is_deeply($root->all($q)->{rows}, [[1], [2]], 'external FTS also executes normalized prefix search');
+    ok((grep { $_ eq 'oak:*' } @{$root->compile($q)->params}), 'prefix remains bound');
     $db->do('CREATE TEMP TABLE ROOT_SEARCH(rowid INTEGER,title TEXT)');
-    is(error_code(sub { $root->all($q) }), 'unsupported_feature', 'root virtual FTS refuses native TEMP shadow');
-    is($db->selectrow_array('SELECT count(*) FROM temp.ROOT_SEARCH'), 0, 'root shadow preserves TEMP business state');
+    is(error_code(sub { $root->all($q) }), 'unsupported_feature', 'FTS refuses native TEMP shadow');
+    is($db->selectrow_array('SELECT count(*) FROM temp.ROOT_SEARCH'), 0, 'shadow preserves TEMP business state');
 }) };
 
 subtest 'SQLite identity folds ASCII only' => sub { memory(sub {

@@ -19,13 +19,13 @@ sub attempt {
 }
 sub engine {
     my ($db, $predicate, $direct) = @_;
-    my $domain = TestSelecto::writable_domain(name => 'Boolean inserts', table => 'bool_items',
+    my $domain = TestSelecto::writable_domain(name => 'Boolean_inserts', table => 'bool_items',
         fields => {id => 'integer', active => 'boolean'});
     if ($direct) {
         $domain = $domain->with_required_predicate(Selecto::Expression->eq('active', $predicate->[2]));
         return Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => dbh => $db));
     }
-    my $raw = $domain->as_contract;
+    my $raw = $domain->as_document;
     $raw->{required_filters} = [$predicate];
     return Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => Selecto->adapter(sqlite => dbh => $db));
 }

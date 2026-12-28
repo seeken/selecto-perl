@@ -31,13 +31,33 @@ plan skip_all => 'no MySQL or MariaDB test database' unless @backends;
 
 sub domain {
     my ($table, $write, @extra) = @_;
-    return Selecto::Domain->parse({schema_version => 1, name => 'SessionState',
-        source => {source_table => $table, primary_key => 'id', fields => [qw(id org_key ts note), @extra],
-            columns => {id => {type => 'integer'}, org_key => {type => 'string'}, ts => {type => 'naive_datetime'},
-                note => {type => 'string'}, map { ($_ => {type => 'integer'}) } @extra}, associations => {}},
-        schemas => {}, joins => {},
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'SessionState',
+        source => {
+            source_table => $table,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id org_key ts note), @extra],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org_key => {
+                    type => 'string',
+                },
+                ts => {
+                    type => 'naive_datetime',
+                },
+                note => {
+                    type => 'string',
+                },
+                map { ($_ => {type => 'integer'}) } @extra,
+            },
+        },
         ($write ? (writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-            fields => {note => {updatable => 1}}}) : ())});
+            fields => {note => {updatable => 1}}}) : ()),
+    });
 }
 sub outcome {
     my ($code) = @_;

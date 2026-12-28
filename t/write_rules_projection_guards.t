@@ -53,11 +53,29 @@ $dbh->do('CREATE TABLE g_rows (id INTEGER PRIMARY KEY, n INTEGER)');
 my $T = JSON::PP::true;
 my $engine = Selecto::Engine->new(
     adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),
-    domain  => Selecto::Domain->parse( { schema_version => 1, domain_version => '1.0.0', name => 'Rows',
-        source => { source_table => 'g_rows', primary_key => 'id', fields => [qw(id n)],
-            columns => { id => { type => 'integer' }, n => { type => 'integer' } }, associations => {} },
-        schemas => {}, joins => {},
-        writes => { operations => { insert => { enabled => $T } }, fields => { n => { insertable => $T } } } } ),
+    domain  => Selecto::Domain->parse( {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name => 'Rows',
+        source => {
+            source_table => 'g_rows',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id n)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                n => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+        },
+    } ),
 );
 my $row = Selecto::Write::Command->new( operation => 'insert', relation => 'g_rows', assignments => { n => 1 } );
 for my $types ( undef, [] ) {

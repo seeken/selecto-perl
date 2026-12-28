@@ -23,7 +23,9 @@ package VersionedDBH {
 
 my $x = 'Selecto::Expression';
 my $domain = Selecto::Domain->new(
-    name => 'Orders', table => 'orders',
+    name => 'Orders',
+    rows => 'shared',
+    table => 'orders',
     fields => {id => 'integer', person_id => 'integer', state => 'string', total => 'decimal', score => 'integer'},
 );
 
@@ -107,8 +109,12 @@ for my $case (['mysql', '8.4.11'], ['mariadb', '11.4.13-MariaDB-ubu2404']) {
 
     # A format zone PostgreSQL would read differently (the host's 'local'
     # zone, offsets) is refused before execution.
-    my $dated = Selecto::Domain->new(name => 'Events', table => 'events',
-        fields => {id => 'integer', at => 'utc_datetime'});
+    my $dated = Selecto::Domain->new(
+    name => 'Events',
+    rows => 'shared',
+    table => 'events',
+    fields => {id => 'integer', at => 'utc_datetime'},
+);
     my $events = Selecto::Engine->new(domain => $dated, adapter => Selecto->adapter($name =>
         (dbh => bless({%{TestSelecto::DBH->new}, version => $version}, 'VersionedDBH'))));
     for my $zone ('local', '+0500') {
@@ -122,11 +128,35 @@ for my $case (['mysql', '8.4.11'], ['mariadb', '11.4.13-MariaDB-ubu2404']) {
     # A host-trusted required predicate's top-level eq/IN on a text column is
     # tenant or scope identity even when the domain declares no tenant_field.
     {
-        my $source = {source_table => 'accounts', primary_key => 'id', fields => [qw(id org name)],
-            columns => {id => {type => 'integer'}, org => {type => 'string'}, name => {type => 'string'}}, associations => {}};
-        my $plain = Selecto::Domain->parse({schema_version => 1, name => 'Accounts', source => $source, schemas => {}, joins => {},
-            writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-                fields => {name => {updatable => 1}}}});
+        my $source = {
+            source_table => 'accounts',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id org name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org => {
+                    type => 'string',
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+        };
+        my $plain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Accounts',
+            source => $source,
+            writes => {
+                update => {
+                    bulk => JSON::PP::true,
+                    expected_cardinality => 'many',
+                },
+            },
+        });
         my $hosted = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => bless({%{TestSelecto::DBH->new}, version => $version}, 'VersionedDBH'))),
             domain => $plain->with_required_predicate($x->all($x->eq('org', 't7'), $x->in('name', ['a', 'b']))));
         my $sql = $hosted->compile($hosted->query->select('id')->where($x->eq('name', 'c')))->sql;
@@ -159,15 +189,33 @@ for my $case (['mysql', '8.4.11'], ['mariadb', '11.4.13-MariaDB-ubu2404']) {
     for my $tenant_type ('string', 'integer') {
         my $relation = sub {
             my ($table, %columns) = @_;
-            return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-                columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {},
-                tenant_field => 'tenant_id'};
+            return {
+                source_table => $table,
+                primary_key => 'id',
+                field_order => [sort keys %columns],
+                columns => {
+                    map { ($_ => {type => $columns{$_}}) } keys %columns,
+                },
+                rows => { tenant => 'tenant_id' },
+            };
         };
         my $source = $relation->('orders', id => 'integer', tenant_id => $tenant_type, state => 'string');
-        $source->{associations} = {lines => {queryable => 'line', owner_key => 'id', related_key => 'order_id'}};
-        my $tenanted = Selecto::Domain->parse({schema_version => 1, name => 'Orders', source => $source,
-            schemas => {line => $relation->('lines', id => 'integer', order_id => 'integer', tenant_id => $tenant_type)},
-            joins => {}});
+        $source->{associations} = {
+            lines => {
+                to => 'line',
+                on => { id => 'order_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
+        };
+        my $tenanted = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Orders',
+            source => $source,
+            schemas => {
+                line => $relation->('lines', id => 'integer', order_id => 'integer', tenant_id => $tenant_type),
+            },
+        });
         my $dbh = bless({%{TestSelecto::DBH->new}, version => $version}, 'VersionedDBH');
         my $engine = Selecto::Engine->new(domain => $tenanted, adapter => Selecto->adapter($name => (dbh => $dbh)),
             scope => {tenant => 't1'});
@@ -191,8 +239,17 @@ for my $case (['mysql', '8.4.11'], ['mariadb', '11.4.13-MariaDB-ubu2404']) {
             is($write->($x->in('tenant_id', ['t1', undef])), 'unsupported_feature', "$name refuses a write tenant IN with NULL");
             is($write->($x->eq('tenant_id', undef)), 'unsupported_feature', "$name refuses a write tenant comparison with NULL");
             # A literal-first comparison in a host required predicate is exact too.
+            my $tenanted_all = Selecto::Domain->parse({
+                schema_version => 3,
+                name => 'Orders',
+                tenants => 'all',
+                source => $source,
+                schemas => {
+                    line => $relation->('lines', id => 'integer', order_id => 'integer', tenant_id => $tenant_type),
+                },
+            });
             my $reversed = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)),
-                domain => $tenanted->with_required_predicate($x->eq($x->literal('t1'), $x->field('tenant_id'))));
+                domain => $tenanted_all->with_required_predicate($x->eq($x->literal('t1'), $x->field('tenant_id'))));
             my $sql = $reversed->compile($reversed->query->select('id'))->sql;
             like($sql, qr/CAST\(CONVERT\(`s0`\.`tenant_id` USING utf8mb4\) AS BINARY\) = CAST\(\? AS BINARY\)/,
                 "$name compares a literal-first tenant predicate exactly");
@@ -203,7 +260,7 @@ for my $case (['mysql', '8.4.11'], ['mariadb', '11.4.13-MariaDB-ubu2404']) {
                 ['an IN list with NULL', $x->in('tenant_id', ['t1', undef])],
             ) {
                 my ($label, $predicate) = @$case;
-                my $plain = Selecto::Engine->new(domain => $tenanted, adapter => Selecto->adapter($name => (dbh => $dbh)));
+                my $plain = Selecto::Engine->new(domain => $tenanted_all, adapter => Selecto->adapter($name => (dbh => $dbh)));
                 my $refused = eval { $plain->compile($plain->query->select('id')->where($predicate)); 'compiled' }
                     // (ref($@) ? $@->code : "died: $@");
                 is($refused, 'unsupported_feature', "$name refuses a tenant comparison with $label");

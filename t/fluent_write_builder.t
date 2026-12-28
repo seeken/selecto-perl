@@ -12,24 +12,38 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, sqlite_unicode => 1});
 $db->do('CREATE TABLE tasks(id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, name TEXT, state TEXT, reason TEXT)');
 my $raw = {
-    name => 'Tasks', source => {source_table => 'tasks', primary_key => 'id', tenant_field => 'org_id',
-        fields => [qw(id org_id name state reason)], associations => {},
-        columns => {map { $_ => {type => ($_ eq 'id' || $_ eq 'org_id') ? 'integer' : 'string'} } qw(id org_id name state reason)}},
-    schemas => {}, joins => {},
+    schema_version => 3,
+    name => 'Tasks',
+    source => {
+        source_table => 'tasks',
+        primary_key => 'id',
+        rows => { tenant => 'org_id' },
+        field_order => [qw(id org_id name state reason)],
+        columns => {
+            id => { type => 'integer', write => ['insert'] },
+            org_id => { type => 'integer' },
+            name => { type => 'string', write => ['insert', 'update'] },
+            state => { type => 'string', write => ['insert', 'update'], transitions => { done => ['archived'] } },
+            reason => { type => 'string', write => ['insert', 'update'] },
+        },
+    },
     writes => {
-        operations => {map { $_ => {enabled => JSON::PP::true, returning => 'all', bulk => JSON::PP::true,
-            ($_ eq 'upsert' ? (conflict_targets => [['id']]) : ())} } qw(insert update delete upsert)},
-        fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true, ($_ eq 'org_id' ? (required_on => ['insert']) : ())} } qw(id org_id name state reason)},
-        scope => {tenant => {field => 'org_id', required => JSON::PP::true, satisfied_by => ['trusted_context']}},
-        transitions => {state => {done => ['archived']}},
+        map { $_ => { returning => 'all', bulk => JSON::PP::true,
+            ($_ eq 'upsert' ? (conflict_targets => [['org_id', 'id']]) : ()) } } qw(insert update delete upsert)
     },
     actions => {
-        archive => {type => 'transition', scope => 'row', capability => 'tasks.archive',
-            transition => {field => 'state', from => 'done', to => 'archived'},
+        archive => {
+            capability => 'tasks.archive',
             inputs => {reason => {type => 'string', required => JSON::PP::true}},
-            execution => {kind => 'updato', operation => 'update', set => {state => 'archived', reason => ['input', 'reason']}}},
-        bulk_archive => {type => 'bulk_action', scope => 'bulk', capability => 'tasks.archive',
-            execution => {kind => 'updato', operation => 'update', set => {state => 'archived'}}},
+            targets => { min => 1, max => 1 },
+            update => {state => 'archived', reason => ['input', 'reason']},
+            if => [ ['eq', 'state', 'done'] ],
+        },
+        bulk_archive => {
+            capability => 'tasks.archive',
+            targets => { min => 1, max => 1000 },
+            update => {state => 'archived'},
+        },
     },
     capabilities => {'tasks.archive' => {operations => ['action', 'update']}},
 };
@@ -84,9 +98,10 @@ subtest 'input copies, setter atomicity, filtering and cardinality' => sub {
 };
 subtest 'upsert masks reuse immutable portable authoring and governance' => sub {
     my $contract = Selecto::Domain::QueryContract->copy_declaration($raw);
-    delete $contract->{writes}{scope};
-    delete $contract->{source}{tenant_field};
-    delete $contract->{writes}{transitions};
+    $contract->{source}{rows} = 'shared';
+    $contract->{source}{columns}{org_id}{write} = ['insert', 'update'];
+    delete $contract->{source}{columns}{state}{transitions};
+    $contract->{writes}{upsert}{conflict_targets} = [['id']];
     my $host = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $engine->adapter);
     Selecto::Write->new($host)->insert->assignments(id => 10, org_id => 8, name => 'upsert', state => 'original')->execute;
     my $upsert = Selecto::Write->new($host)->upsert->assignments(id => 10, org_id => 8, name => 'masked', state => 'ignored')
@@ -154,13 +169,18 @@ subtest 'native returning preserves Unicode, null and exact large identity' => s
 subtest 'compound root identities retain exact write scope and action targets' => sub {
     $db->do('CREATE TABLE compound_tasks(org_id INTEGER NOT NULL, id TEXT NOT NULL, name TEXT, state TEXT, reason TEXT, PRIMARY KEY(org_id,id))');
     my $contract = Selecto::Domain::QueryContract->copy_declaration($raw);
-    $contract->{name} = 'Compound tasks';
+    $contract->{name} = 'Compound_tasks';
     $contract->{source}{source_table} = 'compound_tasks';
     $contract->{source}{primary_key} = [qw(org_id id)];
     $contract->{source}{columns}{id}{type} = 'string';
-    $contract->{writes}{operations}{upsert}{conflict_targets} = [[qw(org_id id)]];
-    my $native = Selecto::Domain->new(name => 'Compound', table => 'compound_tasks',
-        fields => {org_id => 'integer', id => 'string'}, primary_key => [qw(org_id id)]);
+    $contract->{writes}{upsert}{conflict_targets} = [[qw(org_id id)]];
+    my $native = Selecto::Domain->new(
+    name => 'Compound',
+    rows => 'shared',
+    table => 'compound_tasks',
+    fields => {org_id => 'integer', id => 'string'},
+    primary_key => [qw(org_id id)],
+);
     my $exported = $native->as_contract;
     $exported->{source}{primary_key}[0] = 'id';
     is_deeply($native->primary_keys, [qw(org_id id)], 'native contract export owns its compound key copy');
@@ -201,7 +221,7 @@ subtest 'compound root identities retain exact write scope and action targets' =
 };
 subtest 'computed query fields are never physical write returning columns' => sub {
     my $contract = Selecto::Domain::QueryContract->copy_declaration($raw);
-    push @{$contract->{source}{fields}}, 'is_done';
+    push @{$contract->{source}{field_order}}, 'is_done';
     $contract->{source}{columns}{is_done} = {type => 'boolean',
         computed => {kind => 'predicate', expression => ['eq','state','done']}};
     my $host = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $engine->adapter,

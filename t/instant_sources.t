@@ -20,36 +20,65 @@ my @AT    = @InstantOracle::AT;
 my @IDS   = 1 .. @AT;
 my $NOON  = '2026-06-10 12:00:00';
 my %TIMES = ( noon => $NOON, noon_z => '2026-06-10T12:00:00Z', noon_offset => '2026-06-10T12:00:00-06:00' );
+my %STATIC_TIMES = ( noon_z => '2026-06-10T12:00:00Z', noon_offset => '2026-06-10T12:00:00-06:00' );
 
-my @CELLS = ( $NOON, '2026-06-10T12:00:00Z', '2026-06-10T18:00:00+06:00', '2026-11-01 01:30:00' );
+my @CELLS = ( '2026-06-10T12:00:00-06:00', '2026-06-10T12:00:00Z', '2026-06-10T18:00:00+06:00', '2026-11-01T01:30:00Z' );
 
 my $DOMAIN = Selecto::Domain->parse(
     {
-        schema_version => 1,
-        name           => 'Events',
-        schemas        => {
+        schema_version => 3,
+        name => 'Events',
+        schemas => {
             given => {
                 values => [ map { { id => $_, moment => $CELLS[ $_ - 1 ] } } 1 .. @CELLS ],
-                primary_key => 'id', fields => [qw(id moment)], associations => {},
-                columns => { id => { type => 'integer' }, moment => { type => 'utc_datetime' } },
+                primary_key => 'id',
+                field_order => [qw(id moment)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    moment => {
+                        type => 'utc_datetime',
+                    },
+                },
             },
         },
-        joins => { given => { type => 'left' } },
-        source         => {
-            source_table => 'ivs_events', primary_key => 'id',
-            associations => { given => { queryable => 'given', owner_key => 'id', related_key => 'id' } },
-            fields  => [qw(id seen naive undeclared picked)],
+        source => {
+            source_table => 'ivs_events',
+            rows => 'shared',
+            primary_key => 'id',
+            associations => {
+                given => {
+                    to => 'given',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
+            field_order => [qw(id seen naive undeclared picked)],
             columns => {
-                id         => { type => 'integer' },
-                seen       => { type => 'utc_datetime' },
-                naive      => { type => 'utc_datetime', storage => 'naive_utc' },
-                undeclared => { type => 'utc_datetime' },
-                picked     => { type => 'utc_datetime', computed => { kind => 'expression', expression => [ 'coalesce', [ 'field', 'seen' ], [ 'field', 'seen' ] ] } },
+                id => {
+                    type => 'integer',
+                },
+                seen => {
+                    type => 'utc_datetime',
+                },
+                naive => {
+                    type => 'utc_datetime',
+                    storage => 'naive_utc',
+                },
+                undeclared => {
+                    type => 'utc_datetime',
+                },
+                picked => {
+                    type => 'utc_datetime',
+                    computed => { kind => 'expression', expression => [ 'coalesce', [ 'field', 'seen' ], [ 'field', 'seen' ] ] },
+                },
             },
         },
         query_library => {
             segments => {
-                ( map { ( $_ => { filters => [ [ 'gte', 'picked', $TIMES{$_} ] ] } ) } keys %TIMES ),
+                ( map { ( $_ => { filters => [ [ 'gte', 'picked', $STATIC_TIMES{$_} ] ] } ) } keys %STATIC_TIMES ),
                 since => { parameters => { from => { type => 'utc_datetime' } }, filters => [ [ 'gte', 'picked', [ 'param', 'from' ] ] ] },
             },
         },
@@ -96,7 +125,8 @@ for my $kind (qw(postgresql duckdb sqlite mysql mariadb)) {
 
             for my $time ( sort keys %TIMES ) {
                 my $right = $since->( $at->( $TIMES{$time} ) );
-                is $rows->( sub { Selecto::QueryLibrary->apply_segment( $DOMAIN, $_[0]->select('id')->order_by( 'id', 'asc' ), $time ) } ), $right, "$name: a saved segment, $time";
+                is $rows->( sub { Selecto::QueryLibrary->apply_segment( $DOMAIN, $_[0]->select('id')->order_by( 'id', 'asc' ), $time ) } ), $right, "$name: a saved segment, $time"
+                  if exists $STATIC_TIMES{$time};
                 is $rows->( sub { Selecto::QueryLibrary->apply_segment( $DOMAIN, $_[0]->select('id')->order_by( 'id', 'asc' ), 'since', { from => $TIMES{$time} } ) } ), $right,
                   "$name: a saved segment with a parameter, $time";
                 my $limited = Selecto::Engine->new( domain => $DOMAIN->with_required_predicate( $E->gte( 'picked', $TIMES{$time} ) ), adapter => $adapter );

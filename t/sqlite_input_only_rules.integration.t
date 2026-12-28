@@ -26,35 +26,53 @@ BEGIN { eval { require DBI; require DBD::SQLite; 1 } or plan skip_all => 'DBD::S
 }
 sub copy { Selecto::Domain::QueryContract->copy_declaration({value => $_[0]})->{value} }
 sub document {
-    my ($table) = @_; $table //= 'items';
-    return {name => 'Native INPUT-only rules', source => {source_table => $table, primary_key => 'id',
-        fields => [qw(id tenant_id name secret allowed parent_id)],
-        columns => {map { $_ => {type => $_ eq 'name' || $_ eq 'secret' ? 'string' : 'integer'} }
-            qw(id tenant_id name secret allowed parent_id)}, associations => {}}, schemas => {},
-        writes => {operations => {map { $_ => {enabled => JSON::PP::true,
-            ($_ eq 'upsert' ? (conflict_targets => [['id'], ['id', 'tenant_id']]) : ())} } qw(insert update delete upsert)},
-            fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true} }
-                qw(id tenant_id name secret allowed)}},
-        rules => {schema => 'selecto.data_rules.v1', definitions => {
+    my ($table, $tenanted) = @_; $table //= 'items';
+    my %w = map { $_ => 1 } (qw(id name secret allowed), $tenanted ? () : ('tenant_id'));
+    return {
+        schema_version => 3,
+        name => 'Native_INPUT-only_rules',
+        label => 'Native INPUT-only rules',
+        source => {
+            source_table => $table,
+            rows => $tenanted ? { tenant => 'tenant_id' } : 'shared',
+            primary_key => 'id',
+            field_order => [qw(id tenant_id name secret allowed parent_id)],
+            columns => {
+                map {
+                    $_ => {
+                        type => $_ eq 'name' || $_ eq 'secret' ? 'string' : 'integer',
+                        ( $w{$_} ? ( write => $_ eq 'id' ? ['insert'] : [ 'insert', 'update' ] ) : () ),
+                    }
+                } qw(id tenant_id name secret allowed parent_id),
+            },
+            rules => {schema => 'selecto.data_rules.v1', definitions => {
             nonblank => {version => 1, test => {op => 'text.length', unit => 'unicode_scalar', min => 1}}},
             normalizers => {trim => {version => 1, steps => [{op => 'text.trim', profile => 'ascii_v1'}]}},
             bindings => {z_trim => {subject => {scope => 'input', path => ['name']}, operations => [qw(insert update upsert)],
-                rule => {id => 'nonblank', version => 1}, normalizer => {id => 'trim', version => 1}}}}};
+                rule => {id => 'nonblank', version => 1}, normalizer => {id => 'trim', version => 1}}}},
+        },
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+            upsert => { conflict_targets => [['id'], ['id', 'tenant_id']] },
+        },
+    };
 }
 sub strict_order {
     my ($raw) = @_;
     $raw->{source}{columns}{name}{text_case} = 'uppercase';
-    $raw->{writes}{fields}{name}{rules} = [{one_of=>[qw(mixed first second root child kept act)],stage=>'input'}];
-    $raw->{rules}{definitions}{raw} = {version => 1, test => {op => 'text.pattern', profile => 'ascii_v1',
+    $raw->{source}{columns}{name}{rules} = [{one_of=>[qw(mixed first second root child kept act)],stage=>'input'}];
+    $raw->{source}{rules}{definitions}{raw} = {version => 1, test => {op => 'text.pattern', profile => 'ascii_v1',
         pattern => '[a-z ]+', match => 'full', flags => []}};
-    $raw->{rules}{bindings}{a_raw} = {subject => {scope => 'input', path => ['name']}, operations => [qw(insert update upsert)],
+    $raw->{source}{rules}{bindings}{a_raw} = {subject => {scope => 'input', path => ['name']}, operations => [qw(insert update upsert)],
         rule => {id => 'raw', version => 1}};
     return $raw;
 }
 sub stored_binding {
     my ($raw, $stage, %extra) = @_;
-    $raw->{rules}{definitions}{stored} = {version => 1, test => {op => 'text.nonblank'}};
-    $raw->{rules}{bindings}{stored} = {subject => {scope => $stage, path => ['name']},
+    $raw->{source}{rules}{definitions}{stored} = {version => 1, test => {op => 'text.nonblank'}};
+    $raw->{source}{rules}{bindings}{stored} = {subject => {scope => $stage, path => ['name']},
         operations => ['upsert'], rule => {id => 'stored', version => 1}, %extra};
     return $raw;
 }
@@ -195,8 +213,10 @@ subtest 'atomic native batch validates all INPUT before any prefix' => sub { mem
 subtest 'native graph prepares parent and child once before dispatch' => sub { memory(sub {
     my ($db, $a, $engine, $snapshot, $observe, $zero) = @_;
     my $child = strict_order(document('children')); my $parent = strict_order(document());
-    $parent->{writes}{relationships}{children} = {writable => JSON::PP::true, allowed_ops => ['insert'],
-        table => 'children', parent_key => 'id', child_key => 'parent_id', domain => $child};
+    $parent->{source}{associations}{children} = {
+        to => $child->{source}, on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
+        owned => JSON::PP::true, write => ['insert'],
+    };
     my $e = $engine->($parent);
     my $graph = sub { Selecto::Write::Graph->new(nodes => [
         {id => 'root', command => upsert(1, ' root ')},
@@ -222,9 +242,11 @@ subtest 'portable nested and named Multi use real native INPUT-only paths' => su
     is_deeply([sort keys %{$seen->{result} // {}}], ['existing', 'new'], 'named results are returned by actual native batch');
     is_deeply($db->selectall_arrayref('SELECT id,name,secret FROM items WHERE id IN (1,3) ORDER BY id'),
         [[1,'first','private'],[3,'second','generated']], 'Multi stores submitted normalized values and preserves unassigned secrets');
-    my $child = document('children'); $raw->{writes}{relationships}{children} = {
-        cardinality => 'many', ownership => 'composition', domain => $child, child_key => 'parent_id', identity_fields => ['id'],
-        write => {modes => ['append_only'], create => JSON::PP::true}};
+    my $child = document('children');
+    $raw->{source}{associations}{children} = {
+        to => $child->{source}, on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
+        owned => JSON::PP::true, write => ['insert'], identity => ['id'],
+    };
     my $op = Selecto::Write::Operation->new($raw)->insert({id => 5, name => ' root ', children => [{name => ' child '}]});
     my $compiled = $op->compile;
     my $nested = $observe->(sub { $engine->($raw)->execute_graph($compiled->{command}) });
@@ -236,9 +258,7 @@ subtest 'portable nested and named Multi use real native INPUT-only paths' => su
 subtest 'trusted tenant conflict identity and required predicate refusals stay enforced' => sub { memory(sub {
     my ($db, $a, $engine, $snapshot, $observe, $zero) = @_;
     $db->do(q{INSERT INTO items VALUES(1,8,'same id other tenant','other private',1,NULL)});
-    my $raw = document();
-    $raw->{source}{tenant_field} = 'tenant_id';
-    $raw->{writes}{scope}{tenant} = {required => JSON::PP::true, field => 'tenant_id', satisfied_by => ['trusted_context']};
+    my $raw = document('items', 1);
     my $e = $engine->($raw, {tenant_id => 7});
     $zero->('tenant-scoped upsert refuses incomplete conflict identity', 'tenant_scope_conflict_target', sub { $e->execute_write(upsert(1, 'mixed')) });
     my $seen = $observe->(sub { $e->execute_write(upsert(1, 'mixed', target => ['id','tenant_id'])) });
@@ -248,7 +268,7 @@ subtest 'trusted tenant conflict identity and required predicate refusals stay e
     $zero->('explicit caller tenant cannot replace trusted write context', 'tenant_mismatch', sub {
         $e->execute_write(upsert(2, 'mixed', target => ['id','tenant_id'], values => {tenant_id => 8}));
     });
-    my $filtered = copy($raw); $filtered->{required_filters} = [['allowed', 1]];
+    my $filtered = copy($raw); $filtered->{required_filters} = [['eq', 'allowed', 1]];
     my $restricted = $engine->($filtered, {tenant_id => 7});
     $zero->('INPUT-only routing cannot erase unsupported required upsert predicate', 'query_enforcement_unsupported_operation', sub {
         $restricted->execute_write(upsert(4, 'mixed', target => ['id','tenant_id']));
@@ -288,7 +308,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
     $zero->('public command copies cannot acquire compiler proof', 'data_rule_failed', sub {
         $e->execute_write($compiled->{command}->with_metadata($compiled->{command}->metadata));
     });
-    my $changed = copy($raw); $changed->{writes}{fields}{name}{updatable} = JSON::PP::false;
+    my $changed = copy($raw); $changed->{source}{columns}{name}{write} = ['insert'];
     $zero->('compiler proof cannot grant writes in a changed host domain', 'write_field_not_writable', sub {
         $engine->($changed)->execute_write($compiled->{command});
     });
@@ -298,7 +318,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
     });
     my $idempotent = document();
     my $plain = Selecto::Write::Operation->new($idempotent)->upsert({id => 1, name => ' first '})->conflict_target(['id'])->compile->{command};
-    my $rejecting = copy($idempotent); $rejecting->{writes}{fields}{name}{rules} = [{not_one_of=>['first'],stage=>'input'}];
+    my $rejecting = copy($idempotent); $rejecting->{source}{columns}{name}{rules} = [{not_one_of=>['first'],stage=>'input'}];
     $zero->('changed host legacy contract cannot borrow accepted INPUT', 'compiled_input_mismatch', sub {
         $engine->($rejecting)->execute_write($plain);
     });
@@ -323,8 +343,10 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
         $tight->execute_write($compiled->{command});
     });
     my $child = strict_order(document('children')); my $nested_domain = copy($raw);
-    $nested_domain->{writes}{relationships}{children} = {cardinality => 'many', ownership => 'composition',
-        domain => $child, child_key => 'parent_id', identity_fields => ['id'], write => {modes => ['append_only'], create => JSON::PP::true}};
+    $nested_domain->{source}{associations}{children} = {
+        to => $child->{source}, on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
+        owned => JSON::PP::true, write => ['insert'], identity => ['id'],
+    };
     my $graph = Selecto::Write::Operation->new($nested_domain)->insert({id => 6, name => ' root ',
         children => [{name => ' child '}]})->compile->{command};
     my $nested = $observe->(sub { $engine->($nested_domain)->execute_graph($graph) });
@@ -332,7 +354,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
     is_deeply($db->selectrow_arrayref('SELECT p.name,c.name,c.parent_id FROM items p JOIN children c ON c.parent_id=p.id WHERE p.id=6'),
         ['ROOT','CHILD',6], 'once-INPUT compiler graph physically stores normalized parent and child');
     my $unicode_domain = document();
-    $unicode_domain->{rules}{definitions}{nonblank}{test} = {op => 'text.length', unit => 'unicode_scalar', exact => 1};
+    $unicode_domain->{source}{rules}{definitions}{nonblank}{test} = {op => 'text.length', unit => 'unicode_scalar', exact => 1};
     my $unicode = chr(0xe9); utf8::upgrade($unicode);
     my $unicode_command = Selecto::Write::Operation->new($unicode_domain)->insert({id => 7, name => $unicode})->compile->{command};
     is($observe->(sub { $engine->($unicode_domain)->execute_write($unicode_command) })->{code}, 'ok',
@@ -345,9 +367,17 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
     });
     $db->do(q{INSERT INTO items VALUES(42,7,'parent','parent secret',1,NULL)});
     my $fk_domain = strict_order(document());
-    $fk_domain->{writes}{fields}{parent_id} = {insertable => JSON::PP::true};
-    $fk_domain->{writes}{constraints}{foreign_keys}{parent_id} = {source => ['context','parent_id'], required => JSON::PP::true,
-        references => {relation => 'items', field => 'id', tenant_field => JSON::PP::false}};
+    $fk_domain->{source}{columns}{parent_id} = {
+        type => 'integer',
+        value_from => { context => 'parent_id', on => ['insert'] },
+        refers_to => 'parents',
+    };
+    $fk_domain->{schemas}{parents} = {
+        source_table => 'items',
+        primary_key => 'id',
+        rows => 'shared',
+        columns => { id => { type => 'integer' } },
+    };
     my $fk_command = Selecto::Write::Operation->new($fk_domain)->insert({id => 9, name => ' mixed '})
         ->compile(context => {parent_id => 42})->{command};
     is($observe->(sub { $engine->($fk_domain, {parent_id => 42})->execute_write($fk_command) })->{code}, 'ok',
@@ -369,15 +399,13 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
 subtest 'INPUT-only generated owned cleanup preserves every independent scope' => sub { memory(sub {
     my ($db, $a, $engine, $snapshot, $observe) = @_;
     $db->do(q{INSERT INTO children VALUES(10,7,'kept','a',1,1),(11,7,'omitted','b',1,1),(12,7,'other parent','c',1,2),(13,8,'other tenant','d',1,1),(14,7,'outside predicate','e',0,1)});
-    my $child = strict_order(document('children')); $child->{required_filters} = [['allowed', 1]];
-    my $parent = strict_order(document());
-    for my $raw ($parent, $child) {
-        $raw->{source}{tenant_field} = 'tenant_id';
-    $raw->{writes}{scope}{tenant} = {required => JSON::PP::true, field => 'tenant_id', satisfied_by => ['trusted_context']};
-    }
-    $parent->{writes}{relationships}{children} = {writable => JSON::PP::true, ownership => 'owned', strategy => 'sync',
-        parent_key => 'id', child_key => 'parent_id', identity_fields => ['id'], allowed_ops => [qw(insert update delete)],
-        delete_missing => JSON::PP::true, domain => $child};
+    my $child = strict_order(document('children', 1));
+    my $parent = strict_order(document('items', 1));
+    $parent->{source}{associations}{children} = {
+        to => $child->{source}, on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
+        owned => JSON::PP::true, write => [qw(insert update delete)], left_out => 'delete',
+        identity => ['id'], where => [['eq', 'allowed', 1]],
+    };
     my $graph = Selecto::Write::Graph->new(nodes => [
         {id => 'root', command => command('update', 'items', {name => ' root '}, 1)},
         {id => 'kept', command => command('update', 'children', {name => ' kept '}, 10),
@@ -395,15 +423,17 @@ subtest 'INPUT-only generated owned cleanup preserves every independent scope' =
 subtest 'planned action filters ACTION_INPUT and then validates native submitted INPUT' => sub { memory(sub {
     my ($db, $a, $engine, $snapshot, $observe) = @_;
     my $raw = strict_order(document());
-    $raw->{actions}{save} = {type => 'create', inputs => {id => {type => 'integer'}, name => {type => 'string'}},
-        execution => {kind => 'updato', operation => 'upsert', conflict_target => ['id'],
-            set => {id => ['input','id'], name => ['input','name']}}};
+    $raw->{actions}{save} = {
+        inputs => {id => {type => 'integer'}, name => {type => 'string'}},
+        upsert => {id => ['input','id'], name => ['input','name']},
+        conflict_target => ['id'],
+    };
     $raw->{actions}{other} = copy($raw->{actions}{save});
-    $raw->{rules}{definitions}{selected} = {version => 1, test => {op => 'text.nonblank'}};
-    $raw->{rules}{definitions}{other} = {version => 1, test => {op => 'value.eq', value => 'never'}};
-    $raw->{rules}{bindings}{selected_action} = {subject => {scope => 'action_input', action => 'save', path => ['name']},
+    $raw->{source}{rules}{definitions}{selected} = {version => 1, test => {op => 'text.nonblank'}};
+    $raw->{source}{rules}{definitions}{other} = {version => 1, test => {op => 'value.eq', value => 'never'}};
+    $raw->{source}{rules}{bindings}{selected_action} = {subject => {scope => 'action_input', action => 'save', path => ['name']},
         operations => ['upsert'], rule => {id => 'selected', version => 1}};
-    $raw->{rules}{bindings}{other_action} = {subject => {scope => 'action_input', action => 'other', path => ['name']},
+    $raw->{source}{rules}{bindings}{other_action} = {subject => {scope => 'action_input', action => 'other', path => ['name']},
         operations => ['upsert'], rule => {id => 'other', version => 1}};
     my $e = $engine->($raw); my $plan = $e->plan_action({action => 'save', inputs => {id => 1, name => ' act '}});
     my $before = $snapshot->(); my $preview = $observe->(sub { $e->preview_action($plan) });

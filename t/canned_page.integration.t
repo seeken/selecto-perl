@@ -24,14 +24,23 @@ $dbh->do(q{INSERT INTO product_tags VALUES
     (1,1,'sale'), (2,1,'sale'), (3,1,'new'),
     (4,2,'new'), (5,3,'sale'), (6,4,'sale')});
 my $domain = Selecto::Domain->new(
-    name => 'Products', table => 'products',
+    name => 'Products',
+    rows => 'shared',
+    table => 'products',
     fields => {id => 'integer', name => 'string', category => 'string',
         brand => 'string', price => 'integer', visible => 'integer'},
-    associations => {tags => {
-        table => 'product_tags', fields => {id => 'integer', product_id => 'integer', label => 'string'},
-        owner_key => 'id', related_key => 'product_id', target_primary_key => 'id',
-        cardinality => 'many', join_type => 'left',
-    }},
+    associations => {
+        tags => {
+            table => 'product_tags',
+            fields => {id => 'integer', product_id => 'integer', label => 'string'},
+            owner_key => 'id',
+            related_key => 'product_id',
+            primary_key => 'id',
+            cardinality => 'many',
+            join_type => 'left',
+            rows => 'shared',
+        },
+    },
 );
 my $engine = Selecto::Engine->new(domain => $domain,
     adapter => Selecto->adapter(sqlite => (dbh => $dbh)));

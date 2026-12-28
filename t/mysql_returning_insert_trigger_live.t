@@ -30,13 +30,37 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
 }
 plan skip_all => 'no MySQL or MariaDB test database' unless @backends;
 
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'RetIns',
-    source => {source_table => 'selecto_retins', primary_key => 'id', fields => [qw(id note org_key title)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'}, title => {type => 'string'}},
-        associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {insert => {enabled => 1}},
-        fields => {id => {insertable => 1}, org_key => {insertable => 1}, note => {insertable => 1}, title => {insertable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'RetIns',
+    source => {
+        source_table => 'selecto_retins',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id note org_key title)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            org_key => {
+                type => 'string',
+                write => ['insert'],
+            },
+            note => {
+                type => 'string',
+                write => ['insert'],
+            },
+            title => {
+                type => 'string',
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+    },
+});
 my @returning = qw(id org_key note title);
 
 for my $backend (@backends) {

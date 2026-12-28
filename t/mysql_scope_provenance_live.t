@@ -43,8 +43,15 @@ sub outcome {
 }
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { ($_ => {type => $columns{$_}}) } keys %columns}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map { ($_ => {type => $columns{$_}}) } keys %columns,
+        },
+    };
 }
 
 for my $backend (@backends) {
@@ -68,13 +75,19 @@ for my $backend (@backends) {
     );
     for my $label (sort keys %filters) {
         my ($filter, $want) = @{$filters{$label}};
-        my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Members', source => relation('ssp_root', id => 'integer', k => 'string'),
-            schemas => {mem => relation('ssp_mem', id => 'integer', root_id => 'integer', org_key => 'string', ts => 'utc_datetime', amount => 'integer')},
-            joins => {}, query_members => {
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Members',
+            source => relation('ssp_root', id => 'integer', k => 'string'),
+            schemas => {
+                mem => relation('ssp_mem', id => 'integer', root_id => 'integer', org_key => 'string', ts => 'utc_datetime', amount => 'integer'),
+            },
+            query_members => {
                 ctes => {tot => {source => 'mem', query => {select => ['root_id', {as => 'total', aggregate => 'sum', field => 'amount'}],
                     filter => $filter, group_by => ['root_id']}, join => {owner_key => 'id', related_key => 'root_id', type => 'left'}}},
                 laterals => {lat => {source => 'mem', query => {select => [{as => 'total', aggregate => 'sum', field => 'amount'}], filter => $filter},
-                    correlations => {root_id => 'id'}, join_type => 'left'}}}});
+                    correlations => {root_id => 'id'}, join_type => 'left'}}},
+        });
         my $engine = Selecto::Engine->new(adapter => $adapter->(), domain => $domain);
         for my $member ('tot', $name eq 'mysql' ? ('lat') : ()) {
             is(outcome(sub { [map { $_->[1] } @{$engine->all($engine->query->with_member($member)->select('id', "$member.total"))->{rows}}] }),
@@ -83,9 +96,17 @@ for my $backend (@backends) {
     }
 
     #
-    my $writes = Selecto::Domain->parse({schema_version => 1, name => 'Writes', source => relation('ssp_w', id => 'integer', k => 'string', note => 'string'),
-        schemas => {}, joins => {}, writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-            fields => {note => {updatable => 1}}}});
+    my $writes = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Writes',
+        source => relation('ssp_w', id => 'integer', k => 'string', note => 'string'),
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+    });
     for my $mode (qw(query_enforcement scope_predicate query_filter)) {
         $dbh->do('DROP TABLE IF EXISTS ssp_w');
         $dbh->do('CREATE TABLE ssp_w (id INT PRIMARY KEY, k VARCHAR(8), note VARCHAR(8)) ENGINE=InnoDB');
@@ -125,8 +146,11 @@ for my $backend (@backends) {
     $dbh->do(q{INSERT INTO ssp_codes VALUES (1, '1', 'n'), (2, '01', 'n'), (3, ' 1', 'n'), (4, '1x', 'n'), (5, '1 ', 'n'), (6, '5', 'n')});
     my $codes = sub {
         my ($required) = @_;
-        my $engine = Selecto::Engine->new(adapter => $adapter->(), domain => Selecto::Domain->parse({schema_version => 1, name => 'Codes',
-            source => relation('ssp_codes', id => 'integer', code => 'integer', note => 'string'), schemas => {}, joins => {}})
+        my $engine = Selecto::Engine->new(adapter => $adapter->(), domain => Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Codes',
+            source => relation('ssp_codes', id => 'integer', code => 'integer', note => 'string'),
+        })
             ->with_required_predicate($required));
         return outcome(sub { [map { $_->[0] } @{$engine->all($engine->query->select('id')->order_by('id'))->{rows}}] });
     };
@@ -137,10 +161,25 @@ for my $backend (@backends) {
     is($codes->($x->gte('code', 5)), 'query_rule_not_evaluable/integer_text_storage', "$name: a range on it is refused");
     $dbh->do('CREATE TABLE ssp_ints (id INT PRIMARY KEY, code INT) ENGINE=InnoDB');
     $dbh->do('INSERT INTO ssp_ints VALUES (1, 10), (2, 5), (3, 4)');
-    my $ints = Selecto::Engine->new(adapter => $adapter->(), domain => Selecto::Domain->parse({schema_version => 1, name => 'Ints',
-        source => {%{relation('ssp_ints', id => 'integer', code => 'integer')},
-            associations => {o => {queryable => 'o', owner_key => 'id', related_key => 'id'}}},
-        schemas => {o => relation('ssp_codes', id => 'integer', code => 'string')}, joins => {o => {type => 'left'}}})
+    my $ints = Selecto::Engine->new(adapter => $adapter->(), domain => Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Ints',
+        source => {
+            %{relation('ssp_ints', id => 'integer', code => 'integer')},
+            associations => {
+                o => {
+                    to => 'o',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
+            rows => 'shared',
+        },
+        schemas => {
+            o => relation('ssp_codes', id => 'integer', code => 'string'),
+        },
+    })
         ->with_required_predicate($x->gte('code', 5)));
     is(outcome(sub { [map { $_->[0] } @{$ints->all($ints->query->select('id', 'o.code')->order_by('id'))->{rows}}] }), 'ok 1,2',
         "$name: an INT scope column compares by value whatever a same-named column elsewhere stores");

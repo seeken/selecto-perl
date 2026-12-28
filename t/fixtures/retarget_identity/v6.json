@@ -1,105 +1,86 @@
 {
- "schema_version": 1,
- "name": "Items",
- "source": {
-  "source_table": "rs_items",
-  "primary_key": "id",
-  "fields": [
-   "id",
-   "tenant_key",
-   "account_id",
-   "name"
-  ],
-  "columns": {
-   "id": {
-    "type": "integer"
-   },
-   "tenant_key": {
-    "type": "string"
-   },
-   "account_id": {
-    "type": "integer"
-   },
-   "name": {
-    "type": "string"
-   }
-  },
-  "associations": {
-   "a": {
-    "queryable": "acc",
-    "owner_key": "account_id",
-    "related_key": "id",
-    "cardinality": "one",
-    "source_scope_key": "tenant_key",
-    "target_scope_key": "org_key"
-   }
-  },
-  "tenant_field": "tenant_key"
- },
- "schemas": {
-  "acc": {
-   "source_table": "rs_acc",
-   "primary_key": "id",
-   "fields": [
-    "id",
-    "org_key",
-    "region_id",
-    "label"
-   ],
-   "columns": {
-    "id": {
-     "type": "integer"
+  "name": "Items",
+  "schema_version": 3,
+  "schemas": {
+    "acc": {
+      "associations": {
+        "reg": {
+          "cardinality": "one",
+          "join": "left",
+          "on": {
+            "region_id": "id"
+          },
+          "to": "reg"
+        }
+      },
+      "columns": {
+        "id": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "org_key": {
+          "type": "string"
+        },
+        "region_id": {
+          "type": "integer"
+        }
+      },
+      "primary_key": "id",
+      "rows": {
+        "tenant": "org_key"
+      },
+      "source_table": "rs_acc"
     },
-    "org_key": {
-     "type": "string"
-    },
-    "region_id": {
-     "type": "integer"
-    },
-    "label": {
-     "type": "string"
-    }
-   },
-   "associations": {
     "reg": {
-     "queryable": "reg",
-     "owner_key": "region_id",
-     "related_key": "id",
-     "cardinality": "one"
+      "columns": {
+        "id": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "org_key": {
+          "type": "string"
+        }
+      },
+      "primary_key": "id",
+      "rows": {
+        "tenant": "org_key"
+      },
+      "source_table": "rs_reg"
     }
-   }
   },
-  "reg": {
-   "source_table": "rs_reg",
-   "primary_key": "id",
-   "fields": [
-    "id",
-    "org_key",
-    "label"
-   ],
-   "columns": {
-    "id": {
-     "type": "integer"
+  "source": {
+    "associations": {
+      "a": {
+        "cardinality": "one",
+        "join": "left",
+        "on": {
+          "account_id": "id"
+        },
+        "to": "acc"
+      }
     },
-    "org_key": {
-     "type": "string"
+    "columns": {
+      "account_id": {
+        "type": "integer"
+      },
+      "id": {
+        "type": "integer"
+      },
+      "name": {
+        "type": "string"
+      },
+      "tenant_key": {
+        "type": "string"
+      }
     },
-    "label": {
-     "type": "string"
-    }
-   },
-   "associations": {},
-   "tenant_field": "org_key"
+    "primary_key": "id",
+    "rows": {
+      "tenant": "tenant_key"
+    },
+    "source_table": "rs_items"
   }
- },
- "joins": {
-  "a": {
-   "type": "left",
-   "joins": {
-    "reg": {
-     "type": "left"
-    }
-   }
-  }
- }
 }

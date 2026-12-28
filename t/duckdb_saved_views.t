@@ -17,12 +17,37 @@ my $adapter = Selecto->adapter(duckdb => (dbh => $dbh));
 my $handler = Selecto::API::EngineHandler->new(bounded_results => 0);
 
 sub declaration {
-    return {name => 'DuckPanels', source => {source_table => 'sv_duck_panels', primary_key => 'id',
-        fields => [qw(id owner_id name version)], columns => {id => {type => 'integer'}, owner_id => {type => 'integer'},
-            name => {type => 'string'}, version => {type => 'integer'}}, associations => {}}, schemas => {},
+    return {
+        schema_version => 3,
+        name => 'DuckPanels',
+        source => {
+            source_table => 'sv_duck_panels',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id owner_id name version)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                owner_id => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                version => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
         writes => {operations => {map { $_ => {enabled => JSON::PP::true, returning => 'all',
                 $_ eq 'upsert' ? (conflict_targets => [['id']]) : ()} } qw(insert update delete upsert)},
-            fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true} } qw(id owner_id name version)}}};
+            fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true} } qw(id owner_id name version)}},
+    };
 }
 sub command {
     my ($operation) = @_;

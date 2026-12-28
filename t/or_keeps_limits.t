@@ -18,26 +18,64 @@ $dbh->do($_) for
     'INSERT INTO picks VALUES (1, 1, 1, 7), (2, 2, 2, 7), (3, 3, 3, 8), (4, 1, 4, 8)';
 
 sub int_columns { return map { $_ => { type => 'integer' } } @_ }
-my %sum = (kind => 'association_aggregate', function => 'sum', field => 'qty', where => $either);
+my %sum = (kind => 'association_aggregate', function => 'sum', field => 'qty', where => [$either]);
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_fingerprint => 'sha256:x', name => 'Orders',
-    source => { source_table => 'orders', primary_key => 'id', tenant_field => 'tenant_id',
-        fields => [qw(id tenant_id line_id direct through)],
-        columns => { int_columns(qw(id tenant_id line_id)),
-            direct  => { type => 'integer', computed => { %sum, association => 'lines' } },
-            through => { type => 'integer', computed => { %sum, association => 'picked' } } },
+    schema_version => 3,
+    name => 'Orders',
+    source => {
+        source_table => 'orders',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id line_id direct through)],
+        columns => {
+            int_columns(qw(id tenant_id line_id)),
+            direct => {
+                type => 'integer',
+                computed => { %sum, association => 'lines' },
+            },
+            through => {
+                type => 'integer',
+                computed => { %sum, association => 'picked' },
+            },
+        },
         associations => {
-            lines  => { queryable => 'line', owner_key => 'id', related_key => 'order_id', cardinality => 'many' },
-            picked => { queryable => 'line', owner_key => 'id', related_key => 'id', cardinality => 'many',
-                through => { table => 'picks', owner_key => 'order_id', related_key => 'line_id' } } } },
+            lines => {
+                to => 'line',
+                on => { id => 'order_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
+            picked => {
+                to => 'line',
+                join => 'left',
+                cardinality => 'many',
+                through => { schema => 'pick', from => { id => 'order_id' }, to => { line_id => 'id' } },
+            },
+        },
+    },
     schemas => {
-        line => { source_table => 'lines', primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id order_id tenant_id qty kind)],
-            columns => { int_columns(qw(id order_id tenant_id qty)), kind => { type => 'string' } }, associations => {} },
-        pick => { source_table => 'picks', primary_key => 'id', tenant_field => 'tenant_id',
-            fields => [qw(id order_id line_id tenant_id)],
-            columns => { int_columns(qw(id order_id line_id tenant_id)) }, associations => {} } },
-    joins => { lines => { type => 'left' }, picked => { type => 'left' } },
+        line => {
+            source_table => 'lines',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id order_id tenant_id qty kind)],
+            columns => {
+                int_columns(qw(id order_id tenant_id qty)),
+                kind => {
+                    type => 'string',
+                },
+            },
+        },
+        pick => {
+            source_table => 'picks',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id order_id line_id tenant_id)],
+            columns => {
+                int_columns(qw(id order_id line_id tenant_id)),
+            },
+        },
+    },
 });
 
 my $rows = sub { [ map { [ map { $_ + 0 } @$_ ] } sort { $a->[0] <=> $b->[0] } @{ $_[0] } ] };

@@ -47,31 +47,62 @@ sub code_of {
 }
 sub relation {
     my ($table, %types) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %types],
-        columns => {map { ($_ => {type => $types{$_}}) } keys %types}, associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %types],
+        columns => {
+            map { ($_ => {type => $types{$_}}) } keys %types,
+        },
+    };
 }
 sub column { [sort { $a <=> $b } map { $_->[0] } @{$_[0]}] }
 
 sub contract {
     my ($t, %o) = @_;
-    return {schema_version => 1, name => 'Orders',
-        source => {%{relation($t->{orders}, id => 'integer', tenant_id => 'integer', total => 'integer', customer_id => 'integer')},
-            tenant_field => 'tenant_id', associations => {
-                customer => {queryable => 'customer', owner_key => 'customer_id', related_key => 'id'},
-                ($o{lookup} ? (lookup => {queryable => 'customer', owner_key => 'customer_id', related_key => 'id',
-                    join_strategy => 'lateral_lookup'}) : ()),
-                lines => {queryable => 'line', owner_key => 'id', related_key => 'order_id', cardinality => 'many'},
-            }},
-        schemas => {
-            customer => {%{relation($t->{customers}, id => 'integer', tenant_id => 'integer', name => 'string')}, tenant_field => 'tenant_id'},
-            line => {%{relation($t->{lines}, id => 'integer', order_id => 'integer', tenant_id => 'integer', qty => 'integer')},
-                tenant_field => 'tenant_id'},
+    return {
+        schema_version => 3,
+        name => 'Orders',
+        ( $o{all_tenants} ? ( tenants => 'all' ) : () ),
+        source => {
+            %{relation($t->{orders}, id => 'integer', tenant_id => 'integer', total => 'integer', customer_id => 'integer')},
+            rows => { tenant => 'tenant_id' },
+            associations => {
+                customer => {
+                    to => 'customer',
+                    on => { customer_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+                ($o{lookup} ? (lookup => {
+                    to => 'customer',
+                    on => { customer_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                    join_strategy => 'lateral_lookup',
+                }) : ()),
+                lines => {
+                    to => 'line',
+                    on => { id => 'order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
         },
-        joins => {customer => {type => 'left'}, lines => {type => 'left'}, ($o{lookup} ? (lookup => {type => 'left'}) : ())},
-        query_members => {ctes => {line_qty => {source => 'line', query => {select => ['order_id', 'qty']},
-            join => {owner_key => 'id', related_key => 'order_id'}}}},
+        schemas => {
+            customer => {
+                %{relation($t->{customers}, id => 'integer', tenant_id => 'integer', name => 'string')},
+                rows => { tenant => 'tenant_id' },
+            },
+            line => {
+                %{relation($t->{lines}, id => 'integer', order_id => 'integer', tenant_id => 'integer', qty => 'integer')},
+                rows => { tenant => 'tenant_id' },
+            },
+        },
         query_library => {segments => {tenant8 => {filters => [['eq', 'tenant_id', 8]]}}},
-        ($o{required} ? (required_filters => $o{required}) : ())};
+        ($o{required} ? (required_filters => $o{required}) : ()),
+    };
 }
 
 my $handler = Selecto::API::EngineHandler->new;
@@ -91,9 +122,14 @@ for my $backend (@backends) {
         $dbh->do("INSERT INTO $t{lines} VALUES (1, 1, 7, 5), (2, 2, 8, 500), (3, 1, 8, 600)");
         my $pg = $name eq 'postgresql';
         # An inline source brings the tenant itself; see query_member_tenant_boundary.t.
-        my $lines_domain = Selecto::Domain->parse({schema_version => 1, name => 'Lines',
-            source => {%{relation($t{lines}, id => 'integer', order_id => 'integer', tenant_id => 'integer', qty => 'integer')},
-                tenant_field => 'tenant_id'}, schemas => {}, joins => {}})
+        my $lines_domain = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Lines',
+            source => {
+                %{relation($t{lines}, id => 'integer', order_id => 'integer', tenant_id => 'integer', qty => 'integer')},
+                rows => { tenant => 'tenant_id' },
+            },
+        })
             ->with_required_predicate($x->eq('tenant_id', 7));
 
         # Each read path returns the root ids (or values) it saw.
@@ -118,8 +154,6 @@ for my $backend (@backends) {
             'related collection' => sub {
                 my $rows = $_[0]->all($_[0]->query->select('id', $x->related_collection('lines', ['id'])->as('l')))->{rows};
                 [sort { $a <=> $b } map { my $c = $_->[1]; $c = JSON::PP::decode_json($c) unless ref $c; map { $_->{id} } @$c } @$rows] },
-            'query member' => sub { [sort { $a <=> $b } map { $_->[1] // () }
-                @{$_[0]->all($_[0]->query->with_member('line_qty')->select('id', 'line_qty.qty'))->{rows}}] },
             'inline subquery' => sub { [sort { $a <=> $b } map { $_->[1] // () } @{$_[0]->all($_[0]->query->subquery_join('sq', $lines_domain,
                 Selecto::Query->new->select('order_id', 'qty'), on => [{left => 'id', right => 'order_id'}])->select('id', 'sq.qty'))->{rows}}] },
             'query library segment' => sub { column($_[0]->all($_[0]->apply_segment($_[0]->query->select('id'), 'tenant8'))->{rows}) },
@@ -134,7 +168,7 @@ for my $backend (@backends) {
             'all' => [1, 3], 'compile' => [1, 3], 'stream' => [1, 3], 'bounded all' => [1, 3], 'canned page' => [1, 3],
             'public query handler' => [1, 3], 'joined field' => ['c7', 'c7'], 'filter on joined field' => [],
             'retarget to a joined relation' => [1], 'retarget (exists)' => [1], 'related collection' => [1],
-            'query member' => [5], 'inline subquery' => [5], 'query library segment' => [], 'with_limits copy' => [1, 3],
+            'inline subquery' => [5], 'query library segment' => [], 'with_limits copy' => [1, 3],
             'projection sum' => [30], 'export scalars' => [1, 3], 'lateral join' => [5], 'lateral lookup' => ['c7', 'c7'],
         );
         my $engine = sub {
@@ -148,8 +182,8 @@ for my $backend (@backends) {
 
         my %agree = (
             'no required predicate' => [],
-            'required_filters tenant_id = 7' => [required => [['tenant_id', 7]]],
-            'required_filters tenant_id IN (7, 8)' => [required => [['tenant_id', ['in', [7, 8]]]]],
+            'required_filters tenant_id = 7' => [required => [['eq', 'tenant_id', 7]]],
+            'required_filters tenant_id IN (7, 8)' => [required => [['in', 'tenant_id', [7, 8]]]],
             'required predicate tenant_id = 7' => [predicate => $x->eq('tenant_id', 7)],
             'required predicate tenant_id IN (7, 8)' => [predicate => $x->in('tenant_id', [7, 8])],
             'require_tenant_filter tenant_id = 7' => [filter => ['tenant_id', 7]],
@@ -164,7 +198,7 @@ for my $backend (@backends) {
             }
         }
         my %disagree = (
-            'required_filters tenant_id = 8' => [required => [['tenant_id', 8]]],
+            'required_filters tenant_id = 8' => [required => [['eq', 'tenant_id', 8]]],
             'required predicate tenant_id = 8' => [predicate => $x->eq('tenant_id', 8)],
             'require_tenant_filter tenant_id = 8' => [filter => ['tenant_id', 8]],
         );
@@ -177,8 +211,8 @@ for my $backend (@backends) {
             is(code_of(sub { $paths{$_}->($e) }), 'tenant_mismatch', "$variant: $_ is refused") for sort keys %paths;
         }
 
-        my $open = Selecto::Engine->new(domain => Selecto::Domain->parse(contract(\%t, lookup => $pg)), adapter => $adapter);
-        is_deeply($paths{all}->($open), [1, 2, 3], 'an engine without a tenant still reads every tenant');
+        my $open = Selecto::Engine->new(domain => Selecto::Domain->parse(contract(\%t, lookup => $pg, all_tenants => 1)), adapter => $adapter);
+        is_deeply($paths{all}->($open), [1, 2, 3], 'a tenants => all engine without a tenant reads every tenant');
 
         $dbh->do("DROP TABLE $t{$_}") for qw(orders customers lines);
     };

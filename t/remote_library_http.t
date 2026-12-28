@@ -37,8 +37,6 @@ for my $backend (qw(sqlite postgresql)) {
         $dbh->do(
 q{INSERT INTO remote_library_items VALUES(1,1,'Alpha','North','2026-03-14','hidden','x','x','x'),(2,1,'Beta','North','2026-03-15','hidden','x','x','x'),(3,1,'Gamma','South','2026-03-14','hidden','x','x','x'),(4,2,'Other','West','2026-03-14','hidden','x','x','x')}
         );
-        $contract->{domain_fingerprint} =
-          Selecto::Domain->parse( $contract, strict => 1 )->fingerprint;
         my $domain = Selecto::Domain->parse( $contract, strict => 1 );
         my $adapter =
           Selecto->adapter( $backend => dbh => $dbh, temporary_relations => 1 );
@@ -88,8 +86,6 @@ q{INSERT INTO remote_library_items VALUES(1,1,'Alpha','North','2026-03-14','hidd
         for my $c (@$cases) {
             subtest $c->{name} => sub {
                 my $current = dclone($c->{picker} ? $picker_contract : $contract);
-                delete $current->{domain_fingerprint};
-                $current->{domain_fingerprint} = Selecto::Domain->parse($current, strict => 1)->fingerprint;
                 $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($current, strict => 1), adapter => $adapter, scope => {tenant => 1});
                 my $r = $post->( $c->{query} );
                 $t->status_is( $c->{status} );
@@ -105,6 +101,13 @@ q{INSERT INTO remote_library_items VALUES(1,1,'Alpha','North','2026-03-14','hidd
                 }
             };
         }
+        subtest 'v3 refuses query_library projections referencing hidden fields at load time' => sub {
+            my $bad = dclone($contract);
+            $bad->{query_library}{projections}{private} = { fields => ['secret'] };
+            my $err = eval { Selecto::Domain->parse( $bad, strict => 1 ); undef } // $@;
+            is $err && $err->code, 'invalid_domain', 'hidden projection refused at load time';
+            is $err && $err->details->{reason}, 'hidden_field_used', 'reports hidden_field_used';
+        };
         subtest 'trusted scope cannot be replaced by named intent' => sub {
             $engine = Selecto::Engine->new(
                 domain  => $domain,

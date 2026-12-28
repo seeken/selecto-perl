@@ -20,12 +20,37 @@ $db->do(q{INSERT INTO main.accounts VALUES(1,'Ada',1,'tenant-a'),(2,'Lin',1,'ten
 $db->do(q{INSERT INTO tenant_a.accounts VALUES(10,'Tenant A',1,'tenant-a'),(11,'Other',1,'tenant-b'),(12,'Inactive A',0,'tenant-a')});
 $db->do(q{INSERT INTO tenant_b.accounts VALUES(20,'Tenant B',1,'tenant-b')});
 my $adapter = Selecto->adapter(sqlite => dbh => $db);
-my $raw = {name => 'Accounts', tenant_required => JSON::PP::true,
-    source => {source_table => 'accounts', primary_key => 'id', fields => [qw(id name active tenant_id)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}, active => {type => 'boolean'}, tenant_id => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {}, required_filters => [['active', JSON::PP::true]],
-    writes => {operations => {insert => {enabled => JSON::PP::true}}, fields => {name => {insertable => JSON::PP::true}, active => {insertable => JSON::PP::true}, tenant_id => {insertable => JSON::PP::true}}}};
-sub engine { Selecto::Engine->new(domain => Selecto::Domain->parse(dclone($raw)), adapter => $adapter) }
+my $raw = {
+    schema_version => 3,
+    name => 'Accounts',
+    source => {
+        source_table => 'accounts',
+        rows => { tenant => 'tenant_id' },
+        primary_key => 'id',
+        field_order => [qw(id name active tenant_id)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+                write => ['insert'],
+            },
+            active => {
+                type => 'boolean',
+                write => ['insert'],
+            },
+            tenant_id => {
+                type => 'string',
+            },
+        },
+    },
+    required_filters => [['eq', 'active', JSON::PP::true]],
+    writes => {
+        insert => {},
+    },
+};
+sub engine { Selecto::Engine->new(domain => Selecto::Domain->parse(dclone($raw))->with_tenant_field('tenant_id'), adapter => $adapter) }
 sub query { $_[0]->query->select('id')->order_by('id') }
 sub caught { my ($run) = @_; my $ok = eval { $run->(); 1 }; return $ok ? undef : $@; }
 my $events = 0;
@@ -84,7 +109,7 @@ is_deeply(Selecto::BoundedQuery->execute($compound, $prepared)->{rows}, [[10]], 
 is_deeply(Selecto::BoundedQuery->execute($compound->with_limits(Selecto::Limits->new(max_fields => 1)), $prepared)->{rows}, [[10]], 'prepared read survives approved limits transition');
 my $other = engine()->with_tenant({prefix => 'tenant_b', tenant_id => 'tenant-b'})->apply_tenant_scope;
 refusal('prepared query cannot cross legitimate tenant contexts', 'domain_modified_after_configuration', sub { Selecto::BoundedQuery->execute($other, $prepared) });
-my $unscoped_raw = dclone($raw); delete $unscoped_raw->{tenant_required};
+my $unscoped_raw = dclone($raw); $unscoped_raw->{source}{rows} = 'shared';
 my $unscoped = Selecto::Engine->new(domain => Selecto::Domain->parse($unscoped_raw), adapter => $adapter);
 refusal('prepared tenant authority cannot be dropped by another engine', 'domain_modified_after_configuration', sub { Selecto::BoundedQuery->execute($unscoped, $prepared) });
 refusal('raw compiled statement cannot bypass attached policy', 'domain_modified_after_configuration', sub { Selecto::BoundedQuery->execute($compound, $prepared->{statement}) });
@@ -104,16 +129,15 @@ my $cycle = {}; $cycle->{prefix} = $cycle;
 refusal('cyclic context input is refused', 'invalid_query_contract', sub { engine()->with_tenant($cycle) });
 refusal('context breadth is bounded before normalization', 'invalid_query_contract', sub { engine()->with_tenant({required_filters => [map { ['tenant_id', 'tenant-a'] } 1 .. 4000]}) });
 is($hooks, 0, 'context admission invokes no callbacks, overloads or cloning hooks');
-my $domain_input = dclone($raw); $domain_input->{tenant_required} = bless({}, 'Local::TenantHooks');
-refusal('domain required flag is admitted before canonical clone', 'invalid_query_contract', sub { Selecto::Domain->parse($domain_input) });
+my $domain_input = dclone($raw); $domain_input->{required_filters} = bless({}, 'Local::TenantHooks');
+refusal('domain required flag is admitted before canonical clone', 'invalid_domain', sub { Selecto::Domain->parse($domain_input) });
 is($hooks, 0, 'domain flag admission invokes no hooks');
-my $plain_without_flags = dclone($raw); delete $plain_without_flags->{tenant_required};
+my $plain_without_flags = dclone($raw); $plain_without_flags->{source}{rows} = 'shared';
 my $before_plain_parse = dclone($plain_without_flags);
 Selecto::Domain->parse($plain_without_flags);
 is_deeply($plain_without_flags, $before_plain_parse, 'absence checks do not add missing requirement keys to authored input');
-my $optional = dclone($raw); delete $optional->{tenant_required}; $optional->{source}{tenant_field} = 'tenant_id';
-$optional->{required_filters} = [['tenant_id', 'tenant-a']];
-$optional->{writes}{scope} = {tenant => {required => JSON::PP::true, field => 'tenant_id', satisfied_by => ['trusted_context']}};
+my $optional = dclone($raw);
+$optional->{required_filters} = [['eq', 'tenant_id', 'tenant-a']];
 my $legacy = Selecto::Engine->new(domain => Selecto::Domain->parse($optional), adapter => $adapter)->with_scope(tenant => 'tenant-a');
 is_deeply($legacy->all(query($legacy))->{rows}, [[1], [3]], 'existing trusted write/read scope still works');
 my $insert = $legacy->execute_write(Selecto::Write::Command->new(operation => 'insert', relation => 'accounts', assignments => {name => 'Legacy', active => 1}));

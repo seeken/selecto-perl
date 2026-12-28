@@ -18,10 +18,23 @@ ok $installed->{json} && $installed->{csv} && $installed->{tsv}, 'core represent
 $installed->{csv} = 0;
 ok(Selecto::API::ResultFormatter->capabilities->{csv}, 'capabilities are detached');
 
-my $domain = Selecto::Domain->parse({schema_version => 1, domain_version => '1.0.0',
-    domain_fingerprint => 'sha256:optional-xlsx', name => 'Optional export',
-    source => {source_table => 'records', primary_key => 'id', fields => ['id'],
-        columns => {id => {type => 'integer'}}, associations => {}}, schemas => {}, joins => {}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Optional_export',
+    label => 'Optional export',
+    source => {
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id'],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+        },
+    },
+});
 my $engine = Selecto::Engine->new(domain => $domain,
     adapter => Selecto->adapter(postgresql => dbh => TestSelecto::DBH->new));
 my %host = (base_path => '/optional', id => 'optional', publication => 'pub-1',

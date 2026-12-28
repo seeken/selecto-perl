@@ -14,8 +14,13 @@ use Selecto::AsOf ();
 use Selecto::DateShortcut ();
 
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->new(name => 'shipments', table => 'shipments', primary_key => 'id',
-    fields => {id => 'integer', shipped_at => 'utc_datetime', due_epoch => 'epoch_datetime'});
+my $domain = Selecto::Domain->new(
+    name => 'shipments',
+    rows => 'shared',
+    table => 'shipments',
+    primary_key => 'id',
+    fields => {id => 'integer', shipped_at => 'utc_datetime', due_epoch => 'epoch_datetime'},
+);
 sub engine {
     my ($backend, $dbh, %options) = @_;
     return Selecto::Engine->new(domain => $domain,

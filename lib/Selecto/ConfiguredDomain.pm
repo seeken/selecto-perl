@@ -67,16 +67,15 @@ sub _fingerprint {
       _digest( [ ref($domain), _definition($domain) ], by_value => 1 );
 }
 
-# The record without what no query reads: the version and published fingerprint
-# of the document, and the labels and descriptions of its columns.
+# The record without what no query reads: annotations, labels, and descriptions.
 sub _definition {
     my ($domain) = @_;
     my %record = %$domain;
-    delete $record{fingerprint};
+    delete @record{qw(fingerprint v3_document annotations)};
     $record{canonical_schemas} = _relations( $record{canonical_schemas} );
     if ( ref( $record{contract} ) eq 'HASH' ) {
         my %contract = %{ $record{contract} };
-        delete @contract{qw(domain_version domain_fingerprint)};
+        delete @contract{qw(domain_version domain_fingerprint annotations label description synonyms)};
         $contract{source}  = _relation( $contract{source} );
         $contract{schemas} = _relations( $contract{schemas} );
         $record{contract}  = \%contract;

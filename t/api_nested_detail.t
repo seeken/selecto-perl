@@ -57,7 +57,7 @@ sub exercise {
     my $call = sub {
         my ($q, %options) = @_;
         my $raw = $options{raw} // $json->encode({format => 'selecto.remote-query', format_version => 1,
-            domain => {fingerprint => $options{fingerprint} // $domain->contract->{domain_fingerprint}}, query => $q});
+            domain => {fingerprint => $options{fingerprint} // $domain->fingerprint}, query => $q});
         my $r = $host->request($options{engine} // $engine, {method => 'POST', path => '/nd/query',
             content_type => $options{type} // 'application/json', raw_body => $raw,
             headers => {'Selecto-Nested-Detail-Context' => $options{header} // header($context)}});
@@ -156,15 +156,14 @@ sub exercise {
         for my $spec (['serial','integer','BIGINT'], ['enabled','boolean','BOOLEAN'], ['due','date','DATE'], ['note','string','TEXT']) {
             my ($name,$type,$sql) = @$spec;
             $dbh->do("ALTER TABLE $table ADD COLUMN $name $sql");
-            push @{$rel->{fields}}, $name;
-            $rel->{columns}{$name} = {type => $type, nullable => $name eq 'note' ? JSON::PP::true : JSON::PP::false,
-                ($name eq 'serial' ? (encoding => 'decimal-string') : ())};
+            $rel->{columns}{$name} = {type => $type, nullable => $name eq 'note' ? JSON::PP::true : JSON::PP::false};
         }
         $dbh->do("UPDATE $table SET serial=?,enabled=?,due=?,note=NULL", undef, '9007199254740993', 1, '2026-11-14');
     }
     my $typed_engine = Selecto::Engine->new(domain => Selecto::Domain->parse($typed, strict => 1),
         adapter => $adapter, scope => {tenant => 7});
-    my $typed_host = Selecto::API::NestedDetail->new(base_path => '/typed', id => 'typed', publication => 'typed:1', collection => 'children');
+    my $typed_host = Selecto::API::NestedDetail->new(base_path => '/typed', id => 'typed', publication => 'typed:1', collection => 'children',
+        field_encodings => {serial => 'decimal-string', 'children.serial' => 'decimal-string'});
     my $f = $typed_host->features($typed_engine);
     my $q = {select => ['id','serial','enabled','due','note',['children.id','children.serial','children.enabled','children.due','children.note']],
         filters => [{field => 'id',op => 'eq',value => '1'}, {field => 'enabled',op => 'eq',value => JSON::PP::true}]};

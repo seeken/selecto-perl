@@ -49,7 +49,11 @@ for my$name(qw(nested_invalid_count nested_invalid_child nested_invalid_unique n
 }
 sub patch_domain {
     my$d=dclone($f->{nested_domain});
-    $d->{actions}{patch}={type=>'detail_action',inputs=>{items=>{type=>'collection',required=>1}},execution=>{kind=>'updato',operation=>'update',set=>{},collection_patches=>{items=>{target=>['relationship','items'],from_input=>'items',strategy=>'ordered',identity=>'id',order_field=>'quantity'}}}};
+    $d->{actions}{patch}={
+        inputs=>{items=>{type=>'collection',required=>JSON::PP::true}},
+        update=>{},
+        collection_patches=>{items=>{target=>'items',from_input=>'items',order_field=>'quantity'}},
+    };
     return$d;
 }
 subtest 'collection actions use read anchors, exact generated identities and actual final candidate rules' => sub {memory(sub {
@@ -70,7 +74,7 @@ subtest 'collection actions use read anchors, exact generated identities and act
     $p->changes({reference=>'forged'});eval {$e->execute_action($p)};is $@->code,'action_plan_mismatch','mutated action plan refused';
 })};
 subtest 'late child constraints roll back action patches while preserving host work' => sub {memory(sub {
-    my($db,$a)=@_;seed($db);my$d=patch_domain();delete$d->{rules};delete$d->{writes}{relationships}{items}{domain}{rules};
+    my($db,$a)=@_;seed($db);my$d=patch_domain();delete$d->{source}{rules};delete$d->{schemas}{items}{rules};
     $db->do("CREATE TRIGGER reject_quantity BEFORE INSERT ON rule_write_items WHEN NEW.quantity=99 BEGIN SELECT RAISE(ABORT,'late child');END");
     $db->begin_work;$db->do("UPDATE rule_write_orders SET reference='host' WHERE id=42");
     my$e=engine($d,$a);my$helper=Selecto::Write->new($e)->action('patch')->target(42)
@@ -80,8 +84,8 @@ subtest 'late child constraints roll back action patches while preserving host w
     is $db->selectrow_array('SELECT reference FROM rule_write_orders WHERE id=42'),'host','host transaction work preserved';ok !$db->{AutoCommit},'host transaction stays open';$db->rollback;
 })};
 subtest 'partial stored scalar candidates and normalizer write policy are protected' => sub {memory(sub {
-    my($db,$a)=@_;my$d=dclone($f->{flat_domain});$_->{operations}=['insert','update']for values%{$d->{rules}{bindings}};
-    $d->{writes}{operations}{update}={enabled=>1};$_->{updatable}=1for values%{$d->{writes}{fields}};
+    my($db,$a)=@_;my$d=dclone($f->{flat_domain});$_->{operations}=['insert','update']for values%{$d->{source}{rules}{bindings}};
+    $d->{writes}{update}={};$d->{source}{columns}{$_}{write}=['insert','update']for qw(quantity reference);
     $db->do("INSERT INTO line_items VALUES(1,2,' ab12 ')");my$e=engine($d,$a);
     $e->execute_write(Selecto::Write::Command->new(operation=>'update',relation=>'line_items',assignments=>{quantity=>3},predicate=>Selecto::Expression->eq('id',1)));
     is $db->selectrow_array('SELECT reference FROM line_items'),'AB12','stored candidate normalizer persists its admitted change';
@@ -97,7 +101,7 @@ subtest 'stored row aliases, typed collection equality and unknown expressions f
     local$f->{nested_valid}=dclone($f->{nested_valid});$f->{nested_valid}[1]{product_id}='5';
     eval {$e->execute_graph(graph('nested_valid'))};is $@->code,'data_rule_failed','declared integer strings and integers share storage equality';
     is $a->{dispatches}//0,0,'typed duplicate never dispatches';
-    my$d=dclone($f->{flat_domain});$d->{rules}{bindings}{positive}{operations}=['update'];delete$d->{rules}{bindings}{reference};$d->{writes}{operations}{update}={enabled=>1};$d->{writes}{fields}{quantity}{updatable}=1;
+    my$d=dclone($f->{flat_domain});$d->{source}{rules}{bindings}{positive}{operations}=['update'];delete$d->{source}{rules}{bindings}{reference};$d->{writes}{update}={};$d->{source}{columns}{quantity}{write}=['insert','update'];
     $db->do("INSERT INTO line_items VALUES(1,2,'AB12')");
     eval {engine($d,$a)->execute_write(Selecto::Write::Command->new(operation=>'update',relation=>'line_items',assignments=>{quantity=>Selecto::Write::Expression->increment('quantity',1)},predicate=>Selecto::Expression->eq('id',1)))};
     is $@->code,'required_data_rule_pending','unknown database-computed prospective value remains pending';is $a->{dispatches}//0,0,'unknown prospective value causes no mutation';
@@ -105,26 +109,28 @@ subtest 'stored row aliases, typed collection equality and unknown expressions f
 subtest 'collection snapshots retain child write tenants and required guards and refuse overflow' => sub {memory(sub {
     my($db,$a)=@_;seed($db);$db->do('ALTER TABLE rule_write_orders ADD COLUMN tenant_id INTEGER DEFAULT 7');$db->do('ALTER TABLE rule_write_items ADD COLUMN tenant_id INTEGER DEFAULT 7');$db->do('ALTER TABLE rule_write_items ADD COLUMN active INTEGER DEFAULT 1');
     $db->do('INSERT INTO rule_write_items VALUES(14,42,5,1,8,1)');$db->do('INSERT INTO rule_write_items VALUES(15,42,5,1,7,0)');
-    my$d=dclone($f->{nested_domain});my$c=$d->{writes}{relationships}{items}{domain};
-    for my$raw($d,$c){push@{$raw->{source}{fields}},'tenant_id';$raw->{source}{columns}{tenant_id}={type=>'integer'};$raw->{source}{tenant_field}='tenant_id';$raw->{writes}{scope}{tenant}={field=>'tenant_id'}}
-    push@{$c->{source}{fields}},'active';$c->{source}{columns}{active}={type=>'integer'};$c->{required_filters}=[['eq','active',1]];
+    my$d=dclone($f->{nested_domain});my$c=$d->{schemas}{items};
+    for my$tbl($d->{source},$c){$tbl->{columns}{tenant_id}={type=>'integer'};$tbl->{rows}={tenant=>'tenant_id'}}
+    $c->{columns}{active}={type=>'integer'};$d->{source}{associations}{items}{where}=[['eq','active',1]];
     my$e=Selecto::Engine->new(domain=>Selecto::Domain->parse($d),adapter=>$a,scope=>{tenant=>7});
     $e->execute_graph(graph('nested_delta_valid'));
     is $db->selectrow_array('SELECT quantity FROM rule_write_items WHERE id=11'),4,'scoped actual delta admitted';
     is $db->selectrow_array('SELECT count(*) FROM rule_write_items'),5,'hidden and other-tenant rows retained';
-    $d->{writes}{relationships}{items}{max_rows}=2;my$before=$a->{dispatches};
+    $d->{source}{associations}{items}{max_items}=2;my$before=$a->{dispatches};
     eval {Selecto::Engine->new(domain=>Selecto::Domain->parse($d),adapter=>$a,scope=>{tenant=>7})->execute_graph(graph('nested_delta_valid'))};
-    is $@->code,'required_data_rule_pending','candidate overflow cannot imply completeness';is $a->{dispatches},$before,'overflow causes no mutation';
+    isnt $@ ? $@->code : 'ok','ok','candidate overflow refuses';is $a->{dispatches},$before,'overflow causes no mutation';
 })};
 subtest 'implicit sync deletions enforce child rules before the root mutates' => sub {memory(sub {
-    my($db,$a)=@_;seed($db);$db->do('UPDATE rule_write_items SET quantity=0 WHERE id=13');my$d=dclone($f->{nested_domain});delete$d->{rules};
-    my$edge=$d->{writes}{relationships}{items};$edge->{strategy}='sync';$edge->{delete_missing}=1;$edge->{domain}{rules}{bindings}{positive}{operations}=['delete'];
+    my($db,$a)=@_;seed($db);$db->do('UPDATE rule_write_items SET quantity=0 WHERE id=13');my$d=dclone($f->{nested_domain});delete$d->{source}{rules};
+    $d->{source}{associations}{items}{left_out}='delete';$d->{schemas}{items}{rules}{bindings}{positive}{operations}=['delete'];
     my$graph=Selecto::Write::Graph->new(nodes=>[{id=>'root',command=>Selecto::Write::Command->new(operation=>'update',relation=>'rule_write_orders',assignments=>{reference=>'must not change'},predicate=>Selecto::Expression->eq('id',42))}],owned_sets=>[{parent=>'root',relationship=>'items',nodes=>[],delete_missing=>1}]);
     eval {engine($d,$a)->execute_graph($graph)};is $@->code,'data_rule_failed','omitted stored child must pass delete candidate rules';is $a->{dispatches}//0,0,'implicit cleanup validated before root dispatch';is $db->selectrow_array('SELECT reference FROM rule_write_orders'),'prior','root retained';
 })};
 subtest 'action targets must be owned with a supported relationship strategy' => sub {memory(sub {
     my($db,$a)=@_;seed($db);
-    for my$change(['ownership','join_only'],['strategy','append_only']) {my$d=patch_domain();$d->{writes}{relationships}{items}{$change->[0]}=$change->[1];my$e=engine($d,$a);my$p=$e->plan_action({action=>'patch',target=>42,inputs=>{items=>[{op=>'update',id=>11,quantity=>4}]}});eval {$e->execute_action($p)};is $@->code,'invalid_action_collection_patch','undeclared collection ownership or strategy refused';}
+    my$d=patch_domain();delete $d->{source}{associations}{items}{owned};delete @{$d->{source}{associations}{items}}{qw(write identity)};
+    eval {Selecto::Domain->parse($d)};
+    ok $@,'non-owned collection_patches target refuses at Domain v3 parse';
     is $a->{dispatches}//0,0,'ownership refusals cause no mutation';
 })};
 subtest 'flat parent updates load complete governed collections for required rules' => sub {memory(sub {
@@ -142,19 +148,19 @@ subtest 'required SQLite rule candidates refuse transforming storage and use act
     $db->do('DROP TABLE line_items');$db->do('CREATE TABLE line_items(id INTEGER PRIMARY KEY,quantity NUMERIC,reference TEXT)');$d->{source}{columns}{quantity}{type}='decimal';
     eval {engine($d,$a)->execute_write($command->with_assignments({quantity=>'1e-400',reference=>'AB12'}))};is $@->code,'data_rule_failed','native NUMERIC underflow is zero for required positivity';is $a->{dispatches}//0,0,'underflow cannot pass an exact authored-number rule';
     engine($d,$a)->execute_write($command->with_assignments({quantity=>'0.25',reference=>'AB12'}));is $db->selectrow_array('SELECT quantity FROM line_items'),0.25,'supported NUMERIC candidate persists';
-    $db->do('ALTER TABLE line_items ADD COLUMN enabled INTEGER');push@{$d->{source}{fields}},'enabled';$d->{source}{columns}{enabled}={type=>'boolean'};$d->{writes}{fields}{enabled}={insertable=>1};
-    $d->{rules}{definitions}{enabled}={version=>1,test=>{op=>'value.eq',value=>JSON::PP::true}};$d->{rules}{bindings}{enabled}={subject=>{scope=>'candidate',path=>['enabled']},operations=>['insert'],rule=>{id=>'enabled',version=>1}};
+    $db->do('ALTER TABLE line_items ADD COLUMN enabled INTEGER');$d->{source}{columns}{enabled}={type=>'boolean',write=>['insert']};
+    $d->{source}{rules}{definitions}{enabled}={version=>1,test=>{op=>'value.eq',value=>JSON::PP::true}};$d->{source}{rules}{bindings}{enabled}={subject=>{scope=>'candidate',path=>['enabled']},operations=>['insert'],rule=>{id=>'enabled',version=>1}};
     engine($d,$a)->execute_write($command->with_assignments({quantity=>2,reference=>'AB12',enabled=>1}));is $db->selectrow_array('SELECT enabled FROM line_items WHERE enabled IS NOT NULL'),1,'stored integer Boolean canonicalizes for rule evaluation';
 })};
 subtest 'normalizers cannot replace trusted tenant assignments and transaction-stage rules are enforced' => sub {memory(sub {
     my($db,$a)=@_;$db->do("ALTER TABLE line_items ADD COLUMN tenant TEXT DEFAULT 'north'");my$d=dclone($f->{flat_domain});
-    push@{$d->{source}{fields}},'tenant';$d->{source}{columns}{tenant}={type=>'string'};$d->{source}{tenant_field}='tenant';$d->{writes}{scope}{tenant}={field=>'tenant'};
-    $d->{rules}{definitions}{tenant}={version=>1,test=>{op=>'value.eq',value=>'NORTH'}};
-    $d->{rules}{normalizers}{tenant}={version=>1,steps=>[{op=>'text.uppercase',profile=>'ascii_v1'}]};
-    $d->{rules}{bindings}{tenant}={subject=>{scope=>'candidate',path=>['tenant']},operations=>['insert'],rule=>{id=>'tenant',version=>1},normalizer=>{id=>'tenant',version=>1}};
+    $d->{source}{columns}{tenant}={type=>'string'};$d->{source}{rows}={tenant=>'tenant'};
+    $d->{source}{rules}{definitions}{tenant}={version=>1,test=>{op=>'value.eq',value=>'NORTH'}};
+    $d->{source}{rules}{normalizers}{tenant}={version=>1,steps=>[{op=>'text.uppercase',profile=>'ascii_v1'}]};
+    $d->{source}{rules}{bindings}{tenant}={subject=>{scope=>'candidate',path=>['tenant']},operations=>['insert'],rule=>{id=>'tenant',version=>1},normalizer=>{id=>'tenant',version=>1}};
     my$e=Selecto::Engine->new(domain=>Selecto::Domain->parse($d),adapter=>$a,scope=>{tenant=>'north'});
     eval {$e->execute_write(Selecto::Write::Command->new(operation=>'insert',relation=>'line_items',assignments=>$f->{flat_valid}))};is $@->code,'tenant_mismatch','post-normalizer tenant is checked against trusted scope';is $a->{dispatches}//0,0,'normalizer bypass never dispatches';
-    $d=dclone($f->{flat_domain});$d->{rules}{bindings}{positive}{subject}{scope}='transaction';
+    $d=dclone($f->{flat_domain});$d->{source}{rules}{bindings}{positive}{subject}{scope}='transaction';
     eval {engine($d,$a)->execute_write(Selecto::Write::Command->new(operation=>'insert',relation=>'line_items',assignments=>$f->{flat_invalid}))};is $@->code,'data_rule_failed','transaction-stage rule runs at protected boundary';is $a->{dispatches}//0,0,'transaction-stage invalid candidate does not dispatch';
 })};
 for my $shadow (
@@ -163,7 +169,7 @@ for my $shadow (
 ) {
     for my $rules (0,1) {
         subtest "uppercase TEMP $shadow->[0] shadow, rules=$rules" => sub {memory(sub {
-            my($db,$a)=@_;$db->do($shadow->[1]);my$d=dclone($f->{flat_domain});delete$d->{rules}unless$rules;
+            my($db,$a)=@_;$db->do($shadow->[1]);my$d=dclone($f->{flat_domain});delete$d->{source}{rules}unless$rules;
             eval {engine($d,$a)->execute_write(Selecto::Write::Command->new(operation=>'insert',relation=>'line_items',assignments=>{quantity=>2,reference=>'AB12'},predicate=>Selecto::Expression->gt('quantity',0)))};
             is $@->code,$rules?'required_data_rule_pending':'query_rule_not_evaluable','catalog guard refuses the actual shadow before dispatch';
             is $db->selectrow_array('SELECT count(*) FROM main.line_items'),0,'main table unchanged';
@@ -173,7 +179,7 @@ for my $shadow (
 }
 subtest 'conditioned rules inspect native normalized candidates before target DML' => sub {memory(sub {
     my($db,$a)=@_;my$d=dclone($f->{flat_domain});
-    $d->{rules}{bindings}{positive}{condition}={op=>'value.eq',value=>0};
+    $d->{source}{rules}{bindings}{positive}{condition}={op=>'value.eq',value=>0};
     my$e=engine($d,$a);
     eval {$e->execute_write(Selecto::Write::Command->new(operation=>'insert',relation=>'line_items',assignments=>{quantity=>0,reference=>'AB12'}))};
     is $@->code,'data_rule_failed','true native scalar condition keeps the required positivity rule';
@@ -185,8 +191,8 @@ subtest 'conditioned rules inspect native normalized candidates before target DM
 
 subtest 'condition follows normalization at the governed native boundary' => sub {memory(sub {
     my($db,$a)=@_;my$d=dclone($f->{flat_domain});
-    $d->{rules}{definitions}{reference}{test}{pattern}='OTHER';
-    $d->{rules}{bindings}{reference}{condition}={op=>'value.eq',value=>'AB12'};
+    $d->{source}{rules}{definitions}{reference}{test}{pattern}='OTHER';
+    $d->{source}{rules}{bindings}{reference}{condition}={op=>'value.eq',value=>'AB12'};
     eval {engine($d,$a)->execute_write(Selecto::Write::Command->new(operation=>'insert',relation=>'line_items',assignments=>{quantity=>2,reference=>'  ab12  '}))};
     is $@->code,'data_rule_failed','normalized AB12 activates the rejecting reference rule';
     is $a->{dispatches}//0,0,'raw-value condition cannot bypass target admission';

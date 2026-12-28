@@ -9,22 +9,32 @@ use Selecto;
 use Selecto::PostgreSQL ();
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     domain_version => '1.0.0',
     name => 'Projects',
     source => {
         source_table => 'projects',
+        rows => 'shared',
         primary_key => 'id',
-        fields => [qw(id name status priority enabled)],
+        field_order => [qw(id name status priority enabled)],
         columns => {
-            id => {type => 'integer'}, name => {type => 'string'},
-            status => {type => 'string'}, priority => {type => 'integer'},
-            enabled => {type => 'boolean'},
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            status => {
+                type => 'string',
+            },
+            priority => {
+                type => 'integer',
+            },
+            enabled => {
+                type => 'boolean',
+            },
         },
-        associations => {},
     },
-    schemas => {},
-    joins => {},
     query_library => {
         segment_picker_groups => {
             activity => {
@@ -41,7 +51,7 @@ my $domain = Selecto::Domain->parse({
             matching_fields => {filters => [['eq', 'id', ['field', 'priority']]]},
             priority_at_least => {
                 filters => [['gte', 'priority', ['param', 'minimum']]],
-                parameters => {minimum => {type => 'integer', required => 1}},
+                parameters => {minimum => {type => 'integer', required => JSON::PP::true}},
             },
             active_priority => {
                 segment_groups => [{operator => 'and', segments => [qw(active priority_at_least)]}],
@@ -52,23 +62,23 @@ my $domain = Selecto::Domain->parse({
             },
             status_code => {
                 filters => [['eq', 'status', ['param', 'code']]],
-                parameters => {code => {type => 'application/status', required => 1}},
+                parameters => {code => {type => 'string', required => JSON::PP::true}},
             },
             status_list => {
-                filters => [['csv_in', 'status', ['param', 'codes']]],
-                parameters => {codes => {type => 'string', required => 1}},
+                filters => [['in', 'status', ['param', 'codes']]],
+                parameters => {codes => {type => 'array', required => JSON::PP::true}},
             },
             name_prefix => {
                 filters => [['starts_with', 'name', ['param', 'value']]],
-                parameters => {value => {type => 'string', required => 1}},
+                parameters => {value => {type => 'string', required => JSON::PP::true}},
             },
             enabled_exact => {
                 filters => [['eq', 'enabled', ['param', 'value']]],
-                parameters => {value => {type => 'boolean', required => 1}},
+                parameters => {value => {type => 'boolean', required => JSON::PP::true}},
             },
             conflicting_minimum => {
                 filters => [['gte', 'priority', ['param', 'minimum']]],
-                parameters => {minimum => {type => 'float', required => 1}},
+                parameters => {minimum => {type => 'float', required => JSON::PP::true}},
             },
         },
         projections => {
@@ -101,11 +111,12 @@ is_deeply(Selecto::QueryLibrary->segment_picker_groups($domain), [{
         {segment => 'inactive', label => 'No'},
     ],
 }], 'domain picker groups describe mutually exclusive choices with an implicit Off');
-my $invalid_group_contract = $domain->as_contract;
+my $invalid_group_contract = $domain->as_document;
 $invalid_group_contract->{query_library}{segment_picker_groups}{activity}{choices}[1]{segment} = 'missing';
-eval { Selecto::Domain->parse($invalid_group_contract, strict => 1) };
-like "$@", qr/references unknown segment missing/,
+ok !eval { Selecto::Domain->parse($invalid_group_contract, strict => 1); 1 },
     'strict domain validation rejects picker groups with missing segment IDs';
+is $@->details->{reason}, 'query_library_not_found',
+    'picker group missing segment reports query_library_not_found';
 
 my $adapter = Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
@@ -184,13 +195,13 @@ is_deeply $matching_fields_statement->params, [],
     'field-to-field segment comparisons do not create bound values';
 
 my $status_list = $engine->apply_segment(
-    $engine->query->select('id'), 'status_list', {codes => 'active, review'},
+    $engine->query->select('id'), 'status_list', {codes => [qw(active review)]},
 );
 my $status_list_statement = $engine->compile($status_list);
 like $status_list_statement->sql, qr/(?<![\w"\$.])s0\.status IN \(\$1, \$2\)/,
-    'csv_in expands a scalar query-library parameter into a governed membership filter';
+    'in expands a list query-library parameter into a governed membership filter';
 is_deeply $status_list_statement->params, [qw(active review)],
-    'csv_in trims and binds each member independently';
+    'in binds each member independently';
 
 my $empty_prefix = $engine->apply_segment(
     $engine->query->select('id'), 'name_prefix', {value => ''},

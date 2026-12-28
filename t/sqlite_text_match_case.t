@@ -13,8 +13,25 @@ my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', undef, undef, {RaiseError =
 $dbh->do('CREATE TABLE text_rows (id INTEGER PRIMARY KEY, name TEXT)');
 $dbh->do('INSERT INTO text_rows VALUES (?, ?)', undef, @$_)
     for [1, 'Widget'], [2, 'widget 50%'], [3, 'a_b!c'], [4, undef], [5, 'Gadget widget'], [6, 'ÉCLAIR'];
-my $domain = Selecto::Domain->parse({name => 'Text rows', source => {source_table => 'text_rows', primary_key => 'id',
-    fields => [qw(id name)], columns => {id => {type => 'integer'}, name => {type => 'string'}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Text_rows',
+    label => 'Text rows',
+    source => {
+        source_table => 'text_rows',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+        },
+    },
+});
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
 sub ids {
     my ($operator, $value) = @_;

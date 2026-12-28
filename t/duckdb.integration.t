@@ -22,7 +22,9 @@ $dbh->do(q{INSERT INTO selecto_perl_duckdb_lines VALUES (10, 1, 'A-10', 17891298
 
 my $adapter = Selecto->adapter(duckdb => (dbh => $dbh));
 my $domain = Selecto::Domain->new(
-    name => 'DuckDBItems', table => 'selecto_perl_duckdb_items',
+    name => 'DuckDBItems',
+    rows => 'shared',
+    table => 'selecto_perl_duckdb_items',
     fields => {
         id => 'integer', name => 'string', active => 'boolean', total => 'decimal',
         occurred_on => 'naive_datetime',
@@ -35,8 +37,12 @@ my $domain = Selecto::Domain->new(
                 id => 'integer', item_id => 'integer', sku => 'string',
                 occurred_at => 'epoch_datetime',
             },
-            owner_key => 'id', related_key => 'item_id',
-            target_primary_key => 'id', cardinality => 'many', join_type => 'left',
+            owner_key => 'id',
+            related_key => 'item_id',
+            target_primary_key => 'id',
+            cardinality => 'many',
+            join_type => 'left',
+            rows => 'shared',
         },
     },
 );
@@ -155,9 +161,11 @@ $dbh->do('CREATE TABLE selecto_perl_duckdb_timezone_probe (occurred_utc TIMESTAM
 $dbh->do(q{INSERT INTO selecto_perl_duckdb_timezone_probe VALUES (TIMESTAMPTZ '2026-09-11 12:30:45+00', DATE '2026-09-11')});
 my $timezone_engine = Selecto::Engine->new(
     domain => Selecto::Domain->new(
-        name => 'DuckDBTimezoneProbe', table => 'selecto_perl_duckdb_timezone_probe',
-        fields => {occurred_utc => 'utc_datetime', occurred_date => 'date'},
-    ),
+    name => 'DuckDBTimezoneProbe',
+    rows => 'shared',
+    table => 'selecto_perl_duckdb_timezone_probe',
+    fields => {occurred_utc => 'utc_datetime', occurred_date => 'date'},
+),
     adapter => $adapter,
 );
 is_deeply(
@@ -234,28 +242,71 @@ $dbh->do(q{INSERT INTO selecto_perl_duckdb_value_assets VALUES
     (2, NULL, 'Annex closet', 900, '{}'),
     (3, NULL, NULL, 12000, '{"manufacturer":"Epson"}')});
 my $value_domain = Selecto::Domain->parse({
-    name => 'DuckDB value assets',
+    schema_version => 3,
+    name => 'DuckDB_value_assets',
+    label => 'DuckDB value assets',
     source => {
-        source_table => 'selecto_perl_duckdb_value_assets', primary_key => 'id',
-        fields => [qw(id site_id location_text rate_cents metadata effective_location rate_dollars manufacturer)],
+        source_table => 'selecto_perl_duckdb_value_assets',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id site_id location_text rate_cents metadata effective_location rate_dollars manufacturer)],
         columns => {
-            id => {type => 'integer'}, site_id => {type => 'integer'},
-            location_text => {type => 'string'}, rate_cents => {type => 'integer'},
-            metadata => {type => 'json'},
-            effective_location => {type => 'string', computed => {kind => 'expression', expression =>
-                ['coalesce', ['field', 'site.name'], ['field', 'location_text'], ['literal', 'Location unknown']]}},
-            rate_dollars => {type => 'decimal', computed => {kind => 'expression', expression =>
-                ['divide', ['field', 'rate_cents'], ['literal', 100]]}},
-            manufacturer => {type => 'string', computed => {kind => 'expression', expression =>
-                ['json_text', 'metadata', ['manufacturer']]}},
+            id => {
+                type => 'integer',
+            },
+            site_id => {
+                type => 'integer',
+            },
+            location_text => {
+                type => 'string',
+            },
+            rate_cents => {
+                type => 'integer',
+            },
+            metadata => {
+                type => 'json',
+            },
+            effective_location => {
+                type => 'string',
+                computed => {kind => 'expression', expression =>
+                ['coalesce', ['field', 'site.name'], ['field', 'location_text'], ['literal', 'Location unknown']]},
+            },
+            rate_dollars => {
+                type => 'decimal',
+                computed => {kind => 'expression', expression =>
+                ['divide', ['field', 'rate_cents'], ['literal', 100]]},
+            },
+            manufacturer => {
+                type => 'string',
+                computed => {kind => 'expression', expression =>
+                ['json_text', 'metadata', ['manufacturer']]},
+            },
         },
-        associations => {site => {queryable => 'site', owner_key => 'site_id', related_key => 'id'}},
+        associations => {
+            site => {
+                to => 'site',
+                on => { site_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+        },
     },
-    schemas => {site => {
-        source_table => 'selecto_perl_duckdb_value_sites', primary_key => 'id', fields => [qw(id name)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}}, associations => {},
-    }},
-    joins => {site => {type => 'left'}},
+    schemas => {
+        site => {
+            source_table => 'selecto_perl_duckdb_value_sites',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+            },
+        },
+    },
 });
 my $value_engine = Selecto::Engine->new(domain => $value_domain, adapter => $adapter);
 is_deeply($value_engine->all($value_engine->query
@@ -273,7 +324,10 @@ $dbh->do('CREATE TABLE selecto_perl_shortcut_probe AS SELECT i AS id, CAST(CURRE
 my ($duck_today) = $dbh->selectrow_array('SELECT CAST(CURRENT_DATE AS VARCHAR)');
 my $days = $dbh->selectall_arrayref('SELECT id, CAST(day AS VARCHAR) FROM selecto_perl_shortcut_probe');
 my $shortcut_engine = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->new(
-    name => 'ShortcutProbe', table => 'selecto_perl_shortcut_probe', fields => {id => 'integer', day => 'date'},
+    name => 'ShortcutProbe',
+    rows => 'shared',
+    table => 'selecto_perl_shortcut_probe',
+    fields => {id => 'integer', day => 'date'},
 ));
 my @mismatched;
 for my $shortcut (map { $_->{id} } @{Selecto::DateShortcut->choices}) {

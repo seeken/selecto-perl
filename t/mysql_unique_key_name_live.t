@@ -30,12 +30,29 @@ plan skip_all => 'no MySQL or MariaDB test database' unless @backends;
 
 my $T = JSON::PP::true;
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:uk-loaves', name => 'Loaves',
-    source => {source_table => 'uk_loaves', primary_key => 'id', fields => [qw(id name kind batch serial tag)], associations => {},
-        columns => {id => {type => 'integer'}, serial => {type => 'integer'}, map { ($_ => {type => 'string'}) } qw(name kind batch tag)}},
-    schemas => {}, joins => {},
-    writes => {operations => {insert => {enabled => $T}}, fields => {map { ($_ => {insertable => $T}) } qw(id name kind batch serial tag)},
-        unique_keys => {loaf_identity => [qw(kind batch)]}},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Loaves',
+    source => {
+        source_table => 'uk_loaves',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name kind batch serial tag)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            serial => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            map { ($_ => {type => 'string'}) } qw(name kind batch tag),
+        },
+    },
+    writes => {
+        insert => {},
+    },
 });
 my $handler = Selecto::API::EngineHandler->new;
 my ($long, $wide) = ('L' x 150, "\x{20AC}" x 150);

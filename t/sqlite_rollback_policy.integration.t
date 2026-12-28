@@ -2,6 +2,7 @@ use 5.034;
 use strict;
 use warnings;
 use Test::More;
+use JSON::PP ();
 use Scalar::Util qw(refaddr);
 use Selecto;
 use Selecto::SQLite;
@@ -10,12 +11,66 @@ BEGIN { eval { require DBI; require DBD::SQLite; 1 } or plan skip_all => 'DBD::S
 
 sub document {
     my ($table) = @_; $table //= 'items';
-    return {name => 'Physical rollback authority', source => {source_table => $table, primary_key => 'id',
-        fields => [qw(id name secret root_id)], columns => {id => {type => 'integer'}, name => {type => 'string'},
-            secret => {type => 'string'}, root_id => {type => 'integer'}}, associations => {}}, schemas => {},
-        writes => {operations => {map { $_ => {enabled => 1, ($_ eq 'upsert' ? (conflict_targets => [['id']]) : ())} }
-                qw(insert update delete upsert)},
-            fields => {map { $_ => {insertable => 1, updatable => 1} } qw(id name secret root_id)}}};
+    return {
+        schema_version => 3,
+        name => 'Physical_rollback_authority',
+        label => 'Physical rollback authority',
+        source => {
+            source_table => $table,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name secret root_id)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                name => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                secret => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+                root_id => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+            upsert => { conflict_targets => [['id']] },
+        },
+    };
+}
+sub parent_with_items {
+    my $root = document('roots');
+    $root->{source}{associations} = {
+        items => {
+            to => {
+                source_table => 'items',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id name secret root_id)],
+                columns => {
+                    id => { type => 'integer', write => ['insert'] },
+                    name => { type => 'string', write => ['insert', 'update'] },
+                    secret => { type => 'string', write => ['insert', 'update'] },
+                    root_id => { type => 'integer' },
+                },
+            },
+            on => { id => 'root_id' },
+            join => 'left',
+            cardinality => 'many',
+            owned => JSON::PP::true,
+            write => ['insert'],
+        },
+    };
+    return $root;
 }
 sub writer {
     my ($db, $raw, $adapter) = @_;
@@ -151,9 +206,7 @@ subtest 'late unsafe batch and graph targets admit no ordinary prefix' => sub {
             'CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT UNIQUE ON CONFLICT ROLLBACK,secret TEXT,root_id INTEGER REFERENCES roots(id))',
             q{INSERT INTO roots VALUES(1,'root before','root private')}, q{INSERT INTO items VALUES(2,'taken','child private',1)}], sub {
             my ($db, $snapshot, $observe, $refuses) = @_;
-            my $adapter = Selecto::SQLite->new(dbh => $db); my $root = document('roots'); my $child = document();
-            $root->{writes}{relationships}{items} = {writable => 1, ownership => 'owned', parent_key => 'id',
-                child_key => 'root_id', allowed_ops => ['insert'], domain => $child};
+            my $adapter = Selecto::SQLite->new(dbh => $db); my $root = parent_with_items(); my $child = document();
             my $e = writer($db, $root, $adapter); my $prefix = command('update', 1, 'root after', 'roots');
             my $late = command('insert', 3, 'taken');
             with_caller($db, $snapshot, sub {
@@ -218,8 +271,7 @@ subtest 'ordinary DELETE and read-only graph anchor do not activate ROLLBACK pol
         'CREATE TABLE items(id INTEGER PRIMARY KEY,name TEXT,secret TEXT,root_id INTEGER REFERENCES roots(id))',
         q{INSERT INTO roots VALUES(1,'anchor','private')}], sub {
         my ($db, $snapshot, $observe) = @_;
-        my $root = document('roots'); $root->{writes}{relationships}{items} = {writable => 1, ownership => 'owned',
-            parent_key => 'id', child_key => 'root_id', allowed_ops => ['insert'], domain => document()};
+        my $root = parent_with_items();
         my $graph = Selecto::Write::Graph->new(nodes => [
             {id => 'root', reference_only => 1, command => Selecto::Write::Command->new(operation => 'update', relation => 'roots', predicate => Selecto::Expression->eq('id', 1))},
             {id => 'child', command => command('insert', 3, 'child'), bindings => [{from => 'root', key => 'id', field => 'root_id'}]}]);

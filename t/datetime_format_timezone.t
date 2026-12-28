@@ -17,21 +17,36 @@ my $E = 'Selecto::Expression';
 
 sub relation {
     my ($table, %columns) = @_;
-    return {source_table => $table, primary_key => 'id', fields => [sort keys %columns],
-        columns => {map { $_ => {type => $columns{$_}} } keys %columns},
-        associations => {}};
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %columns],
+        columns => {
+            map { $_ => {type => $columns{$_}} } keys %columns,
+        },
+    };
 }
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, name => 'Orders',
+    schema_version => 3,
+    name => 'Orders',
     source => {
         %{relation('orders', id => 'integer', picked_up_at => 'utc_datetime',
             delivered_on => 'date')},
-        associations => {inspections => {queryable => 'inspections', owner_key => 'id',
-            related_key => 'order_id', cardinality => 'many'}},
+        associations => {
+            inspections => {
+                to => 'inspections',
+                on => { id => 'order_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
+        },
+        rows => 'shared',
     },
-    schemas => {inspections => relation('inspections', id => 'integer',
-        order_id => 'integer', inspected => 'utc_datetime')},
-    joins => {},
+    schemas => {
+        inspections => relation('inspections', id => 'integer',
+        order_id => 'integer', inspected => 'utc_datetime'),
+    },
 });
 my $pg = Selecto::Engine->new(domain => $domain,
     adapter => Selecto::PostgreSQL->new(dbh => TestSelecto::DBH->new));

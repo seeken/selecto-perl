@@ -49,7 +49,7 @@ my @TEXT_OPS =
   qw(starts_with starts_with_ci text_contains text_contains_ci ends_with ends_with_ci);
 my %TEXT_OP  = map { ( $_ => 1 ) } @TEXT_OPS;
 my %TEMPORAL = map { ( $_ => 1 ) } qw(date naive_datetime utc_datetime);
-my %NUMERIC  = map { ( $_ => 1 ) } qw(integer decimal);
+my %NUMERIC  = map { ( $_ => 1 ) } qw(integer bigint decimal float);
 
 # How many associations a field may be away, and how many fields a list has
 # before those of more than one association are left out.
@@ -92,6 +92,7 @@ my %ERROR_STATUS = (
     operation_unsupported          => 501,
     hidden_field                   => 403,
     invalid_field                  => 422,
+    invalid_parameter              => 422,
     invalid_query                  => 422,
     result_limit_exceeded          => 422,
     count_unavailable              => 422,
@@ -296,6 +297,9 @@ sub _request_unobserved ( $self, $engine, $request ) {
         }
         elsif ( $method eq 'POST' && $path eq "$base/explorer-query" ) {
             $self->_query_response( $engine, $request );
+        }
+        elsif ( $method eq 'POST' && $path eq "$base/lookup" ) {
+            $self->_lookup_response( $engine, $request );
         }
         else {
             _normalize_response(
@@ -525,12 +529,72 @@ sub _openapi_response ( $self, $engine, $request ) {
     return { %$response, body => $JSON->encode($document) };
 }
 
+sub validate_explorer_settings ( $self, $domain ) {
+    require Selecto::Domain::V3::Check;
+    my $errors = Selecto::Domain::V3::Check->check_explorer( $domain->as_document );
+    Selecto::Error->throw(
+        'invalid_domain',
+        "explorer settings invalid: $errors->[0]{code} at $errors->[0]{pointer}",
+        { reason => $errors->[0]{code}, pointer => $errors->[0]{pointer}, errors => $errors }
+    ) if @$errors;
+    return 1;
+}
+
+sub _lookup_response ( $self, $engine, $request ) {
+    my $ct = $request->{content_type} // '';
+    if ( $ct !~ m{\Aapplication/json(?:\s*;|\z)}i ) {
+        return _json_response(
+            415,
+            {
+                ok    => JSON::PP::false,
+                error => { code => 'unsupported_media_type', message => 'Content-Type must be application/json' },
+            }
+        );
+    }
+    my $body = $request->{body};
+    if ( defined($body) && !ref($body) ) {
+        $body = eval { Selecto::Domain::V3::Decode->decode($body) };
+        if ($@) {
+            return _json_response(
+                400,
+                {
+                    ok    => JSON::PP::false,
+                    error => { code => 'malformed_request', message => 'malformed JSON body' },
+                }
+            );
+        }
+    }
+    require Selecto::Lookup;
+    my %caller_opts = ref( $request->{caller} ) eq 'HASH' ? %{ $request->{caller} } : ();
+    my $data = eval { Selecto::Lookup->execute( $engine, $body, %caller_opts ) };
+    if ( my $err = $@ ) {
+        if ( blessed($err) && $err->isa('Selecto::Error') ) {
+            my $status  = $err->details->{status} // $ERROR_STATUS{ $err->code } // 400;
+            my %details = %{ $err->details // {} };
+            delete @details{qw(status http_status code)};
+            return _json_response(
+                $status,
+                {
+                    ok    => JSON::PP::false,
+                    error => {
+                        code    => $err->code,
+                        message => $err->message,
+                        ( keys(%details) ? ( details => \%details ) : () ),
+                    },
+                }
+            );
+        }
+        die $err;
+    }
+    return _json_response( 200, { ok => JSON::PP::true, data => $data } );
+}
+
 sub manifest_response ( $self, $engine ) {
     my $response = _normalize_response( $self->{remote}
           ->request( $engine, { method => 'GET', path => $self->base_path } ) );
     return $response unless $response->{status} == 200;
     my $manifest = $JSON->decode( $response->{body} );
-    $manifest->{profiles} = [ @{ $manifest->{profiles} // [] }, $PROFILE ];
+    $manifest->{profiles} = [ @{ $manifest->{profiles} // [] }, $PROFILE, 'remote_lookup.v1' ];
     my $base = $self->base_path;
     push @{ $manifest->{routes} },
       {
@@ -542,6 +606,11 @@ sub manifest_response ( $self, $engine ) {
         method       => 'POST',
         operation_id => 'queryExplorer',
         path         => "$base/explorer-query"
+      },
+      {
+        method       => 'POST',
+        operation_id => 'lookupDomain',
+        path         => "$base/lookup"
       };
     return _json_response( 200, $manifest );
 }

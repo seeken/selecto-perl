@@ -25,11 +25,37 @@ for my $backend (@backends) {
     $dbh->do('CREATE UNIQUE INDEX selecto_unique_expr ON selecto_unique_rows (id, '
         . ($name eq 'mysql' ? '((stamp + 0))' : 'stamp') . ')');
     $dbh->do(q{INSERT INTO selecto_unique_rows VALUES (1, 0, 't1', 'old'), (1, 1, 't1', 'old')});
-    my $domain = Selecto::Domain->parse({schema_version => 1, name => 'KeyMetadata',
-        source => {source_table => 'selecto_unique_rows', primary_key => 'id', fields => [qw(id stamp tenant note)],
-            columns => {id => {type => 'integer'}, stamp => {type => 'integer'}, tenant => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {}, writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-            fields => {note => {updatable => 1}}}});
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'KeyMetadata',
+        source => {
+            source_table => 'selecto_unique_rows',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id stamp tenant note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                stamp => {
+                    type => 'integer',
+                },
+                tenant => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+        },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+    });
     my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($name => (dbh => $dbh)));
     my $ok = eval { $engine->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'selecto_unique_rows',
         assignments => {note => 'new'}, predicate => Selecto::Expression->eq('id', 1),

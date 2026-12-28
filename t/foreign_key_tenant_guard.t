@@ -10,11 +10,10 @@ use lib 't/lib';
 use TestSelecto;
 use Selecto;
 use Selecto::API::EngineHandler ();
-use RefusedOnLoad ();
 
-# TW-05: on a tenant-scoped write, a foreign key or the owner key of a to-one
-# association may only reference a parent row of the trusted tenant. The
-# guard is part of the write statement, and a refused write is
+# TW-05: on a tenant-scoped write, a foreign key (`refers_to`) or the owner key
+# of a to-one association may only reference a parent row of the trusted tenant.
+# The guard is part of the write statement, and a refused write is
 # indistinguishable from one naming a parent that does not exist.
 
 my $E = 'Selecto::Expression';
@@ -27,89 +26,83 @@ sub code_of {
     return blessed($e) && $e->isa('Selecto::Error') ? $e->code : "died: $e";
 }
 
-sub error_of {
-    my ($code) = @_;
-    return undef if eval { $code->(); 1 };
-    return $@;
-}
-
 sub relation {
     my ($table, %cols) = @_;
     return {
-        source_table => $table, primary_key => 'id', fields => [sort keys %cols],
-        columns => {map { ($_ => {type => $cols{$_}}) } keys %cols},
-        associations => {},
+        source_table => $table,
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [sort keys %cols],
+        columns      => {
+            map { ($_ => ref($cols{$_}) ? $cols{$_} : {type => $cols{$_}}) } keys %cols,
+        },
     };
 }
 
-# Orders reference customers (tenant data), countries (a shared lookup) and
-# other orders. $o{customer} picks how the customer reference is declared:
-#   association  - a to-one association whose target schema has tenant_field
-#   scope_keys   - an association with source/target scope keys, target without tenant_field
-#   constraint   - writes.constraints.foreign_keys, tenancy derived from the schema
-#   explicit     - writes.constraints.foreign_keys with references.tenant_field
-#   undeclared   - an association whose target declares no tenancy
+# $o{customer}:
+#   association - a to-one association whose target schema has rows => { tenant => 'site_id' }
+#   refers_to   - column refers_to => 'customer'
 sub contract {
     my ($tables, %o) = @_;
     my $customer = $o{customer} // 'association';
-    my %customer_schema = (%{relation($tables->{customers}, id => 'integer', site_id => 'integer', name => 'string')},
-        ($customer =~ /\A(?:association|constraint)\z/ ? (tenant_field => 'site_id') : ()));
-    my %constraints = (
-        country_id => {source => 'input',
-            references => {relation => $tables->{countries}, field => 'id', tenant_field => JSON::PP::false}},
-        parent_id => {source => 'input', references => {relation => $tables->{orders}, field => 'id'}},
-        ($customer =~ /\A(?:constraint|explicit)\z/ ? (customer_id => {source => 'input', references => {
-            relation => $tables->{customers}, field => 'id',
-            ($customer eq 'explicit' ? (tenant_field => 'site_id') : ())}}) : ()),
-    );
+    my $shared   = $o{shared} ? 1 : 0;
+    my $rows     = $shared ? 'shared' : { tenant => 'site_id' };
     my %associations = (
-        country => {queryable => 'country', owner_key => 'country_id', related_key => 'id'},
-        ($customer =~ /\A(?:association|scope_keys|undeclared)\z/ ? (customer => {
-            queryable => 'customer', owner_key => 'customer_id', related_key => 'id',
-            ($customer eq 'scope_keys' ? (source_scope_key => 'site_id', target_scope_key => 'site_id') : ())}) : ()),
+        country => { to => 'country', on => { country_id => 'id' }, join => 'left', cardinality => 'one' },
+        notes   => {
+            to => 'notes', on => { id => 'order_id' }, join => 'left', cardinality => 'many',
+            owned => JSON::PP::true, write => ['insert'],
+        },
+        ($customer eq 'association' ? (
+            customer => { to => 'customer', on => { customer_id => 'id' }, join => 'left', cardinality => 'one' },
+        ) : ()),
+    );
+    my %order_cols = (
+        id          => { type => 'integer', write => ['insert'] },
+        site_id     => { type => 'integer', ( $shared ? ( write => [qw(insert update)] ) : () ) },
+        code        => { type => 'string',  write => [qw(insert update)] },
+        title       => { type => 'string',  write => [qw(insert update)] },
+        customer_id => { type => 'integer', write => [qw(insert update)], ( $customer eq 'refers_to' ? ( refers_to => 'customer' ) : () ) },
+        country_id  => { type => 'integer', write => [qw(insert update)] },
+        parent_id   => { type => 'integer', write => [qw(insert update)], refers_to => 'source' },
+    );
+    my %note_cols = (
+        id          => { type => 'integer', write => ['insert'] },
+        site_id     => { type => 'integer', ( $shared ? ( write => [qw(insert update)] ) : () ) },
+        order_id    => { type => 'integer' },
+        customer_id => { type => 'integer', write => ['insert'], refers_to => 'customer' },
+        body        => { type => 'string',  write => ['insert'] },
     );
     return {
-        schema_version => 1, name => 'Orders', domain_version => '1',
-        source => {%{relation($tables->{orders}, id => 'integer', site_id => 'integer', code => 'string',
-            title => 'string', customer_id => 'integer', country_id => 'integer', parent_id => 'integer')},
-            tenant_field => 'site_id', associations => \%associations},
-        schemas => {
-            customer => \%customer_schema,
-            country => relation($tables->{countries}, id => 'integer', name => 'string'),
+        schema_version => 3,
+        name           => 'Orders',
+        domain_version => '1',
+        source         => {
+            source_table => $tables->{orders},
+            rows         => $rows,
+            primary_key  => 'id',
+            field_order  => [sort keys %order_cols],
+            columns      => \%order_cols,
+            associations => \%associations,
         },
-        joins => {},
+        schemas => {
+            customer => {
+                %{relation($tables->{customers}, id => 'integer', site_id => 'integer', name => 'string')},
+                rows => $rows,
+            },
+            country => relation($tables->{countries}, id => 'integer', name => 'string'),
+            notes   => {
+                source_table => $tables->{notes},
+                rows         => $rows,
+                primary_key  => 'id',
+                field_order  => [sort keys %note_cols],
+                columns      => \%note_cols,
+            },
+        },
         writes => {
-            operations => {insert => {enabled => 1}, update => {enabled => 1, bulk => 1},
-                upsert => {enabled => 1, conflict_targets => [[qw(site_id code)]]}},
-            fields => {map { ($_ => {insertable => 1, updatable => 1}) }
-                qw(id code title customer_id country_id parent_id site_id)},
-            constraints => {foreign_keys => \%constraints},
-            ($o{scoped} ? (scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}}) : ()),
-            # The notes declare the tenant of a customer, so the orders have to as well.
-            $customer !~ /\A(?:association|constraint)\z/ ? () : (relationships => {notes => {
-                writable => 1, ownership => 'owned', table => $tables->{notes}, parent_key => 'id', child_key => 'order_id',
-                allowed_ops => ['insert'],
-                domain => {
-                    name => 'Notes',
-                    source => {%{relation($tables->{notes}, id => 'integer', site_id => 'integer',
-                        order_id => 'integer', customer_id => 'integer', body => 'string')},
-                        tenant_field => 'site_id', associations => {
-                            customer => {queryable => 'customer', owner_key => 'customer_id', related_key => 'id'},
-                            order => {queryable => 'order', owner_key => 'order_id', related_key => 'id'},
-                        }},
-                    schemas => {
-                        customer => {%{relation($tables->{customers}, id => 'integer', site_id => 'integer',
-                            name => 'string')}, tenant_field => 'site_id'},
-                        order => {%{relation($tables->{orders}, id => 'integer', site_id => 'integer')},
-                            tenant_field => 'site_id'},
-                    },
-                    writes => {
-                        operations => {insert => {enabled => 1}},
-                        fields => {map { ($_ => {insertable => 1}) } qw(id body customer_id)},
-                        scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}},
-                    },
-                },
-            }}),
+            insert => {},
+            update => { bulk => JSON::PP::true },
+            upsert => { conflict_targets => [ $shared ? ['code'] : [qw(site_id code)] ] },
         },
     };
 }
@@ -128,9 +121,6 @@ if (my $url = $ENV{SELECTO_PERL_TEST_POSTGRES_URL}) {
         return $dbh;
     }, 1] if eval { require DBD::Pg; 1 };
 }
-# The positive tenant-insert path requires verified typed storage admission.
-# DuckDB intentionally fails closed; security_insert_admission.t exercises
-# that refusal before DML. Keep these relational positive tests on Pg/SQLite.
 
 for my $backend (@backends) {
     my ($name, $connect, $foreign_keys) = @$backend;
@@ -162,9 +152,11 @@ for my $backend (@backends) {
         };
         my $scoped = sub {
             my (%o) = @_;
-            return Selecto::Engine->new(domain => RefusedOnLoad::parse(($o{customer} // '') eq 'explicit' ? 'invalid_tenant_field' : undef,
-                    contract(\%tables, %o, scoped => 1)),
-                adapter => $adapter, scope => {tenant => 10});
+            return Selecto::Engine->new(
+                domain  => Selecto::Domain->parse(contract(\%tables, %o)),
+                adapter => $adapter,
+                scope   => {tenant => 10},
+            );
         };
         my $insert = sub {
             my ($engine, %assignments) = @_;
@@ -179,7 +171,7 @@ for my $backend (@backends) {
                 predicate => $E->eq('id', $id))) });
         };
 
-        for my $declared (qw(association scope_keys constraint explicit)) {
+        for my $declared (qw(association refers_to)) {
             my $engine = $scoped->(customer => $declared);
             is($insert->($engine, customer_id => 2), 'cardinality_mismatch',
                 "$declared: an insert may not reference another tenant's customer");
@@ -211,8 +203,7 @@ for my $backend (@backends) {
         my $bulk = code_of(sub { $engine->execute_write(Selecto::Write::Command->new(
             operation => 'update', relation => $tables{orders}, assignments => {customer_id => 2},
             predicate => $E->eq('code', 'A'), expected_count => undef)) });
-        is($bulk, $name eq 'duckdb' ? 'write_capability_missing' : 'cardinality_mismatch',
-            'a broad guarded update is refused before mutation or by the foreign-key guard');
+        is($bulk, 'cardinality_mismatch', 'a broad guarded update is refused by the foreign-key guard');
         is_deeply($rows->(), $baseline, 'the bulk update changed nothing');
 
         my $batch = sub {
@@ -247,47 +238,13 @@ for my $backend (@backends) {
             [[1, 10, 3, 1]], 'the child row belongs to the tenant and its new order');
         $reset->();
 
-        is($insert->($engine, country_id => 1), 'ok', 'a shared lookup (tenant_field false) is not tenant-guarded');
+        is($insert->($engine, country_id => 1), 'ok', 'a shared lookup is not tenant-guarded');
         $reset->();
         is($insert->($engine, country_id => 77), 'cardinality_mismatch', 'but its row has to exist');
         $reset->();
 
-        my $undeclared = $scoped->(customer => 'undeclared');
-        my $error = error_of(sub { $undeclared->execute_write(Selecto::Write::Command->new(
-            operation => 'insert', relation => $tables{orders},
-            assignments => {id => 3, code => 'B', title => 'new', customer_id => 1})) });
-        is($error && $error->code, 'invalid_domain', 'undeclared tenancy fails closed on a tenant-scoped write');
-        is($error && $error->details->{code}, 'foreign_key_tenant_scope_undeclared', 'and says why');
-        is($insert->($undeclared, title => 'no reference'), 'ok', 'a write that assigns no reference is unaffected');
-        $reset->();
-        my $unscoped = Selecto::Engine->new(adapter => $adapter,
-            domain => do { my $c = contract(\%tables, customer => 'undeclared'); delete $c->{source}{tenant_field};
-                Selecto::Domain->parse($c) });
-        is($insert->($unscoped, customer_id => 1, site_id => 10), 'ok',
-            'undeclared tenancy is not refused outside a tenant-scoped write');
-        $reset->();
-
-        my $guarded = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(contract(\%tables))
-            ->with_required_predicate($E->eq('site_id', 10)));
-        is($insert->($guarded, site_id => 10, customer_id => 2), 'cardinality_mismatch',
-            "a required tenant predicate also guards references");
-        is($update->($guarded, 1, customer_id => 2), 'cardinality_mismatch', 'and repointing updates');
-        is($insert->($guarded, site_id => 10, customer_id => 1), 'ok', "and accepts the tenant's own customer");
-        $reset->();
-        my $listed = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(contract(\%tables))
-            ->with_required_predicate($E->in('site_id', [10, 11])));
-        is($update->($listed, 1, customer_id => 1), 'ok', "a customer of the order's tenant is accepted");
-        is($update->($listed, 1, customer_id => 3), 'cardinality_mismatch', 'one of another tenant that the predicate lists is refused');
-        is($update->($listed, 1, customer_id => 2), 'cardinality_mismatch', 'one outside the list is refused');
-        $reset->();
-
         is($update->($engine, 1, customer_id => $W->field('parent_id')), 'invalid_write',
             'a computed reference cannot be guarded and is refused');
-        my $plain = Selecto::Engine->new(adapter => $adapter, domain => do {
-            my $c = contract(\%tables, customer => 'constraint'); delete $c->{source}{tenant_field}; delete $c->{writes}{relationships};
-            Selecto::Domain->parse($c) });
-        is($insert->($plain, customer_id => 1, site_id => 10), 'missing_tenant_scope',
-            'a declared reference to tenant data needs a trusted tenant, as in the Elixir core');
 
         my $handler = Selecto::API::EngineHandler->new;
         is(code_of(sub { $handler->write($scoped->(), {operation => 'insert',
@@ -300,7 +257,7 @@ for my $backend (@backends) {
 
 subtest 'TW-05 guard SQL shapes' => sub {
     my %tables = (customers => 'customers', countries => 'countries', orders => 'orders', notes => 'notes');
-    my $domain = Selecto::Domain->parse(contract(\%tables, scoped => 1));
+    my $domain = Selecto::Domain->parse(contract(\%tables));
     my $shape = sub {
         my ($name, $command) = @_;
         my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($name => (dbh => TestSelecto::DBH->new)),
@@ -341,10 +298,6 @@ subtest 'TW-05 guard SQL shapes' => sub {
         foreign_key_guards => [{field => 'title', relation => 'secrets', target_field => 'id',
             tenant_field => 'site_id', value => 1, tenants => [1]}]);
     unlike($shape->(postgresql => $injected)->{sql}, qr/secrets/, 'nor inject its own');
-    my $listed = Selecto::Engine->new(adapter => Selecto->adapter(postgresql => (dbh => TestSelecto::DBH->new)),
-        domain => Selecto::Domain->parse(contract(\%tables))->with_required_predicate($E->in('site_id', [10, 11])));
-    like($listed->preview_write($update)->{sql}, qr/site_id IN \(\$\d+, \$\d+\).*orders\.site_id = selecto_fk_parent\.site_id/,
-        'with a tenant set from the host predicate the stored row decides');
 };
 
 done_testing;

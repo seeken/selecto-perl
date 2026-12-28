@@ -14,7 +14,7 @@ use Selecto::Limits ();
 my $LIMITS = Selecto::Limits->new;
 my %BOOL   = map { $_ => 1 }
   qw(JSON::PP::Boolean JSON::XS::Boolean Types::Serialiser::Boolean);
-my %SITE = map { $_ => 1 } qw(select filter order_by group_by join lateral);
+my %SITE = map { $_ => 1 } qw(select filter order order_by group group_by join lateral table);
 my @DEFAULTS =
   qw(default_selected required_selected required_filters required_order_by required_group_by);
 my %COMPARATOR = map { $_ => 1 }
@@ -334,21 +334,34 @@ sub _relation {
 }
 
 sub _joins {
-    my ( $state, $relation, $schemas, $joins, $prefix, $path ) = @_;
+    my ( $state, $relation, $schemas, $joins, $prefix, $path, $seen ) = @_;
+    $seen //= {};
     my $associations = _object(
         $state,
         $relation->{associations} // {},
         [ @$path, 'associations' ]
     );
-    for my $id ( sort keys %$joins ) {
+    my @ids = keys %$joins ? sort keys %$joins : sort keys %$associations;
+    for my $id (@ids) {
         _work($state);
-        my $join        = _object( $state, $joins->{$id}, [ @$path, $id ] );
+        my $join        = keys %$joins ? _object( $state, $joins->{$id}, [ @$path, $id ] ) : {};
         my $association = $associations->{$id};
-        next
-          unless ref($association) eq 'HASH'
-          && _name( $association->{queryable} );
-        my $target = $schemas->{ $association->{queryable} };
+        next unless ref($association) eq 'HASH';
+        my ( $target, $tkey );
+        if ( _name( $association->{queryable} ) ) {
+            $tkey   = $association->{queryable};
+            $target = $schemas->{$tkey};
+        }
+        elsif ( _name( $association->{to} ) ) {
+            $tkey   = $association->{to};
+            $target = $schemas->{$tkey};
+        }
+        elsif ( ref( $association->{to} ) eq 'HASH' ) {
+            $target = $association->{to};
+        }
         next unless ref($target) eq 'HASH';
+        next if defined($tkey) && $seen->{$tkey};
+        my %next_seen = ( %$seen, ( defined($tkey) ? ( $tkey => 1 ) : () ) );
         _relation( $state, $target, "$prefix$id.", [ @$path, $id ] );
         _joins(
             $state,
@@ -356,7 +369,8 @@ sub _joins {
             $schemas,
             _object( $state, $join->{joins} // {}, [ @$path, $id, 'joins' ] ),
             "$prefix$id.",
-            [ @$path, $id, 'joins' ]
+            [ @$path, $id, 'joins' ],
+            \%next_seen
         );
     }
 }
@@ -439,23 +453,44 @@ sub _selector {
     return $function->{returns};
 }
 
+my %V3_FILTER_OP = map { $_ => 1 }
+  qw(eq ne neq gt gte lt lte in not_in contains starts_with ends_with like ilike between
+     is_null not_null array_contains array_overlap array_contained json_contains exists);
+
 sub _filter {
     my ( $state, $filter, $path ) = @_;
     _work($state);
-    unless ( ref($filter) eq 'ARRAY' && @$filter == 2 ) {
+    unless ( ref($filter) eq 'ARRAY' && ( @$filter == 2 || @$filter == 3 || @$filter == 4 ) ) {
         _error( $state, 'invalid_query_filter', $path );
         return;
     }
-    my ( $field, $value ) = @$filter;
-    if ( _name($field) && $field =~ /\A(?:and|or|nor|xor)\z/ ) {
-        my $children = _list( $state, $value, [ @$path, $field ] );
-        _filter( $state, $children->[$_], [ @$path, $field, $_ ] )
+    my ( $head, $second, @rest ) = @$filter;
+    if ( @$filter == 2 && _name($head) && $head =~ /\A(?:and|or|nor|xor)\z/ ) {
+        my $children = _list( $state, $second, [ @$path, $head ] );
+        _filter( $state, $children->[$_], [ @$path, $head, $_ ] )
           for 0 .. $#$children;
     }
-    elsif ( _name($field) && $field eq 'not' ) {
-        _filter( $state, $value, [ @$path, 'not' ] );
+    elsif ( @$filter == 2 && _name($head) && $head eq 'not' ) {
+        _filter( $state, $second, [ @$path, 'not' ] );
     }
-    else { _selector( $state, $field, 'filter', [ @$path, 0 ] ); }
+    elsif ( @$filter == 2 && _name($head) && ( $head eq 'is_null' || $head eq 'not_null' ) ) {
+        _selector( $state, $second, 'filter', [ @$path, 1 ] );
+    }
+    elsif ( @$filter == 2 && _name($head) && $head eq 'exists' ) {
+        return;
+    }
+    elsif ( @$filter == 3 && _name($head) && $head eq 'exists' ) {
+        return;
+    }
+    elsif ( ( @$filter == 3 || @$filter == 4 ) && _name($head) && $V3_FILTER_OP{$head} ) {
+        _selector( $state, $second, 'filter', [ @$path, 1 ] );
+    }
+    elsif ( @$filter == 2 ) {
+        _selector( $state, $head, 'filter', [ @$path, 0 ] );
+    }
+    else {
+        _error( $state, 'invalid_query_filter', $path );
+    }
 }
 
 sub _comparators {

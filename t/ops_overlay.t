@@ -7,20 +7,108 @@ use Selecto::Engine;
 use Selecto::SQLite;
 use DBI;
 my $base = {
- schema_version=>1, name=>'Orders',
- source=>{source_table=>'orders',primary_key=>'id',fields=>['id'],columns=>{id=>{type=>'integer'}},
- associations=>{carrier=>{queryable=>'parties',owner_key=>'id',related_key=>'id',
- through=>{table=>'service_flags',owner_key=>'order_id',related_key=>'flag',where=>{flag=>'expedite'},target_key_cast=>'string'}}}},
- schemas=>{parties=>{source_table=>'parties',primary_key=>'id',fields=>[qw(id party_name)],columns=>{id=>{type=>'integer'},party_name=>{type=>'string'}},associations=>{}}},
- joins=>{carrier=>{type=>'left'}},
+    schema_version => 3,
+    name => 'Orders',
+    source => {
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id'],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+        },
+        associations => {
+            flagged_carrier => {
+                to => 'parties',
+                join => 'left',
+                cardinality => 'one',
+                through => {
+                    schema => 'service_flags',
+                    from => { id => 'order_id' },
+                    to => { flag => 'id' },
+                    where => [['eq', 'flag', 'expedite']],
+                    target_key_cast => 'string',
+                },
+            },
+        },
+    },
+    schemas => {
+        parties => {
+            source_table => 'parties',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id party_name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                party_name => {
+                    type => 'string',
+                },
+            },
+        },
+        service_flags => {
+            source_table => 'service_flags',
+            rows => 'shared',
+            primary_key => 'order_id',
+            field_order => [qw(order_id flag)],
+            columns => {
+                order_id => { type => 'integer' },
+                flag => { type => 'string' },
+            },
+        },
+    },
 };
-my $domain = Selecto::Domain->compose($base, {source=>{associations=>{carrier=>{through=>{
- table=>'order_party_roles',related_key=>'party_id',where=>{flag=>undef,role_id=>2},target_key_cast=>undef,
- }}}}});
-my $bridge=$domain->as_contract->{source}{associations}{carrier}{through};
-ok !exists $bridge->{target_key_cast}, 'overlay removes bridge cast';
-is_deeply $bridge->{where}, {role_id=>2}, 'overlay removes old condition and installs role';
-ok exists $base->{source}{associations}{carrier}{through}{target_key_cast}, 'base is untouched';
+ok !eval {
+    Selecto::Domain->compose($base, {
+        source => {
+            associations => {
+                flagged_carrier => {
+                    through => { target_key_cast => undef },
+                },
+            },
+        },
+    });
+    1;
+}, 'overlay cannot mutate base bridge definition';
+is ref($@) ? $@->code : '', 'overlay_changes_base', 'refused with overlay_changes_base';
+
+my $domain = Selecto::Domain->compose($base, {
+    schemas => {
+        order_party_roles => {
+            source_table => 'order_party_roles',
+            rows => 'shared',
+            primary_key => [qw(order_id party_id)],
+            field_order => [qw(order_id party_id role_id)],
+            columns => {
+                order_id => { type => 'integer' },
+                party_id => { type => 'integer' },
+                role_id => { type => 'integer' },
+            },
+        },
+    },
+    source => {
+        associations => {
+            carrier => {
+                to => 'parties',
+                join => 'left',
+                cardinality => 'one',
+                through => {
+                    schema => 'order_party_roles',
+                    from => { id => 'order_id' },
+                    to => { party_id => 'id' },
+                    where => [['eq', 'role_id', 2]],
+                },
+            },
+        },
+    },
+});
+my $bridge = $domain->as_document->{source}{associations}{carrier}{through};
+ok !exists $bridge->{target_key_cast}, 'overlay bridge has no cast';
+is_deeply $bridge->{where}, [['eq', 'role_id', 2]], 'overlay bridge installs role filter';
+ok !exists $base->{source}{associations}{carrier}, 'base is untouched';
 my $dbh=DBI->connect('dbi:SQLite:dbname=:memory:','','',{RaiseError=>1});
 $dbh->do($_) for ('CREATE TABLE orders(id INTEGER)','CREATE TABLE parties(id INTEGER,party_name TEXT)',
  'CREATE TABLE order_party_roles(order_id INTEGER,party_id INTEGER,role_id INTEGER)',

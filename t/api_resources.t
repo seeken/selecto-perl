@@ -31,30 +31,58 @@ use Selecto ();
 }
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', name => 'Resource Test',
-    domain_fingerprint => 'sha256:api-resources-test-v1',
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Resource_Test',
+    label => 'Resource Test',
     source => {
-        source_table => 'records', primary_key => 'id',
-        fields => [qw(id name occurred_at secret)],
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name occurred_at secret)],
         columns => {
-            id => {type => 'integer'}, name => {type => 'string'},
-            occurred_at => {type => 'utc_datetime'},
-            secret => {type => 'string', internal => 1},
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            occurred_at => {
+                type => 'utc_datetime',
+            },
+            secret => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
         },
         associations => {
-            lines => {queryable => 'record_lines', owner_key => 'id',
-                related_key => 'record_id', cardinality => 'many'},
+            lines => {
+                to => 'record_lines',
+                on => { id => 'record_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
         },
     },
     schemas => {
         record_lines => {
-            source_table => 'record_lines', primary_key => 'id',
-            fields => [qw(id record_id sku)],
-            columns => {id => {type => 'integer'}, record_id => {type => 'integer'}, sku => {type => 'string'}},
-            associations => {},
+            source_table => 'record_lines',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id record_id sku)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                record_id => {
+                    type => 'integer',
+                },
+                sku => {
+                    type => 'string',
+                },
+            },
         },
     },
-    joins => {lines => {type => 'left'}},
 }, strict => 1);
 
 my $adapter = TestAPIResources::Adapter->new(dbh => TestSelecto::DBH->new);
@@ -181,19 +209,36 @@ is Selecto::API::error_status('resource_not_found'), 404, 'resource_not_found ma
 
 # date_format: one format for every temporal field, compiled into the SQL.
 my $temporal_contract = {
-    schema_version => 1, domain_version => '1.0.0', name => 'Resource Dates',
-    domain_fingerprint => 'sha256:api-resources-dates-v1',
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Resource_Dates',
+    label => 'Resource Dates',
     source => {
-        source_table => 'selecto_perl_test_resource_dates', primary_key => 'id',
-        fields => [qw(id at local_at born epoch label)],
+        source_table => 'selecto_perl_test_resource_dates',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id at local_at born epoch label)],
         columns => {
-            id => {type => 'integer'}, at => {type => 'utc_datetime'},
-            local_at => {type => 'naive_datetime'}, born => {type => 'date'},
-            epoch => {type => 'epoch_datetime'}, label => {type => 'string'},
+            id => {
+                type => 'integer',
+            },
+            at => {
+                type => 'utc_datetime',
+            },
+            local_at => {
+                type => 'naive_datetime',
+            },
+            born => {
+                type => 'date',
+            },
+            epoch => {
+                type => 'epoch_datetime',
+            },
+            label => {
+                type => 'string',
+            },
         },
-        associations => {},
     },
-    schemas => {}, joins => {},
 };
 my $dates = Selecto::Domain->parse($temporal_contract, strict => 1);
 my $dates_adapter = TestAPIResources::Adapter->new(dbh => TestSelecto::DBH->new);

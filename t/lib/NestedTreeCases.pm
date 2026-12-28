@@ -27,17 +27,6 @@ my $UTC = '2026-01-02T03:04:05Z';
 my %COLUMNS = ( id => 'integer', parent_id => 'integer', title => 'string',
     amount => 'decimal', due => 'utc_datetime' );
 
-sub _relation {
-    my ( $table, %columns ) = @_;
-    return {
-        source_table => $table,
-        primary_key  => 'id',
-        fields       => [ sort keys %columns ],
-        columns      => { map { ( $_ => { type => $columns{$_} } ) } keys %columns },
-        associations => {},
-    };
-}
-
 sub _below_ten {
     return { schema => 'selecto.data_rules.v1', normalizers => {},
         definitions => { below => { version => 1, test => { op => 'number.lt', bound => '10' } } },
@@ -45,28 +34,78 @@ sub _below_ten {
             rule => { id => 'below', version => 1 } } } };
 }
 
-my %EDGE = ( writable => $T, cardinality => 'many', ownership => 'owned',
-    allowed_ops => ['insert'], max_items => 5 );
+sub _relation {
+    my ( $table, %o ) = @_;
+    my %writable = map { ( $_ => 1 ) } qw(title amount due), ( $o{root} ? ('parent_id') : () );
+    return {
+        source_table => $table,
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [ sort keys %COLUMNS ],
+        columns      => {
+            map {
+                ( $_ => { type => $COLUMNS{$_}, ( $writable{$_} ? ( write => ['insert'] ) : () ) } )
+            } keys %COLUMNS,
+        },
+        ( $o{rule} ? ( rules => _below_ten() ) : () ),
+    };
+}
 
-# A domain over $table. %o: rule => 1 for amount < 10, relationships =>
-# { name => [ child_key, domain ] }, root => 1 to let parent_id be assigned.
+sub _merge_child {
+    my ( $child_doc, $schemas, $prefix ) = @_;
+    my $child_src = $child_doc->{source};
+    if ( my $cschemas = $child_doc->{schemas} ) {
+        my %remap;
+        for my $k ( sort keys %$cschemas ) {
+            my $nk = "${prefix}_${k}";
+            $remap{$k} = $nk;
+            $schemas->{$nk} = $cschemas->{$k};
+        }
+        my $relink;
+        $relink = sub {
+            my ($rel) = @_;
+            return unless ref( $rel->{associations} ) eq 'HASH';
+            for my $a ( values %{ $rel->{associations} } ) {
+                $a->{to} = $remap{ $a->{to} } if exists $remap{ $a->{to} };
+            }
+        };
+        $relink->($child_src);
+        $relink->( $schemas->{$_} ) for values %remap;
+    }
+    return $child_src;
+}
+
 sub domain {
     my ( $name, $table, %o ) = @_;
-    my $doc = {
-        schema_version => 1, domain_version => '1.0.0', name => $name,
-        source => _relation( $table, %COLUMNS ), schemas => {}, joins => {},
-        writes => {
-            operations => { insert => { enabled => $T } },
-            fields => { map { ( $_ => { insertable => $T } ) }
-                qw(title amount due), ( $o{root} ? 'parent_id' : () ) },
-            ( $o{relationships} ? ( relationships => { map {
-                my ( $key, $child ) = @{ $o{relationships}{$_} };
-                ( $_ => { %EDGE, child_key => $key, domain => $child } )
-            } keys %{ $o{relationships} } } ) : () ),
-        },
+    ( my $clean_name = $name ) =~ s/\s+/_/g;
+    my $source = _relation( $table, rule => $o{rule}, root => $o{root} );
+    my %schemas;
+    if ( $o{relationships} ) {
+        my %assocs;
+        for my $rname ( sort keys %{ $o{relationships} } ) {
+            my ( $child_key, $child_doc ) = @{ $o{relationships}{$rname} };
+            $schemas{$rname} = _merge_child( $child_doc, \%schemas, $rname );
+            $assocs{$rname} = {
+                to          => $rname,
+                on          => { id => $child_key },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $T,
+                write       => ['insert'],
+                max_items   => 5,
+            };
+        }
+        $source->{associations} = \%assocs;
+    }
+    return {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => $clean_name,
+        label          => $name,
+        source         => $source,
+        ( keys %schemas ? ( schemas => \%schemas ) : () ),
+        writes         => { insert => {} },
     };
-    $doc->{rules} = _below_ten() if $o{rule};
-    return $doc;
 }
 
 sub _error {

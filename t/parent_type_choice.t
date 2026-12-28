@@ -52,7 +52,7 @@ for my $kind (@backends) {
 
     subtest "$kind: how many rows" => sub {
         my $engine = $test->engine( 'choice', 'notes',
-            change => sub { $_[0]{writes}{operations}{update}{expected_cardinality} = 'many' } );
+            change => sub { $_[0]{writes}{update}{expected_cardinality} = 'many' } );
         my $vendor = { parent_type => 'vendor' };
         my $in     = sub { $E->in( id => [@_] ) };
         is $run->( $engine, update( $vendor, $in->( 13, 23 ), expected_count => 2 ) ), 2, 'an exact count of rows that fit';
@@ -99,29 +99,31 @@ for my $kind (@backends) {
         my $equals = sub {
             my ($op) = @_;
             return $test->engine( 'choice', 'notes', change => sub {
-                $_->{conditions}[0]{op} = $op for values %{ $_[0]{source}{associations} } } );
+                $_->{where}[0][0] = $op for values %{ $_[0]{source}{associations} } } );
         };
         is $run->( $equals->('ne'), update( { parent_type => 'other' }, $id->(10) ) ), 1, 'ne: another kind';
         is $run->( $equals->('ne'), update( { parent_type => 'customer' }, $id->(10) ) ), 'cardinality_mismatch', 'ne: the same kind';
         is $run->( $equals->('ne'), update( { parent_type => undef }, $id->(10) ) ), 'cardinality_mismatch', 'ne: NULL fits nothing';
 
         my $own = sub { my ($contract) = @_;
-            $contract->{source}{associations}{vendor} = { queryable => 'note', owner_key => 'parent_id', related_key => 'id',
-                cardinality => 'one', conditions => [ { left => 'parent_type', op => 'eq', right => 'body' } ] };
-            $contract->{schemas}{note} = { %{ $contract->{source} }, associations => {} } };
+            $contract->{source}{associations}{vendor} = { to => 'note', on => { parent_id => 'id' }, join => 'left',
+                cardinality => 'one', where => [ [ 'eq', 'body', [ 'this', 'parent_type' ] ] ] };
+            $contract->{schemas}{note} = JSON::PP->new->decode( JSON::PP->new->encode( $contract->{source} ) );
+            $contract->{schemas}{note}{associations} = {};
+            delete $_->{write} for values %{ $contract->{schemas}{note}{columns} }; };
         $engine = $test->engine( 'choice', 'notes', change => $own );
         $test->fill;
         $dbh->do("UPDATE $NOTES SET parent_id = 13 WHERE id = 10");
         is code_of( sub { $engine->execute_write( update( { parent_type => 'n' }, $id->(10) ) ) } ), 'stored', 'a parent in the same table';
         is code_of( sub { $engine->execute_write( update( { parent_type => 'm' }, $id->(10) ) ) } ), 'cardinality_mismatch', 'has to fit too';
 
-        my $plain = sub { delete $_[0]{source}{associations}{vendor}{conditions} };
+        my $plain = sub { delete $_[0]{source}{associations}{vendor}{where} };
         is $run->( $test->engine( 'choice', 'notes', change => $plain ), update( { parent_type => 'any' }, $id->($_) ) ),
           $test->tenantless ? $_ == 13 ? 1 : 'cardinality_mismatch' : 'invalid_domain',
           "note $_: beside an association without conditions no type names one table"
           for 13, 10;
         is $run->( $test->engine( 'choice', 'notes', change => sub { $_[0]{schemas}{vendor}{primary_key} = [qw(tenant_id id)];
-            $_->{tenant_field} = 'tenant_id' for $_[0]{source}, values %{ $_[0]{schemas} } } ), update( { parent_type => 'vendor' }, $id->(10) ) ), 'cardinality_mismatch',
+            $_->{rows} = { tenant => 'tenant_id' } for $_[0]{source}, values %{ $_[0]{schemas} } } ), update( { parent_type => 'vendor' }, $id->(10) ) ), 'cardinality_mismatch',
           'the tenant beside the key of a table';
     };
 
@@ -129,11 +131,10 @@ for my $kind (@backends) {
         my $flag = { postgresql => 'boolean', duckdb => 'boolean' }->{$kind} // 'integer';
         my $engine = $test->engine( 'choice', 'notes', change => sub { my ($contract) = @_;
             for my $relation ( $contract->{source}, @{ $contract->{schemas} }{qw(customer vendor)} ) {
-                push @{ $relation->{fields} }, 'flag';
                 $relation->{columns}{flag} = { type => 'boolean' };
             }
-            $contract->{writes}{fields}{flag} = { updatable => JSON::PP::true };
-            $_->{conditions} = [ { left => 'flag', op => 'eq', right => 'flag' } ] for values %{ $contract->{source}{associations} };
+            $contract->{source}{columns}{flag}{write} = ['update'];
+            $_->{where} = [ [ 'eq', 'flag', [ 'this', 'flag' ] ] ] for values %{ $contract->{source}{associations} };
         } );
         my @tables = map { TestParentType::table($_) } qw(notes customers vendors);
         $test->fill;
@@ -185,8 +186,8 @@ for my $kind (@backends) {
         is $graph->( 'choice', [ map { $new->( $_, 'customer' ) } 100, 101 ], change => sub { my ($contract) = @_;
             my ($note) = grep { $_->{source_table} eq $NOTES } values %{ $contract->{schemas} };
             my ($id) = grep { $contract->{schemas}{$_} == $note } keys %{ $contract->{schemas} };
-            $note->{associations}{vendor}{queryable} = $id;
-            $note->{associations}{vendor}{conditions}[0]{right} = 'body' } ), $merged->(2), 'only the associations to the table of the parent count';
+            $note->{associations}{vendor}{to} = $id;
+            $note->{associations}{vendor}{where}[0][1] = 'body' } ), $merged->(2), 'only the associations to the table of the parent count';
         SKIP: {
             skip 'takes no update of a child here', 4 if $kind eq 'duckdb';
             like $graph->( 'choice', [ [ update => { parent_type => 'customer' }, 10 ], [ update => { body => 'x' }, 13 ], $new->( 100, 'customer' ) ], before => $second ), qr/\Astored/, 'updates and a new note';
@@ -205,9 +206,8 @@ for my $kind (@backends) {
         }
         unlike $sql->( 'choice', { parent_type => 'x' }, change => sub {
             for my $association ( values %{ $_[0]{source}{associations} } ) {
-                delete $association->{conditions};
-                $association->{where} = { kind => 'customer' };
-            } } ), qr/EXISTS/, 'nor for associations that only have a where';
+                $association->{where} = [ [ 'eq', 'kind', 'customer' ] ];
+            } } ), qr/EXISTS/, 'nor for associations that only have a constant where';
     };
     $test->drop;
 }

@@ -14,8 +14,24 @@ use Selecto::API::Spa ();
 my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, sqlite_unicode => 1});
 $dbh->do('CREATE TABLE samples (id INTEGER PRIMARY KEY, label TEXT)');
 $dbh->do('INSERT INTO samples VALUES (?, ?)', undef, $_, "row $_") for 1 .. 6;
-my $domain = Selecto::Domain->parse({name => 'Samples', source => {source_table => 'samples', primary_key => 'id', fields => [qw(id label)], associations => {},
-    columns => {id => {type => 'integer'}, label => {type => 'string'}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Samples',
+    source => {
+        source_table => 'samples',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id label)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+            },
+        },
+    },
+});
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
 my $descriptor = {schema => 'selecto.spa.domain-descriptor/v1', id => 'samples', capabilities => [qw(detail export)], fields => [
     {id => 'source.id', label => 'Id', type => 'integer', filterable => JSON::PP::false},
@@ -52,9 +68,48 @@ subtest '5 byte and materialized cell bounds stop export consumption' => sub {
         $child->execute(($id - 1) * 100 + $_, $id, 'piece') for 1 .. 100;
     }
     $dbh->commit;
-    my $d = Selecto::Domain->parse({name => 'Containers', source => {source_table => 'containers', primary_key => 'id', fields => ['id'], columns => {id => {type => 'integer'}},
-        associations => {pieces => {queryable => 'pieces', owner_key => 'id', related_key => 'container_id', cardinality => 'many'}}},
-        schemas => {pieces => {source_table => 'pieces', primary_key => 'id', fields => [qw(id container_id label)], associations => {}, columns => {id => {type => 'integer'}, container_id => {type => 'integer'}, label => {type => 'string'}}}}, joins => {pieces => {type => 'left'}}});
+    my $d = Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Containers',
+        source => {
+            source_table => 'containers',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id'],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+            },
+            associations => {
+                pieces => {
+                    to => 'pieces',
+                    on => { id => 'container_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                },
+            },
+        },
+        schemas => {
+            pieces => {
+                source_table => 'pieces',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id container_id label)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    container_id => {
+                        type => 'integer',
+                    },
+                    label => {
+                        type => 'string',
+                    },
+                },
+            },
+        },
+    });
     my $e = Selecto::Engine->new(domain => $d, adapter => Selecto->adapter(sqlite => (dbh => $dbh)));
     my $a = Selecto::API::Spa->new(limits => {page_size => 100}, domains => [{engine => $e, descriptor => {schema => 'selecto.spa.domain-descriptor/v1', id => 'samples', capabilities => [qw(detail export)],
         fields => [{id => 'source.id', type => 'integer', label => 'Id'}, {id => 'pieces.label', type => 'text', label => 'Piece'}]}}]);

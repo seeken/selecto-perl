@@ -18,28 +18,87 @@ plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLit
 # hosts such as Selecto::API::Spa.
 
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0', name => 'Handler extensions',
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Handler_extensions',
+    label => 'Handler extensions',
     source => {
-        source_table => 'kites', primary_key => 'id',
-        fields => [qw(id label maker_id span_cm price notes vault_code)],
+        source_table => 'kites',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id label maker_id span_cm price notes vault_code)],
         columns => {
-            id => {type => 'integer'}, label => {type => 'string'}, maker_id => {type => 'integer'},
-            span_cm => {type => 'integer'}, price => {type => 'decimal'}, notes => {type => 'string'},
-            vault_code => {type => 'string', internal => 1},
+            id => {
+                type => 'integer',
+            },
+            label => {
+                type => 'string',
+            },
+            maker_id => {
+                type => 'integer',
+            },
+            span_cm => {
+                type => 'integer',
+            },
+            price => {
+                type => 'decimal',
+            },
+            notes => {
+                type => 'string',
+            },
+            vault_code => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
         },
         associations => {
-            maker => {queryable => 'makers', owner_key => 'maker_id', related_key => 'id', cardinality => 'one'},
-            tails => {queryable => 'tails', owner_key => 'id', related_key => 'kite_id', cardinality => 'many'},
+            maker => {
+                to => 'makers',
+                on => { maker_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+            tails => {
+                to => 'tails',
+                on => { id => 'kite_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
         },
     },
     schemas => {
-        makers => {source_table => 'makers', primary_key => 'id', fields => [qw(id title)],
-            columns => {id => {type => 'integer'}, title => {type => 'string'}}, associations => {}},
-        tails => {source_table => 'tails', primary_key => 'id', fields => [qw(id kite_id length_cm)],
-            columns => {id => {type => 'integer'}, kite_id => {type => 'integer'}, length_cm => {type => 'integer'}},
-            associations => {}},
+        makers => {
+            source_table => 'makers',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id title)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                title => {
+                    type => 'string',
+                },
+            },
+        },
+        tails => {
+            source_table => 'tails',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id kite_id length_cm)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                kite_id => {
+                    type => 'integer',
+                },
+                length_cm => {
+                    type => 'integer',
+                },
+            },
+        },
     },
-    joins => {maker => {type => 'left'}},
 });
 
 my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});

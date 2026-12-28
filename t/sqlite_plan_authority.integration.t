@@ -13,10 +13,57 @@ use Selecto::Expression;
 BEGIN { eval { require DBI; require DBD::SQLite; 1 } or plan skip_all => 'DBD::SQLite required' }
 
 sub document {
-    return {name => 'Physical authority', source => {source_table => 'items', primary_key => 'id',
-        fields => [qw(id quantity)], columns => {id => {type => 'integer'}, quantity => {type => 'integer'}}}, schemas => {},
-        writes => {operations => {map { ($_ => {enabled => 1, conflict_targets => [['id']]}) } qw(insert update delete upsert)},
-            fields => {map { ($_ => {insertable => 1, updatable => 1}) } qw(id quantity)}}};
+    return {
+        schema_version => 3,
+        name => 'Physical_authority',
+        label => 'Physical authority',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id quantity)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                quantity => {
+                    type => 'integer',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+            upsert => { conflict_targets => [['id']] },
+        },
+    };
+}
+sub document_updatable_key {
+    return {
+        schema_version => 3,
+        name => 'Physical_authority_key',
+        label => 'Physical authority key',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'pk',
+            field_order => [qw(pk id quantity)],
+            columns => {
+                pk => { type => 'integer', write => ['insert'] },
+                id => { type => 'integer', write => ['insert', 'update'] },
+                quantity => { type => 'integer', write => ['insert', 'update'] },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+            upsert => { conflict_targets => [['id']] },
+        },
+    };
 }
 sub engine { Selecto::Engine->new(domain => Selecto::Domain->parse($_[1] // document()), adapter => Selecto::SQLite->new(dbh => $_[0])) }
 sub command { Selecto::Write::Command->new(@_) }
@@ -40,10 +87,10 @@ sub refuses {
 for my $action ('CASCADE', 'SET NULL', 'SET DEFAULT') {
     for my $operation (qw(update delete upsert)) {
         subtest "ordinary $operation incoming $action" => sub {
-            memory(['CREATE TABLE items(id INTEGER PRIMARY KEY,quantity INTEGER)',
-                "CREATE TABLE hidden(owner INTEGER DEFAULT 9 REFERENCES items ON UPDATE $action ON DELETE $action)",
-                'INSERT INTO items VALUES(1,1),(9,9)', 'INSERT INTO hidden VALUES(1)'], sub {
-                my ($db) = @_;my $writer = engine($db);
+            memory(['CREATE TABLE items(pk INTEGER PRIMARY KEY,id INTEGER UNIQUE,quantity INTEGER)',
+                "CREATE TABLE hidden(owner INTEGER DEFAULT 9 REFERENCES items(id) ON UPDATE $action ON DELETE $action)",
+                'INSERT INTO items VALUES(1,1,1),(9,9,9)', 'INSERT INTO hidden VALUES(1)'], sub {
+                my ($db) = @_;my $writer = engine($db, document_updatable_key());
                 my $write = command(operation => $operation, relation => 'items',
                     assignments => $operation eq 'delete' ? {} : $operation eq 'upsert' ? {id => 1, quantity => 2} : {id => 2},
                     predicate => matches('id',1),
@@ -53,9 +100,9 @@ for my $action ('CASCADE', 'SET NULL', 'SET DEFAULT') {
                 refuses(sub { $writer->preview_write($write) });
                 refuses(sub { $writer->execute_write($write) });
                 refuses(sub { $writer->execute_batch(Selecto::Write::Batch->new(
-                    command(operation => 'insert', relation => 'items', assignments => {id => 8, quantity => 8}), $write)) });
+                    command(operation => 'insert', relation => 'items', assignments => {pk => 8, id => 8, quantity => 8}), $write)) });
                 is $db->selectrow_array('SELECT total_changes()'), $before, 'no business mutation, including batch prefix';
-                is_deeply $db->selectall_arrayref('SELECT * FROM items ORDER BY id'), [[1,1],[9,9]], 'parent rows preserved';
+                is_deeply $db->selectall_arrayref('SELECT id,quantity FROM items ORDER BY id'), [[1,1],[9,9]], 'parent rows preserved';
                 is_deeply $db->selectall_arrayref('SELECT owner FROM hidden'), [[1]], 'undeclared child preserved';
                 ok !$db->{AutoCommit}, 'host transaction remains open';$db->rollback;
             });
@@ -97,7 +144,7 @@ for my $stage (qw(candidate transaction)) {
         subtest "explicit NULL rowid alias unknown: $stage $enforcement" => sub {
             memory(['CREATE TABLE items(id INTEGER PRIMARY KEY DEFAULT 7,quantity INTEGER)'], sub {
                 my ($db) = @_;my $doc = document();
-                $doc->{rules} = {schema => 'selecto.data_rules.v1', definitions => {r => {version => 1, test => {op => 'value.eq', value => undef}}}, normalizers => {},
+                $doc->{source}{rules} = {schema => 'selecto.data_rules.v1', definitions => {r => {version => 1, test => {op => 'value.eq', value => undef}}}, normalizers => {},
                     bindings => {r => {subject => {scope => $stage, path => ['id']}, rule => {id => 'r', version => 1}, enforcement => $enforcement, condition => {op => 'presence.absent'}}}};
                 my $writer = engine($db,$doc);my $write = command(operation => 'insert', relation => 'items', assignments => {id => undef, quantity => 1});
                 my $before = $db->selectrow_array('SELECT total_changes()');
@@ -122,7 +169,7 @@ subtest 'indexed NULL rule and unconsumed generated identity remain usable' => s
     for my $indexed (0,1) {
         memory(['CREATE TABLE items(id INTEGER PRIMARY KEY' . ($indexed ? ' DESC' : '') . ',quantity INTEGER)'], sub {
             my ($db) = @_;my $doc = document();
-            $doc->{rules} = {schema => 'selecto.data_rules.v1', definitions => {r => {version => 1, test => $indexed ? {op => 'value.eq', value => undef} : {op => 'number.gt', bound => 0}}}, normalizers => {},
+            $doc->{source}{rules} = {schema => 'selecto.data_rules.v1', definitions => {r => {version => 1, test => $indexed ? {op => 'value.eq', value => undef} : {op => 'number.gt', bound => 0}}}, normalizers => {},
                 bindings => {r => {subject => {scope => 'candidate', path => [$indexed ? 'id' : 'quantity']}, rule => {id => 'r', version => 1}}}};
             my $writer = engine($db,$doc);my $write = command(operation => 'insert', relation => 'items', assignments => {id => undef, quantity => 1});
             $writer->preview_write($write);$writer->execute_write($write);
@@ -138,13 +185,12 @@ for my $cleanup (0,1) {
         memory(['CREATE TABLE rule_write_orders(id INTEGER PRIMARY KEY,reference TEXT)', 'CREATE TABLE rule_write_items(id INTEGER PRIMARY KEY,order_id INTEGER,product_id INTEGER,quantity INTEGER)',
             'CREATE TABLE undeclared(owner INTEGER REFERENCES rule_write_items(id) ON DELETE CASCADE)', "INSERT INTO rule_write_orders VALUES(42,'before')",
             'INSERT INTO rule_write_items VALUES(11,42,5,1)', 'INSERT INTO undeclared VALUES(11)'], sub {
-            my ($db) = @_;my $doc = dclone($fixture->{nested_domain});delete $doc->{rules};delete $doc->{writes}{relationships}{items}{domain}{rules};
+            my ($db) = @_;my $doc = dclone($fixture->{nested_domain});delete $doc->{source}{rules};delete $doc->{schemas}{items}{rules};
             my @nodes = ({id => 'root', command => command(operation => 'update', relation => 'rule_write_orders', assignments => {reference => 'after'}, predicate => matches('id',42))});
             push @nodes, {id => 'child', command => command(operation => 'delete', relation => 'rule_write_items', predicate => matches('id',11)), bindings => [{from => 'root', key => 'id', field => 'order_id'}]} unless $cleanup;
             if ($cleanup) {
-                $doc->{writes}{relationships}{items}{delete_missing} = JSON::PP::true;
-                $doc->{writes}{relationships}{items}{strategy} = 'sync';
-                $doc->{writes}{relationships}{items}{allowed_ops} = [qw(insert update delete)];
+                $doc->{source}{associations}{items}{left_out} = 'delete';
+                $doc->{source}{associations}{items}{write} = [qw(insert update delete)];
             }
             my $graph = Selecto::Write::Graph->new(nodes => \@nodes,
                 $cleanup ? (owned_sets => [{parent => 'root', relationship => 'items', nodes => [], delete_missing => 1}]) : ());

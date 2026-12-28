@@ -31,10 +31,27 @@ my $db = DBI->connect('dbi:SQLite:dbname=:memory:', undef, undef, {RaiseError =>
 $db->do(q{CREATE TABLE accounts(id INTEGER PRIMARY KEY, name TEXT, tenant_id TEXT)});
 $db->do(q{INSERT INTO accounts VALUES(1,'Ada','tenant-a'),(2,'Lin','tenant-b'),(3,'Bo','tenant-a')});
 my $adapter = Local::TotalSQLite->new(dbh => $db);
-my $raw = {name => 'Accounts', tenant_required => JSON::PP::true,
-    source => {source_table => 'accounts', primary_key => 'id', fields => [qw(id name tenant_id)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'}, tenant_id => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {}};
+my $raw = {
+    schema_version => 3,
+    name => 'Accounts',
+    source => {
+        source_table => 'accounts',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name tenant_id)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            name => {
+                type => 'string',
+            },
+            tenant_id => {
+                type => 'string',
+            },
+        },
+    },
+};
 sub engine { Selecto::Engine->new(domain => Selecto::Domain->parse(JSON::PP->new->decode(JSON::PP->new->encode($raw))), adapter => $adapter) }
 sub code { my ($run) = @_; return eval { $run->(); 1 } ? 'ok' : ref($@) && $@->can('code') ? $@->code : "$@"; }
 

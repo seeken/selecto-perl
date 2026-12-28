@@ -58,16 +58,62 @@ for my $backend (@backends) {
     $dbh->do('CREATE TABLE sse_link (item_id INT, acc_id INT) ENGINE=InnoDB');
     $dbh->do('INSERT INTO sse_link VALUES (1, 10), (2, 20)');
     my $bridge = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => Selecto::Domain->parse({
-        schema_version => 1, name => 'Bridge',
-        source => {source_table => 'sse_items', primary_key => 'id', tenant_field => 'org_key', fields => [qw(id org_key)],
-            columns => {id => {type => 'integer'}, org_key => {type => 'string'}},
-            associations => {accs => {queryable => 'acc', owner_key => 'id', related_key => 'id', cardinality => 'many',
-                through => {table => 'sse_link', owner_key => 'item_id', related_key => 'acc_id'}}}},
-        schemas => {acc => {source_table => 'sse_acc', primary_key => 'id', fields => [qw(id label)],
-            columns => {id => {type => 'integer'}, label => {type => 'string'}}, associations => {}},
-            link => {source_table => 'sse_link', primary_key => 'item_id', fields => [qw(item_id acc_id)],
-                columns => {item_id => {type => 'integer'}, acc_id => {type => 'integer'}}, associations => {}}},
-        joins => {accs => {type => 'left'}}}))->with_scope(tenant => 't1');
+        schema_version => 3,
+        name => 'Bridge',
+        source => {
+            source_table => 'sse_items',
+            primary_key => 'id',
+            rows => { tenant => 'org_key' },
+            field_order => [qw(id org_key)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org_key => {
+                    type => 'string',
+                },
+            },
+            associations => {
+                accs => {
+                    to => 'acc',
+                    on => { id => 'id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    through => {table => 'sse_link', owner_key => 'item_id', related_key => 'acc_id'},
+                },
+            },
+        },
+        schemas => {
+            acc => {
+                source_table => 'sse_acc',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id label)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    label => {
+                        type => 'string',
+                    },
+                },
+            },
+            link => {
+                source_table => 'sse_link',
+                rows => 'shared',
+                primary_key => 'item_id',
+                field_order => [qw(item_id acc_id)],
+                columns => {
+                    item_id => {
+                        type => 'integer',
+                    },
+                    acc_id => {
+                        type => 'integer',
+                    },
+                },
+            },
+        },
+    }))->with_scope(tenant => 't1');
     my $labels = sub { [map { $_->[1] // 'null' } @{$bridge->all($bridge->query->select('id', 'accs.label')->order_by('id'))->{rows}}] };
     my $streamed = sub {
         my $s = $bridge->stream($bridge->query->select('id', 'accs.label')->order_by('id'));
@@ -83,11 +129,31 @@ for my $backend (@backends) {
         (3, 't1 ', '2024-06-03 00:00:00', 'n'), (4, 'tı', '2024-06-04 00:00:00', 'n')});
     my $domain = sub {
         my ($required, @write) = @_;
-        my $d = Selecto::Domain->parse({schema_version => 1, name => 'Rows',
-            source => {source_table => 'sse_rows', primary_key => 'id', fields => [qw(id org_key ts note)],
-                columns => {id => {type => 'integer'}, org_key => {type => 'string'}, ts => {type => 'utc_datetime'},
-                    note => {type => 'string'}}, associations => {}},
-            schemas => {}, joins => {}, @write});
+        my $d = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Rows',
+            source => {
+                source_table => 'sse_rows',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id org_key ts note)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    org_key => {
+                        type => 'string',
+                    },
+                    ts => {
+                        type => 'utc_datetime',
+                    },
+                    note => {
+                        type => 'string',
+                    },
+                },
+            },
+            @write,
+        });
         return defined($required) ? $d->with_required_predicate($required) : $d;
     };
     my $ids = sub {
@@ -120,11 +186,28 @@ for my $backend (@backends) {
     # any other use of a TIMESTAMP scope column (a cast, a computed value
     # built on it) renders it in the session zone: refused; a NULL test works.
     {
-        my $computed = Selecto::Domain->parse({schema_version => 1, name => 'Computed',
-            source => {source_table => 'sse_rows', primary_key => 'id', fields => [qw(id ts as_text)],
-                columns => {id => {type => 'integer'}, ts => {type => 'utc_datetime'},
-                    as_text => {type => 'string', computed => {kind => 'expression', expression => ['cast', ['field', 'ts'], 'string']}}},
-                associations => {}}, schemas => {}, joins => {}});
+        my $computed = Selecto::Domain->parse({
+            schema_version => 3,
+            name => 'Computed',
+            source => {
+                source_table => 'sse_rows',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id ts as_text)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    ts => {
+                        type => 'utc_datetime',
+                    },
+                    as_text => {
+                        type => 'string',
+                        computed => {kind => 'expression', expression => ['cast', ['field', 'ts'], 'string']},
+                    },
+                },
+            },
+        });
         my $read = sub {
             my ($domain) = @_;
             my $engine = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain);
@@ -165,8 +248,23 @@ for my $backend (@backends) {
         $loose->disconnect;
     }
     my $zero_domain = Selecto::Domain->parse({
-        schema_version => 1, name => 'Zero', source => {source_table => 'sse_zero', primary_key => 'id', fields => [qw(id ts)],
-            columns => {id => {type => 'integer'}, ts => {type => 'utc_datetime'}}, associations => {}}, schemas => {}, joins => {}});
+        schema_version => 3,
+        name => 'Zero',
+        source => {
+            source_table => 'sse_zero',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id ts)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                ts => {
+                    type => 'utc_datetime',
+                },
+            },
+        },
+    });
     my $zero = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $zero_domain);
     # A zero date compares as the server compares it (MySQL and MariaDB
     # differ on ts > '1960-01-01'), never wider or narrower.

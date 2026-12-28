@@ -21,25 +21,47 @@ my $E = 'Selecto::Expression';
 
 sub relation {
     my ( $table, %columns ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ], associations => {},
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns } };
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
+        },
+    };
 }
 
 # %o: the write rules of the collection, such as max_items.
 sub boards {
     my (%o) = @_;
-    my %operations = ( operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) } );
-    my %cards = ( id => 'integer', board_id => 'integer', kind => 'string', size => 'integer', label => 'string' );
     my $source = relation( 'gc_boards', id => 'integer', title => 'string', kind => 'string', room => 'integer' );
+    $source->{columns}{$_}{write} = ['insert', 'update'] for qw(title kind room);
+    $source->{columns}{id}{write} = ['insert'];
     $source->{columns}{kind}{hidden} = $T;
+    my $cards = relation( 'gc_cards', id => 'integer', board_id => 'integer', kind => 'string', size => 'integer', label => 'string' );
+    $cards->{columns}{$_}{write} = ['insert', 'update'] for qw(kind size label);
+    $cards->{columns}{id}{write} = ['insert'];
+    $source->{associations} = {
+        cards => {
+            to => $cards,
+            on => { id => 'board_id' },
+            join => 'left',
+            cardinality => 'many',
+            owned => $T,
+            write => [qw(insert update delete)],
+            %o,
+        },
+    };
     return Selecto::Domain->parse( {
-        schema_version => 1, name => 'boards', schemas => {}, joins => {}, source => $source,
-        writes => { %operations, fields => { map { ( $_ => { updatable => $T } ) } qw(title kind room) },
-            relationships => { cards => {
-                writable => $T, ownership => 'owned', cardinality => 'many', table => 'gc_cards', child_key => 'board_id',
-                parent_key => 'id', identity_fields => ['id'], allowed_ops => [qw(insert update delete)], %o,
-                domain => { schema_version => 1, name => 'cards', schemas => {}, joins => {}, source => relation( 'gc_cards', %cards ),
-                    writes => { %operations, fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } keys %cards } } } } } },
+        schema_version => 3,
+        name => 'boards',
+        source => $source,
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+        },
     } );
 }
 
@@ -55,8 +77,7 @@ sub card {
     return { id => "card$id", bindings => [ { field => 'board_id', from => 'board', key => 'id' } ],
         ( $comparisons ? ( comparisons => $comparisons ) : () ),
         command => Selecto::Write::Command->new( operation => $operation, relation => 'gc_cards', assignments => \%set,
-            expected_count => 1, ( $operation eq 'insert' ? () : ( predicate => $E->eq( id => $id ) ) ),
-            metadata => { ( $operation eq 'delete' ? () : ( returning => ['id'] ) ) } ) };
+            expected_count => 1, ( $operation eq 'insert' ? () : ( predicate => $E->eq( id => $id ) ) ) ) };
 }
 sub compare { my ( $field, $op, $key, @open ) = @_; return { field => $field, op => $op, from => 'board', key => $key, @open } }
 my $KIND = compare( kind => eq => 'kind' );

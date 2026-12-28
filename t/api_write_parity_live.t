@@ -18,20 +18,52 @@ my $dbh = TestPostgreSQL->connect;
 $dbh->do('CREATE TEMP TABLE records(id INTEGER PRIMARY KEY,name TEXT NOT NULL,tenant_id INTEGER,secret TEXT)');
 $dbh->do(q{INSERT INTO records VALUES(1,'a',7,'s'),(2,'b',8,'s'),(3,'c',7,'s')});
 my $domain = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0',
-    domain_fingerprint => 'sha256:api-write-parity', name => 'Records',
-    source => {source_table => 'records', primary_key => 'id',
-        fields => [qw(id name tenant_id secret)],
-        columns => {id => {type => 'integer'}, name => {type => 'string'},
-            tenant_id => {type => 'integer'}, secret => {type => 'string', internal => 1}},
-        associations => {}}, schemas => {}, joins => {},
-    writes => {operations => {
-        insert => {enabled => 1, returning => ['id','name']},
-        update => {enabled => 1, bulk => 1, expected_cardinality => 'many', returning => ['id','name']},
-        delete => {enabled => 1, bulk => 1, expected_cardinality => 'many', returning => ['name']},
-        upsert => {enabled => 1, conflict_targets => [['id']], returning => ['name']}},
-        fields => {id => {insertable => 1}, name => {insertable => 1, updatable => 1},
-            tenant_id => {insertable => 1}}},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Records',
+    source => {
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name tenant_id secret)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            name => {
+                type => 'string',
+                write => ['insert', 'update'],
+            },
+            tenant_id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            secret => {
+                type => 'string',
+                hidden => JSON::PP::true,
+            },
+        },
+    },
+    writes => {
+        insert => {
+            returning => ['id','name'],
+        },
+        update => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+            returning => ['id','name'],
+        },
+        delete => {
+            bulk => JSON::PP::true,
+            expected_cardinality => 'many',
+            returning => ['name'],
+        },
+        upsert => {
+            conflict_targets => [['id']],
+            returning => ['name'],
+        },
+    },
 });
 my $adapter = Selecto::PostgreSQL->new(temporary_relations => 1,dbh => $dbh);
 my $unscoped = Selecto::Engine->new(domain => $domain, adapter => $adapter);
@@ -120,21 +152,40 @@ is_deeply $dbh->selectall_arrayref('SELECT id,name FROM records ORDER BY id'),
 # RESTRICT key is checked at the statement even when it is declared
 # DEFERRABLE INITIALLY DEFERRED.
 $dbh->do($_) for
-    'CREATE TEMP TABLE shelves(id INTEGER PRIMARY KEY,label TEXT NOT NULL)',
+    'CREATE TEMP TABLE shelves(pk INTEGER PRIMARY KEY,id INTEGER NOT NULL UNIQUE,label TEXT NOT NULL)',
     'CREATE TEMP TABLE loaves(id INTEGER PRIMARY KEY,shelf_id INTEGER
         REFERENCES shelves(id) ON DELETE RESTRICT ON UPDATE RESTRICT)',
     'CREATE TEMP TABLE crates(id INTEGER PRIMARY KEY,shelf_id INTEGER
         REFERENCES shelves(id) ON DELETE RESTRICT ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED)',
-    q{INSERT INTO shelves VALUES(1,'top'),(2,'middle'),(3,'spare')},
+    q{INSERT INTO shelves VALUES(1,1,'top'),(2,2,'middle'),(3,3,'spare')},
     'INSERT INTO loaves VALUES(1,1)', 'INSERT INTO crates VALUES(1,2)';
 my $shelves = Selecto::Domain->parse({
-    schema_version => 1, domain_version => '1.0.0',
-    domain_fingerprint => 'sha256:api-write-parity-shelves', name => 'Shelves',
-    source => {source_table => 'shelves', primary_key => 'id', fields => [qw(id label)],
-        columns => {id => {type => 'integer'}, label => {type => 'string'}},
-        associations => {}}, schemas => {}, joins => {},
-    writes => {operations => {update => {enabled => 1}, delete => {enabled => 1}},
-        fields => {id => {updatable => 1}, label => {updatable => 1}}},
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'Shelves',
+    source => {
+        source_table => 'shelves',
+        rows => 'shared',
+        primary_key => 'pk',
+        field_order => [qw(pk id label)],
+        columns => {
+            pk => {
+                type => 'integer',
+            },
+            id => {
+                type => 'integer',
+                write => ['update'],
+            },
+            label => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
+    },
+    writes => {
+        update => {},
+        delete => {},
+    },
 });
 my $shelf_engine = Selecto::Engine->new(domain => $shelves, adapter => $adapter);
 my $restrict_state = $dbh->{pg_server_version} >= 180000 ? '23001' : '23503';
@@ -142,12 +193,12 @@ ok !eval { $dbh->do('DELETE FROM shelves WHERE id = 1'); 1 }, 'the server refuse
 is $dbh->state, $restrict_state, "this server reports a RESTRICT foreign key as $restrict_state";
 my $json = JSON::PP->new->canonical;
 for my $case (
-    ['delete of a referenced parent', {operation => 'delete', filters => [{field => 'id', op => 'eq', value => 1}]}],
+    ['delete of a referenced parent', {operation => 'delete', filters => [{field => 'pk', op => 'eq', value => 1}]}],
     ['key update of a referenced parent', {operation => 'update', assignments => {id => 11},
-        filters => [{field => 'id', op => 'eq', value => 1}]}],
-    ['delete of a parent referenced by a deferred key', {operation => 'delete', filters => [{field => 'id', op => 'eq', value => 2}]}],
+        filters => [{field => 'pk', op => 'eq', value => 1}]}],
+    ['delete of a parent referenced by a deferred key', {operation => 'delete', filters => [{field => 'pk', op => 'eq', value => 2}]}],
     ['key update of a parent referenced by a deferred key', {operation => 'update', assignments => {id => 12},
-        filters => [{field => 'id', op => 'eq', value => 2}]}],
+        filters => [{field => 'pk', op => 'eq', value => 2}]}],
 ) {
     my ($name, $body) = @$case;
     my $refused = eval { $handler->write($shelf_engine, $body); undef } // $@;
@@ -177,7 +228,7 @@ for my $case (
 }
 is_deeply $dbh->selectall_arrayref('SELECT id FROM shelves ORDER BY id'), [[1],[2],[3]],
     'every refused write left the shelves as they were';
-is_deeply $handler->write($shelf_engine, {operation => 'delete', filters => [{field => 'id', op => 'eq', value => 3}]}),
+is_deeply $handler->write($shelf_engine, {operation => 'delete', filters => [{field => 'pk', op => 'eq', value => 3}]}),
     {operation => 'delete', affected_rows => 1}, 'a shelf nothing references is deleted';
 $dbh->disconnect;
 done_testing;

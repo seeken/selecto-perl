@@ -10,10 +10,24 @@ use Selecto::Expression;
 # A host predicate nested past the expression depth limit (built around the
 # expression constructors' own depth check) is refused with a typed depth
 # error, not reported as a modified domain or a serializer failure.
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'Deep',
-    source => {source_table => 'deep_rows', primary_key => 'id', fields => [qw(id org_key)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Deep',
+    source => {
+        source_table => 'deep_rows',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id org_key)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            org_key => {
+                type => 'string',
+            },
+        },
+    },
+});
 for my $depth (40, 2000) {
     my $predicate = Selecto::Expression->eq('org_key', 't1');
     $predicate = bless {kind => 'not', arguments => [$predicate]}, 'Selecto::Expression' for 1 .. $depth;

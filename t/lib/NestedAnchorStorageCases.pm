@@ -28,34 +28,50 @@ use Selecto::Write      ();
 my $T = JSON::PP::true;
 
 sub _relation {
-    my ( $table, %columns ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ],
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, associations => {} };
-}
-
-sub _doc {
-    my ( $name, $table, $writes, $rules ) = @_;
-    my $doc = { schema_version => 1, domain_version => '1.0.0', name => $name,
-        source => _relation( $table, id => 'integer', title => 'string', amount => 'decimal',
-            ( $name eq 'Kids' ? ( parent_id => 'integer' ) : () ) ),
-        schemas => {}, joins => {}, writes => $writes };
-    $doc->{rules} = $rules if $rules;
-    return $doc;
-}
-
-sub _kids {
-    my ($rules) = @_;
-    return _doc( 'Kids', 'a5_kids', { operations => { insert => { enabled => $T } },
-        fields => { map { ( $_ => { insertable => $T } ) } qw(title amount) } }, $rules );
+    my ( $table, $is_child, $rules ) = @_;
+    my %cols = (
+        id     => { type => 'integer', write => ['insert'] },
+        title  => { type => 'string',  write => $is_child ? ['insert'] : [ 'insert', 'update' ] },
+        amount => { type => 'decimal', write => $is_child ? ['insert'] : [ 'insert', 'update' ] },
+        ( $is_child ? ( parent_id => { type => 'integer' } ) : () ),
+    );
+    return {
+        source_table => $table,
+        rows         => 'shared',
+        primary_key  => 'id',
+        field_order  => [ sort keys %cols ],
+        columns      => \%cols,
+        ( $rules ? ( rules => $rules ) : () ),
+    };
 }
 
 sub _anchor {
     my ( $table, $rules, $kid_rules ) = @_;
-    return _doc( 'Anchor', $table, {
-        operations => { insert => { enabled => $T, returning => [ 'id', 'title' ] }, update => { enabled => $T } },
-        fields => { id => { insertable => $T }, map { ( $_ => { insertable => $T, updatable => $T } ) } qw(title amount) },
-        relationships => { kids => { writable => $T, cardinality => 'many', ownership => 'owned', allowed_ops => ['insert'],
-            max_items => 9, child_key => 'parent_id', domain => _kids($kid_rules) } } }, $rules );
+    my $source = _relation( $table, 0, $rules );
+    $source->{associations} = {
+        kids => {
+            to          => 'kids',
+            on          => { id => 'parent_id' },
+            join        => 'left',
+            cardinality => 'many',
+            owned       => $T,
+            write       => ['insert'],
+            max_items   => 9,
+        },
+    };
+    return {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'Anchor',
+        source         => $source,
+        schemas        => {
+            kids => _relation( 'a5_kids', 1, $kid_rules ),
+        },
+        writes => {
+            insert => { returning => [ 'id', 'title' ] },
+            update => {},
+        },
+    };
 }
 
 sub _rules {

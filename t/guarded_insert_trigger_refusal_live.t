@@ -44,13 +44,37 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
         return $dbh;
     }];
 }
-my $document = {schema_version => 1, name => 'InsertGuard',
-    source => {source_table => 'selecto_ins_guard', primary_key => 'id', fields => [qw(id name note org_key)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, name => {type => 'string'}, note => {type => 'string'}},
-        associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {insert => {enabled => 1}},
-        fields => {id => {insertable => 1}, name => {insertable => 1}, note => {insertable => 1}, org_key => {insertable => 1}}}};
+my $document = {
+    schema_version => 3,
+    name => 'InsertGuard',
+    source => {
+        source_table => 'selecto_ins_guard',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id name note org_key)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            org_key => {
+                type => 'string',
+                write => ['insert'],
+            },
+            name => {
+                type => 'string',
+                write => ['insert'],
+            },
+            note => {
+                type => 'string',
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+    },
+};
 for my $backend (@backends) {
     my ($name, $connect) = @$backend;
     my $dbh = $connect->();
@@ -62,8 +86,18 @@ for my $backend (@backends) {
             ($e, query_enforcement => Selecto::QueryEnforcement->capture($domain, $e->query->where($x->eq('org_key', 't1')))) },
         'a required filter' => sub { (Selecto::Engine->new(adapter => $adapter, domain => $domain->with_required_predicate($x->eq('org_key', 't1')))) },
         'a host scope' => sub { (Selecto::Engine->new(adapter => $adapter, domain => $domain), scope_predicate => $x->eq('org_key', 't1')) },
-        'the engine tenant' => sub { (Selecto::Engine->new(adapter => $adapter, scope => {tenant => 't1'},
-            domain => Selecto::Domain->parse({%$document, source => {%{$document->{source}}, tenant_field => 'org_key'}}))) },
+        'the engine tenant' => sub {
+            my %tcols = %{ $document->{source}{columns} };
+            $tcols{org_key} = { type => 'string' };
+            return ( Selecto::Engine->new(
+                adapter => $adapter,
+                scope   => { tenant => 't1' },
+                domain  => Selecto::Domain->parse({
+                    %$document,
+                    source => { %{ $document->{source} }, rows => { tenant => 'org_key' }, columns => \%tcols },
+                }),
+            ) );
+        },
     );
     for my $guard (sort keys %guards) {
         $dbh->do('DROP TABLE IF EXISTS selecto_ins_guard');

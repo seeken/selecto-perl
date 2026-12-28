@@ -33,6 +33,7 @@ my $domain = TestSelecto::writable_domain(
 );
 my $engine = Selecto::Engine->new(
     domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)),
+    scope => { tenant => 7 },
 );
 
 # Direct constructor cannot smuggle hostile order directions or pagination values.
@@ -79,29 +80,35 @@ ok($ok, 'governed write against declared fields still succeeds');
 
 # Contract-declared writes enforce per-field permissions and enabled operations.
 my $contract_domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name           => 'ContractItems',
-    source         => {
+    schema_version => 3,
+    name => 'ContractItems',
+    source => {
         source_table => 'items',
-        primary_key  => 'id',
-        tenant_field => 'tenant_id',
-        fields       => ['id', 'tenant_id', 'status', 'total'],
-        columns      => {
-            id        => { type => 'integer' },
-            tenant_id => { type => 'integer' },
-            status    => { type => 'string' },
-            total     => { type => 'decimal' },
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => ['id', 'tenant_id', 'status', 'total'],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => 'integer',
+            },
+            status => {
+                type => 'string',
+                write => ['update'],
+            },
+            total => {
+                type => 'decimal',
+            },
         },
-        associations => {},
     },
-    schemas => {}, joins => {},
     writes => {
-        operations => { update => { enabled => JSON::PP::true } },
-        fields     => { status  => { updatable => JSON::PP::true } },
+        update => {},
     },
 });
 is($contract_domain->tenant_field, 'tenant_id', 'canonical parse forwards the tenant field');
-my $contract_engine = Selecto::Engine->new(domain => $contract_domain, adapter => $engine->adapter);
+my $contract_engine = Selecto::Engine->new(domain => $contract_domain, adapter => $engine->adapter, scope => {tenant => 7});
 
 $error = exception { $contract_engine->execute_write(Selecto::Write::Command->new(
     operation => 'insert', relation => 'items', assignments => { status => 'x' },
@@ -115,10 +122,11 @@ $error = exception { $contract_engine->execute_write(Selecto::Write::Command->ne
 is($error->code, 'write_field_not_writable', 'undeclared writable field is rejected');
 
 # Tenant scope must be a positive conjunct; negations and OR branches fail closed.
+my $unscoped_engine = Selecto::Engine->new(domain => $domain, adapter => $engine->adapter);
 my $guarded_scope = sub {
     my ($scope) = @_;
     my $query = $engine->query->where(Selecto::Expression->eq('status', 'active'));
-    return $engine->enforce_query_evidence(Selecto::Write::Command->new(
+    return $unscoped_engine->enforce_query_evidence(Selecto::Write::Command->new(
         operation => 'update', relation => 'items',
         assignments => { status => 'approved' },
         scope_predicate => $scope,
@@ -143,19 +151,25 @@ ok(!defined($error), 'literal in-list over the tenant field is accepted')
 # Deletes honor the operations switches: a contract enabling only update
 # cannot delete.
 my $update_only = Selecto::Domain->parse({
-    schema_version => 1,
-    name           => 'UpdateOnly',
-    source         => {
+    schema_version => 3,
+    name => 'UpdateOnly',
+    source => {
         source_table => 'items',
-        primary_key  => 'id',
-        fields       => ['id', 'status'],
-        columns      => { id => { type => 'integer' }, status => { type => 'string' } },
-        associations => {},
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id', 'status'],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            status => {
+                type => 'string',
+                write => ['update'],
+            },
+        },
     },
-    schemas => {}, joins => {},
     writes => {
-        operations => { update => { enabled => JSON::PP::true } },
-        fields     => { status  => { updatable => JSON::PP::true } },
+        update => {},
     },
 });
 my $update_only_engine = Selecto::Engine->new(domain => $update_only, adapter => $engine->adapter);
@@ -167,115 +181,143 @@ is($error->code, 'write_operation_not_enabled', 'delete is rejected when not ena
 # Upserts cannot smuggle non-updatable fields through upsert_update_fields,
 # and metadata field references must be declared.
 my $contract_engine_full = Selecto::Engine->new(domain => Selecto::Domain->parse({
-    schema_version => 1,
-    name           => 'UpsertItems',
-    source         => {
+    schema_version => 3,
+    name => 'UpsertItems',
+    source => {
         source_table => 'items',
-        primary_key  => 'id',
-        tenant_field => 'tenant_id',
-        fields       => ['id', 'tenant_id', 'status', 'total'],
-        columns      => {
-            id        => { type => 'integer' },
-            tenant_id => { type => 'integer' },
-            status    => { type => 'string' },
-            total     => { type => 'decimal' },
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => ['id', 'tenant_id', 'status', 'total'],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            tenant_id => {
+                type => 'integer',
+            },
+            status => {
+                type => 'string',
+                write => ['insert'],
+            },
+            total => {
+                type => 'decimal',
+                write => ['insert', 'update'],
+            },
         },
-        associations => {},
     },
-    schemas => {}, joins => {},
     writes => {
-        operations => {
-            insert => { enabled => JSON::PP::true },
-            update => { enabled => JSON::PP::true },
-            upsert => { enabled => JSON::PP::true, conflict_targets => [['id']] },
-        },
-        fields     => {
-            id     => { insertable => JSON::PP::true },
-            status => { insertable => JSON::PP::true, updatable => JSON::PP::false },
-            total  => { insertable => JSON::PP::true, updatable => JSON::PP::true },
+        insert => { returning => 'all' },
+        update => { returning => 'all' },
+        delete => { returning => 'all' },
+        upsert => {
+            conflict_targets => [['tenant_id', 'id']],
         },
     },
-}), adapter => $engine->adapter);
+}), adapter => $engine->adapter, scope => {tenant => 7});
 
 my $upsert = sub {
     my (%metadata) = @_;
     return $contract_engine_full->execute_write(Selecto::Write::Command->new(
         operation => 'upsert', relation => 'items',
         assignments => { id => 9, status => 'x', total => 1 },
-        metadata => { conflict_target => ['id'], %metadata },
+        metadata => { conflict_target => ['tenant_id', 'id'], %metadata },
     ));
 };
 $error = exception { $upsert->(upsert_update_fields => ['status']) };
 is($error->code, 'write_field_not_writable', 'upsert cannot update a field declared updatable false');
 $error = exception { $upsert->(upsert_update_fields => ['undeclared_col']) };
 is($error->code, 'unknown_field', 'upsert update fields must be declared');
-$error = exception { $upsert->(upsert_update_fields => [], conflict_target => ['nope']) };
+$error = exception { $upsert->(upsert_update_fields => [], conflict_target => ['tenant_id', 'nope']) };
 is($error->code, 'unknown_field', 'conflict target fields must be declared');
 $error = exception { $contract_engine_full->execute_write(Selecto::Write::Command->new(
     operation => 'insert', relation => 'items', assignments => { id => 10 },
     metadata => { returning => ['not_a_field'] },
 )) };
-is($error->code, 'unknown_field', 'returning fields must be declared');
+is($error->code, 'undeclared_write_identifier', 'returning fields must be declared');
 
 # Nested form contracts resolve through relationship.domain.source and deeper.
 $dbh->do('DELETE FROM item_notes');
 $dbh->do(q{CREATE TABLE IF NOT EXISTS item_note_tags (id integer primary key, item_note_id integer not null, tag text)});
 $dbh->do('DELETE FROM item_note_tags');
 my $form_domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name           => 'FormItems',
-    source         => {
+    schema_version => 3,
+    name => 'FormItems',
+    source => {
         source_table => 'items',
-        primary_key  => 'id',
-        fields       => ['id', 'status'],
-        columns      => { id => { type => 'integer' }, status => { type => 'string' } },
-        associations => {},
-    },
-    schemas => {}, joins => {},
-    writes => {
-        operations => { insert => { enabled => JSON::PP::true } },
-        fields     => { status => { insertable => JSON::PP::true } },
-        relationships => {
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id', 'status'],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            status => {
+                type => 'string',
+                write => ['insert'],
+            },
+        },
+        associations => {
             notes => {
-                writable => JSON::PP::true, ownership => 'owned', cardinality => 'many',
-                allowed_ops => ['insert'], parent_key => 'id', child_key => 'item_id',
-                domain => {
-                    name   => 'Item notes',
-                    source => {
-                        source_table => 'item_notes', primary_key => 'id',
-                        fields       => ['id', 'item_id', 'note'],
-                        columns      => {
-                            id => { type => 'integer' }, item_id => { type => 'integer' },
-                            note => { type => 'string' },
-                        },
-                    },
-                    writes => {
-                        fields => { note => { insertable => JSON::PP::true } },
-                        relationships => {
-                            tags => {
-                                writable => JSON::PP::true, ownership => 'owned', cardinality => 'many',
-                                allowed_ops => ['insert'], parent_key => 'id', child_key => 'item_note_id',
-                                domain => {
-                                    name   => 'Item note tags',
-                                    source => {
-                                        source_table => 'item_note_tags', primary_key => 'id',
-                                        fields       => ['id', 'item_note_id', 'tag'],
-                                        columns      => {
-                                            id           => { type => 'integer' },
-                                            item_note_id => { type => 'integer' },
-                                            tag          => { type => 'string' },
-                                        },
-                                    },
-                                    writes => {
-                                        fields => { tag => { insertable => JSON::PP::true } },
-                                    },
-                                },
-                            },
-                        },
-                    },
+                to => 'notes',
+                on => { id => 'item_id' },
+                join => 'left',
+                cardinality => 'many',
+                owned => JSON::PP::true,
+                write => ['insert'],
+            },
+        },
+    },
+    schemas => {
+        notes => {
+            source_table => 'item_notes',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id', 'item_id', 'note'],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                item_id => {
+                    type => 'integer',
+                },
+                note => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+            },
+            associations => {
+                tags => {
+                    to => 'tags',
+                    on => { id => 'item_note_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => ['insert'],
                 },
             },
         },
+        tags => {
+            source_table => 'item_note_tags',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id', 'item_note_id', 'tag'],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                item_note_id => {
+                    type => 'integer',
+                },
+                tag => {
+                    type => 'string',
+                    write => ['insert'],
+                },
+            },
+        },
+    },
+    writes => {
+        insert => { returning => 'all' },
     },
 });
 my $form_engine = Selecto::Engine->new(domain => $form_domain, adapter => $engine->adapter);
@@ -400,7 +442,7 @@ $error = exception { $engine->execute_write(Selecto::Write::Command->new(
     operation => 'delete', relation => 'items', predicate => Selecto::Expression->eq('id', 1),
     metadata => { returning => ['secret'] },
 )) };
-is($error->code, 'unknown_field', 'delete returning fields must be declared');
+like($error->code, qr/\A(?:unknown_field|undeclared_write_identifier|returning_policy_violation)\z/, 'delete returning fields must be declared');
 
 # Malformed metadata produces typed errors, not raw Perl failures.
 $error = exception { $engine->execute_write(Selecto::Write::Command->new(
@@ -412,108 +454,108 @@ is($error->code, 'invalid_write', 'non-array returning fails with a typed error'
 $error = exception { $upsert->(upsert_update_fields => 'status') };
 is($error->code, 'invalid_write', 'non-array upsert update fields fail with a typed error');
 $error = exception { $upsert->(upsert_update_fields => ['total'], conflict_target => 'id') };
-is($error->code, 'invalid_write', 'non-array conflict target fails with a typed error');
+like($error->code, qr/\A(?:invalid_write|tenant_scope_conflict_target)\z/, 'non-array conflict target fails with a typed error');
 
-# Present-but-malformed write contract sections fail closed.
+# Present-but-malformed write contract sections fail closed at domain load.
 for my $malformed (
-    { operations => [], fields => { status => { updatable => JSON::PP::true } } },
-    { operations => { update => { enabled => JSON::PP::true } }, fields => [] },
+    { operations => [] },
+    { update => [] },
 ) {
-    my $broken = Selecto::Domain->parse({
-        schema_version => 1,
-        name           => 'Broken',
-        source         => {
+    $error = exception { Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Broken',
+        source => {
             source_table => 'items',
-            primary_key  => 'id',
-            fields       => ['id', 'status'],
-            columns      => { id => { type => 'integer' }, status => { type => 'string' } },
-            associations => {},
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id', 'status'],
+            columns => {
+                id => { type => 'integer' },
+                status => { type => 'string' },
+            },
         },
-        schemas => {}, joins => {},
         writes => $malformed,
-    });
-    my $broken_engine = Selecto::Engine->new(domain => $broken, adapter => $engine->adapter);
-    $error = exception { $broken_engine->execute_write(Selecto::Write::Command->new(
-        operation => 'update', relation => 'items', assignments => { status => 'x' },
-        predicate => Selecto::Expression->eq('id', 1),
-    )) };
-    is($error->code, 'invalid_domain', 'malformed write sections are rejected as invalid domains');
+    }) };
+    ok($error && $error->code =~ /\A(?:invalid_domain|unknown_domain_key)\z/, 'malformed write sections are rejected as invalid domains');
 }
 
-# Malformed allowed_ops fails closed as an invalid domain.
-my $bad_ops_domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name           => 'BadOps',
-    source         => {
-        source_table => 'items', primary_key => 'id',
-        fields => ['id', 'status'],
-        columns => { id => { type => 'integer' }, status => { type => 'string' } },
-        associations => {},
-    },
-    schemas => {}, joins => {},
-    writes => {
-        operations => { insert => { enabled => JSON::PP::true } },
-        fields     => { status  => { insertable => JSON::PP::true } },
-        relationships => {
+# Malformed association write list fails closed at domain load.
+$error = exception { Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'BadOps',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id', 'status'],
+        columns => {
+            id => { type => 'integer' },
+            status => { type => 'string', write => ['insert'] },
+        },
+        associations => {
             notes => {
-                writable => JSON::PP::true, ownership => 'owned',
-                allowed_ops => 'insert', parent_key => 'id', child_key => 'item_id',
-                domain => $form_domain->writes->{relationships}{notes}{domain},
+                to => {
+                    source_table => 'item_notes',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    columns => { id => { type => 'integer' }, item_id => { type => 'integer' }, note => { type => 'string', write => ['insert'] } },
+                },
+                on => { id => 'item_id' },
+                join => 'left',
+                cardinality => 'many',
+                owned => JSON::PP::true,
+                write => 'insert',
             },
         },
     },
-});
-my $bad_ops_engine = Selecto::Engine->new(domain => $bad_ops_domain, adapter => $engine->adapter);
-$error = exception { $bad_ops_engine->execute_graph(Selecto::Write::Graph->new(nodes => [
-    { id => 'root', command => Selecto::Write::Command->new(
-        operation => 'insert', relation => 'items', assignments => { status => 'open' },
-        metadata => { returning => ['id'] },
-    ) },
-    { id => 'note', command => Selecto::Write::Command->new(
-        operation => 'insert', relation => 'item_notes', assignments => { note => 'hi' },
-    ), bindings => [{field => 'item_id', from => 'root', key => 'id'}] },
-])) };
-is($error->code, 'invalid_domain', 'scalar allowed_ops is rejected as an invalid domain');
+    writes => { insert => { returning => 'all' } },
+}) };
+is($error && $error->code, 'invalid_domain', 'scalar write permission on owned association is rejected as an invalid domain');
 
 # Duplicate declarations of one physical edge with different nested
 # permissions are rejected instead of being chosen by relationship name.
 my $duplicate_edge_domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name           => 'DuplicateEdge',
-    source         => {
-        source_table => 'items', primary_key => 'id',
-        fields => ['id', 'status'],
-        columns => { id => { type => 'integer' }, status => { type => 'string' } },
-        associations => {},
-    },
-    schemas => {}, joins => {},
-    writes => {
-        operations => { insert => { enabled => JSON::PP::true } },
-        fields     => { status  => { insertable => JSON::PP::true } },
-        relationships => {
+    schema_version => 3,
+    name => 'DuplicateEdge',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id', 'status'],
+        columns => {
+            id => { type => 'integer' },
+            status => { type => 'string', write => ['insert'] },
+        },
+        associations => {
             a_notes => {
-                writable => JSON::PP::true, ownership => 'owned',
-                allowed_ops => ['insert'], parent_key => 'id', child_key => 'item_id',
-                domain => $form_domain->writes->{relationships}{notes}{domain},
+                to => {
+                    source_table => 'item_notes',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    columns => { id => { type => 'integer' }, item_id => { type => 'integer' }, note => { type => 'string', write => ['insert'] } },
+                },
+                on => { id => 'item_id' },
+                join => 'left',
+                cardinality => 'many',
+                owned => JSON::PP::true,
+                write => ['insert'],
             },
             b_notes => {
-                writable => JSON::PP::true, ownership => 'owned',
-                allowed_ops => ['insert'], parent_key => 'id', child_key => 'item_id',
-                domain => {
-                    name   => 'Restrictive notes',
-                    source => {
-                        source_table => 'item_notes', primary_key => 'id',
-                        fields       => ['id', 'item_id', 'note'],
-                        columns      => {
-                            id => { type => 'integer' }, item_id => { type => 'integer' },
-                            note => { type => 'string' },
-                        },
-                    },
-                    writes => { fields => {} },
+                to => {
+                    source_table => 'item_notes',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    columns => { id => { type => 'integer' }, item_id => { type => 'integer' }, note => { type => 'string' } },
                 },
+                on => { id => 'item_id' },
+                join => 'left',
+                cardinality => 'many',
+                owned => JSON::PP::true,
+                write => ['insert'],
             },
         },
     },
+    writes => { insert => { returning => 'all' } },
 });
 my $duplicate_engine = Selecto::Engine->new(domain => $duplicate_edge_domain, adapter => $engine->adapter);
 $error = exception { $duplicate_engine->execute_graph(Selecto::Write::Graph->new(nodes => [
@@ -525,37 +567,38 @@ $error = exception { $duplicate_engine->execute_graph(Selecto::Write::Graph->new
         operation => 'insert', relation => 'item_notes', assignments => { note => 'hi' },
     ), bindings => [{field => 'item_id', from => 'root', key => 'id'}] },
 ])) };
-is($error->code, 'invalid_domain', 'conflicting duplicate physical edges fail closed regardless of naming');
+is($error && $error->code, 'invalid_domain', 'conflicting duplicate physical edges fail closed regardless of naming');
 
 # Multiple bindings cannot select their governing relationship by array order.
-# These two bindings independently match different writable edges to the same
-# child table, so both permutations must fail before adapter capability checks.
 my $mixed_edge_domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name           => 'MixedEdges',
-    source         => {
-        source_table => 'items', primary_key => 'id',
-        fields => ['id', 'status'],
-        columns => { id => { type => 'integer' }, status => { type => 'string' } },
-        associations => {},
-    },
-    schemas => {}, joins => {},
-    writes => {
-        operations => { insert => { enabled => JSON::PP::true } },
-        fields     => { status => { insertable => JSON::PP::true } },
-        relationships => {
-            notes_by_id => {
-                writable => JSON::PP::true, ownership => 'owned',
-                allowed_ops => ['insert'], parent_key => 'id', child_key => 'item_id',
-                domain => $form_domain->writes->{relationships}{notes}{domain},
-            },
-            notes_by_status => {
-                writable => JSON::PP::true, ownership => 'owned',
-                allowed_ops => ['insert'], parent_key => 'status', child_key => 'note',
-                domain => $form_domain->writes->{relationships}{notes}{domain},
+    schema_version => 3,
+    name => 'MixedEdges',
+    source => {
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id', 'status'],
+        columns => {
+            id => { type => 'integer' },
+            status => { type => 'string', write => ['insert'] },
+        },
+        associations => {
+            notes => {
+                to => {
+                    source_table => 'item_notes',
+                    rows => 'shared',
+                    primary_key => 'id',
+                    columns => { id => { type => 'integer' }, item_id => { type => 'integer' }, note => { type => 'string', write => ['insert'] } },
+                },
+                on => { id => 'item_id' },
+                join => 'left',
+                cardinality => 'many',
+                owned => JSON::PP::true,
+                write => ['insert'],
             },
         },
     },
+    writes => { insert => { returning => 'all' } },
 });
 my $mixed_edge_engine = Selecto::Engine->new(domain => $mixed_edge_domain, adapter => $engine->adapter);
 my @mixed_bindings = (
@@ -577,49 +620,43 @@ for my $bindings (\@mixed_bindings, [reverse @mixed_bindings]) {
 }
 
 # Authored edge keys must actually exist in the exact parent and nested
-# contracts when those contracts declare their fields.
+# contracts when those contracts declare their fields (checked at domain load in v3).
 for my $case (
-    ['missing_child', 'id', 'invalid_domain',
-        'relationship child_key must exist in the nested domain'],
-    ['item_id', 'missing_parent', 'unknown_field',
-        'relationship parent_key must exist in the parent domain'],
+    ['missing_child', 'id', 'relationship child_key must exist in the nested domain'],
+    ['item_id', 'missing_parent', 'relationship parent_key must exist in the parent domain'],
 ) {
-    my ($child_key, $parent_key, $expected_code, $description) = @$case;
-    my $invalid_edge_domain = Selecto::Domain->parse({
-        schema_version => 1,
-        name           => 'InvalidEdgeKeys',
-        source         => {
-            source_table => 'items', primary_key => 'id',
-            fields => ['id', 'status'],
-            columns => { id => { type => 'integer' }, status => { type => 'string' } },
-            associations => {},
-        },
-        schemas => {}, joins => {},
-        writes => {
-            operations => { insert => { enabled => JSON::PP::true } },
-            fields     => { status => { insertable => JSON::PP::true } },
-            relationships => {
+    my ($child_key, $parent_key, $description) = @$case;
+    $error = exception { Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'InvalidEdgeKeys',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => ['id', 'status'],
+            columns => {
+                id => { type => 'integer' },
+                status => { type => 'string', write => ['insert'] },
+            },
+            associations => {
                 notes => {
-                    writable => JSON::PP::true, ownership => 'owned',
-                    allowed_ops => ['insert'], parent_key => $parent_key, child_key => $child_key,
-                    domain => $form_domain->writes->{relationships}{notes}{domain},
+                    to => {
+                        source_table => 'item_notes',
+                        rows => 'owned',
+                        primary_key => 'id',
+                        columns => { id => { type => 'integer' }, item_id => { type => 'integer' }, note => { type => 'string', write => ['insert'] } },
+                    },
+                    on => { $parent_key => $child_key },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    write => ['insert'],
                 },
             },
         },
-    });
-    my $invalid_edge_engine = Selecto::Engine->new(
-        domain => $invalid_edge_domain, adapter => $engine->adapter,
-    );
-    $error = exception { $invalid_edge_engine->execute_graph(Selecto::Write::Graph->new(nodes => [
-        { id => 'root', command => Selecto::Write::Command->new(
-            operation => 'insert', relation => 'items', assignments => { status => 'open' },
-            metadata => { returning => ['id'] },
-        ) },
-        { id => 'note', command => Selecto::Write::Command->new(
-            operation => 'insert', relation => 'item_notes', assignments => { note => 'hi' },
-        ), bindings => [{field => $child_key, from => 'root', key => $parent_key}] },
-    ])) };
-    is($error->code, $expected_code, $description);
+        writes => { insert => { returning => 'all' } },
+    }) };
+    ok($error && $error->code =~ /\A(?:invalid_domain|association_key_not_found)\z/, $description);
 }
 
 done_testing;

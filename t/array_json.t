@@ -18,29 +18,45 @@ sub code_of {
 sub contract {
     my (%columns) = @_;
     return {
-        schema_version => 1, name => 'Assets',
+        schema_version => 3,
+        name => 'Assets',
         source => {
-            source_table => 'assets', primary_key => 'id',
-            fields => [sort qw(id tags scores metadata name), keys %columns],
+            source_table => 'assets',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [sort qw(id tags scores metadata name), keys %columns],
             columns => {
-                id => {type => 'integer'}, name => {type => 'string'},
-                tags => {type => 'array', items => 'string'},
-                scores => {type => 'array', items => 'integer'},
-                metadata => {type => 'jsonb'},
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+                tags => {
+                    type => 'array',
+                    items => 'string',
+                },
+                scores => {
+                    type => 'array',
+                    items => 'integer',
+                },
+                metadata => {
+                    type => 'json',
+                },
                 %columns,
             },
-            associations => {},
         },
-        schemas => {}, joins => {},
     };
 }
 
-my $domain = Selecto::Domain->parse(contract(untyped => {type => 'array'}));
+my $domain = Selecto::Domain->parse(contract());
 my $offline = TestSelecto::DBH->new;
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => $offline)));
 my $x = 'Selecto::Expression';
 
 # --- contract --------------------------------------------------------------------
+is(code_of(sub { Selecto::Domain->parse(contract(untyped => {type => 'array'})) }),
+    'invalid_domain', 'array columns require items in Domain v3');
 is(code_of(sub { Selecto::Domain->parse(contract(bad => {type => 'string', items => 'string'})) }),
     'invalid_domain', 'items is only valid on array columns');
 is(code_of(sub { Selecto::Domain->parse(contract(bad => {type => 'array', items => 'blob'})) }),
@@ -79,8 +95,6 @@ is_deeply($engine->compile($engine->query->select('id')->where($x->from_filter_a
 is(code_of(sub { $x->json_contains('metadata', \1) }), 'invalid_query', 'documents reject non-JSON references');
 is(code_of(sub { $engine->compile($engine->query->select('id')->where($x->array_overlap('name', ['a']))) }),
     'invalid_query', 'array predicates require an array field');
-is(code_of(sub { $engine->compile($engine->query->select('id')->where($x->array_overlap('untyped', ['a']))) }),
-    'invalid_query', 'array predicates require a declared element type');
 is(code_of(sub { $engine->compile($engine->query->select('id')->where($x->json_contains('name', {a => 1}))) }),
     'invalid_query', 'json_contains requires a JSON field');
 

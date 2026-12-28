@@ -22,8 +22,17 @@ $dbh->do(q{INSERT INTO seen_records VALUES (1, '2026-06-10 12:00:00')});
 my %seen = (id => {type => 'integer'}, seen => {type => 'utc_datetime'}, picked => {type => 'utc_datetime',
     computed => {kind => 'expression', expression => ['coalesce', ['field', 'seen'], ['field', 'seen']]}});
 sub seen_domain {
-    return Selecto::Domain->parse({schema_version => 1, name => 'Seen', joins => {}, schemas => {},
-        source => {source_table => 'seen_records', primary_key => 'id', fields => [sort keys %seen], columns => \%seen, associations => {}}});
+    return Selecto::Domain->parse({
+        schema_version => 3,
+        name => 'Seen',
+        source => {
+            source_table => 'seen_records',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [sort keys %seen],
+            columns => \%seen,
+        },
+    });
 }
 my $domain = TestSelecto::writable_domain(
     name => 'Records', table => 'records', fields => {id => 'integer', label => 'string'});

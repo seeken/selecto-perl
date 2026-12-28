@@ -13,7 +13,37 @@ $db->do('CREATE TABLE records(id INTEGER PRIMARY KEY, tenant_id INTEGER, title T
 $db->do(q{INSERT INTO records VALUES(1,7,'First','open',2),(2,8,'Other','open',9),(3,7,'Last','done',3)});
 $db->do('CREATE TABLE alternate(id INTEGER PRIMARY KEY)');$db->do('INSERT INTO alternate VALUES(900)');
 my$adapter=Selecto->adapter(sqlite=>dbh=>$db);
-my$base={name=>'Records',source=>{source_table=>'records',primary_key=>'id',fields=>[qw(id tenant_id title state priority)],columns=>{id=>{type=>'integer'},tenant_id=>{type=>'integer'},title=>{type=>'string'},state=>{type=>'string'},priority=>{type=>'integer'}},associations=>{}},schemas=>{},joins=>{},default_selected=>['title'],required_selected=>['id'],required_filters=>[['tenant_id',7]],required_order_by=>[['priority','desc']]};
+my$base={
+    schema_version => 3,
+    name => 'Records',
+    source => {
+        source_table => 'records',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id tenant_id title state priority)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            tenant_id => {
+                type => 'integer',
+            },
+            title => {
+                type => 'string',
+            },
+            state => {
+                type => 'string',
+            },
+            priority => {
+                type => 'integer',
+            },
+        },
+    },
+    default_selected => ['title'],
+    required_selected => ['id'],
+    required_filters => [['eq','tenant_id',7]],
+    required_order_by => [['priority','desc']],
+};
 my$engine=Selecto::Engine->new(domain=>Selecto::Domain->parse(dclone($base)),adapter=>$adapter);
 my$events=0;$db->sqlite_set_authorizer(sub{$events++;return 0});
 sub caught{my($run)=@_;my$ok=eval{$run->();1};return $ok?undef:$@}
@@ -39,7 +69,7 @@ refusal('native UDF execution remains a concrete unsupported boundary','invalid_
 my$full=do{open my$fh,'<:raw','t/fixtures/query_policy.json'or die$!;local$/;JSON::PP->new->utf8->decode(<$fh>)};
 # domain_data and json_schemas are admitted metadata now; the rich query
 # member is what the native strict parser refuses.
-refusal('complete rich declaration does not bypass native strict parser','invalid_query_member',sub{my$rich=$full->{D019}{governed_domain};$rich->{source}{tenant_field}='tenant_id';Selecto::Domain->parse($rich)});
+refusal('complete v1 rich declaration does not bypass native v3 parser','invalid_domain',sub{my$rich=dclone($full->{D019}{governed_domain});$rich->{source}{tenant_field}='tenant_id';Selecto::Domain->parse($rich)});
 is($db->selectrow_array('PRAGMA temp_store'),2,'TEMP storage is memory');
 is($db->selectall_arrayref('PRAGMA database_list')->[0][2],'','main database is memory');
 $db->disconnect;done_testing;

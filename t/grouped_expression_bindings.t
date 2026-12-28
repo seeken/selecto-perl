@@ -10,7 +10,10 @@ use Selecto;
 use Selecto::DateFormat ();
 
 my $domain = Selecto::Domain->new(
-    name => 'Synthetic grouped bindings', table => 'selecto_grouped_bindings',
+    name => 'Synthetic_grouped_bindings',
+    label => 'Synthetic grouped bindings',
+    table => 'selecto_grouped_bindings',
+    rows => 'shared',
     fields => {id=>'integer', instant=>'utc_datetime', epoch=>'epoch_datetime',
         naive=>'naive_datetime', day=>'date', active=>'boolean'},
 )->with_required_predicate(Selecto::Expression->eq('active', JSON::PP::true));

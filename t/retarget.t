@@ -21,10 +21,13 @@ sub code_of {
 sub relation {
     my ($table, $columns, %extra) = @_;
     return {
-        source_table => $table, primary_key => 'id',
-        fields => [sort keys %$columns],
-        columns => {map { ($_ => {type => $columns->{$_}}) } keys %$columns},
-        associations => {},
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [sort keys %$columns],
+        columns => {
+            map { ($_ => {type => $columns->{$_}}) } keys %$columns,
+        },
         %extra,
     };
 }
@@ -32,44 +35,52 @@ sub relation {
 sub contract {
     my (%extra) = @_;
     return {
-        schema_version => 1, name => 'Events',
+        schema_version => 3,
+        name => 'Events',
         source => relation('events',
             {id => 'integer', name => 'string', region => 'string', tenant_id => 'integer',
                 status_code => 'string'},
-            tenant_field => 'tenant_id',
+            rows => { tenant => 'tenant_id' },
             associations => {
-                attendees => {queryable => 'attendee', owner_key => 'id', related_key => 'event_id'},
-                active_attendees => {queryable => 'attendee', owner_key => 'id',
-                    related_key => 'event_id', where => {active => 1}},
-                status => {queryable => 'status', owner_key => 'status_code', related_key => 'code'},
+                attendees => {to => 'attendee', on => { id => 'event_id' }, join => 'left', cardinality => 'many'},
+                active_attendees => {to => 'attendee', on => { id => 'event_id' }, join => 'left', cardinality => 'many',
+                    where => [['eq', 'active', JSON::PP::true]]},
+                status => {to => 'status', on => { status_code => 'code' }, join => 'left', cardinality => 'one'},
             },
         ),
         schemas => {
             attendee => relation('attendees',
                 {id => 'integer', event_id => 'integer', name => 'string', active => 'boolean',
                     tenant_id => 'integer'},
-                tenant_field => 'tenant_id',
+                rows => { tenant => 'tenant_id' },
                 associations => {
-                    orders => {queryable => 'order', owner_key => 'id', related_key => 'attendee_id'},
+                    orders => {to => 'order', on => { id => 'attendee_id' }, join => 'inner', cardinality => 'many'},
                 },
             ),
             order => relation('orders',
                 {id => 'integer', attendee_id => 'integer', product_id => 'integer',
                     total => 'decimal', secret => 'string', tenant_id => 'integer'},
-                tenant_field => 'tenant_id',
+                rows => { tenant => 'tenant_id' },
                 associations => {
-                    product => {queryable => 'product', owner_key => 'product_id', related_key => 'id'},
+                    product => {to => 'product', on => { product_id => 'id' }, join => 'left', cardinality => 'one'},
                 },
             ),
             product => relation('products', {id => 'integer', name => 'string'}),
             status => {
-                primary_key => 'code', fields => ['code', 'label'],
-                columns => {code => {type => 'string'}, label => {type => 'string'}},
+                primary_key => 'code',
+                field_order => ['code', 'label'],
+                columns => {
+                    code => {
+                        type => 'string',
+                    },
+                    label => {
+                        type => 'string',
+                    },
+                },
                 values => [{code => 'open', label => 'Open'}],
             },
         },
-        joins => {attendees => {type => 'left', joins => {orders => {type => 'inner'}}}},
-        redact_fields => ['attendees.orders.secret'],
+        hidden_paths => ['attendees.orders.secret'],
         %extra,
     };
 }
@@ -157,7 +168,7 @@ subtest 'governance and target requirements' => sub {
     }));
     is_deeply($governed->retarget_config->{targets}{'attendees.orders'}{default_selected}, ['id', 'total'],
         'the retarget section is readable');
-    my $engine = Selecto::Engine->new(domain => $governed,
+    my $engine = Selecto::Engine->new(domain => $governed, scope => { tenant => 1 },
         adapter => Selecto->adapter(postgresql => (dbh => $offline)));
     is(code_of(sub { $engine->compile($engine->query->retarget('attendees.orders')->select('id')) }),
         'ok', 'a declared target compiles');
@@ -185,8 +196,8 @@ subtest 'derived target domain' => sub {
     my $orders = Selecto::Retarget->target_domain($domain, $target);
     is($orders->table, 'orders', 'the target relation is the root');
     is($orders->tenant_field, 'tenant_id', 'the target keeps its tenant field');
-    ok($orders->field_metadata('secret')->{redacted}, 'path redactions are re-rooted');
-    ok(!$orders->field_metadata('total')->{redacted}, 'other fields stay public');
+    ok(!$orders->field_is_public('secret'), 'path hidden_paths are re-rooted');
+    ok($orders->field_is_public('total'), 'other fields stay public');
     is($orders->resolve('product.name')->{association}->table, 'products',
         'the target keeps its own associations');
 

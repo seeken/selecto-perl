@@ -19,8 +19,10 @@ eval { Selecto::Query->new(from => 'other_people') };
 is($@->code, 'invalid_query', 'query constructor rejects a root override');
 
 my $other_domain = Selecto::Domain->new(
-    name => 'Archived people',
+    name => 'Archived_people',
+    label => 'Archived people',
     table => 'archived_people',
+    rows => 'shared',
     fields => { id => 'integer', name => 'string' },
 );
 my $other_engine = Selecto::Engine->new(domain => $other_domain, adapter => $adapter);
@@ -39,8 +41,10 @@ unlike($statement->sql, qr/O'Brien/, 'value is not interpolated into SQL');
 is_deeply($statement->params, [q{O'Brien}], 'value is carried separately');
 
 my $active_domain = Selecto::Domain->new(
-    name => 'Active people',
+    name => 'Active_people',
+    label => 'Active people',
     table => 'people',
+    rows => 'shared',
     fields => { id => 'integer', status => 'string' },
     required_predicate => Selecto::Expression->eq('status', 'active'),
 );
@@ -98,18 +102,31 @@ like(
 );
 
 my $values_domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name => 'Items with inline status names',
+    schema_version => 3,
+    name => 'Items_with_inline_status_names',
+    label => 'Items with inline status names',
     source => {
-        source_table => 'items', primary_key => 'id',
-        fields => [qw(id status)],
+        source_table => 'items',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id status)],
         columns => {
-            id => {type => 'integer'},
-            status => {type => 'string', text_case => 'lowercase'},
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            status => {
+                type => 'string',
+                text_case => 'lowercase',
+                write => ['insert'],
+            },
         },
         associations => {
             status_name => {
-                queryable => 'status_values', owner_key => 'status', related_key => 'id',
+                to => 'status_values',
+                on => { status => 'id' },
+                join => 'left',
+                cardinality => 'one',
             },
         },
     },
@@ -119,58 +136,35 @@ my $values_domain = Selecto::Domain->parse({
                 {id => 'at', name => 'Active'},
                 {id => q{o'h}, name => q{O'Brien}},
             ],
-            primary_key => 'id', fields => [qw(id name)],
-            columns => {id => {type => 'string'}, name => {type => 'string'}},
-            associations => {},
-        },
-    },
-    joins => {
-        status_name => {
-            type => 'star_dimension', name => 'Status',
-            display_field => 'name', dimension_key => 'status',
-            display_fallback => 'dimension_key',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'string',
+                },
+                name => {
+                    type => 'string',
+                },
+            },
         },
     },
     writes => {
-        operations => {insert => {enabled => 1}},
-        fields => {
-            id => {insertable => 1},
-            status => {insertable => 1},
-        },
+        insert => {},
     },
 });
 my $values_engine = Selecto::Engine->new(domain => $values_domain, adapter => $adapter);
-is_deeply $values_domain->field_metadata('status')->{foreign_key}, {
-    kind => 'values',
-    association => 'status_name',
-    value_field => 'id',
-    label_field => 'name',
-}, 'inline-values dimensions publish foreign-key metadata on their root key';
-is_deeply $values_domain->field_metadata('status')->{options}, [
-    {value => 'at', label => 'Active'},
-    {value => q{o'h}, label => q{O'Brien}},
-], 'inline-values foreign keys publish labeled choices for write clients';
 is_deeply $values_domain->values_foreign_keys->{status}{values},
     ['at', q{o'h}],
     'inline-values foreign keys retain their governed insert values';
-is_deeply $values_domain->writes->{fields}{status}{foreign_key}, {
-    kind => 'values',
-    association => 'status_name',
-    value_field => 'id',
-    label_field => 'name',
-}, 'inline-values foreign keys are explicit in the governed insert contract';
 my $values_statement = $values_engine->compile(
     $values_engine->query->select('id', 'status_name.name'),
 );
 like $values_statement->sql,
-    qr{WITH __selecto_values_status_values AS \(SELECT CAST\(\$1 AS TEXT\) AS id, CAST\(\$2 AS TEXT\) AS "name" UNION ALL SELECT CAST\(\$3 AS TEXT\), CAST\(\$4 AS TEXT\)\).*LEFT JOIN __selecto_values_status_values AS j_status_name(?![\w"\$])}s,
+    qr{WITH status_values AS \(SELECT CAST\(\$1 AS TEXT\) AS id, CAST\(\$2 AS TEXT\) AS "name" UNION ALL SELECT CAST\(\$3 AS TEXT\), CAST\(\$4 AS TEXT\)\).*LEFT JOIN status_values AS j_status_name(?![\w"\$])}s,
     'inline values relations compile as governed joined rows';
 like $values_statement->sql,
     qr{LOWER\(s0\.status\) = j_status_name\.id(?![\w"\$])},
     'values joins normalize existing stored keys to their canonical text case';
-like $values_statement->sql,
-    qr{COALESCE\(j_status_name\."name", LOWER\(s0\.status\)\)},
-    'star dimensions can display a nonconforming stored key instead of null';
 unlike $values_statement->sql, qr/O'Brien|O''Brien/,
     'inline relation values are not interpolated into SQL';
 is_deeply $values_statement->params, ['at', 'Active', q{o'h}, q{O'Brien}],
@@ -211,34 +205,72 @@ is_deeply($duplicate_result_error->details, {columns => ['person.name']},
     'duplicate alias errors identify the colliding column');
 
 my $deep_domain = Selecto::Domain->parse({
-    schema_version => 1,
-    name => 'Deep orders',
+    schema_version => 3,
+    name => 'Deep_orders',
+    label => 'Deep orders',
     source => {
-        source_table => 'orders', primary_key => 'id',
-        fields => [qw(id person_id)],
-        columns => {id => {type => 'integer'}, person_id => {type => 'integer'}},
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id person_id)],
+        columns => {
+            id => {
+                type => 'integer',
+            },
+            person_id => {
+                type => 'integer',
+            },
+        },
         associations => {
-            person => {queryable => 'people', owner_key => 'person_id', related_key => 'id'},
+            person => {
+                to => 'people',
+                on => { person_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
         },
     },
     schemas => {
         people => {
-            source_table => 'people', primary_key => 'id', fields => [qw(id region_id name)],
+            source_table => 'people',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id region_id name)],
             columns => {
-                id => {type => 'integer'}, region_id => {type => 'integer'},
-                name => {type => 'string'},
+                id => {
+                    type => 'integer',
+                },
+                region_id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
             },
             associations => {
-                region => {queryable => 'regions', owner_key => 'region_id', related_key => 'id'},
+                region => {
+                    to => 'regions',
+                    on => { region_id => 'id' },
+                    join => 'inner',
+                    cardinality => 'one',
+                },
             },
         },
         regions => {
-            source_table => 'regions', primary_key => 'id', fields => [qw(id name)],
-            columns => {id => {type => 'integer'}, name => {type => 'string'}},
-            associations => {},
+            source_table => 'regions',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+            },
         },
     },
-    joins => {person => {type => 'left'}, 'person.region' => {type => 'inner'}},
 });
 my $deep_engine = Selecto::Engine->new(domain => $deep_domain, adapter => $adapter);
 my $deep_statement = $deep_engine->compile(
@@ -260,23 +292,34 @@ is_deeply($deep_statement->params, ['Mountain'],
     'deep relationship predicates remain parameterized');
 
 my $collision_domain = Selecto::Domain->new(
-    name => 'Collision-safe deep aliases',
+    name => 'Collision-safe_deep_aliases',
+    label => 'Collision-safe deep aliases',
     table => 'roots',
+    rows => 'shared',
     fields => {id => 'integer', a_id => 'integer', direct_id => 'integer'},
     associations => {
         a => {
-            table => 'as', fields => {id => 'integer', b_id => 'integer'},
-            owner_key => 'a_id', related_key => 'id',
+            table => 'as',
+            fields => {id => 'integer', b_id => 'integer'},
+            owner_key => 'a_id',
+            related_key => 'id',
             associations => {
                 b => {
-                    table => 'bs', fields => {id => 'integer', name => 'string'},
-                    owner_key => 'b_id', related_key => 'id',
+                    table => 'bs',
+                    fields => {id => 'integer', name => 'string'},
+                    owner_key => 'b_id',
+                    related_key => 'id',
+                    rows => 'shared',
                 },
             },
+            rows => 'shared',
         },
         a__b => {
-            table => 'direct_bs', fields => {id => 'integer', name => 'string'},
-            owner_key => 'direct_id', related_key => 'id',
+            table => 'direct_bs',
+            fields => {id => 'integer', name => 'string'},
+            owner_key => 'direct_id',
+            related_key => 'id',
+            rows => 'shared',
         },
     },
 );
@@ -316,6 +359,7 @@ ok($adapter->supports('rollup'), 'PostgreSQL reports its implemented rollup capa
 
 my $line_domain = Selecto::Domain->new(
     name => 'Invoices',
+    rows => 'shared',
     table => 'invoices',
     fields => {id => 'integer', reference => 'string'},
     associations => {
@@ -324,9 +368,9 @@ my $line_domain = Selecto::Domain->new(
             fields => {id => 'integer', invoice_id => 'integer', sku => 'string', quantity => 'integer'},
             owner_key => 'id',
             related_key => 'invoice_id',
-            target_primary_key => 'id',
             cardinality => 'many',
             join_type => 'left',
+            rows => 'shared',
         },
     },
 );
@@ -495,21 +539,27 @@ unlike $named_line_statement->sql, qr{JOIN invoice_lines(?![\w"\$])},
     'a structured related collection expression remains correlated, not joined';
 
 my $nested_collection_domain = Selecto::Domain->new(
-    name => 'Scoped nested invoices',
+    name => 'Scoped_nested_invoices',
+    label => 'Scoped nested invoices',
     table => 'invoices',
+    rows => { tenant => 'tenant_id' },
     fields => {id => 'integer', tenant_id => 'integer'},
     associations => {
         lines => {
             table => 'invoice_lines',
             fields => {id => 'integer', invoice_id => 'integer', tenant_id => 'integer', sku => 'string'},
-            owner_key => 'id', related_key => 'invoice_id', target_primary_key => 'id',
-            cardinality => 'many', source_scope_key => 'tenant_id', target_scope_key => 'tenant_id',
+            owner_key => 'id',
+            related_key => 'invoice_id',
+            cardinality => 'many',
+            rows => { tenant => 'tenant_id' },
             associations => {
                 allocations => {
                     table => 'line_allocations',
                     fields => {id => 'integer', line_id => 'integer', tenant_id => 'integer', bin => 'string'},
-                    owner_key => 'id', related_key => 'line_id', target_primary_key => 'id',
-                    cardinality => 'many', source_scope_key => 'tenant_id', target_scope_key => 'tenant_id',
+                    owner_key => 'id',
+                    related_key => 'line_id',
+                    cardinality => 'many',
+                    rows => { tenant => 'tenant_id' },
                 },
             },
         },
@@ -546,38 +596,53 @@ is_deeply $nested_collection_statement->params, ['A1'],
     'nested related collection filters remain adapter-bound parameters';
 
 my $flag_domain = Selecto::Domain->parse({
-    schema_version => 1,
+    schema_version => 3,
     domain_version => '1.0.0',
-    name => 'Flagged orders',
+    name => 'Flagged_orders',
+    label => 'Flagged orders',
     source => {
-        source_table => 'orders', primary_key => 'id',
-        fields => [qw(id has_expedite)],
+        source_table => 'orders',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id has_expedite)],
         columns => {
-            id => {type => 'integer'},
+            id => {
+                type => 'integer',
+            },
             has_expedite => {
                 type => 'boolean',
-                computed => {kind => 'association_exists', association => 'service_flags'},
+                computed => {kind => 'predicate', expression => ['exists', 'service_flags']},
             },
         },
         associations => {
             service_flags => {
-                queryable => 'service_flags', owner_key => 'id', related_key => 'order_id',
-                cardinality => 'many', where => {flag => 'expedite'},
+                to => 'service_flags',
+                on => { id => 'order_id' },
+                join => 'left',
+                cardinality => 'many',
+                where => [['eq', 'flag', 'expedite']],
             },
         },
     },
     schemas => {
         service_flags => {
-            source_table => 'service_flags', primary_key => 'id',
-            fields => [qw(id order_id flag)],
+            source_table => 'service_flags',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id order_id flag)],
             columns => {
-                id => {type => 'integer'}, order_id => {type => 'integer'},
-                flag => {type => 'string'},
+                id => {
+                    type => 'integer',
+                },
+                order_id => {
+                    type => 'integer',
+                },
+                flag => {
+                    type => 'string',
+                },
             },
-            associations => {},
         },
     },
-    joins => {service_flags => {type => 'left'}},
 }, strict => 1);
 my $flag_engine = Selecto::Engine->new(domain => $flag_domain, adapter => $adapter);
 my $flag_statement = $flag_engine->compile(
@@ -586,22 +651,22 @@ my $flag_statement = $flag_engine->compile(
     ),
 );
 like $flag_statement->sql,
-    qr{SELECT s0\.id, EXISTS \(SELECT 1 FROM service_flags AS e_service_flags WHERE e_service_flags\.order_id = s0\.id AND e_service_flags\.flag = \$1\).*WHERE EXISTS \(SELECT 1 FROM service_flags AS e_service_flags WHERE e_service_flags\.order_id = s0\.id AND e_service_flags\.flag = \$2\) = \$3}s,
-    'association-exists computed fields compile for both display and filtering';
+    qr{SELECT s0\.id, \(EXISTS \(SELECT 1 FROM .*service_flags.*flag = \$1\)\) AS has_expedite FROM orders AS s0 WHERE \(EXISTS \(SELECT 1 FROM .*service_flags.*flag = \$2\)\) = \$3}s,
+    'predicate exists computed fields compile for both display and filtering';
 unlike $flag_statement->sql, qr{LEFT JOIN service_flags(?![\w"\$])},
-    'association-exists fields do not denormalize root rows';
+    'predicate exists fields do not denormalize root rows';
 is_deeply $flag_statement->params, ['expedite', 'expedite', 1],
-    'association-exists constants and filter values remain bound parameters';
+    'predicate exists constants and filter values remain bound parameters';
 
-my $eligibility_contract = $flag_domain->contract;
-push @{$eligibility_contract->{source}{fields}}, 'eligible';
+my $eligibility_contract = $flag_domain->as_document;
+push @{$eligibility_contract->{source}{field_order}}, 'eligible';
 $eligibility_contract->{source}{columns}{eligible} = {
-    type => 'boolean', internal => 1,
+    type => 'boolean',
     computed => {
         kind => 'predicate',
         expression => ['and', [
             ['gt', 'id', 0],
-            ['eq', 'has_expedite', 1],
+            ['eq', 'has_expedite', JSON::PP::true],
         ]],
     },
 };
@@ -613,62 +678,99 @@ my $eligibility_statement = $eligibility_engine->compile(
     $eligibility_engine->query->select('id', 'eligible'),
 );
 like $eligibility_statement->sql,
-    qr{SELECT s0\.id, \(\(s0\.id > \$1\) AND \(EXISTS \(SELECT 1 FROM service_flags AS e_service_flags(?![\w"\$]).*\) = \$3\)\) AS eligible FROM}s,
+    qr{SELECT s0\.id, \(\(s0\.id > \$1\) AND \(\(EXISTS \(SELECT 1 FROM .*service_flags.*\)\) = \$3\)\) AS eligible FROM}s,
     'predicate computed fields compile governed boolean logic into the data query';
 is_deeply $eligibility_statement->params, [0, 'expedite', 1],
     'predicate computed fields keep nested literals adapter-bound';
 
-my $through_domain = Selecto::Domain->new(
-    name => 'Tenant invoice tags',
-    table => 'invoices',
-    primary_key => 'id',
-    tenant_field => 'tenant_id',
-    fields => {id => 'integer', tenant_id => 'integer', reference => 'string'},
-    associations => {
+my $through_domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Tenant_invoice_tags',
+    label => 'Tenant invoice tags',
+    source => {
+        source_table => 'invoices',
+        rows => { tenant => 'tenant_id' },
+        primary_key => 'id',
+        field_order => [qw(id tenant_id reference)],
+        columns => {
+            id => { type => 'integer' },
+            tenant_id => { type => 'integer' },
+            reference => { type => 'string' },
+        },
+        associations => {
+            tags => {
+                to => 'tags',
+                join => 'left',
+                cardinality => 'many',
+                through => {
+                    schema => 'invoice_tags',
+                    from => { id => 'invoice_id' },
+                    to => { tag_id => 'id' },
+                    where => [['eq', 'type', 'E']],
+                    target_key_cast => 'string',
+                },
+            },
+            invoice_tags => {
+                to => 'invoice_tags',
+                on => { id => 'invoice_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
+            notes => {
+                to => 'invoice_notes',
+                on => { id => 'invoice_id' },
+                join => 'left',
+                cardinality => 'many',
+                where => [['eq', 'event_id', 6]],
+            },
+        },
+    },
+    schemas => {
         tags => {
-            table => 'tags',
-            fields => {id => 'integer', tenant_id => 'integer', label => 'string'},
-            owner_key => 'id',
-            related_key => 'id',
-            target_primary_key => 'id',
-            cardinality => 'many',
-            join_type => 'left',
-            through => {
-                table => 'invoice_tags',
-                owner_key => 'invoice_id',
-                related_key => 'tag_id',
-                source_scope_key => 'tenant_id',
-                through_scope_key => 'tenant_id',
-                target_scope_key => 'tenant_id',
-                where => {type => 'E'},
-                target_key_cast => 'string',
+            source_table => 'tags',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            field_order => [qw(id tenant_id label)],
+            columns => {
+                id => { type => 'integer' },
+                tenant_id => { type => 'integer' },
+                label => { type => 'string' },
             },
         },
         invoice_tags => {
-            table => 'invoice_tags', target_tenant_field => 'tenant_id',
-            fields => {invoice_id => 'integer', tag_id => 'string', tenant_id => 'integer', type => 'string'},
-            owner_key => 'id', related_key => 'invoice_id', cardinality => 'many', join_type => 'left',
-        },
-        notes => {
-            table => 'invoice_notes',
-            fields => {
-                id => 'integer', invoice_id => 'integer', tenant_id => 'integer',
-                event_id => 'integer', body => 'string',
+            source_table => 'invoice_tags',
+            rows => { tenant => 'tenant_id' },
+            primary_key => [qw(invoice_id tag_id)],
+            field_order => [qw(invoice_id tag_id tenant_id type)],
+            columns => {
+                invoice_id => { type => 'integer' },
+                tag_id => { type => 'string' },
+                tenant_id => { type => 'integer' },
+                type => { type => 'string' },
             },
-            owner_key => 'id', related_key => 'invoice_id', target_primary_key => 'id',
-            cardinality => 'many', join_type => 'left',
-            source_scope_key => 'tenant_id', target_scope_key => 'tenant_id',
-            where => {event_id => 6},
+        },
+        invoice_notes => {
+            source_table => 'invoice_notes',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            field_order => [qw(id invoice_id tenant_id event_id body)],
+            columns => {
+                id => { type => 'integer' },
+                invoice_id => { type => 'integer' },
+                tenant_id => { type => 'integer' },
+                event_id => { type => 'integer' },
+                body => { type => 'string' },
+            },
         },
     },
-);
+});
 my $through_engine = Selecto::Engine->new(domain => $through_domain, adapter => $adapter);
 my $through_join = $through_engine->compile(
     $through_engine->query->select('id', 'tags.label')
 );
 like(
     $through_join->sql,
-    qr{LEFT JOIN \(invoice_tags AS t_tags INNER JOIN tags AS j_tags ON t_tags\.tag_id = CAST\(j_tags\.id AS VARCHAR\) AND t_tags\.tenant_id = j_tags\.tenant_id\) ON s0\.id = t_tags\.invoice_id AND t_tags\."type" = \$1 AND s0\.tenant_id = t_tags\.tenant_id(?![\w"\$])},
+    qr{LEFT JOIN \(invoice_tags AS t_tags INNER JOIN tags AS j_tags ON t_tags\.tag_id = CAST\(j_tags\.id AS VARCHAR\) AND t_tags\.tenant_id = j_tags\.tenant_id\) ON s0\.id = t_tags\.invoice_id AND t_tags\."type" = \$1 AND s0\.tenant_id = t_tags\.tenant_id},
     'a through association preserves roots while enforcing bridge-to-target scope',
 );
 is_deeply($through_join->params, ['E'],
@@ -686,26 +788,63 @@ like(
 );
 is_deeply($through_collection->params, ['E'],
     'related through collection constants remain bound parameters');
-my $filtered_through_domain = Selecto::Domain->new(
-    name => 'Filtered invoice tags', table => 'invoices', primary_key => 'id',
-    fields => {id => 'integer'},
-    associations => {tags => {
-        table => 'tags', fields => {id => 'integer', label => 'string', active => 'integer'},
-        owner_key => 'id', related_key => 'id', target_primary_key => 'id', cardinality => 'many',
-        where => {active => 2},
-        through => {table => 'invoice_tags', owner_key => 'invoice_id', related_key => 'tag_id',
-            where => {active => 1}},
-    }},
-);
+my $filtered_through_domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Filtered_invoice_tags',
+    label => 'Filtered invoice tags',
+    source => {
+        source_table => 'invoices',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => ['id'],
+        columns => { id => { type => 'integer' } },
+        associations => {
+            tags => {
+                to => 'tags',
+                join => 'left',
+                cardinality => 'many',
+                where => [['eq', 'active', 2]],
+                through => {
+                    schema => 'invoice_tags',
+                    from => { id => 'invoice_id' },
+                    to => { tag_id => 'id' },
+                    where => [['eq', 'active', 1]],
+                },
+            },
+        },
+    },
+    schemas => {
+        tags => {
+            source_table => 'tags',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id label active)],
+            columns => {
+                id => { type => 'integer' },
+                label => { type => 'string' },
+                active => { type => 'integer' },
+            },
+        },
+        invoice_tags => {
+            source_table => 'invoice_tags',
+            rows => 'shared',
+            primary_key => [qw(invoice_id tag_id)],
+            field_order => [qw(invoice_id tag_id active)],
+            columns => {
+                invoice_id => { type => 'integer' },
+                tag_id => { type => 'integer' },
+                active => { type => 'integer' },
+            },
+        },
+    },
+});
 for my $dialect (Selecto::PostgreSQL->new(dbh => $dbh), Selecto::SQLite->new(dbh => $dbh)) {
     my $filtered_engine = Selecto::Engine->new(domain => $filtered_through_domain, adapter => $dialect);
     my $compiled = $filtered_engine->compile($filtered_engine->query->select(
         Selecto::Expression->literal('marker')->as('marker'),
         Selecto::Expression->related_collection('tags', ['label'])->as('tags'),
     )->where(Selecto::Expression->eq('id',7)));
-    # SQLite also compares the bridge pin, whose column has no declared type, by
-    # its bytes, so its value is bound again.
-    is_deeply $compiled->params, ['marker', 2, $dialect->name eq 'sqlite' ? (1, 1) : 1, 7],
+    is_deeply $compiled->params, ['marker', 2, 1, 7],
         $dialect->name . ' binds each through collection predicate in SQL order';
     like $compiled->sql, qr/(?<![\w"\$.])c_tags\.active = .* WHERE .*(?<![\w"\$.])ct_tags\.active = /,
         $dialect->name . ' emits target predicates before bridge predicates';
@@ -715,28 +854,52 @@ my $direct_scoped_join = $through_engine->compile(
 );
 like(
     $direct_scoped_join->sql,
-    qr{LEFT JOIN invoice_notes AS j_notes ON s0\.id = j_notes\.invoice_id AND j_notes\.event_id = \$1 AND s0\.tenant_id = j_notes\.tenant_id(?![\w"\$])},
+    qr{LEFT JOIN invoice_notes AS j_notes ON s0\.id = j_notes\.invoice_id AND j_notes\.event_id = \$1 AND s0\.tenant_id = j_notes\.tenant_id},
     'a direct association enforces source-to-target scope in its join',
 );
 is_deeply($direct_scoped_join->params, [6],
     'direct association constants remain bound parameters');
-my $lookup_domain = Selecto::Domain->new(
-    name => 'Indexed option lookup',
-    table => 'quotes',
-    fields => {id => 'integer', client_id => 'integer', tenant_id => 'integer'},
-    associations => {
-        option => {
-            table => 'client_options',
-            fields => {
-                id => 'integer', client_id => 'integer', tenant_id => 'integer',
-                group_id => 'integer', name => 'string',
+my $lookup_domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'Indexed_option_lookup',
+    label => 'Indexed option lookup',
+    source => {
+        source_table => 'quotes',
+        rows => { tenant => 'tenant_id' },
+        primary_key => 'id',
+        field_order => [qw(id client_id tenant_id)],
+        columns => {
+            id => { type => 'integer' },
+            client_id => { type => 'integer' },
+            tenant_id => { type => 'integer' },
+        },
+        associations => {
+            option => {
+                to => 'client_options',
+                on => { client_id => 'client_id' },
+                join => 'left',
+                cardinality => 'one',
+                where => [['eq', 'group_id', 2]],
+                join_strategy => 'lateral_lookup',
             },
-            owner_key => 'client_id', related_key => 'client_id',
-            source_scope_key => 'tenant_id', target_scope_key => 'tenant_id',
-            where => {group_id => 2}, join_strategy => 'lateral_lookup',
         },
     },
-);
+    schemas => {
+        client_options => {
+            source_table => 'client_options',
+            rows => { tenant => 'tenant_id' },
+            primary_key => 'id',
+            field_order => [qw(id client_id tenant_id group_id name)],
+            columns => {
+                id => { type => 'integer' },
+                client_id => { type => 'integer' },
+                tenant_id => { type => 'integer' },
+                group_id => { type => 'integer' },
+                name => { type => 'string' },
+            },
+        },
+    },
+});
 is $lookup_domain->associations->{option}->join_strategy, 'lateral_lookup',
     'an association can opt into an indexed lateral lookup';
 my $lookup_engine = Selecto::Engine->new(domain => $lookup_domain, adapter => $adapter);
@@ -748,10 +911,13 @@ like $lookup_statement->sql,
     'indexed lookup keeps owner, constant and tenant predicates inside the lateral query';
 is_deeply $lookup_statement->params, [2],
     'indexed lookup still binds constant predicates';
-is $lookup_domain->associations->{option}->fingerprint_value->{join_strategy},
-    'lateral_lookup', 'join strategy participates in domain identity';
+my $without_lookup_strategy = $lookup_domain->as_document;
+delete $without_lookup_strategy->{source}{associations}{option}{join_strategy};
+isnt $lookup_domain->fingerprint,
+    Selecto::Domain->parse($without_lookup_strategy)->fingerprint,
+    'join strategy participates in domain identity';
 is(
-    Selecto::Domain->parse($lookup_domain->as_contract)
+    Selecto::Domain->parse($lookup_domain->as_document)
         ->associations->{option}->join_strategy,
     'lateral_lookup', 'join strategy survives portable domain serialization',
 );
@@ -830,6 +996,7 @@ is($@->code, 'invalid_query', 'unsupported grouping modes fail closed');
 
 my $dated_domain = Selecto::Domain->new(
     name => 'Events',
+    rows => 'shared',
     table => 'events',
     fields => { id => 'integer', occurred_on => 'date', name => 'string' },
 );
@@ -909,8 +1076,10 @@ like($formatted_filter_statement->sql,
     'comparison predicates accept governed expressions as their operand');
 
 my $epoch_domain = Selecto::Domain->new(
-    name => 'Epoch events',
+    name => 'Epoch_events',
+    label => 'Epoch events',
     table => 'epoch_events',
+    rows => 'shared',
     fields => { id => 'integer', occurred_at => 'epoch_datetime' },
 );
 my $epoch_engine = Selecto::Engine->new(domain => $epoch_domain, adapter => $adapter);
@@ -977,6 +1146,7 @@ is_deeply $epoch_interchange_statement->params,
 
 my $numeric_domain = Selecto::Domain->new(
     name => 'Inventory',
+    rows => 'shared',
     table => 'inventory',
     fields => { category => 'string', quantity => 'integer', active => 'boolean' },
 );

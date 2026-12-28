@@ -22,10 +22,34 @@ use TestPostgreSQL ();
 my $x = 'Selecto::Expression';
 my $domain = sub {
     my ($table, %options) = @_;
-    Selecto::Domain->parse({schema_version => 1, name => "D$table", source => {source_table => $table, primary_key => 'id',
-        ($options{untenanted} ? () : (tenant_field => 'org')), fields => [qw(id org oncall)],
-        columns => {id => {type => 'integer'}, org => {type => 'string'}, oncall => {type => 'integer'}}, associations => {}}, schemas => {}, joins => {},
-        writes => {($options{untenanted} ? () : (scope => {tenant => {field => 'org'}})), operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {org => {updatable => 1}}}});
+    Selecto::Domain->parse({
+        schema_version => 3,
+        name => "D$table",
+        source => {
+            source_table => $table,
+            primary_key => 'id',
+            rows => $options{untenanted} ? 'shared' : { tenant => 'org' },
+            field_order => [qw(id org oncall)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org => {
+                    type => 'string',
+                },
+                oncall => {
+                    type => 'integer',
+                    write => ['update'],
+                },
+            },
+        },
+        writes => {
+            update => {
+                bulk => JSON::PP::true,
+                expected_cardinality => 'many',
+            },
+        },
+    });
 };
 my $state = sub { my ($error) = @_; return blessed($error) && ref($error->details) eq 'HASH' ? ($error->details->{sqlstate} // '') : '' };
 my $category = sub { my ($error) = @_; return blessed($error) && ref($error->details) eq 'HASH' ? ($error->details->{category} // '') : '' };
@@ -364,7 +388,7 @@ for my $family (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_P
             $reset->();
             my ($d, $ed) = $open->();
             $d->do('LOCK TABLES r66_doctors WRITE, r66_doctors AS s0 WRITE');
-            ok(eval { $ed->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'r66_doctors', assignments => {org => 't1'},
+            ok(eval { $ed->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'r66_doctors', assignments => {oncall => 1},
                 predicate => $x->eq('id', 1), expected_count => undef)); 1 }, 'a governed write under LOCK TABLES runs') or diag $@;
             $admin->do('SET SESSION lock_wait_timeout = 1');
             ok(!eval { $admin->do('UPDATE r66_doctors SET oncall = 5 WHERE id = 1'); 1 }, 'and the lock holds after it');

@@ -28,12 +28,33 @@ for my $spec (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PER
 }
 plan skip_all => 'no MySQL or MariaDB test database' unless @backends;
 
-my $domain = Selecto::Domain->parse({schema_version => 1, name => 'AutoZero',
-    source => {source_table => 'selecto_auto_zero', primary_key => 'id', fields => [qw(id note org_key)],
-        columns => {id => {type => 'integer'}, org_key => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-    schemas => {}, joins => {},
-    writes => {operations => {insert => {enabled => 1}},
-        fields => {id => {insertable => 1}, org_key => {insertable => 1}, note => {insertable => 1}}}});
+my $domain = Selecto::Domain->parse({
+    schema_version => 3,
+    name => 'AutoZero',
+    source => {
+        source_table => 'selecto_auto_zero',
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [qw(id note org_key)],
+        columns => {
+            id => {
+                type => 'integer',
+                write => ['insert'],
+            },
+            org_key => {
+                type => 'string',
+                write => ['insert'],
+            },
+            note => {
+                type => 'string',
+                write => ['insert'],
+            },
+        },
+    },
+    writes => {
+        insert => {},
+    },
+});
 
 for my $backend (@backends) {
     my ($name, $connect) = @$backend;

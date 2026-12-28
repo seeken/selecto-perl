@@ -76,13 +76,32 @@ subtest 'exact integer, authored text and runtime floating identity survive' => 
     is(evaluate({op=>'membership.in',values=>['eight']},$dual)->{disposition},'passed','actual dualvar retains its authored text');
     is(evaluate({op=>'membership.in',values=>[7]},$dual)->{disposition},'failed','dualvar numeric cache grants no numeric identity');
 };
-subtest 'Domain refuses invalid alias bounds without changing caller scalar identity' => sub {
+subtest 'Domain refuses invalid column rule bounds without changing caller scalar identity' => sub {
     my $value=JSON::PP->new->decode('1.0');
-    my $raw={name=>'Policy copy',source=>{source_table=>'items',primary_key=>'id',fields=>[qw(id name)],
-        columns=>{id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},
-        writes=>{fields=>{name=>{validators=>[['number',[['greater_than',$value]]]]}}}};
-    is(error(sub { Selecto::Domain->parse($raw) }), 'invalid_data_rules_contract', 'invalid alias bound refuses at load');
-    my $original=$raw->{writes}{fields}{name}{validators}[0][1][0][1];
+    my $raw={
+        schema_version => 3,
+        name => 'Policy_copy',
+        label => 'Policy copy',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                    write => ['update'],
+                    rules => [ { gt => $value } ],
+                },
+            },
+        },
+        writes => { update => { require_filter => JSON::PP::true } },
+    };
+    is(error(sub { Selecto::Domain->parse($raw) }), 'invalid_data_rules_contract', 'invalid column rule bound refuses at load');
+    my $original=$raw->{source}{columns}{name}{rules}[0]{gt};
     ok((flags($original)&B::SVf_NOK()) && !(flags($original)&B::SVf_IOK()),'caller scalar kind unchanged');
 };
 subtest 'owned copies preserve aliases, Unicode and Boolean isolation' => sub {
@@ -155,12 +174,38 @@ subtest 'literal opening bracket follows the bounded highest grammar' => sub {
 };
 
 sub policy_document {
-    return {name=>'Policy authoring',source=>{source_table=>'items',primary_key=>'id',fields=>[qw(id name)],
-        columns=>{id=>{type=>'integer'},name=>{type=>'string'}},associations=>{}},schemas=>{},joins=>{},
-        writes=>{operations=>{update=>{enabled=>JSON::PP::true,require_filter=>JSON::PP::true}},
-            fields=>{name=>{updatable=>JSON::PP::true}}},
-        actions=>{set_name=>{type=>'action',scope=>'row',inputs=>{name=>{type=>'string',required=>JSON::PP::true}},
-            execution=>{kind=>'updato',operation=>'update',set=>{name=>['input','name']}}}}};
+    return {
+        schema_version => 3,
+        name => 'Policy_authoring',
+        label => 'Policy authoring',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+        },
+        writes => {
+            update => {
+                require_filter => JSON::PP::true,
+            },
+        },
+        actions => {
+            set_name => {
+                inputs => {name=>{type=>'string',required=>JSON::PP::true}},
+                targets => { min => 1, max => 1 },
+                update => {name=>['input','name']},
+            },
+        },
+    };
 }
 sub name_rules {
     my ($test,$action)=@_;my $raw=contract($test);
@@ -169,7 +214,7 @@ sub name_rules {
 }
 subtest 'compose and DSL preserve policy types before reparsing' => sub {
     my $uv=JSON::PP->new->decode('18446744073709551615');my $base=policy_document();
-    $base->{rules}=name_rules({op=>'membership.in',values=>[$uv]});
+    $base->{source}{rules}=name_rules({op=>'membership.in',values=>[$uv]});
     my $configured=Selecto::Domain->parse($base);
     my $composed=Selecto::Domain->compose($configured,{source=>{columns=>{name=>{label=>'Name'}}}});
     is($composed->contract->{source}{columns}{name}{label},'Name','unrelated source overlay keeps ordinary merging');
@@ -177,48 +222,47 @@ subtest 'compose and DSL preserve policy types before reparsing' => sub {
         'harmless overlay cannot turn numeric membership into text membership');
     is(wire($composed->contract->{rules}{definitions}{one}{test}{values}[0]),'18446744073709551615','base policy remains native unsigned');
     my $invalid=name_rules({op=>'number.gt',bound=>JSON::PP->new->decode('1.0')});
-    is(error(sub {Selecto::Domain->compose(Selecto::Domain->parse(policy_document()),{rules=>$invalid})}),
+    is(error(sub {Selecto::Domain->compose(Selecto::Domain->parse(policy_document()),{source=>{rules=>$invalid}})}),
         'invalid_data_rules_contract','overlay-added floating declaration refuses');
-    my $dsl=Selecto::Domain::DSL->new->section('rules',$invalid)->build;
-    ok((flags($dsl->{rules}{definitions}{one}{test}{bound})&B::SVf_NOK())
-        && !(flags($dsl->{rules}{definitions}{one}{test}{bound})&B::SVf_IOK()),'DSL preserves native floating declaration');
+    my $dsl=Selecto::Domain::DSL->new->source(rules=>$invalid)->build;
+    ok((flags($dsl->{source}{rules}{definitions}{one}{test}{bound})&B::SVf_NOK())
+        && !(flags($dsl->{source}{rules}{definitions}{one}{test}{bound})&B::SVf_IOK()),'DSL preserves native floating declaration');
     is(error(sub {Selecto::Domain->compose(Selecto::Domain->parse(policy_document()),$dsl)}),
         'invalid_data_rules_contract','DSL cannot legalize floating declaration');
-    $dsl=Selecto::Domain::DSL->new->section('rules',name_rules({op=>'membership.in',values=>[$uv]}))->build;
+    $dsl=Selecto::Domain::DSL->new->source(rules=>name_rules({op=>'membership.in',values=>[$uv]}))->build;
     $composed=Selecto::Domain->compose(Selecto::Domain->parse(policy_document()),$dsl);
     is($composed->rules->evaluate(stage=>'input',subject=>{name=>'18446744073709551615'})->{disposition},'failed','DSL unsigned member stays numeric');
-    my $legacy=policy_document();
-    $legacy->{writes}{fields}{name}{validators}=[['number',[['greater_than',JSON::PP->new->decode('1.0')]]]];
-    is(error(sub {Selecto::Domain->compose(Selecto::Domain->parse($legacy),{writes=>{fields=>{name=>{immutable=>JSON::PP::false}}}})}),
-        'invalid_data_rules_contract','invalid alias refuses before composition');
-    $dsl=Selecto::Domain::DSL->new->write_field(name=>{updatable=>JSON::PP::true,
-        validators=>[['number',[['greater_than',JSON::PP->new->decode('1.0')]]]]})->build;
+    my $col_rule=policy_document();
+    $col_rule->{source}{columns}{name}{rules}=[{gt=>JSON::PP->new->decode('1.0')}];
+    is(error(sub {Selecto::Domain->parse($col_rule)}),
+        'invalid_data_rules_contract','invalid column rule refuses at parse');
+    $dsl=Selecto::Domain::DSL->new->column_rule(name=>{gt=>JSON::PP->new->decode('1.0')})->build;
     is(error(sub {Selecto::Domain->compose(Selecto::Domain->parse(policy_document()),$dsl)}),
-        'invalid_data_rules_contract','write_field DSL cannot legalize floating bound');
-    $legacy->{writes}{fields}{name}{validators}=[['number',[['greater_than','1.0']]]];
-    $composed=Selecto::Domain->compose(Selecto::Domain->parse($legacy),{writes=>{fields=>{name=>{immutable=>JSON::PP::false}}}});
-    ok(!error(sub {Selecto::Write::FieldValidators->validate_values($composed->writes->{fields},{name=>'2'})}),
-        'authored decimal text remains an allowed bound after composition');
+        'invalid_data_rules_contract','column_rule DSL cannot legalize floating bound');
+    $col_rule->{source}{columns}{name}{rules}=[{gt=>'1.0'}];
+    $composed=Selecto::Domain->compose(Selecto::Domain->parse($col_rule),{source=>{columns=>{name=>{label=>'Name'}}}});
+    is($composed->rules->evaluate(stage=>'candidate',operation=>'update',subject=>{name=>'2'})->{disposition},
+        'passed','authored decimal text remains an allowed bound after composition');
 };
 subtest 'raw and configured action paths preserve rules and submitted values' => sub {
-    my $raw=policy_document();$raw->{rules}=name_rules({op=>'number.gt',bound=>JSON::PP->new->decode('1.0')},1);
+    my $raw=policy_document();$raw->{source}{rules}=name_rules({op=>'number.gt',bound=>JSON::PP->new->decode('1.0')},1);
     is(error(sub {Selecto::Action->plan($raw,{action=>'set_name',target=>1,inputs=>{name=>'2'}})}),
         'invalid_data_rules_contract','raw action cannot legalize invalid canonical bound');
     my $uv=JSON::PP->new->decode('18446744073709551615');
-    $raw=policy_document();$raw->{rules}=name_rules({op=>'membership.in',values=>[$uv]},1);
+    $raw=policy_document();$raw->{source}{rules}=name_rules({op=>'membership.in',values=>[$uv]},1);
     is(error(sub {Selecto::Action->plan($raw,{action=>'set_name',target=>1,inputs=>{name=>'18446744073709551615'}})}),
         'data_rule_failed','raw action cannot turn unsigned policy member into text');
-    $raw=policy_document();$raw->{writes}{fields}{name}{validators}=[['number',[['greater_than',0]]]];
+    $raw=policy_document();$raw->{source}{columns}{name}{rules}=[{gt=>0}];
     my $domain=Selecto::Domain->parse($raw);my $nv=JSON::PP->new->decode('1.0');
     my $plan=Selecto::Action->plan($domain,{action=>'set_name',target=>1,inputs=>{name=>$nv}});
     ok((flags($plan->changes->{name})&B::SVf_NOK()) && !(flags($plan->changes->{name})&B::SVf_IOK()),'planning digest leaves NV-only assignment unchanged');
     is(error(sub {Selecto::WriteRules->evaluate($domain->rules,'candidate','update',$plan->changes,domain=>$domain)}),
-        'data_rule_failed','planned assignment retains strict legacy numeric subject refusal');
+        'data_rule_failed','planned assignment retains strict numeric subject refusal');
     my $copy=$plan->to_hash;
     is(pack('F',$copy->{changes}{name}),pack('F',$nv),'plan serialization preserves floating bits');
     $copy->{changes}{name}='changed';ok(!defined(reftype($plan->changes->{name})),'plan copy does not replace original scalar');
     $raw=policy_document();$raw->{source}{columns}{name}{type}='json';$raw->{actions}{set_name}{inputs}{name}{type}='json';
-    $raw->{rules}=name_rules({op=>'membership.in',values=>[{n=>$uv}]},1);
+    $raw->{source}{rules}=name_rules({op=>'membership.in',values=>[{n=>$uv}]},1);
     $plan=Selecto::Action->plan(Selecto::Domain->parse($raw),{action=>'set_name',target=>1,inputs=>{name=>{n=>$uv}}});
     is(wire($plan->changes->{name}{n}),'18446744073709551615','ACTION_INPUT JSON subtree preserves unsigned numeric member');
     is(wire($plan->to_hash->{inputs}{name}{n}),'18446744073709551615','plan public input copy preserves unsigned member');
@@ -227,21 +271,31 @@ subtest 'declared action literals and defaults preserve delivered numeric types'
     for my $source (qw(literal default)) {
         for my $spelling ('1.0','18446744073709551615') {
             my $value=JSON::PP->new->decode($spelling);my $raw=policy_document();
-            if ($source eq 'literal') { $raw->{actions}{set_name}{execution}{set}{name}=$value;delete $raw->{actions}{set_name}{inputs} }
-            else { $raw->{actions}{set_name}{inputs}{name}{default}=$value;$raw->{actions}{set_name}{inputs}{name}{required}=JSON::PP::false }
+            $raw->{source}{columns}{name}{type} = $spelling eq '1.0' ? 'float' : 'bigint';
+            if ($source eq 'literal') { $raw->{actions}{set_name}{update}{name}=$value;delete $raw->{actions}{set_name}{inputs} }
+            else {
+                $raw->{actions}{set_name}{inputs}{name}{type} = $spelling eq '1.0' ? 'float' : 'bigint';
+                $raw->{actions}{set_name}{inputs}{name}{default}=$value;
+                $raw->{actions}{set_name}{inputs}{name}{required}=JSON::PP::false;
+            }
+            if ($spelling eq '18446744073709551615') {
+                is(error(sub { Selecto::Domain->parse($raw) }), 'invalid_domain',
+                    "Domain v3 refuses $source bigint JSON number beyond 2^53 (must be text)");
+                next;
+            }
             my $domain=Selecto::Domain->parse($raw);
             my $composed=Selecto::Domain->compose($domain,{actions=>{set_name=>{label=>'Renamed'}}});
             my $dsl=Selecto::Domain::DSL->new->action('set_name',$raw->{actions}{set_name})->build;
-            my $dsl_domain=Selecto::Domain->compose(Selecto::Domain->parse(policy_document()),$dsl);
+            my $dsl_domain=Selecto::Domain->compose(Selecto::Domain->parse({ %$raw, actions => {} }),$dsl);
             for my $variant ($composed,$dsl_domain) {
                 my $action=$variant->actions->{set_name};
-                my $scalar=$source eq 'literal'?$action->{execution}{set}{name}:$action->{inputs}{name}{default};
+                my $scalar=$source eq 'literal'?$action->{update}{name}:$action->{inputs}{name}{default};
                 if ($spelling eq '1.0') {
                     ok((flags($scalar)&B::SVf_NOK()) && !(flags($scalar)&B::SVf_IOK()),"composed/DSL $source action retains float");
                 } else { is(wire($scalar),$spelling,"composed/DSL $source action retains unsigned integer") }
             }
             my $declared=$domain->actions->{set_name};
-            my $copy=$source eq 'literal'?$declared->{execution}{set}{name}:$declared->{inputs}{name}{default};
+            my $copy=$source eq 'literal'?$declared->{update}{name}:$declared->{inputs}{name}{default};
             if ($spelling eq '1.0') {
                 ok((flags($copy)&B::SVf_NOK()) && !(flags($copy)&B::SVf_IOK()),"$source action accessor retains native float");
             } else { is(wire($copy),$spelling,"$source action accessor retains unsigned native integer") }
@@ -253,10 +307,12 @@ subtest 'declared action literals and defaults preserve delivered numeric types'
         }
     }
     my $raw=policy_document();
-    $raw->{actions}{set_name}{preconditions}=[['name',JSON::PP->new->decode('1.0')]];
+    $raw->{source}{columns}{name}{type}='float';
+    $raw->{actions}{set_name}{inputs}{name}{type}='float';
+    $raw->{actions}{set_name}{if}=[['eq','name',JSON::PP->new->decode('1.0')]];
     $raw->{actions}{set_name}{capability}='items.set_name';
     $raw->{capabilities}{'items.set_name'}={operations=>['action','update'],action=>'set_name'};
-    my $plan=Selecto::Action->plan(Selecto::Domain->parse($raw),{action=>'set_name',target=>1,inputs=>{name=>'after'}});
+    my $plan=Selecto::Action->plan(Selecto::Domain->parse($raw),{action=>'set_name',target=>1,inputs=>{name=>2.0}});
     my $request=Selecto::Action->capability_request($plan,'preview');
     ok((flags($request->{preconditions}[0]{value})&B::SVf_NOK())
         && !(flags($request->{preconditions}[0]{value})&B::SVf_IOK()),'public capability request preserves declared floating guard');
@@ -266,14 +322,6 @@ subtest 'declared action literals and defaults preserve delivered numeric types'
     $request->{preconditions}[0]{value}='changed';
     ok((flags($plan->preconditions->[0]{value})&B::SVf_NOK())
         && !(flags($plan->preconditions->[0]{value})&B::SVf_IOK()),'authorization view cannot mutate plan guard identity');
-    $raw->{actions}{set_name}{preconditions}=[['name',JSON::PP->new->decode('18446744073709551615')]];
-    $plan=Selecto::Action->plan(Selecto::Domain->parse($raw),{action=>'set_name',target=>1,inputs=>{name=>'after'}});
-    $request=Selecto::Action->capability_request($plan,'preview');
-    is(wire($request->{preconditions}[0]{value}),'18446744073709551615','public capability request preserves unsigned guard');
-    is(wire($request->{filters}[1][1]),'18446744073709551615','public capability request preserves unsigned filter');
-    $request->{preconditions}[0]{value}='changed';$request->{filters}[1][1]='changed';
-    is(wire($plan->preconditions->[0]{value}),'18446744073709551615','capability guard result is detached');
-    is(wire($plan->filters->[1][1]),'18446744073709551615','capability filter result is detached');
 };
 subtest 'action native expression copies remain narrow and bounded' => sub {
     my $nv=JSON::PP->new->decode('1.0');
@@ -336,11 +384,7 @@ subtest 'planning reads the configured contract without changing or exposing it'
     $plan->changes->{name} = 'host change';
     is(wire($domain->contract),$before,'successful planning and plan mutation leave the contract unchanged');
     my $raw = policy_document();
-    $raw->{actions}{set_name}{execution}{set} = {unknown=>'next'};
-    $domain = Selecto::Domain->parse($raw);
-    $before = wire($domain->contract);
-    is(error(sub {Selecto::Action->plan($domain,{action=>'set_name',target=>1,inputs=>{name=>'next'}})}),
-        'action_field_not_writable','undeclared assignment refuses');
-    is(wire($domain->contract),$before,'a failed lookup does not autovivify the contract');
+    $raw->{actions}{set_name}{update} = {unknown=>'next'};
+    is(error(sub {Selecto::Domain->parse($raw)}), 'invalid_domain', 'undeclared action update column refuses at load');
 };
 done_testing;

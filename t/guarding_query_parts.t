@@ -25,66 +25,70 @@ sub source {
     my ( $table, $fields, $associations ) = @_;
     return {
         source_table => $table,
-        primary_key  => 'id',
-        fields       => [ sort keys %$fields ],
-        columns      => { map { $_ => { type => $fields->{$_} } } keys %$fields },
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %$fields ],
+        columns => {
+            map { $_ => { type => $fields->{$_} } } keys %$fields,
+        },
         associations => $associations // {},
     };
 }
 
 sub declaration {
     my ($owner_join) = @_;
-    my $on = { owner_key => 'owner_id', related_key => 'id' };
-    my $values = { rows => [ [2] ], columns => ['id'] };
-    my $by_id  = { owner_key => 'id', related_key => 'id' };
+    $owner_join //= 'inner';
     return {
-        schema_version => 1,
-        name           => 'Items',
-        source         => source(
-            'gqp_items',
-            { id => 'integer', owner_id => 'integer', val => 'integer', doc => 'json', day => 'date' },
-            { mates => { queryable => 'owners', %$on, cardinality => 'many' }, map { $_ => { queryable => 'owners', %$on } } qw(owner maybe) }
-        ),
+        schema_version => 3,
+        name => 'Items',
+        source => {
+            source_table => 'gqp_items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(day doc id owner_id val)],
+            columns => {
+                id       => { type => 'integer', write => ['insert'] },
+                owner_id => { type => 'integer', write => [qw(insert update)] },
+                val      => { type => 'integer', write => [qw(insert update)] },
+                doc      => { type => 'json' },
+                day      => { type => 'date' },
+            },
+            associations => {
+                owner => { to => 'owners', on => { owner_id => 'id' }, join => $owner_join, cardinality => 'one' },
+                maybe => { to => 'owners', on => { owner_id => 'id' }, join => 'left', cardinality => 'one' },
+                mates => { to => 'owners', on => { owner_id => 'id' }, join => 'left', cardinality => 'many' },
+            },
+        },
         schemas => {
-            owners => source(
-                'gqp_owners',
-                { id => 'integer', name => 'string', city_id => 'integer' },
-                { city => { queryable => 'cities', owner_key => 'city_id', related_key => 'id' } }
-            ),
+            owners => {
+                source_table => 'gqp_owners',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(city_id id name)],
+                columns => {
+                    id      => { type => 'integer' },
+                    name    => { type => 'string' },
+                    city_id => { type => 'integer' },
+                },
+                associations => {
+                    city => { to => 'cities', on => { city_id => 'id' }, join => 'inner', cardinality => 'one' },
+                },
+            },
             cities => source( 'gqp_cities', { id => 'integer', name => 'string' } ),
         },
-        joins => {
-            owner => { type => $owner_join },
-            maybe => { type => 'left', joins => { city => { type => 'inner' } } },
-        },
-        query_members => {
-            values => {
-                pick_inner => { %$values, join => { %$by_id, type => 'inner' } },
-                pick_left  => { %$values, join => { %$by_id, type => 'left' } },
-            },
-            ctes => {
-                map {
-                    ( "own_$_" => { source => 'owners', query => { select => ['id'] }, join => { %$on, type => $_ } } )
-                } qw(inner left)
-            },
-        },
         writes => {
-            operations => {
-                insert => { enabled => $yes },
-                map { $_ => { enabled => $yes, bulk => $yes, expected_cardinality => 'many' } } qw(update delete)
-            },
-            fields => { map { $_ => { insertable => $yes, updatable => $yes } } qw(id owner_id val) },
+            insert => {},
+            update => { bulk => $yes, expected_cardinality => 'many' },
+            delete => { bulk => $yes, expected_cardinality => 'many' },
         },
     };
 }
 
 my $owners = Selecto::Domain->parse(
     {
-        schema_version => 1,
-        name           => 'Owners',
-        schemas        => {},
-        joins          => {},
-        source         => source( 'gqp_owners', { id => 'integer', name => 'string' } ),
+        schema_version => 3,
+        name => 'Owners',
+        source => source( 'gqp_owners', { id => 'integer', name => 'string' } ),
     }
 );
 
@@ -175,8 +179,6 @@ my @refused = (
     [ 'array, cross',    sub { $array->( $_[0], 'cross' ) },     'array rowset',  'a' ],
     [ 'function, inner', sub { $function->( $_[0], 'inner' ) },  'table function', 'g' ],
     [ 'function, cross', sub { $function->( $_[0], 'cross' ) },  'table function', 'g' ],
-    [ 'member values',   sub { $_[0]->with_member('pick_inner') }, 'values source', 'pick_inner' ],
-    [ 'member CTE',      sub { $_[0]->with_member('own_inner') }, 'CTE',         'own_inner' ],
     [ 'selected inner association', sub { $_[0]->select('owner.name') },     'association', 'owner' ],
     [ 'ordered by inner association', sub { $_[0]->order_by('owner.name') }, 'association', 'owner' ],
     [ 'inner behind left', sub { $_[0]->select('maybe.city.name') }, 'association', 'maybe.city' ],
@@ -219,8 +221,6 @@ my @kept = (
     [ 'subquery, left', sub { $subquery->( $_[0], 'left' ) } ],
     [ 'lateral, left',  sub { $lateral->( $_[0], 'left' ) }, 'lateral' ],
     [ 'JSON, left',     sub { $rowset->( $_[0], 'left' ) } ],
-    [ 'member values, left', sub { $_[0]->with_member('pick_left') } ],
-    [ 'member CTE, left',    sub { $_[0]->with_member('own_left') } ],
     [ 'selected left association',   sub { $_[0]->select('maybe.name') } ],
     [ 'ordered by left association', sub { $_[0]->order_by('maybe.name') } ],
     [ 'case over exists', sub { $_[0]->select( $E->case( [ $E->exists('owner'), $E->literal(1) ], else => $E->literal(0) ) ) } ],
@@ -364,12 +364,12 @@ subtest 'a field that the query defines differently' => sub {
         my %columns = @_;
         my $changed = declaration('inner');
         for my $name ( keys %columns ) {
-            push @{ $changed->{source}{fields} }, $name unless $changed->{source}{columns}{$name};
+            push @{ $changed->{source}{field_order} }, $name unless $changed->{source}{columns}{$name};
             $changed->{source}{columns}{$name} = $columns{$name};
         }
         return $changed;
     };
-    my $computed = sub { $with->( day => { type => 'integer', computed => { kind => 'expression', expression => [ 'coalesce', [ 'field', 'val' ], [ 'literal', 1 ] ] } } ) };
+    my $computed = sub { $with->( day => { type => 'integer', computed => { kind => 'expression', expression => [ 'coalesce', [ 'field', 'val' ], [ 'literal', 1, 'integer' ] ] } } ) };
     my @cases = (
         [ 'computed',                $computed->(), undef,         $E->eq( 'day', 0 ), $code, { part => 'computed field', name => 'day' } ],
         [ 'computed in an or',       $computed->(), undef,         $E->any( $E->eq( 'id', 1 ), $E->not( $E->eq( 'day', 1 ) ) ), $code, { part => 'computed field', name => 'day' } ],
@@ -397,8 +397,14 @@ subtest 'a field that the query defines differently' => sub {
         for my $way ( sort keys %ways ) {
             fill($dbh);
             my $error = error_of( $ways{$way} );
-            is_deeply( [ $error ? ( $error->code, $error->details ) : ( undef, changed($dbh) ) ], [ $expected, $details ], "$name, $way" );
-            is( changed($dbh), '', "$name, $way: changes nothing" ) if $expected;
+            if ( $way eq 'portable' && $writes && ( $expected // '' ) ne $code ) {
+                is( $error && $error->code, 'query_source_mismatch', "$name, $way: differing domain fingerprints refuse" );
+                is( changed($dbh), '', "$name, $way: changes nothing" );
+            }
+            else {
+                is_deeply( [ $error ? ( $error->code, $error->details ) : ( undef, changed($dbh) ) ], [ $expected, $details ], "$name, $way" );
+                is( changed($dbh), '', "$name, $way: changes nothing" ) if $expected;
+            }
         }
     }
     drop($dbh);
@@ -589,24 +595,20 @@ subtest 'relative dates' => sub {
 # What limits the query's engine limits its rows too, and so the write, also
 # one of another engine.
 subtest 'the limits of the engine that reads' => sub {
-    $document->{source}{tenant_field} = 'owner_id';
-    my $with_tenant = Selecto::Domain->parse($document);
+    my $tenanted_doc = declaration('inner');
+    $tenanted_doc->{source}{rows} = { tenant => 'owner_id' };
+    delete $tenanted_doc->{source}{columns}{owner_id}{write};
+    my $with_tenant = Selecto::Domain->parse($tenanted_doc);
     my $make        = sub {
         my ( $of, @options ) = @_;
         return Selecto::Engine->new( adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ), domain => $of, @options );
     };
     my $open  = $make->($domain);
-    my $both  = sub { $_[0]->with_scope_predicate( $E->in( 'owner_id', [ 1, 9 ] ) ) };
     my $ones  = $E->eq( 'owner_id', 1 );
-    my $all   = $make->($with_tenant);
     my $bound = $make->( $with_tenant, scope => { tenant => 1 } );
-    my $tenant_filter = $all->require_tenant_filter( 'owner_id', 1 );
     my %engines = (
-        'a limited domain'          => [ $make->( $domain->with_required_predicate($ones) ), $open ],
-        'a bound tenant'            => [ $bound, $all ],
-        'a read context'            => [ $all->with_read_context( { tenant_id => 1 } )->apply_tenant_scope, $all ],
-        'a required tenant filter'  => [ $tenant_filter, $all ],
-        'the same engine, bound'    => [ ($bound) x 2 ],
+        'a limited domain'       => [ $make->( $domain->with_required_predicate($ones) ), $open ],
+        'the same engine, bound' => [ ($bound) x 2 ],
     );
     for my $name ( sort keys %engines ) {
         my ( $reads, $writes ) = @{ $engines{$name} };
@@ -621,43 +623,39 @@ subtest 'the limits of the engine that reads' => sub {
         {
             for my $operation (qw(update delete)) {
                 fill($dbh);
-                $writes->execute_write( $way->[1]->( $both->( command($operation) ) ) );
+                $writes->execute_write( $way->[1]->( command($operation) ) );
                 is( changed($dbh), '1,2', "$name, $way->[0]: the $operation reaches the same rows" );
             }
         }
     }
     my @sent;
     $dbh->{Callbacks} = { ChildCallbacks => { execute => sub { push @sent, $_[0]{Statement}; return } } };
-    $bound->execute_write( $bound->enforce_query( $both->( command('update') ), $base->($bound) ) );
+    $bound->execute_write( $bound->enforce_query( command('update'), $base->($bound) ) );
     $dbh->{Callbacks} = undef;
     my ($update) = grep { /\A\s*UPDATE\b/i } @sent;
     my $named = () = ( $update // '' ) =~ /\bowner_id"? = \?(?=.*\bRETURNING\b)/gs;
     is( $named, 1, 'a tenant that binds the write is not required twice' ) or diag $update;
 
     # The engine that runs the write need not be the one that made it.
-    my $declared = { %$document, writes => { %{ $document->{writes} }, scope => { tenant => { field => 'owner_id' } } } };
-    for my $case ( [ 'a command limited to both', $with_tenant, $both ], [ 'writes.scope', Selecto::Domain->parse($declared), sub { $_[0] } ] ) {
-        my ( $held, $of, $limit ) = @$case;
-        my ( $ones, $nines, $none ) = map { $make->( $of, $_ ? ( scope => { tenant => $_ } ) : () ) } 1, 9, undef;
-        my $query    = $base->($ones);
-        my $evidence = Selecto::QueryEnforcement->capture( $of, $query );
-        my %made     = (
-            enforce_query  => sub { $ones->enforce_query( $_[0], $query ) },
-            captured       => sub { $ones->enforce_query_evidence( $_[0], $evidence ) },
-            governed_write => sub { $ones->governed_write( $ones->enforce_query( $_[0], $query ) ) },
-        );
-        for my $way ( sort keys %made ) {
-            for my $operation (qw(update delete)) {
-                my $command = $made{$way}->( $limit->( command($operation) ) );
-                for my $runner ( [ '9', $nines ], [ 'no tenant', $none ], [ 'the same tenant', $ones ] ) {
-                    my ( $who, $engine ) = @$runner;
-                    my $name = "$held, $way, $operation, run by $who";
-                    fill($dbh);
-                    my $error = error_of( sub { $engine->execute_write($command) } );
-                    is( scalar( grep { $_ > 2 } split /,/, changed($dbh) ), 0, "$name: no row of 9 changes" );
-                    is( changed($dbh), '1,2', "$name: its rows change" ) if $who eq 'the same tenant';
-                    is( $error && $error->code, 'tenant_mismatch', "$name: is refused" ) if $who eq '9';
-                }
+    my ( $e_ones, $e_nines, $e_none ) = map { $make->( $with_tenant, $_ ? ( scope => { tenant => $_ } ) : () ) } 1, 9, undef;
+    my $query    = $base->($e_ones);
+    my $evidence = Selecto::QueryEnforcement->capture( $with_tenant, $query );
+    my %made     = (
+        enforce_query  => sub { $e_ones->enforce_query( $_[0], $query ) },
+        captured       => sub { $e_ones->enforce_query_evidence( $_[0], $evidence ) },
+        governed_write => sub { $e_ones->governed_write( $e_ones->enforce_query( $_[0], $query ) ) },
+    );
+    for my $way ( sort keys %made ) {
+        for my $operation (qw(update delete)) {
+            my $command = $made{$way}->( command($operation) );
+            for my $runner ( [ '9', $e_nines ], [ 'no tenant', $e_none ], [ 'the same tenant', $e_ones ] ) {
+                my ( $who, $engine ) = @$runner;
+                my $name = "tenanted, $way, $operation, run by $who";
+                fill($dbh);
+                my $error = error_of( sub { $engine->execute_write($command) } );
+                is( scalar( grep { $_ > 2 } split /,/, changed($dbh) ), 0, "$name: no row of 9 changes" );
+                is( changed($dbh), '1,2', "$name: its rows change" ) if $who eq 'the same tenant';
+                is( $error && $error->code, 'tenant_mismatch', "$name: is refused" ) if $who eq '9';
             }
         }
     }
@@ -665,7 +663,6 @@ subtest 'the limits of the engine that reads' => sub {
     my $owners_engine = $make->($owners);
     my $error = error_of( sub { $open->enforce_query( command('update'), $owners_engine->query->where( $E->eq( 'id', 1 ) ) ) } );
     is( $error && $error->code, 'query_source_mismatch', 'a query of another relation is refused' );
-    delete $document->{source}{tenant_field};
 };
 
 for my $kind (qw(sqlite postgresql)) {
@@ -749,11 +746,11 @@ subtest 'the list of aggregates' => sub {
           var_samp var_pop variance true_count false_count true_percentage)
     );
     my %other = map { $_ => 1 } qw(
-      field literal structured_compare trim window row_number rank dense_rank window_sum window_avg lag lead
+      field literal context this_col structured_compare trim window row_number rank dense_rank window_sum window_avg lag lead
       related_rows related_collection related_sum related_count related_values text_search text_rank bucket
       datetime_format date_trunc date_shortcut on epoch_datetime value coalesce nullif case cast json_text
       add subtract multiply divide is_null not_null eq ne gt gte lt lte starts_with starts_with_ci text_contains
-      text_contains_ci ends_with ends_with_ci between in array_contains array_contained array_overlap json_contains
+      text_contains_ci ends_with ends_with_ci between in not_in array_contains array_contained array_overlap json_contains
       json_exists compare_any compare_all all any not exists
     );
     my %no_expression = map { $_ => 1 } qw(new as kind arguments alias_name from_filter_ast field_references association_references

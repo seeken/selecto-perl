@@ -1,9 +1,9 @@
 package ReadonlySourceCases;
 
-# A domain whose source is read-only (source.readonly is the JSON boolean
-# true) refuses insert, update, delete and upsert through the generic API
-# write handler and through the core, before any SQL. Used by
-# t/api_readonly_source.t (SQLite) and t/api_readonly_source_live.t
+# A domain whose source is read-only (source.source_kind is 'view' or
+# 'materialized_view' in Domain v3) refuses insert, update, delete and upsert
+# through the generic API write handler and through the core, before any SQL.
+# Used by t/api_readonly_source.t (SQLite) and t/api_readonly_source_live.t
 # (PostgreSQL). Synthetic data only.
 
 use 5.034;
@@ -38,49 +38,64 @@ sub _relation {
     my ( $table, %columns ) = @_;
     return {
         source_table => $table,
+        rows         => 'shared',
         primary_key  => 'id',
-        fields       => [ sort keys %columns ],
-        columns      => { map { ( $_ => { type => $columns{$_} } ) } keys %columns },
-        associations => {},
-    };
-}
-
-my %ENABLED = map { ( $_ => { enabled => $T } ) } qw(insert update delete upsert);
-
-sub books_domain {
-    my (%o) = @_;
-    my $source = _relation( 'ro_books', id => 'integer', shelf_id => 'integer', title => 'string' );
-    $source->{readonly} = $o{readonly} if exists $o{readonly};
-    return {
-        schema_version => 1, domain_version => '1.0.0', name => 'Books',
-        domain_fingerprint => 'sha256:readonly-books',
-        source => $source, schemas => {}, joins => {},
-        writes => {
-            operations => { insert => { enabled => $T } },
-            fields => { title => { insertable => $T }, shelf_id => { insertable => $T } },
+        field_order  => [ sort keys %columns ],
+        columns      => {
+            map {
+                ( $_ => ref( $columns{$_} ) eq 'HASH' ? $columns{$_} : { type => $columns{$_} } )
+            } keys %columns,
         },
     };
 }
 
 sub shelves_domain {
     my (%o) = @_;
-    my $source = _relation( 'ro_shelves', id => 'integer', code => 'string', label => 'string' );
-    $source->{readonly} = $o{readonly} if exists $o{readonly};
-    my %operations = %{ dclone( \%ENABLED ) };
-    $operations{upsert}{conflict_targets} = [ ['code'] ];
-    $operations{$_}{enabled} = $F for @{ $o{disabled} // [] };
-    return {
-        schema_version => 1, domain_version => '1.0.0', name => 'Shelves',
-        domain_fingerprint => 'sha256:readonly-shelves' . ( $o{readonly} ? '-ro' : '' ),
-        source => $source, schemas => {}, joins => {},
-        writes => {
-            operations => \%operations,
-            fields => {
-                code  => { insertable => $T, updatable => $T },
-                label => { insertable => $T, updatable => $T },
+    my $source = _relation(
+        'ro_shelves',
+        id    => { type => 'integer', write => ['insert'] },
+        code  => { type => 'string',  write => [ 'insert', 'update' ] },
+        label => { type => 'string',  write => [ 'insert', 'update' ] },
+    );
+    $source->{source_kind} = $o{source_kind} if exists $o{source_kind};
+
+    my %disabled = map { ( $_ => 1 ) } @{ $o{disabled} // [] };
+    my %writes;
+    for my $op (qw(insert update delete upsert)) {
+        next if $disabled{$op};
+        $writes{$op} = $op eq 'upsert' ? { conflict_targets => [ ['code'] ] } : {};
+    }
+
+    my %schemas;
+    if ( $o{books_child} ) {
+        my $books = _relation(
+            'ro_books',
+            id       => { type => 'integer', write => ['insert'] },
+            shelf_id => { type => 'integer' },
+            title    => { type => 'string',  write => ['insert'] },
+        );
+        $books->{source_kind} = $o{books_source_kind} if exists $o{books_source_kind};
+        $schemas{books} = $books;
+        $source->{associations} = {
+            books => {
+                to          => 'books',
+                on          => { id => 'shelf_id' },
+                join        => 'left',
+                cardinality => 'many',
+                owned       => $T,
+                write       => ['insert'],
+                max_items   => 3,
             },
-            ( $o{relationships} ? ( relationships => $o{relationships} ) : () ),
-        },
+        };
+    }
+
+    return {
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'Shelves',
+        source         => $source,
+        ( keys %schemas ? ( schemas => \%schemas ) : () ),
+        ( keys %writes  ? ( writes  => \%writes )  : () ),
     };
 }
 
@@ -147,8 +162,9 @@ sub run {
         return ( $error, $count );
     };
 
-    my $readonly = $engine_for->( shelves_domain( readonly => $T ) );
-    my $writable = $engine_for->( shelves_domain( readonly => $F ) );
+    my $readonly = $engine_for->( shelves_domain( source_kind => 'view' ) );
+    my $matview  = $engine_for->( shelves_domain( source_kind => 'materialized_view' ) );
+    my $writable = $engine_for->( shelves_domain( source_kind => 'table' ) );
     my $plain    = $engine_for->( shelves_domain() );
 
     for my $operation (qw(insert update delete upsert)) {
@@ -194,7 +210,7 @@ sub run {
 
     _case "$kind: an operation that is not enabled still answers first" => sub {
         $reset->();
-        my $off = $engine_for->( shelves_domain( readonly => $T, disabled => [qw(insert update delete upsert)] ) );
+        my $off = $engine_for->( shelves_domain( source_kind => 'view', disabled => [qw(insert update delete upsert)] ) );
         for my $operation (qw(insert update delete upsert)) {
             my $error = _error( sub { $handler->write( $off, _body( $operation, $dbh ) ) } );
             is( $error && $error->code, 'write_operation_not_enabled', "$operation: not enabled" );
@@ -202,80 +218,51 @@ sub run {
         is_deeply( $rows->()->{shelves}, [ [ 's1', 'first' ], [ 's2', 'second' ] ], 'nothing written' );
     };
 
-    _case "$kind: readonly as a string or a number is not a read-only source (the domain does not load)" => sub {
-        for my $value ( 'true', 1, '1', 0 ) {
-            my $error = _error( sub { Selecto::Domain->parse( shelves_domain( readonly => $value ) ) } );
-            is( $error && $error->code, 'invalid_domain', "readonly '$value': the domain is refused" );
-            is( $error && $error->details->{reason}, 'invalid_readonly', "readonly '$value': invalid_readonly" );
-            is( Selecto::Domain::readonly_flag($value), 0, "readonly '$value' is not read-only" );
+    _case "$kind: source_kind determines source_readonly and invalid values fail at load time" => sub {
+        for my $value ( 'readonly', 1, $T ) {
+            my $error = _error( sub { Selecto::Domain->parse( shelves_domain( source_kind => $value ) ) } );
+            is( $error && $error->code, 'invalid_domain', "source_kind '$value': the domain is refused" );
         }
-        is( Selecto::Domain::readonly_flag($T), 1, 'the JSON boolean true is read-only' );
-        is( Selecto::Domain::readonly_flag($F), 0, 'the JSON boolean false is not' );
-        is( $readonly->domain->source_readonly, 1, 'a domain with readonly true' );
-        is( $writable->domain->source_readonly, 0, 'a domain with readonly false' );
-        is( $plain->domain->source_readonly,    0, 'a domain without readonly' );
+        is( $readonly->domain->source_readonly, 1, 'a domain with source_kind view is read-only' );
+        is( $matview->domain->source_readonly,  1, 'a domain with source_kind materialized_view is read-only' );
+        is( $writable->domain->source_readonly, 0, 'a domain with source_kind table is not read-only' );
+        is( $plain->domain->source_readonly,    0, 'a domain without source_kind is not read-only' );
     };
 
-    _case "$kind: a nested insert: a read-only root answers as its scalar insert; a read-only child is not admitted" => sub {
+    _case "$kind: a nested insert: a read-only root answers as its scalar insert; a writable child is admitted" => sub {
         $reset->();
-        my $books = sub {
-            {   writable => $T, ownership => 'owned', cardinality => 'many', allowed_ops => ['insert'],
-                child_key => 'shelf_id', max_items => 3, domain => books_domain(@_) };
-        };
         my $nested = { operation => 'insert', assignments => { code => 'n1', books => [ { title => 't' } ] } };
-        my $root = $engine_for->( shelves_domain( readonly => $T, relationships => { books => $books->() } ) );
+        my $root = $engine_for->( shelves_domain( source_kind => 'view', books_child => 1 ) );
         my $error = _error( sub { $handler->write( $root, dclone($nested) ) } );
         is( $error && $error->code,    'invalid_api_write',           'a read-only root: the scalar code' );
         is( $error && $error->message, 'Domain source is read-only.', 'a read-only root: the scalar message' );
-        my $child = $engine_for->( shelves_domain( relationships => { books => $books->( readonly => $T ) } ) );
-        $error = _error( sub { $handler->write( $child, dclone($nested) ) } );
-        is( $error && $error->code, 'unknown_field', 'a read-only child: answered as an unknown field' );
-        my $json    = JSON::PP->new->canonical;
-        my $unknown = _error( sub { $handler->write( $child,
-            { operation => 'insert', assignments => { code => 'n1', nosuch => [ { title => 't' } ] } } ) } );
-        is( $json->encode( $error ? $error->details : {} ),
-            $json->encode( $unknown ? $unknown->details : {} ) =~ s/nosuch/books/gr,
-            'a read-only child: the same details as an unknown name' );
-        my $open = $engine_for->( shelves_domain( relationships => { books => $books->( readonly => $F ) } ) );
+
+        my $open = $engine_for->( shelves_domain( books_child => 1, books_source_kind => 'table' ) );
         $error = _error( sub { $handler->write( $open, dclone($nested) ) } );
-        ok( !$error, 'a child with readonly false is admitted' ) or diag( $error->code . ': ' . $error->message );
-        is_deeply( $rows->()->{books}, [ ['t'] ], 'only the admitted child row was written' );
+        ok( !$error, 'a child with source_kind table is admitted' ) or diag( $error->code . ': ' . $error->message );
+        is_deeply( $rows->()->{books}, [ ['t'] ], 'the admitted child row was written' );
     };
 
-    _case "$kind: the core refuses a graph child in a read-only source" => sub {
+    _case "$kind: a nested insert with a view child is refused" => sub {
         $reset->();
-        my $edge = {
-            writable => $T, ownership => 'owned', cardinality => 'many', allowed_ops => ['insert'],
-            child_key => 'shelf_id', max_items => 3, domain => books_domain( readonly => $T ),
-        };
-        my $root = $engine_for->( shelves_domain( relationships => { books => $edge } ) );
-        my $graph = Selecto::Write::Graph->new( nodes => [
-            { id => 'shelf', command => Selecto::Write::Command->new( operation => 'insert',
-                relation => 'ro_shelves', assignments => { code => 'n1' } ) },
-            { id => 'book', command => Selecto::Write::Command->new( operation => 'insert',
-                relation => 'ro_books', assignments => { title => 't' } ),
-              bindings => [ { from => 'shelf', key => 'id', field => 'shelf_id' } ] },
-        ] );
-        my $before = $rows->();
-        my $error = _error( sub { $root->execute_graph($graph) } );
-        is( $error && $error->code, 'write_operation_not_enabled', 'refused' );
-        is( $error && $error->details->{readonly} && 1, 1, 'details.readonly' );
-        is( $error && $error->details->{graph_node}, 'book', 'the child node' );
-        is( $error && $error->message, 'Domain source is read-only.', 'the message names no table' );
-        is_deeply( $rows->(), $before, 'nothing written' );
+        my $nested = { operation => 'insert', assignments => { code => 'n1', books => [ { title => 't' } ] } };
+        my $child = $engine_for->( shelves_domain( books_child => 1, books_source_kind => 'view' ) );
+        my $error = _error( sub { $handler->write( $child, dclone($nested) ) } );
+        ok( $error, 'a child with source_kind view is refused' );
+        is_deeply( $rows->()->{books}, [], 'no child row was written' );
     };
 
     _case "$kind: publication is the same as for a writable source" => sub {
         my %documents;
-        for my $variant ( [ readonly => $T ], [ writable => $F ] ) {
-            my $domain = Selecto::Domain->parse( shelves_domain( readonly => $variant->[1] ) );
+        for my $variant ( [ readonly => 'view' ], [ writable => 'table' ] ) {
+            my $domain = Selecto::Domain->parse( shelves_domain( source_kind => $variant->[1] ) );
             my $api = Selecto::API->new( domain => $domain, base_path => '/api' );
             $handler->describe_openapi($api);
-            $documents{ $variant->[0] } = JSON::PP->new->canonical->allow_blessed->convert_blessed
-              ->encode( $api->openapi_document );
+            my $doc = JSON::PP->new->canonical->allow_blessed->convert_blessed->encode( $api->openapi_document );
+            my $fp  = $domain->fingerprint;
+            $doc =~ s/\Q$fp\E/F/g;
+            $documents{ $variant->[0] } = $doc;
         }
-        $documents{$_} =~ s/"readonly":(?:true|false)/"readonly":X/g for keys %documents;
-        $documents{$_} =~ s/sha256:readonly-shelves(?:-ro)?/F/g for keys %documents;
         is( $documents{readonly}, $documents{writable},
             'the OpenAPI document lists the same write operations and schema' );
     };

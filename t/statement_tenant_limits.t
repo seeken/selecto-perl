@@ -10,7 +10,6 @@ use Selecto::Domain     ();
 use Selecto::Engine     ();
 use Selecto::Expression ();
 use Selecto::Query      ();
-use RefusedOnLoad ();
 
 # One tenant rule for a whole statement. Where the host limits any query in it
 # to a tenant, every other query in it that reads a tenant relation must be
@@ -25,26 +24,54 @@ sub relation {
     my ( $table, %options ) = @_;
     my %columns = $table eq 'stl_items' ? map { ( $_ => 'integer' ) } qw(id tenant_id label_id) : ( id => 'integer' );
     $columns{name} = 'string';
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ], associations => {},
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns }, %options };
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
+        },
+        %options,
+    };
 }
-my $label   = { label => { queryable => 'label', owner_key => 'label_id', related_key => 'id' } };
-my $items   = { items => { queryable => 'item', owner_key => 'id', related_key => 'label_id', cardinality => 'many' } };
-my %schemas = (
-    item  => relation( 'stl_items', tenant_field => 'tenant_id' ),
-    label => relation( 'stl_labels', associations => $items ),
-);
-my %members = (
-    query_members => { ctes => { declared => { source => 'item', query => { select => [qw(id name)] },
-        join => { owner_key => 'id', related_key => 'id', type => 'left' } } } }
-);
+my $label = { label => { to => 'label', on => { label_id => 'id' }, join => 'left', cardinality => 'one' } };
 my %domain = (
-    items => RefusedOnLoad::parse( shared_to_tenant => { schema_version => 1, name => 'items', schemas => \%schemas, %members,
-        source => relation( 'stl_items', tenant_field => 'tenant_id', associations => $label ),
-        joins => { label => { type => 'left', joins => { items => { type => 'left' } } } } } ),
-    labels => RefusedOnLoad::parse( shared_to_tenant => { schema_version => 1, name => 'labels', schemas => \%schemas,
-        source => relation( 'stl_labels', associations => $items ), joins => { items => { type => 'left' } } } ),
+    items => Selecto::Domain->parse( {
+        schema_version => 3,
+        name           => 'items',
+        source         => relation( 'stl_items', rows => { tenant => 'tenant_id' }, associations => $label ),
+        schemas        => {
+            label => relation('stl_labels'),
+        },
+    } ),
+    labels => Selecto::Domain->parse( {
+        schema_version => 3,
+        name           => 'labels',
+        source         => relation('stl_labels'),
+    } ),
 );
+
+eval {
+    Selecto::Domain->parse( {
+        schema_version => 3,
+        name           => 'bad_labels',
+        source         => relation(
+            'stl_labels',
+            associations => {
+                items => { to => 'item', on => { id => 'label_id' }, join => 'left', cardinality => 'many' },
+            },
+        ),
+        schemas => {
+            item => relation( 'stl_items', rows => { tenant => 'tenant_id' } ),
+        },
+    } );
+};
+my $s2t_err = $@;
+is( blessed($s2t_err) && $s2t_err->isa('Selecto::Error') ? $s2t_err->code : "died: $s2t_err",
+    'invalid_domain', 'shared_to_tenant domain is refused at parse time' );
+is( blessed($s2t_err) && $s2t_err->isa('Selecto::Error') ? $s2t_err->details->{reason} : '',
+    'shared_to_tenant', 'refusal reason is shared_to_tenant' );
 
 # A domain that the host limited to tenants, or did not: items(10), labels().
 sub items {
@@ -140,20 +167,6 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
             is $read->( items(), sub { my ( $query, $engine ) = @_; $query->select('name')->union( $one->( $engine->query, 10 )->select('a.name') ) } ), $MISSING, "$first: and in the other order";
             is $read->( labels(), sub { $_[0]->select('name')->union( labels(), $Q->new->select('name')->union( $operand->( labels(), 10 ) ) )->union( $plain->( items() ) ) } ),
               $MISSING, "$first in an operand of an operand";
-
-            # A relation that is reached past a table without a tenant.
-            is $read->( labels(), sub { $one->( $_[0], 10 )->select( 'id', 'items.name' ) } ), $MISSING, "$first: a joined relation of the root, free";
-            is $read->( labels(), sub { $one->( $_[0], 10 )->select('id')->where( $E->exists( 'items', $E->eq( 'name', 'c' ) ) ) } ), $MISSING, "$first: exists";
-            is $read->( items(), sub { $one->( $_[0], 10 )->select( 'id', 'label.items.name' ) } ), $MISSING, "$first: past the label of a free root";
-            is $read->( items(10), sub { $one->( $_[0], 10 )->select( 'id', 'label.items.name' ) } ), '1|a 2|b', "$first: past the label of a limited one";
-            is $read->( labels(), sub { $one->( $_[0], 10 )->select( 'id', 'items.name' ) }, scope => { tenant => 10 } ), '1|a 2|b 3|- 4|-', "$first: with the tenant of the engine";
-            is $read->( labels(), sub { $nest{$first}->( $_[0], 'b', labels(), $Q->new->select( 'id', $E->field('items.name')->as('name') ) )->select( 'id', 'b.name' ) } ) =~ s/ //gr, '1|a1|c2|b2|d3|-4|-', "$first: no tenant anywhere"
-              if $first ne 'with_recursive_cte' && $first ne 'lateral_join';
-            is $read->( labels(), sub { $nest{$first}->( $one->( $_[0], 10 ), 'b', labels(), $Q->new->select( 'id', $E->field('items.name')->as('name') ) )->select( 'id', 'b.name' ) } ), $MISSING, "$first: joined inside another body"
-              if $first ne 'with_recursive_cte';
-
-            # A member that the domain declares takes the tenant in force.
-            is $read->( items(10), sub { $one->( $_[0], 10 )->with_member('declared')->select( 'id', 'declared.name' ) } ), '1|a 2|b', "$first: a declared member";
 
             # A filter of the caller is no limit.
             is $read->( items(), sub { $nest{$first}->( $nest{$first}->( $_[0], 'a', items(), body()->where( $E->eq( 'tenant_id', 10 ) ) ), 'b', items() )->select( 'id', 'a.name', 'b.name' ) } ),

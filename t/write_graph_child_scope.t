@@ -23,28 +23,18 @@ sub code_of {
     return blessed($e) && $e->isa('Selecto::Error') ? $e->code : "died: $e";
 }
 
-sub step_domain {
+sub step_table {
     return {
-        schema_version => 1, name => 'Steps',
-        source => {
-            source_table => 'work_order_steps', primary_key => 'id',
-            fields => [qw(id work_order_id position instruction)],
-            columns => {
-                id => {type => 'integer'}, work_order_id => {type => 'integer'},
-                position => {type => 'integer'}, instruction => {type => 'string'},
-            },
-            associations => {},
-        },
-        schemas => {}, joins => {},
-        writes => {
-            operations => {map { ($_ => {enabled => 1,
-                ($_ eq 'upsert' ? (conflict_targets => [[qw(work_order_id position)]]) : ())}) }
-                qw(insert update upsert delete)},
-            fields => {
-                work_order_id => {insertable => 1},
-                position      => {insertable => 1, updatable => 1},
-                instruction   => {insertable => 1, updatable => 1},
-            },
+        source_table => 'work_order_steps',
+        rows => 'owned',
+        primary_key => 'id',
+        unique_keys => { by_pos => [qw(work_order_id position)] },
+        field_order => [qw(id work_order_id position instruction)],
+        columns => {
+            id => { type => 'integer' },
+            work_order_id => { type => 'integer' },
+            position => { type => 'integer', write => ['insert', 'update'] },
+            instruction => { type => 'string', write => ['insert', 'update'] },
         },
     };
 }
@@ -52,25 +42,39 @@ sub step_domain {
 sub work_order_domain {
     my (%o) = @_;
     return Selecto::Domain->parse({
-        schema_version => 1, name => 'Work Orders',
+        schema_version => 3,
+        name => 'Work_Orders',
+        label => 'Work Orders',
         source => {
-            source_table => 'work_orders', primary_key => 'id',
-            fields => [qw(id site_id title)],
-            columns => {id => {type => 'integer'}, site_id => {type => 'integer'}, title => {type => 'string'}},
-            tenant_field => 'site_id', associations => {},
-        },
-        schemas => {}, joins => {},
-        writes => {
-            operations => {update => {enabled => 1}},
-            fields => {title => {insertable => 1, updatable => 1}},
-            scope => {tenant => {field => 'site_id', satisfied_by => ['trusted_context']}},
-            relationships => {
-                steps => {
-                    writable => 1, ownership => 'owned', table => 'work_order_steps', parent_key => 'id', child_key => 'work_order_id',
-                    allowed_ops => [qw(insert update upsert delete)],
-                    ($o{bare_child} ? () : (domain => step_domain())),
+            source_table => 'work_orders',
+            primary_key => 'id',
+            field_order => [qw(id site_id title)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                site_id => {
+                    type => 'integer',
+                },
+                title => {
+                    type => 'string',
+                    write => ['insert', 'update'],
                 },
             },
+            rows => { tenant => 'site_id' },
+            associations => {
+                steps => {
+                    to => step_table(),
+                    on => { id => 'work_order_id' },
+                    join => 'left',
+                    cardinality => 'many',
+                    owned => JSON::PP::true,
+                    ($o{bare_child} ? () : (write => [qw(insert update delete)])),
+                },
+            },
+        },
+        writes => {
+            update => {},
         },
     });
 }
@@ -204,15 +208,15 @@ subtest 'insert child still receives the parent key by assignment' => sub {
     like($dbh->prepared->[1]->sql, qr/INSERT INTO work_order_steps \(.*(?<![\w"\$])work_order_id(?![\w"\$]).*\)/, 'parent key is inserted');
 };
 
-subtest 'strict engine refuses relationships without a nested domain' => sub {
+subtest 'strict engine refuses owned associations without write permission' => sub {
     my ($dbh, $engine) = engine(bare_child => 1);
     my $child = Selecto::Write::Command->new(
         operation => 'delete', relation => 'work_order_steps',
         predicate => Selecto::Expression->eq('not_a_declared_column', 1),
         metadata => {returning => ['any_column_at_all']},
     );
-    is(code_of(sub { $engine->execute_graph(graph_with_child($child)) }), 'write_policy_missing',
-        'undeclared child domain is refused before any SQL');
+    is(code_of(sub { $engine->execute_graph(graph_with_child($child)) }), 'write_relation_mismatch',
+        'non-writable owned association is refused before any SQL');
     is(scalar @{$dbh->prepared}, 0, 'no statement ran');
 };
 

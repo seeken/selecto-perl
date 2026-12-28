@@ -2,6 +2,7 @@ use 5.034;
 use strict;
 use warnings;
 use Test::More;
+use JSON::PP ();
 use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::SQLite;
@@ -9,10 +10,58 @@ use Selecto::Write;
 use Selecto::Expression;
 BEGIN { eval { require DBI; require DBD::SQLite; 1 } or plan skip_all => 'DBD::SQLite required' }
 sub document {
-    return {name => 'Conflict authority', source => {source_table => 'items', primary_key => 'id',
-        fields => [qw(id label)], columns => {id => {type => 'integer'}, label => {type => 'string'}}}, schemas => {},
-        writes => {operations => {map { ($_ => {enabled => 1, conflict_targets => [['id']]}) } qw(insert update delete upsert)},
-            fields => {map { ($_ => {insertable => 1, updatable => 1}) } qw(id label)}}};
+    return {
+        schema_version => 3,
+        name => 'Conflict_authority',
+        label => 'Conflict authority',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id label)],
+            columns => {
+                id => {
+                    type => 'integer',
+                    write => ['insert'],
+                },
+                label => {
+                    type => 'string',
+                    write => ['insert', 'update'],
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => {},
+            delete => {},
+            upsert => { conflict_targets => [['id']] },
+        },
+    };
+}
+sub parent_with_items {
+    my $doc = document();
+    $doc->{source}{source_table} = 'roots';
+    $doc->{source}{associations} = {
+        items => {
+            to => {
+                source_table => 'items',
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id label root_id)],
+                columns => {
+                    id => { type => 'integer', write => ['insert'] },
+                    label => { type => 'string', write => ['insert', 'update'] },
+                    root_id => { type => 'integer' },
+                },
+            },
+            on => { id => 'root_id' },
+            join => 'left',
+            cardinality => 'many',
+            owned => JSON::PP::true,
+            write => ['insert'],
+        },
+    };
+    return $doc;
 }
 sub writer { Selecto::Engine->new(domain => Selecto::Domain->parse($_[1] // document()), adapter => Selecto::SQLite->new(dbh => $_[0])) }
 sub command { Selecto::Write::Command->new(@_) }
@@ -80,9 +129,7 @@ subtest 'whole graph proves every replacement target before ordinary parent pref
         'CREATE TABLE hidden(owner INTEGER REFERENCES items(id) ON DELETE CASCADE)', q{INSERT INTO roots VALUES(1,'before')},
         q{INSERT INTO items VALUES(2,'two',1)}, 'INSERT INTO hidden VALUES(2)'], sub {
         my ($db, $n) = @_;
-        my $child = document(); $child->{source}{fields} = [qw(id label root_id)]; $child->{source}{columns}{root_id} = {type => 'integer'};
-        my $doc = document(); $doc->{source}{source_table} = 'roots';
-        $doc->{writes}{relationships}{items} = {writable => 1,ownership => 'owned',parent_key => 'id',child_key => 'root_id',allowed_ops => ['insert'],domain => $child};
+        my $doc = parent_with_items();
         my $engine = writer($db, $doc);
         my $graph = Selecto::Write::Graph->new(nodes => [
             {id => 'root',command => command(operation => 'update',relation => 'roots',assignments => {label => 'after'},predicate => matches('id',1))},
@@ -142,7 +189,7 @@ subtest 'guarded INSERT cannot use replacement effects to establish its query ru
 subtest 'advisory false condition does not bypass physical conflict proof' => sub {
     memory(['CREATE TABLE items(id INTEGER PRIMARY KEY,label TEXT UNIQUE ON CONFLICT REPLACE)',q{INSERT INTO items VALUES(1,'one')}],sub {
         my ($db, $n) = @_;my $doc = document();
-        $doc->{rules} = {schema => 'selecto.data_rules.v1',definitions => {r => {version => 1,test => {op => 'text.nonblank'}}},normalizers => {},
+        $doc->{source}{rules} = {schema => 'selecto.data_rules.v1',definitions => {r => {version => 1,test => {op => 'text.nonblank'}}},normalizers => {},
             bindings => {r => {subject => {scope => 'candidate',path => ['label']},rule => {id => 'r',version => 1},enforcement => 'advisory',condition => {op => 'presence.absent'}}}};
         my $engine = writer($db,$doc);my $insert = command(operation => 'insert',relation => 'items',assignments => {id => 2,label => 'one'});
         refuses(sub { $engine->preview_write($insert) });refuses(sub { $engine->execute_write($insert) });
@@ -154,9 +201,7 @@ subtest 'readonly graph anchor with replacement schema remains a read' => sub {
     memory(['CREATE TABLE roots(id INTEGER PRIMARY KEY ON CONFLICT REPLACE,label TEXT)',
         'CREATE TABLE items(id INTEGER PRIMARY KEY,label TEXT,root_id INTEGER REFERENCES roots(id))',q{INSERT INTO roots VALUES(1,'before')}],sub {
         my ($db, $n) = @_;
-        my $child = document();$child->{source}{fields} = [qw(id label root_id)];$child->{source}{columns}{root_id} = {type => 'integer'};
-        my $doc = document();$doc->{source}{source_table} = 'roots';
-        $doc->{writes}{relationships}{items} = {writable => 1,ownership => 'owned',parent_key => 'id',child_key => 'root_id',allowed_ops => ['insert'],domain => $child};
+        my $doc = parent_with_items();
         my $graph = Selecto::Write::Graph->new(nodes => [
             {id => 'root',reference_only => 1,command => command(operation => 'update',relation => 'roots',predicate => matches('id',1))},
             {id => 'child',command => command(operation => 'insert',relation => 'items',assignments => {id => 3,label => 'child'}),bindings => [{from => 'root',key => 'id',field => 'root_id'}]}]);

@@ -87,10 +87,12 @@ sub source {
     my ( $table, %columns ) = @_;
     return {
         source_table => $table,
-        primary_key  => 'id',
-        fields       => [ sort keys %columns ],
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns },
-        associations => {}
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
+        },
     };
 }
 
@@ -107,55 +109,60 @@ sub writes {
     );
 }
 
-# %options: tenant (the column of writes.scope on a domain with a tenant
-# field), declared (a tenant field alone), limit (the host's required_filters).
+# %options: tenant (the tenant column), declared (tenant column with tenants => 'all'),
+# limit (the host's required_filters).
 sub document {
     my (%options) = @_;
     my $tenant = $options{tenant};
+    my $tenant_col = $tenant // ( $options{declared} ? 'tenant_id' : undef );
+    my %item_cols = (
+        id        => { type => 'integer', write => ['insert'] },
+        val       => { type => 'integer', write => [qw(insert update)] },
+        tenant_id => { type => 'string', ( defined($tenant_col) && $tenant_col eq 'tenant_id' ? () : ( write => [qw(insert update)] ) ) },
+        site      => { type => 'string', ( defined($tenant_col) && $tenant_col eq 'site'      ? () : ( write => [qw(insert update)] ) ) },
+        note      => { type => 'string', write => [qw(insert update)] },
+    );
     return {
-        schema_version => 1,
+        schema_version => 3,
         name           => 'Items',
-        schemas        => {},
-        joins          => {},
+        ( $options{declared} ? ( tenants => 'all' ) : () ),
         source         => {
-            %{
-                source(
-                    'eqr_items',
-                    id  => 'integer',
-                    val => 'integer',
-                    map { ( $_ => 'string' ) } qw(tenant_id site note)
-                )
+            source_table => 'eqr_items',
+            rows         => defined($tenant_col) ? { tenant => $tenant_col } : 'shared',
+            primary_key  => 'id',
+            field_order  => [ sort keys %item_cols ],
+            columns      => \%item_cols,
+            associations => {
+                lines => {
+                    to          => 'lines',
+                    on          => { id => 'item_id' },
+                    join        => 'left',
+                    cardinality => 'many',
+                    owned       => $Y,
+                    write       => [qw(insert update delete)],
+                    left_out    => 'delete',
+                },
             },
-            $tenant || $options{declared} ? ( tenant_field => 'tenant_id' ) : ()
+        },
+        schemas => {
+            lines => {
+                source_table => 'eqr_lines',
+                rows         => defined($tenant_col) ? 'owned' : 'shared',
+                primary_key  => 'id',
+                field_order  => [qw(id item_id val)],
+                columns      => {
+                    id      => { type => 'integer', write => ['insert'] },
+                    item_id => { type => 'integer' },
+                    val     => { type => 'integer', write => [qw(insert update)] },
+                },
+            },
+        },
+        writes => {
+            insert => {},
+            update => { bulk => $Y, expected_cardinality => 'many' },
+            delete => { bulk => $Y, expected_cardinality => 'many' },
         },
         $options{limit} ? ( required_filters => [ $options{limit} ] ) : (),
-        writes => {
-            writes( qw(id site note val), $tenant ? () : 'tenant_id' ),
-            $tenant ? ( scope => { tenant => { field => $tenant } } ) : (),
-            relationships => {
-                lines => {
-                    writable        => $Y,
-                    cardinality     => 'many',
-                    parent_key      => 'id',
-                    child_key       => 'item_id',
-                    identity_fields => ['id'],
-                    allowed_ops     => [qw(insert update delete)],
-                    ownership       => 'owned',
-                    strategy        => 'sync',
-                    delete_missing  => $Y,
-                    domain          => {
-                        schema_version => 1,
-                        name           => 'Lines',
-                        schemas        => {},
-                        joins          => {},
-                        source         => source(
-                            'eqr_lines', map { ( $_ => 'integer' ) } qw(id item_id val)
-                        ),
-                        writes => { writes(qw(id item_id val)) },
-                    },
-                }
-            },
-        },
     };
 }
 
@@ -291,8 +298,8 @@ for my $backend (@backends) {
     # in an ordinary filter and the host allows both spellings.
     subtest "$kind, $label: the tenant in the query" => sub {
         for my $case (
-            [ 'tenant_id', 'a tenant_field', sub { ( declared => 1 ) } ],
-            [ 'site', 'writes.scope.tenant', sub { ( tenant => 'site' ) }, @bound ],
+            [ 'tenant_id', 'rows.tenant on tenant_id', sub { ( tenant => 'tenant_id' ) }, @bound ],
+            [ 'site',      'rows.tenant on site',      sub { ( tenant => 'site' ) },      @bound ],
           )
         {
             my ( $column, @context ) = @$case;
@@ -304,7 +311,7 @@ for my $backend (@backends) {
             for my $filter ( filters($column) ) {
                 my ( $shape, $expression ) = @$filter;
                 for my $value ( 'acme', $other ) {
-                    my $right = ( $value eq 'acme' ) == ( $shape =~ /\A(?:eq|in)\z/ );
+                    my $right = ( $value eq 'acme' ) && ( $shape =~ /\A(?:eq|in)\z/ );
                     for my $operation ( $kind eq 'duckdb' ? 'delete' : qw(insert update delete) ) {
                         fill( $dbh, $other );
                         my $insert = $operation eq 'insert';
@@ -313,14 +320,17 @@ for my $backend (@backends) {
                         my $write = $command->( 'items', $operation,
                             $insert ? { %row, id => 40, note => 'acme', val => 1 }
                             : $operation eq 'update' ? { val => 1 } : {}, $insert ? () : [40]
-                        )->with_scope_predicate( $E->in(@$both) );
+                        );
                         my $code = outcome( sub {
                             $host->execute_write( $host->enforce_query( $write, $host->query->where($expression) ) );
                         } );
                         my ($val) = $dbh->selectrow_array('SELECT val FROM eqr_items WHERE id = 40');
                         my $done = $operation eq 'delete' ? !defined $val : $val;
+                        my $expected_err = $insert
+                            ? ( $value ne 'acme' ? 'tenant_mismatch' : 'query_rule_violation' )
+                            : 'cardinality_mismatch';
                         is_deeply [ $code, $done ? 1 : 0 ],
-                          $right ? [ 'ok', 1 ] : [ $insert ? 'query_rule_violation' : 'cardinality_mismatch', 0 ],
+                          $right ? [ 'ok', 1 ] : [ $expected_err, 0 ],
                           "$context->[0]: $operation, $shape, a row of '$value'";
                     }
                 }
@@ -395,9 +405,12 @@ for my $backend (@backends) {
     # The portable operation keeps the two parts of its query apart as well.
     subtest "$kind, $label: a portable operation" => sub {
         for my $context ( grep { @$_ == 2 } @contexts ) {
-            my $host     = $engine->($context);
             my $document = document( $context->[1]->($other) );
-            $document->{writes}{operations}{$_} = { enabled => $Y } for qw(update delete);
+            $document->{writes}{$_} = {} for qw(update delete);
+            my $host = Selecto::Engine->new(
+                adapter => $adapter,
+                domain  => Selecto::Domain->parse($document),
+            );
             for my $filter ( filters('note') ) {
                 my ( $shape, $expression ) = @$filter;
                 for my $operation (qw(delete update)) {

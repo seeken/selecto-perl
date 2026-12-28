@@ -1,166 +1,862 @@
 {
-  "domain": {
-    "schema_version": 1,
-    "domain_version": "1",
-    "domain_fingerprint": "sha256:nested-detail-fixture-v1",
-    "name": "Nested parents",
-    "source": {
-      "source_table": "selecto_cert_nd_parents",
-      "primary_key": "id",
-      "tenant_field": "tenant_id",
-      "fields": [
-        "id",
-        "tenant_id",
-        "name",
-        "visible",
-        "secret"
+  "cases": {
+    "ND001": {
+      "probes": [],
+      "title": "Bound discovery and stable complete collection catalogue"
+    },
+    "ND002": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
       ],
-      "columns": {
-        "id": {
-          "type": "integer",
-          "nullable": false
-        },
-        "tenant_id": {
-          "type": "integer",
-          "nullable": false,
-          "internal": true
-        },
-        "name": {
-          "type": "string",
-          "nullable": false
-        },
-        "visible": {
-          "type": "integer",
-          "nullable": false,
-          "internal": true
-        },
-        "secret": {
-          "type": "string",
-          "nullable": false,
-          "internal": true
-        }
-      },
-      "associations": {
-        "children": {
-          "queryable": "children",
-          "owner_key": "id",
-          "related_key": "parent_id",
-          "cardinality": "many",
-          "where": {
-            "visible": 1
+      "title": "Array rows preserve parent and child order, decimals and empty children"
+    },
+    "ND003": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "row_format": "objects",
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
           }
         }
-      }
+      ],
+      "title": "Object rows use full paths at both levels"
     },
-    "schemas": {
-      "children": {
-        "source_table": "selecto_cert_nd_children",
-        "primary_key": "id",
-        "tenant_field": "tenant_id",
-        "fields": [
-          "id",
-          "tenant_id",
-          "parent_id",
-          "name",
-          "price",
-          "visible",
-          "secret"
-        ],
-        "columns": {
-          "id": {
-            "type": "integer",
-            "nullable": false
-          },
-          "tenant_id": {
-            "type": "integer",
-            "nullable": false,
-            "internal": true
-          },
-          "parent_id": {
-            "type": "integer",
-            "nullable": false,
-            "internal": true
-          },
-          "name": {
-            "type": "string",
-            "nullable": false
-          },
-          "price": {
-            "type": "decimal",
-            "nullable": false
-          },
-          "visible": {
-            "type": "integer",
-            "nullable": false,
-            "internal": true
-          },
-          "secret": {
-            "type": "string",
-            "nullable": false,
-            "internal": true
+    "ND004": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "limit": 1,
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
           }
         },
-        "associations": {}
-      }
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "limit": 1,
+            "offset": 1,
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Parent paging uses lookahead and no child flattening"
     },
-    "joins": {
-      "children": {
-        "type": "left"
-      }
+    "ND005": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": "5"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": "6"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Twenty children are complete; twenty-one refuses"
     },
-    "required_filters": [
-      [
-        "eq",
-        "visible",
-        1
-      ]
-    ]
+    "ND006": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "limit": 0,
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              [
+                "children.secret"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              [
+                "children.tenant_id"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "children.secret"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Withheld child fields precede shape and limits"
+    },
+    "ND007": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": "1"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Child tenant collisions and fixed child filters remain confined"
+    },
+    "ND008": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": "4"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Root required filters and caller filters intersect"
+    },
+    "ND009": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "limit": 0,
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              [
+                "children.secret"
+              ]
+            ]
+          },
+          "unscoped": true
+        }
+      ],
+      "title": "Missing trusted tenant scope precedes hidden fields"
+    },
+    "ND010": {
+      "probes": [
+        {
+          "context_revision": "old",
+          "fingerprint": "stale",
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        },
+        {
+          "context_revision": "old",
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "secret",
+              [
+                "children.id"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Fingerprint before context before fields"
+    },
+    "ND011": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "secret",
+              [
+                "children.id"
+              ]
+            ],
+            "where": {
+              "and": []
+            }
+          }
+        },
+        {
+          "query": {
+            "child_order_by": [],
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Unsupported members refuse before fields"
+    },
+    "ND012": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "limit": 26,
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "offset": 100001,
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id"
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              [
+                "children.id"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              [
+                "children.id"
+              ],
+              [
+                "children.name"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              [
+                "children.id",
+                "children.id"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "children.id",
+                "op": "eq",
+                "value": "11"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ],
+            "unknown": true
+          }
+        }
+      ],
+      "title": "Closed shape, parent and selection limits"
+    },
+    "ND013": {
+      "probes": [
+        {
+          "content_type": "text/plain",
+          "fingerprint": "stale",
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          },
+          "raw": "{\"format\":1,\"format\":2}"
+        },
+        {
+          "limit_token": "1e0",
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        },
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          },
+          "version_token": "1.0"
+        }
+      ],
+      "title": "Media type, malformed envelope and lexical tokens refuse"
+    },
+    "ND014": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "offset": 99,
+            "order_by": [
+              {
+                "direction": "asc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Empty pages retain typed complete child headers"
+    },
+    "ND015": {
+      "probes": [
+        {
+          "query": {
+            "filters": [
+              {
+                "field": "name",
+                "op": "ne",
+                "value": "No match"
+              },
+              {
+                "field": "id",
+                "op": "lte",
+                "value": "2"
+              }
+            ],
+            "order_by": [
+              {
+                "direction": "desc",
+                "field": "id"
+              }
+            ],
+            "select": [
+              "id",
+              "name",
+              [
+                "children.id",
+                "children.name",
+                "children.price"
+              ]
+            ]
+          }
+        }
+      ],
+      "title": "Root filters and explicit descending parent order"
+    }
   },
   "dataset": {
-    "parents": [
-      [
-        1,
-        7,
-        "Parent one",
-        1,
-        "root-secret"
-      ],
-      [
-        2,
-        7,
-        "Empty parent",
-        1,
-        "root-secret"
-      ],
-      [
-        3,
-        8,
-        "Foreign parent",
-        1,
-        "foreign-secret"
-      ],
-      [
-        4,
-        7,
-        "Withheld parent",
-        0,
-        "root-secret"
-      ],
-      [
-        5,
-        7,
-        "Twenty children",
-        1,
-        "root-secret"
-      ],
-      [
-        6,
-        7,
-        "Overflow parent",
-        1,
-        "root-secret"
-      ]
-    ],
     "children": [
       [
         12,
@@ -576,872 +1272,164 @@
         1,
         "child-secret"
       ]
+    ],
+    "parents": [
+      [
+        1,
+        7,
+        "Parent one",
+        1,
+        "root-secret"
+      ],
+      [
+        2,
+        7,
+        "Empty parent",
+        1,
+        "root-secret"
+      ],
+      [
+        3,
+        8,
+        "Foreign parent",
+        1,
+        "foreign-secret"
+      ],
+      [
+        4,
+        7,
+        "Withheld parent",
+        0,
+        "root-secret"
+      ],
+      [
+        5,
+        7,
+        "Twenty children",
+        1,
+        "root-secret"
+      ],
+      [
+        6,
+        7,
+        "Overflow parent",
+        1,
+        "root-secret"
+      ]
     ]
+  },
+  "domain": {
+    "domain_version": "1",
+    "label": "Nested parents",
+    "name": "nested_parents",
+    "required_filters": [
+      [
+        "eq",
+        "visible",
+        1
+      ]
+    ],
+    "schema_version": 3,
+    "schemas": {
+      "children": {
+        "columns": {
+          "id": {
+            "nullable": false,
+            "type": "integer"
+          },
+          "name": {
+            "nullable": false,
+            "type": "string"
+          },
+          "parent_id": {
+            "hidden": true,
+            "nullable": false,
+            "type": "integer"
+          },
+          "price": {
+            "nullable": false,
+            "type": "decimal"
+          },
+          "secret": {
+            "hidden": true,
+            "nullable": false,
+            "type": "string"
+          },
+          "tenant_id": {
+            "hidden": true,
+            "nullable": false,
+            "type": "integer"
+          },
+          "visible": {
+            "hidden": true,
+            "nullable": false,
+            "type": "integer"
+          }
+        },
+        "primary_key": "id",
+        "rows": {
+          "tenant": "tenant_id"
+        },
+        "source_table": "selecto_cert_nd_children"
+      }
+    },
+    "source": {
+      "associations": {
+        "children": {
+          "cardinality": "many",
+          "join": "left",
+          "on": {
+            "id": "parent_id"
+          },
+          "to": "children",
+          "where": [
+            [
+              "eq",
+              "visible",
+              1
+            ]
+          ]
+        }
+      },
+      "columns": {
+        "id": {
+          "nullable": false,
+          "type": "integer"
+        },
+        "name": {
+          "nullable": false,
+          "type": "string"
+        },
+        "secret": {
+          "hidden": true,
+          "nullable": false,
+          "type": "string"
+        },
+        "tenant_id": {
+          "hidden": true,
+          "nullable": false,
+          "type": "integer"
+        },
+        "visible": {
+          "hidden": true,
+          "nullable": false,
+          "type": "integer"
+        }
+      },
+      "primary_key": "id",
+      "rows": {
+        "tenant": "tenant_id"
+      },
+      "source_table": "selecto_cert_nd_parents"
+    }
   },
   "host": {
     "base_path": "/api/nd",
+    "collection": "children",
     "id": "nested",
-    "publication": "nested-fixture:1",
-    "collection": "children"
+    "publication": "nested-fixture:1"
   },
   "trusted_scope": {
     "tenant": 7
-  },
-  "cases": {
-    "ND001": {
-      "title": "Bound discovery and stable complete collection catalogue",
-      "probes": []
-    },
-    "ND002": {
-      "title": "Array rows preserve parent and child order, decimals and empty children",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        }
-      ]
-    },
-    "ND003": {
-      "title": "Object rows use full paths at both levels",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "row_format": "objects"
-          }
-        }
-      ]
-    },
-    "ND004": {
-      "title": "Parent paging uses lookahead and no child flattening",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "limit": 1
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "limit": 1,
-            "offset": 1
-          }
-        }
-      ]
-    },
-    "ND005": {
-      "title": "Twenty children are complete; twenty-one refuses",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "eq",
-                "value": "5"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "eq",
-                "value": "6"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        }
-      ]
-    },
-    "ND006": {
-      "title": "Withheld child fields precede shape and limits",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              [
-                "children.secret"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "limit": 0
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              [
-                "children.tenant_id"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "children.secret",
-                "direction": "asc"
-              }
-            ]
-          }
-        }
-      ]
-    },
-    "ND007": {
-      "title": "Child tenant collisions and fixed child filters remain confined",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "eq",
-                "value": "1"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        }
-      ]
-    },
-    "ND008": {
-      "title": "Root required filters and caller filters intersect",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "eq",
-                "value": "4"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        }
-      ]
-    },
-    "ND009": {
-      "title": "Missing trusted tenant scope precedes hidden fields",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              [
-                "children.secret"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "limit": 0
-          },
-          "unscoped": true
-        }
-      ]
-    },
-    "ND010": {
-      "title": "Fingerprint before context before fields",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          },
-          "fingerprint": "stale",
-          "context_revision": "old"
-        },
-        {
-          "query": {
-            "select": [
-              "secret",
-              [
-                "children.id"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          },
-          "context_revision": "old"
-        }
-      ]
-    },
-    "ND011": {
-      "title": "Unsupported members refuse before fields",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "secret",
-              [
-                "children.id"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "where": {
-              "and": []
-            }
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "child_order_by": []
-          }
-        }
-      ]
-    },
-    "ND012": {
-      "title": "Closed shape, parent and selection limits",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "limit": 26
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "offset": 100001
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id"
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        },
-        {
-          "query": {
-            "select": [
-              [
-                "children.id"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              [
-                "children.id"
-              ],
-              [
-                "children.name"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              [
-                "children.id",
-                "children.id"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "children.id",
-                "op": "eq",
-                "value": "11"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          }
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "unknown": true
-          }
-        }
-      ]
-    },
-    "ND013": {
-      "title": "Media type, malformed envelope and lexical tokens refuse",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          },
-          "content_type": "text/plain",
-          "fingerprint": "stale"
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          },
-          "raw": "{\"format\":1,\"format\":2}"
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          },
-          "limit_token": "1e0"
-        },
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ]
-          },
-          "version_token": "1.0"
-        }
-      ]
-    },
-    "ND014": {
-      "title": "Empty pages retain typed complete child headers",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "asc"
-              }
-            ],
-            "offset": 99
-          }
-        }
-      ]
-    },
-    "ND015": {
-      "title": "Root filters and explicit descending parent order",
-      "probes": [
-        {
-          "query": {
-            "select": [
-              "id",
-              "name",
-              [
-                "children.id",
-                "children.name",
-                "children.price"
-              ]
-            ],
-            "filters": [
-              {
-                "field": "name",
-                "op": "ne",
-                "value": "No match"
-              },
-              {
-                "field": "id",
-                "op": "lte",
-                "value": "2"
-              }
-            ],
-            "order_by": [
-              {
-                "field": "id",
-                "direction": "desc"
-              }
-            ]
-          }
-        }
-      ]
-    }
   }
 }

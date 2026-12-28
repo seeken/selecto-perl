@@ -22,24 +22,23 @@ my $E = 'Selecto::Expression';
 
 sub relation {
     my ( $table, %columns ) = @_;
-    return { source_table => $table, primary_key => 'id', fields => [ sort keys %columns ], associations => {},
-        columns => { map { ( $_ => { type => $columns{$_} } ) } keys %columns } };
+    return {
+        source_table => $table,
+        rows => 'shared',
+        primary_key => 'id',
+        field_order => [ sort keys %columns ],
+        columns => {
+            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
+        },
+    };
 }
 
 sub boards {
     my %operations = ( operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) } );
     return Selecto::Domain->parse( {
-        schema_version => 1, name => 'boards', schemas => {}, joins => {},
+        schema_version => 3,
+        name => 'boards',
         source => relation( 'gb_boards', id => 'integer', title => 'string' ),
-        writes => { %operations, fields => { title => { updatable => $T } },
-            relationships => { cards => {
-                writable => $T, ownership => 'owned', cardinality => 'many', table => 'gb_cards', child_key => 'board_id',
-                parent_key => 'id', identity_fields => ['id'], allowed_ops => [qw(insert update delete)],
-                min_items => 1, max_items => 3,
-                domain => { schema_version => 1, name => 'cards', schemas => {}, joins => {},
-                    source => relation( 'gb_cards', id => 'integer', board_id => 'integer', label => 'string' ),
-                    writes => { %operations,
-                        fields => { map { ( $_ => { insertable => $T, updatable => $T } ) } qw(id board_id label) } } } } } },
     } );
 }
 

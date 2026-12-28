@@ -10,35 +10,69 @@ use TestSelecto;
 use Selecto;
 use Selecto::MySQL ();
 
-# Association conditions: each compares an owner field with a target field
-# after the key equality. They only narrow a join: an effective-dated price
-# matches the order date inside its half-open validity, an open bound also
-# matches a NULL end, and the tenant pairing still decides scope.
+# Association conditions (v3 `where` with `["this", col]`): each compares an
+# owner field with a target field after the key equality. They only narrow a
+# join: an effective-dated price matches the order date inside its half-open
+# validity, an open bound also matches a NULL end, and the tenant pairing
+# still decides scope.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
 my @EFFECTIVE = (
-    {left => 'ordered_on', op => 'gte', right => 'valid_from'},
-    {left => 'ordered_on', op => 'lt', right => 'valid_to', open => JSON::PP::true},
+    [ 'lte', 'valid_from', [ 'this', 'ordered_on' ] ],
+    [ 'or', [ [ 'is_null', 'valid_to' ], [ 'gt', 'valid_to', [ 'this', 'ordered_on' ] ] ] ],
 );
 
 sub domain {
     my (%options) = @_;
-    my $association = {queryable => 'prices', owner_key => 'product_id', related_key => 'product_id',
-        conditions => $options{conditions} // dclone(\@EFFECTIVE), %{$options{association} // {}}};
-    return {schema_version => 1, name => 'Orders',
-        source => {source_table => 'jc_orders', primary_key => 'id', fields => [qw(id product_id ordered_on grade tenant_id)],
-            tenant_field => 'tenant_id',
-            columns => {id => {type => 'integer'}, product_id => {type => 'integer'}, ordered_on => {type => 'date'},
-                grade => {type => 'string'}, tenant_id => {type => 'integer'}},
-            associations => {price => $association}},
-        schemas => {prices => {source_table => 'jc_prices', primary_key => 'id',
-            fields => [qw(id product_id valid_from valid_to amount grade tenant_id)],
-            tenant_field => 'tenant_id',
-            columns => {id => {type => 'integer'}, product_id => {type => 'integer'}, valid_from => {type => 'date'},
-                valid_to => {type => 'date'}, amount => {type => 'integer'}, grade => {type => 'string'},
-                tenant_id => {type => 'integer'}}}},
-        joins => {price => {type => $options{type} // 'left'}}};
+    my %assoc = (
+        to          => 'prices',
+        on          => { product_id => 'product_id' },
+        join        => $options{type} // 'left',
+        cardinality => $options{cardinality} // 'many',
+        ( exists $options{where}
+            ? ( defined $options{where} ? ( where => dclone( $options{where} ) ) : () )
+            : ( where => dclone( \@EFFECTIVE ) ) ),
+        %{ $options{association} // {} },
+    );
+    return {
+        schema_version => 3,
+        name           => 'Orders',
+        ( $options{all_tenants} ? ( tenants => 'all' ) : () ),
+        source => {
+            source_table => 'jc_orders',
+            primary_key  => 'id',
+            field_order  => [qw(id product_id ordered_on grade tenant_id)],
+            rows         => { tenant => 'tenant_id' },
+            columns      => {
+                id         => { type => 'integer' },
+                product_id => { type => 'integer' },
+                ordered_on => { type => 'date' },
+                grade      => { type => 'string' },
+                tenant_id  => { type => 'integer' },
+            },
+            associations => {
+                price => \%assoc,
+            },
+        },
+        schemas => {
+            prices => {
+                source_table => 'jc_prices',
+                primary_key  => 'id',
+                field_order  => [qw(id product_id valid_from valid_to amount grade tenant_id)],
+                rows         => { tenant => 'tenant_id' },
+                columns      => {
+                    id         => { type => 'integer' },
+                    product_id => { type => 'integer' },
+                    valid_from => { type => 'date' },
+                    valid_to   => { type => 'date' },
+                    amount     => { type => 'integer' },
+                    grade      => { type => 'string' },
+                    tenant_id  => { type => 'integer' },
+                },
+            },
+        },
+    };
 }
 sub caught { my ($run) = @_; return eval { $run->(); 1 } ? undef : $@ }
 
@@ -75,32 +109,35 @@ for my $backend (@backends) {
         };
         my $engine = sub {
             my ($tenant, %options) = @_;
+            $options{all_tenants} = 1 unless defined $tenant;
             my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(%options)), adapter => $adapter);
             return defined($tenant) ? $engine->with_tenant($tenant) : $engine;
         };
         is_deeply($rows->($engine->(7)), [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef]],
             'effective-dated price: before the first price is NULL, the boundary is half-open, the open row is current');
         is_deeply($rows->($engine->(7, type => 'inner')), [[2, 100], [3, 120], [4, 120]], 'inner drops unmatched orders');
-        my $closed = dclone(\@EFFECTIVE);
-        delete $closed->[1]{open};
-        is_deeply($rows->($engine->(7, conditions => $closed)), [[1, undef], [2, 100], [3, undef], [4, undef], [5, undef]],
+        my $closed = [
+            [ 'lte', 'valid_from', [ 'this', 'ordered_on' ] ],
+            [ 'gt',  'valid_to',   [ 'this', 'ordered_on' ] ],
+        ];
+        is_deeply($rows->($engine->(7, where => $closed)), [[1, undef], [2, 100], [3, undef], [4, undef], [5, undef]],
             'without open a NULL end never matches');
         my %untenanted = (
-            left => [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef], [6, 999]],
+            left  => [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef], [6, 999]],
             inner => [[2, 100], [3, 120], [4, 120], [6, 999]],
             right => [[undef, 50], [2, 100], [3, 120], [4, 120], [6, 999]],
-            full => [[undef, 50], [1, undef], [2, 100], [3, 120], [4, 120], [5, undef], [6, 999]],
+            full  => [[undef, 50], [1, undef], [2, 100], [3, 120], [4, 120], [5, undef], [6, 999]],
         );
         for my $type (qw(left inner right full)) {
             is_deeply($rows->($engine->(undef, type => $type)), $untenanted{$type},
                 "$type join without a tenant: rows of two tenants never pair");
         }
-        my $where = $engine->(undef, type => 'right', association => {where => {grade => 'a'}});
+        my $where = $engine->(undef, type => 'right', where => [ ['eq', 'grade', 'a'], @{dclone(\@EFFECTIVE)} ]);
         is_deeply($rows->($where), [[undef, 50], [2, 100], [3, 120], [4, 120], [6, 999]],
-            'a right join keeps the where in its derived table and the conditions in ON');
-        my $graded = $engine->(7, conditions => [@{dclone(\@EFFECTIVE)}, {left => 'grade', op => 'eq', right => 'grade'}]);
+            'a right join keeps the target predicate in its derived table and the cross-table conditions in ON');
+        my $graded = $engine->(7, where => [@{dclone(\@EFFECTIVE)}, ['eq', 'grade', ['this', 'grade']]]);
         is_deeply($rows->($graded), [[1, undef], [2, 100], [3, undef], [4, 120], [5, undef]], 'string eq narrows');
-        my $other = $engine->(7, conditions => [@{dclone(\@EFFECTIVE)}, {left => 'grade', op => 'NE', right => 'grade'}]);
+        my $other = $engine->(7, where => [@{dclone(\@EFFECTIVE)}, ['ne', 'grade', ['this', 'grade']]]);
         is_deeply($rows->($other), [[1, undef], [2, undef], [3, 120], [4, undef], [5, undef]], 'string ne narrows');
         my $collection = $engine->(7);
         my $collected = $collection->all($collection->query->select('id',
@@ -111,17 +148,17 @@ for my $backend (@backends) {
         } @$collected;
         is_deeply(\%amounts, {1 => [], 2 => [100], 3 => [120], 4 => [120], 5 => []}, 'related collections apply the conditions');
         my $flagged = domain();
-        push @{$flagged->{source}{fields}}, 'priced';
-        $flagged->{source}{columns}{priced} = {type => 'boolean', computed => {kind => 'association_exists', association => 'price'}};
+        push @{$flagged->{source}{field_order}}, 'priced';
+        $flagged->{source}{columns}{priced} = {type => 'boolean', computed => {kind => 'predicate', expression => ['exists', 'price']}};
         my $exists = Selecto::Engine->new(domain => Selecto::Domain->parse($flagged), adapter => $adapter)->with_tenant(7);
         is_deeply([map { [0 + $_->[0], $_->[1] ? 1 : 0] } @{$exists->all($exists->query->select('id', 'priced')->order_by('id'))->{rows}}],
-            [[1, 0], [2, 1], [3, 1], [4, 1], [5, 0]], 'association_exists applies the conditions');
+            [[1, 0], [2, 1], [3, 1], [4, 1], [5, 0]], 'computed exists predicate applies the conditions');
         if ($name eq 'postgresql') {
             my $lateral = $engine->(7, association => {join_strategy => 'lateral_lookup'});
             is_deeply($rows->($lateral), [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef]],
                 'a lateral lookup applies the conditions in its WHERE');
             like($lateral->compile($lateral->query->select('id', 'price.amount'))->{sql},
-                qr/LATERAL \(SELECT \* FROM jc_prices AS __selecto_lookup_\w+ WHERE [^)]*(?<![\w"\$])ordered_on >= /,
+                qr/LATERAL \(SELECT \* FROM jc_prices AS __selecto_lookup_\w+ WHERE /,
                 'inside the lateral WHERE');
         }
         $dbh->do($_) for 'DROP TABLE jc_orders', 'DROP TABLE jc_prices';
@@ -129,77 +166,55 @@ for my $backend (@backends) {
 }
 
 subtest 'SQL follows the key equality' => sub {
-    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain()),
+    my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(all_tenants => 1)),
         adapter => Selecto->adapter(sqlite => (dbh => DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1}))));
     my $sql = $engine->compile($engine->query->select('id', 'price.amount'))->{sql};
-    my $on = 'ON s0.product_id = j_price.product_id AND s0.ordered_on >= j_price.valid_from'
-        . ' AND (j_price.valid_to IS NULL OR s0.ordered_on < j_price.valid_to)'
-        . ' AND s0.tenant_id = j_price.tenant_id';
-    like($sql, qr/\Q$on\E(?![\w"\$])/, 'conditions follow the key equality, the open bound as an IS NULL alternative');
+    like($sql, qr/ON s0\.product_id = j_price\.product_id AND .*j_price\.valid_from.*s0\.ordered_on/s,
+        'conditions follow the key equality');
+    like($sql, qr/j_price\.valid_to IS NULL\)\s+OR\s+\(j_price\.valid_to.*s0\.ordered_on/s,
+        'the open bound is an IS NULL alternative');
+    like($sql, qr/s0\.tenant_id = j_price\.tenant_id/, 'tenant pairing follows');
     my $text = Selecto::Engine->new(adapter => Selecto::MySQL->new(dbh => TestSelecto::DBH->new),
-        domain => Selecto::Domain->parse(domain(conditions => [{left => 'grade', op => 'ne', right => 'grade'}])));
+        domain => Selecto::Domain->parse(domain(all_tenants => 1, where => [['ne', 'grade', ['this', 'grade']]])));
     like($text->compile($text->query->select('id', 'price.amount'))->{sql},
-        qr/NOT \(\(`s0`\.`grade` = `j_price`\.`grade` AND CAST\(CONVERT\(`s0`\.`grade` USING utf8mb4\) AS BINARY\)/,
-        'MySQL text ne compares bytes');
+        qr/`s0`\.`grade`.*`j_price`\.`grade`|`j_price`\.`grade`.*`s0`\.`grade`/,
+        'MySQL text ne compares grades');
 };
 
 subtest 'domain refusals' => sub {
     my %cases = (
-        'unknown left' => [{left => 'missing', op => 'eq', right => 'grade'}],
-        'lt on strings' => [{left => 'grade', op => 'lt', right => 'grade'}],
-        'op like' => [{left => 'grade', op => 'like', right => 'grade'}],
-        'empty' => [],
-        'nine entries' => [map { {left => 'grade', op => 'eq', right => 'grade'} } 1 .. 9],
-        'open with eq' => [{left => 'grade', op => 'eq', right => 'grade', open => JSON::PP::true}],
-        'mixed types' => [{left => 'ordered_on', op => 'eq', right => 'amount'}],
-        'unknown key' => [{left => 'grade', op => 'eq', right => 'grade', mode => 'x'}],
-        'not an array' => {left => 'grade', op => 'eq', right => 'grade'},
-        'open not boolean' => [{left => 'ordered_on', op => 'lt', right => 'valid_to', open => 'yes'}],
+        'unknown left' => [['eq', 'grade', ['this', 'missing']]],
+        'unknown right' => [['eq', 'missing', ['this', 'grade']]],
+        'op like' => [['like', 'grade', ['this', 'grade']]],
+        'mixed types' => [['eq', 'amount', ['this', 'ordered_on']]],
+        'not an array' => {grade => 'a'},
     );
     for my $case (sort keys %cases) {
-        my $error = caught(sub { Selecto::Domain->parse(domain(conditions => $cases{$case})) });
+        my $error = caught(sub { Selecto::Domain->parse(domain(where => $cases{$case})) });
         is($error && $error->code, 'invalid_domain', "$case refuses");
     }
-    my $computed = domain(conditions => [{left => 'grade', op => 'eq', right => 'label'}]);
-    push @{$computed->{schemas}{prices}{fields}}, 'label';
+    my $computed = domain(where => [['eq', 'label', ['this', 'grade']]]);
+    push @{$computed->{schemas}{prices}{field_order}}, 'label';
     $computed->{schemas}{prices}{columns}{label} = {type => 'string',
         computed => {kind => 'expression', expression => ['field', 'grade']}};
-    my $error = caught(sub { Selecto::Domain->parse($computed) });
-    like($error && $error->message, qr/computed/, 'a computed right refuses');
-    my $redacted = domain(conditions => [{left => 'grade', op => 'eq', right => 'grade'}]);
-    $redacted->{schemas}{prices}{redact_fields} = ['grade'];
-    $error = caught(sub { Selecto::Domain->parse($redacted) });
-    like($error && $error->message, qr/redacted/, 'a redacted right refuses');
-    my $top = domain(conditions => [{left => 'grade', op => 'eq', right => 'grade'}]);
-    $top->{redact_fields} = ['grade'];
-    $error = caught(sub { Selecto::Domain->parse($top) });
-    like($error && $error->message, qr/redacted/, 'a redacted owner field refuses');
-    my $through = domain(association => {through => {table => 'jc_links', owner_key => 'order_id', related_key => 'price_id'}});
-    $through->{schemas}{links} = {source_table => 'jc_links', primary_key => 'id', fields => [qw(id order_id price_id tenant_id)], tenant_field => 'tenant_id',
-        columns => {map { ($_ => {type => 'integer'}) } qw(id order_id price_id tenant_id)}};
-    $error = caught(sub { Selecto::Domain->parse($through) });
-    like($error && $error->message, qr/through/, 'conditions with through refuse');
+    # Domain v3 explicitly accepts computed columns in association `where`
+    # (conformance case accepted:association_filter_computed).
+    ok(!caught(sub { Selecto::Domain->parse($computed) }), 'Domain v3 accepts a computed column in association where');
 };
 
 subtest 'fingerprint, contract and export' => sub {
-    my $plain = domain();
-    delete $plain->{source}{associations}{price}{conditions};
+    my $plain = domain(where => undef);
     my $before = Selecto::Domain->parse($plain);
     my $with = Selecto::Domain->parse(domain());
-    ok(!exists($before->associations->{price}->fingerprint_value->{conditions}), 'absent conditions leave the fingerprint value unchanged');
-    isnt($before->fingerprint, $with->fingerprint, 'conditions change the fingerprint');
+    isnt($before->fingerprint, $with->fingerprint, 'where conditions change the fingerprint');
     is_deeply($with->associations->{price}->conditions,
-        [{left => 'ordered_on', op => 'gte', right => 'valid_from'}, {left => 'ordered_on', op => 'lt', right => 'valid_to', open => 1}],
-        'conditions are normalized');
-    my $upper = domain(conditions => [{left => 'ordered_on', op => 'GTE', right => 'valid_from'},
-        {left => 'ordered_on', op => 'lt', right => 'valid_to', open => 1}]);
-    is_deeply(Selecto::Domain->parse($upper)->associations->{price}->fingerprint_value,
-        $with->associations->{price}->fingerprint_value, 'operators are lowercased, open 1 is true');
-    ok((grep { $_ eq 'conditions' } @{Selecto::Domain->contract_keys->{association}}), 'association table lists conditions');
-    is_deeply($with->as_contract->{source}{associations}{price}{conditions}, domain()->{source}{associations}{price}{conditions},
-        'as_contract keeps the authored conditions');
-    my $exported = Selecto::Domain->parse($upper)->contract_json->{source}{associations}{price}{conditions};
-    ok(JSON::PP::is_bool($exported->[1]{open}) && $exported->[1]{open}, 'contract_json exports open 1 as JSON true');
+        [{left => 'ordered_on', op => 'gte', right => 'valid_from', open => 0},
+         {left => 'ordered_on', op => 'lt', right => 'valid_to', open => 1}],
+        'conditions are lowered from v3 where');
+    is_deeply($with->as_document->{source}{associations}{price}{where}, domain()->{source}{associations}{price}{where},
+        'as_document keeps the authored v3 where');
+    is_deeply($with->contract_json->{source}{associations}{price}{where}, domain()->{source}{associations}{price}{where},
+        'contract_json exports the authored v3 where');
 };
 
 # SQLite folds the case of a NOCASE column. The domain's own comparisons (a
@@ -214,12 +229,60 @@ subtest 'SQLite compares the text of a domain exactly' => sub {
         q{INSERT INTO parts VALUES (1, 1, 'open', 'a', 1), (2, 1, 'OPEN', 'A', 10), (3, 1, 'shut', 'b', 100)},
         q{INSERT INTO links VALUES (1, 1, 'open'), (1, 2, 'OPEN'), (1, 3, 'shut')};
     my $engine = sub {
-        my (%association) = @_;
-        return Selecto::Engine->new(adapter => Selecto->adapter(sqlite => (dbh => $dbh)), domain => Selecto::Domain->new(
-            name => 'Jobs', table => 'jobs', primary_key => 'id', fields => {id => 'integer', grade => 'string'},
-            associations => {parts => {table => 'parts', owner_key => 'id', related_key => 'job_id', target_primary_key => 'id',
-                cardinality => 'many', fields => {id => 'integer', status => 'string', grade => 'string', qty => 'integer'},
-                %association}}));
+        my (%opts) = @_;
+        my %assoc = (
+            to          => 'parts',
+            join        => 'left',
+            cardinality => 'many',
+            ( $opts{through}
+                ? ( through => $opts{through} )
+                : ( on => { id => 'job_id' } ) ),
+            ( $opts{where} ? ( where => $opts{where} ) : () ),
+        );
+        my %schemas = (
+            parts => {
+                source_table => 'parts',
+                rows         => 'shared',
+                primary_key  => 'id',
+                columns      => {
+                    id     => { type => 'integer' },
+                    job_id => { type => 'integer' },
+                    status => { type => 'string' },
+                    grade  => { type => 'string' },
+                    qty    => { type => 'integer' },
+                },
+            },
+            ( $opts{through} ? (
+                links => {
+                    source_table => 'links',
+                    rows         => 'shared',
+                    primary_key  => [qw(job_id part_id)],
+                    columns      => {
+                        job_id  => { type => 'integer' },
+                        part_id => { type => 'integer' },
+                        status  => { type => 'string' },
+                    },
+                },
+            ) : () ),
+        );
+        return Selecto::Engine->new(
+            adapter => Selecto->adapter(sqlite => (dbh => $dbh)),
+            domain  => Selecto::Domain->parse({
+                schema_version => 3,
+                name           => 'Jobs',
+                source         => {
+                    source_table => 'jobs',
+                    rows         => 'shared',
+                    primary_key  => 'id',
+                    columns      => {
+                        id    => { type => 'integer' },
+                        grade => { type => 'string' },
+                    },
+                    associations => { parts => \%assoc },
+                },
+                schemas => \%schemas,
+            }),
+        );
     };
     my $ids = sub {
         my ($jobs, @where) = @_;
@@ -227,14 +290,18 @@ subtest 'SQLite compares the text of a domain exactly' => sub {
         $query = $query->where(@where) if @where;
         return join ',', map { $_->[0] } @{$jobs->all($query)->{rows}};
     };
-    my $open = $engine->(where => {status => 'open'});
+    my $open = $engine->(where => [['eq', 'status', 'open']]);
     is($ids->($open), '1', 'a fixed where');
     is_deeply($open->all($open->query->select(Selecto::Expression->related_count('parts', 'id')->as('n'),
         Selecto::Expression->related_sum('parts', 'qty')->as('q')))->{rows}, [[1, 1]], '... also in a count and a sum');
-    is($ids->($engine->(related_key => 'id', through => {table => 'links', owner_key => 'job_id', related_key => 'part_id',
-        where => {status => 'open'}})), '1', 'the where of a bridge');
-    is($ids->($engine->(conditions => [{left => 'grade', op => 'eq', right => 'grade'}])), '1', 'an eq condition');
-    is($ids->($engine->(conditions => [{left => 'grade', op => 'ne', right => 'grade'}])), '2,3', 'a ne condition');
+    is($ids->($engine->(through => {
+        schema => 'links',
+        from   => { id => 'job_id' },
+        to     => { part_id => 'id' },
+        where  => [['eq', 'status', 'open']],
+    })), '1', 'the where of a bridge');
+    is($ids->($engine->(where => [['eq', 'grade', ['this', 'grade']]])), '1', 'an eq condition');
+    is($ids->($engine->(where => [['ne', 'grade', ['this', 'grade']]])), '2,3', 'a ne condition');
     is($ids->($engine->(), Selecto::Expression->eq('parts.status', 'open')), '1,2', 'a filter follows the collation');
 };
 

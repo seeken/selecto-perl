@@ -29,33 +29,75 @@ $dbh->do($_) for 'CREATE TABLE orders (id INTEGER PRIMARY KEY, tenant_id INTEGER
   'INSERT INTO lines VALUES (1, 7, 1, 5), (2, 8, 2, 6)';
 
 my $document = {
-    schema_version => 1, domain_version => '1.0.0', domain_fingerprint => 'sha256:column-limits', name => 'orders',
+    schema_version => 3,
+    domain_version => '1.0.0',
+    name => 'orders',
     source => {
-        source_table => 'orders', primary_key => 'id', tenant_field => 'tenant_id',
-        fields  => [qw(id tenant_id customer_id name amount paid placed)],
+        source_table => 'orders',
+        primary_key => 'id',
+        rows => { tenant => 'tenant_id' },
+        field_order => [qw(id tenant_id customer_id name amount paid placed)],
         columns => {
             ( map { ( $_ => { type => 'integer', nullable => $F } ) } qw(id tenant_id customer_id amount) ),
-            name => { type => 'string' }, paid => { type => 'boolean' }, placed => { type => 'date' },
+            name => {
+                type => 'string',
+                write => ['update'],
+            },
+            paid => {
+                type => 'boolean',
+            },
+            placed => {
+                type => 'date',
+            },
         },
         associations => {
-            customer => { queryable => 'customers', owner_key => 'customer_id', related_key => 'id', cardinality => 'one' },
-            lines    => { queryable => 'lines', owner_key => 'id', related_key => 'order_id', cardinality => 'many' },
+            customer => {
+                to => 'customers',
+                on => { customer_id => 'id' },
+                join => 'left',
+                cardinality => 'one',
+            },
+            lines => {
+                to => 'lines',
+                on => { id => 'order_id' },
+                join => 'left',
+                cardinality => 'many',
+            },
         },
     },
     schemas => {
-        customers => { source_table => 'customers', primary_key => 'id', tenant_field => 'tenant_id', fields => [qw(id tenant_id name)],
-            columns => { id => { type => 'integer' }, tenant_id => { type => 'integer' }, name => { type => 'string' } }, associations => {} },
-        lines => { source_table => 'lines', primary_key => 'id', tenant_field => 'tenant_id', fields => [qw(id tenant_id order_id qty)],
-            columns => { map { ( $_ => { type => 'integer', nullable => $F } ) } qw(id tenant_id order_id qty) }, associations => {} },
+        customers => {
+            source_table => 'customers',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id tenant_id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                tenant_id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                },
+            },
+        },
+        lines => {
+            source_table => 'lines',
+            primary_key => 'id',
+            rows => { tenant => 'tenant_id' },
+            field_order => [qw(id tenant_id order_id qty)],
+            columns => {
+                map { ( $_ => { type => 'integer', nullable => $F } ) } qw(id tenant_id order_id qty),
+            },
+        },
     },
-    joins => { customer => { type => 'left' }, lines => { type => 'left' } },
     query_library => {
-        projections => { sums => { fields => [qw(id amount)] } },
         segments    => { big => { filters => [ [ 'gt', 'amount', 10 ] ] } },
     },
     writes => {
-        operations => { update => { enabled => $T } }, fields => { name => { updatable => $T } },
-        scope => { tenant => { field => 'tenant_id', required => $T } },
+        update => {},
     },
 };
 
@@ -130,7 +172,6 @@ sub spa_sum    { return { view => 'aggregate', state => { groupBy => ['source.na
 # [the column, its setting, then [way, request, refused with]]
 my @refused_values = (
     [ query    => { select => [qw(id amount)] }, 'invalid_field' ],
-    [ query    => { projection => 'sums' }, 'invalid_field' ],
     [ query    => { select => ['amount'], group_by => ['amount'] }, 'invalid_field' ],
     [ query    => filter( amount => gt => 10 ), '' ],
     [ query    => sum('sum'), '' ],
@@ -140,7 +181,7 @@ my @refused_values = (
     [ explorer => sum('sum'), '' ],
     [ spa      => spa_detail(qw(id amount)), 'invalid_query' ],
     [ spa      => spa_filter( equals => 10 ), '' ],
-    [ host     => { select => [qw(id amount)] }, '' ],
+    [ host     => { select => [qw(id amount)] }, 'invalid_query' ],
 );
 my @no_aggregates = (
     ( map { ( [ query => sum($_), 'invalid_field' ], [ extended => sum($_), 'invalid_field' ], [ explorer => sum($_), 'invalid_field' ], [ spa => spa_sum($_), 'invalid_query' ] ) } qw(count sum min) ),
@@ -148,14 +189,14 @@ my @no_aggregates = (
     [ explorer => { select => [ { aggregate => 'count', alias => 'n' } ] }, '' ],
     [ query    => { select => [qw(id amount)] }, '' ],
     [ explorer => { select => [ { aggregate => 'bucket_count', field => 'amount', alias => 'n', buckets => { kind => 'numeric', ranges => [ { min => 1, max => 20, label => 'low' } ] } } ] }, 'invalid_field' ],
-    [ host     => sum('sum'), '' ],
+    [ host     => sum('sum'), 'invalid_query' ],
 );
 my @some_aggregates = (
     [ query    => sum('sum'), '' ], [ query => sum('min'), 'invalid_field' ], [ query => sum( 'min', 'id' ), '' ],
     [ explorer => sum('sum'), '' ], [ explorer => sum('min'), 'invalid_field' ],
     [ spa      => spa_sum('sum'), '' ], [ spa => spa_sum('min'), 'invalid_query' ],
     [ explorer => { select => [ { aggregate => 'bucket_count', field => 'amount', alias => 'n', buckets => { kind => 'numeric', ranges => [ { min => 1, max => 20, label => 'low' } ] } } ] }, '' ],
-    [ host     => sum('min'), '' ],
+    [ host     => sum('min'), 'invalid_query' ],
 );
 my @some_comparators = (
     [ query    => filter( amount => eq => 10 ), '' ], [ query => filter( amount => 'is_null' ), '' ],
@@ -172,29 +213,28 @@ my @some_comparators = (
     [ explorer => filter( amount => ne => 10 ), '' ], [ explorer => filter( amount => gt => 10 ), 'invalid_query' ],
     [ explorer => { select => ['id'], segments => ['big'] }, '' ],
     [ spa      => spa_filter( equals => 10 ), '' ], [ spa => spa_filter( greater_than => 10 ), 'invalid_query' ],
-    [ host     => filter( amount => gt => 10 ), '' ],
+    [ host     => filter( amount => gt => 10 ), 'invalid_query' ],
 );
 my $day = sub { return ( [ query => filter( placed => on => '2026-03-01' ), $_[0] ], [ query => filter( placed => date_shortcut => 'this_month' ), $_[0] ] ) };
 for my $case (
-    ( map { [ amount => { $_ => $F }, @refused_values ] } 'detail_selectable', 'detail_selectable?', 'selectable', 'selectable?' ),
-    ( map { [ amount => { $_ => $F }, @no_aggregates ] } 'aggregatable', 'aggregatable?' ),
-    [ amount => { aggregate_functions => [] }, @no_aggregates ],
-    ( map { [ amount => { $_ => [qw(sum count)] }, @some_aggregates ] } qw(aggregate_functions aggregates) ),
-    ( map { [ amount => { $_ => [qw(eq neq is_null)] }, @some_comparators ] } qw(comparators operators) ),
-    [ 'customers.name' => { detail_selectable => $F },
+    [ amount => { selectable => $F }, @refused_values ],
+    [ amount => { aggregatable => $F }, @no_aggregates ],
+    [ amount => { aggregate_functions => [qw(sum count)] }, @some_aggregates ],
+    [ amount => { comparators => [qw(eq ne is_null)] }, @some_comparators ],
+    [ 'customers.name' => { selectable => $F },
         [ query => { select => [qw(id customer.name)] }, 'invalid_field' ], [ query => { select => [qw(id customer.id)] }, '' ], [ explorer => { select => [qw(id customer.name)] }, 'invalid_field' ] ],
     [ 'customers.name' => { aggregatable => $F }, [ query => sum( 'min', 'customer.name' ), 'invalid_field' ], [ explorer => sum( 'min', 'customer.name' ), 'invalid_field' ] ],
     [ 'customers.name' => { comparators => ['eq'] },
         [ query => filter( 'customer.name' => eq => 'Ann' ), '' ], [ query => filter( 'customer.name' => gt => 'A' ), 'invalid_field' ], [ explorer => filter( 'customer.name' => gt => 'A' ), 'invalid_query' ] ],
-    [ 'customers.name' => { comparators => ['contains'] },
+    [ 'customers.name' => { comparators => [qw(text_contains text_contains_ci)] },
         [ query => filter( 'customer.name' => text_contains => 'n' ), '' ], [ query => filter( 'customer.name' => text_contains_ci => 'n' ), '' ], [ query => filter( 'customer.name' => starts_with => 'A' ), 'invalid_field' ] ],
     [ 'lines.qty' => { comparators => ['eq'] },
         [ query => { select => ['id'], filters => [ [ 'exists', 'lines', [ 'gt', 'qty', 1 ] ] ] }, 'invalid_field' ], [ query => { select => ['id'], filters => [ [ 'exists', 'lines', [ 'eq', 'qty', 5 ] ] ] }, '' ] ],
-    [ 'lines.qty' => { detail_selectable => $F },
+    [ 'lines.qty' => { selectable => $F },
         [ query => { select => [ 'id', ['lines.qty'] ] }, 'invalid_field' ], [ explorer => { select => [ 'id', ['lines.qty'] ] }, 'invalid_field' ] ],
     [ placed => { comparators => ['gte'] }, $day->('invalid_field') ],
-    [ placed => { comparators => [qw(gte lt)] }, $day->('') ],
-    [ placed => { comparators => ['between'] }, $day->('') ],
+    [ placed => { comparators => ['on'] }, [ query => filter( placed => on => '2026-03-01' ), '' ], [ query => filter( placed => date_shortcut => 'this_month' ), 'invalid_field' ] ],
+    [ placed => { comparators => [qw(on date_shortcut)] }, $day->('') ],
   )
 {
     my ( $path, $setting, @steps ) = @$case;
@@ -209,7 +249,7 @@ for my $case (
 }
 
 subtest 'the catalogues show what is left' => sub {
-    my $limited = engine( amount => { detail_selectable => $F, aggregate_functions => ['sum'], comparators => [qw(eq in)] } );
+    my $limited = engine( amount => { selectable => $F, aggregate_functions => ['sum'], comparators => [qw(eq in)] } );
     my ($field) = grep { $_->{path} eq 'amount' } @{ Selecto::API::Explorer->new( id => 'orders', publication => 'one', clock => '2026-03-01T12:00:00Z' )->features($limited)->{fields} };
     ok !$field->{selectable}, 'the Explorer does not offer the values';
     is_deeply $field->{aggregates}, ['sum'], 'its aggregates';
@@ -218,6 +258,13 @@ subtest 'the catalogues show what is left' => sub {
     my ($root) = grep { $_->{path} eq 'amount' } @{ $nested->()->features( engine( amount => { comparators => ['eq'] } ) )->{root_fields} };
     is_deeply $root->{operators}, ['eq'], 'the nested detail offers the comparators';
     ok !grep( { $_->{path} eq 'amount' } @{ $nested->()->features($limited)->{root_fields} } ), 'and not a field without its values';
+};
+subtest 'projections naming a non-selectable field are refused at parse time' => sub {
+    my $copy = dclone($document);
+    $copy->{source}{columns}{amount}{selectable} = $F;
+    $copy->{query_library}{projections} = { sums => { fields => [qw(id amount)] } };
+    ok !eval { Selecto::Domain->parse( $copy, strict => 1 ); 1 }, 'projection naming non-selectable field refused';
+    is $@->details->{reason}, 'field_not_selectable', 'with field_not_selectable';
 };
 $dbh->disconnect;
 done_testing;

@@ -19,11 +19,28 @@ my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, A
 $dbh->do('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)');
 
 sub raw {
-    return {schema_version => 1, name => 'Items',
-        source => {source_table => 'items', primary_key => 'id', fields => [qw(id name)],
-            columns => {id => {type => 'integer'}, name => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {},
-        writes => {operations => {update => {enabled => 1}}, fields => {name => {updatable => 1}}}};
+    return {
+        schema_version => 3,
+        name => 'Items',
+        source => {
+            source_table => 'items',
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id name)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                name => {
+                    type => 'string',
+                    write => ['update'],
+                },
+            },
+        },
+        writes => {
+            update => {},
+        },
+    };
 }
 sub engine {
     my (%opts) = @_;

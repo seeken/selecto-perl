@@ -7,10 +7,9 @@ no overloading;
 use B                                    ();
 use JSON::PP                             ();
 use Scalar::Util                         qw(blessed reftype);
-use Selecto::Domain::QueryContract       ();
-use Selecto::Domain::SourceRelationships ();
-use Selecto::OperationBudget             ();
-use Selecto::Error                       ();
+use Selecto::Domain::QueryContract ();
+use Selecto::OperationBudget       ();
+use Selecto::Error                 ();
 
 my %OP    = map { $_ => 1 } qw(insert update delete upsert);
 my @FLAGS = qw(insertable updatable immutable write_once server_managed required);
@@ -198,8 +197,10 @@ sub _normalize {
 
 sub _new_state {
     my ($given) = @_;
-    my $raw     = _copy($given);
-    my $state   = {
+    $given = $given->_contract_view
+      if blessed($given) && $given->isa('Selecto::Domain');
+    my $raw = _copy($given);
+    my $state = {
         errors => [],
         output =>
           Selecto::OperationBudget->new( code => 'invalid_write_contract' ),
@@ -207,38 +208,45 @@ sub _new_state {
           Selecto::OperationBudget->new( code => 'invalid_write_contract' )
     };
 
-    # This boundary consumes the complete plain declaration. Callers passing
-    # normalize() output explicitly select its domain; unrelated authored keys
-    # never replace the supplied source or write policy.
-    $state->{domain} = _schema_2( $state, _normalize( $state, $raw ) );
+    $state->{domain} = _v3_compile( $state, $raw );
     return $state;
 }
 
-# A schema 2 declaration, and schema 2 domains nested in write relationships,
-# are read in their schema 1 form (Selecto::Domain::SchemaV2), so a schema 2
-# tenant counts as writes.scope.tenant here as it does in Selecto::Domain.
-sub _schema_2 {
+# Compile a Domain v3 document into its runtime contract form for write
+# contract inspection/compilation.
+sub _v3_compile {
     my ( $state, $domain ) = @_;
     return $domain unless ref($domain) eq 'HASH';
-    require Selecto::Domain::SchemaV2;
-    my $v2 = 'Selecto::Domain::SchemaV2';
-    if ( $v2->is_version_2( $domain->{schema_version} ) ) {
-        my $rules = $v2->validate($domain);
-        if (@$rules) {
-            _error( $state, $_->{code}, $_->{path} ) for @$rules;
+    my $already_compiled =
+         $domain->{_v3_internal_child}
+      || ( ref( $domain->{source} ) eq 'HASH'
+        && ref( $domain->{source}{fields} ) eq 'ARRAY'
+        && ref( $domain->{joins} ) eq 'HASH' );
+    return $domain if $already_compiled;
+    if (   defined( $domain->{schema_version} )
+        && !ref( $domain->{schema_version} )
+        && $domain->{schema_version} == 3 )
+    {
+        require Selecto::Domain::V3::Check;
+        require Selecto::Domain::V3::Compile;
+        my $v3_check_input = $domain;
+        if ( exists( $domain->{rules} ) && ref( $domain->{rules} ) eq 'HASH' && !keys %{ $domain->{rules} } ) {
+            $v3_check_input = {%$domain};
+            delete $v3_check_input->{rules};
+        }
+        my $errs = Selecto::Domain::V3::Check->check_raw($v3_check_input);
+        if (@$errs) {
+            require Selecto::Domain::Check;
+            for my $e (@$errs) {
+                _error( $state, $e->{code}, Selecto::Domain::Check::_pointer_to_path( $e->{pointer} // '' ) );
+            }
             return $domain;
         }
-        $domain = $v2->to_version_1($domain);
+        my $compiled = Selecto::Domain::V3::Compile->compile($v3_check_input)->{runtime_doc};
+        $compiled->{domain_fingerprint} = Selecto::Domain::V3::Decode->fingerprint($v3_check_input);
+        return $compiled;
     }
-    _error( $state, $_->{code}, $_->{path} )
-      for @{
-        $v2->load_nested_domains(
-            $domain, [],
-            relationship_paths => $state->{relationship_paths},
-            write_contract     => 1,
-        )
-      };
-    return $domain;
+    return _normalize( $state, $domain );
 }
 
 sub _operations {
@@ -874,8 +882,13 @@ sub _validate {
     my $schemas = _object( $state, $raw->{schemas}, ['schemas'] );
     _relation_fields( $state, $schemas->{$_}, [ 'schemas', $_ ] )
       for sort keys %$schemas;
-    my $fields = Selecto::Domain::SourceRelationships->declared_field_ids($raw);
-    $state->{fields} = { map { $_ => 1 } @$fields };
+    my %all_fields = %{ $state->{root_fields} // {} };
+    for my $sname ( sort keys %$schemas ) {
+        my $srel = $schemas->{$sname};
+        next unless ref($srel) eq 'HASH' && ref( $srel->{columns} ) eq 'HASH';
+        $all_fields{"$sname.$_"} = 1 for keys %{ $srel->{columns} };
+    }
+    $state->{fields} = \%all_fields;
     my $writes = _object( $state, $raw->{writes}, ['writes'] );
     _operations( $state, $writes );
     _fields( $state, $writes );
@@ -1016,7 +1029,12 @@ sub compile {
         constraints     => $writes->{constraints}   // {},
         transitions     => $writes->{transitions}   // {},
         rules           => $raw->{rules}            // {},
-        fingerprint     => $raw->{domain_fingerprint},
+        fingerprint => $raw->{domain_fingerprint}
+          // (
+            blessed($given) && $given->can('fingerprint')
+            ? $given->fingerprint
+            : undef
+          ),
         fields_declared => _boolean( keys %$fields ),
         (
             exists( $writes->{row_revision} )

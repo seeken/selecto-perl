@@ -55,7 +55,7 @@ sub new {
         }
         $budget->consume_value( $value, label => 'expression literal' );
     }
-    elsif ( $kind =~ /\A(?:in|array_contains|array_contained|array_overlap)\z/
+    elsif ( $kind =~ /\A(?:in|not_in|array_contains|array_contained|array_overlap)\z/
         && ref( $arguments[1] ) eq 'ARRAY' )
     {
         $budget->limits->check_count(
@@ -116,6 +116,26 @@ sub field {
 sub literal {
     my ( $class, $value ) = @_;
     return $class->new( 'literal', $value );
+}
+
+sub context {
+    my ( $class, $name ) = @_;
+    Selecto::Error->throw(
+        'invalid_query',
+        'context name must be a defined string',
+        { path => [] }
+    ) unless defined($name) && !ref($name) && length("$name");
+    return $class->new( 'context', "$name" );
+}
+
+sub this_col {
+    my ( $class, $name ) = @_;
+    Selecto::Error->throw(
+        'invalid_query',
+        'this column name must be a defined string',
+        { path => [] }
+    ) unless defined($name) && !ref($name) && "$name" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+    return $class->new( 'this', "$name" );
 }
 sub count { my ($class) = @_; return $class->new('count'); }
 
@@ -759,7 +779,7 @@ sub _filter_node {
     Selecto::Error->throw( 'invalid_value_expression',
         "case conditions cannot use $kind" )
       unless $kind =~
-/\A(?:eq|ne|gt|gte|lt|lte|between|in|on|is_null|not_null|json_contains|array_contains|array_contained|array_overlap|(?:starts_with|text_contains|ends_with)(?:_ci)?)\z/
+/\A(?:eq|ne|gt|gte|lt|lte|between|in|not_in|on|date_shortcut|is_null|not_null|json_contains|json_exists|array_contains|array_contained|array_overlap|(?:starts_with|text_contains|ends_with)(?:_ci)?)\z/
       && $arguments->[0]->kind eq 'field';
     my ( $field, @operands ) = @$arguments;
     return [
@@ -866,11 +886,13 @@ sub ends_with_ci {
 
 sub between {
     my ( $class, $field, $start, $end ) = @_;
+    my $lo = blessed($start) && $start->isa(__PACKAGE__) ? $start : $class->literal($start);
+    my $hi = blessed($end)   && $end->isa(__PACKAGE__)   ? $end   : $class->literal($end);
     return $class->new(
         'between',
         $class->_operand($field),
-        $class->literal($start),
-        $class->literal($end),
+        $lo,
+        $hi,
     );
 }
 
@@ -878,6 +900,12 @@ sub in {
     my ( $class, $field, @values ) = @_;
     @values = @{ $values[0] } if @values == 1 && ref( $values[0] ) eq 'ARRAY';
     return $class->new( 'in', $class->_operand($field), [@values] );
+}
+
+sub not_in {
+    my ( $class, $field, @values ) = @_;
+    @values = @{ $values[0] } if @values == 1 && ref( $values[0] ) eq 'ARRAY';
+    return $class->new( 'not_in', $class->_operand($field), [@values] );
 }
 
 # Array predicates compare an array field with a bound, element-typed list:
@@ -1162,7 +1190,7 @@ sub _from_filter_ast {
         'filter field must be a governed field name' )
       unless defined($field)
       && !ref($field)
-      && "$field" =~ /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
+      && "$field" =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
     if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
         Selecto::Error->throw( 'invalid_query',
             "$operator filter accepts only a field" )
@@ -1171,23 +1199,33 @@ sub _from_filter_ast {
           ? $class->is_null($field)
           : $class->not_null($field);
     }
-    if ( $operator eq 'in' ) {
+    if ( $operator eq 'in' || $operator eq 'not_in' ) {
         Selecto::Error->throw( 'invalid_query',
-            'in filter requires a non-empty literal list' )
+            "$operator filter requires a non-empty value list" )
           unless @arguments == 2
           && ref($value) eq 'ARRAY'
-          && @$value
-          && !grep { ref($_) && !_is_json_boolean($_) } @$value;
+          && @$value;
         $budget->limits->check_count(
             'max_filter_values', scalar(@$value),
-            'invalid_query',     'in members'
+            'invalid_query',     "$operator members"
         );
-
-        # _filter_literal, inline: only a reference can be a JSON boolean.
-        my @members =
-          map { ref($_) && _is_json_boolean($_) ? ( $_ ? 1 : 0 ) : $_ } @$value;
-        $budget->_consume_values( \@members, 'in member' );
-        return $class->in( $field, \@members );
+        my @members;
+        for my $item (@$value) {
+            if ( my $ref_expr = $class->_filter_ref_operand($item) ) {
+                push @members, $ref_expr;
+            }
+            else {
+                Selecto::Error->throw( 'invalid_query',
+                    "$operator filter requires literal or reference items" )
+                  if ref($item) && !_is_json_boolean($item);
+                my $lit = ref($item) && _is_json_boolean($item) ? ( $item ? 1 : 0 ) : $item;
+                $budget->consume_value( $lit, label => "$operator member" );
+                push @members, $lit;
+            }
+        }
+        return $operator eq 'in'
+          ? $class->in( $field, \@members )
+          : $class->not_in( $field, \@members );
     }
     if ( $operator eq 'on' ) {
         Selecto::Error->throw( 'invalid_query',
@@ -1197,13 +1235,33 @@ sub _from_filter_ast {
         $budget->consume_value( $value, label => 'on period' );
         return $expression;
     }
+    if ( $operator eq 'date_shortcut' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'date_shortcut filter requires a field and a shortcut name' )
+          unless @arguments == 2 && defined($value) && !ref($value);
+        my $expression = $class->date_shortcut( $field, $value );
+        $budget->consume_value( $value, label => 'date_shortcut' );
+        return $expression;
+    }
     if ( $operator eq 'between' ) {
         Selecto::Error->throw( 'invalid_query',
-            'between filter requires two literal bounds' )
-          unless @arguments == 3 && !ref($value) && !ref($end);
-        $budget->consume_value( $_, label => 'between bound' )
-          for ( $value, $end );
-        return $class->between( $field, $value, $end );
+            'between filter requires two bounds' )
+          unless @arguments == 3;
+        my @bounds;
+        for my $bound ( $value, $end ) {
+            if ( my $ref_expr = $class->_filter_ref_operand($bound) ) {
+                push @bounds, $ref_expr;
+            }
+            else {
+                Selecto::Error->throw( 'invalid_query',
+                    'between filter requires literal or reference bounds' )
+                  if ref($bound) && !_is_json_boolean($bound);
+                my $lit = _filter_literal($bound);
+                $budget->consume_value( $lit, label => 'between bound' );
+                push @bounds, $lit;
+            }
+        }
+        return $class->between( $field, $bounds[0], $bounds[1] );
     }
     Selecto::Error->throw( 'invalid_query',
         "unsupported filter operator $operator" )
@@ -1213,36 +1271,61 @@ sub _from_filter_ast {
         "$operator filter requires a value" )
       unless @arguments == 2;
     if ( $operator =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
+        if ( my $ref_expr = $class->_filter_ref_operand($value) ) {
+            return $class->_binary( $operator, $field, $ref_expr );
+        }
         Selecto::Error->throw( 'invalid_query',
             "$operator requires a string value" )
           if !defined($value) || ref($value);
         $budget->consume_value( $value, label => 'text filter value' );
         return $class->$operator( $field, $value );
     }
-    my $right;
-    if (   ref($value) eq 'ARRAY'
-        && @$value == 2
-        && defined( $value->[0] )
-        && !ref( $value->[0] )
-        && "$value->[0]" eq 'field' )
-    {
+    my $right = $class->_filter_ref_operand($value);
+    if ( !$right ) {
         Selecto::Error->throw( 'invalid_query',
-            'field reference requires a governed field name' )
-          unless defined( $value->[1] )
-          && !ref( $value->[1] )
-          && "$value->[1]" =~
-          /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
-        $right = $class->field( $value->[1] );
-    }
-    else {
-        Selecto::Error->throw( 'invalid_query',
-            "$operator filter value must be a literal or field reference" )
+            "$operator filter value must be a literal or reference" )
           if ref($value) && !_is_json_boolean($value);
         $value = _filter_literal($value);
         $budget->consume_value( $value, label => 'filter value' );
         $right = $class->literal($value);
     }
     return $class->can($operator)->( $class, $field, $right );
+}
+
+sub _filter_ref_operand {
+    my ( $class, $value ) = @_;
+    return undef
+      unless ref($value) eq 'ARRAY'
+      && @$value == 2
+      && defined( $value->[0] )
+      && !ref( $value->[0] );
+    my $tag = "$value->[0]";
+    if ( $tag eq 'field' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'field reference requires a governed field name' )
+          unless defined( $value->[1] )
+          && !ref( $value->[1] )
+          && "$value->[1]" =~
+          /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+        return $class->field( $value->[1] );
+    }
+    if ( $tag eq 'context' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'context reference requires a non-empty name' )
+          unless defined( $value->[1] )
+          && !ref( $value->[1] )
+          && length("$value->[1]");
+        return $class->context( $value->[1] );
+    }
+    if ( $tag eq 'this' ) {
+        Selecto::Error->throw( 'invalid_query',
+            'this reference requires a column name' )
+          unless defined( $value->[1] )
+          && !ref( $value->[1] )
+          && "$value->[1]" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+        return $class->this_col( $value->[1] );
+    }
+    return undef;
 }
 
 # A decoded JSON boolean in a filter AST is the literal 1 or 0, as domain
@@ -1265,7 +1348,7 @@ sub field_references {
     if ( blessed($value) && $value->isa('Selecto::Expression') ) {
         my ( $kind, $arguments ) = ( $value->kind, $value->arguments );
         return ( $arguments->[0] ) if $kind eq 'field';
-        return ()                  if $kind eq 'literal';
+        return ()                  if $kind eq 'literal' || $kind eq 'context' || $kind eq 'this';
         if ( $kind eq 'exists' ) {
             return
               map { "$arguments->[0].$_" }
@@ -1403,7 +1486,7 @@ sub _filter_field {
         'filter field must be a governed field name' )
       unless defined($field)
       && !ref($field)
-      && "$field" =~ /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z/;
+      && "$field" =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
     return "$field";
 }
 

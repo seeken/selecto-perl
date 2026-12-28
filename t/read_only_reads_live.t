@@ -23,9 +23,27 @@ use TestPostgreSQL ();
 # and DuckDB are unchanged.
 my $domain = sub {
     my ($table, %options) = @_;
-    Selecto::Domain->parse({schema_version => 1, name => "D$table", source => {source_table => $table, primary_key => 'id', ($options{untenanted} ? () : (tenant_field => 'org')),
-        fields => [qw(id org note)], columns => {id => {type => 'integer'}, org => {type => 'string'}, note => {type => 'string'}}, associations => {}},
-        schemas => {}, joins => {}});
+    Selecto::Domain->parse({
+        schema_version => 3,
+        name => "D$table",
+        source => {
+            source_table => $table,
+            primary_key => 'id',
+            rows => $options{untenanted} ? 'shared' : { tenant => 'org' },
+            field_order => [qw(id org note)],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                org => {
+                    type => 'string',
+                },
+                note => {
+                    type => 'string',
+                },
+            },
+        },
+    });
 };
 my $read_only = sub {
     my ($error) = @_;

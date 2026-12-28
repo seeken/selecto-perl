@@ -10,12 +10,24 @@ use lib 't/lib';
 use TestSelecto;
 
 my $x = 'Selecto::Expression';
-my $domain = Selecto::Domain->new(name => 'Orders', table => 'orders', fields => {
+my $domain = Selecto::Domain->new(
+    name => 'Orders',
+    rows => 'shared',
+    table => 'orders',
+    fields => {
     id => 'integer', person_id => 'integer', state => 'string', total => 'decimal',
-}, associations => {person => {
-    table => 'people', fields => {id => 'integer', name => 'string'},
-    owner_key => 'person_id', related_key => 'id', join_type => 'left',
-}});
+},
+    associations => {
+        person => {
+            table => 'people',
+            fields => {id => 'integer', name => 'string'},
+            owner_key => 'person_id',
+            related_key => 'id',
+            join_type => 'left',
+            rows => 'shared',
+        },
+    },
+);
 my $adapter = Selecto->adapter(sqlite => dbh => TestSelecto::DBH->new);
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);
 
@@ -60,8 +72,12 @@ subtest 'compiler admission and bounded masks do not require a SQLite driver' =>
         'unsupported_feature', 'GROUPING outside a rollup is refused before execution');
     my @fields = map { "d$_" } 0 .. 31;
     my $wide = Selecto::Engine->new(adapter => $adapter,
-        domain => Selecto::Domain->new(name => 'Wide', table => 'wide',
-            fields => {map { $_ => 'integer' } @fields}));
+        domain => Selecto::Domain->new(
+    name => 'Wide',
+    rows => 'shared',
+    table => 'wide',
+    fields => {map { $_ => 'integer' } @fields},
+));
     my @bounded = @fields[0 .. 30];
     my $bounded = $wide->compile($wide->query->select($x->grouping(@bounded)->as('mask'))
         ->group_by_rollup(@bounded));
@@ -170,9 +186,14 @@ subtest 'public SQLite rollups execute entirely in memory' => sub {
         $dbh->do('CREATE TABLE scoped(id INTEGER PRIMARY KEY, tenant INTEGER, state TEXT, person_id INTEGER, total INTEGER, active INTEGER)');
         $dbh->do('INSERT INTO scoped VALUES(?,?,?,?,?,?)', undef, @$_) for
             [1, 7, 'A', 1, 10, 1], [2, 7, 'A', undef, 20, 0], [3, 7, 'B', 2, 13, undef], [4, 8, 'A', 1, 1000, 1];
-        my $scoped_domain = Selecto::Domain->new(name => 'Scoped', table => 'scoped', fields => {
+        my $scoped_domain = Selecto::Domain->new(
+    name => 'Scoped',
+    rows => 'shared',
+    table => 'scoped',
+    fields => {
             id => 'integer', tenant => 'integer', state => 'string', person_id => 'integer', total => 'integer', active => 'boolean',
-        })->with_required_predicate($x->eq('tenant', 7));
+        },
+)->with_required_predicate($x->eq('tenant', 7));
         my $scoped = Selecto::Engine->new(domain => $scoped_domain, adapter => $adapter);
         my $literal = q{literal'); SELECT 900; --};
         my $query = $scoped->query->select('state', 'person_id', $x->sum('total')->as('total'),

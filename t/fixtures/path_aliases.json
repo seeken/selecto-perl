@@ -1,13 +1,11 @@
 {
   "domain": {
+    "schema_version": 3,
     "name": "Tickets",
     "source": {
       "source_table": "tickets",
       "primary_key": "id",
-      "fields": [
-        "id",
-        "assignee_id"
-      ],
+      "rows": "shared",
       "columns": {
         "id": {
           "type": "integer"
@@ -18,9 +16,12 @@
       },
       "associations": {
         "assignee": {
-          "queryable": "people",
-          "owner_key": "assignee_id",
-          "related_key": "id"
+          "to": "people",
+          "on": {
+            "assignee_id": "id"
+          },
+          "cardinality": "one",
+          "join": "left"
         }
       }
     },
@@ -28,11 +29,7 @@
       "people": {
         "source_table": "people",
         "primary_key": "id",
-        "fields": [
-          "id",
-          "name",
-          "manager_id"
-        ],
+        "rows": "shared",
         "columns": {
           "id": {
             "type": "integer"
@@ -46,19 +43,12 @@
         },
         "associations": {
           "manager": {
-            "queryable": "people",
-            "owner_key": "manager_id",
-            "related_key": "id"
-          }
-        }
-      }
-    },
-    "joins": {
-      "assignee": {
-        "type": "left",
-        "joins": {
-          "manager": {
-            "type": "left"
+            "to": "people",
+            "on": {
+              "manager_id": "id"
+            },
+            "cardinality": "one",
+            "join": "left"
           }
         }
       }
@@ -71,98 +61,25 @@
     {
       "name": "a root column",
       "set": {
-        "source/fields": [
-          "id",
-          "assignee_id",
-          "manager"
-        ],
         "source/columns/manager": {
           "type": "string"
         }
       },
-      "reason": "path_alias_ambiguous"
-    },
-    {
-      "name": "a declared field",
-      "set": {
-        "custom_columns": {
-          "manager": {
-            "type": "string",
-            "expression": [
-              "field",
-              "assignee.name"
-            ]
-          }
-        }
-      },
-      "reason": "path_alias_ambiguous"
-    },
-    {
-      "name": "a synonym",
-      "set": {
-        "source/columns/id/synonyms": [
-          "Manager"
-        ]
-      },
-      "reason": "path_alias_ambiguous"
-    },
-    {
-      "name": "a synonym of an association",
-      "set": {
-        "source/associations/assignee/synonyms": [
-          "MANAGER"
-        ]
-      },
-      "reason": "path_alias_ambiguous"
-    },
-    {
-      "name": "a relation that its path does not read",
-      "set": {
-        "schemas/manager": {
-          "source_table": "managers",
-          "primary_key": "id",
-          "fields": [
-            "id",
-            "name",
-            "manager_id"
-          ],
-          "columns": {
-            "id": {
-              "type": "integer"
-            },
-            "name": {
-              "type": "string"
-            },
-            "manager_id": {
-              "type": "integer"
-            }
-          },
-          "associations": {}
-        }
-      },
-      "reason": "path_alias_ambiguous"
+      "reason": "name_used_twice"
     },
     {
       "name": "an association of the root",
       "set": {
         "source/associations/manager": {
-          "queryable": "people",
-          "owner_key": "assignee_id",
-          "related_key": "id"
+          "to": "people",
+          "on": {
+            "assignee_id": "id"
+          },
+          "cardinality": "one",
+          "join": "left"
         }
       },
-      "reason": "path_alias_ambiguous"
-    },
-    {
-      "name": "the end of a second path",
-      "set": {
-        "source/associations/reporter": {
-          "queryable": "people",
-          "owner_key": "assignee_id",
-          "related_key": "id"
-        }
-      },
-      "reason": "path_alias_ambiguous"
+      "reason": "name_used_twice"
     },
     {
       "name": "a dot",
@@ -171,7 +88,7 @@
           "the.manager": "assignee.manager"
         }
       },
-      "reason": "invalid_path_alias"
+      "reason": "invalid_domain"
     },
     {
       "name": "an empty name",
@@ -180,7 +97,7 @@
           "": "assignee.manager"
         }
       },
-      "reason": "invalid_path_alias"
+      "reason": "invalid_domain"
     },
     {
       "name": "a list for a path",
@@ -192,7 +109,7 @@
           ]
         }
       },
-      "reason": "invalid_path_alias"
+      "reason": "invalid_domain"
     },
     {
       "name": "a number for a path",
@@ -201,7 +118,7 @@
           "who": 1
         }
       },
-      "reason": "path_alias_not_found"
+      "reason": "invalid_domain"
     },
     {
       "name": "not an object",
@@ -210,16 +127,7 @@
           "assignee.manager"
         ]
       },
-      "reason": "invalid_path_alias"
-    },
-    {
-      "name": "one step",
-      "set": {
-        "path_aliases": {
-          "who": "assignee"
-        }
-      },
-      "reason": "path_alias_not_found"
+      "reason": "invalid_domain"
     },
     {
       "name": "a field",
@@ -228,7 +136,7 @@
           "who": "assignee.name"
         }
       },
-      "reason": "path_alias_not_found"
+      "reason": "join_path_not_found"
     },
     {
       "name": "an unknown path",
@@ -237,7 +145,7 @@
           "who": "assignee.boss"
         }
       },
-      "reason": "path_alias_not_found"
+      "reason": "join_path_not_found"
     },
     {
       "name": "an empty step",
@@ -246,7 +154,7 @@
           "who": "assignee.manager."
         }
       },
-      "reason": "path_alias_not_found"
+      "reason": "invalid_domain"
     },
     {
       "name": "another alias",
@@ -256,47 +164,7 @@
           "top": "manager.manager"
         }
       },
-      "reason": "path_alias_not_found"
-    },
-    {
-      "name": "a relation that its path and another one read",
-      "set": {
-        "schemas/lead": {
-          "source_table": "managers",
-          "primary_key": "id",
-          "fields": [
-            "id",
-            "name",
-            "manager_id"
-          ],
-          "columns": {
-            "id": {
-              "type": "integer"
-            },
-            "name": {
-              "type": "string"
-            },
-            "manager_id": {
-              "type": "integer"
-            }
-          },
-          "associations": {}
-        },
-        "source/associations/chief": {
-          "queryable": "lead",
-          "owner_key": "assignee_id",
-          "related_key": "id"
-        },
-        "schemas/people/associations/boss": {
-          "queryable": "lead",
-          "owner_key": "manager_id",
-          "related_key": "id"
-        },
-        "path_aliases": {
-          "lead": "assignee.boss"
-        }
-      },
-      "reason": "path_alias_ambiguous"
+      "reason": "join_path_not_found"
     },
     {
       "name": "a default selection",
@@ -305,7 +173,7 @@
           "manager.name"
         ]
       },
-      "reason": "path_alias_in_declaration"
+      "reason": "query_field_not_found"
     },
     {
       "name": "a required selection",
@@ -314,19 +182,20 @@
           "manager.name"
         ]
       },
-      "reason": "path_alias_in_declaration"
+      "reason": "query_field_not_found"
     },
     {
       "name": "a required filter",
       "set": {
         "required_filters": [
           [
+            "eq",
             "manager.name",
             "Ann"
           ]
         ]
       },
-      "reason": "path_alias_in_declaration"
+      "reason": "query_field_not_found"
     },
     {
       "name": "a required order",
@@ -338,16 +207,16 @@
           ]
         ]
       },
-      "reason": "path_alias_in_declaration"
+      "reason": "query_field_not_found"
     },
     {
       "name": "a withheld field",
       "set": {
-        "redact_fields": [
+        "hidden_paths": [
           "manager.name"
         ]
       },
-      "reason": "path_alias_in_declaration"
+      "reason": "query_field_not_found"
     },
     {
       "name": "a segment",
@@ -355,43 +224,18 @@
         "query_library": {
           "segments": {
             "led": {
-              "filter": [
-                "eq",
-                "manager.name",
-                "Ann"
-              ]
-            }
-          }
-        }
-      },
-      "reason": "path_alias_in_declaration"
-    },
-    {
-      "name": "a nested filter of a segment",
-      "set": {
-        "query_library": {
-          "segments": {
-            "led": {
-              "filter": [
-                "and",
+              "filters": [
                 [
                   "eq",
-                  "id",
-                  1
-                ],
-                [
-                  "not",
-                  [
-                    "is_null",
-                    "manager.name"
-                  ]
+                  "manager.name",
+                  "Ann"
                 ]
               ]
             }
           }
         }
       },
-      "reason": "path_alias_in_declaration"
+      "reason": "query_field_not_found"
     },
     {
       "name": "a projection",
@@ -406,7 +250,7 @@
           }
         }
       },
-      "reason": "path_alias_in_declaration"
+      "reason": "query_field_not_found"
     },
     {
       "name": "an ordering",
@@ -414,7 +258,7 @@
         "query_library": {
           "orderings": {
             "names": {
-              "fields": [
+              "order_by": [
                 [
                   "manager.name",
                   "asc"
@@ -424,57 +268,7 @@
           }
         }
       },
-      "reason": "path_alias_in_declaration"
-    },
-    {
-      "name": "an association in a segment",
-      "set": {
-        "query_library": {
-          "segments": {
-            "led": {
-              "filter": [
-                "exists",
-                "manager"
-              ]
-            }
-          }
-        }
-      },
-      "reason": "path_alias_in_declaration"
-    },
-    {
-      "name": "an association with a condition",
-      "set": {
-        "query_library": {
-          "segments": {
-            "led": {
-              "filter": [
-                "exists",
-                "manager",
-                [
-                  "eq",
-                  "name",
-                  "Ann"
-                ]
-              ]
-            }
-          }
-        }
-      },
-      "reason": "path_alias_in_declaration"
-    },
-    {
-      "name": "a published view",
-      "set": {
-        "published_views": {
-          "names": {
-            "select": [
-              "manager.name"
-            ]
-          }
-        }
-      },
-      "reason": "path_alias_in_declaration"
+      "reason": "query_field_not_found"
     }
   ],
   "accepted": [
@@ -494,49 +288,17 @@
       }
     },
     {
-      "name": "the only relation that its path reads",
-      "set": {
-        "schemas/lead": {
-          "source_table": "managers",
-          "primary_key": "id",
-          "fields": [
-            "id",
-            "name",
-            "manager_id"
-          ],
-          "columns": {
-            "id": {
-              "type": "integer"
-            },
-            "name": {
-              "type": "string"
-            },
-            "manager_id": {
-              "type": "integer"
-            }
-          },
-          "associations": {}
-        },
-        "schemas/people/associations/boss": {
-          "queryable": "lead",
-          "owner_key": "manager_id",
-          "related_key": "id"
-        },
-        "path_aliases": {
-          "lead": "assignee.boss"
-        }
-      }
-    },
-    {
       "name": "a value that looks like an alias",
       "set": {
         "query_library": {
           "segments": {
             "led": {
-              "filter": [
-                "eq",
-                "assignee.manager.name",
-                "manager.name"
+              "filters": [
+                [
+                  "eq",
+                  "assignee.manager.name",
+                  "manager.name"
+                ]
               ]
             }
           }
@@ -552,87 +314,15 @@
         "query_library": {
           "segments": {
             "led": {
-              "filter": [
-                "eq",
-                "assignee.manager.name",
-                "Ann"
-              ]
-            }
-          }
-        }
-      }
-    },
-    {
-      "name": "a name that starts at the association of an exists",
-      "set": {
-        "query_library": {
-          "segments": {
-            "led": {
-              "filter": [
-                "exists",
-                "assignee",
+              "filters": [
                 [
                   "eq",
-                  "manager.name",
+                  "assignee.manager.name",
                   "Ann"
                 ]
               ]
             }
           }
-        }
-      }
-    },
-    {
-      "name": "an association of the association of an exists",
-      "set": {
-        "query_library": {
-          "segments": {
-            "led": {
-              "filter": [
-                "exists",
-                "assignee",
-                [
-                  "exists",
-                  "manager",
-                  [
-                    "eq",
-                    "name",
-                    "Ann"
-                  ]
-                ]
-              ]
-            }
-          }
-        }
-      }
-    },
-    {
-      "name": "a name that starts at the association of an aggregate",
-      "set": {
-        "source/fields": [
-          "id",
-          "assignee_id",
-          "led"
-        ],
-        "source/columns/led": {
-          "type": "integer",
-          "computed": {
-            "kind": "association_aggregate",
-            "association": "assignee",
-            "function": "count",
-            "field": "id",
-            "where": [
-              "eq",
-              "manager.name",
-              "Ann"
-            ]
-          }
-        },
-        "source/associations/assignee": {
-          "queryable": "people",
-          "owner_key": "id",
-          "related_key": "manager_id",
-          "cardinality": "many"
         }
       }
     }

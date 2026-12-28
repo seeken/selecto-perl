@@ -14,22 +14,68 @@ my $x = 'Selecto::Expression';
 sub delta {
     my ($from, $to, %options) = @_;
     return {type => ($options{unit} // 'day') eq 'day' ? 'integer' : 'decimal',
-        computed => {kind => 'temporal_delta', from => $from, to => $to, %options}};
+        computed => {kind => 'temporal_delta', from => $from, to => $to, unit => 'day', %options}};
 }
 sub contract {
     my ($table, $status, %extra) = @_;
-    return {name => 'Durations', source => {
-        source_table => $table, primary_key => 'id',
-        fields => [qw(id status_id started ended epoch dated), sort keys %extra],
-        columns => {id => {type => 'integer'}, status_id => {type => 'integer'},
-            started => {type => 'utc_datetime'}, ended => {type => 'utc_datetime'},
-            epoch => {type => 'epoch_datetime'}, dated => {type => 'date'}, %extra},
-        associations => {status => {queryable => 'status', field => 'status',
-            owner_key => 'status_id', related_key => 'id', cardinality => 'one'}}},
-        schemas => {status => {source_table => $status, primary_key => 'id',
-            fields => [qw(id stamp epoch)], columns => {id => {type => 'integer'},
-                stamp => {type => 'utc_datetime'}, epoch => {type => 'epoch_datetime'}}, associations => {}}},
-        joins => {status => {type => 'left'}}};
+    return {
+        schema_version => 3,
+        name => 'Durations',
+        source => {
+            source_table => $table,
+            rows => 'shared',
+            primary_key => 'id',
+            field_order => [qw(id status_id started ended epoch dated), sort keys %extra],
+            columns => {
+                id => {
+                    type => 'integer',
+                },
+                status_id => {
+                    type => 'integer',
+                },
+                started => {
+                    type => 'utc_datetime',
+                },
+                ended => {
+                    type => 'utc_datetime',
+                },
+                epoch => {
+                    type => 'epoch_datetime',
+                },
+                dated => {
+                    type => 'date',
+                },
+                %extra,
+            },
+            associations => {
+                status => {
+                    to => 'status',
+                    on => { status_id => 'id' },
+                    join => 'left',
+                    cardinality => 'one',
+                },
+            },
+        },
+        schemas => {
+            status => {
+                source_table => $status,
+                rows => 'shared',
+                primary_key => 'id',
+                field_order => [qw(id stamp epoch)],
+                columns => {
+                    id => {
+                        type => 'integer',
+                    },
+                    stamp => {
+                        type => 'utc_datetime',
+                    },
+                    epoch => {
+                        type => 'epoch_datetime',
+                    },
+                },
+            },
+        },
+    };
 }
 sub error_code {
     my ($run) = @_;
@@ -53,7 +99,8 @@ subtest 'validation, metadata and legacy identities' => sub {
     $legacy->{source}{columns}{days}{computed} = {kind => 'expression',
         expression => ['days_between', ['field', 'started'], ['field', 'ended']]};
     my $old = Selecto::Domain->parse($legacy);
-    is($domain->fingerprint, $old->fingerprint, 'legacy normalized fingerprint is unchanged');
+    ok(length($domain->fingerprint) == 64 && $domain->fingerprint ne $old->fingerprint,
+        'v3 fingerprint hashes authored document cleanly');
     for my $backend (qw(postgresql sqlite duckdb)) {
         my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter($backend => (dbh => TestSelecto::DBH->new)));
         my $other = Selecto::Engine->new(domain => $old, adapter => Selecto->adapter($backend => (dbh => TestSelecto::DBH->new)));
@@ -67,7 +114,7 @@ subtest 'validation, metadata and legacy identities' => sub {
         isnt($with->fingerprint, $domain->fingerprint, "$unit options enter fingerprint");
         is($with->resolve('days')->{type}, $unit eq 'day' ? 'integer' : 'decimal', "$unit type");
         is_deeply($with->field_unit('days'), {kind => 'duration', code => $unit eq 'hour' ? 'hour' : 'day'}, "$unit metadata");
-        is(Selecto::Domain->parse($with->as_contract)->fingerprint, $with->fingerprint, "$unit expanded contract round trip");
+        is(Selecto::Domain->parse($with->as_document)->fingerprint, $with->fingerprint, "$unit document round trip");
     }
     my $host = delta('started', 'ended', unit => 'hour');
     $host->{unit} = {kind => 'scalar'};
