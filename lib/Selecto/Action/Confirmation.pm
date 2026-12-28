@@ -138,9 +138,27 @@ sub reviewed {
         { missing => ['row_revision'] }
     ) unless $COMPARES{ $engine->adapter->name };
     my $show = _declaration( $domain, $plan )->{show};
-    $reviewed->{fields} = [ sort $show
-        ? @$show
-        : grep { _confirmable( $domain, $_ ) } keys %{ $domain->fields } ];
+    if ($show) {
+        $reviewed->{fields} = [ sort @$show ];
+    }
+    else {
+        my $caps_ref =
+          ref( $engine->{capabilities} ) eq 'ARRAY'
+          ? $engine->{capabilities}
+          : ( ref( $domain->{caller_capabilities} ) eq 'ARRAY' ? $domain->{caller_capabilities} : [] );
+        my %has_cap = map { ( $_ => 1 ) } @$caps_ref;
+        $reviewed->{fields} = [
+            sort grep {
+                if ( _confirmable( $domain, $_ ) ) {
+                    my $m = $domain->_field_metadata_view($_) // {};
+                    my $sel_ok = !exists( $m->{selectable} ) || $m->{selectable};
+                    my $cap_ok = !defined( $m->{capability} ) || $has_cap{ $m->{capability} };
+                    $sel_ok && $cap_ok;
+                }
+                else { 0 }
+            } keys %{ $domain->fields }
+        ];
+    }
     return $reviewed;
 }
 

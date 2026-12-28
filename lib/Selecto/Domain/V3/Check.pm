@@ -768,6 +768,9 @@ sub _columns {
                 $self->_add( 'hidden_field_used', "$at$name/link/id_field", "$lf is only written, so no link shows it" );
             }
         }
+        if ( _is_true( $col->{write_only} ) && !defined( $col->{write} ) && !defined( $col->{computed} ) && !( $id eq 'source' && $self->_set_by_action($name) ) ) {
+            $self->_add( 'invalid_domain', "$at$name", "nobody sets $name: write_only needs write, or an action that sets the column" );
+        }
         if ( my $comp = _obj( $col->{computed} ) ) {
             $self->_computed( $id, $comp, "$at$name/computed" );
             $self->_computed_type( $id, $col, "$at$name/computed" );
@@ -794,6 +797,22 @@ sub _columns {
                 "an insert needs $name, and neither the caller, the host, the row above nor a default gives it" );
         }
     }
+}
+
+sub _set_by_action {
+    my ( $self, $name ) = @_;
+    my $actions = _obj( $self->{raw}{actions} ) // {};
+    for my $aname ( sort keys %$actions ) {
+        my $action = _obj( $actions->{$aname} ) or next;
+        for my $one ( $action, @{ _arr( $action->{cases} ) // [] } ) {
+            my $h = _obj($one) or next;
+            for my $word (@SETTING) {
+                my $map = _obj( $h->{$word} ) or next;
+                return 1 if exists $map->{$name};
+            }
+        }
+    }
+    return 0;
 }
 
 sub _reference {

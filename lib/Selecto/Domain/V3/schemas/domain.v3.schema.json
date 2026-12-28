@@ -1940,9 +1940,6 @@
             ]
           },
           "then": {
-            "required": [
-              "write"
-            ],
             "not": {
               "anyOf": [
                 {

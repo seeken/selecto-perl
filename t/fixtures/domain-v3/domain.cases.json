@@ -7135,6 +7135,123 @@
    }
   },
   {
+   "id": "write_only_by_action",
+   "why": "Only an action sets it. It is still a value that a caller gives and nobody gets back.",
+   "change": {
+    "source": {
+     "columns": {
+      "pin": {
+       "type": "string",
+       "write_only": true
+      }
+     }
+    },
+    "actions": {
+     "new_pin": {
+      "inputs": {
+       "pin": {
+        "required": true
+       }
+      },
+      "update": {
+       "pin": [
+        "input",
+        "pin"
+       ]
+      },
+      "confirmation": {
+       "required": true,
+       "show": [
+        "id",
+        "status"
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "write_only_by_action_without_writes",
+   "why": "The domain has no other writes. The action opens its own.",
+   "change": {
+    "writes": null,
+    "source": {
+     "columns": {
+      "pin": {
+       "type": "string",
+       "write_only": true
+      }
+     }
+    },
+    "actions": {
+     "new_pin": {
+      "inputs": {
+       "pin": {
+        "required": true
+       }
+      },
+      "update": {
+       "pin": [
+        "input",
+        "pin"
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "write_only_by_case",
+   "why": "One case of an action is enough.",
+   "change": {
+    "source": {
+     "columns": {
+      "pin": {
+       "type": "string",
+       "write_only": true
+      }
+     }
+    },
+    "actions": {
+     "change": {
+      "inputs": {
+       "what": {
+        "type": "string",
+        "required": true
+       },
+       "value": {
+        "type": "string"
+       }
+      },
+      "cases": [
+       {
+        "when": {
+         "what": "pin"
+        },
+        "update": {
+         "pin": [
+          "input",
+          "value"
+         ]
+        }
+       },
+       {
+        "when": {
+         "what": "status"
+        },
+        "update": {
+         "status": [
+          "input",
+          "value"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
    "id": "write_only_below",
    "why": "The same in the rows below.",
    "change": {
@@ -20383,6 +20500,133 @@
    ]
   },
   {
+   "id": "write_only_only_asked_by_action",
+   "why": "The action reads the column and does not set it.",
+   "change": {
+    "source": {
+     "columns": {
+      "pin": {
+       "type": "string",
+       "write_only": true
+      }
+     }
+    },
+    "actions": {
+     "close": {
+      "if": [
+       [
+        "not_null",
+        "pin"
+       ]
+      ],
+      "update": {
+       "status": "closed"
+      }
+     }
+    }
+   },
+   "findings": [
+    {
+     "code": "invalid_domain",
+     "pointer": "/source/columns/pin"
+    }
+   ]
+  },
+  {
+   "id": "write_only_not_written_elsewhere",
+   "why": "An action sets columns of the source. The column of the same name in another table is another one.",
+   "change": {
+    "source": {
+     "columns": {
+      "pin": {
+       "type": "string",
+       "write_only": true
+      }
+     }
+    },
+    "schemas": {
+     "customers": {
+      "columns": {
+       "pin": {
+        "type": "string",
+        "write_only": true
+       }
+      }
+     }
+    },
+    "actions": {
+     "new_pin": {
+      "inputs": {
+       "pin": {
+        "required": true
+       }
+      },
+      "update": {
+       "pin": [
+        "input",
+        "pin"
+       ]
+      }
+     }
+    }
+   },
+   "findings": [
+    {
+     "code": "invalid_domain",
+     "pointer": "/schemas/customers/columns/pin"
+    }
+   ]
+  },
+  {
+   "id": "write_only_by_action_shown",
+   "why": "What only an action sets is read by nobody either.",
+   "change": {
+    "source": {
+     "columns": {
+      "pin": {
+       "type": "string",
+       "write_only": true
+      }
+     }
+    },
+    "default_selected": [
+     "id",
+     "pin"
+    ],
+    "actions": {
+     "new_pin": {
+      "inputs": {
+       "pin": {
+        "required": true
+       }
+      },
+      "update": {
+       "pin": [
+        "input",
+        "pin"
+       ]
+      },
+      "confirmation": {
+       "required": true,
+       "show": [
+        "pin"
+       ]
+      }
+     }
+    }
+   },
+   "findings": [
+    {
+     "code": "invalid_action_confirmation",
+     "pointer": "/actions/new_pin/confirmation/show/0"
+    },
+    {
+     "code": "hidden_field_used",
+     "pointer": "/default_selected/1"
+    }
+   ]
+  },
+  {
    "id": "write_only_hidden",
    "why": "For a caller a hidden column is not there, so none sets it.",
    "change": {
@@ -32865,13 +33109,267 @@
     ]
    },
    {
-    "id": "write_only_closed",
-    "why": "Without write the word says nothing. The overlay takes the column away as a whole.",
+    "id": "write_only_left_to_action",
+    "why": "Ordinary writes set the title no longer. An action still does, so the word keeps its meaning.",
     "base_change": {
      "source": {
       "columns": {
        "title": {
         "write_only": true
+       }
+      }
+     }
+    },
+    "overlays": [
+     {
+      "source": {
+       "columns": {
+        "title": {
+         "write": null
+        }
+       }
+      }
+     }
+    ],
+    "result": {
+     "schema_version": 3,
+     "name": "orders",
+     "source": {
+      "source_table": "orders",
+      "primary_key": "id",
+      "rows": {
+       "tenant": "tenant_id"
+      },
+      "columns": {
+       "id": {
+        "type": "bigint"
+       },
+       "tenant_id": {
+        "type": "bigint"
+       },
+       "customer_id": {
+        "type": "bigint",
+        "write": [
+         "insert",
+         "update"
+        ],
+        "required": true
+       },
+       "status": {
+        "type": "string",
+        "write": [
+         "insert",
+         "update"
+        ],
+        "label": "Status",
+        "comparators": [
+         "eq",
+         "in"
+        ],
+        "transitions": {
+         "open": [
+          "closed"
+         ],
+         "closed": []
+        }
+       },
+       "margin": {
+        "type": "decimal",
+        "hidden": true
+       },
+       "title": {
+        "type": "string",
+        "write_only": true
+       },
+       "warehouse_id": {
+        "type": "bigint"
+       }
+      },
+      "associations": {
+       "customer": {
+        "to": "customers",
+        "on": {
+         "customer_id": "id"
+        },
+        "cardinality": "one",
+        "join": "left"
+       },
+       "lines": {
+        "to": "lines",
+        "on": {
+         "id": "order_id"
+        },
+        "cardinality": "many",
+        "join": "left",
+        "owned": true,
+        "write": [
+         "insert",
+         "update"
+        ],
+        "max_items": 100
+       },
+       "warehouse": {
+        "to": "products",
+        "on": {
+         "warehouse_id": "id"
+        },
+        "cardinality": "one",
+        "join": "left"
+       }
+      }
+     },
+     "schemas": {
+      "customers": {
+       "source_table": "customers",
+       "primary_key": "id",
+       "rows": {
+        "tenant": "tenant_id"
+       },
+       "columns": {
+        "id": {
+         "type": "bigint"
+        },
+        "tenant_id": {
+         "type": "bigint"
+        },
+        "name": {
+         "type": "string"
+        }
+       }
+      },
+      "lines": {
+       "source_table": "order_lines",
+       "primary_key": "id",
+       "rows": "owned",
+       "columns": {
+        "id": {
+         "type": "bigint"
+        },
+        "order_id": {
+         "type": "bigint"
+        },
+        "product_id": {
+         "type": "bigint",
+         "write": [
+          "insert"
+         ],
+         "required": true
+        },
+        "quantity": {
+         "type": "integer",
+         "write": [
+          "insert",
+          "update"
+         ]
+        }
+       },
+       "associations": {
+        "product": {
+         "to": "products",
+         "on": {
+          "product_id": "id"
+         },
+         "cardinality": "one",
+         "join": "left"
+        }
+       }
+      },
+      "products": {
+       "source_table": "products",
+       "primary_key": "id",
+       "rows": "shared",
+       "columns": {
+        "id": {
+         "type": "bigint"
+        },
+        "name": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default_selected": [
+      "id",
+      "status",
+      "customer.name"
+     ],
+     "writes": {
+      "insert": {},
+      "update": {
+       "require_filter": true
+      }
+     },
+     "required_filters": [
+      [
+       "ne",
+       "status",
+       "void"
+      ]
+     ],
+     "hidden_paths": [
+      "lines.product.name"
+     ],
+     "label": "Orders",
+     "filters": {
+      "by_status": {
+       "field": "status",
+       "label": "Status"
+      }
+     },
+     "functions": {
+      "score": {
+       "kind": "scalar",
+       "sql_name": "app.score",
+       "reads": "none",
+       "args": [],
+       "returns": "integer"
+      }
+     },
+     "actions": {
+      "close": {
+       "label": "Close",
+       "inputs": {
+        "title": {
+         "type": "string",
+         "label": "Reason"
+        }
+       },
+       "if": [
+        [
+         "eq",
+         "status",
+         "open"
+        ]
+       ],
+       "update": {
+        "status": "closed",
+        "title": [
+         "input",
+         "title"
+        ]
+       }
+      }
+     }
+    }
+   },
+   {
+    "id": "write_only_closed",
+    "why": "No write and no action sets the title, so the word says nothing. The overlay takes the column away as a whole.",
+    "base_change": {
+     "source": {
+      "columns": {
+       "title": {
+        "write_only": true
+       }
+      }
+     },
+     "actions": {
+      "close": {
+       "update": {
+        "title": null
+       },
+       "inputs": {
+        "title": null
        }
       }
      }
