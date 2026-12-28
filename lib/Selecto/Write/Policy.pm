@@ -142,10 +142,16 @@ sub resolve_returning {
         !( ( ref( $fields->{ $_[0] } ) eq 'HASH' )
             && ref( $fields->{ $_[0] }{computed} ) eq 'HASH' );
     };
+    my $readable = sub {
+        my $meta = ref( $fields->{ $_[0] } ) eq 'HASH' ? $fields->{ $_[0] } : {};
+        return 0 if _true( $meta->{hidden} ) || _true( $meta->{write_only} );
+        return 0 if exists( $meta->{selectable} ) && !_true( $meta->{selectable} );
+        return 1;
+    };
     my @returned =
         !ref($value)
       ? $value eq 'all'
-          ? sort grep { $stored->($_) } keys %$fields
+          ? sort grep { $stored->($_) && $readable->($_) } keys %$fields
           : ()
       : @$value;
     my %seen;
@@ -166,6 +172,11 @@ sub resolve_returning {
             'write returning requires stored root fields',
             field => $field
         ) unless $stored->($field);
+        _fail(
+            'hidden_field',
+            "write returning cannot expose unreadable field $field",
+            field => $field
+        ) unless $readable->($field);
     }
     return \@returned;
 }
@@ -369,7 +380,7 @@ sub _apply {
             requested_expected_cardinality => $count // 'many'
         ) unless defined($count) && !ref($count) && "$count" =~ /\A0*[01]\z/;
     }
-    if ( exists $spec->{returning} ) {
+    if ( exists $spec->{returning} || defined $metadata->{returning} ) {
         my $requested = $metadata->{returning};
         $requested = 'none'
           if !defined($requested) || ref($requested) eq 'ARRAY' && !@$requested;

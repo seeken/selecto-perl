@@ -74,7 +74,6 @@ my $domain = Selecto::Domain->parse({
             tenant_id => {
                 type => 'integer',
                 hidden => JSON::PP::true,
-                write => ['insert'],
             },
         },
         associations => {

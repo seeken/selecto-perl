@@ -571,6 +571,10 @@ sub _relationships {
         my $delete_missing = $strategy eq 'sync'
           && ( ( $write->{omission} // '' ) eq 'delete_missing'
             || _true( $spec->{delete_missing} ) );
+        my $reject_missing = $strategy eq 'sync'
+          && !$delete_missing
+          && ( ( $write->{omission} // '' ) eq 'reject_missing'
+            || ( $spec->{omission} // '' ) eq 'reject_missing' );
         _fail( 'write_operation_not_enabled',
             'delete_missing requires relationship delete permission', $path )
           if $delete_missing && !$allowed->{delete};
@@ -722,12 +726,12 @@ sub _relationships {
                 _primary( $domain, $row_path ),
                 $row_path, $depth + 1 );
         }
-        if ($delete_missing) {
+        if ( $delete_missing || $reject_missing ) {
             my $set = {
-                parent         => $parent_id,
-                relationship   => $relationship,
-                nodes          => \@children,
-                delete_missing => 1
+                parent       => $parent_id,
+                relationship => $relationship,
+                nodes        => \@children,
+                ( $delete_missing ? ( delete_missing => 1 ) : ( reject_missing => 1 ) ),
             };
             $state->{budget}
               ->check_tree( $set, label => 'cumulative owned sets' );

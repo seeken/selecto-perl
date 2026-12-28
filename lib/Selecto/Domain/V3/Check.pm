@@ -5,6 +5,7 @@ use strict;
 use warnings;
 no overloading;
 
+use Scalar::Util                        ();
 use Selecto::Domain::V3::Decode         ();
 use Selecto::Domain::V3::JSONSchema     ();
 use Selecto::Domain::V3::Values         ();
@@ -91,17 +92,89 @@ sub warnings {
             next unless _same_table( _text( $d->{tables}{$open}{source_table} ), _text( $d->{tables}{$closed}{source_table} ) );
             my $cols = _obj( $d->{tables}{$open}{columns} ) // {};
             for my $name ( sort keys %$cols ) {
-                my $open_h   = _is_true( ( _obj( $cols->{$name} ) // {} )->{hidden} );
+                my $open_h   = _unread( _obj( $cols->{$name} ) );
                 my $closed_c = _obj( ( _obj( $d->{tables}{$closed}{columns} ) // {} )->{$name} );
-                my $closed_h = _is_true( ( $closed_c // {} )->{hidden} );
+                my $closed_h = _unread($closed_c);
                 if ( $d->_stored( $open, $name ) && $d->_stored( $closed, $name ) && !$open_h && $closed_h ) {
                     $d->_add( 'hidden_disagree', _table_pointer($open) . "/columns/$name",
-                        "$closed describes the same table and hides $name, and this entry shows it" );
+                        "$closed describes the same table and shows nobody $name, and this entry shows it" );
                 }
             }
         }
     }
     return _tidy( $d->{findings} );
+}
+
+# Beside returns warnings about lookups that go through another domain.
+# @others are the other registered domains (v3 hashrefs or Selecto::Domain objects).
+sub beside {
+    my ( $class, $document, @others ) = @_;
+    @others = @{ $others[0] } if @others == 1 && ref( $others[0] ) eq 'ARRAY';
+    my $raw = ( Scalar::Util::blessed($document) && $document->can('as_document') ) ? $document->as_document : $document;
+    my $d   = $class->_new_state($raw);
+    $d->_read();
+    my %known;
+    for my $other (@others) {
+        next unless defined $other;
+        my $oraw = ( Scalar::Util::blessed($other) && $other->can('as_document') ) ? $other->as_document : $other;
+        next unless ref($oraw) eq 'HASH';
+        my $one = $class->_new_state($oraw);
+        $one->_read();
+        $known{ _text( $oraw->{name} ) } = $one;
+    }
+    $known{ _text( $raw->{name} ) } = $d;
+    for my $id ( @{ $d->_ids() } ) {
+        $d->_searched_by( $id, \%known );
+    }
+    return _tidy( $d->{findings} );
+}
+
+# Find the other domain named by this table's lookup.domain, recording warnings
+# on $self if it is missing or does not fit, and returning its checker state if valid.
+sub _searched_by {
+    my ( $self, $id, $known ) = @_;
+    my $table  = $self->{tables}{$id} or return undef;
+    my $before = scalar @{ $self->{findings} };
+    my $lookup = _obj( $table->{lookup} );
+    my $name   = $lookup ? _text( $lookup->{domain} ) : '';
+    return undef if $name eq '';
+
+    my $at    = _table_pointer($id) . '/lookup/domain';
+    my $other = ref($known) eq 'HASH' ? $known->{$name} : undef;
+    if ( !$other ) {
+        $self->_add( 'lookup_domain_not_found', $at, "no domain $name is registered, so $id offers nothing until it is" );
+        return undef;
+    }
+    my $source = $other->{tables}{source};
+    for my $key (qw(source_table rows)) {
+        if ( !_equal( $table->{$key}, $source->{$key} ) ) {
+            $self->_add( 'lookup_domain_differs', $at, "$name differs in $key from $id" );
+        }
+    }
+    my @key    = sort @{ _list( $table->{primary_key} ) };
+    my @theirs = sort @{ _list( $source->{primary_key} ) };
+    if ( join( "\0", @key ) ne join( "\0", @theirs ) ) {
+        $self->_add( 'lookup_domain_differs', $at, "$name has another primary key" );
+    }
+    else {
+        my $one = $self->_row_key_only($id);
+        if ( $one ne '' ) {
+            my $mine_k   = Selecto::Domain::V3::Values::key_kind( $self->_column_type( $id, $one ) );
+            my $theirs_k = Selecto::Domain::V3::Values::key_kind( $other->_column_type( 'source', $one ) );
+            if ( $mine_k ne $theirs_k ) {
+                $self->_add( 'lookup_domain_differs', $at, "$name gives the key $one another type" );
+            }
+        }
+    }
+    if ( _text( $other->{raw}{tenants} ) eq 'all' ) {
+        $self->_add( 'lookup_domain_differs', $at, "$name is a report over all tenants" );
+    }
+    my $other_lookup = _obj( $source->{lookup} );
+    if ( !$other_lookup || defined( $other_lookup->{domain} ) ) {
+        $self->_add( 'lookup_domain_without_lookup', $at, "the starting table of $name does not say itself how it is searched" );
+    }
+    return undef if @{ $self->{findings} } > $before;
+    return $other;
 }
 
 sub check_explorer {
@@ -409,6 +482,7 @@ sub _tenants {
         push @seen, $id;
     }
     $self->_owners();
+    $self->_own_circle();
     if ( $self->_owned_rows('source') ) {
         $self->_add( 'owned_rows_without_owner', '/source/rows', 'nothing stands above the starting table, so nothing owns its rows' );
     }
@@ -461,6 +535,47 @@ sub _owners {
                 }
             }
             push @seen, $one;
+        }
+    }
+}
+
+sub _own_circle {
+    my ($self) = @_;
+    my @edges;
+    for my $id ( @{ $self->_ids() } ) {
+        my $assocs = _obj( $self->{tables}{$id}{associations} ) // {};
+        for my $name ( sort keys %$assocs ) {
+            my $a  = _obj( $assocs->{$name} ) or next;
+            my $to = $self->_leads_to( $id, $name );
+            next unless _is_true( $a->{owned} ) && $to ne '' && !$self->_derived($id) && !$self->_derived($to);
+            my $on   = _obj( $a->{on} ) // {};
+            my @vals = sort map { _text($_) } values %$on;
+            my $wk   = $self->_whole_key( $to, $id );
+            if ( join( "\0", @vals ) eq join( "\0", @$wk ) ) {
+                push @edges, {
+                    from => _text( $self->{tables}{$id}{source_table} ),
+                    to   => _text( $self->{tables}{$to}{source_table} ),
+                    at   => _table_pointer($id) . "/associations/$name/owned",
+                };
+            }
+        }
+    }
+    for my $one (@edges) {
+        my @reached = ( $one->{to} );
+        for ( my $i = 0 ; $i < @reached ; $i++ ) {
+            if ( _same_table( $reached[$i], $one->{from} ) ) {
+                $self->_add(
+                    'ownership_contradiction',
+                    $one->{at},
+                    "the rows of $one->{from} would own themselves in a circle, and none could be stored first"
+                );
+                last;
+            }
+            for my $next (@edges) {
+                if ( _same_table( $next->{from}, $reached[$i] ) && !grep { $_ eq $next->{to} } @reached ) {
+                    push @reached, $next->{to};
+                }
+            }
         }
     }
 }
@@ -521,8 +636,8 @@ sub _table {
         if ( !exists $columns->{$label} ) {
             $self->_add( 'query_field_not_found', "$at/label_field", "$id has no column $label" );
         }
-        elsif ( _is_true( ( _obj( $columns->{$label} ) // {} )->{hidden} ) ) {
-            $self->_add( 'hidden_field_used', "$at/label_field", "$label is hidden" );
+        elsif ( _unread( _obj( $columns->{$label} ) ) ) {
+            $self->_add( 'hidden_field_used', "$at/label_field", "nobody reads $label" );
         }
     }
     $self->_lookup( $id, $table, "$at/lookup" );
@@ -618,6 +733,23 @@ sub _whole_key {
 sub _row_key      { return $_[0]->_whole_key( $_[1], $_[1] ) }
 sub _row_key_only { my $k = $_[0]->_row_key( $_[1] ); return @$k == 1 ? $k->[0] : '' }
 
+# _key_part returns the pairs of $on without the scopes of $to if they equal $to's whole row_key, else undef.
+sub _key_part {
+    my ( $self, $on, $to ) = @_;
+    return undef unless ref($on) eq 'HASH' && defined($to) && $to ne '';
+    my %scope_cols = map { _text($_) => 1 } values %{ $self->_scopes($to) };
+    my %part;
+    for my $here ( keys %$on ) {
+        my $there = _text( $on->{$here} );
+        $part{$here} = $on->{$here} unless $scope_cols{$there};
+    }
+    return undef unless keys %part;
+    my @vals = sort map { _text($_) } values %part;
+    my $rk   = $self->_row_key($to);
+    return undef unless @vals == @$rk && join( "\0", @vals ) eq join( "\0", @$rk );
+    return \%part;
+}
+
 # ---- Columns ----
 
 sub _columns {
@@ -629,6 +761,13 @@ sub _columns {
 
     for my $name ( sort keys %$cols ) {
         my $col = _obj( $cols->{$name} ) or next;
+        if ( my $link = _obj( $col->{link} ) ) {
+            my $lf = _text( $link->{id_field} );
+            my $lc = $lf ne '' ? $self->_resolve( $id, $lf ) : undef;
+            if ( $lc && _is_true( $lc->{write_only} ) ) {
+                $self->_add( 'hidden_field_used', "$at$name/link/id_field", "$lf is only written, so no link shows it" );
+            }
+        }
         if ( my $comp = _obj( $col->{computed} ) ) {
             $self->_computed( $id, $comp, "$at$name/computed" );
             $self->_computed_type( $id, $col, "$at$name/computed" );
@@ -676,11 +815,9 @@ sub _held {
     push @found, $t if $t ne '';
     for my $g ( @{ $self->_guards($id) } ) {
         my $a  = $g->{association};
-        my $on = _obj( $a->{on} ) // {};
         my $to = _text( $a->{to} );
-        my @vals = sort map { _text($_) } values %$on;
-        my $rk   = $self->_row_key($to);
-        if ( keys(%$on) == 1 && defined( $on->{$name} ) && join( "\0", @vals ) eq join( "\0", @$rk ) ) {
+        my $on = $self->_key_part( _obj( $a->{on} ), $to );
+        if ( $on && keys(%$on) == 1 && defined( $on->{$name} ) ) {
             push @found, $to;
         }
     }
@@ -729,8 +866,9 @@ sub _lookup {
     else {
         $own->( $key->[0], $at, 'select' );
     }
+    return if defined $lookup->{domain};
     my $label = _text( $table->{label_field} );
-    my $named = defined( $cols->{$label} ) && !_is_true( ( _obj( $cols->{$label} ) // {} )->{hidden} );
+    my $named = defined( $cols->{$label} ) && !_unread( _obj( $cols->{$label} ) );
     $own->( $label, $at, 'select' ) if $named;
 
     my $searched = sub {
@@ -783,6 +921,10 @@ sub _refers_to {
         $self->_add( 'reference_key_not_single', $at, "the primary key of $target has several columns; declare an association" );
     }
     $self->_step( $id, $target, $at );
+    if ( $column ne '' && $self->_belongs( $id, $target, { $column => $self->_row_key_only($target) } ) ) {
+        $self->_add( 'ownership_contradiction', $at,
+            "the row of $target belongs to the one that this column identifies, so it cannot be there first" );
+    }
     return 1 if $limited;
     if (   $self->_column_type( $target, $self->_row_key_only($target) ) eq 'unknown'
         || ( $column ne '' && $self->_column_type( $id, $column ) eq 'unknown' ) )
@@ -792,13 +934,8 @@ sub _refers_to {
     for my $g ( @{ $self->_guards($id) } ) {
         my $a  = $g->{association};
         next if ref( $a->{where} ) eq 'ARRAY' && @{ $a->{where} };
-        my $on = _obj( $a->{on} ) // {};
-        my @vals = sort map { _text($_) } values %$on;
-        if (   _text( $a->{to} ) eq $target
-            && keys(%$on) == 1
-            && defined( $on->{$column} )
-            && join( "\0", @vals ) eq join( "\0", @$rk ) )
-        {
+        my $on = $self->_key_part( _obj( $a->{on} ), $target );
+        if ( _text( $a->{to} ) eq $target && $on && keys(%$on) == 1 && defined( $on->{$column} ) ) {
             $self->_add( 'reference_declared_twice', $at, "the association $g->{name} guards $column already" );
         }
     }
@@ -811,9 +948,33 @@ sub _guards {
     my $assocs = _obj( ( $self->{tables}{$id} // {} )->{associations} ) // {};
     for my $name ( sort keys %$assocs ) {
         my $a = _obj( $assocs->{$name} ) or next;
-        push @found, { name => $name, association => $a } unless $self->_derived( _text( $a->{to} ) );
+        push @found, { name => $name, association => $a }
+          if !$self->_derived( _text( $a->{to} ) ) && !_is_true( $a->{owned} );
     }
     return \@found;
+}
+
+sub _belongs {
+    my ( $self, $id, $to, $on ) = @_;
+    return 0 unless ref($on) eq 'HASH' && keys(%$on) > 0;
+    my $id_tbl = _text( ( $self->{tables}{$id} // {} )->{source_table} );
+    my $to_tbl = _text( ( $self->{tables}{$to} // {} )->{source_table} );
+    for my $holder ( @{ $self->_ids() } ) {
+        my $assocs = _obj( $self->{tables}{$holder}{associations} ) // {};
+        for my $a ( values %$assocs ) {
+            next unless ref($a) eq 'HASH' && _is_true( $a->{owned} );
+            my $a_to = _text( $a->{to} );
+            my $kp   = $self->_key_part( _obj( $a->{on} ), $a_to );
+            if (   $kp
+                && _equal( $kp, $on )
+                && _same_table( _text( $self->{tables}{$holder}{source_table} ), $id_tbl )
+                && _same_table( _text( ( $self->{tables}{$a_to} // {} )->{source_table} ), $to_tbl ) )
+            {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 sub _owner_key {
@@ -1080,6 +1241,16 @@ sub _association {
         $self->_direct( $id, $to, $a, $at );
     }
     $self->_outer( $to, $a->{join}, "$at/join" );
+    if (   !_is_true( $a->{owned} )
+        && $self->_schema($id) eq $id
+        && !$self->_derived($id)
+        && !$self->_derived($to)
+        && !$self->_owned_rows($to)
+        && $self->_belongs( $id, $to, $self->_key_part( _obj( $a->{on} ), $to ) ) )
+    {
+        $self->_add( 'ownership_contradiction', $at,
+            'another association by this key says owned, and this one would be a reference; write owned here too' );
+    }
     my $wheres = _arr( $a->{where} ) // [];
     for my $i ( 0 .. $#$wheres ) {
         $self->_meets( $id, $to, $wheres->[$i], "$at/where/$i" );
@@ -1087,6 +1258,7 @@ sub _association {
     for my $col ( @{ _list( $a->{identity} ) } ) {
         $self->_key( $to, $col, "$at/identity" );
     }
+    $self->_sought( $to, _list( $a->{identity} ), "$at/identity" );
     my $ubs = _arr( $a->{unique_by} ) // [];
     for my $i ( 0 .. $#$ubs ) {
         for my $col ( @{ _list( $ubs->[$i] ) } ) {
@@ -1095,6 +1267,9 @@ sub _association {
     }
     if ( Selecto::Domain::V3::Values::less( $a->{max_items}, $a->{min_items} ) ) {
         $self->_add( 'invalid_relationship_bounds', "$at/max_items", 'max_items is less than min_items' );
+    }
+    elsif ( _text( $a->{cardinality} ) eq 'one' && Selecto::Domain::V3::Values::less( 1, $a->{min_items} ) ) {
+        $self->_add( 'invalid_relationship_bounds', "$at/min_items", 'the association leads to one row at most' );
     }
 }
 
@@ -1316,6 +1491,30 @@ sub _shows_on {
     return 1;
 }
 
+sub _unread {
+    my ($col) = @_;
+    return 0 unless ref($col) eq 'HASH';
+    return ( _is_true( $col->{hidden} ) || _is_true( $col->{write_only} ) ) ? 1 : 0;
+}
+
+sub _written_by {
+    my ( $self, $path ) = @_;
+    my $id  = 'source';
+    my $may = [];
+    for my $step ( split /\./, _way_to($path) ) {
+        next if $step eq '';
+        $may = _list( ( _obj( ( _obj( ( $self->{tables}{$id} // {} )->{associations} ) // {} )->{$step} ) // {} )->{write} );
+        return 0 unless @$may;
+        $id = $self->_leads_to( $id, $step );
+    }
+    my $col = $self->_resolve( 'source', $path ) // {};
+    my %may_set = map { $_ => 1 } @$may;
+    for my $one ( @{ _list( $col->{write} ) } ) {
+        return 1 if $may_set{$one} || ( $one eq 'fill' && $may_set{update} );
+    }
+    return 0;
+}
+
 sub _hidden_path {
     my ( $self, $way, $path ) = @_;
     my $full = $way ne '' ? "$way.$path" : $path;
@@ -1331,6 +1530,10 @@ sub _shows_in {
     }
     if ( _is_true( $col->{hidden} ) ) {
         $self->_add( 'hidden_field_used', $at, "$path is hidden" );
+        return 0;
+    }
+    if ( _unread($col) ) {
+        $self->_add( 'hidden_field_used', $at, "callers only write $path, and nobody reads it" );
         return 0;
     }
     if ( $self->_closed( $id, _way_to($path) ) ) {
@@ -1373,6 +1576,10 @@ sub _imports {
         if ( !$self->_permits( 'insert', $field ) && !$self->_permits( 'update', $field ) ) {
             $self->_add( 'import_not_writable', "/imports/fields/$field", "$field does not say write" );
         }
+    }
+    my $ksets = _arr( $imports->{key_sets} ) // [];
+    for my $i ( 0 .. $#$ksets ) {
+        $self->_sought( 'source', _list( ( _obj( $ksets->[$i] ) // {} )->{fields} ), "/imports/key_sets/$i/fields" );
     }
 }
 
@@ -1455,6 +1662,10 @@ sub _paths {
         }
         elsif ( !$self->_resolve( 'source', $p ) ) {
             $self->_add( 'query_field_not_found', $at, "$p names no field" );
+        }
+        elsif ( $self->_written_by($p) ) {
+            $self->_add( 'invalid_hidden_path', $at,
+                "callers write $p in the rows below; take the write away, or say write_only in the column" );
         }
     }
     $self->_selected( $self->{raw}{default_selected},  '/default_selected',  'select' );
@@ -1706,7 +1917,7 @@ sub _probes {
     my $field_cb = sub {
         my ($path) = @_;
         my $col = $self->_resolve( $id, $path );
-        $secret ||= ( $col && _is_true( $col->{hidden} ) )
+        $secret ||= _unread($col)
           || $self->_closed( $id, _way_to($path) )
           || $self->_hidden_path( $way, $path );
     };
@@ -1765,6 +1976,37 @@ sub _values {
 
 # ---- Writes and actions ----
 
+sub _sought {
+    my ( $self, $id, $names, $at ) = @_;
+    my $cols = _obj( ( $self->{tables}{$id} // {} )->{columns} ) // {};
+    for my $i ( 0 .. $#$names ) {
+        my $name = $names->[$i];
+        if ( _is_true( ( _obj( $cols->{$name} ) // {} )->{write_only} ) ) {
+            $self->_add( 'hidden_field_used', "$at/$i", "a caller could find a row by the value of $name" );
+        }
+    }
+}
+
+sub _offers {
+    my ( $self, $form, $at ) = @_;
+    return unless ref($form) eq 'HASH';
+    my $ask = sub {
+        my ( $field, $fat ) = @_;
+        my $name = _text($field);
+        return if $name eq '';
+        my $col = $self->_resolve( 'source', $name );
+        if ( $col && _is_true( $col->{write_only} ) ) {
+            $self->_add( 'hidden_field_used', $fat, "$name is only written, so no page shows it" );
+        }
+    };
+    $ask->( $form->{offer_if},     "$at/offer_if" );
+    $ask->( $form->{target_field}, "$at/target_field" );
+    my $details = _arr( $form->{row_details} ) // [];
+    for my $i ( 0 .. $#$details ) {
+        $ask->( ( _obj( $details->[$i] ) // {} )->{field}, "$at/row_details/$i/field" );
+    }
+}
+
 sub _returned {
     my ( $self, $fields, $at ) = @_;
     return if _text($fields) eq 'all';
@@ -1797,7 +2039,9 @@ sub _writes {
         $self->_returned( $settings->{returning}, "$at/returning" ) if defined $settings->{returning};
         my $cts = _arr( $settings->{conflict_targets} ) // [];
         for my $i ( 0 .. $#$cts ) {
-            $own->( _list( $cts->[$i] ), "$at/conflict_targets/$i" );
+            my $ct_list = _list( $cts->[$i] );
+            $own->( $ct_list, "$at/conflict_targets/$i" );
+            $self->_sought( 'source', $ct_list, "$at/conflict_targets/$i" );
         }
         if ( my $card = _arr( $settings->{expected_cardinality} ) ) {
             if ( @$card == 3 && Selecto::Domain::V3::Values::less( $card->[2], $card->[1] ) ) {
@@ -1807,11 +2051,11 @@ sub _writes {
         }
     }
     my $upd = _obj( $writes->{update} );
-    $self->_may_leave( $upd->{may_leave}, '/writes/update/may_leave' ) if $upd && defined( $upd->{may_leave} );
+    $self->_may_leave( $upd->{may_leave}, '/writes/update/may_leave', undef ) if $upd && defined( $upd->{may_leave} );
 }
 
 sub _may_leave {
-    my ( $self, $fields, $at ) = @_;
+    my ( $self, $fields, $at, $by ) = @_;
     my %limited;
     my $lim = sub { $limited{ $_[0] } = 1 };
     for my $f ( @{ _arr( $self->{raw}{required_filters} ) // [] } ) {
@@ -1820,9 +2064,188 @@ sub _may_leave {
     my $list = _list($fields);
     for my $i ( 0 .. $#$list ) {
         if ( !$limited{ $list->[$i] } ) {
-            $self->_add( 'may_leave_not_limited', "$at/$i", "no required filter names $list->[$i]" );
+            $self->_add( 'may_leave_not_limited', "$at/$i", "no required filter names $list->[$i] outside an exists" );
+        }
+        elsif ( defined($by) && !$self->_sets( $by, 'source', $list->[$i] ) ) {
+            $self->_add( 'may_leave_not_limited', "$at/$i", "the action sets nothing that changes $list->[$i]" );
         }
     }
+}
+
+sub _apart {
+    my ($filters) = @_;
+    my @found;
+    for my $filter ( @{ _arr($filters) // [] } ) {
+        my $parts = _arr($filter);
+        if ( $parts && @$parts == 2 && _text( $parts->[0] ) eq 'and' ) {
+            push @found, @{ _apart( $parts->[1] ) };
+        }
+        else {
+            push @found, $filter;
+        }
+    }
+    return \@found;
+}
+
+sub _given_by {
+    my ( $self, $action ) = @_;
+    my %by;
+    my $cols = _obj( ( $self->{tables}{source} // {} )->{columns} ) // {};
+    for my $name ( sort keys %$cols ) {
+        my $hw = _host_writes( _obj( $cols->{$name} ) // {} );
+        push @{ $by{source} }, $name if grep { $_ eq 'update' } @$hw;
+    }
+    if ( ref($action) eq 'HASH' ) {
+        for my $one ( $action, @{ _arr( $action->{cases} ) // [] } ) {
+            next unless ref($one) eq 'HASH';
+            my $upd = _obj( $one->{update} ) // {};
+            push @{ $by{source} }, sort keys %$upd;
+            my $patches = _obj( $one->{collection_patches} ) // {};
+            for my $patch ( values %$patches ) {
+                next unless ref($patch) eq 'HASH';
+                my $to = $self->_leads_to( 'source', _text( $patch->{target} ) );
+                $by{$to} = ['*'] if $to ne '';
+            }
+        }
+    }
+    return \%by;
+}
+
+sub _sets {
+    my ( $self, $by, $id, $path ) = @_;
+    return $self->_changes( $by, $id, $path, $id eq 'source' ? 1 : 0, {} );
+}
+
+sub _changes {
+    my ( $self, $by, $id, $path, $own, $asked ) = @_;
+    my $seen = "$id $path $own";
+    return 0 if $asked->{$seen}++;
+
+    my $gives = sub {
+        my ( $tid, $col ) = @_;
+        if ( $tid eq 'source' ) {
+            return ( $own && grep { $_ eq $col } @{ $by->{source} // [] } ) ? 1 : 0;
+        }
+        my $target_tbl = _text( ( $self->{tables}{$tid} // {} )->{source_table} );
+        for my $below ( keys %$by ) {
+            next if $below eq 'source';
+            my $bcols = $by->{$below};
+            next unless ref($bcols) eq 'ARRAY' && @$bcols;
+            if (   _same_table( _text( ( $self->{tables}{$below} // {} )->{source_table} ), $target_tbl )
+                && ( $bcols->[0] eq '*' || grep { $_ eq $col } @$bcols ) )
+            {
+                return 1;
+            }
+        }
+        return 0;
+    };
+
+    if ( index( $path, '.' ) >= 0 ) {
+        my ( $step, $rest ) = split /\./, $path, 2;
+        my $a  = _obj( ( _obj( ( $self->{tables}{$id} // {} )->{associations} ) // {} )->{$step} ) // {};
+        my $to = $self->_leads_to( $id, $step );
+        my $found = 0;
+        my $key = sub {
+            my ( $from, $f_own, $on, $kto ) = @_;
+            my $on_h = _obj($on) // {};
+            for my $here ( keys %$on_h ) {
+                $found ||= $self->_changes( $by, $from, $here, $f_own, $asked ) if $from ne '';
+                $found ||= $self->_changes( $by, $kto, _text( $on_h->{$here} ), 0, $asked );
+            }
+        };
+        my $limit = sub {
+            my ( $lto, $where ) = @_;
+            for my $filter ( @{ _arr($where) // [] } ) {
+                for my $field ( @{ _fields_of($filter) } ) {
+                    $found ||= $self->_changes( $by, $lto, $field, 0, $asked );
+                }
+                _walk_filter(
+                    $filter,
+                    sub { },
+                    sub {
+                        my ( $kind, $name ) = @_;
+                        $found ||= $self->_changes( $by, $id, $name, $own, $asked ) if $kind eq 'this';
+                    },
+                    sub { }
+                );
+            }
+        };
+        $key->( $id, $own, $a->{on}, $to );
+        if ( my $th = _obj( $a->{through} ) ) {
+            my $between = _text( $th->{schema} );
+            $key->( $id,      $own, $th->{from}, $between );
+            $key->( $between, 0,    $th->{to},   $to );
+            $limit->( $between, $th->{where} );
+        }
+        $limit->( $to, $a->{where} );
+        return ( $found || $self->_changes( $by, $to, $rest, 0, $asked ) ) ? 1 : 0;
+    }
+
+    my $computed = _obj( ( _obj( ( _obj( ( $self->{tables}{$id} // {} )->{columns} ) // {} )->{$path} ) // {} )->{computed} );
+    if ( !$computed ) {
+        return ( $path ne '' && $gives->( $id, $path ) ) ? 1 : 0;
+    }
+    my $found = 0;
+    my $reads = sub { $found ||= $self->_changes( $by, $id, $_[0], $own, $asked ) };
+    if ( _text( $computed->{kind} ) eq 'association_aggregate' ) {
+        my $behind = _text( $computed->{association} ) . '.';
+        $reads->( $behind . _text( $computed->{field} ) );
+        for my $filter ( @{ _arr( $computed->{where} ) // [] } ) {
+            for my $field ( @{ _fields_of($filter) } ) {
+                $reads->( $behind . $field );
+            }
+        }
+        return $found ? 1 : 0;
+    }
+    _walk_computed(
+        $computed,
+        $reads,
+        sub {
+            my ( $epath, $inner ) = @_;
+            for my $field ( @{ _fields_of( [ 'exists', $epath, ( defined($inner) ? ($inner) : () ) ] ) } ) {
+                $reads->($field);
+            }
+        }
+    );
+    return $found ? 1 : 0;
+}
+
+sub _fields_of {
+    my ($filter) = @_;
+    my @fields;
+    my $add = sub { push @fields, $_[0] };
+    _walk_filter(
+        $filter,
+        $add,
+        _fields_only($add),
+        sub {
+            my ( $path, $inner ) = @_;
+            if ( !defined $inner ) {
+                $add->("$path.");
+                return;
+            }
+            for my $field ( @{ _fields_of($inner) } ) {
+                $add->("$path.$field");
+            }
+        }
+    );
+    return \@fields;
+}
+
+sub _lifted {
+    my ( $self, $filter, $leaves, $by ) = @_;
+    my %leave_set = map { $_ => 1 } @{ $leaves // [] };
+    my $named = 0;
+    my $name_cb = sub {
+        my ($field) = @_;
+        $named ||= ( $leave_set{$field} && $self->_sets( $by, 'source', $field ) ) ? 1 : 0;
+    };
+    _walk_filter( $filter, $name_cb, _fields_only($name_cb), sub { } );
+    return 0 unless $named;
+    for my $field ( @{ _fields_of($filter) } ) {
+        return 0 if !$leave_set{$field} && $self->_sets( $by, 'source', $field );
+    }
+    return 1;
 }
 
 sub _done {
@@ -1920,6 +2343,7 @@ sub _actions {
             $self->_input_type( _obj( $a_inps->{$name} ), $goes{$name} // [], $iat );
             $self->_input_reference( _obj( $a_inps->{$name} ), $goes{$name} // [], $iat );
         }
+        $self->_offers( _obj( $action->{form} ), "$at/form" );
         my $g_inps = _obj( ( _obj( $action->{groups} ) // {} )->{inputs} ) // {};
         for my $name ( sort keys %$g_inps ) {
             $self->_input_reference( _obj( $g_inps->{$name} ), [], "$at/groups/inputs/" . _escape($name) );
@@ -1936,7 +2360,7 @@ sub _actions {
             $self->_add( 'may_leave_not_limited', "$at/may_leave", 'only an update takes a row out of a required filter' );
         }
         elsif ( defined $action->{may_leave} ) {
-            $self->_may_leave( $action->{may_leave}, "$at/may_leave" );
+            $self->_may_leave( $action->{may_leave}, "$at/may_leave", $self->_given_by($action) );
         }
         if ( my $targets = _obj( $action->{targets} ) ) {
             if ( defined( $targets->{min} ) && Selecto::Domain::V3::Values::less( $targets->{max}, $targets->{min} ) ) {
@@ -1950,7 +2374,7 @@ sub _actions {
         for my $i ( 0 .. $#$shows ) {
             my $f   = $shows->[$i];
             my $col = _obj( ( _obj( $self->{tables}{source}{columns} ) // {} )->{$f} );
-            if ( !$self->_stored( 'source', $f ) || _is_true( $col->{hidden} ) || _is_false( $col->{selectable} ) ) {
+            if ( !$self->_stored( 'source', $f ) || _unread($col) || _is_false( $col->{selectable} ) ) {
                 $self->_add( 'invalid_action_confirmation', "$at/confirmation/show/$i",
                     "$f is no stored field that the domain shows" );
             }
@@ -2115,7 +2539,7 @@ sub _command {
     }
 
     my %leaves = map { $_ => 1 } @{ _list( $c->{action}{may_leave} ) };
-    for my $filter ( @{ _arr( $self->{raw}{required_filters} ) // [] } ) {
+    for my $filter ( @{ _apart( $self->{raw}{required_filters} ) } ) {
         my $parts = _arr($filter);
         next unless $parts && @$parts >= 2 && _is_text( $parts->[1] );
         my $name = _text( $parts->[1] );
@@ -2520,6 +2944,15 @@ sub _explorer {
             my $fat   = "$at/fields/$i";
             my $field = _obj( $fields->[$i] );
             my $path  = $field ? _text( $field->{field} ) : _text( $fields->[$i] );
+            my $rcol  = $self->_resolve( 'source', $path );
+            if (   $rcol
+                && _is_true( $rcol->{write_only} )
+                && !_is_true( ( $field // {} )->{readonly} )
+                && $updates
+                && $self->_permits( 'update', $path ) )
+            {
+                next;
+            }
             if (   $shown->( $path, $fat, 'select' )
                 && !_is_true( ( $field // {} )->{readonly} )
                 && !( $updates && $self->_permits( 'update', $path ) ) )

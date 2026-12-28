@@ -1,5 +1,7 @@
 use strict;
 use warnings;
+use FindBin;
+use File::Spec;
 use Test::More;
 use DBI;
 use JSON::PP ();
@@ -11,7 +13,8 @@ use Selecto::SQLite;
 use Selecto::Domain::V3::Decode;
 use Selecto::Domain::V3::JSONSchema;
 
-my $FIXTURE = '/Users/chris/.gemini/antigravity/brain/581845d8-a171-4f18-8817-16b16976f0ff/scratch/selecto-protocol-main/spec/fixtures/lookup/lookup.cases.json';
+my $FIXTURE = $ENV{SELECTO_LOOKUP_V1_CASES}
+  || File::Spec->catfile( $FindBin::Bin, 'fixtures', 'domain-v3', 'lookup.cases.json' );
 plan skip_all => "lookup.cases.json not found at $FIXTURE" unless -f $FIXTURE;
 
 open my $fh, '<:raw', $FIXTURE or die "cannot read $FIXTURE: $!";
@@ -19,26 +22,55 @@ local $/;
 my $cases_doc = Selecto::Domain::V3::Decode->decode(<$fh>);
 close $fh;
 
-# Load the fixture domain with native Domain v3
+# Load the fixture domain and all registered `others` domains with native Domain v3
 my $domain = Selecto::Domain->parse( $cases_doc->{domain} );
 isa_ok( $domain, 'Selecto::Domain', 'lookup fixture domain parses cleanly as v3' );
 
-# Build an in-memory SQLite DB with all tables & rows from lookup.cases.json
+my @other_domains;
+for my $other_doc ( @{ $cases_doc->{others} // [] } ) {
+    my $od = Selecto::Domain->parse($other_doc);
+    isa_ok( $od, 'Selecto::Domain', "other domain $other_doc->{name} parses cleanly as v3" );
+    push @other_domains, $od;
+}
+
+# Build an in-memory SQLite DB with all tables & rows from lookup.cases.json.
+# Multiple schemas and `others` domains may refer to the same physical source_table
+# with complementary columns, so collect the column union per source_table first.
 my $dbh     = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, AutoCommit => 1 } );
 my $adapter = Selecto::SQLite->new( dbh => $dbh );
 
-my $schemas = $cases_doc->{domain}{schemas};
-for my $sname ( sort keys %$schemas ) {
-    my $tbl   = $schemas->{$sname};
-    my $tname = $tbl->{source_table};
-    my @cols  = sort keys %{ $tbl->{columns} };
-    my @ddl   = map {
-        my $t = $tbl->{columns}{$_}{type};
+my %table_cols;
+my $collect_table = sub {
+    my ($tbl) = @_;
+    my $tname = $tbl->{source_table} or return;
+    for my $col ( keys %{ $tbl->{columns} // {} } ) {
+        $table_cols{$tname}{$col} //= $tbl->{columns}{$col}{type};
+    }
+};
+
+my $schemas = $cases_doc->{domain}{schemas} // {};
+$collect_table->( $cases_doc->{domain}{source} );
+$collect_table->( $schemas->{$_} ) for sort keys %$schemas;
+$collect_table->( $_->{source} )   for @{ $cases_doc->{others} // [] };
+
+for my $tname ( sort keys %table_cols ) {
+    my @cols = sort keys %{ $table_cols{$tname} };
+    my @ddl  = map {
+        my $t    = $table_cols{$tname}{$_} // 'string';
         my $sqlt = ( $t eq 'integer' || $t eq 'bigint' || $t eq 'boolean' ) ? 'INTEGER' : 'TEXT';
         "\"$_\" $sqlt";
     } @cols;
-    $dbh->do("CREATE TABLE \"$tname\" (" . join( ', ', @ddl ) . ')');
+    $dbh->do( "CREATE TABLE \"$tname\" (" . join( ', ', @ddl ) . ')' );
+}
 
+my %populated_table;
+for my $sname ( sort keys %{ $cases_doc->{rows} // {} } ) {
+    my $tbl   = $schemas->{$sname}
+      // ( ( $cases_doc->{domain}{source}{source_table} // '' ) eq $sname || $sname eq 'source' ? $cases_doc->{domain}{source} : undef )
+      or next;
+    my $tname = $tbl->{source_table};
+    next if $populated_table{$tname}++;
+    my @cols = sort keys %{ $table_cols{$tname} };
     my $rows = $cases_doc->{rows}{$sname} // [];
     for my $r (@$rows) {
         my @vals = map {
@@ -57,9 +89,9 @@ my $json = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1);
 
 my $callers = $cases_doc->{callers};
 for my $case ( @{ $cases_doc->{cases} } ) {
-    my $id     = $case->{id};
-    my $caller = $callers->{ $case->{caller} };
-    my $ask    = $case->{request};
+    my $id       = $case->{id};
+    my $caller   = $callers->{ $case->{caller} };
+    my $ask      = $case->{request};
     my $want_err = $case->{error};
 
     # Build engine with caller's tenant & extra scopes (if present)
@@ -79,9 +111,11 @@ for my $case ( @{ $cases_doc->{cases} } ) {
         scopes       => $caller->{scopes} // {},
         capabilities => $caller->{capabilities} // [],
         read_only    => $caller->{read_only},
+        domains      => \@other_domains,
         ( exists( $caller->{max_rows} ) ? ( max_rows => $caller->{max_rows} ) : () ),
         ( exists( $caller->{fields} )   ? ( fields   => $caller->{fields} )   : () ),
         ( exists( $caller->{filters} )  ? ( filters  => $caller->{filters} )  : () ),
+        ( exists( $caller->{others} )   ? ( others   => $caller->{others} )   : () ),
     );
 
     my $res = eval { Selecto::Lookup->execute( $engine, $ask, %caller_opts ) };
@@ -105,6 +139,45 @@ for my $case ( @{ $cases_doc->{cases} } ) {
         is( $json->encode( $res->{rows} ), $json->encode( $case->{rows} ), "case $id rows match" );
         is( $res->{has_more} ? 1 : 0, $case->{has_more} ? 1 : 0, "case $id has_more matches" );
     }
+}
+
+# Verify Selecto::Lookup->describe for lookup.domain and caller isolation
+{
+    my $office = $callers->{office};
+    my $d_open = Selecto::Lookup->describe(
+        $domain,
+        { column => 'contact_id' },
+        tenant       => $office->{tenant},
+        capabilities => $office->{capabilities},
+        domains      => \@other_domains,
+        others       => $office->{others},
+    );
+    is_deeply(
+        $d_open,
+        { lookup => { search => JSON::PP::true, domain => 'contacts' } },
+        'describe exposes lookup.domain when caller may use both domains'
+    );
+
+    my $jobs_only = $callers->{jobs_only};
+    my $d_denied = Selecto::Lookup->describe(
+        $domain,
+        { column => 'contact_id' },
+        tenant       => $jobs_only->{tenant},
+        capabilities => $jobs_only->{capabilities},
+        domains      => \@other_domains,
+        others       => $jobs_only->{others},
+    );
+    is( $d_denied, undef, 'describe hides lookup and domain name when caller lacks access to other domain' );
+
+    my $d_bad = Selecto::Lookup->describe(
+        $domain,
+        { column => 'listed_id' },
+        tenant       => $office->{tenant},
+        capabilities => $office->{capabilities},
+        domains      => \@other_domains,
+        others       => $office->{others},
+    );
+    is( $d_bad, undef, 'describe hides lookup when target domain chains to a third domain' );
 }
 
 done_testing;

@@ -377,7 +377,7 @@ sub insert_admission_storage {
         my $type      = $types->{$field};
         my $cast;
 
-        if ( $type eq 'integer' || $type eq 'boolean' ) {
+        if ( $type eq 'integer' || $type eq 'bigint' || $type eq 'boolean' ) {
             $fail->()
               unless $declared =~ /INT/
               || ( $type eq 'boolean' && $declared eq 'BOOLEAN' );

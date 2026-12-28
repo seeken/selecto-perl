@@ -434,7 +434,7 @@ sub apply_ordering {
       ( @required, @{ $class->ordering_entries( $domain, $ordering_id ) } );
     my ( %seen, @unique );
     for my $order (@orders) {
-        my $key = join( "\0", @$order );
+        my $key = $order->[0];
         push @unique, $order unless $seen{$key}++;
         $domain->resolve( $order->[0] );
     }
@@ -1002,8 +1002,8 @@ sub _order {
     my ( $field, $direction ) = @$order;
     $direction = lc("$direction");
     Selecto::Error->throw( 'invalid_query_library',
-        'ordering direction must be asc or desc' )
-      unless $direction eq 'asc' || $direction eq 'desc';
+        'ordering direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last' )
+      unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
     return [ "$field", $direction ];
 }
 

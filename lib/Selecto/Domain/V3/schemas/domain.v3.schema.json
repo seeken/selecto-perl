@@ -178,7 +178,9 @@
       "description": "Extensions of the database whose functions and types the domain uses, such as postgis.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/name"
+        "description": "A name of letters, digits and underscores, with single dashes between them: PostgreSQL takes no dash at an end, and no two in a row.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*$"
       },
       "minItems": 1,
       "uniqueItems": true
@@ -1662,7 +1664,7 @@
           "const": "naive_utc"
         },
         "write": {
-          "description": "Which writes a caller may set it in. fill in place of update: only while it is empty.",
+          "description": "Which writes a caller may set it in. fill in place of update: only while it is empty. Not on a hidden column.",
           "type": "array",
           "minItems": 1,
           "maxItems": 2,
@@ -1727,6 +1729,10 @@
         },
         "hidden": {
           "description": "Nobody sees it or computes with it, on any path to this entry for the table.",
+          "const": true
+        },
+        "write_only": {
+          "description": "Callers set it, and nobody gets it back: no request shows it, finds a row by it, or sorts, groups or counts by it. It needs a write.",
           "const": true
         },
         "selectable": {
@@ -1917,6 +1923,65 @@
               "write",
               "value_from"
             ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "write",
+              "hidden"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "write_only"
+            ]
+          },
+          "then": {
+            "required": [
+              "write"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "hidden"
+                  ]
+                },
+                {
+                  "required": [
+                    "computed"
+                  ]
+                },
+                {
+                  "required": [
+                    "selectable"
+                  ]
+                },
+                {
+                  "required": [
+                    "filterable"
+                  ]
+                },
+                {
+                  "required": [
+                    "sortable"
+                  ]
+                },
+                {
+                  "required": [
+                    "groupable"
+                  ]
+                },
+                {
+                  "required": [
+                    "aggregatable"
+                  ]
+                }
+              ]
+            }
           }
         },
         {
@@ -3208,6 +3273,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "domain": {
+          "description": "The name of another domain that says for its starting table how these rows are searched and shown. It stands alone.",
+          "$ref": "#/$defs/key"
+        },
         "search": {
           "description": "The text columns that a search looks in. Without it: label_field.",
           "type": "array",
@@ -3255,6 +3324,14 @@
           "description": "The capability that a caller needs for it.",
           "$ref": "#/$defs/key"
         }
+      },
+      "if": {
+        "required": [
+          "domain"
+        ]
+      },
+      "then": {
+        "maxProperties": 1
       }
     },
     "name": {
@@ -4501,7 +4578,16 @@
           "if": {
             "required": [
               "lookup"
-            ]
+            ],
+            "properties": {
+              "lookup": {
+                "not": {
+                  "required": [
+                    "domain"
+                  ]
+                }
+              }
+            }
           },
           "then": {
             "required": [

@@ -388,10 +388,10 @@ sub new {
     my ( %set_seen, @sets );
     for my $set (@$sets) {
         Selecto::Error->throw( 'invalid_write_graph',
-'owned set must declare parent, relationship, nodes and delete_missing'
+'owned set must declare parent, relationship, nodes and delete_missing or reject_missing'
           )
           unless ref($set) eq 'HASH'
-          && !grep { !/\A(?:parent|relationship|nodes|delete_missing)\z/ }
+          && !grep { !/\A(?:parent|relationship|nodes|delete_missing|reject_missing)\z/ }
           keys %$set;
         my ( $parent, $relationship ) = @{$set}{qw(parent relationship)};
         Selecto::Error->throw( 'invalid_write_graph',
@@ -416,18 +416,22 @@ sub new {
               || $_ eq $parent
               || $members{$_}++
           } @{ $set->{nodes} };
-        Selecto::Error->throw( 'invalid_write_graph',
-            'owned set requires explicit delete_missing' )
-          unless defined( $set->{delete_missing} )
-          && ( !ref( $set->{delete_missing} )
-            || JSON::PP::is_bool( $set->{delete_missing} ) )
+        my $has_del = defined( $set->{delete_missing} )
+          && ( !ref( $set->{delete_missing} ) || JSON::PP::is_bool( $set->{delete_missing} ) )
           && "$set->{delete_missing}" eq '1';
+        my $has_rej = defined( $set->{reject_missing} )
+          && ( !ref( $set->{reject_missing} ) || JSON::PP::is_bool( $set->{reject_missing} ) )
+          && "$set->{reject_missing}" eq '1';
+        Selecto::Error->throw( 'invalid_write_graph',
+            'owned set requires explicit delete_missing or reject_missing' )
+          unless $has_del || $has_rej;
         push @sets,
           {
-            parent         => "$parent",
-            relationship   => "$relationship",
-            nodes          => [ @{ $set->{nodes} } ],
-            delete_missing => 1
+            parent       => "$parent",
+            relationship => "$relationship",
+            nodes        => [ @{ $set->{nodes} } ],
+            ( $has_del ? ( delete_missing => 1 ) : () ),
+            ( $has_rej ? ( reject_missing => 1 ) : () ),
           };
     }
     my $self = bless {

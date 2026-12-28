@@ -362,8 +362,8 @@ sub _selects {
                     if ( !$col ) {
                         $self->_add( 'query_field_not_found', $s_at, "$from has no column $path" );
                     }
-                    elsif ( _is_true( $col->{hidden} ) ) {
-                        $self->_add( 'hidden_field_used', $s_at, "$path is hidden" );
+                    elsif ( Selecto::Domain::V3::Check::_unread($col) ) {
+                        $self->_add( 'hidden_field_used', $s_at, "nobody reads $path" );
                     }
                     else {
                         push @fields, $path;
@@ -444,11 +444,11 @@ sub _tells {
         my $field_cb = sub {
             my ($fpath) = @_;
             my $col = $self->_resolve( $to, $fpath );
-            if ( ( $col && _is_true( $col->{hidden} ) )
+            if (   Selecto::Domain::V3::Check::_unread($col)
                 || $self->_closed( $to, _way_to($fpath) )
                 || ( $from eq 'source' && $self->_hidden_path( $way, $fpath ) ) )
             {
-                $self->_add( 'hidden_field_used', $at, "$fpath is hidden" );
+                $self->_add( 'hidden_field_used', $at, "nobody reads $fpath" );
             }
             elsif ( $col && defined( $col->{capability} ) && !_equal( $col->{capability}, $here->{capability} ) ) {
                 $self->_add( 'column_limit_dropped', "$whole/columns/$name",

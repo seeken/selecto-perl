@@ -108,8 +108,9 @@ sub contract {
             buyers   => relation( 'buyers',   readonly => 1 ),
             lines    => relation( 'lines', owner_key => 'order_id', associations => { product => $to->( products => 'product_id' ) } ),
         },
-        source => relation(
+        source         => relation(
             'orders',
+            ( $o{own} ? ( primary_key => [ 'tenant_id', 'id' ] ) : () ),
             associations => {
                 product => $to->( products => 'product_id' ),
                 buyer   => $to->( buyers   => 'buyer_id' ),
@@ -150,7 +151,7 @@ sub world {
     my $any  = sub { return $own ? 1 + TwoWorlds::below(8) : pick( 1 .. 3, 50 .. 57 ) };
     push @{ $rows->{products} }, map { { id => $_, tenant_id => 8, name => 'secret' } } $some->();
     push @{ $rows->{orders} },   map { { id => $_, tenant_id => 8, product_id => $any->(), buyer_id => pick( 1 .. 3 ), total => 1 + TwoWorlds::below(99), kind => pick(qw(open closed)) } } $some->();
-    push @{ $rows->{lines} },    map { { id => $_, tenant_id => 8, order_id => $any->(), product_id => $any->(), body => 'secret' } } $some->();
+    push @{ $rows->{lines} },    map { { id => $_, tenant_id => 8, order_id => ( $own ? $any->() : pick( 50 .. 57 ) ), product_id => $any->(), body => 'secret' } } $some->();
     return $rows;
 }
 

@@ -332,8 +332,17 @@ sub _runtime_relation {
     my @redacted;
     for my $cname ( sort keys %{ $tbl->{columns} } ) {
         my $col = Selecto::Domain::V3::Decode->copy( $tbl->{columns}{$cname} );
-        if ( Selecto::Domain::V3::Decode::is_bool( $col->{hidden} ) && ${ $col->{hidden} } ) {
+        my $is_hidden     = Selecto::Domain::V3::Decode::is_bool( $col->{hidden} )     && ${ $col->{hidden} };
+        my $is_write_only = Selecto::Domain::V3::Decode::is_bool( $col->{write_only} ) && ${ $col->{write_only} };
+        if ( $is_hidden || $is_write_only ) {
             push @redacted, $cname;
+        }
+        if ($is_write_only) {
+            $col->{selectable}   = JSON::PP::false;
+            $col->{filterable}   = JSON::PP::false;
+            $col->{sortable}     = JSON::PP::false;
+            $col->{groupable}    = JSON::PP::false;
+            $col->{aggregatable} = JSON::PP::false;
         }
         if ( ref( $col->{computed} ) eq 'HASH' ) {
             my $ckind = $col->{computed}{kind} // '';
@@ -635,6 +644,7 @@ sub _compile_writes {
     # Columns -> write fields, host_bound_fields, transitions, refers_to foreign keys
     my %host_bound;
     my %transitions;
+    my %fill_fields;
     for my $cname ( sort keys %{ $tbl->{columns} } ) {
         my $col = $tbl->{columns}{$cname};
         my %f;
@@ -644,6 +654,13 @@ sub _compile_writes {
             $f{updatable}  = JSON::PP::true if $wm{update} || $wm{fill};
             $f{write_once} = JSON::PP::true if $wm{fill};
             $f{immutable}  = JSON::PP::true if $wm{insert} && !$wm{update} && !$wm{fill};
+            if ( $wm{fill} ) {
+                $fill_fields{$cname} = {
+                    write_only => ( Selecto::Domain::V3::Decode::is_bool( $col->{write_only} ) && ${ $col->{write_only} } )
+                    ? JSON::PP::true
+                    : JSON::PP::false,
+                };
+            }
         }
         if ( Selecto::Domain::V3::Decode::is_bool( $col->{required} ) && ${ $col->{required} } ) {
             $f{required} = JSON::PP::true;
@@ -707,17 +724,19 @@ sub _compile_writes {
         $w{fields}{$cname} = \%f if keys %f;
     }
 
-    # Primary-key associations also guard writes on their key columns!
-    # Skip polymorphic columns that have multiple PK associations (selected via `this`).
+    # Primary-key associations (including keyPart with target scopes in `on`) also guard writes.
+    # Skip polymorphic columns that have multiple PK associations (selected via `this`), and owned associations.
     my %pk_assoc_count;
     for my $aname ( sort keys %{ $tbl->{associations} } ) {
         my $a = $tbl->{associations}{$aname};
         next if ref( $a->{on} ) ne 'HASH';
-        my @on_cols = sort keys %{ $a->{on} };
-        next unless @on_cols == 1;
-        $pk_assoc_count{ $on_cols[0] }++;
+        next if Selecto::Domain::V3::Decode::is_bool( $a->{owned} ) && ${ $a->{owned} };
+        my $to_tbl = $tables->{ $a->{to_schema} } or next;
+        my %to_scopes = map { $_ => 1 } values %{ $to_tbl->{scopes} // {} };
+        my @kp_cols = grep { !$to_scopes{ $a->{on}{$_} } } sort keys %{ $a->{on} };
+        next unless @kp_cols == 1;
+        $pk_assoc_count{ $kp_cols[0] }++;
     }
-    my $own_pk = ref( $tbl->{primary_key} ) ? '' : ( $tbl->{primary_key} // '' );
     for my $aname ( sort keys %{ $tbl->{associations} } ) {
         my $a = $tbl->{associations}{$aname};
         next if ref( $a->{on} ) ne 'HASH';
@@ -725,13 +744,19 @@ sub _compile_writes {
         next if Selecto::Domain::V3::Decode::is_bool( $a->{owned} ) && ${ $a->{owned} };
         my $to_tbl = $tables->{ $a->{to_schema} } or next;
         next if $to_tbl->{is_derived};
-        my @on_cols = sort keys %{ $a->{on} };
+        my %to_scopes = map { $_ => 1 } values %{ $to_tbl->{scopes} // {} };
+        my ( %kp, %sp );
+        for my $hc ( sort keys %{ $a->{on} } ) {
+            my $tc = $a->{on}{$hc};
+            if ( $to_scopes{$tc} ) { $sp{$hc} = $tc }
+            else                   { $kp{$hc} = $tc }
+        }
+        my @on_cols = sort keys %kp;
         next unless @on_cols == 1;
         my $col_name = $on_cols[0];
-        next if $col_name eq $own_pk;
         next if ( $pk_assoc_count{$col_name} // 0 ) > 1;
         next if exists $w{constraints}{foreign_keys}{$col_name};
-        my $target_col = $a->{on}{$col_name};
+        my $target_col = $kp{$col_name};
         my @pk_no_scopes = grep {
             my $c = $_;
             !grep { $_ eq $c } values %{ $to_tbl->{scopes} // {} }
@@ -745,10 +770,12 @@ sub _compile_writes {
                 field    => $target_col,
                 ( defined( $to_tbl->{scopes}{tenant} ) ? ( tenant_field => $to_tbl->{scopes}{tenant} ) : ( tenant_field => JSON::PP::false ) ),
                 ( keys %{ $to_tbl->{scopes} // {} } ? ( scopes => Selecto::Domain::V3::Decode->copy( $to_tbl->{scopes} ) ) : () ),
+                ( keys %sp ? ( on_scopes => \%sp ) : () ),
             },
         };
     }
 
+    $w{fill_fields}       = \%fill_fields if keys %fill_fields;
     $w{host_bound_fields} = \%host_bound  if keys %host_bound;
     $w{transitions}       = \%transitions if keys %transitions;
     delete $w{constraints} unless keys %{ $w{constraints}{foreign_keys} };

@@ -796,5 +796,9 @@ lib/Selecto/Domain/V3/schemas/remote-lookup-success.v1.schema.json
 t/domain_v3_conformance.t
 t/domain_v3_lookup_conformance.t
 t/domain_v3_query.t
+t/domain_v3_results_conformance.t
 t/domain_v3_runtime.t
 t/domain_v3_writes_actions.t
+t/fixtures/domain-v3/domain.cases.json
+t/fixtures/domain-v3/lookup.cases.json
+t/fixtures/domain-v3/results.cases.json

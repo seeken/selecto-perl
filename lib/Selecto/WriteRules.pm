@@ -298,7 +298,7 @@ sub _check_storage {
     my @unsupported = sort grep {
         exists( $engine->domain->fields->{$_} )
           && lc( $engine->domain->fields->{$_} ) !~
-          /\A(?:integer|decimal|string|text|boolean|date)\z/
+          /\A(?:integer|bigint|decimal|string|text|boolean|date)\z/
     } keys %fields;
     # Only public fields are named: with debug_sql the typed details reach
     # the response body.
@@ -628,7 +628,7 @@ sub _typed_subject {
           unless defined($value) && exists( $engine->domain->fields->{$field} );
         next if $read && !$read->{$field};
         my $type = lc( $engine->domain->fields->{$field} // '' );
-        if ( $type eq 'integer' ) {
+        if ( $type eq 'integer' || $type eq 'bigint' ) {
             _pending('integer candidate requires a bounded exact stored scalar')
               unless !ref($value)
               && "$value" =~ /\A[+-]?[0-9]+\z/
@@ -927,7 +927,7 @@ sub _key {
         [
             map {
                 my $value = $values->{$_};
-                if ( ( $domain->fields->{$_} // '' ) eq 'integer' ) {
+                if ( ( $domain->fields->{$_} // '' ) =~ /\A(?:integer|bigint)\z/ ) {
                     _pending('collection identity must retain exact integers')
                       unless "$value" =~ /\A[+-]?[0-9]+\z/;
                     +{

@@ -114,6 +114,10 @@ sub check {
         if ( $options{check_explorer} ) {
             push @errors, @{ Selecto::Domain::V3::Check->check_explorer($raw) };
         }
+        if ( exists $options{others} ) {
+            my @others = ref( $options{others} ) eq 'ARRAY' ? @{ $options{others} } : ( $options{others} );
+            push @warnings, @{ Selecto::Domain::V3::Check->beside( $raw, @others ) };
+        }
     }
 
     my @adapter_errors =

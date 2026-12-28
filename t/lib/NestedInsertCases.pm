@@ -88,7 +88,7 @@ sub _steps_schema {
         note          => { type => 'string',  write => ['insert'] },
         due_on        => { type => 'date',    write => ['insert'] },
         tool_id       => { type => 'integer', write => ['insert'], refers_to => 'equipment' },
-        secret        => { type => 'string',  hidden => $T, write => ['insert'] },
+        secret        => { type => 'string',  hidden => $T },
         managed       => { type => 'string',  value_from => { clock => 'now', on => ['insert'] } },
         reviewed      => { type => 'string',  write => ['update'] },
         inspector     => 'string',

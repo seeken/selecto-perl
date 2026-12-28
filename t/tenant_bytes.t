@@ -150,7 +150,8 @@ sub writes {
     my $of  = sub { $E->eq( id => $_[0] ) };
     return (
         [ 'an update of all', $flat->( 'tb_orders', 'update', $any, undef, 1 ), '20:1:1 1:9:11 4:9:12 5:9:13' ],
-        [ 'a delete of all',  $flat->( 'tb_orders', 'delete', $any, undef, 1 ), '' ],
+        # Domain v3 (below_of_other_tenant): order 1 holds another tenant's owned line, so deleting it is refused.
+        [ 'a delete of all',  $flat->( 'tb_orders', 'delete', $any, undef, 1 ), $BEFORE ],
         [ 'an update of another',    $flat->( 'tb_orders', 'update', $of->(2) ), $BEFORE ],
         [ 'a delete of another',     $flat->( 'tb_orders', 'delete', $of->(3) ), $BEFORE ],
         [ 'the customer of another', $flat->( 'tb_orders', 'update', $of->(1), { customer_id => 12 } ), $BEFORE ],

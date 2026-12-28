@@ -857,7 +857,7 @@ sub insert_admission_storage {
           || $column->{base_citext};
         my $type = $types->{$field};
         my ( $cast, $collation, $profile );
-        if ( $type eq 'integer' ) {
+        if ( $type eq 'integer' || $type eq 'bigint' ) {
             $fail->() unless $builtin && $name =~ /\A(?:int2|int4|int8)\z/;
             $cast =
                 $domain

@@ -1171,11 +1171,15 @@ sub _compile_single {
                 'rollup ordering expressions must also be selected',
             ) unless defined $position;
             $position . ' '
-              . uc( $_->[1] )
               . (
-                defined($single_grouping_position)
-                ? ' NULLS LAST'
-                : ' NULLS FIRST'
+                $_->[1] =~ /_nulls_/
+                ? _sql_order_direction( $_->[1] )
+                : uc( $_->[1] )
+                  . (
+                    defined($single_grouping_position)
+                    ? ' NULLS LAST'
+                    : ' NULLS FIRST'
+                  )
               );
         } @$orders;
         if ( defined $single_grouping_position ) {
@@ -1231,7 +1235,9 @@ sub _compile_single {
             ', ',
             map {
                 my $key       = _expression_key( $_->[0] );
-                my $direction = uc( $_->[1] );
+                my $raw_dir   = lc( $_->[1] );
+                my $direction = _sql_order_direction($raw_dir);
+                my $base_dir  = $raw_dir =~ /\Adesc/ ? 'DESC' : 'ASC';
                 my $expression_sql =
                      @$groups
                   && !$self->_instant_operand( $domain, $_->[0] )
@@ -1240,15 +1246,12 @@ sub _compile_single {
                   && exists( $compiled_selections{$key} )
                   ? $compiled_selections{$key}
                   : $self->_compile_order_expression( $domain, $_->[0],
-                    \@params, $direction );
+                    \@params, $base_dir );
 
                # Anonymous parameters bind by occurrence: the NULL-placement key
                # compiles the expression again rather than repeating its SQL.
                 $self->_null_ordered_terms
-                  ? "($expression_sql IS NULL) $direction, "
-                  . $self->_compile_order_expression( $domain, $_->[0],
-                    \@params, $direction )
-                  . " $direction"
+                  ? $self->_null_ordered_term( $expression_sql, $raw_dir )
                   : "$expression_sql $direction";
             } @$orders
         );
@@ -2648,9 +2651,26 @@ sub _note_projection { return; }
 # term after an (expression IS NULL) key.
 sub _null_ordered_terms { return 0; }
 
+sub _sql_order_direction {
+    my ($dir) = @_;
+    my $d = lc( $dir // 'asc' );
+    return 'DESC'             if $d eq 'desc';
+    return 'ASC NULLS FIRST'  if $d eq 'asc_nulls_first';
+    return 'ASC NULLS LAST'   if $d eq 'asc_nulls_last';
+    return 'DESC NULLS FIRST' if $d eq 'desc_nulls_first';
+    return 'DESC NULLS LAST'  if $d eq 'desc_nulls_last';
+    return 'ASC';
+}
+
 sub _null_ordered_term {
     my ( $self, $sql, $direction ) = @_;
-    return "($sql IS NULL) $direction, $sql $direction";
+    my $d = lc( $direction // 'asc' );
+    return "($sql IS NOT NULL) ASC, $sql ASC"  if $d eq 'asc_nulls_first';
+    return "($sql IS NULL) ASC, $sql ASC"      if $d eq 'asc_nulls_last';
+    return "($sql IS NOT NULL) ASC, $sql DESC" if $d eq 'desc_nulls_first';
+    return "($sql IS NULL) ASC, $sql DESC"     if $d eq 'desc_nulls_last';
+    my $u = uc($d);
+    return "($sql IS NULL) $u, $sql $u";
 }
 sub _canonical_kind  { return undef; }
 sub _emulates_rollup { return 0; }

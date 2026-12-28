@@ -63,8 +63,8 @@ sub _build {
           unless ref($order) eq 'ARRAY' && @$order == 2;
         my $direction = defined( $order->[1] ) ? lc("$order->[1]") : 'asc';
         Selecto::Error->throw( 'invalid_query',
-            'order direction must be asc or desc' )
-          unless $direction eq 'asc' || $direction eq 'desc';
+            'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last' )
+          unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
     }
     my $grouping_mode = $args{grouping_mode} // 'plain';
     Selecto::Error->throw( 'invalid_query',
@@ -481,8 +481,8 @@ sub order_by {
     my ( $self, $field, $direction ) = @_;
     $direction = defined($direction) ? lc("$direction") : 'asc';
     Selecto::Error->throw( 'invalid_query',
-        'order direction must be asc or desc' )
-      unless $direction eq 'asc' || $direction eq 'desc';
+        'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last' )
+      unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
     my $expression = $self->_expression($field);
     return $self->_copy(
         orders => [ @{ $self->{orders} }, [ $expression, $direction ] ] );

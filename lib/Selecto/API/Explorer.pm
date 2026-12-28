@@ -566,6 +566,14 @@ sub _lookup_response ( $self, $engine, $request ) {
     }
     require Selecto::Lookup;
     my %caller_opts = ref( $request->{caller} ) eq 'HASH' ? %{ $request->{caller} } : ();
+    if ( !exists $caller_opts{domains} ) {
+        if ( defined $request->{domains} ) {
+            $caller_opts{domains} = $request->{domains};
+        }
+        elsif ( defined $self->{domains} ) {
+            $caller_opts{domains} = $self->{domains};
+        }
+    }
     my $data = eval { Selecto::Lookup->execute( $engine, $body, %caller_opts ) };
     if ( my $err = $@ ) {
         if ( blessed($err) && $err->isa('Selecto::Error') ) {
@@ -698,6 +706,29 @@ sub features ( $self, $engine ) {
     };
     $document->{retargets} =
       $supports->{retarget} ? $self->_retargets( $domain, $supports ) : [];
+    if ( $domain->can('as_document') && ref( $domain->as_document ) eq 'HASH' ) {
+        my $v3_doc = $domain->as_document;
+        require Selecto::Domain::V3::Check;
+        my $v3_state = Selecto::Domain::V3::Check->_new_state($v3_doc);
+        $v3_state->_read();
+        my $caps = ref( $self->{capabilities} ) eq 'ARRAY' ? $self->{capabilities} : [];
+        my %has_cap = map { $_ => 1 } @$caps;
+        my @req_orders;
+        for my $entry ( @{ ref( $v3_doc->{required_order_by} ) eq 'ARRAY' ? $v3_doc->{required_order_by} : [] } ) {
+            next unless ref($entry) eq 'ARRAY' && @$entry == 2 && !ref( $entry->[0] ) && !ref( $entry->[1] );
+            my ( $field, $raw_dir ) = @$entry;
+            my $pub = $catalogue->{by_path}{$field};
+            next unless $pub && ( $pub->{kind} // '' ) ne 'many';
+            my $col = $v3_state->_resolve( 'source', $field );
+            next if !$col || Selecto::Domain::V3::Check::_unread($col);
+            if ( defined $col->{capability} && !$has_cap{ $col->{capability} } ) {
+                next;
+            }
+            my $dir = lc($raw_dir) =~ /\Adesc/ ? 'desc' : 'asc';
+            push @req_orders, { field => $field, direction => $dir };
+        }
+        $document->{required_order_by} = \@req_orders;
+    }
     $document->{revision} = 'sha256:' . sha256_hex( $JSON->encode($document) );
     return $document;
 }

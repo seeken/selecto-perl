@@ -4499,10 +4499,10 @@ sub insert_admission_storage {
             lc( $column->{COLUMN_TYPE} // '' )
         );
         my $type = $types->{$field};
-        if ( $type eq 'integer' || $type eq 'boolean' ) {
+        if ( $type eq 'integer' || $type eq 'bigint' || $type eq 'boolean' ) {
             $fail->()
               unless $INTEGER_TYPES{$name}
-              && ( $type eq 'integer' || $declaration =~ /\Atinyint\(1\)/ );
+              && ( $type eq 'integer' || $type eq 'bigint' || $declaration =~ /\Atinyint\(1\)/ );
             $storage{$field} = {
                 cast => $declaration =~ /\bunsigned\b/
                 ? 'UNSIGNED'

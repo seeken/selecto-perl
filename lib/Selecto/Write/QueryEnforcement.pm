@@ -415,7 +415,36 @@ sub _capture {
         'prefix-routed queries cannot govern an unqualified portable write',
         { fields => ['prefix'] }
     ) if defined( $read_domain->{_read_prefix} );
-    my @required   = grep { defined } $read_domain->required_predicate;
+    my @raw_required = grep { defined } $read_domain->required_predicate;
+    my $v3_doc = $domain->can('as_document') ? $domain->as_document : undef;
+    my $v3_only_rf = !$domain->{_host_required_predicate}
+      && ref($v3_doc) eq 'HASH'
+      && ref( $v3_doc->{required_filters} ) eq 'ARRAY'
+      && @{ $v3_doc->{required_filters} };
+    my @required;
+    if ($v3_only_rf) {
+        for my $req (@raw_required) {
+            for my $conj ( Selecto::SQL::_top_conjuncts($req) ) {
+                next if Selecto::Expression->association_references($conj);
+                my $complex = 0;
+                for my $f ( Selecto::Expression->field_references($conj) ) {
+                    if ( index( $f, '.' ) >= 0 ) {
+                        $complex = 1;
+                        last;
+                    }
+                    my $m = $domain->_field_metadata_view($f);
+                    if ( ref($m) eq 'HASH' && ref( $m->{computed} ) eq 'HASH' ) {
+                        $complex = 1;
+                        last;
+                    }
+                }
+                push @required, $conj unless $complex;
+            }
+        }
+    }
+    else {
+        @required = @raw_required;
+    }
     my @predicates = ( @required, grep { defined } $query->predicate );
     @predicates = Selecto::QueryEnforcement::as_read( $domain, $query, undef,
         @predicates )
@@ -467,6 +496,31 @@ sub _capture {
     );
 }
 
+sub _is_simple_root_filter {
+    my ( $filter, $stored_fields ) = @_;
+    return 0 unless ref($filter) eq 'ARRAY' && @$filter;
+    my $op = _operator( $filter->[0] );
+    return 0 if defined($op) && $op eq 'exists';
+    if ( defined($op) && ( $op eq 'and' || $op eq 'or' ) ) {
+        my $children = @$filter == 2 && ref( $filter->[1] ) eq 'ARRAY' ? $filter->[1] : [ @$filter[ 1 .. $#$filter ] ];
+        return 0 unless @$children;
+        for my $c (@$children) {
+            return 0 unless _is_simple_root_filter( $c, $stored_fields );
+        }
+        return 1;
+    }
+    if ( defined($op) && $op eq 'not' ) {
+        return @$filter == 2 && _is_simple_root_filter( $filter->[1], $stored_fields );
+    }
+    if ( @$filter == 2 && !defined( reftype( $filter->[0] ) ) && defined( $filter->[0] ) && $stored_fields->{ $filter->[0] } ) {
+        return 1;
+    }
+    my $field = $filter->[1];
+    $field = $field->{'$atom'} if ref($field) eq 'HASH' && keys(%$field) == 1 && exists( $field->{'$atom'} );
+    return 0 unless defined($field) && !defined( reftype($field) ) && $field =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/ && $stored_fields->{$field};
+    return 1;
+}
+
 # The effective predicate of a portable write, then the host's part of it and
 # the caller's: the filters of its captured query.
 sub compile {
@@ -475,8 +529,13 @@ sub compile {
         @{ $contract->{source}{fields} // [] },
         keys %{ $contract->{source}{columns} // {} }
     );
-    my $required =
-      _filters( $state->{domain}{required_filters} // [], \%fields );
+    my $cols = ref( $contract->{source}{columns} ) eq 'HASH' ? $contract->{source}{columns} : {};
+    my %stored_fields = map { $_ => 1 } grep {
+        !( ref( $cols->{$_} ) eq 'HASH' && ref( $cols->{$_}{computed} ) eq 'HASH' )
+    } keys %fields;
+    my @raw_req = @{ $state->{domain}{required_filters} // [] };
+    my @simple_req = grep { _is_simple_root_filter( $_, \%stored_fields ) } @raw_req;
+    my $required = _filters( \@simple_req, \%fields );
     my $evidence = $state->{query_enforcement};
     my ( $captured, $caller );
     my $host = $required;

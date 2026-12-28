@@ -8,8 +8,11 @@ use Selecto::Domain::V3::Decode ();
 use Selecto::Domain::V3::Check  ();
 use Selecto::Domain::V3::JSONSchema ();
 
+use FindBin;
+use File::Spec;
+
 my $CASES_PATH = $ENV{SELECTO_DOMAIN_V3_CASES}
-  || '/Users/chris/.gemini/antigravity/brain/581845d8-a171-4f18-8817-16b16976f0ff/scratch/selecto-protocol-main/spec/fixtures/domain-v3/domain.cases.json';
+  || File::Spec->catfile( $FindBin::Bin, 'fixtures', 'domain-v3', 'domain.cases.json' );
 
 plan skip_all => "Domain v3 cases file not found: $CASES_PATH"
   unless -f $CASES_PATH;
@@ -122,7 +125,30 @@ for my $case ( @{ $fixture->{overlays}{cases} } ) {
     }
 }
 
-# 5. Duplicate JSON keys & bounds
+# 5. Beside (lookup.domain cross-domain warning) cases
+if ( ref( $fixture->{beside} ) eq 'HASH' ) {
+    my $other_base = $fixture->{beside}{other};
+    for my $case ( @{ $fixture->{beside}{cases} // [] } ) {
+        my $doc = merge_patch( $base, $case->{change} // {} );
+        my @others = map { merge_patch( $other_base, $_ ) } @{ $case->{others} // [] };
+        for my $each ( $doc, @others ) {
+            my $err = Selecto::Domain::V3::Check->check_raw($each);
+            is( fmt_findings($err), '[]', "beside:$case->{id} ($each->{name}) valid on its own" )
+              or diag( "  got: " . Cpanel::JSON::XS->new->canonical(1)->encode($err) );
+        }
+        my $warn     = Selecto::Domain::V3::Check->beside( $doc, @others );
+        my $expected = $case->{warnings} // [];
+        is( fmt_findings($warn), fmt_findings($expected), "beside:$case->{id} warnings match" )
+          or diag(
+            "  why: $case->{why}\n  got: "
+              . Cpanel::JSON::XS->new->canonical(1)->encode($warn)
+              . "\n  exp: "
+              . fmt_findings($expected)
+          );
+    }
+}
+
+# 6. Duplicate JSON keys & bounds
 {
     my $dup = '{"schema_version":3,"name":"orders","name":"orders","source":{"source_table":"orders","primary_key":"id","rows":"shared","columns":{"id":{"type":"bigint"}}}}';
     my $res = Selecto::Domain::V3::Check->check($dup);

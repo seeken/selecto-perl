@@ -38,7 +38,7 @@ sub boards {
     my $source = relation( 'gc_boards', id => 'integer', title => 'string', kind => 'string', room => 'integer' );
     $source->{columns}{$_}{write} = ['insert', 'update'] for qw(title kind room);
     $source->{columns}{id}{write} = ['insert'];
-    $source->{columns}{kind}{hidden} = $T;
+    $source->{columns}{kind}{write_only} = $T;
     my $cards = relation( 'gc_cards', id => 'integer', board_id => 'integer', kind => 'string', size => 'integer', label => 'string' );
     $cards->{columns}{$_}{write} = ['insert', 'update'] for qw(kind size label);
     $cards->{columns}{id}{write} = ['insert'];

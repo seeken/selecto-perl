@@ -243,7 +243,12 @@ sub _stands {
         my $one    = _obj($before);
         my $other  = _obj($after);
 
-        if ( $key eq 'label_field' && defined( $base->{lookup} ) && defined( $result->{lookup} ) && !_equal( $before, $after ) ) {
+        if (   $key eq 'label_field'
+            && defined( $base->{lookup} )
+            && !defined( ( _obj( $base->{lookup} ) // {} )->{domain} )
+            && defined( $result->{lookup} )
+            && !_equal( $before, $after ) )
+        {
             $add->( 'overlay_changes_base', $at, 'the lookup of the base shows this column' );
         }
         elsif ( $at =~ $WORDS ) {
@@ -330,7 +335,19 @@ sub _unguarded {
     for my $one ( @{ _checked_keys($before) } ) {
         next if $kept{ $one->{says} } || $one->{name} eq '';
         my $holder_assocs = _obj( $after->{tables}{ $one->{holder} }{associations} );
-        next if $holder_assocs && defined( $holder_assocs->{ $one->{name} } );
+        if ( $holder_assocs && ( my $a = _obj( $holder_assocs->{ $one->{name} } ) ) ) {
+            if ( Selecto::Domain::V3::Check::_is_true( $a->{owned} )
+                && grep { _set_by( $before, $one->{table}, $_ ) } @{ $one->{columns} } )
+            {
+                my $ptr = Selecto::Domain::V3::Check::_table_pointer( $one->{holder} ) . '/associations/' . _escape( $one->{name} );
+                $add->(
+                    'overlay_changes_base',
+                    $ptr,
+                    'a write of the base checks ' . join( ', ', @{ $one->{columns} } ) . ' by this association, and what a row owns is not checked'
+                );
+            }
+            next;
+        }
         if ( grep { _set_by( $after, $one->{table}, $_ ) } @{ $one->{columns} } ) {
             my $ptr = Selecto::Domain::V3::Check::_table_pointer( $one->{holder} ) . '/associations/' . _escape( $one->{name} );
             $add->(
@@ -368,10 +385,7 @@ sub _checked_keys {
     my @found;
     my $add_key = sub {
         my ( $table, $target, $holder, $name, $on ) = @_;
-        return unless ref($on) eq 'HASH' && keys(%$on) > 0;
-        my @vals = sort map { defined($_) && !ref($_) ? "$_" : '' } values %$on;
-        my $rk   = $d->_row_key($target);
-        return unless @vals == @$rk && join( "\0", @vals ) eq join( "\0", @$rk );
+        return unless $d->_key_part( $on, $target );
         my $says = $CANONICAL->encode( [ $table, $target, $on ] );
         push @found, {
             table   => $table,

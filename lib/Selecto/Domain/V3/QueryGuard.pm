@@ -272,6 +272,7 @@ sub enforce {
 
     for my $ord ( @{ $query->orders // [] } ) {
         my $expr = $ord->[0];
+        next if blessed($expr) && $expr->{_domain_authored};
         _check_visible( $domain, $expr, $query_sources );
         if ( blessed($expr) && $expr->isa('Selecto::Expression') && $expr->kind eq 'field' ) {
             my $path = $expr->arguments->[0];

@@ -160,7 +160,7 @@ $nested->{schemas}{customers}{associations} = {
 };
 is accepted( dclone($nested) ), 1, 'a two-hop association without synonyms is valid';
 $nested->{schemas}{customers}{associations}{home_region}{synonyms} = ['Area'];
-is accepted($nested), 1, 'nested association synonyms are valid in v3';
+is accepted($nested), 0, 'related associations do not carry synonyms';
 
 sub resolved {
     my ( $domain, $term ) = @_;

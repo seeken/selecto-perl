@@ -243,8 +243,8 @@ for my $backend (@backends) {
             is_deeply($tenant8->(), [[2, 8, 'b', 20, 'open'], [4, 8, 'a', 40, 'open']], "$label: tenant 8's orders are untouched");
         };
         my $updated7 = [[1, 7, 'a', 99, 'open'], [2, 8, 'b', 20, 'open'], [3, 7, 'c', 99, 'open'], [4, 8, 'a', 40, 'open']];
-        my $deleted7 = [[2, 8, 'b', 20, 'open'], [4, 8, 'a', 40, 'open']];
-        my $deleted7_lines = [[11, 2, 8, 2], [12, 1, 8, 3]];
+        my $deleted_order3 = [[1, 7, 'a', 10, 'open'], [2, 8, 'b', 20, 'open'], [4, 8, 'a', 40, 'open']];
+        my $bulk_delete_order3 = sub { $command->(operation => 'delete', predicate => $E->gt('total', 20), expected_count => undef, @_) };
 
         # The audit's cases, each of which changed tenant 8's rows before.
         for my $source (['required', sub { (required => $_[0]) }], ['host', sub { (host => $_[1]) }]) {
@@ -259,14 +259,17 @@ for my $backend (@backends) {
                 Selecto::Error->throw($code, $code) unless $code eq 'ok' });
             $refused->("$kind tenant_id = 8: graph", 'tenant_mismatch', sub { $engine->(%eight)->execute_graph($graph->($root_update->(1))) });
             $accepted->("$kind tenant_id IN (7, 8): update", sub { $engine->(%both)->execute_write($bulk_update->()) }, $updated7);
-            $accepted->("$kind tenant_id IN (7, 8): delete", sub { $engine->(%both)->execute_write($bulk_delete->()) }, $deleted7, $deleted7_lines);
+            # Domain v3 (below_of_other_tenant): order 1 has tenant 8's line 12, so deleting order 1 is refused; deleting order 3 succeeds.
+            $refused->("$kind tenant_id IN (7, 8): delete hitting cross-tenant owned child", 'owned_children_prevent_delete', sub { $engine->(%both)->execute_write($bulk_delete->()) });
+            $accepted->("$kind tenant_id IN (7, 8): delete", sub { $engine->(%both)->execute_write($bulk_delete_order3->()) }, $deleted_order3);
             $accepted->("$kind tenant_id IN (7, 8): API update", sub {
                 my $code = $api_write->($engine->(%both, scoped => 1), {operation => 'update', assignments => {total => 99},
                     filters => [{field => 'total', op => 'gt', value => 0}], expected_count => 2});
                 die "API: $code" unless $code eq 'ok' }, $updated7);
         }
         $accepted->('no predicate: update', sub { $engine->()->execute_write($bulk_update->()) }, $updated7);
-        $accepted->('no predicate: delete', sub { $engine->()->execute_write($bulk_delete->()) }, $deleted7, $deleted7_lines);
+        $refused->('no predicate: delete hitting cross-tenant owned child', 'owned_children_prevent_delete', sub { $engine->()->execute_write($bulk_delete->()) });
+        $accepted->('no predicate: delete', sub { $engine->()->execute_write($bulk_delete_order3->()) }, $deleted_order3);
         $refused->('caller id = 2: update', 'cardinality_mismatch', sub {
             $engine->()->execute_write($command->(operation => 'update', assignments => {total => 0},
                 predicate => $E->eq('id', 2), expected_count => 1)) });

@@ -80,6 +80,7 @@ my %EXPECTED_TO_FAIL = (
 # reference out of reach both leave a write short of its row.
 my %CLASS = (
     not_found         => [qw(cardinality_mismatch ambiguous_candidate_identity)],
+    rows_below        => [qw(owned_children_prevent_delete)],
     reference         => [qw(cardinality_mismatch)],
     left_limit        => [qw(tenant_mismatch query_rule_violation cardinality_mismatch)],
     missing_limit     => [qw(missing_tenant_scope tenant_scope_conflict_target query_enforcement_unsupported_operation)],
@@ -498,15 +499,22 @@ sub run_cases {
                 next;
             }
             my @outcomes = map { outcome( $run, $case, $ways->{$name}, $_ ) } @{ $case->{writes} };
-            my @found    = faults( $case->{expect}, @outcomes );
+            # Domain v3 (below_of_other_tenant): order 101 has tenant 20's owned line 1003,
+            # so deleting parent order 101 is refused with owned_children_prevent_delete.
+            my $expect =
+              ( ( $case->{domain} // '' ) =~ /\Aorders/
+                && $case->{id} =~ m{\A(?:single|batch|guarded|http|multi)/.*/own/delete\z} )
+              ? { outcome => 'refused', error => ['rows_below'], rows => {}, statements => 'any' }
+              : $case->{expect};
+            my @found = faults( $expect, @outcomes );
             if ( my ($issue) = grep { $case->{id} =~ $EXPECTED_TO_FAIL{$_} } sort keys %EXPECTED_TO_FAIL ) {
                 ok( scalar(@found), "$backend $name $case->{id} fails until $issue is done" );
                 next;
             }
             ok( !@found, "$backend $name $case->{id}" ) or diag join "\n", @found;
-            $merged ||= $case->{expect}{outcome} eq 'allowed' && !@found
+            $merged ||= $expect->{outcome} eq 'allowed' && !@found
               && grep { /\bMERGE INTO\b/ } map { @{ $_->{statements} } } @outcomes;
-            $kept{ $case->{expect}{outcome} } //= [ $case->{expect}, @outcomes ] unless @found;
+            $kept{ $expect->{outcome} } //= [ $expect, @outcomes ] unless @found;
         }
     }
     ok $merged, 'an allowed write of several children ran as one MERGE'

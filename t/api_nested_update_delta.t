@@ -49,7 +49,7 @@ sub choices_schema {
         stamp         => { type => 'string',  value_from => { context => 'stamp_source', on => ['insert'] } },
         vendor_id     => { type => 'integer', write => [ 'insert', 'update' ], refers_to => 'vendor' },
         served_on     => { type => 'date',    write => [ 'insert', 'update' ] },
-        internal_note => { type => 'string',  hidden => $T, write => [ 'insert', 'update' ] },
+        internal_note => { type => 'string',  hidden => $T },
     );
 }
 

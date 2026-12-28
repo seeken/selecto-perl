@@ -59,7 +59,7 @@ sub bakery (%options) {
             field_order => [sort keys %type],
             ($options{unique_keys} ? (unique_keys => $options{unique_keys}) : ()),
             columns => {
-                map { ($_ => {type => $type{$_}, write => ['insert'], ($internal{$_} ? (hidden => $T) : ())}) } keys %type,
+                map { ($_ => {type => $type{$_}, ($internal{$_} ? (hidden => $T) : (write => ['insert']))}) } keys %type,
             },
         },
         writes => {

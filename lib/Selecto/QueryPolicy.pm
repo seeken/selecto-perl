@@ -27,9 +27,31 @@ sub apply {
         },
         label => 'required query policy'
     );
-    Selecto::Error->throw( 'unsupported_feature',
-        'retargeted required query clauses require a separate policy profile' )
-      if $query->retarget_spec;
+    if ( my $retarget = $query->retarget_spec ) {
+        my $has_other =
+          ( ref( $contract->{required_selected} ) eq 'ARRAY' && @{ $contract->{required_selected} } )
+          || ( ref( $contract->{required_group_by} ) eq 'ARRAY' && @{ $contract->{required_group_by} } );
+        Selecto::Error->throw( 'unsupported_feature',
+            'retargeted required query clauses require a separate policy profile' )
+          if $has_other;
+        my $tpath = ref($retarget) eq 'HASH' ? ( $retarget->{path} // '' ) : "$retarget";
+        my @r_orders;
+        if ( length $tpath ) {
+            my $prefix = "$tpath.";
+            for my $raw ( @{ _list( $contract, 'required_order_by' ) } ) {
+                next unless ref($raw) eq 'ARRAY' && @$raw == 2 && !ref( $raw->[0] ) && defined( $raw->[1] ) && !ref( $raw->[1] );
+                next unless index( $raw->[0], $prefix ) == 0;
+                my $rel = substr( $raw->[0], length($prefix) );
+                my $expr = Selecto::Expression->field($rel);
+                $expr->{_domain_authored} = 1;
+                push @r_orders, [ $expr, $raw->[1] ];
+            }
+        }
+        return $query unless @r_orders;
+        my %seen;
+        my @merged = grep { !$seen{ _key( $_->[0] ) }++ } ( @r_orders, @{ $query->orders } );
+        return $query->_copy( orders => \@merged );
+    }
     my @selected = @{ $query->selections };
     if ( !@selected && exists $contract->{default_selected} ) {
         @selected = map { _field( $domain, $_ ) }
@@ -45,8 +67,10 @@ sub apply {
           && @$raw == 2
           && defined( $raw->[1] )
           && !ref( $raw->[1] )
-          && $raw->[1] =~ /\A(?:asc|desc)\z/;
-        push @orders, [ _field( $domain, $raw->[0] ), $raw->[1] ];
+          && $raw->[1] =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
+        my $expr = _field( $domain, $raw->[0] );
+        $expr->{_domain_authored} = 1 if blessed($expr);
+        push @orders, [ $expr, $raw->[1] ];
     }
     my @groups = map { _field( $domain, $_ ) }
       @{ _list( $contract, 'required_group_by' ) };
@@ -77,9 +101,20 @@ sub apply {
     }
     %seen     = ();
     @selected = grep { !$seen{ _key($_) }++ } ( @required, @selected );
-    %seen     = ();
-    @orders   = grep { !$seen{ _key( $_->[0] ) . '\0' . $_->[1] }++ }
-      ( @orders, @{ $query->orders } );
+    if ( $query->grouping_mode eq 'rollup' && @groups ) {
+        my %req_dir = map { ( _key( $_->[0] ) => $_->[1] ) } @orders;
+        my %q_dir   = map { ( _key( $_->[0] ) => $_->[1] ) } @{ $query->orders };
+        @orders = map {
+            my $k   = _key($_);
+            my $dir = $req_dir{$k} // $q_dir{$k} // 'asc';
+            [ $_, $dir ];
+        } @groups;
+    }
+    else {
+        %seen   = ();
+        @orders = grep { !$seen{ _key( $_->[0] ) }++ }
+          ( @orders, @{ $query->orders } );
+    }
     return $query->_copy(
         selections => \@selected,
         orders     => \@orders,

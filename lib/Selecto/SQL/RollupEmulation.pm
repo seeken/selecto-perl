@@ -147,7 +147,13 @@ sub compile {
         Selecto::Error->throw( 'invalid_query',
             'rollup ordering must reference a selected output column' )
           unless defined $position;
-        push @orders, [ $position, uc( $order->[1] ) ];
+        my $raw_dir = lc( $order->[1] );
+        my $base_dir = $raw_dir =~ /\Adesc/ ? 'DESC' : 'ASC';
+        my $nulls_override =
+            $raw_dir =~ /_nulls_first\z/ ? 'first'
+          : $raw_dir =~ /_nulls_last\z/  ? 'last'
+          :                                undef;
+        push @orders, [ $position, $base_dir, $nulls_override ];
     }
     my ($marker) = grep {
         $selections->[$_]->kind eq 'grouping'
@@ -155,9 +161,9 @@ sub compile {
           Selecto::SQL::_value_key($groups)
     } 0 .. $#$selections;
     if (@orders) {
-        my $nulls = @$groups == 1 && defined($marker) ? 'last' : 'first';
+        my $default_nulls = @$groups == 1 && defined($marker) ? 'last' : 'first';
         my @terms = map {
-            $order_sql->( $_->[0] + 1, $columns[ $_->[0] ], $_->[1], $nulls )
+            $order_sql->( $_->[0] + 1, $columns[ $_->[0] ], $_->[1], $_->[2] // $default_nulls )
         } @orders;
         if ( defined $marker ) {
             my $term =

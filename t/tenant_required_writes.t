@@ -168,8 +168,12 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                 'an insert' => sub { $host->execute_write( $limit->( command( 'orders', 'insert', { id => 3, val => 1 } ) ) ) },
             );
             for my $write ( sort keys %writes ) {
-                is( $code->( $writes{$write} ), $names ? 'done' : 'missing_tenant_scope', "$way: $write" );
-                next if $names;
+                # Domain v3 (below_of_other_tenant): order 1 has tenant 9's line 11, so deleting order 1 is refused.
+                my $expected = !$names ? 'missing_tenant_scope'
+                  : $write eq 'a delete' ? 'owned_children_prevent_delete'
+                  :                        'done';
+                is( $code->( $writes{$write} ), $expected, "$way: $write" );
+                next if $expected eq 'done';
                 is( $rows->(), 'orders:1/8/0 orders:2/9/0 lines:10/8/0 lines:11/9/0', "$way: $write changes nothing" );
             }
         }

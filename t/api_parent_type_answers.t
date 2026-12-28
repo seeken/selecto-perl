@@ -70,7 +70,7 @@ for my $domain (qw(choice_fk_customers choice)) {
                 is_deeply $test->snapshot, $before, 'nothing is stored';
             }
             my $hidden = engine( $test, $domain,
-                sub { $_[0]{source}{columns}{parent_type}{hidden} = JSON::PP::true } );
+                sub { delete $_[0]{source}{columns}{parent_type}{write}; $_[0]{source}{columns}{parent_type}{hidden} = JSON::PP::true } );
             my $body = { operation => 'insert', assignments => { id => 40, parent_id => 6 } };
             my ( $status, $answer, $bytes ) = post( $hidden, $body );
             is_deeply [ $status, @{ $answer->{error} }{qw(code details)} ], [ 422, 'invalid_domain', {} ],
