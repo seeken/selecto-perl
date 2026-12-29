@@ -219,6 +219,9 @@ sub compose {
     }
 
     _unguarded( $before, $result, $add );
+    my ( $old, $new ) = map { Selecto::Domain::V3::Check->_new_state($_) } ( $before, $result );
+    $_->_read for $old, $new;
+    _unprotected( $old, $new, $add );
 
     if (@findings) {
         return ( undef, Selecto::Domain::V3::Check::_tidy( \@findings ) );
@@ -228,6 +231,8 @@ sub compose {
     if (@$check_findings) {
         return ( undef, $check_findings );
     }
+    _loosened( $old, $new, $add );
+    return ( undef, Selecto::Domain::V3::Check::_tidy( \@findings ) ) if @findings;
     return ( $result, [] );
 }
 
@@ -310,6 +315,136 @@ sub _stands {
         my $at = $place . '/' . _escape($key);
         if ( $at =~ $LIFTS || ( $at =~ $LIFTS_BELOW && defined( $base->{write} ) ) ) {
             $add->( 'overlay_changes_base', $at, 'the base leaves this out, and to add it would permit more than the base does' );
+        }
+    }
+}
+
+sub _opens {
+    my ( $domain, $table, $word ) = @_;
+    if ( $table eq 'source' ) {
+        my $raw = $domain->{raw};
+        my @commands = ( $raw->{writes} );
+        for my $action ( values %{ _obj( $raw->{actions} ) // {} } ) {
+            next unless _obj($action);
+            push @commands, $action, @{ _arr( $action->{cases} ) // [] };
+        }
+        for my $one (@commands) {
+            next unless _obj($one);
+            return 1 if defined $one->{$word} || ( $word eq 'insert' && defined $one->{upsert} );
+        }
+    }
+    for my $id ( keys %{ $domain->{tables} } ) {
+        my $standing = $domain->_standing($id);
+        for my $name ( keys %$standing ) {
+            my $association = _obj( $standing->{$name} ) or next;
+            next unless _holds( $association->{write}, $word );
+            return 1 if $domain->_schema( $domain->_leads_to( $id, $name ) ) eq $table;
+        }
+    }
+    return 0;
+}
+
+sub _unprotected {
+    my ( $before, $after, $add ) = @_;
+    for my $id ( sort keys %{ $before->{tables} } ) {
+        next unless $after->{tables}{$id};
+        for my $name ( sort keys %{ $before->_standing($id) } ) {
+            my $said = _obj( $before->_standing($id)->{$name} ) or next;
+            my $says = _obj( $after->_standing($id)->{$name} );
+            my $at = Selecto::Domain::V3::Check::_table_pointer("$id/associations/" . _escape($name));
+            if ( defined $said->{min_items} && !( $says && defined $says->{write} )
+                && _opens( $before, $id, 'insert' ) && _opens( $after, $id, 'insert' ) ) {
+                $add->( 'overlay_changes_base', $at,
+                    'the base wants rows here for each new row above; take that write away as well' );
+            }
+            if ( Selecto::Domain::V3::Check::_is_true( $said->{owned} ) && !$says
+                && _opens( $before, $id, 'delete' ) && _opens( $after, $id, 'delete' ) ) {
+                $add->( 'overlay_changes_base', $at,
+                    'rows here keep the row above from being deleted; take that write away as well' );
+            }
+        }
+    }
+}
+
+# Only limits retained from the base can be weakened by shrinking a path.
+sub _asked_to_miss {
+    my ( $domain, $base ) = @_;
+    my %found;
+    my $along = sub {
+        my ( $table, $path ) = @_;
+        for my $name ( split /\./, $path ) {
+            last if $table eq '';
+            $found{ $domain->_place( $table, $name ) } = 1;
+            $table = $domain->_leads_to( $table, $name );
+        }
+    };
+    my $filter;
+    $filter = sub {
+        my ( $table, $one, $negated ) = @_;
+        my ( $op, $path, $inner ) = @$one;
+        if ( $op eq 'and' || $op eq 'or' ) {
+            $filter->( $table, $_, $negated ) for @$path;
+        }
+        elsif ( $op eq 'not' ) {
+            $filter->( $table, $path, !$negated );
+        }
+        elsif ( $op eq 'exists' ) {
+            $along->( $table, $path ) if $negated;
+            my $to = $domain->_reach( $table, $path );
+            $filter->( $to, $inner, $negated ) if $to ne '' && defined $inner;
+        }
+        else {
+            my $needed = sub {
+                my ($field) = @_;
+                my $column = $domain->_resolve( $table, $field );
+                return unless $column && $column->{computed};
+                my $to = $domain->_schema( $domain->_reach( $table, Selecto::Domain::V3::Check::_way_to($field) ) );
+                $field =~ s/.*\.//;
+                for my $part ( $domain->_dependencies("column $to.$field") ) {
+                    $found{$1} = 1 if $part =~ /\Aassociation (.+)\z/;
+                }
+            };
+            Selecto::Domain::V3::Check::_walk_filter(
+                $one, $needed, Selecto::Domain::V3::Check::_fields_only($needed), sub { } );
+            $along->( $table, Selecto::Domain::V3::Check::_way_to($path) )
+              if ( $op eq 'is_null' && !$negated ) || ( $op eq 'not_null' && $negated );
+        }
+    };
+    my $stood = sub {
+        my ( $table, $all, $before ) = @_;
+        for my $one ( @{ $all // [] } ) {
+            $filter->( $table, $one, 0 ) if _holds( $before, $one );
+        }
+    };
+    $stood->( 'source', $domain->{raw}{required_filters}, $base->{raw}{required_filters} );
+    for my $id ( keys %{ $domain->{tables} } ) {
+        for my $name ( keys %{ $domain->_standing($id) } ) {
+            my $old = _obj( $base->_standing($id)->{$name} ) or next;
+            $stood->( $domain->_leads_to( $id, $name ), $domain->_standing($id)->{$name}{where}, $old->{where} );
+        }
+    }
+    my $actions = $domain->{raw}{actions} // {};
+    my $previous = _obj( $base->{raw}{actions} ) // {};
+    for my $name ( keys %$actions ) {
+        my $old = _obj( $previous->{$name} ) or next;
+        $stood->( 'source', $actions->{$name}{if}, $old->{if} );
+    }
+    undef $filter;
+    return \%found;
+}
+
+sub _loosened {
+    my ( $before, $after, $add ) = @_;
+    my $asked = _asked_to_miss( $after, $before );
+    for my $id ( sort keys %{ $before->{tables} } ) {
+        for my $name ( sort keys %{ $before->_standing($id) } ) {
+            my $place = "$id/associations/$name";
+            next unless $asked->{$place};
+            my $old = _obj( $before->_standing($id)->{$name} ) // {};
+            my $new = _obj( $after->_standing($id)->{$name} ) // {};
+            next unless @{ $new->{where} // [] } > @{ _arr( $old->{where} ) // [] };
+            $add->( 'overlay_changes_base', Selecto::Domain::V3::Check::_table_pointer($place) . '/where',
+                'a limit of the base asks that something is not here, and with fewer rows it lets more through' );
         }
     }
 }

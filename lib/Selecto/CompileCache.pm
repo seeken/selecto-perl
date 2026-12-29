@@ -286,8 +286,7 @@ sub _domain {
           || defined( $node->{through} )
           || defined( $node->{where} )
           || defined( $node->{target_tenant_field} )
-          || defined( $node->{_tenant_carry} )
-          || ( $node->{join_strategy} // '' ) eq 'lateral_lookup';
+          || defined( $node->{_tenant_carry} );
         return {}
           if grep { ref($_) eq 'HASH' && exists( $_->{computed} ) }
           values %{ $node->{fields} };

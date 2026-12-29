@@ -21,6 +21,7 @@ use Selecto::OperationBudget ();
 #   ['coalesce', VALUE, VALUE, ...]
 #   ['case', [FILTER, VALUE], [FILTER, VALUE], ..., ['else', VALUE]]
 #   ['add' | 'subtract' | 'multiply' | 'divide', VALUE, VALUE]
+#   ['round', VALUE, PLACES]
 #   ['cast', VALUE, TYPE]
 #   ['json_text', FIELD_PATH, [SEGMENT, ...]]
 #   ['lower' | 'upper', VALUE]
@@ -128,9 +129,9 @@ sub _parse {
         $_BUDGET->consume_value( $value, label => 'value expression literal' );
         if ( defined $type ) {
             _fail( "$label literal type must be one of "
-                  . join( ', ', sort keys %CAST_TYPE ) )
+                  . join( ', ', sort( 'bigint', keys %CAST_TYPE ) ) )
               unless !ref($type)
-              && ( $CAST_TYPE{$type}
+              && ( $CAST_TYPE{$type} || $type eq 'bigint'
                 || $_ALLOW_UNSETTLED && $type eq UNSETTLED );
         }
         else {
@@ -188,6 +189,13 @@ sub _parse {
             $operator,
             map { _parse( $_, "$label $operator operand" ) } @arguments
         ];
+    }
+    if ( $operator eq 'round' ) {
+        my $places = $arguments[1];
+        _fail("$label round requires a value and 0 to 20 decimal places")
+          unless @arguments == 2 && defined($places) && !ref($places) && _made_as_number($places)
+          && $places =~ /\A(?:[0-9]|1[0-9]|20)\z/;
+        return [ 'round', _parse( $arguments[0], "$label round value" ), int($places) ];
     }
     if ( $operator eq 'cast' ) {
         _fail("$label cast requires a value and a target type")
@@ -327,7 +335,7 @@ sub _dependencies {
         }
         return @paths;
     }
-    if ( $operator eq 'cast' ) {
+    if ( $operator eq 'cast' || $operator eq 'round' ) {
         return _dependencies( $arguments[0] );
     }
     return map { _dependencies($_) } @arguments;
@@ -418,7 +426,7 @@ sub _settle {
     }
     $number =
         $operator eq 'coalesce' ? _beside_number( $node, $resolve, $number )
-      : $ARITHMETIC{$operator} || $operator eq 'clamp_zero';
+      : $ARITHMETIC{$operator} || $operator eq 'clamp_zero' || $operator eq 'round';
     return [
         $operator,
         map { ref($_) ? _settle( $_, $resolve, $number ) : $_ } @arguments
@@ -455,25 +463,35 @@ sub infer {
 }
 
 sub _infer {
-    my ( $node,     $resolve )   = @_;
+    my ( $node, $resolve, $exact ) = @_;
     my ( $operator, @arguments ) = @$node;
     $operator //= '';
     if ( $operator eq 'field' ) {
-        return __PACKAGE__->category( $resolve->( $arguments[0] ) );
+        my $type = $resolve->( $arguments[0] );
+        _type_error('round requires integer, bigint or decimal')
+          if $exact && ( $type // '' ) !~ /\A(?:integer|bigint|decimal)\z/;
+        return __PACKAGE__->category($type);
     }
     if ( $operator eq 'literal' ) {
         return _category_of_cast( $arguments[1] );
     }
     if ( $operator eq 'previous' ) {
-        return __PACKAGE__->category(
-            $resolve->( [ 'previous', $arguments[0] ] ) );
+        return _infer( [ 'field', [ 'previous', $arguments[0] ] ], $resolve, $exact );
     }
     if ( $operator eq 'coalesce' ) {
-        my @categories = map { _infer( $_, $resolve ) } @arguments;
+        my @categories = map { _infer( $_, $resolve, $exact ) } @arguments;
         return _common( \@categories, 'coalesce' );
     }
+    if ( $operator eq 'round' ) {
+        # The ordinary numeric categories combine float and decimal. Keep
+        # the distinction through operations that inherit their inputs' type.
+        my $type = _infer( $arguments[0], $resolve, 1 );
+        _type_error('round requires integer, bigint or decimal')
+          unless $type eq 'integer' || $type eq 'decimal';
+        return 'decimal';
+    }
     if ( $ARITHMETIC{$operator} ) {
-        my @categories = map { _infer( $_, $resolve ) } @arguments;
+        my @categories = map { _infer( $_, $resolve, $exact && $operator ne 'divide' ) } @arguments;
         for my $category (@categories) {
             _type_error("$operator requires numeric operands, found $category")
               unless $category eq 'integer' || $category eq 'decimal';
@@ -526,16 +544,13 @@ sub _infer {
     if ( $operator eq 'case' ) {
         my @categories;
         for my $branch (@arguments) {
-            if ( $branch->[0] eq 'else' ) {
-                push @categories, _infer( $branch->[1], $resolve );
-            }
-            else {
+            if ( $branch->[0] ne 'else' ) {
                 require Selecto::Expression;
                 $resolve->($_)
                   for _filter_fields(
                     Selecto::Expression->from_filter_ast( $branch->[0] ) );
-                push @categories, _infer( $branch->[1], $resolve );
             }
+            push @categories, _infer( $branch->[1], $resolve, $exact );
         }
         return _common( \@categories, 'case' );
     }
@@ -600,6 +615,7 @@ parsed.
   ['coalesce', NODE, NODE, ...]
   ['case', [CONDITION, NODE], ..., ['else', NODE]]   conditions use the filter AST
   ['add' | 'subtract' | 'multiply' | 'divide', NODE, NODE]
+  ['round', NODE, PLACES]              0 to 20, halves away from zero
   ['cast', NODE, TYPE]                 string integer decimal boolean date utc_datetime
   ['json_text', FIELD, [SEGMENT, ...]] segments of letters, digits and underscores;
                                        a number is an array index or an object key

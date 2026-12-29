@@ -16,7 +16,8 @@ sub engine {
     my ( $tenant, $others ) = @_;
     my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '',
         { RaiseError => 1, PrintError => 0, sqlite_unicode => 1 } );
-    my $adapter = Selecto->adapter( sqlite => ( dbh => $dbh ) );
+    my $adapter = Selecto->adapter( sqlite => dbh => $dbh,
+        fts5_indexes => {notes => {table => 'notes_fts', key => 'id'}} );
     plan skip_all => 'connected SQLite lacks FTS5' unless $adapter->supports('text_search');
     $dbh->do('CREATE TABLE notes (id INTEGER PRIMARY KEY, tenant_id INTEGER, body TEXT)');
     $dbh->do(q{CREATE VIRTUAL TABLE notes_fts USING fts5(body, content='notes', content_rowid='id')});
@@ -44,7 +45,6 @@ sub engine {
                         type => 'string',
                     },
                 },
-                fts5_index => { table => 'notes_fts', key => 'id' },
             },
         } ),
         adapter => $adapter,

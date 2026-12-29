@@ -10,7 +10,8 @@ BEGIN { eval { require DBI; require DBD::SQLite; 1 } or plan skip_all => 'DBD::S
 my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '',
     {RaiseError => 1, PrintError => 0, sqlite_unicode => 1});
 $db->do('PRAGMA temp_store=MEMORY');
-my $adapter = Selecto->adapter(sqlite => dbh => $db);
+my $indexes = {items => {table => 'items_search', key => 'id'}};
+my $adapter = Selecto->adapter(sqlite => dbh => $db, fts5_indexes => $indexes);
 plan skip_all => 'connected SQLite lacks FTS5' unless $adapter->supports('text_search');
 $db->do(q{ATTACH DATABASE ':memory:' AS tenant_a});
 for my $schema (qw(main tenant_a)) {
@@ -42,7 +43,6 @@ my $raw = {
                 type => 'integer',
             },
         },
-        fts5_index => {table=>'items_search',key=>'id'},
     },
     required_filters => [['eq','tenant',10]],
 };
@@ -58,7 +58,7 @@ is_deeply($main->all($q->where($search))->{rows}, [[1,'Oak']], 'explicit ASCII m
 
 # A fresh adapter has not cached its FTS capability. Direct compilation must
 # refuse before that lookup. The bounded bridge first checks SQLite's version.
-my $fresh = Selecto->adapter(sqlite=>dbh=>$db);
+my $fresh = Selecto->adapter(sqlite => dbh => $db, fts5_indexes => $indexes);
 my $target = Selecto::Engine->new(domain=>Selecto::Domain->parse($raw),adapter=>$fresh)
     ->with_tenant({prefix=>'tenant_a'});
 my $target_q = $target->query->select('id','title')->order_by('id');
@@ -69,7 +69,6 @@ my $legacy = Selecto::Engine->new(domain=>Selecto::Domain->parse({
         source_table => 'docs',
         rows => 'shared',
         primary_key => 'rowid',
-        fts5_index => { table => 'docs', key => 'rowid' },
         columns => {
             rowid => { type => 'integer' },
             title => { type => 'string' },

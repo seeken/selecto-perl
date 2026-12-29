@@ -119,7 +119,6 @@ sub compile {
             row_revision  => defined( $tbl->{row_revision} ) ? Selecto::Domain::V3::Decode->copy( $tbl->{row_revision} ) : undef,
             unique_keys   => defined( $tbl->{unique_keys} ) ? Selecto::Domain::V3::Decode->copy( $tbl->{unique_keys} ) : undef,
             rules         => defined( $tbl->{rules} ) ? Selecto::Domain::V3::Decode->copy( $tbl->{rules} ) : undef,
-            fts5_index    => defined( $tbl->{fts5_index} ) ? Selecto::Domain::V3::Decode->copy( $tbl->{fts5_index} ) : undef,
             label         => $tbl->{label},
             description   => $tbl->{description},
             synonyms      => $tbl->{synonyms} ? Selecto::Domain::V3::Decode->copy( $tbl->{synonyms} ) : undef,
@@ -327,7 +326,6 @@ sub _runtime_relation {
         associations => {},
     );
     $rel{source_kind} = $tbl->{source_kind} if defined $tbl->{source_kind} && $tbl->{source_kind} ne 'table';
-    $rel{fts5_index}  = Selecto::Domain::V3::Decode->copy( $tbl->{fts5_index} ) if defined $tbl->{fts5_index};
     $rel{rows}        = Selecto::Domain::V3::Decode->copy( $tbl->{rows} )       if defined $tbl->{rows};
     $rel{scopes}      = Selecto::Domain::V3::Decode->copy( $tbl->{scopes} )     if keys %{ $tbl->{scopes} // {} };
     $rel{label_field} = $tbl->{label_field}                                     if defined $tbl->{label_field};
@@ -410,7 +408,6 @@ sub _runtime_association {
         join        => $a->{join},
     );
     $assoc{hidden}        = JSON::PP::true if Selecto::Domain::V3::Decode::is_bool( $a->{hidden} ) && ${ $a->{hidden} };
-    $assoc{join_strategy} = $a->{join_strategy} if defined $a->{join_strategy};
     $assoc{key_compare}   = $a->{key_compare}   if defined $a->{key_compare};
     $assoc{synonyms}      = Selecto::Domain::V3::Decode->copy( $a->{synonyms} ) if defined $a->{synonyms};
     $assoc{label}         = $a->{label}         if defined $a->{label};

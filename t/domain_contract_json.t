@@ -150,7 +150,7 @@ for my $type (qw(left inner right full)) {
         };
         roundtrip( $raw, "$type nested association" );
 
-        # right and full joins take a direct association only (not through or lateral_lookup)
+        # right and full joins take a direct association only (not through)
         my $direct_only = $type eq 'right' || $type eq 'full';
         $raw->{schemas}{bridges} = {
             source_table => 'contract_bridges',
@@ -178,12 +178,7 @@ for my $type (qw(left inner right full)) {
 
         my $lookup_raw = dclone($raw);
         $lookup_raw->{source}{associations}{site}{join_strategy} = 'lateral_lookup';
-        if ($direct_only) {
-            ok( !eval { Selecto::Domain->parse( $lookup_raw, strict => 1 ); 1 }, "$type lateral_lookup refuses" );
-        }
-        else {
-            roundtrip( $lookup_raw, "$type lateral_lookup association" );
-        }
+        ok( !eval { Selecto::Domain->parse( $lookup_raw, strict => 1 ); 1 }, "$type refuses join_strategy" );
     };
 }
 

@@ -499,4 +499,52 @@ is_deeply(
     'derived repeat recursive CTE computes depth within tenant'
 );
 
+subtest 'round in computed values' => sub {
+    $dbh->do('CREATE TABLE prices_to_round (id INTEGER PRIMARY KEY, price NUMERIC)');
+    $dbh->do('INSERT INTO prices_to_round VALUES (1,2.345),(2,-2.345),(3,19.99),(4,NULL)');
+    my $domain = Selecto::Domain->parse({
+        schema_version => 3, name => 'prices_to_round',
+        schemas => {
+            amounts => {
+                primary_key => 'id',
+                query => { from => 'source', select => [ 'id',
+                    { value => [ 'round', [ 'field', 'price' ], 2 ], as => 'cents' } ] },
+                columns => { id => { type => 'bigint' }, cents => { type => 'decimal' } },
+            },
+        },
+        source => {
+            source_table => 'prices_to_round', rows => 'shared', primary_key => 'id',
+            associations => {
+                amounts => { to => 'amounts', on => { id => 'id' }, join => 'left', cardinality => 'one' },
+            },
+            columns => {
+                id => { type => 'bigint' }, price => { type => 'decimal' },
+                cents => { type => 'decimal', computed => { kind => 'expression',
+                    expression => [ 'round', [ 'field', 'price' ], 2 ] } },
+                tax => { type => 'decimal', computed => { kind => 'expression',
+                    expression => [ 'round', [ 'multiply', [ 'field', 'price' ], [ 'literal', '0.075', 'decimal' ] ], 2 ] } },
+            },
+        },
+    });
+    my $engine = Selecto::Engine->new( domain => $domain, adapter => $adapter );
+    my $q = $engine->query->select( 'cents', 'tax' )->order_by('id');
+    is_deeply( $engine->all($q)->{rows},
+        [ [ 2.35, 0.18 ], [ -2.35, -0.18 ], [ 19.99, 1.5 ], [ undef, undef ] ],
+        'halves go away from zero, expressions round after multiplication and NULL stays NULL' );
+    is_deeply( $engine->all( $engine->query->select('amounts.cents')->order_by('id') )->{rows},
+        [ [ 2.35 ], [ -2.35 ], [ 19.99 ], [ undef ] ], 'derived query values use the same rounding' );
+    my $value = Selecto::ValueExpression->parse([ 'round', [ 'field', 'price' ], 20 ]);
+    is_deeply( [ Selecto::ValueExpression->dependencies($value) ], ['price'], 'places is not a dependency' );
+    is( Selecto::ValueExpression->infer( $value, resolve => sub { 'bigint' } ), 'decimal', 'round returns decimal' );
+    ok( !eval { Selecto::ValueExpression->infer( $value, resolve => sub { 'float' } ); 1 }, 'float needs an explicit cast' );
+    my $product = Selecto::ValueExpression->parse(
+        [ 'round', [ 'multiply', [ 'field', 'rate' ], [ 'literal', 3, 'bigint' ] ], 0 ] );
+    ok( !eval { Selecto::ValueExpression->infer( $product, resolve => sub { 'float' } ); 1 },
+        'float arithmetic also requires a cast' );
+    for my $bad ( -1, 21, 1.5, '2', [ 'field', 'id' ] ) {
+        ok( !eval { Selecto::ValueExpression->parse([ 'round', [ 'field', 'price' ], $bad ]); 1 },
+            'round requires fixed integer places in range' );
+    }
+};
+
 done_testing;

@@ -8,8 +8,7 @@ use Selecto;
 
 # Join types right and full. RIGHT and FULL keep the target's unmatched rows:
 # the target's own restrictions (association where, tenant bounds) filter it
-# before the join, the adapter must have the join, and a bridge or lateral
-# association cannot take one.
+# before the join, the adapter must have the join, and bridges cannot use one.
 
 plan skip_all => 'DBD::SQLite is not installed' unless eval { require DBD::SQLite; 1 };
 
@@ -85,8 +84,8 @@ for my $backend (@backends) {
         my %tenant = (
             left  => [[1, 'ann'], [2, undef], [3, undef], [4, undef]],
             inner => [[1, 'ann']],
-            right => [[1, 'ann']],
-            full  => [[1, 'ann'], [2, undef], [3, undef], [4, undef]],
+            right => [[undef, 'cy'], [1, 'ann']],
+            full  => [[undef, 'cy'], [1, 'ann'], [2, undef], [3, undef], [4, undef]],
         );
         my %open = (
             left  => [[1, 'ann'], [2, undef], [3, undef], [4, undef], [5, 'ann']],
@@ -107,6 +106,40 @@ for my $backend (@backends) {
             my $open = Selecto::Engine->new(domain => Selecto::Domain->parse(domain(type => $type, shared => 1)), adapter => $adapter);
             is_deeply($rows->($open), $open{$type}, "$type join without a tenant: inactive customers never appear");
         }
+        # The name of the preserving edge sorts before the mandatory one.
+        # The two active customers therefore survive even when no order does.
+        for my $type (qw(right full)) {
+            my $doc = domain(type => $type);
+            $doc->{source}{associations}{required} = {
+                to => 'customers', on => { customer_id => 'id' }, join => 'inner',
+                cardinality => 'one', where => [ [ 'eq', 'active', 0 ] ],
+            };
+            my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($doc),
+                adapter => $adapter)->with_tenant(7);
+            my $result = $engine->all($engine->query->select('id', 'customer.name', 'required.name'))->{rows};
+            my @sorted = sort { ($a->[1] // '') cmp ($b->[1] // '') } @$result;
+            my @expected = ([undef, 'ann', undef], [undef, 'cy', undef]);
+            unshift @expected, [2, undef, 'bob'] if $type eq 'full';
+            is_deeply(\@sorted, \@expected, "$type preserves targets even when the inner path sorts last");
+        }
+
+        my $two = domain(type => 'right');
+        $two->{source}{associations}{second} = {
+            to => 'customers', on => { customer_id => 'id' }, join => 'right',
+            cardinality => 'one', where => [ [ 'eq', 'active', 0 ] ],
+        };
+        my $both = Selecto::Engine->new(domain => Selecto::Domain->parse($two),
+            adapter => $adapter)->with_tenant(7);
+        my $unmatched = $both->all($both->query->select('id', 'customer.name', 'second.name'))->{rows};
+        is_deeply([sort map { join '/', map { $_ // '-' } @$_ } @$unmatched],
+            [qw(-/-/bob -/-/di -/ann/- -/cy/-)], 'right siblings preserve their own unmatched rows');
+
+        my $scoped = domain(type => 'full');
+        $scoped->{source}{rows}{site} = 'id';
+        $scoped->{schemas}{customers}{rows}{site} = 'id';
+        my $site = Selecto::Engine->new(domain => Selecto::Domain->parse($scoped),
+            adapter => $adapter, scope => {tenant => 7, site => 1});
+        is_deeply($rows->($site), [[1, 'ann']], 'unmatched rows of other sites remain outside the caller scope');
         $dbh->do($_) for 'DROP TABLE oj_orders', 'DROP TABLE oj_customers';
     };
 }
@@ -149,14 +182,9 @@ subtest 'domain refusals' => sub {
     };
     delete $through->{source}{associations}{customer}{where};
     is(caught(sub { Selecto::Domain->parse($through) })->code, 'invalid_domain', 'a right join through a bridge refuses');
-    my $lateral = domain(type => 'full');
-    $lateral->{source}{associations}{customer}{join_strategy} = 'lateral_lookup';
-    my $lateral_err = caught(sub {
-        my $d = Selecto::Domain->parse($lateral);
-        my $e = Selecto::Engine->new(domain => $d, adapter => Selecto->adapter(sqlite => (default_timezone => 'UTC', dbh => $dbh)))->with_tenant(7);
-        $e->compile($e->query->select('id', 'customer.name'));
-    });
-    ok($lateral_err, 'a full lateral lookup refuses');
+    my $legacy = domain(type => 'full');
+    $legacy->{source}{associations}{customer}{join_strategy} = 'lateral_lookup';
+    is(caught(sub { Selecto::Domain->parse($legacy) })->code, 'unknown_domain_key', 'v3 refuses join_strategy');
     is(caught(sub { Selecto::Domain->parse(domain(type => 'cross')) })->code, 'invalid_domain', 'other join types still refuse');
 };
 

@@ -28,10 +28,19 @@ sub contract {
  );
  for my $target (qw(order_id assigned_order_id)) {
   my $aname = $target eq 'order_id' ? 'group_order_charges' : 'group_assigned_charges';
-  $associations{$aname}={
-   to=>'charges',join=>'left',cardinality=>'many',
-   through=>{schema=>'group_orders',from=>{id=>'group_order_id'},to=>{id=>$target}},
-  };
+  # Count each link once. Exclude self links, and prefer group_order_id
+  # when both links point to the same order.
+  for my $key (qw(group_order_id merged_into_order_id)) {
+   my @where=(['ne','id',['field',$key]]);
+   if ($key eq 'merged_into_order_id') {
+    $aname="merged_$aname";
+    push @where,['or',[['is_null','group_order_id'],['ne','group_order_id',['field',$key]]]];
+   }
+   $associations{$aname}={
+    to=>'charges',join=>'left',cardinality=>'many',
+    through=>{schema=>'group_orders',from=>{id=>$key},to=>{id=>$target},where=>\@where},
+   };
+  }
  }
  my $rev=[['in','charge_type.side',['revenue','both']], ['not',['in','charge_code',[8100,8200]]]];
  $columns{charges_billed}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>'charges',function=>'sum',field=>'billed_amount',where=>$rev,default=>0}};
@@ -47,11 +56,11 @@ sub contract {
   for my $assoc(sort keys %associations) {
    my %prefix = (charges => 'unassigned_charges', assigned_charges => 'assigned_charges',
        group_order_charges => 'group_charges', group_assigned_charges => 'group_assigned_charges');
-   my $id="$prefix{$assoc}_$side";
+   my $base = $assoc =~ s/^merged_//r;
+   my $id=($base eq $assoc ? '' : 'merged_')."$prefix{$base}_$side";
    my @filters=($side eq 'billed' ? ['in','charge_code',[7100,7200]] : ['lt','charge_code',8000]);
-   push @filters,['is_null','assigned_order_id'] if $assoc eq 'charges' || $assoc eq 'group_order_charges';
-   $columns{$id}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>$assoc,function=>'sum',field=>$side eq 'billed'?'billed_amount':'paid_amount',where=>\@filters,default=>0,
-    ($assoc =~ /^group_/ ? (through_owner_keys=>[qw(group_order_id merged_into_order_id)],through_exclude_owner_field=>'id') : ())}};
+   push @filters,['is_null','assigned_order_id'] if $base eq 'charges' || $base eq 'group_order_charges';
+   $columns{$id}={type=>'decimal',computed=>{kind=>'association_aggregate',association=>$assoc,function=>'sum',field=>$side eq 'billed'?'billed_amount':'paid_amount',where=>\@filters,default=>0}};
    my $part=['field',$id];
    $part=['case',[['eq','kind','GroupHead'],$part],['else',['literal',0]]] if $assoc ne 'charges' && $assoc ne 'assigned_charges';
    push @parts,$part;
@@ -150,7 +159,7 @@ for my $backend(@backends) {
  is_deeply numbers($engine->all($engine->query->select('charges_billed',Selecto::Expression->count)->group_by(['charges_billed'])->order_by('charges_billed'))->{rows}),[[0,3],[12,1],[100,1],[125,1]],'grouped computed totals preserve owner count';
  is_deeply $engine->all($engine->query->select(Selecto::Expression->count)->where(Selecto::Expression->gt('charges_billed',0)))->{rows},[[3]],'filter does not fan out';
  is_deeply numbers($engine->all($engine->query->select(Selecto::Expression->sum('charges_billed')))->{rows}),[[237]],'sum of per-owner aggregates';
- is_deeply $engine->all($engine->query->select('charge_count','charge_min','charge_max')->where(Selecto::Expression->eq('id',6)))->{rows},[[undef,undef,undef]],'omitted defaults return NULL with no matching rows';
+ is_deeply $engine->all($engine->query->select('charge_count','charge_min','charge_max')->where(Selecto::Expression->eq('id',6)))->{rows},[[0,undef,undef]],'count returns zero and min and max return NULL with no matching rows';
  is_deeply numbers($engine->all($engine->query->select('charge_count','charge_min','charge_max')->where(Selecto::Expression->eq('id',1)))->{rows}),[[7,5,999]],'count min and max over matching tenant rows';
  is_deeply $engine->all($engine->query->select('charge_count_zero')->where(Selecto::Expression->eq('id',6)))->{rows},[[0]],'count default zero for no matching rows';
  my $actual=$engine->all($engine->query->select('id','correlated_billed','correlated_paid')->order_by('id'))->{rows};
@@ -166,7 +175,7 @@ for my $backend(@backends) {
  (leg.group_order_id=l.id OR leg.merged_into_order_id=l.id) AND (c.assigned_order_id=leg.id OR (c.order_id=leg.id AND c.assigned_order_id IS NULL)))))),0)
  FROM orders l WHERE l.account_id=1001 ORDER BY l.id});
  is_deeply numbers($actual),numbers($expected),'synthetic order split and group totals match independently written SQL rule';
- is_deeply numbers($actual),[[1,30,20],[2,95,70],[3,112,84],[4,40,30],[5,72,54],[6,0,0]],'Order OR bridge counts overlapping parent keys once and excludes self';
+ is_deeply numbers($actual),[[1,30,20],[2,95,70],[3,112,84],[4,40,30],[5,72,54],[6,0,0]],'separate links count overlapping parent keys once and exclude self';
  $dbh->disconnect;
  };
 }
@@ -179,7 +188,7 @@ for my $invalid (
 ) {
  my $copy=contract();
  @{$copy->{source}{columns}{group_charges_billed}{computed}}{keys %$invalid}=values %$invalid;
- ok !eval{Selecto::Domain->parse($copy,strict=>1);1},'invalid OR bridge key declaration refused';
+ ok !eval{Selecto::Domain->parse($copy,strict=>1);1},'retired bridge key declaration refused';
 }
 {
  package OpsUnsupportedAdapter;

@@ -227,7 +227,7 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
           ->{rows},
-        [ [ 1, 1 ], [ 2, undef ], [ 3, undef ] ],
+        [ [ 1, 1 ], [ 2, 0 ], [ 3, 0 ] ],
         'child-relative WHERE'
     );
 
@@ -240,7 +240,7 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
           ->{rows},
-        [ [ 1, 1 ], [ 2, 1 ], [ 3, undef ] ],
+        [ [ 1, 1 ], [ 2, 1 ], [ 3, 0 ] ],
         'conditioned EXISTS counts eligible children'
     );
     $doc->{source}{associations}{orders}{where} = [ [ 'eq', 'state', 'closed' ] ];
@@ -248,7 +248,7 @@ subtest 'aggregate WHERE exists correlates to each aggregated child' => sub {
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
           ->{rows},
-        [ [ 1, 1 ], [ 2, undef ], [ 3, undef ] ],
+        [ [ 1, 1 ], [ 2, 0 ], [ 3, 0 ] ],
         'one of two closed children qualifies'
     );
 };
@@ -505,14 +505,14 @@ subtest 'aggregate admission validates relationship-only EXISTS' => sub {
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
           ->{rows},
-        [ [ 1, 3 ], [ 2, undef ], [ 3, undef ] ],
+        [ [ 1, 3 ], [ 2, 0 ], [ 3, 0 ] ],
         'to-many paths stay inside the aggregate condition EXISTS'
     );
     $dbh->do('UPDATE rr_orders SET tenant_id = 2 WHERE id = 104');
     is_deeply(
         $eng->all( $eng->query->select( 'id', 'targeted' )->order_by('id') )
           ->{rows},
-        [ [ 1, undef ], [ 2, undef ], [ 3, undef ] ],
+        [ [ 1, 0 ], [ 2, 0 ], [ 3, 0 ] ],
         'and in the tenant of the person and of the counted order'
     );
 

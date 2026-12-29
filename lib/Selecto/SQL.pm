@@ -1049,9 +1049,32 @@ sub _compile_single {
     $self->_compile_expression( $domain, $_, [] )
       for grep { _collects($_) } @{ $query->_joined };
 
+    # Bind the caller's scopes before a preserving join. An explicit required
+    # filter still applies to every result, including a target with no source.
+    my $root_sql = $self->_note_relation(
+        $self->_relation_sql( $domain->{_read_prefix}, $domain->table ) );
+    my @preserved = grep {
+        my $edge = $domain->resolve_association($_)->{association};
+        !$edge->target_owned_rows && $edge->join_type =~ /\A(?:right|full)\z/
+    } grep { !/\./ } @association_paths;
+    my @right = grep { $domain->resolve_association($_)->{association}->join_type eq 'right' } @preserved;
+    if (@preserved) {
+        my ( @scope, @rest );
+        _split_source_scope( $domain->required_predicate, \@scope, \@rest );
+        $predicate = Selecto::QueryEnforcement::combine(
+            @rest ? Selecto::Expression->all(@rest) : undef, $query->predicate );
+        # Multiple RIGHT joins would discard one another's unmatched rows.
+        # Require each match first, then preserve all targets with FULL joins.
+        push @scope, map { Selecto::Expression->exists($_) } @right if @right > 1;
+        if (@scope) {
+            my $where = join ' AND ', map { '(' . $self->_compile_expression( $domain, $_, \@params ) . ')' } @scope;
+            $root_sql = "(SELECT * FROM $root_sql AS " . $self->_sql_name( $self->_root_alias ) . " WHERE $where)";
+        }
+    }
+
     # SELECT placeholders precede JOIN placeholders, including nested joins.
     push @joins,
-      $self->_association_joins( $domain, \@association_paths, \@params );
+      $self->_association_joins( $domain, \@association_paths, \@params, undef, @right > 1 );
     local $self->{_selecto_grouped};
     push @joins, @{ $self->_compile_cte_joins( $domain, $query, \@params ) };
     push @joins, @{ $self->_compile_values_joins( $domain, $query ) };
@@ -1065,8 +1088,6 @@ sub _compile_single {
       @{ $self->_compile_array_rowsets( $domain, $query, \@params ) };
     push @joins,
       map { ref($_) eq 'CODE' ? $_->( \@params ) : $_ } @{ $options{extra_joins} // [] };
-    my $root_sql = $self->_note_relation(
-        $self->_relation_sql( $domain->{_read_prefix}, $domain->table ) );
     my $sql =
         'SELECT '
       . join( ', ', @selection_sql )
@@ -1296,13 +1317,55 @@ sub _compile_single {
     return $statement;
 }
 
-# Shared association semantics: keys, policies, scope/tenant pairs and bounds,
-# bridge scope, conditioned joins and dialect identity comparisons.
+# Separate only engine-generated scope conjuncts from the authored filters.
+sub _split_source_scope {
+    my ( $node, $scope, $rest ) = @_;
+    return unless $node;
+    if ( $node->kind eq 'and' ) {
+        _split_source_scope( $_, $scope, $rest ) for @{ $node->arguments->[0] };
+    }
+    elsif ( $node->{_source_scope} ) {
+        push @$scope, $node;
+    }
+    else {
+        push @$rest, $node;
+    }
+}
+
 sub _association_joins {
-    my ( $self, $domain, $paths, $params, $required ) = @_;
+    my ( $self, $domain, $paths, $params, $required, $multiple_right ) = @_;
     $required //= {};
-    my @joins;
-    for my $path (@$paths) {
+    my ( @joins, %nested, @ordered );
+    if ( $self->{_exists_condition_joins} || @$paths < 2 ) {
+        @ordered = @$paths;
+    }
+    else {
+        my %rank = ( inner => 0, left => 0, right => 1, full => 2 );
+        my %type = map { $_ => $domain->resolve_association($_)->{association}->join_type } @$paths;
+        # A mandatory child filters its parent before the parent is joined.
+        # Keep ordinary left-only paths flat to avoid unnecessary join groups.
+        my %group;
+        for my $path (@$paths) {
+            my $parent = $path;
+            while ( $parent =~ s/\.[^.]+\z// && exists $type{$parent} ) {
+                # A row with no tenant column borrows the outer owner's
+                # alias. A parenthesized join cannot refer to that alias.
+                next if $domain->resolve_association($parent)->{association}->target_owned_rows;
+                $group{$parent} = 1 if $type{$path} ne 'left' || $rank{ $type{$parent} };
+            }
+        }
+        for my $path (@$paths) {
+            my $parent = $path;
+            my $group;
+            while ( $parent =~ s/\.[^.]+\z// && exists $type{$parent} ) {
+                $group = $parent if $group{$parent};
+            }
+            if ( defined $group ) { push @{ $nested{$group} }, $path }
+            else                  { push @ordered, $path }
+        }
+        @ordered = sort { $rank{ $type{$a} } <=> $rank{ $type{$b} } } @ordered;
+    }
+    for my $path (@ordered) {
         my $resolved = $domain->resolve_association($path);
         local $self->{_selecto_pair_parent_types} =
             $self->_exact_identity_compare
@@ -1313,6 +1376,14 @@ sub _association_joins {
             $required->{$path}               ? 'inner'
           : $self->{_exists_condition_joins} ? 'left'
           :                                    $association->join_type;
+
+        # Owned rows have no independent scope. They cannot be shown
+        # without the owner that proves whose rows they are.
+        if ( $association->target_owned_rows && keys %{ $self->{_selecto_scopes} // {} } ) {
+            $join_type = 'left'  if $join_type eq 'full';
+            $join_type = 'inner' if $join_type eq 'right';
+        }
+        $join_type = 'full' if $multiple_right && $join_type eq 'right';
 
         # RIGHT and FULL keep the target's unmatched rows; an adapter that
         # cannot (MySQL and MariaDB have no FULL JOIN, SQLite before 3.39
@@ -1336,6 +1407,15 @@ sub _association_joins {
           ? $self->_join_alias( join( '.', @segments ) )
           : $self->_root_alias;
         my $target_alias = $self->_join_alias($path);
+        my $with_children = sub {
+            my ($source) = @_;
+            return $source unless $nested{$path};
+            $self->_own_tenant( $association, $parent_alias, $target_alias );
+            my @children = $self->_association_joins( $domain, $nested{$path}, $params );
+            return '(' . join( ' ', $source, @children ) . ')';
+        };
+        my $target_sql = $self->_association_source_sql($association) . ' AS ' . $self->_sql_name($target_alias);
+        $target_sql = $with_children->($target_sql) unless $join_type eq 'right' || $join_type eq 'full';
         if ( my $through = $association->through ) {
             my $bridge_alias = $self->_through_alias($path);
             my @bridge_on;
@@ -1453,8 +1533,7 @@ sub _association_joins {
               . $self->_physical_source_sql( $through->{table} ) . ' AS '
               . $self->_sql_name($bridge_alias)
               . ' INNER JOIN '
-              . $self->_association_source_sql($association) . ' AS '
-              . $self->_sql_name($target_alias) . ' ON '
+              . $target_sql . ' ON '
               . join( ' AND ', @target_on ) . ')' . ' ON '
               . join( ' AND ', @bridge_on );
         }
@@ -1498,29 +1577,19 @@ sub _association_joins {
                 return @eqs;
             };
 
-            my $lateral_lookup =
-              ( $association->join_strategy // '' ) eq 'lateral_lookup';
-            Selecto::Error->throw( 'unsupported_feature',
-                'lateral lookup join strategy requires PostgreSQL',
-            ) if $lateral_lookup && $self->name ne 'postgresql';
-            my $lookup_alias =
-              $lateral_lookup
-              ? '__selecto_lookup_' . $target_alias
-              : $target_alias;
-
             # A RIGHT or FULL join keeps target rows its ON clause rejects, so
             # the target's own restrictions (association where, tenant bound)
             # filter the target first, in a derived table; ON keeps only the
             # conditions that pair the two sides.
             my @target_on;
-            push @target_on, $compile_key_pairs->($lookup_alias) unless $preserves_target;
+            push @target_on, $compile_key_pairs->($target_alias) unless $preserves_target;
             push @target_on,
               $self->_join_condition_sql(
-                $association, $parent_alias, $lookup_alias
+                $association, $parent_alias, $target_alias
               );
             my @target_only;
             push @target_only,
-              $self->_constant_join_predicates( $lookup_alias,
+              $self->_constant_join_predicates( $target_alias,
                 $association->_pins, $params, $association->fields,
                 $association->table );
             my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
@@ -1529,22 +1598,37 @@ sub _association_joins {
               ? $domain->{v3_tables}{ $association->queryable }{columns}
               : undef;
             my ( $v3_only, $v3_corr ) = $self->_compile_v3_assoc_where(
-                $domain, $association->v3_where, $lookup_alias, $parent_alias, $params, $tgt_cols
+                $domain, $association->v3_where, $target_alias, $parent_alias, $params, $tgt_cols
             );
             push @target_only, @$v3_only;
             push @target_only,
-              $self->_compile_v3_many_required( $domain, $path, $lookup_alias, $params );
+              $self->_compile_v3_many_required( $domain, $path, $target_alias, $params );
             if ($preserves_target) {
 
                 # The tenant pair is in ON, which a preserved row escapes, so the
                 # limits it would carry are bound here too. The derived table stands
                 # before ON, so its parameters are bound first.
                 push @target_only,
-                  $self->_tenant_bound_sql( $association, $lookup_alias,
+                  $self->_tenant_bound_sql( $association, $target_alias,
                     $params, preserved => 1 );
-                push @target_only,
-                  $self->_v3_unbound_scopes_sql( $association, $lookup_alias, $params );
-                unshift @target_on, $compile_key_pairs->($lookup_alias);
+                # A paired site or other scope is just as important here
+                # as an unpaired one: ON cannot restrict an unmatched row.
+                my $target_scopes = $association->target_scopes;
+                for my $name ( sort keys %$target_scopes ) {
+                    next if $name eq 'tenant';
+                    my $scopes = $self->{_selecto_scopes} // {};
+                    next unless exists $scopes->{$name};
+                    push @$params, $scopes->{$name};
+                    push @target_only, $self->_qualified( $target_alias, $target_scopes->{$name} )
+                      . ' = ' . $self->placeholder( scalar @$params );
+                }
+                @target_only = grep { defined && length } @target_only;
+                if (@target_only) {
+                    $target_sql = "(SELECT * FROM $target_sql WHERE " . join( ' AND ', @target_only )
+                      . ') AS ' . $self->_sql_name($target_alias);
+                }
+                $target_sql = $with_children->($target_sql);
+                unshift @target_on, $compile_key_pairs->($target_alias);
                 push @target_on, @$v3_corr;
             }
             else {
@@ -1557,7 +1641,7 @@ sub _association_joins {
                         $parent_alias, $association->source_scope_key
                     ),
                     $self->_qualified(
-                        $lookup_alias, $association->target_scope_key
+                        $target_alias, $association->target_scope_key
                     ),
                     $self->_association_identity_exact(
                         $association,
@@ -1567,16 +1651,16 @@ sub _association_joins {
                   );
             }
             push @target_on,
-              $self->_v3_extra_scope_pairs_sql( $association, $parent_alias, $lookup_alias );
+              $self->_v3_extra_scope_pairs_sql( $association, $parent_alias, $target_alias );
             push @target_on,
               $self->_tenant_pair_sql( $association, $parent_alias,
-                $lookup_alias, $params );
+                $target_alias, $params );
             $self->_own_tenant( $association, $parent_alias, $target_alias );
             if ( !$preserves_target ) {
                 push @target_on,
-                  $self->_tenant_bound_sql( $association, $lookup_alias, $params );
+                  $self->_tenant_bound_sql( $association, $target_alias, $params );
                 push @target_on,
-                  $self->_v3_unbound_scopes_sql( $association, $lookup_alias, $params );
+                  $self->_v3_unbound_scopes_sql( $association, $target_alias, $params );
             }
             @target_only = grep { defined && length } @target_only;
             if ( $reached && $join_type ne 'inner' ) {
@@ -1596,39 +1680,8 @@ sub _association_joins {
                   . $self->_sql_name($target_alias)
                   . ' ON TRUE';
             }
-            elsif ( $preserves_target && @target_only ) {
-                push @joins,
-                    $keyword
-                  . ' (SELECT * FROM '
-                  . $self->_association_source_sql($association) . ' AS '
-                  . $self->_sql_name($target_alias)
-                  . ' WHERE '
-                  . join( ' AND ', @target_only ) . ') AS '
-                  . $self->_sql_name($target_alias) . ' ON '
-                  . join( ' AND ', @target_on );
-            }
-            elsif ($lateral_lookup) {
-
-               # OFFSET 0 keeps PostgreSQL from flattening this correlated
-               # lookup into a join plan that repeatedly scans the relation.
-               # It does not limit rows or change the association's cardinality.
-                push @joins,
-                    $keyword
-                  . ' LATERAL (SELECT * FROM '
-                  . $self->_association_source_sql($association) . ' AS '
-                  . $self->_sql_name($lookup_alias)
-                  . ' WHERE '
-                  . join( ' AND ', @target_on )
-                  . ' OFFSET 0) AS '
-                  . $self->_sql_name($target_alias)
-                  . ' ON TRUE';
-            }
             else {
-                push @joins,
-                    $keyword . ' '
-                  . $self->_association_source_sql($association) . ' AS '
-                  . $self->_sql_name($target_alias) . ' ON '
-                  . join( ' AND ', @target_on );
+                push @joins, "$keyword $target_sql ON " . join( ' AND ', @target_on );
             }
         }
     }
@@ -7343,8 +7396,15 @@ sub _require_value_expressions {
     return;
 }
 
-# Compiles a governed value expression (see Selecto::ValueExpression). Every
-# literal and JSON path segment is bound; literals are cast to their type.
+# The precision is a structural integer, including inside derived queries.
+sub _round_sql {
+    my ( $self, $value, $places ) = @_;
+    Selecto::Error->throw( 'invalid_value_expression', 'round takes 0 to 20 decimal places' )
+      unless defined($places) && !ref($places) && $places =~ /\A(?:[0-9]|1[0-9]|20)\z/;
+    return "ROUND($value, $places)";
+}
+
+# Compiles a governed value expression (see Selecto::ValueExpression).
 sub _compile_value_expression {
     my ( $self, $domain, $node, $params ) = @_;
     $self->_require_value_expressions;
@@ -7392,6 +7452,10 @@ sub _compile_value_expression {
           . " $symbol "
           . $self->_compile_value_expression( $domain, $arguments[1], $params )
           . ')';
+    }
+    if ( $operator eq 'round' ) {
+        my $value = $self->_compile_value_expression( $domain, $arguments[0], $params );
+        return $self->_round_sql( $value, $arguments[1] );
     }
     if ( $operator eq 'divide' ) {
 

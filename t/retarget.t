@@ -130,7 +130,7 @@ subtest 'compiled shape' => sub {
         'the target is the root and its own associations join from it');
     # orders declares tenant_field, so the target row is rebound on its key
     # and its tenant column (NULL-safe), through EXISTS.
-    like($sql, qr/EXISTS \(SELECT j_attendees__orders\.id AS "attendees\.orders\.id" FROM events AS r0 LEFT JOIN attendees AS j_attendees ON r0\.id = j_attendees\.event_id AND r0\.tenant_id = j_attendees\.tenant_id INNER JOIN orders AS j_attendees__orders ON j_attendees\.id = j_attendees__orders\.attendee_id AND j_attendees\.tenant_id = j_attendees__orders\.tenant_id(?![\w"\$])/,
+    like($sql, qr/EXISTS \(SELECT j_attendees__orders\.id AS "attendees\.orders\.id" FROM events AS r0 LEFT JOIN \(attendees AS j_attendees INNER JOIN orders AS j_attendees__orders ON j_attendees\.id = j_attendees__orders\.attendee_id AND j_attendees\.tenant_id = j_attendees__orders\.tenant_id\) ON r0\.id = j_attendees\.event_id AND r0\.tenant_id = j_attendees\.tenant_id(?![\w"\$])/,
         'the context selects the target key through both declared tenant-scoped edges');
     like($sql, qr/WHERE \(s0\.total > \$1\) AND \(EXISTS \(.* WHERE \(r0\.region = \$2\) AND \(j_attendees__orders\.id = s0\.id\) AND \(j_attendees__orders\.tenant_id IS NOT DISTINCT FROM s0\.tenant_id\)\)\)/,
         'target filters and the context are both applied');

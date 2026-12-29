@@ -153,14 +153,6 @@ for my $backend (@backends) {
         my $exists = Selecto::Engine->new(domain => Selecto::Domain->parse($flagged), adapter => $adapter)->with_tenant(7);
         is_deeply([map { [0 + $_->[0], $_->[1] ? 1 : 0] } @{$exists->all($exists->query->select('id', 'priced')->order_by('id'))->{rows}}],
             [[1, 0], [2, 1], [3, 1], [4, 1], [5, 0]], 'computed exists predicate applies the conditions');
-        if ($name eq 'postgresql') {
-            my $lateral = $engine->(7, association => {join_strategy => 'lateral_lookup'});
-            is_deeply($rows->($lateral), [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef]],
-                'a lateral lookup applies the conditions in its WHERE');
-            like($lateral->compile($lateral->query->select('id', 'price.amount'))->{sql},
-                qr/LATERAL \(SELECT \* FROM jc_prices AS __selecto_lookup_\w+ WHERE /,
-                'inside the lateral WHERE');
-        }
         $dbh->do($_) for 'DROP TABLE jc_orders', 'DROP TABLE jc_prices';
     };
 }

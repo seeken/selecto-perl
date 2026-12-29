@@ -90,7 +90,7 @@ sub _prove {
       unless blessed($dbh)
       && UNIVERSAL::isa( $dbh, 'DBI::db' )
       && ( $dbh->{Driver}{Name} // '' ) eq 'SQLite';
-    my $index = $domain->fts5_index;
+    my $index = $adapter->fts5_index( $domain->table );
     my ( $root, $table, $key ) =
       ( $domain->table, $index->{table}, $index->{key} );
     _fail( 'unsupported_feature',

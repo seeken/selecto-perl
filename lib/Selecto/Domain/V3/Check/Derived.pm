@@ -614,7 +614,7 @@ sub _type_of {
     }
     my $op     = $Selecto::Domain::V3::Values::OPERATIONS{$name} // {};
     my @parts  = @$entries[ 1 .. $#$entries ];
-    @parts     = ( $parts[0] ) if $name eq 'cast' && @parts;
+    @parts     = ( $parts[0] ) if ( $name eq 'cast' || $name eq 'round' ) && @parts;
     my $common = $name eq 'avg' ? 'decimal' : '';
 
     for my $raw_part (@parts) {
@@ -696,6 +696,14 @@ sub _fits {
         return;
     }
     if ( $op eq 'not' ) {
+        my %seen;
+        my $field = sub {
+            my ($path) = @_;
+            return if $seen{$path}++ || !$self->_many( $id, $path );
+            $self->_add( 'not_along_many', $at,
+                "not beside $path: say whether no row is so, with not around an exists, or that some row is not so, with ne, not_in or not_null" );
+        };
+        _walk_filter( $entries->[1], $field, _fields_only($field), sub { } );
         $self->_fits( $id, $this, $entries->[1], $at );
         return;
     }
@@ -766,6 +774,57 @@ sub _circles {
                 }
             }
         }
+    }
+}
+
+# Include the starting column. Both overlays and required filters need
+# transitive dependencies, including those reached through other columns.
+sub _dependencies {
+    my ( $self, $part ) = @_;
+    my @pending = ($part);
+    my %seen;
+    while (@pending) {
+        my $next = pop @pending;
+        next if $seen{$next}++;
+        push @pending, @{ $self->_leans_on($next) };
+    }
+    return keys %seen;
+}
+
+sub _limits_on_themselves {
+    my ($self) = @_;
+    my $all = $self->{raw}{required_filters} // [];
+    my ( %limits, %counts );
+    for my $i ( 0 .. $#$all ) {
+        my $field = sub {
+            my ($path) = @_;
+            if ( $path =~ /\A([^.]+)\./ ) {
+                $limits{$1}{$i} = 1;
+                return;
+            }
+            my $columns = $self->{tables}{source}{columns};
+            return unless ( $columns->{$path} // {} )->{computed};
+            for my $part ( $self->_dependencies("column source.$path") ) {
+                next unless $part =~ /\Acolumn source\.(.+)\z/;
+                my $computed = $columns->{$1}{computed};
+                $counts{$i}{ $computed->{association} } = 1 if $computed->{kind} eq 'association_aggregate';
+            }
+        };
+        _walk_filter( $all->[$i], $field, _fields_only($field), sub { } );
+    }
+
+    # A count depends on each filter that limits the rows it counts.
+    for my $start ( sort keys %counts ) {
+        my @pending = ($start);
+        my %seen;
+        while (@pending) {
+            my $i = pop @pending;
+            next if $seen{$i}++;
+            push @pending, keys %{ $limits{$_} // {} } for keys %{ $counts{$i} // {} };
+        }
+        $self->_add( 'computed_cycle', "/required_filters/$start",
+            'it needs a number over rows, and which rows these are depends on it' )
+          if $seen{$start} > 1;
     }
 }
 
@@ -997,8 +1056,14 @@ sub _each_value {
             $choices->( $col->{choices}, $kind, "$cat/choices" );
             $all->( _arr( $col->{value_order} ), 0, $kind, "$cat/value_order" );
             if ( my $trans = _obj( $col->{transitions} ) ) {
+                my @seen;
                 for my $tfrom ( sort keys %$trans ) {
-                    $visit->( $kind, Selecto::Domain::V3::Values::keyed( $kind, $tfrom ), "$cat/transitions/" . _escape($tfrom) );
+                    my $key = Selecto::Domain::V3::Values::keyed( $kind, $tfrom );
+                    my $at = "$cat/transitions/" . _escape($tfrom);
+                    $self->_add( 'transition_twice', $at, 'another key means the same value' )
+                      if grep { Selecto::Domain::V3::Values::alike( $kind, $_, $key ) } @seen;
+                    push @seen, $key;
+                    $visit->( $kind, $key, $at );
                     $all->( _arr( $trans->{$tfrom} ), 0, $kind, "$cat/transitions/" . _escape($tfrom) );
                 }
             }

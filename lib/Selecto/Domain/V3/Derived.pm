@@ -225,6 +225,10 @@ sub _compile_value_node {
         my @parts = map { _compile_value_node( $sql_compiler, $domain, $_, $alias, $params, $prev_alias ) } @args;
         return '(' . join( " $sym{$op} ", @parts ) . ')';
     }
+    if ( $op eq 'round' ) {
+        my $value = _compile_value_node( $sql_compiler, $domain, $args[0], $alias, $params, $prev_alias );
+        return $sql_compiler->_round_sql( $value, $args[1] );
+    }
     if ( $op eq 'cast' ) {
         my $inner = _compile_value_node( $sql_compiler, $domain, $args[0], $alias, $params, $prev_alias );
         my $t     = lc( $args[1] // 'string' );

@@ -31,7 +31,6 @@ sub contract {
                 body => { type => 'string' },
                 tenant => { type => 'integer' },
             },
-            fts5_index => { table => 'items_search', key => 'id' },
         },
         query_library => {
             projections => { lookup => { fields => ['id', 'title'] } },
@@ -44,7 +43,11 @@ sub memory {
     my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '',
         {RaiseError => 1, PrintError => 0, sqlite_unicode => 1});
     $db->do('PRAGMA temp_store=MEMORY');
-    my $adapter = Selecto->adapter(sqlite => dbh => $db);
+    my $adapter = Selecto->adapter(sqlite => dbh => $db, fts5_indexes => {
+        items => { table => 'items_search', key => 'id' },
+        root_items => { table => 'root_search', key => 'id' },
+        bookitems => { table => 'bookitems_idx', key => 'id' },
+    });
     unless ($adapter->supports('text_search')) { $db->disconnect; plan skip_all => 'connected SQLite lacks FTS5' }
     $db->do($options{root} // 'CREATE TABLE items(id INTEGER PRIMARY KEY, title TEXT, body TEXT, tenant INTEGER)');
     $db->do('CREATE TABLE other(id INTEGER PRIMARY KEY, title TEXT, body TEXT, tenant INTEGER)');
@@ -106,19 +109,21 @@ subtest 'ordinary content executes governed search, bound prefixes and native ra
     ok(!(grep { length($_->[2]) } @{$db->selectall_arrayref('PRAGMA database_list')}), 'every SQLite database stays in memory');
 }) };
 
-subtest 'index declaration is copied, fingerprinted and sealed' => sub { memory(sub {
-    my ($db, $adapter) = @_;
-    my $raw = contract();
-    my $domain = Selecto::Domain->parse($raw);
-    $raw->{source}{fts5_index}{table} = 'changed';
-    is($domain->fts5_index->{table}, 'items_search', 'input declaration cannot mutate parsed metadata');
-    my $returned = $domain->fts5_index;
+subtest 'external indexes belong to the adapter' => sub { memory(sub {
+    my ($db) = @_;
+    my $index = {table => 'items_search', key => 'id'};
+    my $adapter = Selecto->adapter(sqlite => dbh => $db, fts5_indexes => {items => $index});
+    $index->{table} = 'changed';
+    is($adapter->fts5_index('items')->{table}, 'items_search', 'adapter copies the declaration');
+    my $returned = $adapter->fts5_index('items');
     $returned->{table} = 'changed';
-    is($domain->fts5_index->{table}, 'items_search', 'returned declaration cannot mutate domain');
-    is_deeply(Selecto::Domain->parse($domain->as_document)->fts5_index, $domain->fts5_index, 'index survives canonical projection');
-    my $simple = Selecto::Domain->new(name => 'Items', rows => 'shared', table => 'items', fields => {id => 'integer', title => 'string'}, primary_key => 'id');
-    my $indexed = Selecto::Domain->new(name => 'Items', rows => 'shared', table => 'items', fields => {id => 'integer', title => 'string'}, primary_key => 'id', fts5_index => {table => 'items_search', key => 'id'});
-    isnt($simple->fingerprint, $indexed->fingerprint, 'native domain fingerprint includes supplied index');
+    is($adapter->fts5_index('items')->{table}, 'items_search', 'returned declaration cannot mutate adapter');
+    ok(!defined $adapter->fts5_index('other'), 'unrelated tables have no index');
+    my $raw = contract();
+    $raw->{source}{fts5_index} = $index;
+    is(error_code(sub { Selecto::Domain->parse($raw) }), 'unknown_domain_key', 'v3 refuses adapter settings');
+    is(error_code(sub { Selecto::Domain->new(name => 'Items', rows => 'shared', table => 'items',
+        fields => {id => 'integer'}, fts5_index => $index) }), 'unknown_domain_key', 'constructor refuses adapter settings');
     {
         package FtsTest::CloneHook;
         our $calls = 0;
@@ -224,7 +229,6 @@ subtest 'structural fields, bounds and fabricated catalog wrappers refuse before
             source_table => 'root_items',
             rows => 'shared',
             primary_key => 'id',
-            fts5_index => { table => 'root_search', key => 'id' },
             columns => {
                 id => { type => 'integer' },
                 title => { type => 'string' },
@@ -252,7 +256,6 @@ subtest 'SQLite identity folds ASCII only' => sub { memory(sub {
     $db->do(q{INSERT INTO bookitems_idx(bookitems_idx) VALUES('rebuild')});
     my $raw = contract();
     $raw->{source}{source_table} = 'bookitems';
-    $raw->{source}{fts5_index}{table} = 'bookitems_idx';
     my $engine = engine($raw, $adapter);
     $db->do(q{CREATE TEMP TABLE "booKitems"(id INTEGER)});
     $db->do(q{CREATE TEMP TABLE "booKitems_idx"(id INTEGER)});

@@ -10,7 +10,8 @@ BEGIN { eval { require DBI; require DBD::SQLite; 1 } or plan skip_all => 'DBD::S
 my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '',
     {RaiseError => 1, PrintError => 0, sqlite_unicode => 1});
 $db->do('PRAGMA temp_store=MEMORY');
-my $adapter = Selecto->adapter(sqlite => dbh => $db);
+my $adapter = Selecto->adapter(sqlite => dbh => $db,
+    fts5_indexes => {items => {table => 'items_search', key => 'id'}});
 plan skip_all => 'connected SQLite lacks FTS5' unless $adapter->supports('text_search');
 $db->do('CREATE TABLE items(id INTEGER PRIMARY KEY, title TEXT, tenant INTEGER)');
 $db->do(q{CREATE VIRTUAL TABLE items_search USING fts5(title, content='items', content_rowid='id')});
@@ -36,7 +37,6 @@ my $raw = {
                 type => 'integer',
             },
         },
-        fts5_index => {table => 'items_search', key => 'id'},
     },
     required_filters => [['eq', 'tenant', 10]],
     hidden_paths => ['title'],
@@ -44,8 +44,7 @@ my $raw = {
 my $json = JSON::PP->new->canonical;
 my $before = $json->encode($raw);
 my $projected = Selecto::Domain->project($raw, 'query');
-is_deeply($projected->{source}{fts5_index}, {table => 'items_search', key => 'id'},
-    'query projection preserves the complete declared external-index metadata');
+ok(!exists $projected->{source}{fts5_index}, 'query projection carries no adapter settings');
 ok(!exists($projected->{columns}) && !exists($projected->{redact_fields}),
     'query projection keeps the original presentation section boundary');
 # The portable projection carries the complete projected declaration; the
@@ -56,11 +55,10 @@ my $search = Selecto::Expression->text_search(['title'], 'oak:*', mode => 'prefi
 my $query = $engine->query->select('id', 'title')->where($search)->order_by('id');
 is_deeply($engine->all($query)->{rows}, [[1, 'Oak']],
     'public projected domain executes native prefix lookup with required tenant predicate');
-$projected->{source}{fts5_index}{table} = 'other';
-$projected->{source}{fts5_index}{key} = 'tenant';
-is_deeply($domain->fts5_index, {table => 'items_search', key => 'id'},
-    'editing the projected declaration cannot mutate parsed native index metadata');
-my $returned = $domain->fts5_index;
+$projected->{source}{source_table} = 'other';
+is_deeply($adapter->fts5_index('items'), {table => 'items_search', key => 'id'},
+    'editing a projected document cannot mutate the configured index');
+my $returned = $adapter->fts5_index('items');
 $returned->{table} = 'other';
 is_deeply($engine->all($query)->{rows}, [[1, 'Oak']],
     'editing returned index metadata leaves configured native lookup intact');

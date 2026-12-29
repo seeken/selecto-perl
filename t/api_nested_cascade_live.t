@@ -518,7 +518,7 @@ subtest 'scalar inserts, batches and an action over a read anchor keep their ans
         },
     };
     my $act = sub {
-        my $engine = engine( orders( actions => $action ) );
+        my $engine = engine( orders( actions => $action, edge => { left_out => 'keep' } ) );
         return $engine->execute_action( $engine->plan_action( { action => 'add', target => 900,
             inputs => { items => [ { op => 'add', position => 2, qty => 2 } ] } } ) );
     };

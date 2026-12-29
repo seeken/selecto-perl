@@ -280,7 +280,7 @@ my $deep_statement = $deep_engine->compile(
         ->order_by('person.region.name')
 );
 like($deep_statement->sql,
-    qr/LEFT JOIN people AS j_person ON s0\.person_id = j_person\.id(?![\w"\$])/,
+    qr/LEFT JOIN \(people AS j_person INNER JOIN regions AS j_person__region ON [^)]+\) ON s0\.person_id = j_person\.id(?![\w"\$])/,
     'deep paths join their first relationship exactly once');
 like($deep_statement->sql,
     qr/INNER JOIN regions AS j_person__region ON j_person\.region_id = j_person__region\.id(?![\w"\$])/,
@@ -880,7 +880,6 @@ my $lookup_domain = Selecto::Domain->parse({
                 join => 'left',
                 cardinality => 'one',
                 where => [['eq', 'group_id', 2]],
-                join_strategy => 'lateral_lookup',
             },
         },
     },
@@ -900,34 +899,23 @@ my $lookup_domain = Selecto::Domain->parse({
         },
     },
 });
-is $lookup_domain->associations->{option}->join_strategy, 'lateral_lookup',
-    'an association can opt into an indexed lateral lookup';
 my $lookup_engine = Selecto::Engine->new(domain => $lookup_domain, adapter => $adapter);
 my $lookup_statement = $lookup_engine->compile(
     $lookup_engine->query->select('id', 'option.name')
 );
 like $lookup_statement->sql,
-    qr{LEFT JOIN LATERAL \(SELECT \* FROM client_options AS __selecto_lookup_j_option WHERE s0\.client_id = __selecto_lookup_j_option\.client_id AND __selecto_lookup_j_option\.group_id = \$1 AND s0\.tenant_id = __selecto_lookup_j_option\.tenant_id OFFSET 0\) AS j_option ON TRUE},
-    'indexed lookup keeps owner, constant and tenant predicates inside the lateral query';
-is_deeply $lookup_statement->params, [2],
-    'indexed lookup still binds constant predicates';
-my $without_lookup_strategy = $lookup_domain->as_document;
-delete $without_lookup_strategy->{source}{associations}{option}{join_strategy};
-isnt $lookup_domain->fingerprint,
-    Selecto::Domain->parse($without_lookup_strategy)->fingerprint,
-    'join strategy participates in domain identity';
-is(
-    Selecto::Domain->parse($lookup_domain->as_document)
-        ->associations->{option}->join_strategy,
-    'lateral_lookup', 'join strategy survives portable domain serialization',
-);
+    qr{LEFT JOIN client_options AS j_option ON s0\.client_id = j_option\.client_id AND j_option\.group_id = \$1 AND s0\.tenant_id = j_option\.tenant_id},
+    'lookup keeps owner, constant and tenant predicates together';
+is_deeply $lookup_statement->params, [2], 'lookup binds constant predicates';
+is $lookup_domain->fingerprint,
+    Selecto::Domain->parse($lookup_domain->as_document)->fingerprint,
+    'lookup association round trips';
 my $sqlite_lookup = Selecto::Engine->new(
     domain => $lookup_domain,
     adapter => Selecto::SQLite->new(dbh => $dbh),
 );
-eval { $sqlite_lookup->compile($sqlite_lookup->query->select('option.name')) };
-is $@->code, 'unsupported_feature',
-    'dialects without PostgreSQL lookup semantics reject the explicit strategy';
+like $sqlite_lookup->compile($sqlite_lookup->query->select('option.name'))->sql,
+    qr/LEFT JOIN client_options/, 'the same association compiles on SQLite';
 my $direct_scoped_collection = $through_engine->compile(
     $through_engine->query->select(
         'id', Selecto::Expression->related_collection('notes', ['body'])->as('notes'),

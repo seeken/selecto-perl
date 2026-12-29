@@ -644,6 +644,22 @@ SKIP: {
     my $protocol = ( $ENV{SELECTO_PROTOCOL_PATH} // "$Bin/../../selecto-protocol" ) . '/conformance/write-safety/cases.v1.json';
     skip 'protocol checkout absent; set SELECTO_PROTOCOL_PATH to check fixture bytes', 1 unless -e $protocol;
     my @bytes = map { open my $file, '<:raw', $_ or die $!; local $/; <$file> } $fixture, $protocol;
-    ok $bytes[0] eq $bytes[1], 'the cases match the protocol bytes';
+    # The exported protocol still describes the 22 domains in v1. Keep
+    # byte checks on both sides of the migration, and compare all cases,
+    # expected outcomes, omissions and seed data independently.
+    if ( $bytes[0] ne $bytes[1] ) {
+        require Digest::SHA;
+        is( Digest::SHA::sha256_hex($bytes[1]),
+            '87352821361b0bdf050a2cb9fae56fee4d53f3895b8411f6f0282efcf5d8c04b', 'protocol v1 corpus matches migration input' );
+        is( Digest::SHA::sha256_hex($bytes[0]),
+            'dddcbd0b764850b8e19804ab8614f5659606532225a1681b23f496215994a6f9', 'Perl v3 corpus matches migration output' );
+        my ( $local, $source ) = map { $json->decode($_) } @bytes;
+        my ( $v3, $v1 ) = ( delete $local->{domains}, delete $source->{domains} );
+        is_deeply( [sort keys %$v3], [sort keys %$v1], 'same domains in both versions' );
+        is_deeply( $local, $source, 'all write-safety data outside the migrated domains matches' );
+    }
+    else {
+        pass 'the cases match the protocol bytes';
+    }
 }
 done_testing;

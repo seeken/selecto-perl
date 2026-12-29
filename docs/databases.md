@@ -111,9 +111,18 @@ the whole response; successful subtable metadata includes `limit` and
 handle's transaction and `query_only` state. Trusted adapter tools may use
 the explicitly named `execute_query_unsafe` method.
 
-FTS5 queries require a supplied root virtual table with fields declared
-`fts5` or `text_search_document`, or an ordinary table that declares
-`source.fts5_index`; plain/phrase modes quote input, while
+For FTS5 searches on a root virtual table, declare its search fields as
+`fts5` or `text_search_document`. For an ordinary table, configure its
+external index on the SQLite adapter. Domain v3 no longer accepts
+`source.fts5_index`. Use the physical root table name as the map key.
+
+```perl
+my $adapter = Selecto->adapter(sqlite => dbh => $dbh, fts5_indexes => {
+    items => { table => 'items_search', key => 'id' },
+});
+```
+
+Plain and phrase modes quote input, while
 boolean/websearch modes use FTS5 query grammar. Rollups are emulated with
 `UNION ALL` over at most 31 distinct dimensions. SQLite named timezones,
 LATERAL and row locks remain unsupported. Decimal calculations use

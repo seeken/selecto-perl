@@ -16,6 +16,30 @@ use Selecto::SQL::RollupEmulation ();
 use Hash::Util::FieldHash         ();
 Hash::Util::FieldHash::fieldhash( my %STREAM_QUERY_ONLY );
 
+# An external-content index belongs to this connection and physical table.
+# The catalog is still checked on each use by SQLite::FtsIndex.
+sub new {
+    my ( $class, @args ) = @_;
+    my $self = $class->SUPER::new(@args);
+    my $indexes = delete $self->{fts5_indexes} // {};
+    Selecto::Error->throw( 'invalid_adapter', 'fts5_indexes must map root tables to indexes' )
+      unless ref($indexes) eq 'HASH';
+    for my $root ( keys %$indexes ) {
+        my $index = $indexes->{$root};
+        Selecto::Error->throw( 'invalid_adapter', 'an FTS5 index requires a table and key' )
+          unless ref($index) eq 'HASH' && keys(%$index) == 2
+          && !grep { !defined($_) || ref($_) || !length($_) } @$index{qw(table key)};
+        $self->{fts5_indexes}{$root} = { %$index };
+    }
+    return $self;
+}
+
+sub fts5_index {
+    my ( $self, $root ) = @_;
+    my $index = ( $self->{fts5_indexes} // {} )->{$root};
+    return $index ? { %$index } : undef;
+}
+
 sub normalize_error {
     return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
       if $SIG{__DIE__};
@@ -1772,7 +1796,7 @@ sub _compile_text_search {
     Selecto::Error->throw( 'unsupported_feature', 'SQLite FTS5 is unavailable' )
       unless $self->_fts5_available;
     my ( $fields, $literal, $options ) = @{ $expression->arguments };
-    if ( defined $domain->fts5_index ) {
+    if ( defined $self->fts5_index( $domain->table ) ) {
         require Selecto::SQLite::FtsIndex;
         return Selecto::SQLite::FtsIndex->compile( $self, $domain, $expression,
             $params );
@@ -2481,7 +2505,7 @@ floating-point storage and cannot promise fixed-scale decimal precision.
 FTS5 is probed through the connected native catalog. Search uses either a
 supplied root FTS5 virtual table with fields declared C<fts5> or
 C<text_search_document>, or an ordinary table with public string fields and
-C<source.fts5_index =E<gt> {table =E<gt> 'items_search', key =E<gt> 'id'}>.
+the SQLite adapter option C<fts5_indexes =E<gt> {items =E<gt> {table =E<gt> 'items_search', key =E<gt> 'id'}}>.
 The external index must name that main content table and its sole INTEGER
 PRIMARY KEY rowid alias, index the requested stored text columns, and use
 C<unicode61> tokenization with full detail. Declarations are checked on each

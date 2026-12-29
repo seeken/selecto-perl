@@ -145,7 +145,8 @@ sub new {
     );
     $source{field_order}  = $args{field_order}  if exists $args{field_order};
     $source{source_kind}  = $args{source_kind}  if exists $args{source_kind};
-    $source{fts5_index}   = $args{fts5_index}   if exists $args{fts5_index};
+    Selecto::Error->throw( 'unknown_domain_key', 'configure FTS5 indexes on the SQLite adapter' )
+      if exists $args{fts5_index};
     $source{label_field}  = $args{label_field}  if exists $args{label_field};
     $source{lookup}       = $args{lookup}       if exists $args{lookup};
     $source{row_revision} = $args{row_revision} if exists $args{row_revision};
@@ -287,8 +288,8 @@ sub _build_from_v3 {
         table              => $root_tbl->{source_table},
         fields             => $fields,
         associations       => $root_assocs,
+        _preserves_targets => scalar( grep { $_->join_type =~ /\A(?:right|full)\z/ } values %$root_assocs ),
         primary_key        => Selecto::Domain::V3::Decode->copy( $root_tbl->{primary_key} ),
-        fts5_index         => $root_tbl->{fts5_index} ? Selecto::Domain::V3::Decode->copy( $root_tbl->{fts5_index} ) : undef,
         rows               => Selecto::Domain::V3::Decode->copy( $root_tbl->{rows} ),
         scopes             => Selecto::Domain::V3::Decode->copy($scopes),
         all_tenants        => $all_tenants,
@@ -494,7 +495,6 @@ sub _build_associations_for_relation {
         $val{on}                    = $a->{on}                    if exists $a->{on};
         $val{ownership}             = $a->{ownership}             if exists $a->{ownership};
         $val{key_compare}           = $a->{key_compare}           if exists $a->{key_compare};
-        $val{join_strategy}         = $a->{join_strategy}         if exists $a->{join_strategy};
         $val{through}               = $a->{through}               if exists $a->{through};
         $val{v3_where}              = $a->{v3_where}              if exists $a->{v3_where};
         $val{source_scopes}         = $a->{source_scopes}         if exists $a->{source_scopes};
@@ -1178,11 +1178,6 @@ sub primary_keys {
     return ref($key) eq 'ARRAY' ? [@$key] : [$key];
 }
 
-sub fts5_index {
-    my $index = $_[0]->{fts5_index};
-    return defined($index) ? { %$index } : undef;
-}
-
 sub tenant_family {
     return $_[0]->{_tenant_family} ? { %{ $_[0]->{_tenant_family} } } : undef;
 }
@@ -1590,7 +1585,6 @@ sub new {
         join_mode          => $join_type,
         hidden             => $value->{hidden} ? 1 : 0,
         ( exists( $value->{on} )             ? ( on             => Selecto::Domain::V3::Decode->copy( $value->{on} ) ) : () ),
-        ( defined( $value->{join_strategy} ) ? ( join_strategy  => $value->{join_strategy} ) : () ),
         ( defined( $value->{ownership} )     ? ( ownership      => 'composition' ) : () ),
         ( defined( $value->{key_compare} )   ? ( key_compare    => $value->{key_compare} ) : () ),
         ( defined( $value->{alias} )         ? ( alias          => $value->{alias} ) : () ),
@@ -1651,7 +1645,6 @@ sub on           { return defined( $_[0]->{on} ) ? Selecto::Domain::Loaded::snap
 sub join_type    { return $_[0]->{join_type}; }
 sub join_mode    { return $_[0]->{join_mode}; }
 sub alias        { return $_[0]->{alias}; }
-sub join_strategy { return $_[0]->{join_strategy}; }
 sub cardinality  { return $_[0]->{cardinality}; }
 sub ownership    { return $_[0]->{ownership}; }
 sub key_compare  { return $_[0]->{key_compare}; }

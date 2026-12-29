@@ -49,6 +49,7 @@ for my$name(qw(nested_invalid_count nested_invalid_child nested_invalid_unique n
 }
 sub patch_domain {
     my$d=dclone($f->{nested_domain});
+    $d->{source}{associations}{items}{left_out} = 'keep';
     $d->{actions}{patch}={
         inputs=>{items=>{type=>'collection',required=>JSON::PP::true}},
         update=>{},

@@ -272,7 +272,6 @@ subtest 'native FTS5 executes predicates and ranking' => sub {
             source_table => 'search_items',
             rows => 'shared',
             primary_key => 'id',
-            fts5_index => { table => 'search', key => 'id' },
             columns => {
                 id => { type => 'integer' },
                 title => { type => 'string' },
@@ -280,7 +279,8 @@ subtest 'native FTS5 executes predicates and ranking' => sub {
             },
         },
     });
-    my $fts = Selecto::Engine->new(domain=>$fts_domain,adapter=>$adapter);
+    my $fts = Selecto::Engine->new(domain => $fts_domain, adapter => Selecto->adapter(sqlite => dbh => $dbh,
+        fts5_indexes => {search_items => {table => 'search', key => 'id'}}));
     my $predicate = $x->text_search(['title'],'urgent order',mode=>'plain');
     my $query = $fts->query->select('id',$x->text_rank(['title'],'urgent order',mode=>'plain')->as('rank'))->where($predicate);
     my $rows = $fts->all($query)->{rows};

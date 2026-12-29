@@ -315,12 +315,6 @@ sub _source_findings ( $self, $document, $prefix = '$' ) {
         next unless ref($value) eq 'HASH';
         $check->( $value->{$_}, "$prefix.$path.$_" )
           for grep { exists $value->{$_} } qw(source_table table);
-        if ( ref( $value->{fts5_index} ) eq 'HASH' ) {
-            $check->(
-                $value->{fts5_index}{table},
-                "$prefix.$path.fts5_index.table"
-            );
-        }
         my $associations =
           ref( $value->{associations} ) eq 'HASH' ? $value->{associations} : {};
         for my $name ( sort keys %$associations ) {

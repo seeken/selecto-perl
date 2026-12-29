@@ -1082,6 +1082,7 @@ sub read_domain {
               )
               if _excludes_tenant( $required, $field, $tenant, $domain );
             my $trusted = Selecto::Expression->eq( $field, $tenant );
+            $trusted->{_source_scope} = 1 if $domain->{_preserves_targets};
             $domain = $domain->with_required_predicate(
                 defined($required)
                 ? Selecto::Expression->all( $required, $trusted )
@@ -1112,6 +1113,7 @@ sub read_domain {
                 }
                 my $required = $domain->required_predicate;
                 my $trusted  = Selecto::Expression->eq( $scol, $sval );
+                $trusted->{_source_scope} = 1 if $domain->{_preserves_targets};
                 $domain = $domain->with_required_predicate(
                     defined($required)
                     ? Selecto::Expression->all( $required, $trusted )
@@ -7000,6 +7002,47 @@ sub _preview_action_operation {
     );
 }
 
+# Context, field comparisons and EXISTS need the read compiler. Check them
+# against the same scoped targets before any graph nodes or assignments run.
+# Keep simple literals in the write predicate as well as the target keys.
+sub _with_action_conditions {
+    my ( $self, $plan, $execute, $work ) = @_;
+    my $action = ( $self->{domain}{v3_actions} // {} )->{ $plan->action } // {};
+    my $conditions = $action->{if} // [];
+    my $complex = 0;
+    for my $one (@$conditions) {
+        Selecto::Domain::V3::Check::_walk_filter(
+            $one, sub { }, sub { $complex = 1 }, sub { $complex = 1 } );
+    }
+    return $work->() unless $complex;
+
+    my $check = sub {
+        my ($engine) = @_;
+        my @target = map { _action_filter($_) } @{ $plan->filters };
+        my $expected = $plan->expected_cardinality->[1];
+        my $guard = Selecto::Expression->from_filter_ast( [ 'and', $conditions ] );
+        {
+            local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+            my $query = Selecto::Query->new->select( @{ $engine->domain->primary_keys } )
+              ->where( Selecto::Expression->all(@target) );
+            if ( $execute && $engine->adapter->name ne 'sqlite' ) {
+                # Lock first so that a concurrent write through the owner
+                # cannot change its children between this check and the DML.
+                $engine->all( $query->_copy( row_lock => 'update' ) );
+            }
+            my $rows = $engine->all( $query->where($guard) )->{rows};
+            my %matched = map { $_JSON_CANONICAL->encode($_) => 1 } @$rows;
+            Selecto::Error->throw( 'action_cardinality_mismatch', 'action conditions did not hold for every target' )
+              unless keys(%matched) == $expected;
+        }
+        # Only the command built for this checked execution may omit the
+        # additional read predicates. Standalone plans retain their guards.
+        local $plan->{v3_if_filters} = [];
+        return $work->();
+    };
+    return $execute ? $self->transaction($check) : $check->($self);
+}
+
 sub _preview_action {
     my ( $self, $plan, %options ) = @_;
     $self->assert_domain_identity;
@@ -7007,6 +7050,13 @@ sub _preview_action {
     my $review = $self->_confirmation( 'preview', $plan, \%options );
     my $decision = $self->_authorize_action( $plan, 'preview', %options );
     $self->_validate_selected_action($plan) if exists( $options{grant} );
+    return $self->_with_action_conditions( $plan, 0, sub {
+        $self->_preview_checked_action( $plan, $decision, $review, %options );
+    } );
+}
+
+sub _preview_checked_action {
+    my ( $self, $plan, $decision, $review, %options ) = @_;
     return Selecto::DataRules->_with_proof_budget(
         sub {
             $self->_check_v3_action_input_refs($plan);
@@ -7099,6 +7149,13 @@ sub _execute_action {
     my $confirmed = $self->_confirmation( 'execute', $plan, \%options );
     my $decision = $self->_authorize_action( $plan, 'execute', %options );
     $self->_validate_selected_action($plan) if exists( $options{grant} );
+    return $self->_with_action_conditions( $plan, 1, sub {
+        $self->_execute_checked_action( $plan, $decision, $confirmed, %options );
+    } );
+}
+
+sub _execute_checked_action {
+    my ( $self, $plan, $decision, $confirmed, %options ) = @_;
     return Selecto::DataRules->_with_proof_budget(
         sub {
             $self->_check_v3_action_input_refs($plan);

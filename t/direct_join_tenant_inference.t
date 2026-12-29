@@ -177,15 +177,6 @@ sub check_live_reads {
         [[1,[{name => 'Own beta', regions => [{name => 'Own region'}]}]], [2,[]],
             [3,[{name => 'Own alpha', regions => []}]], [4,[]], [5,[]]],
         'actual nested correlated JSON collections scope both immediate relation edges');
-    if ($backend eq 'postgresql') {
-        my $lateral_raw = contract();
-        $lateral_raw->{source}{associations}{account}{join_strategy} = 'lateral_lookup';
-        $lateral_raw->{schemas}{account}{associations}{region}{join_strategy} = 'lateral_lookup';
-        my $lateral = Selecto::Engine->new(domain => Selecto::Domain->parse($lateral_raw, strict => 1), adapter => $engine->adapter, scope => {tenant => 7});
-        is_deeply($lateral->all($lateral->query->select('id','account.name','account.region.name')->order_by('id'))->{rows},
-            [[1,'Own beta','Own region'],[2,undef,undef],[3,'Own alpha',undef],[4,undef,undef],[5,undef,undef]],
-            'actual PostgreSQL lateral lookups keep inferred tenant equality inside each lookup');
-    }
     is_deeply($snapshot->(), $initial, 'all actual joined/correlated reads preserve every tenant row');
 }
 
@@ -197,7 +188,7 @@ subtest 'actual SQLite joined and correlated reads preserve root rows and hide f
     $dbh->disconnect;
 };
 
-subtest 'actual PostgreSQL joined, correlated and lateral reads' => sub {
+subtest 'actual PostgreSQL joined and correlated reads' => sub {
     my $url = $ENV{SELECTO_PERL_TEST_POSTGRES_URL};
     plan skip_all => 'SELECTO_PERL_TEST_POSTGRES_URL is not configured' unless defined($url) && $url ne '';
     require DBD::Pg;

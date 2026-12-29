@@ -226,6 +226,10 @@ my $action_only_domain = Selecto::Domain->parse({
         source_table => 'tasks',
         primary_key => 'id',
         rows => { tenant => 'tenant_id' },
+        associations => {
+            assignee => { to => 'staff', on => { assigned_to => 'id' }, cardinality => 'one', join => 'left',
+                where => [ [ 'eq', 'active', 1 ] ] },
+        },
         columns => {
             id => {
                 type => 'bigint',
@@ -304,6 +308,14 @@ my $action_only_domain = Selecto::Domain->parse({
                 closed_at    => ['now'],
             },
         },
+        approve => {
+            if => [
+                [ 'ne', 'assigned_to', [ 'context', 'reviewer' ] ],
+                [ 'ne', 'assigned_to', [ 'field', 'id' ] ],
+                [ 'exists', 'assignee', [ 'eq', 'name', [ 'context', 'assignee_name' ] ] ],
+            ],
+            update => { title => 'approved' },
+        },
         triage => {
             inputs => {
                 mode => { type => 'string', required => JSON::PP::true },
@@ -362,6 +374,33 @@ eval {
 };
 ok( $@ && $@->code eq 'foreign_key_violation',
     'action input refers_to.where blocks inactive staff before write' );
+
+subtest 'action conditions use the stored row, caller and visible association' => sub {
+    my $intent = { action => 'approve', target => 101, inputs => {} };
+    my $engine = sub {
+        return Selecto::Engine->new( domain => $action_only_domain, adapter => $adapter,
+            scope => { tenant => 10 }, context => { @_ } );
+    };
+    for my $context ( {}, { reviewer => 1, assignee_name => 'Alice' }, { reviewer => 2, assignee_name => 'Bob' } ) {
+        my $e = $engine->(%$context);
+        my $plan = $e->plan_action($intent);
+        for my $method (qw(preview_action execute_action)) {
+            eval { $e->$method($plan) };
+            is( ref($@) && $@->code, %$context ? 'action_cardinality_mismatch' : 'missing_context',
+                "$method refuses a missing or false guard" );
+        }
+    }
+    my $e = $engine->(reviewer => 2, assignee_name => 'Alice');
+    my $plan = $e->plan_action($intent);
+    ok( $e->preview_action($plan), 'preview accepts the same guard' );
+    is( $dbh->selectrow_array('SELECT title FROM tasks WHERE id=101'), 'Archive me', 'preview changes nothing' );
+    $dbh->do('UPDATE staff SET active=0 WHERE id=1');
+    eval { $e->execute_action($plan) };
+    is( ref($@) && $@->code, 'action_cardinality_mismatch', 'execution rechecks association where after preview' );
+    $dbh->do('UPDATE staff SET active=1 WHERE id=1');
+    $e->execute_action($plan);
+    is( $dbh->selectrow_array('SELECT title FROM tasks WHERE id=101'), 'approved', 'matching condition permits update' );
+};
 
 # Action `triage` with `cases` dispatches exact matching case
 my $triage_plan = $act_engine->plan_action({

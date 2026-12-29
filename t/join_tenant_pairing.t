@@ -68,7 +68,6 @@ sub contract {
                     on => { account_id => 'id' },
                     join => 'left',
                     cardinality => 'one',
-                    ($o{lateral} ? (join_strategy => 'lateral_lookup') : ()),
                 },
                 tags => {
                     to => 'tag',
@@ -116,8 +115,7 @@ for my $backend (@backends) {
         $dbh->do("INSERT INTO $t{tags} VALUES (1, 5, 7, 1, 'tag-7'), (2, 5, 8, 1, 'tag-8 secret')");
         my $adapter = Selecto->adapter(($name eq 'sqlite' ? 'sqlite' : 'postgresql') => (dbh => $dbh));
 
-        my @variants = (['region scope keys'], ['no scope keys', no_keys => 1],
-            ($name eq 'postgresql' ? (['region scope keys, lateral lookup', lateral => 1]) : ()));
+        my @variants = (['region scope keys'], ['no scope keys', no_keys => 1]);
         for my $variant (@variants) {
             my ($label, @options) = @$variant;
             for my $boundary (['engine tenant'], ['required predicate only', required => 1]) {

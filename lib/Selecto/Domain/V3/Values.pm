@@ -88,6 +88,8 @@ our %OPERATIONS = (
     add                     => { takes => \&is_number_type, what => 'numbers',                         gives => '' },
     subtract                => { takes => \&is_number_type, what => 'numbers',                         gives => '' },
     multiply                => { takes => \&is_number_type, what => 'numbers',                         gives => '' },
+    round                   => { takes => sub { is_number_type( $_[0] ) && $_[0] ne 'float' },
+                                 what => 'integer, bigint or decimal', gives => 'decimal' },
     divide                  => { takes => \&is_number_type, what => 'numbers',                         gives => 'decimal' },
     lower                   => { takes => \&is_text_type,   what => 'a text',                          gives => 'string' },
     upper                   => { takes => \&is_text_type,   what => 'a text',                          gives => 'string' },

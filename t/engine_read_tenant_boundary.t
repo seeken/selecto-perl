@@ -16,7 +16,7 @@ use Selecto::Query ();
 # a trusted engine tenant limits every read, not only the public
 # route. Every direct Engine read path (all, compile, stream, projection
 # sums, export scalars, bounded results, canned pages, retargets, related
-# collections, query members, inline sources, laterals, lateral lookups,
+# collections, query members, inline sources, laterals, lookups,
 # query library segments and engine copies) binds the root of a tenant_field
 # domain to the engine tenant, intersected with any required predicate:
 # one agreeing or wider (tenant_id IN (7, 8)) returns only tenant 7's rows,
@@ -80,7 +80,6 @@ sub contract {
                     on => { customer_id => 'id' },
                     join => 'left',
                     cardinality => 'one',
-                    join_strategy => 'lateral_lookup',
                 }) : ()),
                 lines => {
                     to => 'line',
@@ -162,14 +161,14 @@ for my $backend (@backends) {
             ($adapter->supports('export_scalars') ? ('export scalars' => sub { column($_[0]->all($_[0]->query->select('id'), export_scalars => 1)->{rows}) }) : ()),
             ($adapter->supports('lateral_join') ? ('lateral join' => sub { [sort { $a <=> $b } map { $_->[1] // () } @{$_[0]->all($_[0]->query->lateral_join('lj', $lines_domain,
                 Selecto::Query->new->select('qty'), correlations => {order_id => 'id'})->select('id', 'lj.qty'))->{rows}}] }) : ()),
-            ($pg ? ('lateral lookup' => sub { [sort map { $_->[0] // 'null' } @{$_[0]->all($_[0]->query->select('lookup.name'))->{rows}}] }) : ()),
+            ($pg ? ('lookup' => sub { [sort map { $_->[0] // 'null' } @{$_[0]->all($_[0]->query->select('lookup.name'))->{rows}}] }) : ()),
         );
         my %expected = (
             'all' => [1, 3], 'compile' => [1, 3], 'stream' => [1, 3], 'bounded all' => [1, 3], 'canned page' => [1, 3],
             'public query handler' => [1, 3], 'joined field' => ['c7', 'c7'], 'filter on joined field' => [],
             'retarget to a joined relation' => [1], 'retarget (exists)' => [1], 'related collection' => [1],
             'inline subquery' => [5], 'query library segment' => [], 'with_limits copy' => [1, 3],
-            'projection sum' => [30], 'export scalars' => [1, 3], 'lateral join' => [5], 'lateral lookup' => ['c7', 'c7'],
+            'projection sum' => [30], 'export scalars' => [1, 3], 'lateral join' => [5], 'lookup' => ['c7', 'c7'],
         );
         my $engine = sub {
             my (%o) = @_;

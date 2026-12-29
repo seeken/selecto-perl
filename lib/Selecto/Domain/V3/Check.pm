@@ -102,6 +102,26 @@ sub warnings {
             }
         }
     }
+    for my $id ( @{ $d->_ids } ) {
+        my $columns = $d->{tables}{$id}{columns} // {};
+        for my $name ( sort keys %$columns ) {
+            my $computed = $columns->{$name}{computed} // next;
+            my $buckets = $computed->{buckets} // next;
+            my $at = _table_pointer($id) . '/columns/' . _escape($name) . '/computed/buckets';
+            for my $i ( 1 .. $#$buckets ) {
+                my $one = $buckets->[$i];
+                for my $first ( @$buckets[ 0 .. $i - 1 ] ) {
+                    next if defined $first->{max} && defined $one->{min}
+                      && !Selecto::Domain::V3::Values::less( $one->{min}, $first->{max} );
+                    next if defined $one->{max} && defined $first->{min}
+                      && !Selecto::Domain::V3::Values::less( $first->{min}, $one->{max} );
+                    $d->_add( 'buckets_overlap', "$at/$i",
+                        "$first->{label} comes before $one->{label} and gets the values that both hold" );
+                    last;
+                }
+            }
+        }
+    }
     return _tidy( $d->{findings} );
 }
 
@@ -440,6 +460,7 @@ sub _meaning {
     $self->_library();
     $self->_derived_tables();
     $self->_circles();
+    $self->_limits_on_themselves();
     $self->_references();
     $self->_fixed_values();
     $self->_synonyms();
@@ -619,6 +640,10 @@ sub _table {
             if ( !$self->_stored( $id, $col ) ) {
                 $self->_add( 'write_field_not_found', "$at/row_revision/columns", "$id has no stored column $col" );
             }
+            elsif ( _is_true( $columns->{$col}{write_only} ) ) {
+                $self->_add( 'hidden_field_used', "$at/row_revision/columns",
+                    "a caller has to send $col, and nobody gets it back" );
+            }
         }
     }
     if ( my $uks = _obj( $table->{unique_keys} ) ) {
@@ -657,9 +682,7 @@ sub _own_filter {
         if ( !$col ) {
             $self->_add( $code, $at, "$field is no column of $id" );
         }
-        elsif ( defined( $col->{computed} )
-            && ( $code eq 'invalid_action_precondition' || !$self->_computed_here( $id, $col ) ) )
-        {
+        elsif ( defined( $col->{computed} ) && !$self->_computed_here( $id, $col ) ) {
             $self->_add( $code, $at, "$field is not stored in $id" );
         }
     };
@@ -676,6 +699,30 @@ sub _own_filter {
             }
         },
         sub { $self->_add( $code, $at, 'exists asks about another table' ) }
+    );
+}
+
+sub _condition {
+    my ( $self, $filter, $at ) = @_;
+    my $code = 'invalid_action_precondition';
+    my $field = sub {
+        my ($name) = @_;
+        $self->_add( $code, $at, "$name is no stored column of the row. exists asks about other rows" )
+          unless $self->_stored( 'source', $name );
+    };
+    $self->_fits( 'source', '', $filter, $at );
+    _walk_filter(
+        $filter, $field,
+        sub {
+            my ( $kind, $name ) = @_;
+            return $field->($name) if $kind eq 'field';
+            $self->_add( $code, $at, "$kind $name is no value that an action knows" ) unless $kind eq 'context';
+        },
+        sub {
+            my ( $path, $inner ) = @_;
+            $self->_exists( 'source', $path, $inner, $at );
+            $self->_values( $inner, $at, {}, 1 );
+        }
     );
 }
 
@@ -1069,28 +1116,6 @@ sub _computed {
         if ( $to eq '' ) {
             $self->_add( 'association_target_not_found', "$at/association", "$id has no association $name" );
             return;
-        }
-        my @tok     = @{ _list( $computed->{through_owner_keys} ) };
-        if (@tok) {
-            my %seen_tok;
-            my $dup = grep { $seen_tok{$_}++ } @tok;
-            if ( @tok < 2 || $dup ) {
-                $self->_add( 'invalid_domain', "$at/through_owner_keys", 'through_owner_keys requires at least two distinct columns' );
-            }
-        }
-        my @further = @tok;
-        my $excl    = _text( $computed->{through_exclude_owner_field} );
-        push @further, $excl if $excl ne '';
-        my $th      = _obj( ( _obj( ( _obj( $self->{tables}{$id}{associations} ) // {} )->{$name} ) // {} )->{through} ) // {};
-        my $between = _text( $th->{schema} );
-        for my $col (@further) {
-            if ( !$self->_stored( $between, $col ) ) {
-                $self->_add( 'association_key_not_found', "$at/through_owner_keys", "the join table has no stored column $col" );
-            }
-        }
-        if ( @{ _list( $computed->{through_owner_keys} ) } && $self->_owned_rows($between) ) {
-            $self->_add( 'owned_rows_without_owner', "$at/through_owner_keys",
-                "rows of $between found by another key may be anybody's" );
         }
         $field_cb->($to)->( _text( $computed->{field} ) );
         my $wheres = _arr( $computed->{where} ) // [];
@@ -1965,7 +1990,7 @@ sub _values {
             }
             if ( $kind eq 'context' && !$context ) {
                 $self->_add( 'context_not_allowed', $at,
-                    'only required_filters and the where of an association take a value of the host' );
+                    'only required_filters, the where of an association and the if of an action take a value of the host' );
             }
         },
         sub {
@@ -2351,7 +2376,7 @@ sub _actions {
         }
         my $ifs = _arr( $action->{if} ) // [];
         for my $i ( 0 .. $#$ifs ) {
-            $self->_own_filter( 'source', $ifs->[$i], "$at/if/$i", 'invalid_action_precondition' );
+            $self->_condition( $ifs->[$i], "$at/if/$i" );
         }
         if ( @$ifs && !$existing ) {
             $self->_add( 'action_preconditions_unsupported_operation', "$at/if",
@@ -2439,6 +2464,10 @@ sub _command {
         my $assoc = _obj( ( _obj( $self->{tables}{source}{associations} ) // {} )->{$tgt} );
         if ( !$assoc || !defined( $assoc->{write} ) ) {
             $self->_add( 'association_not_writable', "$pat/target", "$tgt is no association that may be written" );
+        }
+        elsif ( !defined( $assoc->{left_out} ) && $c->{word} ne 'insert' ) {
+            $self->_add( 'left_out_undeclared', "$pat/target",
+                "the list may leave out rows below, and left_out of $tgt does not say what happens to them" );
         }
         $self->_check_inputs( { _text( $patch->{from_input} ) => 1 }, $c->{inputs}, "$pat/from_input" );
     }
@@ -2709,6 +2738,11 @@ sub _functions {
             }
             if ( _text( $self->{raw}{tenants} ) eq 'all' ) {
                 $self->_add( 'tenants_all_unpaired', $at, 'over all tenants there is no tenant to give to the function' );
+                last;
+            }
+            if ( $self->_shared('source') ) {
+                $self->_add( 'shared_to_tenant', $at,
+                    'the domain starts on a table that all tenants share, and the function reads those of one' );
                 last;
             }
             for my $sc ( sort keys %given ) {

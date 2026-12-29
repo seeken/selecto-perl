@@ -105,7 +105,6 @@ sub compile {
             'aggregate filters require direct left or inner to-one joins' )
           if $nested->through
           || $nested->cardinality ne 'one'
-          || defined( $nested->join_strategy )
           || $nested->join_type !~ /\A(?:left|inner)\z/;
         my $na = 'aa_' . ( $p =~ s/\./_/gr );
         $sql->{_join_aliases}{$p} = $na;
@@ -156,16 +155,9 @@ sub compile {
     $from = "$anchor_sql CROSS JOIN $from" if defined $anchor_sql;
     if ($bridge) {
         my $ba   = 'aat_' . $name;
-        my @keys = @{ $spec->{through_owner_keys} // [ $bridge->{owner_key} ] };
-        my @correlations = map {
-                $sql->_qualified( $ba, $_ ) . ' = '
-              . $sql->_association_owner_sql( $domain, $name, $params, $outer )
-        } @keys;
-        push @where, '(' . join( ' OR ', @correlations ) . ')';
         push @where,
-          $sql->_qualified( $ba, $spec->{through_exclude_owner_field} ) . ' <> '
-          . $sql->_association_owner_sql( $domain, $name, $params, $outer )
-          if exists $spec->{through_exclude_owner_field};
+            $sql->_qualified( $ba, $bridge->{owner_key} ) . ' = '
+          . $sql->_association_owner_sql( $domain, $name, $params, $outer );
         if ( defined $bridge->{source_scope_key} ) {
             push @where,
               $sql->_identity_equal_sql(
@@ -208,13 +200,14 @@ sub compile {
           $sql->_tenant_bound_sql( $edge, $alias, $params );
     }
     push @where, $sql->_tenant_pair_sql( $edge, $outer, $alias, $params );
+    push @where, $sql->_compile_v3_many_required( $domain, $name, $alias, $params );
     # In brackets: an OR in the condition must not lift the owner or the tenant.
     push @where, '(' . $sql->_compile_expression( $domain, $condition, $params ) . ')'
       if $condition;
     my $value = uc( $spec->{function} ) . '('
       . $sql->_qualified( $alias, $spec->{field} ) . ')';
     $value = 'CASE WHEN COUNT(*) = 0 THEN NULL ELSE ' . $value . ' END'
-      if $spec->{function} eq 'count';
+      if $spec->{function} eq 'count' && exists $spec->{default};
     my $result =
         '(SELECT '
       . $value
