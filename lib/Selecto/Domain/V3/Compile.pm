@@ -170,7 +170,7 @@ sub compile {
 
     # Build the runtime document that Selecto::Domain::_compile_v3 populates into
     # Selecto::Domain + Selecto::Domain::Association + Write/Action subsystems.
-    my $runtime_doc = _build_runtime_doc( $v3, \%tables, $all_tenants );
+    my $runtime_doc = _build_runtime_doc( $v3, \%tables, $all_tenants, $d );
 
     return {
         v3_document    => $v3,
@@ -189,7 +189,7 @@ sub compile {
 }
 
 sub _build_runtime_doc {
-    my ( $v3, $tables, $all_tenants ) = @_;
+    my ( $v3, $tables, $all_tenants, $d ) = @_;
     my $root = $tables->{source};
 
     my %doc = (
@@ -246,7 +246,7 @@ sub _build_runtime_doc {
 
     # Build runtime writes from v3 writes + source columns + owned associations
     if ( ref( $v3->{writes} ) eq 'HASH' || ref( $v3->{actions} ) eq 'HASH' ) {
-        $doc{writes} = _compile_writes( $v3->{writes}, $root, $tables, $all_tenants, {} );
+        $doc{writes} = _compile_writes( $v3->{writes}, $root, $tables, $all_tenants, {}, $d );
     }
 
     # Build runtime actions from v3 actions
@@ -609,7 +609,7 @@ sub _runtime_joins {
 
 # Compile v3 writes + column permissions + owned associations into runtime writes.
 sub _compile_writes {
-    my ( $v3_writes, $tbl, $tables, $all_tenants, $seen_tables ) = @_;
+    my ( $v3_writes, $tbl, $tables, $all_tenants, $seen_tables, $d ) = @_;
     $v3_writes //= {};
     my %w = (
         operations  => {},
@@ -786,6 +786,82 @@ sub _compile_writes {
         };
     }
 
+    if ($d) {
+        my %by_id = map { $tables->{$_}{id} => $tables->{$_} } keys %$tables;
+        my $register_fk = sub {
+            my ( $on, $target_id, $target_tbl, $check_col ) = @_;
+            return unless ref($on) eq 'HASH' && $target_tbl && !$target_tbl->{is_derived};
+            my $kp = $d->_key_part( $on, $target_id ) or return;
+            my %sp;
+            for my $hc ( sort keys %$on ) {
+                $sp{$hc} = $on->{$hc} unless exists $kp->{$hc};
+            }
+            my @on_cols = sort keys %$kp;
+            return unless @on_cols == 1;
+            my $col_name = $on_cols[0];
+            return if $check_col && !exists( $tbl->{columns}{$col_name} );
+            return if exists $w{constraints}{foreign_keys}{$col_name};
+            my $target_col = $kp->{$col_name};
+            $w{constraints}{foreign_keys}{$col_name} = {
+                source     => 'input',
+                references => {
+                    relation => $target_tbl->{source_table},
+                    schema   => $target_tbl->{schema_name},
+                    field    => $target_col,
+                    ( defined( $target_tbl->{scopes}{tenant} ) ? ( tenant_field => $target_tbl->{scopes}{tenant} ) : ( tenant_field => JSON::PP::false ) ),
+                    ( keys %{ $target_tbl->{scopes} // {} } ? ( scopes => Selecto::Domain::V3::Decode->copy( $target_tbl->{scopes} ) ) : () ),
+                    ( keys %sp ? ( on_scopes => \%sp ) : () ),
+                },
+            };
+        };
+
+        # Intermediate-row (`through.from`) guards on this table (between).
+        for my $g ( @{ $d->_guards( $tbl->{id} ) } ) {
+            my $a          = $g->{association};
+            my $between_on = $d->_between( $tbl->{id}, $a ) or next;
+            my $th_id      = Selecto::Domain::V3::Check::_text( ref( $a->{through} ) eq 'HASH' ? $a->{through}{schema} : undef );
+            my $th_tbl     = $by_id{$th_id} or next;
+            $register_fk->( $between_on, $th_id, $th_tbl, 0 );
+        }
+
+        # Join-table guards: any `through` association whose join table is this table guards BOTH ends:
+        #   - far end:  through.to -> assoc.to
+        #   - near end: inverted through.from -> holder table
+        for my $holder_id ( @{ $d->_ids() } ) {
+            for my $g ( @{ $d->_guards($holder_id) } ) {
+                my $a  = $g->{association};
+                my $th = ref( $a->{through} ) eq 'HASH' ? $a->{through} : next;
+                my $th_id  = Selecto::Domain::V3::Check::_text( $th->{schema} );
+                my $th_tbl = $by_id{$th_id} or next;
+                next if $th_tbl->{is_derived};
+                my $exact = $tbl->{id} eq $th_id ? 1 : 0;
+                next unless $exact
+                  || ( defined( $tbl->{source_table} )
+                    && defined( $th_tbl->{source_table} )
+                    && Selecto::Domain::V3::Check::_same_table( $tbl->{source_table}, $th_tbl->{source_table} ) );
+                my $check_col = $exact ? 0 : 1;
+
+                my $to_id  = Selecto::Domain::V3::Check::_text( $a->{to} );
+                my $to_tbl = $by_id{$to_id};
+                $register_fk->( $th->{to}, $to_id, $to_tbl, $check_col ) if $to_tbl;
+
+                my $holder_tbl = $by_id{$holder_id};
+                if ( $holder_tbl && !$holder_tbl->{is_derived} && ref( $th->{from} ) eq 'HASH' ) {
+                    next if !$exact
+                      && defined( $tbl->{source_table} )
+                      && defined( $holder_tbl->{source_table} )
+                      && Selecto::Domain::V3::Check::_same_table( $tbl->{source_table}, $holder_tbl->{source_table} );
+                    my %near;
+                    for my $col ( sort keys %{ $th->{from} } ) {
+                        my $there = Selecto::Domain::V3::Check::_text( $th->{from}{$col} );
+                        $near{$there} = $col if $there ne '';
+                    }
+                    $register_fk->( \%near, $holder_id, $holder_tbl, $check_col );
+                }
+            }
+        }
+    }
+
     $w{fill_fields}       = \%fill_fields if keys %fill_fields;
     $w{host_bound_fields} = \%host_bound  if keys %host_bound;
     $w{transitions}       = \%transitions if keys %transitions;
@@ -843,7 +919,7 @@ sub _compile_writes {
             }
             $child_writes_spec->{upsert} = { conflict_targets => \@targets };
         }
-        my $child_writes = _compile_writes( $child_writes_spec, $to_tbl, $tables, $all_tenants, { %$seen_tables, $to_sn => 1 } );
+        my $child_writes = _compile_writes( $child_writes_spec, $to_tbl, $tables, $all_tenants, { %$seen_tables, $to_sn => 1 }, $d );
         # Ensure owner key columns are marked insertable internally so parent key propagation works
         for my $ck ( values %{ $a->{on} // {} } ) {
             $child_writes->{fields}{$ck}{insertable} = JSON::PP::true;
@@ -859,9 +935,21 @@ sub _compile_writes {
             $needed_schemas{ $ca->{through}{schema_name} } = 1
               if ref( $ca->{through} ) eq 'HASH' && defined $ca->{through}{schema_name};
         }
+        for my $fk ( values %{ ( $child_writes->{constraints} // {} )->{foreign_keys} // {} } ) {
+            my $ref_schema = ref($fk) eq 'HASH' && ref( $fk->{references} ) eq 'HASH'
+              ? $fk->{references}{schema}
+              : undef;
+            $needed_schemas{$ref_schema} = 1 if defined $ref_schema;
+        }
         my %child_schemas;
         for my $sn ( sort keys %needed_schemas ) {
-            next if $sn eq 'source' || $sn eq $to_sn || !$tables->{$sn};
+            next if $sn eq $to_sn || !$tables->{$sn};
+            if ( $sn eq 'source' ) {
+                my $rel = _runtime_relation( $tables->{source}, $tables, '__v3_source' );
+                $rel->{associations} = {};
+                $child_schemas{__v3_source} = $rel;
+                next;
+            }
             $child_schemas{$sn} = _runtime_relation( $tables->{$sn}, $tables, $sn );
         }
         my %child_domain = (

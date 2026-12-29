@@ -544,8 +544,18 @@ sub _checked_keys {
             my $to      = Selecto::Domain::V3::Check::_text( $a->{to} );
             my $through = _obj( $a->{through} );
             $add_key->( $id, $to, $id, $g->{name}, _obj( $a->{on} ) );
-            $add_key->( Selecto::Domain::V3::Check::_text( $through->{schema} ), $to, $id, $g->{name}, _obj( $through->{to} ) )
-              if $through;
+            if ($through) {
+                my $th_schema = Selecto::Domain::V3::Check::_text( $through->{schema} );
+                $add_key->( $th_schema, $to, $id, $g->{name}, _obj( $through->{to} ) );
+                $add_key->( $id, $th_schema, $id, $g->{name}, $d->_between( $id, $a ) );
+                if ( my $from = _obj( $through->{from} ) ) {
+                    my %near;
+                    for my $column ( sort keys %$from ) {
+                        $near{ Selecto::Domain::V3::Check::_text( $from->{$column} ) } = $column;
+                    }
+                    $add_key->( $th_schema, $id, $id, $g->{name}, \%near );
+                }
+            }
         }
         my $cols = _obj( $d->{tables}{$id}{columns} ) // {};
         for my $name ( sort keys %$cols ) {

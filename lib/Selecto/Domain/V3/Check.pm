@@ -1020,6 +1020,21 @@ sub _guards {
     return \@found;
 }
 
+# _between gives the key by which columns of this table name the row of a join table, or undef.
+# A key that is this table's own says nothing: the row of the join table comes after this one.
+sub _between {
+    my ( $self, $id, $association ) = @_;
+    my $through = _obj( $association->{through} ) or return undef;
+    my $to      = _text( $through->{schema} );
+    my $on      = $self->_key_part( _obj( $through->{from} ), $to );
+    return undef if !$on || $self->_derived($to);
+    my @on_keys = sort keys %$on;
+    my $rk      = $self->_row_key($id);
+    return undef if @on_keys == @$rk && join( "\0", @on_keys ) eq join( "\0", @$rk );
+    return undef if $self->_belongs( $id, $to, $on );
+    return _obj( $through->{from} );
+}
+
 sub _belongs {
     my ( $self, $id, $to, $on ) = @_;
     return 0 unless ref($on) eq 'HASH' && keys(%$on) > 0;
