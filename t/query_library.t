@@ -140,7 +140,7 @@ like "$@", qr/Active project allows only one choice/,
 my $query = $engine->apply_view($engine->query, 'active_projects', {minimum => '3'});
 my $statement = $engine->compile($query);
 
-like $statement->sql, qr/SELECT s0\.id, s0\."name", s0\.status, s0\.priority(?![\w"\$])/,
+like $statement->sql, qr/SELECT s0\.status, s0\.priority, s0\.id, s0\."name"(?![\w"\$])/,
     'named projections compose into governed selections';
 like $statement->sql, qr/\(s0\.status = \$1\) AND \(s0\.priority >= \$2\)/,
     'named segments compose into a bound predicate';

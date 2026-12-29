@@ -208,17 +208,23 @@ sub policy_document {
 sub name_rules {
     my ($test,$action)=@_;my $raw=contract($test);
     $raw->{bindings}{one}{subject}={scope=>$action?'action_input':'input',path=>['name'],
-        $action?(action=>'set_name'):()};return $raw;
+        $action?(action=>'set_name'):()};
+    $raw->{bindings}{one}{operations} = $action ? ['update'] : [qw(insert update)];
+    return $raw;
 }
 subtest 'compose and DSL preserve policy types before reparsing' => sub {
-    my $uv=JSON::PP->new->decode('18446744073709551615');my $base=policy_document();
+    my $uv=JSON::PP->new->decode('9007199254740991');my $base=policy_document();
     $base->{source}{rules}=name_rules({op=>'membership.in',values=>[$uv]});
     my $configured=Selecto::Domain->parse($base);
     my $composed=Selecto::Domain->compose($configured,{source=>{columns=>{name=>{label=>'Name'}}}});
     is($composed->contract->{source}{columns}{name}{label},'Name','unrelated source overlay keeps ordinary merging');
-    is($composed->rules->evaluate(stage=>'input',subject=>{name=>'18446744073709551615'})->{disposition},'failed',
+    is($composed->rules->evaluate(stage=>'input',operation=>'update',subject=>{name=>'9007199254740991'})->{disposition},'failed',
         'harmless overlay cannot turn numeric membership into text membership');
-    is(wire($composed->contract->{rules}{definitions}{one}{test}{values}[0]),'18446744073709551615','base policy remains native unsigned');
+    is(wire($composed->contract->{rules}{definitions}{one}{test}{values}[0]),'9007199254740991','base policy remains native integer');
+    my $non_double=JSON::PP->new->decode('18446744073709551615');
+    my $bad_uv=policy_document();
+    $bad_uv->{source}{rules}=name_rules({op=>'membership.in',values=>[$non_double]});
+    is(error(sub {Selecto::Domain->parse($bad_uv)}),'invalid_domain','Domain v3 refuses non-double integer in rules');
     my $invalid=name_rules({op=>'number.gt',bound=>JSON::PP->new->decode('1.0')});
     is(error(sub {Selecto::Domain->compose(Selecto::Domain->parse(policy_document()),{source=>{rules=>$invalid}})}),
         'invalid_data_rules_contract','overlay-added floating declaration refuses');
@@ -229,7 +235,7 @@ subtest 'compose and DSL preserve policy types before reparsing' => sub {
         'invalid_data_rules_contract','DSL cannot legalize floating declaration');
     $dsl=Selecto::Domain::DSL->new->source(rules=>name_rules({op=>'membership.in',values=>[$uv]}))->build;
     $composed=Selecto::Domain->compose(Selecto::Domain->parse(policy_document()),$dsl);
-    is($composed->rules->evaluate(stage=>'input',subject=>{name=>'18446744073709551615'})->{disposition},'failed','DSL unsigned member stays numeric');
+    is($composed->rules->evaluate(stage=>'input',operation=>'update',subject=>{name=>'9007199254740991'})->{disposition},'failed','DSL integer member stays numeric');
     my $col_rule=policy_document();
     $col_rule->{source}{columns}{name}{rules}=[{gt=>JSON::PP->new->decode('1.0')}];
     is(error(sub {Selecto::Domain->parse($col_rule)}),
@@ -246,10 +252,10 @@ subtest 'raw and configured action paths preserve rules and submitted values' =>
     my $raw=policy_document();$raw->{source}{rules}=name_rules({op=>'number.gt',bound=>JSON::PP->new->decode('1.0')},1);
     is(error(sub {Selecto::Action->plan($raw,{action=>'set_name',target=>1,inputs=>{name=>'2'}})}),
         'invalid_data_rules_contract','raw action cannot legalize invalid canonical bound');
-    my $uv=JSON::PP->new->decode('18446744073709551615');
+    my $uv=JSON::PP->new->decode('9007199254740991');
     $raw=policy_document();$raw->{source}{rules}=name_rules({op=>'membership.in',values=>[$uv]},1);
-    is(error(sub {Selecto::Action->plan($raw,{action=>'set_name',target=>1,inputs=>{name=>'18446744073709551615'}})}),
-        'data_rule_failed','raw action cannot turn unsigned policy member into text');
+    is(error(sub {Selecto::Action->plan($raw,{action=>'set_name',target=>1,inputs=>{name=>'9007199254740991'}})}),
+        'data_rule_failed','raw action cannot turn integer policy member into text');
     $raw=policy_document();$raw->{source}{columns}{name}{rules}=[{gt=>0}];
     my $domain=Selecto::Domain->parse($raw);my $nv=JSON::PP->new->decode('1.0');
     my $plan=Selecto::Action->plan($domain,{action=>'set_name',target=>1,inputs=>{name=>$nv}});
@@ -262,8 +268,8 @@ subtest 'raw and configured action paths preserve rules and submitted values' =>
     $raw=policy_document();$raw->{source}{columns}{name}{type}='json';$raw->{actions}{set_name}{inputs}{name}{type}='json';
     $raw->{source}{rules}=name_rules({op=>'membership.in',values=>[{n=>$uv}]},1);
     $plan=Selecto::Action->plan(Selecto::Domain->parse($raw),{action=>'set_name',target=>1,inputs=>{name=>{n=>$uv}}});
-    is(wire($plan->changes->{name}{n}),'18446744073709551615','ACTION_INPUT JSON subtree preserves unsigned numeric member');
-    is(wire($plan->to_hash->{inputs}{name}{n}),'18446744073709551615','plan public input copy preserves unsigned member');
+    is(wire($plan->changes->{name}{n}),'9007199254740991','ACTION_INPUT JSON subtree preserves integer numeric member');
+    is(wire($plan->to_hash->{inputs}{name}{n}),'9007199254740991','plan public input copy preserves integer member');
 };
 subtest 'declared action literals and defaults preserve delivered numeric types' => sub {
     for my $source (qw(literal default)) {

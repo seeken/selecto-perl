@@ -660,7 +660,33 @@ sub _relationships {
                     _fail( 'invalid_graph',
                         'nested update requires writable scalar changes',
                         $row_path )
-                      unless keys %$values;
+                      unless keys %$values || ( $strategy eq 'sync' && $semantic eq 'auto' );
+                }
+            }
+            my $sync_keep_only = ( $strategy eq 'sync' && $semantic eq 'auto' && $type eq 'update' && !keys %$values ) ? 1 : 0;
+            my $sync_auto_insert;
+            if (   $strategy eq 'sync'
+                && $semantic eq 'auto'
+                && $type eq 'update'
+                && $allowed->{create}
+                && !grep { !_true( ( $child_contract->{fields}{$_} // {} )->{insertable} ) } @$fields )
+            {
+                my $ins_op =
+                  Selecto::Write::Operation->new($domain)
+                  ->operation( 'insert', $flat )
+                  ->filters( [] );
+                my $ins_compiled = eval {
+                    Selecto::Write::PortableCommand->_with_graph_bound_fields(\@child_keys, sub {
+                        Selecto::Write::PortableCommand->compile_flat(
+                            $ins_op, %{ $state->{options} }, context => $state->{context}
+                        );
+                    });
+                };
+                if ($ins_compiled) {
+                    $sync_auto_insert = {
+                        assignments        => $ins_compiled->{command}->assignments,
+                        foreign_key_guards => $ins_compiled->{command}->metadata->{foreign_key_guards},
+                    };
                 }
             }
             my $effective =
@@ -706,7 +732,8 @@ sub _relationships {
                 identity_mapping   => _true(
                     $spec->{output}{identity_mapping}
                       // defined( $spec->{client_identity} )
-                ) ? 1 : 0
+                ) ? 1 : 0,
+                ( $sync_keep_only ? ( sync_keep_only => 1 ) : () ),
             };
             $command = $command->with_metadata($metadata);
 
@@ -731,6 +758,11 @@ sub _relationships {
                     qw(Selecto::Write::Command Selecto::Expression Selecto::Write::Expression Selecto::QueryEnforcement)
                 ]
             );
+            if ($sync_auto_insert) {
+                my $m = $node->{command}->metadata;
+                $m->{nested_graph}{sync_auto_insert} = $sync_auto_insert;
+                $node->{command} = $node->{command}->with_metadata($m);
+            }
             _fail( 'invalid_graph', 'nested graph exceeds native node limit',
                 $row_path )
               if @{ $state->{nodes} } >= 1000;

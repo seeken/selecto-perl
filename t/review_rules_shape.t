@@ -74,7 +74,7 @@ subtest 'finding 2: action operation and impossible masks' => sub {
         is($r->evaluate(stage => 'action_input', action => 'remove',
             operation => $op, subject => {reason => ' '})->{disposition}, 'failed', "$op enforces input");
         $raw->{actions}{remove}{inputs}{reason}{rules}[0]{on} = [$op eq 'delete' ? 'insert' : 'delete'];
-        is(code(sub { Selecto::Domain->parse($raw) }), 'rule_never_applies', "$op impossible mask refuses");
+        is(code(sub { Selecto::Domain->parse($raw) }), 'invalid_domain', "$op impossible mask refuses");
     }
     is(code(sub {rules({rules => [{gt => 0, on => ['insert']}]})}), 'rule_never_applies', 'ungranted field has no writable operation');
     is(code(sub {rules({write => ['insert'],

@@ -183,11 +183,11 @@ for my $way ( sort keys %WAYS ) {
 {
     my $rules = {
         schema      => 'selecto.data_rules.v1',
-        definitions => { short => { version => 1, test => { op => 'any', rules => [ { op => 'value.eq', value => undef }, { op => 'text.length', max => 3 } ] } } },
-        normalizers => { empty => { version => 1, steps => [ { op => 'text.trim', profile => 'ascii_whitespace_v1' }, { op => 'text.empty_to_null' } ] } },
-        bindings    => { v => { subject => { scope => 'input', path => ['v'] }, rule => { id => 'short', version => 1 }, normalizer => { id => 'empty', version => 1 } } },
+        definitions => { short => { version => 1, test => { op => 'text.length', max => 3 } } },
+        normalizers => {},
+        bindings    => { v => { subject => { scope => 'input', path => ['v'] }, operations => [qw(insert update)], rule => { id => 'short', version => 1 } } },
     };
-    for my $case ( [ ' ', undef ], [ 'long text', 'data_rule_failed' ], [ ' abc ', 'invalid_value' ] ) {
+    for my $case ( [ '2.5', undef ], [ 'long text', 'data_rule_failed' ], [ 'abc', 'invalid_value' ] ) {
         for my $way (qw(insert update)) {
             my ( $dbh, $engine ) = world( 'decimal', $rules );
             my $error = refusal( sub { $WAYS{$way}->( $engine, $case->[0] ) } );

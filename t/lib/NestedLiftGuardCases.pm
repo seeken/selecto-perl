@@ -124,7 +124,7 @@ sub orders_domain {
         label          => 'Guard orders',
         source         => $source,
         schemas        => \%schemas,
-        writes         => { insert => {}, update => {}, delete => {} },
+        writes         => { insert => { returning => ['id'] }, update => { returning => ['id'] }, delete => { returning => ['id'] } },
     };
 }
 
@@ -258,9 +258,11 @@ sub run {
     # the collection.
     my %reach = (
         'a test that reads the collection' => rules( p => [ candidate => ['reference'],
-            { op => 'path.test', path => ['items'], test => { op => 'collection.sum', path => ['qty'], max => '10' } } ] ),
+            { op => 'path.test', path => ['items'], test => { op => 'collection.sum', path => ['qty'], max => '10' } },
+            operations => [qw(insert update)] ] ),
         'a condition that reads the collection' => rules( p => [ candidate => ['reference'],
             { op => 'value.eq', value => 'never' },
+            operations => [qw(insert update)],
             condition => { op => 'path.test', path => ['items'], test => { op => 'collection.count', min => 1 } } ] ),
     );
     for my $label ( sort keys %reach ) {
@@ -283,7 +285,7 @@ sub run {
             $reset->();
             my $before = $state->();
             my $error = $nested->( orders_domain( rules => rules(
-                    p => [ $stage => ['items'], { op => 'collection.count', max => 5 } ] ) ),
+                    p => [ $stage => ['items'], { op => 'collection.count', max => 5 }, operations => [qw(insert update)] ] ) ),
                 { reference => 'r', items => [ { position => 1, qty => 1, at_utc => $UTC } ] } );
             $refused_row->( $error, 'the row' );
             is_deeply( $state->(), $before, 'nothing written' );

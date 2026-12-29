@@ -151,14 +151,17 @@ sub project_contract {
             },
         },
         writes => {
-            insert => {},
+            insert => { returning => 'all' },
             update => {
+                returning => 'all',
                 bulk => JSON::PP::true,
             },
             delete => {
+                returning => 'all',
                 bulk => JSON::PP::true,
             },
             upsert => {
+                returning => 'all',
                 conflict_targets => [['id'], [qw(id site_id)]],
             },
         },

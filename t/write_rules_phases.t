@@ -7,12 +7,21 @@ use Selecto::WriteRules;
 
 sub domain {
     my ($bindings) = @_;
+    my $has_action = defined($bindings)
+      && grep { ( $_->{subject}{scope} // '' ) eq 'action_input' } values %$bindings;
     return Selecto::Domain->new(
     name => 'Write_phases',
     label => 'Write phases',
     table => 'items',
     rows => 'shared',
     fields => {id => 'integer', name => 'string'},
+    ( $has_action ? ( actions => {
+        rename => {
+            conflict_target => ['id'],
+            upsert          => { id => 1, name => ['input', 'name'] },
+            inputs          => { name => { type => 'string' } },
+        },
+    } ) : () ),
     (defined($bindings) ? (rules => {
             schema => 'selecto.data_rules.v1',
             definitions => {name => {version => 1, test => {op => 'presence.required'}}},

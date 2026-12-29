@@ -1109,7 +1109,35 @@
                   "normalizers" : {},
                   "schema" : "selecto.data_rules.v1"
                },
-               "source_table" : "guide_07"
+               "source_table" : "guide_07",
+               "associations" : {
+                  "lines" : {
+                     "cardinality" : "many",
+                     "join" : "left",
+                     "on" : {
+                        "id" : "order_id"
+                     },
+                     "to" : "lines"
+                  }
+               }
+            },
+            "schemas" : {
+               "lines" : {
+                  "columns" : {
+                     "id" : {
+                        "type" : "integer"
+                     },
+                     "order_id" : {
+                        "type" : "integer"
+                     },
+                     "product_id" : {
+                        "type" : "integer"
+                     }
+                  },
+                  "primary_key" : "id",
+                  "rows" : "shared",
+                  "source_table" : "guide_07_lines"
+               }
             },
             "writes" : {
                "insert" : {},
@@ -1278,7 +1306,35 @@
                   "normalizers" : {},
                   "schema" : "selecto.data_rules.v1"
                },
-               "source_table" : "guide_08"
+               "source_table" : "guide_08",
+               "associations" : {
+                  "lines" : {
+                     "cardinality" : "many",
+                     "join" : "left",
+                     "on" : {
+                        "id" : "order_id"
+                     },
+                     "to" : "lines"
+                  }
+               }
+            },
+            "schemas" : {
+               "lines" : {
+                  "columns" : {
+                     "id" : {
+                        "type" : "integer"
+                     },
+                     "line_total" : {
+                        "type" : "decimal"
+                     },
+                     "order_id" : {
+                        "type" : "integer"
+                     }
+                  },
+                  "primary_key" : "id",
+                  "rows" : "shared",
+                  "source_table" : "guide_08_lines"
+               }
             },
             "writes" : {
                "insert" : {},
@@ -1437,7 +1493,32 @@
                   "normalizers" : {},
                   "schema" : "selecto.data_rules.v1"
                },
-               "source_table" : "guide_09"
+               "source_table" : "guide_09",
+               "associations" : {
+                  "open_items" : {
+                     "cardinality" : "many",
+                     "join" : "left",
+                     "on" : {
+                        "id" : "customer_id"
+                     },
+                     "to" : "open_items"
+                  }
+               }
+            },
+            "schemas" : {
+               "open_items" : {
+                  "columns" : {
+                     "customer_id" : {
+                        "type" : "integer"
+                     },
+                     "id" : {
+                        "type" : "integer"
+                     }
+                  },
+                  "primary_key" : "id",
+                  "rows" : "shared",
+                  "source_table" : "guide_09_open_items"
+               }
             },
             "writes" : {
                "insert" : {},

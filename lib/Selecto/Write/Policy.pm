@@ -285,6 +285,15 @@ sub collection {
     }
 }
 
+sub _is_null_assignment {
+    my ($value) = @_;
+    if ( blessed($value) && ref($value) eq 'Selecto::Write::Expression' ) {
+        return 0 unless $value->kind eq 'literal';
+        $value = $value->arguments->[0];
+    }
+    return !defined($value) ? 1 : 0;
+}
+
 sub _missing {
     my ( $assignments, $field, $trusted ) = @_;
     return 1 unless exists $assignments->{$field};
@@ -382,12 +391,18 @@ sub _apply {
             requested_expected_cardinality => $count // 'many'
         ) unless defined($count) && !ref($count) && "$count" =~ /\A0*[01]\z/;
     }
-    if ( exists $spec->{returning} || defined $metadata->{returning} ) {
-        my $requested = $metadata->{returning};
+    if ( !$options{reference_only} && ( exists $spec->{returning} || defined $metadata->{returning} ) ) {
+        my $had_request = defined $metadata->{returning};
+        my $requested   = $metadata->{returning};
         $requested = 'none'
           if !defined($requested) || ref($requested) eq 'ARRAY' && !@$requested;
-        $metadata->{returning} =
-          $class->resolve_returning( $spec, $requested, $fields );
+        my $resolved = $class->resolve_returning( $spec, $requested, $fields );
+        if ( $had_request || @$resolved ) {
+            $metadata->{returning} = $resolved;
+        }
+        else {
+            delete $metadata->{returning};
+        }
     }
     my $assignments = $command->assignments;
     my $field_specs =
@@ -405,7 +420,14 @@ sub _apply {
             my $field_spec = $field_specs->{$_};
             my $required = ref($field_spec) eq 'HASH' && $class->required_for($field_spec, $operation);
             my $field = $_;
-            $required && ($operation eq 'upsert' && grep({ $_ eq 'update' } @{ $field_spec->{required_on} // [] }) && !$updates{$field}
+            my $update_emptied =
+              $operation eq 'update'
+              && ref($field_spec) eq 'HASH'
+              && _true( $field_spec->{required} )
+              && exists( $assignments->{$field} )
+              && _is_null_assignment( $assignments->{$field} );
+            $update_emptied
+              || $required && ($operation eq 'upsert' && grep({ $_ eq 'update' } @{ $field_spec->{required_on} // [] }) && !$updates{$field}
                 || !grep({ $_ eq $field } @{ $options{bound_fields} // [] }) && _missing( $assignments, $field,
                 scalar grep { $_ eq $field }
                   _trusted_fields( $options{trusted_field} ) ));

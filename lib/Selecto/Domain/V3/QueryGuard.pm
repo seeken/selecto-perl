@@ -243,17 +243,68 @@ sub _check_predicate {
 
 our $INTERNAL = 0;
 
+sub _way_to {
+    my ($path) = @_;
+    return '' unless defined($path) && !ref($path);
+    my $idx = rindex( $path, '.' );
+    return $idx > 0 ? substr( $path, 0, $idx ) : '';
+}
+
+sub _traverses_many {
+    my ( $domain, $path ) = @_;
+    return 0 unless defined($path) && !ref($path) && index( $path, '.' ) >= 0;
+    my @parts = split /\./, $path;
+    pop @parts;
+    my $assocs = $domain->associations // {};
+    my $prefix = '';
+    for my $step (@parts) {
+        $prefix = $prefix ne '' ? "$prefix.$step" : $step;
+        my $assoc = $assocs->{$prefix};
+        return 1 if blessed($assoc) && $assoc->can('cardinality') && ( $assoc->cardinality // '' ) eq 'many';
+        return 1 if ref($assoc) eq 'HASH' && ( $assoc->{cardinality} // '' ) eq 'many';
+    }
+    return 0;
+}
+
+sub _check_capability {
+    my ( $domain, $path, $caps ) = @_;
+    return unless defined($path) && !ref($path);
+    my $meta = eval { $domain->_field_metadata_view($path) };
+    return unless ref($meta) eq 'HASH' && defined( $meta->{capability} );
+    return if $caps && $caps->{ $meta->{capability} };
+    Selecto::Error->throw(
+        'operation_forbidden',
+        "field $path requires capability $meta->{capability}",
+        { field => $path, capability => $meta->{capability} }
+    );
+}
+
 sub enforce {
-    my ( $class, $domain, $query, $query_sources ) = @_;
+    my ( $class, $domain, $query, $query_sources, $capabilities ) = @_;
     return if $INTERNAL;
     return unless blessed($domain) && $domain->isa('Selecto::Domain');
+    my %caps = ref($capabilities) eq 'HASH' ? %$capabilities
+      : ref($capabilities) eq 'ARRAY'       ? map { $_ => 1 } @$capabilities
+      :                                       ();
 
     for my $sel ( @{ $query->selections // [] } ) {
         _check_selection( $domain, $sel, $query_sources );
+        if ( blessed($sel) && $sel->isa('Selecto::Expression') && !$sel->{_domain_authored} ) {
+            for my $path ( Selecto::Expression->field_references($sel) ) {
+                next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+                _check_capability( $domain, $path, \%caps );
+            }
+        }
     }
 
     if ( defined( my $pred = $query->predicate ) ) {
         _check_predicate( $domain, $pred, $query_sources );
+        if ( blessed($pred) && $pred->isa('Selecto::Expression') && !$pred->{_domain_authored} ) {
+            for my $path ( Selecto::Expression->field_references($pred) ) {
+                next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+                _check_capability( $domain, $path, \%caps );
+            }
+        }
     }
 
     for my $grp ( @{ $query->groups // [] } ) {
@@ -261,22 +312,55 @@ sub enforce {
         if ( blessed($grp) && $grp->isa('Selecto::Expression') && $grp->kind eq 'field' ) {
             my $path = $grp->arguments->[0];
             next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+            _check_capability( $domain, $path, \%caps );
             my $meta = $domain->_field_metadata_view($path);
             Selecto::Error->throw(
                 'invalid_query',
                 "field $path is not groupable",
                 { field => $path, reason => 'not_groupable' }
             ) if _flag_false( $meta, 'groupable' );
+            Selecto::Error->throw(
+                'invalid_query',
+                "field $path is not selectable",
+                { field => $path, reason => 'not_selectable' }
+            ) if _flag_false( $meta, 'selectable' );
+        }
+    }
+
+    my $has_groups = @{ $query->groups // [] } ? 1 : 0;
+    my %shown_ways;
+    if ( !$has_groups ) {
+        for my $sel ( @{ $query->selections // [] } ) {
+            next unless blessed($sel) && $sel->isa('Selecto::Expression');
+            next if $sel->kind eq 'related_collection' || $sel->kind eq 'related_rows';
+            for my $sp ( Selecto::Expression->field_references($sel) ) {
+                $shown_ways{ _way_to($sp) } = 1;
+            }
         }
     }
 
     for my $ord ( @{ $query->orders // [] } ) {
         my $expr = $ord->[0];
+        if ( blessed($expr) && $expr->isa('Selecto::Expression') && $expr->kind eq 'field' ) {
+            my $path = $expr->arguments->[0];
+            if (   !$has_groups
+                && !( $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1} )
+                && _traverses_many( $domain, $path )
+                && !$shown_ways{ _way_to($path) } )
+            {
+                Selecto::Error->throw(
+                    'invalid_query',
+                    "ordering by $path along a many association requires selecting a field of that association",
+                    { field => $path, reason => 'order_many' }
+                );
+            }
+        }
         next if blessed($expr) && $expr->{_domain_authored};
         _check_visible( $domain, $expr, $query_sources );
         if ( blessed($expr) && $expr->isa('Selecto::Expression') && $expr->kind eq 'field' ) {
             my $path = $expr->arguments->[0];
             next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
+            _check_capability( $domain, $path, \%caps );
             my $meta = $domain->_field_metadata_view($path);
             Selecto::Error->throw(
                 'invalid_query',

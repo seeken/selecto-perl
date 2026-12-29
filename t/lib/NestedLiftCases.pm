@@ -139,11 +139,11 @@ sub _trimmed {
 
 # A stored (candidate-stage) data rule that reads one path.
 sub _reads {
-    my ( $path, $test ) = @_;
+    my ( $path, $test, %extra ) = @_;
     return { schema => 'selecto.data_rules.v1', normalizers => {},
         definitions => { reads => { version => 1, test => $test } },
         bindings => { reads => { subject => { scope => 'candidate', path => $path },
-            rule => { id => 'reads', version => 1 } } } };
+            rule => { id => 'reads', version => 1 }, %extra } } };
 }
 
 # The root domain. %o: items => child options, stamp => root stamps,
@@ -170,7 +170,7 @@ sub orders_domain {
             max_items   => 5,
         },
     };
-    $source->{rules} = _reads( ['items'], { op => 'collection.count', max => 5 } ) if $o{count};
+    $source->{rules} = _reads( ['items'], { op => 'collection.count', max => 5 }, operations => [qw(insert update)] ) if $o{count};
     $source->{rules} = _reads( ['reference'], { op => 'presence.required' } ) if $o{rule};
     my %schemas = ( items => _items_schema(%$item_opts) );
     $schemas{marks} = _marks_schema() if $item_opts->{marks};
@@ -181,7 +181,7 @@ sub orders_domain {
         label          => 'Lift orders',
         source         => $source,
         schemas        => \%schemas,
-        writes         => { insert => {} },
+        writes         => { insert => { returning => ['id'] } },
     };
 }
 

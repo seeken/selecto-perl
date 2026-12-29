@@ -104,7 +104,7 @@ sub domain {
         label          => $name,
         source         => $source,
         ( keys %schemas ? ( schemas => \%schemas ) : () ),
-        writes         => { insert => {} },
+        writes         => { insert => { returning => ['id'] } },
     };
 }
 

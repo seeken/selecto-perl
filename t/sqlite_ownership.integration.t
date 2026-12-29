@@ -56,7 +56,7 @@ sub domain {
         },
     };
     $raw->{source}{rules} = {schema => 'selecto.data_rules.v1', definitions => {count => {version => 1, test => {op => 'collection.count', exact => 1}}}, normalizers => {},
-        bindings => {count => {subject => {scope => 'candidate', path => ['children']}, rule => {id => 'count', version => 1}}}} if $collection;
+        bindings => {count => {subject => {scope => 'candidate', path => ['children']}, operations => [qw(insert update)], rule => {id => 'count', version => 1}}}} if $collection;
     return Selecto::Domain->parse($raw);
 }
 sub attempt {

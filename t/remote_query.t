@@ -154,6 +154,37 @@ sub exercise {
         content_type => 'application/json', body => $envelope->()});
     is(JSON::PP->new->decode($other_response->{body})->{data}{rows}[0][1], 'Beta One',
         'a fresh trusted engine changes the tenant without changing caller intent');
+
+    # Domain v3 remote_query.v1 row_revision: true adds row_revision as the last column
+    my $rev_doc = Selecto::Domain::V3::Decode->copy($domain->{v3_document});
+    $rev_doc->{source}{row_revision} = { columns => [qw(id name)] };
+    my $rev_engine = Selecto::Engine->new(
+        domain => Selecto::Domain->parse($rev_doc, strict => 1),
+        adapter => $adapter, scope => {tenant => 1},
+    );
+    my $rev_req = $envelope->();
+    $rev_req->{domain}{fingerprint} = $rev_engine->domain->fingerprint;
+    $rev_req->{query}{row_revision} = JSON::PP::true;
+    my $rev_res = $host->request($rev_engine, {method => 'POST', path => '/api/items/query',
+        content_type => 'application/json', body => $rev_req});
+    my $rev_body = JSON::PP->new->utf8->decode($rev_res->{body});
+    is $rev_res->{status}, 200, 'row_revision: true succeeds on domain with row_revision';
+    is $rev_body->{data}{columns}[-1]{id}, 'row_revision', 'row_revision added as the last column';
+    ok defined($rev_body->{data}{rows}[0][-1]) && length($rev_body->{data}{rows}[0][-1]), 'row_revision value populated';
+    my $rev_grouped = $envelope->();
+    $rev_grouped->{domain}{fingerprint} = $rev_engine->domain->fingerprint;
+    $rev_grouped->{query}{select} = ['name'];
+    $rev_grouped->{query}{group_by} = ['name'];
+    $rev_grouped->{query}{order_by} = [{field => 'name', direction => 'asc'}];
+    $rev_grouped->{query}{row_revision} = JSON::PP::true;
+    is $host->request($rev_engine, {method => 'POST', path => '/api/items/query',
+        content_type => 'application/json', body => $rev_grouped})->{status}, 422,
+        'row_revision: true refused with group_by';
+    my $rev_no_decl = $envelope->();
+    $rev_no_decl->{query}{row_revision} = JSON::PP::true;
+    is $host->request($engine, {method => 'POST', path => '/api/items/query',
+        content_type => 'application/json', body => $rev_no_decl})->{status}, 501,
+        'row_revision: true refused when domain declares no row_revision';
 }
 
 subtest 'SQLite native scalar transport controls (no decimal comparison claim)' => sub {

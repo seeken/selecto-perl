@@ -74,8 +74,7 @@ subtest 'canonical Domain admits original rule types before its own cloning' => 
     my $host=$engine->(document({op=>'membership.in',values=>[$safe_int]}));
     $zero->('data_rule_failed',sub {$host->execute_write($command->('9007199254740991'))},'native numeric rule member differs from submitted text');
     my $uv=JSON::PP->new->decode('18446744073709551615');
-    my $uv_host=$engine->(document({op=>'membership.in',values=>[$uv]}));
-    $zero->('data_rule_failed',sub {$uv_host->execute_write($command->('18446744073709551615'))},'native unsigned 64-bit rule member differs from submitted text');
+    $zero->('invalid_domain',sub {$engine->(document({op=>'membership.in',values=>[$uv]}))},'non-double 64-bit rule member refuses at Domain v3 load');
     my $field_rule=document({op=>'presence.required'});
     $field_rule->{source}{columns}{name}{rules}=[{gt=>JSON::PP->new->decode('1.25')}];
     $zero->('invalid_domain',sub {$engine->($field_rule)},'field rule floating bound refuses at load');
@@ -161,8 +160,7 @@ subtest 'genuine native action submission retains scalar identity and positive e
         my $float=JSON::PP->new->decode('1.25');
         if ($source eq 'literal') { $raw->{actions}{set_name}{update}{name}=$float;delete $raw->{actions}{set_name}{inputs} }
         else { $raw->{actions}{set_name}{inputs}{name}={type=>'float',required=>JSON::PP::false,default=>$float} }
-        $host=$engine->($raw);$plan=$host->plan_action({action=>'set_name',target=>1});
-        $zero->('data_rule_failed',sub {$host->execute_action($plan)},"authored action $source float retains strict native type refusal");
+        $zero->('invalid_domain',sub {$engine->($raw)},"Domain v3 refuses non-presence gt rule on float column ($source)");
         $raw=action_document();$raw->{source}{columns}{name}{type}='bigint';$raw->{source}{columns}{name}{rules}=[{one_of=>[$safe_int],stage=>'input'}];
         if ($source eq 'literal') { $raw->{actions}{set_name}{update}{name}=$safe_int;delete $raw->{actions}{set_name}{inputs} }
         else { $raw->{actions}{set_name}{inputs}{name}={type=>'bigint',required=>JSON::PP::false,default=>$safe_int} }

@@ -72,9 +72,9 @@ sub domain {
             },
         ),
         writes => {
-            insert => {},
-            update => {},
-            delete => {},
+            insert => { returning => ['id'] },
+            update => { returning => ['id'] },
+            delete => { returning => ['id'] },
         },
     } );
 }

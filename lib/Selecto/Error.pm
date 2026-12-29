@@ -109,6 +109,7 @@ BEGIN {
       expected_cardinality_policy_violation
       export_busy
       export_limit_exceeded
+      extension_not_installed
       field_choice_source_not_bound
       field_not_found
       field_not_public

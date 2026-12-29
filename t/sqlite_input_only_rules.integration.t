@@ -46,10 +46,10 @@ sub document {
                 } qw(id tenant_id name secret allowed parent_id),
             },
             rules => {schema => 'selecto.data_rules.v1', definitions => {
-            nonblank => {version => 1, test => {op => 'text.length', unit => 'unicode_scalar', min => 1}}},
-            normalizers => {trim => {version => 1, steps => [{op => 'text.trim', profile => 'ascii_v1'}]}},
+            nonblank => {version => 1, test => {op => 'text.nonblank'}}},
+            normalizers => {},
             bindings => {z_trim => {subject => {scope => 'input', path => ['name']}, operations => [qw(insert update upsert)],
-                rule => {id => 'nonblank', version => 1}, normalizer => {id => 'trim', version => 1}}}},
+                rule => {id => 'nonblank', version => 1}}}},
         },
         writes => {
             insert => {},
@@ -142,7 +142,7 @@ subtest 'native existing and new upserts preserve submitted-only intent' => sub 
     my ($db, $a, $engine, $snapshot, $observe, $zero) = @_;
     my $raw = strict_order(document()); my $e = $engine->($raw);
     for my $id (1, 3) {
-        my $before = $snapshot->(); my $input = upsert($id, '  mixed  ');
+        my $before = $snapshot->(); my $input = upsert($id, 'mixed');
         my $preview = $observe->(sub { $e->preview_write($input) });
         is($preview->{code}, 'ok', "INPUT-only upsert $id previews without stored-branch proof");
         like($preview->{result}{sql} // '', qr/ON CONFLICT/i, 'preview is the real native upsert statement');
@@ -159,7 +159,7 @@ subtest 'native existing and new upserts preserve submitted-only intent' => sub 
         is_deeply($seen->{dispatched}[0]{assignment_fields}, ['id', 'name'], 'stored/default fields are not added to submitted assignments');
         is($seen->{hydrations}, 0, 'INPUT-only execution does not hydrate a stored candidate');
         is($seen->{projections}, 0, 'INPUT-only execution does not project a candidate');
-        is($input->assignments->{name}, '  mixed  ', 'caller command remains unchanged');
+        is($input->assignments->{name}, 'mixed', 'caller command remains unchanged');
     }
     is_deeply($db->selectrow_arrayref('SELECT * FROM items WHERE id=2'), [2,8,'sentinel','caller',1,undef], 'other tenant sentinel remains unchanged');
     for my $id (1, 5) {
@@ -191,16 +191,16 @@ subtest 'stored-stage dependencies remain protected and operation-filtered' => s
 subtest 'atomic native batch validates all INPUT before any prefix' => sub { memory(sub {
     my ($db, $a, $engine, $snapshot, $observe, $zero) = @_;
     my $e = $engine->(strict_order(document()));
-    my $good = Selecto::Write::Batch->new(upsert(1, ' first '), upsert(3, ' second '));
+    my $good = Selecto::Write::Batch->new(upsert(1, 'first'), upsert(3, 'second'));
     my $seen = $observe->(sub { $e->execute_batch($good) });
     is($seen->{code}, 'ok', 'actual existing/new upsert batch succeeds atomically with INPUT-only rules');
     is_deeply($db->selectall_arrayref('SELECT id,name,secret FROM items WHERE id IN (1,3) ORDER BY id'),
         [[1,'FIRST','private'],[3,'SECOND','generated']], 'batch stores actual normalized branches without rewriting secrets');
     $zero->('later invalid INPUT refuses the entire native prefix', 'data_rule_failed', sub {
-        $e->execute_batch(Selecto::Write::Batch->new(upsert(1, ' mixed '), upsert(5, '   ')));
+        $e->execute_batch(Selecto::Write::Batch->new(upsert(1, 'mixed'), upsert(5, '   ')));
     });
     $zero->('later invalid legacy field refuses the entire native prefix', 'data_rule_failed', sub {
-        $e->execute_batch(Selecto::Write::Batch->new(upsert(1, ' mixed '), upsert(5, 'wrong')));
+        $e->execute_batch(Selecto::Write::Batch->new(upsert(1, 'mixed'), upsert(5, 'wrong')));
     });
     my $protected = $engine->(stored_binding(document(), 'candidate'));
     my $before = $snapshot->();
@@ -219,10 +219,10 @@ subtest 'native graph prepares parent and child once before dispatch' => sub { m
     };
     my $e = $engine->($parent);
     my $graph = sub { Selecto::Write::Graph->new(nodes => [
-        {id => 'root', command => upsert(1, ' root ')},
+        {id => 'root', command => upsert(1, 'root')},
         {id => 'child', command => command('insert', 'children', {id => $_[0], name => $_[1]}),
             bindings => [{from => 'root', key => 'id', field => 'parent_id'}]}]) };
-    my $seen = $observe->(sub { $e->execute_graph($graph->(10, ' child ')) });
+    my $seen = $observe->(sub { $e->execute_graph($graph->(10, 'child')) });
     is($seen->{code}, 'ok', 'INPUT-only graph executes upsert parent and generated child binding');
     is_deeply($db->selectrow_arrayref('SELECT p.name,c.name,c.parent_id,c.secret FROM items p JOIN children c ON c.parent_id=p.id'),
         ['ROOT','CHILD',1,'generated'], 'actual graph stores normalized values, generated ownership and child default');
@@ -235,8 +235,8 @@ subtest 'native graph prepares parent and child once before dispatch' => sub { m
 subtest 'portable nested and named Multi use real native INPUT-only paths' => sub { memory(sub {
     my ($db, $a, $engine, $snapshot, $observe, $zero) = @_;
     my $raw = document();
-    my $multi = Selecto::Write::Multi->new->append('existing', Selecto::Write::Operation->new($raw)->upsert({id => 1, name => ' first '})->conflict_target(['id']))
-        ->append('new', Selecto::Write::Operation->new($raw)->upsert({id => 3, name => ' second '})->conflict_target(['id']));
+    my $multi = Selecto::Write::Multi->new->append('existing', Selecto::Write::Operation->new($raw)->upsert({id => 1, name => 'first'})->conflict_target(['id']))
+        ->append('new', Selecto::Write::Operation->new($raw)->upsert({id => 3, name => 'second'})->conflict_target(['id']));
     my $seen = $observe->(sub { $multi->run($engine->($raw)) });
     is($seen->{code}, 'ok', 'genuine named Multi executes both INPUT-only upsert branches');
     is_deeply([sort keys %{$seen->{result} // {}}], ['existing', 'new'], 'named results are returned by actual native batch');
@@ -247,7 +247,7 @@ subtest 'portable nested and named Multi use real native INPUT-only paths' => su
         to => $child->{source}, on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
         owned => JSON::PP::true, write => ['insert'], identity => ['id'],
     };
-    my $op = Selecto::Write::Operation->new($raw)->insert({id => 5, name => ' root ', children => [{name => ' child '}]});
+    my $op = Selecto::Write::Operation->new($raw)->insert({id => 5, name => 'root', children => [{name => 'child'}]});
     my $compiled = $op->compile;
     my $nested = $observe->(sub { $engine->($raw)->execute_graph($compiled->{command}) });
     is($nested->{code}, 'ok', 'public nested compiler graph executes actual INPUT-only parent and child');
@@ -273,7 +273,7 @@ subtest 'trusted tenant conflict identity and required predicate refusals stay e
     $zero->('INPUT-only routing cannot erase unsupported required upsert predicate', 'query_enforcement_unsupported_operation', sub {
         $restricted->execute_write(upsert(4, 'mixed', target => ['id','tenant_id']));
     });
-    my $compiled = Selecto::Write::Operation->new($raw)->upsert({id => 1, name => ' mixed '})
+    my $compiled = Selecto::Write::Operation->new($raw)->upsert({id => 1, name => 'mixed'})
         ->conflict_target(['id','tenant_id'])->compile(context => {tenant_id => 7})->{command};
     my $accepted = $observe->(sub { $e->execute_write($compiled) });
     is($accepted->{code}, 'ok', 'compiler INPUT receipt is usable with matching actual trusted tenant');
@@ -286,7 +286,7 @@ subtest 'trusted tenant conflict identity and required predicate refusals stay e
 subtest 'compiler to native handoff does not replay accepted INPUT' => sub { memory(sub {
     my ($db, $a, $engine, $snapshot, $observe, $zero) = @_;
     my $raw = strict_order(document()); my $e = $engine->($raw);
-    my $compiled = Selecto::Write::Operation->new($raw)->upsert({id => 1, name => ' mixed '})->conflict_target(['id'])->compile;
+    my $compiled = Selecto::Write::Operation->new($raw)->upsert({id => 1, name => 'mixed'})->conflict_target(['id'])->compile;
     is($compiled->{command}->assignments->{name}, 'MIXED', 'public compiler really accepts raw lowercase then emits normalized uppercase');
     my $before = $snapshot->(); my $preview = $observe->(sub { $e->preview_write($compiled->{command}) });
     is($preview->{code}, 'ok', 'native preview consumes accepted compiler INPUT without testing normalized value as original INPUT');
@@ -295,7 +295,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
     is($seen->{code}, 'ok', 'native execute consumes accepted compiler INPUT exactly once');
     is($db->selectrow_array('SELECT name FROM items WHERE id=1'), 'MIXED', 'accepted compiled command actually reaches storage');
     my $multi = Selecto::Write::Multi->new->append('accepted',
-        Selecto::Write::Operation->new($raw)->upsert({id => 3, name => ' second '})->conflict_target(['id']));
+        Selecto::Write::Operation->new($raw)->upsert({id => 3, name => 'second'})->conflict_target(['id']));
     my $named = $observe->(sub { $multi->run($e) });
     is($named->{code}, 'ok', 'one public Multi run preserves once-INPUT across compile and native batch');
     is($db->selectrow_array('SELECT name FROM items WHERE id=3'), 'SECOND', 'named compiled/native branch stores accepted normalization');
@@ -317,7 +317,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
         $engine->($retargeted)->execute_write($compiled->{command});
     });
     my $idempotent = document();
-    my $plain = Selecto::Write::Operation->new($idempotent)->upsert({id => 1, name => ' first '})->conflict_target(['id'])->compile->{command};
+    my $plain = Selecto::Write::Operation->new($idempotent)->upsert({id => 1, name => 'first'})->conflict_target(['id'])->compile->{command};
     my $rejecting = copy($idempotent); $rejecting->{source}{columns}{name}{rules} = [{not_one_of=>['first'],stage=>'input'}];
     $zero->('changed host legacy contract cannot borrow accepted INPUT', 'compiled_input_mismatch', sub {
         $engine->($rejecting)->execute_write($plain);
@@ -330,7 +330,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
         is($observe->(sub { $e->execute_write($compiled->{command}) })->{code}, 'ok', 'matching compiled command executes through fresh native field validation');
     }
     is($native_legacy_checks, 0, 'canonical INPUT has no second legacy validation stage');
-    my $tampered = Selecto::Write::Operation->new($raw)->upsert({id => 1, name => ' mixed '})->conflict_target(['id'])->compile->{command};
+    my $tampered = Selecto::Write::Operation->new($raw)->upsert({id => 1, name => 'mixed'})->conflict_target(['id'])->compile->{command};
     $tampered->{assignments}{name} = 'BAD';
     my $before_tamper = $snapshot->(); my $altered = $observe->(sub { $e->execute_write($tampered) });
     isnt($altered->{code}, 'ok', 'mutating the actual compiled object invalidates acceptance');
@@ -347,8 +347,8 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
         to => $child->{source}, on => { id => 'parent_id' }, join => 'left', cardinality => 'many',
         owned => JSON::PP::true, write => ['insert'], identity => ['id'],
     };
-    my $graph = Selecto::Write::Operation->new($nested_domain)->insert({id => 6, name => ' root ',
-        children => [{name => ' child '}]})->compile->{command};
+    my $graph = Selecto::Write::Operation->new($nested_domain)->insert({id => 6, name => 'root',
+        children => [{name => 'child'}]})->compile->{command};
     my $nested = $observe->(sub { $engine->($nested_domain)->execute_graph($graph) });
     is($nested->{code}, 'ok', 'genuine compiled nested graph preserves successful INPUT for every actual node');
     is_deeply($db->selectrow_arrayref('SELECT p.name,c.name,c.parent_id FROM items p JOIN children c ON c.parent_id=p.id WHERE p.id=6'),
@@ -378,7 +378,7 @@ subtest 'compiler to native handoff does not replay accepted INPUT' => sub { mem
         rows => 'shared',
         columns => { id => { type => 'integer' } },
     };
-    my $fk_command = Selecto::Write::Operation->new($fk_domain)->insert({id => 9, name => ' mixed '})
+    my $fk_command = Selecto::Write::Operation->new($fk_domain)->insert({id => 9, name => 'mixed'})
         ->compile(context => {parent_id => 42})->{command};
     is($observe->(sub { $engine->($fk_domain, {parent_id => 42})->execute_write($fk_command) })->{code}, 'ok',
         'accepted INPUT and a genuine context-owned numeric foreign key survive native governance');
@@ -407,8 +407,8 @@ subtest 'INPUT-only generated owned cleanup preserves every independent scope' =
         identity => ['id'], where => [['eq', 'allowed', 1]],
     };
     my $graph = Selecto::Write::Graph->new(nodes => [
-        {id => 'root', command => command('update', 'items', {name => ' root '}, 1)},
-        {id => 'kept', command => command('update', 'children', {name => ' kept '}, 10),
+        {id => 'root', command => command('update', 'items', {name => 'root'}, 1)},
+        {id => 'kept', command => command('update', 'children', {name => 'kept'}, 10),
             bindings => [{from => 'root', key => 'id', field => 'parent_id'}]}],
         owned_sets => [{parent => 'root', relationship => 'children', nodes => ['kept'], delete_missing => JSON::PP::true}]);
     my $seen = $observe->(sub { $engine->($parent, {tenant_id => 7})->execute_graph($graph) });
@@ -435,14 +435,14 @@ subtest 'planned action filters ACTION_INPUT and then validates native submitted
         operations => ['upsert'], rule => {id => 'selected', version => 1}};
     $raw->{source}{rules}{bindings}{other_action} = {subject => {scope => 'action_input', action => 'other', path => ['name']},
         operations => ['upsert'], rule => {id => 'other', version => 1}};
-    my $e = $engine->($raw); my $plan = $e->plan_action({action => 'save', inputs => {id => 1, name => ' act '}});
+    my $e = $engine->($raw); my $plan = $e->plan_action({action => 'save', inputs => {id => 1, name => 'act'}});
     my $before = $snapshot->(); my $preview = $observe->(sub { $e->preview_action($plan) });
     is($preview->{code}, 'ok', 'selected action preview ignores another action INPUT binding and accepts native INPUT');
     is_deeply($snapshot->(), $before, 'planned action preview leaves all physical rows unchanged');
     my $seen = $observe->(sub { $e->execute_action($plan) });
     is($seen->{code}, 'ok', 'genuine planned upsert action executes INPUT-only normalization and legacy validation');
     is_deeply($db->selectrow_arrayref('SELECT name,secret FROM items WHERE id=1'), ['ACT','private'], 'planned action stores only its normalized submitted change');
-    my $wrong = $observe->(sub { $e->plan_action({action => 'other', inputs => {id => 3, name => ' act '}}) });
+    my $wrong = $observe->(sub { $e->plan_action({action => 'other', inputs => {id => 3, name => 'act'}}) });
     isnt($wrong->{code}, 'ok', 'selected failing ACTION_INPUT remains enforced during planning');
     is(scalar @{$wrong->{prepare}}, 0, 'failed action planning makes no native prepare');
     is(scalar @{$wrong->{hooks}}, 0, 'failed action planning makes no mutation hook');
@@ -454,7 +454,7 @@ subtest 'independent accepted INPUT proofs share one native batch budget' => sub
     my @compiled = map { Selecto::Write::Operation->new($raw)->upsert({id => $_, name => $value})
         ->conflict_target(['id'])->compile->{command} } (1, 3);
     my $e = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $a,
-        limits => Selecto::Limits->new(max_rule_work => 40_000));
+        limits => Selecto::Limits->new(max_rule_work => 25_000));
     for my $command (@compiled) {
         is($observe->(sub { $e->execute_write($command) })->{code}, 'ok', 'one independently accepted INPUT proof fits the actual native ceiling');
     }
@@ -469,7 +469,7 @@ subtest 'INPUT-only existing and new branches preserve the caller transaction' =
     my $initial = $snapshot->(); my $e = $engine->(strict_order(document()));
     $db->begin_work;
     $db->do(q{INSERT INTO items(id,name,secret) VALUES(9,'caller outer work','outer private')});
-    for my $pair ([1, ' first '], [3, ' second ']) {
+    for my $pair ([1, 'first'], [3, 'second']) {
         is($observe->(sub { $e->execute_write(upsert(@$pair)) })->{code}, 'ok', 'INPUT-only branch executes inside the actual caller transaction');
         ok(!$db->{AutoCommit}, 'successful branch keeps caller transaction open');
     }

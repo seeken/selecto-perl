@@ -80,8 +80,9 @@ sub _load {
     my $nested = $BUILDING;
     local $BUILDING = 1;
 
-    my $raw = Selecto::Domain::V3::Decode->decode($document);
-    my $errors = Selecto::Domain::V3::Check->check_raw($raw);
+    my $raw         = Selecto::Domain::V3::Decode->decode($document);
+    my $non_doubles = !ref($document) ? Selecto::Domain::V3::Decode->scan_non_doubles($document) : undef;
+    my $errors      = Selecto::Domain::V3::Check->check_raw( $raw, non_doubles => $non_doubles );
     if (@$errors) {
         my $first = $errors->[0];
         my $code  = $first->{code} eq 'unknown_domain_key' ? 'unknown_domain_key' : 'invalid_domain';

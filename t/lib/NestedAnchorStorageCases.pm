@@ -79,6 +79,7 @@ sub _rules {
     return { schema => 'selecto.data_rules.v1', normalizers => $normalizer{normalizers} // {},
         definitions => { r => { version => 1, test => $test } },
         bindings => { r => { subject => { scope => 'candidate', path => $path }, rule => { id => 'r', version => 1 },
+            ( $normalizer{operations} ? ( operations => $normalizer{operations} ) : () ),
             ( $normalizer{use} ? ( normalizer => $normalizer{use} ) : () ) } } };
 }
 
@@ -183,7 +184,7 @@ sub run {
     }
 
     # C
-    my $sum = _rules( ['kids'], { op => 'collection.sum', path => ['amount'], max => '9.996' } );
+    my $sum = _rules( ['kids'], { op => 'collection.sum', path => ['amount'], max => '9.996' }, operations => [qw(insert update)] );
     for my $send ( '4.996', '5', '4.99' ) {
         for my $kr ( undef, $kid_rule ) {
             $dbh->do("DELETE FROM a5_kids");

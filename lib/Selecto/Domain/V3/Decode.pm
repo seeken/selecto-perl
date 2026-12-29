@@ -68,10 +68,11 @@ sub escape_pointer {
     return $token;
 }
 
-# Scan raw JSON text for duplicate keys in any object before decoding.
-# Cpanel::JSON::XS silently keeps the last duplicate key, which could drop a limit.
-sub _check_duplicate_keys {
-    my ($text) = @_;
+# Scan raw JSON text for duplicate keys in any object before decoding, and
+# optionally collect JSON numbers outside /annotations that are not exact IEEE-754 doubles.
+sub _scan_json {
+    my ( $text, $check_doubles ) = @_;
+    my @non_doubles;
     my @stack;    # entries: ['{', \%seen, $expect, $path] or ['[', $index, $expect, $path]
                   # $expect for '{': 'key_or_end' | 'colon' | 'val' | 'comma_or_end' | 'key'
                   # $expect for '[': 'val_or_end' | 'comma_or_end' | 'val'
@@ -87,7 +88,7 @@ sub _check_duplicate_keys {
 
         if ( $top && $top->[0] eq '{' && ( $top->[2] eq 'key_or_end' || $top->[2] eq 'key' ) ) {
             if ( $ch eq '}' ) {
-                return if $top->[2] eq 'key';    # let JSON decoder reject trailing comma
+                return \@non_doubles if $top->[2] eq 'key';    # let JSON decoder reject trailing comma
                 pop @stack;
                 pos($text) += 1;
                 if (@stack) {
@@ -96,17 +97,17 @@ sub _check_duplicate_keys {
                 next;
             }
             if ( $ch eq '"' ) {
-                return unless $text =~ /\G("(?:\\.|[^"\\])*")/gc;
+                return \@non_doubles unless $text =~ /\G("(?:\\.|[^"\\])*")/gc;
                 my $raw_key = $1;
                 my $key;
                 if ( index( $raw_key, '\\' ) >= 0 ) {
                     $key = eval { $STR_DECODER->decode($raw_key) };
-                    return if $@;
+                    return \@non_doubles if $@;
                 }
                 else {
                     $key = substr( $raw_key, 1, length($raw_key) - 2 );
                 }
-                if ( $top->[1]{$key}++ ) {
+                if ( !$check_doubles && $top->[1]{$key}++ ) {
                     my $ptr = $top->[3] . '/' . escape_pointer($key);
                     Selecto::Error->throw(
                         'invalid_domain',
@@ -118,11 +119,11 @@ sub _check_duplicate_keys {
                 $top->[2] = 'colon';
                 next;
             }
-            return;    # malformed; let Cpanel::JSON::XS report it
+            return \@non_doubles;    # malformed; let Cpanel::JSON::XS report it
         }
 
         if ( $top && $top->[0] eq '{' && $top->[2] eq 'colon' ) {
-            return unless $ch eq ':';
+            return \@non_doubles unless $ch eq ':';
             pos($text) += 1;
             $top->[2] = 'val';
             next;
@@ -148,7 +149,7 @@ sub _check_duplicate_keys {
                 }
                 next;
             }
-            return;
+            return \@non_doubles;
         }
 
         if ( $top && $top->[0] eq '[' && $top->[2] eq 'val_or_end' && $ch eq ']' ) {
@@ -171,7 +172,7 @@ sub _check_duplicate_keys {
 
         if ( $ch eq '{' ) {
             pos($text) += 1;
-            if ( @stack >= MAX_DEPTH ) {
+            if ( !$check_doubles && @stack >= MAX_DEPTH ) {
                 Selecto::Error->throw(
                     'invalid_domain',
                     'domain exceeds maximum nesting depth',
@@ -183,7 +184,7 @@ sub _check_duplicate_keys {
         }
         if ( $ch eq '[' ) {
             pos($text) += 1;
-            if ( @stack >= MAX_DEPTH ) {
+            if ( !$check_doubles && @stack >= MAX_DEPTH ) {
                 Selecto::Error->throw(
                     'invalid_domain',
                     'domain exceeds maximum nesting depth',
@@ -194,16 +195,71 @@ sub _check_duplicate_keys {
             next;
         }
         if ( $ch eq '"' ) {
-            return unless $text =~ /\G"(?:\\.|[^"\\])*"/gc;
+            return \@non_doubles unless $text =~ /\G"(?:\\.|[^"\\])*"/gc;
             $top->[2] = 'comma_or_end' if $top;
             next;
         }
-        if ( $text =~ /\G(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/gc ) {
+        if ( $text =~ /\G(?:true|false|null)/gc ) {
             $top->[2] = 'comma_or_end' if $top;
             next;
         }
-        return;    # malformed token; let JSON decoder fail
+        if ( $text =~ /\G(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/gc ) {
+            my $raw_num = $1;
+            if ( $check_doubles && $val_path !~ m{\A/annotations(?:/|\z)} && !is_exact_double($raw_num) ) {
+                push @non_doubles, [ $val_path, $raw_num ];
+            }
+            $top->[2] = 'comma_or_end' if $top;
+            next;
+        }
+        return \@non_doubles;    # malformed token; let JSON decoder fail
     }
+    return \@non_doubles;
+}
+
+sub _check_duplicate_keys {
+    my ($text) = @_;
+    _scan_json( $text, 0 );
+    return;
+}
+
+sub scan_non_doubles {
+    my ( $class, $text ) = @_;
+    return [] if !defined($text) || ref($text);
+    return _scan_json( $text, 1 );
+}
+
+sub _norm_decimal_parts {
+    my ($s) = @_;
+    return undef unless defined($s) && $s =~ /\A(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?\z/;
+    my ( $sign, $int, $frac, $exp ) = ( $1, $2, $3 // '', defined($4) ? $4 : '0' );
+    my $all = $int . $frac;
+    return ( '', '0', 0 ) if $all =~ /\A0+\z/;
+    $all =~ s/\A0+//;
+    my $tz = 0;
+    if ( $all =~ s/(0+)\z// ) {
+        $tz = length($1);
+    }
+    return undef if length($exp) > 10;
+    my $e = ( 0 + $exp ) - length($frac) + $tz;
+    return ( $sign, $all, $e );
+}
+
+sub is_exact_double {
+    my ($raw_num) = @_;
+    return 0 unless defined($raw_num) && !ref($raw_num);
+    my $s = "$raw_num";
+    return 0 unless $s =~ /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z/;
+    my $d      = unpack( 'd', pack( 'd', 0.0 + $s ) );
+    my $finite = !( $d != $d || $d == 9**9**9 || $d == -9**9**9 );
+    my ($digits) = split /[eE]/, $s, 2;
+    return 1 if $finite && $d == 0 && $digits !~ /[1-9]/;
+    return 0 unless $finite && $d != 0;
+    my @p1 = _norm_decimal_parts($s);
+    return 0 unless @p1 == 3;
+    my $again = _jcs_float($d);
+    my @p2    = _norm_decimal_parts($again);
+    return 0 unless @p2 == 3;
+    return ( $p1[0] eq $p2[0] && $p1[1] eq $p2[1] && $p1[2] == $p2[2] ) ? 1 : 0;
 }
 
 sub _check_tree {
@@ -406,14 +462,9 @@ my %ESCAPE = (
     "\t" => '\\t',
 );
 
-sub _jcs_number {
+sub _jcs_float {
     my ($value) = @_;
-    if ( is_integer_sv($value) ) {
-        my $flags = B::svref_2object( \$value )->FLAGS;
-        return ( $flags & B::SVf_IVisUV() )
-          ? sprintf( '%u', $value )
-          : sprintf( '%d', $value );
-    }
+    $value = unpack( 'd', pack( 'd', $value ) );
     die "JCS has no representation for NaN or Infinity\n"
       if $value != $value || $value == 9**9**9 || $value == -9**9**9;
     return '0' if $value == 0;
@@ -421,7 +472,7 @@ sub _jcs_number {
     my ( $digits, $exponent );
     for my $precision ( 1 .. 17 ) {
         my $text = sprintf( '%.*e', $precision - 1, $abs );
-        next unless $text + 0 == $abs;
+        next unless unpack( 'd', pack( 'd', $text + 0 ) ) == $abs;
         my ( $mantissa, $exp ) = $text =~ /\A([0-9.]+)e([-+][0-9]+)\z/
           or die "unexpected float form $text\n";
         ( $digits = $mantissa ) =~ s/\.//;
@@ -439,6 +490,17 @@ sub _jcs_number {
     my $e = $n - 1;
     my $mantissa = substr( $digits, 0, 1 ) . ( $k > 1 ? '.' . substr( $digits, 1 ) : '' );
     return $sign . $mantissa . 'e' . ( $e >= 0 ? '+' : '-' ) . abs($e);
+}
+
+sub _jcs_number {
+    my ($value) = @_;
+    if ( is_integer_sv($value) ) {
+        my $flags = B::svref_2object( \$value )->FLAGS;
+        return ( $flags & B::SVf_IVisUV() )
+          ? sprintf( '%u', $value )
+          : sprintf( '%d', $value );
+    }
+    return _jcs_float($value);
 }
 
 sub _jcs_string {

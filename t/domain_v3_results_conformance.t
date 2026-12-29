@@ -169,9 +169,10 @@ for my $case ( @{ $doc->{queries} // [] } ) {
     my $v3_doc = merge_patch( $doc->{domain}, $case->{change} // {} );
     my $domain = Selecto::Domain->parse($v3_doc);
     my ( $dbh, $adapter ) = setup_db( $v3_doc, $doc->{rows}, $case->{rows} );
-    my $engine = Selecto::Engine->new( domain => $domain, adapter => $adapter, scope => $caller );
+    my $case_caller = ref( $case->{caller} ) eq 'HASH' ? { %$caller, %{ $case->{caller} } } : $caller;
     my $ask = $case->{query};
     my $res = eval {
+        my $engine = Selecto::Engine->new( domain => $domain, adapter => $adapter, scope => $case_caller );
         if ( $ask->{view} || $ask->{retarget} ) {
             # Explorer v1 does not accept a detail retarget or a view with
             # explicit selections. Use the public query builder for these.
@@ -186,7 +187,7 @@ for my $case ( @{ $doc->{queries} // [] } ) {
             $q = $engine->apply_view( $q, $ask->{view} ) if defined $ask->{view};
             $engine->all($q);
         }
-        elsif ( $ask->{ordering} || $case->{refused} ) {
+        elsif ( $ask->{ordering} || $ask->{projection} || !exists( $ask->{select} ) || $case->{refused} ) {
             $handler->query( $engine, $ask );
         }
         else {
@@ -236,6 +237,7 @@ subtest 'nested ownership pairs the tenant and binds the local key' => sub {
     my $v3 = merge_patch( $doc->{domain}, {
         source  => { primary_key => [qw(tenant_id id)] },
         schemas => { profiles => { primary_key => [qw(id tenant_id)] } },
+        writes  => { insert => { returning => undef } },
     } );
     my ( $dbh, $adapter ) = setup_db( $v3, $doc->{rows} );
     my $context = { tenant_id => $caller->{tenant}, site_id => $caller->{site} };
@@ -413,17 +415,39 @@ for my $case ( @{ $doc->{writes} // [] } ) {
         }
         elsif ( defined $case->{upsert} ) {
             my $uvals = Selecto::Domain::V3::Decode->copy( $case->{upsert} );
+            my %meta  = (
+                conflict_target      => [ 'tenant_id', 'id' ],
+                upsert_update_fields => [
+                    grep { $_ ne 'id' && $_ ne 'tenant_id' && $_ ne 'pin' } sort keys %$uvals
+                ],
+                ( defined( $case->{returning} ) ? ( returning => $case->{returning} ) : () ),
+            );
+            require Selecto::WriteRules;
+            if ( Selecto::WriteRules->has_stored_rules( $domain, 'upsert' ) ) {
+                my $host_cmd = $engine->write_command(
+                    operation   => 'upsert',
+                    assignments => $uvals,
+                    metadata    => \%meta,
+                );
+                my $existing = $dbh->selectrow_hashref(
+                    'SELECT * FROM "people" WHERE "tenant_id" = ? AND "id" = ?',
+                    {}, $caller->{tenant}, $uvals->{id}
+                );
+                my %cand = (
+                    ( $existing ? %$existing : ( tenant_id => $caller->{tenant} ) ),
+                    %$uvals,
+                );
+                $engine->evaluate_host_candidate(
+                    command        => $host_cmd,
+                    candidate      => \%cand,
+                    in_transaction => 1,
+                );
+            }
             my $cmd = Selecto::Write::Command->new(
                 operation   => 'upsert',
                 relation    => $domain->table,
                 assignments => $uvals,
-                metadata    => {
-                    conflict_target => [ 'tenant_id', 'id' ],
-                    upsert_update_fields => [
-                        grep { $_ ne 'id' && $_ ne 'tenant_id' && $_ ne 'pin' } sort keys %$uvals
-                    ],
-                    ( defined( $case->{returning} ) ? ( returning => $case->{returning} ) : () ),
-                },
+                metadata    => \%meta,
             );
             $engine->execute_write($cmd);
         }
@@ -490,25 +514,7 @@ for my $case ( @{ $doc->{writes} // [] } ) {
                     }
                     else {
                         my ($cur_name) = $dbh->selectrow_array( 'SELECT "name" FROM "people" WHERE "id" = ?', {}, $key->{id} );
-                        # Handle full-list keeping unchanged existing rows (e.g. notes: { all: [{ id: 13 }] })
-                        my $doc_for_op = $v3_doc;
-                        for my $k ( keys %$adapted ) {
-                            next unless exists $assocs->{$k} && ref( $adapted->{$k} ) eq 'ARRAY';
-                            my $to_s = $assocs->{$k}{to};
-                            for my $item ( @{ $adapted->{$k} } ) {
-                                next unless ref($item) eq 'HASH' && keys(%$item) == 1 && exists( $item->{id} );
-                                # Temporarily allow void write if child has no updatable scalar besides id
-                                my $scols = $doc_for_op->{schemas}{$to_s}{columns} // {};
-                                if ( exists $scols->{void} && !exists $scols->{void}{write} ) {
-                                    $doc_for_op = Selecto::Domain::V3::Decode->copy($doc_for_op);
-                                    $doc_for_op->{schemas}{$to_s}{columns}{void}{write} = [ 'insert', 'update' ];
-                                    $domain = Selecto::Domain->parse($doc_for_op);
-                                    $engine = Selecto::Engine->new( %eng_opts, domain => $domain );
-                                }
-                                $item->{void} = 0;
-                            }
-                        }
-                        my $op = Selecto::Write::Operation->new($doc_for_op)
+                        my $op = Selecto::Write::Operation->new($v3_doc)
                           ->update( { %$adapted, name => $cur_name // '' } )
                           ->filter( [ 'id', $key->{id} ] );
                         $op = $op->returning( $case->{returning} ) if defined $case->{returning};

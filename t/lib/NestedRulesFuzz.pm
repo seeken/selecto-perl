@@ -114,12 +114,15 @@ sub _level_relation {
         my $r = $rel->{rules} = { schema => 'selecto.data_rules.v1', normalizers => {}, definitions => {}, bindings => {} };
         for my $x ( @{ $L->{rules} } ) {
             my ( $name, $path, $test, $cond ) = @{ $x->{t} };
+            my $is_coll = ( $path->[0] // '' ) eq 'kids'
+              || ( ref($test) eq 'HASH' && ( $test->{op} // '' ) eq 'path.test' && ( $test->{path}[0] // '' ) eq 'kids' );
+            my $ops = $x->{ops} // ( $is_coll ? [qw(insert update)] : undef );
             $r->{definitions}{$name} = { version => 1, test => $test };
             $r->{bindings}{$name} = {
                 subject => { scope => $x->{stage}, path => $path },
                 rule    => { id => $name, version => 1 },
                 ( $cond ? ( condition => $cond ) : () ),
-                ( $x->{ops} ? ( operations => $x->{ops} ) : () ),
+                ( $ops ? ( operations => $ops ) : () ),
             };
         }
     }
@@ -138,7 +141,7 @@ sub build {
         name           => 'L0',
         source         => _level_relation( $levels->[0], 0, @$levels > 1 ),
         ( keys %schemas ? ( schemas => \%schemas ) : () ),
-        writes => { insert => {}, update => {}, delete => {} },
+        writes => { insert => { returning => ['id'] }, update => { returning => ['id'] }, delete => { returning => ['id'] } },
     };
 }
 sub run {

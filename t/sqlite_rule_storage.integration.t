@@ -61,7 +61,7 @@ for my $kind (qw(generated automatic_update ordinary)) {
         $db->sqlite_trace(sub {$mutations++ if $_[0] =~ /\A\s*(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+["`\[]?(?:items|child)\b/i});
         my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => Selecto::SQLite->new(dbh => $db));
         my $ok = eval {$engine->execute_write(Selecto::Write::Command->new(operation => 'update', relation => 'items',
-            assignments => {quantity => 3}, predicate => Selecto::Expression->eq('id', 1))); 1};
+            assignments => {quantity => 3, ($kind ne 'generated' ? (reference => 'ab') : ())}, predicate => Selecto::Expression->eq('id', 1))); 1};
         if ($kind eq 'ordinary') {
             ok $ok, 'ordinary stored normalizer candidate admits' or diag $@;
             is_deeply $db->selectrow_arrayref('SELECT quantity,reference FROM items'), [3,'AB'], 'actual normalizer mutation stores';

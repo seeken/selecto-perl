@@ -16,8 +16,10 @@ sub rules {
     my (%definitions, %compiled);
     for my $i (0 .. $#bindings) {
         my ($stage, $field, $test, $extra) = @{$bindings[$i]};
+        my %e = %{$extra // {}};
+        $e{operations} //= [qw(insert update)] if $stage eq 'input' || $field eq 'children';
         $definitions{"rule$i"} = {version => 1, test => $test};
-        $compiled{"rule$i"} = {subject => {scope => $stage, path => [$field]}, rule => {id => "rule$i", version => 1}, %{$extra // {}}};
+        $compiled{"rule$i"} = {subject => {scope => $stage, path => [$field]}, rule => {id => "rule$i", version => 1}, %e};
     }
     return {schema => 'selecto.data_rules.v1', definitions => \%definitions, normalizers => {}, bindings => \%compiled};
 }
@@ -76,7 +78,7 @@ subtest 'raw missing INPUT and physical candidate types remain distinct' => sub 
         ['candidate', 'reference', {op => 'type.is', type => 'text'}]));
     is code(sub {engine($raw, $adapter)->execute_write(insert({quantity => '0.25', reference => 1}))}), 'ok', 'raw numeric INPUT is checked before TEXT candidate conversion';
     is $db->selectrow_array('SELECT reference FROM items ORDER BY id DESC LIMIT 1'), '1', 'physical TEXT candidate is actually stored';
-    $raw = flat(rules(['input', 'quantity', {op => 'value.eq', value => '1e-400'}],
+    $raw = flat(rules(['input', 'quantity', {op => 'number.gt', bound => '0'}],
         ['candidate', 'quantity', {op => 'number.gt', bound => '0'}]));
     my $before = $$mutations;
     my $error = code(sub {engine($raw, $adapter)->execute_write(insert({quantity => '1e-400', reference => 'new'}))});
@@ -117,7 +119,7 @@ subtest 'logical collection conditions cannot hide unknown child fields' => sub 
     };
     for my $test (
         {op => 'any', rules => [{op => 'collection.count', exact => 1}, {op => 'collection.sum', path => ['id'], min => '0'}]},
-        {op => 'not', rule => {op => 'value.eq', value => []}}) {
+        {op => 'not', rule => {op => 'collection.sum', path => ['id'], exact => '0'}}) {
         for my $extra ({}, {enforcement => 'advisory', condition => {op => 'collection.count', exact => 0}}) {
             my $raw = {
                 schema_version => 3,
@@ -319,7 +321,7 @@ subtest 'native collection snapshots share a whole-plan hydration ceiling' => su
             write => ['insert'],
         };
         $definitions{$side} = {version => 1, test => {op => 'collection.count', exact => 500}};
-        $bindings{$side} = {subject => {scope => 'candidate', path => [$side]}, rule => {id => $side, version => 1}};
+        $bindings{$side} = {subject => {scope => 'candidate', path => [$side]}, operations => ['update'], rule => {id => $side, version => 1}};
     }
     my $raw = {
         schema_version => 3,

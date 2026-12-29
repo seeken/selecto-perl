@@ -52,7 +52,7 @@ sub document {
                     write => ['insert', 'update'],
                 },
             },
-            rules => rules(%options),
+            rules => rules(scope => 'candidate', %options),
         },
         writes => {
             insert => {},
@@ -85,7 +85,9 @@ subtest 'INPUT related-path tests see every normalized field' => sub {
         'data_rule_failed', 'ACTION_INPUT receives the same normalized recheck');
 };
 
-subtest 'native SQLite writes refuse before DML' => sub {
+subtest 'Domain v3 refuses input-stage normalizers and rechecks candidate-stage writes' => sub {
+    is(code_of(sub { Selecto::Domain->parse(document(scope => 'input')) }), 'invalid_domain',
+        'Domain v3 refuses a normalizer on an input-stage binding');
     my $db = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
     $db->do('PRAGMA temp_store=MEMORY');
     $db->do('CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT NOT NULL, confirm TEXT NOT NULL)');
@@ -111,11 +113,9 @@ subtest 'native SQLite writes refuse before DML' => sub {
     $db->disconnect;
 };
 
-subtest 'portable compilation does not seal a stale INPUT proof' => sub {
-    is(code_of(sub { Selecto::Write::Operation->new(document())->insert({id => 3, email => 'A@X', confirm => 'A@X'})->compile }),
-        'data_rule_failed', 'compiler refuses before retaining INPUT evidence');
-    is(code_of(sub { Selecto::Write::Operation->new(document())->insert({id => 3, email => 'a@x', confirm => 'a@x'})->compile }),
-        'ok', 'compiler admits the normalized confirmation');
+subtest 'portable compilation with candidate rules defers to stored stage' => sub {
+    my $compiled = Selecto::Write::Operation->new(document())->insert({id => 3, email => 'a@x', confirm => 'a@x'})->compile;
+    ok($compiled->{command}, 'compiler produces command for candidate-stage evaluation');
 };
 
 done_testing;

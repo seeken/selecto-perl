@@ -103,8 +103,19 @@ sub boxes_domain_spec {
                     rules     => $label_rules,
                 },
             },
-            ( defined($item_rules) ? ( rules => $item_rules ) : () ),
+            ( defined($item_rules) ? (
+                associations => {
+                    items => {
+                        to          => 'items',
+                        on          => { id => 'box_id' },
+                        join        => 'left',
+                        cardinality => 'many',
+                    },
+                },
+                rules => $item_rules,
+            ) : () ),
         },
+        ( defined($item_rules) ? ( schemas => { items => item_domain_spec()->{source} } ) : () ),
         writes => {
             insert => { returning => [qw(id label)] },
             update => { returning => [qw(id label)] },
@@ -359,7 +370,7 @@ subtest 'host candidate decimal rules match native stored scalar evaluation' => 
     is($host ? $host->{disposition} : undef, 'passed', 'decimal host result passes');
 };
 
-subtest 'host normalization cannot widen write field grants' => sub {
+subtest 'untouched ungranted column is not normalized on unrelated update' => sub {
     my ($dbh, $adapter) = memory_sqlite();
     $dbh->do('ALTER TABLE boxes ADD COLUMN peer TEXT');
     $dbh->do("INSERT INTO boxes (id, label, peer) VALUES (1, '  Stored Box  ', 'old')");
@@ -371,10 +382,13 @@ subtest 'host normalization cannot widen write field grants' => sub {
     my $command = $engine->write_command(operation => 'update', assignments => {peer => 'new'},
         filter => ['eq', 'id', 1], expected_count => 1);
     my $native = caught(sub { $engine->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => $command}])) });
-    is(ref($native) ? $native->code : "$native", 'write_field_not_writable', 'native graph refuses normalization of an ungranted field');
-    my $host = caught(sub { $engine->evaluate_host_candidate(command => $command,
+    ok(!$native, 'native graph leaves untouched ungranted column alone');
+    is($dbh->selectrow_array('SELECT label FROM boxes WHERE id = 1'), '  Stored Box  ', 'untouched stored label is not normalized');
+    my $res;
+    my $host = caught(sub { $res = $engine->evaluate_host_candidate(command => $command,
         candidate => {id => 1, label => '  Stored Box  ', peer => 'new'}) });
-    is(ref($host) ? $host->code : "$host", 'write_field_not_writable', 'host normalization preserves the field grant');
+    ok(!$host, 'host evaluation also leaves untouched ungranted column alone');
+    is($res->{values}{label}, '  Stored Box  ', 'host candidate keeps untouched stored label unchanged');
 };
 
 subtest 'host normalization cannot rewrite the trusted scope' => sub {
@@ -394,7 +408,7 @@ subtest 'host normalization cannot rewrite the trusted scope' => sub {
     ok($command->has_pending_rules, 'evaluation does not turn the command into execution authority');
 };
 
-subtest 'INPUT normalizers conditions and messages match native writes in both forms' => sub {
+subtest 'INPUT conditions and messages match native writes in both forms' => sub {
     my ($dbh, $adapter) = memory_sqlite();
     my $raw = boxes_domain_spec(no_items_rules => 1);
     delete $raw->{source}{columns}{label}{normalize};
@@ -405,15 +419,15 @@ subtest 'INPUT normalizers conditions and messages match native writes in both f
             nonblank => {version => 1, test => {op => 'text.nonblank'}, message => {default => 'Label is required.'}},
             conditional => {version => 1, test => {op => 'value.eq', value => 'GOOD'}, message => {default => 'Conditional label refusal.'}},
         },
-        normalizers => {trim => {version => 1, steps => [{op => 'text.trim', profile => 'ascii_v1'}]}},
+        normalizers => {},
         bindings => {
-            nonblank => {subject => {scope => 'input', path => ['label']}, operations => ['insert'], rule => {id => 'nonblank', version => 1}, normalizer => {id => 'trim', version => 1}},
+            nonblank => {subject => {scope => 'input', path => ['label']}, operations => ['insert'], rule => {id => 'nonblank', version => 1}},
             conditional => {subject => {scope => 'input', path => ['label']}, operations => ['insert'], rule => {id => 'conditional', version => 1}, condition => {op => 'value.eq', value => 'BAD'}},
         },
     };
     my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($raw), adapter => $adapter);
     my $handler = Selecto::API::EngineHandler->new;
-    for my $label (' BAD ', '   ', ' GOOD ') {
+    for my $label ('BAD', '   ', 'GOOD') {
         my $native_command = Selecto::Write::Command->new(operation => 'insert', relation => 'boxes', assignments => {label => $label});
         my $native = caught(sub { $engine->execute_graph(Selecto::Write::Graph->new(nodes => [{id => 'root', command => $native_command}])) });
         for my $form ('engine', 'handler') {
@@ -427,8 +441,8 @@ subtest 'INPUT normalizers conditions and messages match native writes in both f
                 is(ref($error) ? $error->code : "$error", $native->code, "$form preserves native INPUT refusal");
                 is_deeply(ref($error) ? $error->details : {}, $native->details, "$form preserves native INPUT conditions, codes and authored messages");
             } else {
-                ok(!$error, "$form admits normalized INPUT");
-                is($command->assignments->{label}, 'GOOD', "$form retains INPUT normalization");
+                ok(!$error, "$form admits INPUT");
+                is($command->assignments->{label}, 'GOOD', "$form retains INPUT value");
                 ok(!$command->has_pending_rules, "$form has no stored obligations for INPUT-only rules");
             }
         }

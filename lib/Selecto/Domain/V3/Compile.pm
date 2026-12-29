@@ -245,7 +245,7 @@ sub _build_runtime_doc {
     $doc{rules} = Selecto::Domain::V3::Decode->copy( $root->{rules} ) if defined $root->{rules};
 
     # Build runtime writes from v3 writes + source columns + owned associations
-    if ( ref( $v3->{writes} ) eq 'HASH' || ref( $v3->{actions} ) eq 'HASH' ) {
+    if ( ref( $v3->{writes} ) eq 'HASH' || ref( $v3->{actions} ) eq 'HASH' || defined( $root->{row_revision} ) ) {
         $doc{writes} = _compile_writes( $v3->{writes}, $root, $tables, $all_tenants, {}, $d );
     }
 
@@ -624,7 +624,12 @@ sub _compile_writes {
         my %ospec = ( enabled => JSON::PP::true );
         $ospec{require_filter} = JSON::PP::true if $op eq 'update' || $op eq 'delete';
         $ospec{bulk}           = $spec->{bulk}           if exists $spec->{bulk};
-        $ospec{returning}      = Selecto::Domain::V3::Decode->copy( $spec->{returning} ) if exists $spec->{returning};
+        if ( exists $spec->{returning} ) {
+            $ospec{returning} = Selecto::Domain::V3::Decode->copy( $spec->{returning} );
+        }
+        elsif ( !keys(%$seen_tables) ) {
+            $ospec{returning} = 'none';
+        }
         $ospec{conflict_targets} = Selecto::Domain::V3::Decode->copy( $spec->{conflict_targets} )
           if exists $spec->{conflict_targets};
         if ( exists $spec->{expected_cardinality} ) {

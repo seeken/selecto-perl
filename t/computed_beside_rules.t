@@ -109,8 +109,9 @@ for my $database (TestDatabases::names()) {
                 ['data_rule_failed 0', $update, 'data_rule_failed 0', $insert], "beside: $label");
             next unless $kind;
             my $value = $kind eq 'condition' ? $true : 1;
-            is_deeply($answers->($kind, {op => 'path.test', path => ['calc'], test => {op => 'value.eq', value => $value}}),
-                [('required_data_rule_pending 0') x 4], "the rule reads: $label");
+            ok( !eval { Selecto::Domain->parse(document($kind, {op => 'path.test', path => ['calc'], test => {op => 'value.eq', value => $value}})); 1 },
+                "the rule reads: $label refused at load" );
+            is( blessed($@) && $@->can('code') ? $@->code : "$@", 'invalid_domain', "the rule reads: $label code" );
         }
         $dbh->disconnect;
     };

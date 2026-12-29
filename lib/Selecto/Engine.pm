@@ -280,6 +280,7 @@ sub new {
         adapter       => $args{adapter},
         domain_ref    => $args{domain_ref},
         scope         => $scope,
+        capabilities  => ref( $args{capabilities} ) eq 'ARRAY' ? [ @{ $args{capabilities} } ] : [],
         context       => ref( $args{context} ) eq 'HASH' ? { %{ $args{context} } } : {},
         write_context => $write_context,
         write_policy  => _write_policy( $args{write_policy} ),
@@ -343,7 +344,8 @@ sub _write_policy {
 sub write_policy { return $_[0]->{write_policy}; }
 sub limits       { return $_[0]->{limits}; }
 
-sub scope { return { %{ $_[0]->{scope} } }; }
+sub scope        { return { %{ $_[0]->{scope} } }; }
+sub capabilities { return [ @{ $_[0]->{capabilities} // [] } ]; }
 
 sub write_context {
     my ($self) = @_;
@@ -928,6 +930,8 @@ sub _compile_admitted_query {
     local $self->{adapter}{_selecto_compile_cache} = $self->{compile_cache};
     local $self->{adapter}{_selecto_compile_cache_size} =
       $self->{compile_cache_size};
+    local $self->{adapter}{_selecto_caller_capabilities} =
+      $self->{capabilities};
     local $self->{adapter}{_selecto_compile_engine} = $self;
     local $self->{adapter}{_selecto_compile_limits} = $self->{limits};
     local $self->{adapter}{_selecto_scopes}         = $self->{scope};
@@ -1486,11 +1490,19 @@ sub _execute_write {
 
     my $has_v3_rf = $self->_has_v3_required_filters();
 
+    my $transitions =
+      $command->operation eq 'update'
+      ? ( $self->{domain}->_writes_view // {} )->{transitions}
+      : undef;
+    my $has_transitions = ref($transitions) eq 'HASH'
+      && grep { exists $transitions->{$_} } keys %{ $command->assignments // {} };
+
     # This exact object was preflighted on the line above.
     return $self->_execute_governed( execute_write => $command, 1 )
       unless $has_owned_delete_guards
       || $has_fill_upsert
       || $has_v3_rf
+      || $has_transitions
       || Selecto::WriteRules->has_stored_rules( $self->{domain},
         $command->operation );
     return $self->_rules_transaction(
@@ -1508,6 +1520,8 @@ sub _execute_write {
                     accepted_upsert => $accepted_upsert
                 )
               : $command;
+            $self->_enforce_v3_transitions( $final_cmd, $transitions )
+              if $has_transitions;
             $self->_enforce_v3_owned_delete_guards( $final_cmd, $owned_guards )
               if $has_owned_delete_guards;
             my $res = $self->_execute_governed( execute_write => $final_cmd );
@@ -1517,6 +1531,63 @@ sub _execute_write {
             return $res;
         }
     );
+}
+
+sub _enforce_v3_transitions {
+    my ( $self, $command, $transitions ) = @_;
+    my $adapter = $self->{adapter};
+    return unless $adapter->can('dbh') && $adapter->dbh;
+    my $assignments = $command->assignments // {};
+    my @cols = sort grep { exists $transitions->{$_} } keys %$assignments;
+    return unless @cols;
+    my $pred = Selecto::WriteRules::_predicate($command);
+    my $rows = Selecto::WriteRules->rows(
+        $self, $pred, 1000,
+        raw     => 1,
+        trusted => [ Selecto::SQL::_host_scope($command) ],
+    );
+    return unless @$rows;
+    require Selecto::Domain::V3::Values;
+    my $domain = $self->{domain};
+    for my $row (@$rows) {
+        for my $col (@cols) {
+            my $cur  = $row->{$col};
+            my $next = $assignments->{$col};
+            if ( blessed($next) && $next->isa('Selecto::Write::Expression') && $next->kind eq 'literal' ) {
+                $next = $next->arguments->[0];
+            }
+            my $kind = $domain->fields->{$col} // 'string';
+            # The value that is there already is no step.
+            if ( !defined($cur) && !defined($next) ) {
+                next;
+            }
+            if ( defined($cur) && defined($next) && Selecto::Domain::V3::Values::alike( $kind, $cur, $next ) ) {
+                next;
+            }
+            my $allowed_map = $transitions->{$col};
+            my $ok          = 0;
+            if ( defined($cur) && defined($next) && ref($allowed_map) eq 'HASH' ) {
+                for my $from_key ( keys %$allowed_map ) {
+                    my $from_val = Selecto::Domain::V3::Values::keyed( $kind, $from_key );
+                    if ( Selecto::Domain::V3::Values::alike( $kind, $from_val, $cur ) ) {
+                        my $targets = $allowed_map->{$from_key};
+                        if ( ref($targets) eq 'ARRAY'
+                            && grep { Selecto::Domain::V3::Values::alike( $kind, $_, $next ) } @$targets )
+                        {
+                            $ok = 1;
+                            last;
+                        }
+                    }
+                }
+            }
+            Selecto::Error->throw(
+                'invalid_action_transition',
+                "transition on $col is not declared",
+                { field => $col, from => $cur, to => $next }
+            ) unless $ok;
+        }
+    }
+    return;
 }
 
 sub _has_v3_required_filters {
@@ -2190,6 +2261,15 @@ sub _execute_graph {
       && $root->{command}->operation eq 'update'
       && !Selecto::WriteRules->has_stored_rules( $self->{domain}, 'update' ) ? {} : undef;
     my $has_v3_rf = $self->_has_v3_required_filters();
+    my @transition_nodes;
+    for my $n ( @{ $prepared->{nodes} // [] } ) {
+        next if $n->{reference_only} || $n->{command}->operation ne 'update';
+        my $ctx   = $contexts->{ $n->{id} } or next;
+        my $trans = ( $ctx->{writes} // {} )->{transitions};
+        next unless ref($trans) eq 'HASH' && keys %$trans;
+        next unless grep { exists $trans->{$_} } keys %{ $n->{command}->assignments // {} };
+        push @transition_nodes, [ $n, $ctx, $trans ];
+    }
     my %written_child_tables;
     if ($has_v3_rf) {
         for my $n ( @{ $prepared->{nodes} // [] } ) {
@@ -2215,6 +2295,11 @@ sub _execute_graph {
           Selecto::WriteRules->admit_graph( $self, $prepared, $contexts,
             delta_root => $delta_root )
           if $prepared->{_requires_rules};
+        for my $tn (@transition_nodes) {
+            my ( $n, $ctx, $trans ) = @$tn;
+            my $eng = $n->{id} eq $root->{id} ? $self : $self->_graph_engine( $ctx->{domain} );
+            $eng->_enforce_v3_transitions( $n->{command}, $trans );
+        }
         my $result = $self->_execute_governed( execute_graph => $prepared );
         Selecto::WriteRules->recheck_delta_root( $self, $contexts,
             $root->{id}, $delta_root, $result )
@@ -2232,7 +2317,7 @@ sub _execute_graph {
     return Selecto::DataRules->_with_proof_budget(
         sub {
             return $self->_rules_transaction($work)
-              if $prepared->{_requires_rules} || $has_v3_rf;
+              if $prepared->{_requires_rules} || $has_v3_rf || @transition_nodes;
             return $work->();
         },
         accepted_work => \@accepted,
@@ -2255,7 +2340,6 @@ sub _prepare_graph {
     my $accepted_inputs =
       Selecto::Write::PortableCommand->_accepted_graph_inputs($graph);
     my @nodes = @{ $graph->nodes };
-    my %submitted = map { $_->{id} => $_->{command} } @nodes;
     _require_guard_tenant( $self, $_->{command} )
       for @nodes > 1 || @{ $graph->owned_sets } ? @nodes : ();
     my $root_limit =
@@ -2271,6 +2355,7 @@ sub _prepare_graph {
         else                      { delete $metadata->{returning} }
         $node->{command} = $node->{command}->with_metadata($metadata);
     }
+    my %submitted = map { $_->{id} => $_->{command} } @nodes;
     my $relationship_work = Selecto::OperationBudget->new(
         limits => $self->{limits},
         code   => 'invalid_write_graph'

@@ -103,7 +103,7 @@ my $raw = {
         },
     },
     writes => {
-        insert => {},
+        insert => { returning => ['id'] },
         update => {},
     },
 };

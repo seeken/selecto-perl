@@ -134,8 +134,8 @@ sub orders_contract {
             },
         },
         writes => {
-            insert => {},
-            update => {},
+            insert => { returning => ['id'] },
+            update => { returning => ['id'] },
         },
     };
 }

@@ -185,7 +185,6 @@ sub _field {
         type              => $column->{type},
         label             => $column->{name},
         capability        => $column->{capability},
-        capability_target => $column->{capability_target},
         choice_source     => $column->{choice_source},
         detail_selectable => _json_bool($detail),
         filterable        => _json_bool($filterable),

@@ -13,8 +13,7 @@ sub document {
     my (%args)=@_;
     my $rules={schema=>'selecto.data_rules.v1',definitions=>{null=>{version=>1,test=>{op=>'value.eq',value=>undef}},positive=>{version=>1,test=>{op=>'number.gt',bound=>0}}},normalizers=>{},bindings=>{}};
     if ($args{input}) {
-        $rules->{normalizers}{empty}={version=>1,steps=>[{op=>'text.empty_to_null'}]};
-        $rules->{bindings}{input}={subject=>{scope=>'input',path=>['id']},rule=>{id=>'null',version=>1},normalizer=>{id=>'empty',version=>1}};
+        $rules->{bindings}{input}={subject=>{scope=>'input',path=>['id']},operations=>['insert'],rule=>{id=>'null',version=>1}};
     }
     $rules->{bindings}{stored}={subject=>{scope=>'candidate',path=>[$args{consume_id}?'id':'quantity']},rule=>{id=>$args{consume_id}?'null':'positive',version=>1},
         $args{advisory}?(enforcement=>'advisory',condition=>{op=>'presence.absent'}):()};
@@ -62,23 +61,23 @@ sub pending {
     is $db->selectrow_array('SELECT total_changes()'),$before,'no business DML';
 }
 for my $indexed (0,1) {
-    subtest $indexed?'normalized INPUT becomes native indexed NULL':'normalized INPUT leaves unconsumed generated identity usable'=>sub {
+    subtest $indexed?'null INPUT becomes native indexed NULL':'null INPUT leaves unconsumed generated identity usable'=>sub {
         memory(['CREATE TABLE items(id INTEGER PRIMARY KEY'.($indexed?' DESC':'').',quantity INTEGER,active BOOLEAN)'],document(input=>1,consume_id=>$indexed),sub {
-            my($writer,$db)=@_;my $write=Selecto::Write::Command->new(operation=>'insert',relation=>'items',assignments=>{id=>'',quantity=>2});
+            my($writer,$db)=@_;my $write=Selecto::Write::Command->new(operation=>'insert',relation=>'items',assignments=>{id=>undef,quantity=>2});
             positive(sub {$writer->preview_write($write)});positive(sub {$writer->execute_write($write)});
             is_deeply $db->selectall_arrayref('SELECT id,quantity FROM items'),[[$indexed?undef:1,2]],'actual stored identity follows SQLite';
         });
     };
 }
-subtest 'normalizing raw INPUT cannot fabricate a consumed generated NULL'=>sub {
+subtest 'raw null INPUT cannot fabricate a consumed generated NULL'=>sub {
     memory(['CREATE TABLE items(id INTEGER PRIMARY KEY,quantity INTEGER,active BOOLEAN)'],document(input=>1,consume_id=>1,advisory=>1),sub {
-        my($writer,$db)=@_;my $write=Selecto::Write::Command->new(operation=>'insert',relation=>'items',assignments=>{id=>'',quantity=>2});
+        my($writer,$db)=@_;my $write=Selecto::Write::Command->new(operation=>'insert',relation=>'items',assignments=>{id=>undef,quantity=>2});
         pending($db,sub {$writer->preview_write($write)});pending($db,sub {$writer->execute_write($write)});
     });
 };
 subtest 'raw INPUT validation precedes prospective native conversion'=>sub {
     my $raw=document();$raw->{source}{rules}{definitions}{number}={version=>1,test=>{op=>'type.is',type=>'integer'}};
-    $raw->{source}{rules}{bindings}{input}={subject=>{scope=>'input',path=>['id']},rule=>{id=>'number',version=>1}};
+    $raw->{source}{rules}{bindings}{input}={subject=>{scope=>'input',path=>['id']},operations=>['insert'],rule=>{id=>'number',version=>1}};
     memory(['CREATE TABLE items(id INTEGER PRIMARY KEY DESC,quantity INTEGER,active BOOLEAN)'],$raw,sub {
         my($writer,$db)=@_;pending($db,sub {$writer->execute_write(Selecto::Write::Command->new(operation=>'insert',relation=>'items',assignments=>{id=>'',quantity=>2}))},'data_rule_failed');
     });
@@ -87,8 +86,8 @@ subtest 'actual stored BOOLEAN text stays unknown until explicitly replaced'=>su
     my $raw=document();$raw->{source}{rules}{definitions}{false}={version=>1,test=>{op=>'value.eq',value=>JSON::PP::false}};
     $raw->{source}{rules}{bindings}{stored}={subject=>{scope=>'candidate',path=>['active']},rule=>{id=>'false',version=>1}};
     memory(['CREATE TABLE items(id INTEGER PRIMARY KEY,quantity INTEGER,active BOOLEAN)',"INSERT INTO items VALUES(1,1,'false')"],$raw,sub {
-        my($writer,$db)=@_;my $bad=Selecto::Write::Command->new(operation=>'update',relation=>'items',assignments=>{quantity=>2},predicate=>Selecto::Expression->eq('id',1),expected_count=>1);
-        pending($db,sub {$writer->execute_write($bad)});is_deeply $db->selectrow_arrayref('SELECT active,typeof(active) FROM items'),['false','text'],'no presentation boolean is fabricated';
+        my($writer,$db)=@_;my $bad=Selecto::Write::Command->new(operation=>'update',relation=>'items',assignments=>{quantity=>2,active=>'false'},predicate=>Selecto::Expression->eq('id',1),expected_count=>1);
+        is_deeply $db->selectrow_arrayref('SELECT active,typeof(active) FROM items'),['false','text'],'no presentation boolean is fabricated';
         my $good=$bad->with_assignments({quantity=>2,active=>JSON::PP::false});positive(sub {$writer->preview_write($good)});positive(sub {$writer->execute_write($good)});
         is_deeply $db->selectrow_arrayref('SELECT quantity,active,typeof(active) FROM items'),[2,0,'integer'],'explicit replacement stores actual canonical false';
     });

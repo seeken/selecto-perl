@@ -19,11 +19,20 @@ sub document {
         positive => {version => 1, test => {op => 'number.gt', bound => 0}}}, normalizers => {}, bindings => {}};
     for my $stage (qw(input candidate transaction)) {
         next unless $spec{$stage};
-        $rules->{normalizers}{$stage} = {version => 1, steps => [map { +{op => 'text.trim', profile => 'ascii_v1'} } 1 .. $spec{$stage}]};
-        $rules->{bindings}{$stage} = {subject => {scope => $stage, path => ['label']}, rule => {id => 'text', version => 1},
-            normalizer => {id => $stage, version => 1}, enforcement => 'advisory', condition => {op => 'presence.absent'}};
+        if ($stage eq 'input') {
+            my $step = {op => 'text.pattern', profile => 'ascii_v1', pattern => '[a-z]+', match => 'full', flags => []};
+            $rules->{definitions}{$stage} = {version => 1, test => {op => 'all', rules => [($step) x int($spec{$stage} / 15)]}};
+            $rules->{bindings}{$stage} = {subject => {scope => 'input', path => ['label']}, operations => ['insert'],
+                rule => {id => $stage, version => 1}, enforcement => 'advisory'};
+        } else {
+            $rules->{normalizers}{$stage} = {version => 1, steps => [map { +{op => 'text.trim', profile => 'ascii_v1'} } 1 .. $spec{$stage}]};
+            $rules->{bindings}{$stage} = {subject => {scope => $stage, path => ['label']}, rule => {id => 'text', version => 1},
+                normalizer => {id => $stage, version => 1}, enforcement => 'advisory', condition => {op => 'presence.absent'}};
+        }
     }
-    $rules->{bindings}{positive} = {subject => {scope => $spec{failure}, path => ['quantity']}, rule => {id => 'positive', version => 1}} if $spec{failure};
+    $rules->{bindings}{positive} = {subject => {scope => $spec{failure}, path => ['quantity']},
+        ($spec{failure} eq 'input' ? (operations => ['insert']) : ()),
+        rule => {id => 'positive', version => 1}} if $spec{failure};
     return {
         schema_version => 3,
         name => 'Shared_native_rule_work',

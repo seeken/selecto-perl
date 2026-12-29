@@ -352,7 +352,8 @@ sub _request_schema ($self) {
             },
             timezone => $field,
             as_of => Selecto::API::EngineHandler->_as_of_schema,
-            row_format => { enum => [qw(arrays objects)] }
+            row_format => { enum => [qw(arrays objects)] },
+            row_revision => { type => 'boolean' }
         }
     };
     return {
@@ -413,7 +414,7 @@ sub query ( $self, $engine, $body ) {
         $query,
         [
             qw(select projection view segments parameters filters ordering order_by
-              group_by limit offset timezone as_of row_format)
+              group_by limit offset timezone as_of row_format row_revision)
         ],
         'invalid_query'
     );
@@ -530,6 +531,17 @@ sub query ( $self, $engine, $body ) {
       unless defined($row_format)
       && !ref($row_format)
       && $row_format =~ /\A(?:arrays|objects)\z/;
+    my $want_row_revision = 0;
+    if ( exists $query->{row_revision} ) {
+        _reject('invalid_query') unless JSON::PP::is_bool( $query->{row_revision} );
+        $want_row_revision = $query->{row_revision} ? 1 : 0;
+        delete $query->{row_revision};
+    }
+    if ($want_row_revision) {
+        _reject('invalid_query') if @$groups;
+        _reject('operation_unsupported')
+          unless ( $engine->domain->_writes_view // {} )->{row_revision};
+    }
     my ( @columns, %ids );
 
     for my $selection (@$selections) {
@@ -670,6 +682,25 @@ sub query ( $self, $engine, $body ) {
                 $column->{encoding} = 'decimal-string';
             }
             for my $row (@rows) { $row->[$i] = _scalar( $row->[$i], $column ); }
+        }
+    }
+    if ($want_row_revision) {
+        _reject('invalid_query') if $ids{row_revision}++;
+        _reject('internal_failure')
+          if @rows && ( ref( $result->{row_revisions} ) ne 'ARRAY' || @{ $result->{row_revisions} } != @rows );
+        push @columns,
+          {
+            id       => 'row_revision',
+            field    => 'row_revision',
+            label    => 'row_revision',
+            type     => 'string',
+            encoding => 'string',
+            nullable => JSON::PP::false
+          };
+        for my $idx ( 0 .. $#rows ) {
+            my $rev = $result->{row_revisions}[$idx];
+            _reject('internal_failure') unless defined($rev) && !ref($rev);
+            push @{ $rows[$idx] }, "$rev";
         }
     }
     if ( $row_format eq 'objects' ) {

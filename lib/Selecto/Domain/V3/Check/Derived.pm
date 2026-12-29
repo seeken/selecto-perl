@@ -739,6 +739,79 @@ sub _fits {
     );
 }
 
+# _suited checks that comparators suit the type of their column.
+sub _suited {
+    my ( $self, $comparators, $kind, $path, $at ) = @_;
+    my $list = _list($comparators);
+    for my $i ( 0 .. $#$list ) {
+        my $word = $list->[$i];
+        next if $kind eq '' || $word eq 'is_null' || $word eq 'not_null';
+        my $cat = "$at/$i";
+        my ( $what, $fits ) = Selecto::Domain::V3::Values::suits( $word, $kind );
+        if ( !$fits && ( $kind eq 'unknown' || $what eq '' ) ) {
+            $self->_unordered( $kind, $path, $cat );
+        }
+        elsif ( !$fits ) {
+            $self->_add( 'value_type_mismatch', $cat, "$word takes $what, and $path is of type $kind" );
+        }
+    }
+}
+
+# _parameter_types checks that each parameter has the type of what it stands for.
+sub _parameter_types {
+    my ( $self, $id, $filter, $at, $parameters ) = @_;
+    my $entries = _arr($filter);
+    return unless $entries && @$entries >= 2;
+    my $word = _text( $entries->[0] );
+    if ( $word eq 'and' || $word eq 'or' ) {
+        for my $child ( @{ _arr( $entries->[1] ) // [] } ) {
+            $self->_parameter_types( $id, $child, $at, $parameters );
+        }
+        return;
+    }
+    if ( $word eq 'not' ) {
+        $self->_parameter_types( $id, $entries->[1], $at, $parameters );
+        return;
+    }
+    if ( $word eq 'exists' ) {
+        my $to = $self->_reach( $id, _text( $entries->[1] ) );
+        $self->_parameter_types( $to, $entries->[2], $at, $parameters ) if $to ne '' && @$entries == 3;
+        return;
+    }
+    my $column = $self->_resolve( $id, _text( $entries->[1] ) );
+    my $kind   = _text( ( $column // {} )->{type} );
+    my $whole  = 0;
+    my ( undef, $fits ) = Selecto::Domain::V3::Values::suits( $word, Selecto::Domain::V3::Values::kind_of($column) );
+    return unless $fits;
+    my $last = @$entries > 2 ? $entries->[2] : undef;
+    if ( $word eq 'in' || $word eq 'not_in' ) {
+        ( undef, $whole ) = _handed($last);
+    }
+    elsif ( $word eq 'array_contains' || $word eq 'array_contained' || $word eq 'array_overlap' ) {
+        $kind = _text( ( $column // {} )->{items} );
+        ( undef, $whole ) = _handed($last);
+    }
+    elsif ( $word eq 'on' || $word eq 'date_shortcut' ) {
+        $kind = 'string';
+    }
+    _walk_filter(
+        $filter,
+        sub { },
+        sub {
+            my ( $source, $name ) = @_;
+            my $given = _text( ( _obj( ( $parameters // {} )->{$name} ) // {} )->{type} );
+            return if $source ne 'param' || $given eq '' || ( $whole && $given eq 'array' );
+            if (   !Selecto::Domain::V3::Values::stands_for( $given, $kind )
+                && !Selecto::Domain::V3::Values::stands_for( $kind, $given ) )
+            {
+                $self->_add( 'value_type_mismatch', $at,
+                    "the parameter $name is of type $given, and stands for $kind" );
+            }
+        },
+        sub { }
+    );
+}
+
 # ---- Dependency cycles (leans.go) ----
 
 sub _leans_on_itself {

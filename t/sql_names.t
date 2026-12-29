@@ -211,7 +211,7 @@ subtest 'SQLite refuses a field whose column is missing' => sub {
     $db->do('CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER)');
     my $engine = Selecto::Engine->new(adapter => Selecto->adapter(sqlite => dbh => $db),
         domain => TestSelecto::writable_domain(name => 'items', table => 'items',
-            fields => {id => 'integer', amount => 'integer', ghost => 'string'}));
+            fields => {id => 'integer', amount => 'integer', ghost => 'string'}, returning => 'all'));
     my $code = sub { my $ok = eval { $_[0]->(); 1 }; $ok ? 'ok' : ref($@) ? $@->code : "$@" };
     my $insert = Selecto::Write::Command->new(operation => 'insert', relation => 'items',
         assignments => {id => 1, amount => 7}, metadata => {returning => ['ghost']});

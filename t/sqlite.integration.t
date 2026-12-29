@@ -20,6 +20,7 @@ $dbh->do(q{INSERT INTO selecto_perl_test_items VALUES (1, 'Renée 東京', 10.50
 my $domain = TestSelecto::writable_domain(
     name => 'Items', table => 'selecto_perl_test_items',
     fields => { id => 'integer', name => 'string', amount => 'decimal' },
+    returning => 'all',
 );
 my $adapter = Selecto->adapter(sqlite => (dbh => $dbh));
 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter);

@@ -41,11 +41,13 @@ sub writable_domain {
         }
         $cols{$n} = \%c;
     }
+    my @ret = exists $args{returning} ? ( returning => $args{returning} ) : ();
     my %writes = (
-        insert => {},
-        update => { ( $args{bulk} ? ( bulk => $true ) : () ) },
-        delete => { ( $args{bulk} ? ( bulk => $true ) : () ) },
+        insert => { @ret },
+        update => { @ret, ( $args{bulk} ? ( bulk => $true ) : () ) },
+        delete => { @ret, ( $args{bulk} ? ( bulk => $true ) : () ) },
         upsert => {
+            @ret,
             conflict_targets => $args{conflict_targets} // [ [$pk] ],
         },
     );

@@ -161,6 +161,20 @@ if ( ref( $fixture->{beside} ) eq 'HASH' ) {
     is( $nres->{errors}[0]{code}, 'invalid_domain', 'duplicate nested JSON key gives invalid_domain' );
 }
 
+# 7. Raw-JSON exact IEEE-754 double check
+{
+    for my $num ( '0.100000000000000005', '1e500', '1e-400', '9007199254740993' ) {
+        my $json = qq({"schema_version":3,"name":"orders","source":{"source_table":"orders","primary_key":"id","rows":"shared","columns":{"id":{"type":"bigint"},"rate":{"type":"float","default":$num}}}});
+        my $res  = Selecto::Domain::V3::Check->check($json);
+        ok( !$res->{valid}, "raw JSON non-double $num refused" );
+        is( $res->{errors}[0]{code}, 'invalid_domain', "raw JSON non-double $num gives invalid_domain" );
+        ok( !eval { Selecto::Domain->parse($json); 1 }, "Domain->parse refuses raw JSON non-double $num" );
+    }
+    my $ann_json = '{"schema_version":3,"name":"orders","annotations":{"raw":0.100000000000000005,"seed":12345678901234567891},"source":{"source_table":"orders","primary_key":"id","rows":"shared","columns":{"id":{"type":"bigint"},"rate":{"type":"float","default":0.1}}}}';
+    my $ares = Selecto::Domain::V3::Check->check($ann_json);
+    ok( $ares->{valid}, 'non-doubles inside annotations and exact double 0.1 accepted' );
+}
+
 # 6. Fingerprint excludes annotations
 {
     my $d1 = Selecto::Domain::V3::Decode->copy($base);

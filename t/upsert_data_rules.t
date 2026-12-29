@@ -272,11 +272,11 @@ for my $name (TestDatabases::names()) {
             return @ways;
         };
 
-        for my $operations (['insert'], ['update'], [qw(insert update)], ['upsert'], undef) {
-            my $names = $operations ? join('+', @$operations) : 'no operation';
-            my $rules = contract(name => binding('input', $operations, normalizer => {id => 'trim', version => 1}));
+        for my $operations (['insert'], ['update'], [qw(insert update)], ['upsert']) {
+            my $names = join('+', @$operations);
+            my $rules = contract(name => binding('input', $operations));
             $refused->("input rule for $names: $_->[0]", 'data_rule_failed', $_->[4]) for $ways->($rules, '  ');
-            $stored->("input rule for $names: $_->[0]", @$_[1, 2], 'ok', $_->[4]) for grep { $_->[1] } $ways->($rules, ' ok ');
+            $stored->("input rule for $names: $_->[0]", @$_[1, 2], 'ok', $_->[4]) for grep { $_->[1] } $ways->($rules, 'ok');
             my $guarded = contract(name => binding('input', $operations, rule => 'short',
                 condition => {op => 'path.test', path => ['name'], test => {op => 'text.prefix', text => 'long'}}));
             $refused->("conditional input rule for $names: $_->[0]", 'data_rule_failed', $_->[4]) for $ways->($guarded, 'long name');
@@ -294,7 +294,7 @@ for my $name (TestDatabases::names()) {
                 }
             }
         }
-        for my $stage (qw(input candidate transaction evidence)) {
+        for my $stage (qw(candidate transaction evidence)) {
             my $rules = contract(name => binding($stage, ['delete']));
             $stored->("$stage rule for delete: $_->[0]", @$_[1, 2], '', $_->[4]) for grep { $_->[1] } $ways->($rules, '');
         }
@@ -311,8 +311,8 @@ for my $name (TestDatabases::names()) {
         }
 
         # A parent's rule about its collection.
-        for my $operations (['insert'], ['update'], ['upsert'], undef) {
-            my $names = $operations ? "@$operations" : 'no operation';
+        for my $operations (['insert'], ['update'], ['upsert']) {
+            my $names = "@$operations";
             for my $stage (qw(candidate transaction evidence)) {
                 my $e = $engine->(document('list', child => entry_table(),
                     rules => contract(entries => binding($stage, $operations, path => 'entries', rule => 'some'))));
@@ -380,80 +380,11 @@ for my $name (TestDatabases::names()) {
         # The rest is about upserts for a tenant that are stored.
         if ($cannot{$name}) { $dbh->disconnect; return }
 
-        # A normalizer of the input runs before anything is looked up or written.
+        # Domain v3 refuses a normalizer on an input-stage binding (candidate is the place for it).
         $reset->();
-        $keyed->('name', 'input', ['insert'])->execute_write(Selecto::Write::Command->new(operation => 'upsert',
-            relation => $table{order}, assignments => {id => 6, org_id => 7, name => ' old ', note => 'n'},
-            metadata => {conflict_target => [qw(org_id name)], upsert_update_fields => ['note']}));
-        is_deeply($dbh->selectall_arrayref("SELECT id, org_id, name, note FROM $table{order} ORDER BY org_id"),
-            [[1, 7, 'old', 'n'], [1, 8, 'other', undef]], 'the stored row of the normalized key is updated');
-        $reset->();
-        my $entry = entry_table(
-            rules       => contract(tidy => binding('input', ['update'], normalizer => {id => 'trim', version => 1})),
-            unique_keys => { by_name => ['name'] },
-        );
-        my $list = document('list', child => $entry);
-        $list->{source}{associations}{entries}{max_items} = 1;
-        my $bounded = sub {
-            $engine->($list)->execute_graph($graph->(command('update', 'list', {name => 'root'},
-                predicate => Selecto::Expression->eq('id', 1), expected_count => 1),
-                Selecto::Write::Command->new(operation => 'upsert', relation => $table{entry}, assignments => {id => 1, name => $_[0]},
-                    metadata => {conflict_target => ['name'], upsert_update_fields => ['note']})));
-        };
-        ok(eval { $bounded->(' old '); 1 }, 'a bounded collection finds the stored child by its normalized key')
-            or diag(blessed($@) ? $@->code . ': ' . $@->message : $@);
-        is_deeply($dbh->selectall_arrayref("SELECT id, name, list_id FROM $table{entry}"), [[1, 'old', 1]], 'and updates it');
-
-        # The keys ' a' and 'a' are both stored. The normalizer of the input turns the
-        # first into the second, and that row must be the one checked and written.
-        my $twins = sub {
-            $dbh->do("DELETE FROM $table{$_}") for sort keys %table;
-            $dbh->do("INSERT INTO $table{list} VALUES (1, 'old')");
-            $dbh->do("INSERT INTO $table{entry} VALUES (1, ' a', 1, 'x'), (2, 'a', 1, 'y')");
-            $dbh->do("INSERT INTO $table{order} VALUES (1, 7, ' a', 'x'), (2, 7, 'a', 'y')");
-        };
-        my $tidy = sub { (tidy => binding('input', $_[0], normalizer => {id => 'trim', version => 1})) };
-        for my $operations (['insert'], ['update'], ['upsert'], undef) {
-            my $names = $operations ? "@$operations" : 'no operation';
-            for my $bound ('a rule', 'max_items', 'unique_by') {
-                my $child = entry_table(
-                    rules       => contract($tidy->($operations)),
-                    unique_keys => { by_name => ['name'] },
-                );
-                my $rules = contract(notes => binding('candidate', ['update'], path => 'entries', rule => 'distinct'));
-                $rules->{definitions}{distinct} = {version => 1, test => {op => 'collection.unique_by', paths => [['note']]}};
-                my $list = document('list', child => $child, ($bound eq 'a rule' ? (rules => $rules) : ()));
-                $list->{source}{associations}{entries}{max_items} = 2 if $bound eq 'max_items';
-                $list->{source}{associations}{entries}{unique_by} = [['note']] if $bound eq 'unique_by';
-                my $write = sub {
-                    my (%values) = @_;
-                    $twins->();
-                    my $ok = eval { $engine->($list)->execute_graph($graph->(command('update', 'list', {name => 'root'},
-                        predicate => Selecto::Expression->eq('id', 1), expected_count => 1),
-                        Selecto::Write::Command->new(operation => 'upsert', relation => $table{entry}, assignments => \%values,
-                            metadata => {conflict_target => ['name'], upsert_update_fields => ['note']}))); 1 };
-                    return [$ok ? 'stored' : blessed($@) && $@->can('code') ? $@->code : "$@",
-                        map { join('|', @$_) } @{$dbh->selectall_arrayref("SELECT id, name, note FROM $table{entry} ORDER BY id")}];
-                };
-                my $label = "child upsert, input rule for $names, $bound";
-                is_deeply($write->(id => 2, name => ' a', note => 'z'), ['stored', '1| a|x', '2|a|z'], "$label: the row of the normalized key is written");
-                my $same = $write->(id => 2, name => ' a', note => 'x');
-                if ($bound eq 'max_items') { is_deeply($same, ['stored', '1| a|x', '2|a|x'], "$label: a third row is not counted") }
-                else {
-                    isnt($same->[0], 'stored', "$label: and that row is the one checked");
-                    is_deeply([@$same[1, 2]], ['1| a|x', '2|a|y'], "$label: nothing is stored");
-                }
-                my $new = $write->(id => 9, name => ' b', note => 'z');
-                if ($bound eq 'max_items') { isnt($new->[0], 'stored', "$label: a new row counts") }
-                else { is_deeply($new, ['stored', '1| a|x', '2|a|y', '9|b|z'], "$label: a new row has the normalized key") }
-            }
-            $twins->();
-            $keyed->('name', 'input', $operations)->execute_write(Selecto::Write::Command->new(operation => 'upsert',
-                relation => $table{order}, assignments => {id => 9, org_id => 7, name => ' a', note => 'z'},
-                metadata => {conflict_target => [qw(org_id name)], upsert_update_fields => ['note']}));
-            is_deeply([map { join('|', @$_) } @{$dbh->selectall_arrayref("SELECT id, name, note FROM $table{order} ORDER BY id")}],
-                ['1| a|x', '2|a|z'], "single upsert, input rule for $names: the row of the normalized key is written");
-        }
+        $refused->('Domain v3 refuses input-stage normalizer', 'invalid_domain', sub {
+            $keyed->('name', 'input', ['insert']);
+        });
 
         # Rows are checked against what is stored before the graph. An upsert that
         # would meet the row of another node, once that is written, is refused.
@@ -466,7 +397,7 @@ for my $name (TestDatabases::names()) {
                     by_list_name => [qw(list_id name)],
                 },
             );
-            my $rules = contract(notes => binding('candidate', undef, path => 'entries', rule => 'some'));
+            my $rules = contract(notes => binding('candidate', [qw(insert update)], path => 'entries', rule => 'some'));
             my $list = document('list', child => $child, ($bound eq 'a rule' ? (rules => $rules) : ()));
             $list->{source}{associations}{entries}{max_items} = 9 if $bound eq 'max_items';
             my $n = 0;

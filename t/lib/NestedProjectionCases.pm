@@ -51,7 +51,8 @@ sub _relation {
 sub _rule {
     my (%o) = @_;
     my $binding = { subject => { scope => 'candidate', path => $o{path} }, rule => { id => 'r', version => 1 } };
-    $binding->{operations} = $o{ops} if $o{ops};
+    my $ops = $o{ops} // ( ( $o{path}[0] // '' ) eq 'kids' ? [qw(insert update)] : undef );
+    $binding->{operations} = $ops if $ops;
     return { schema => 'selecto.data_rules.v1', normalizers => {},
         definitions => { r => { version => 1, test => $o{test} } }, bindings => { r => $binding } };
 }
@@ -86,9 +87,9 @@ sub _doc {
         source         => $source,
         ( keys %schemas ? ( schemas => \%schemas ) : () ),
         writes => {
-            insert => {},
-            update => {},
-            delete => {},
+            insert => { returning => ['id'] },
+            update => { returning => ['id'] },
+            delete => { returning => ['id'] },
         },
     };
 }

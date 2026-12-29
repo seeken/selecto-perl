@@ -9,14 +9,23 @@ use Selecto::Error           ();
 use Selecto::Expression      ();
 use Selecto::OperationBudget ();
 
+sub _caller_has_capability {
+    my ( $domain, $field, $caps_set ) = @_;
+    return 1 unless defined($field) && !ref($field);
+    my $meta = eval { $domain->_field_metadata_view($field) };
+    return 1 unless ref($meta) eq 'HASH' && defined( $meta->{capability} );
+    return $caps_set->{ $meta->{capability} } ? 1 : 0;
+}
+
 # Required clauses are installed at compilation, so replacing optional query
 # intent after applying a named view cannot remove the authored obligations.
 sub apply {
-    my ( $class, $domain, $query, $limits ) = @_;
+    my ( $class, $domain, $query, $limits, %options ) = @_;
     my $contract = $domain->_contract_view // {};
     return $query
       unless grep { exists $contract->{$_} }
       qw(default_selected required_selected required_order_by required_group_by);
+    my %caps_set = map { $_ => 1 } @{ $options{capabilities} // [] };
     Selecto::OperationBudget->new(
         limits => $limits,
         code   => 'invalid_domain'
@@ -28,16 +37,26 @@ sub apply {
         label => 'required query policy'
     );
     if ( my $retarget = $query->retarget_spec ) {
-        my $has_other =
-          ( ref( $contract->{required_selected} ) eq 'ARRAY' && @{ $contract->{required_selected} } )
-          || ( ref( $contract->{required_group_by} ) eq 'ARRAY' && @{ $contract->{required_group_by} } );
-        Selecto::Error->throw( 'unsupported_feature',
-            'retargeted required query clauses require a separate policy profile' )
-          if $has_other;
         my $tpath = ref($retarget) eq 'HASH' ? ( $retarget->{path} // '' ) : "$retarget";
-        my @r_orders;
+        my ( @r_selected, @r_groups, @r_orders );
         if ( length $tpath ) {
             my $prefix = "$tpath.";
+            for my $raw ( @{ _list( $contract, 'required_selected' ) } ) {
+                next unless defined($raw) && !ref($raw) && index( $raw, $prefix ) == 0;
+                my $rel = substr( $raw, length($prefix) );
+                next unless _caller_has_capability( $domain, $rel, \%caps_set );
+                push @r_selected, Selecto::Expression->field($rel);
+            }
+            for my $raw ( @{ _list( $contract, 'required_group_by' ) } ) {
+                next unless defined($raw) && !ref($raw) && index( $raw, $prefix ) == 0;
+                my $rel = substr( $raw, length($prefix) );
+                Selecto::Error->throw(
+                    'operation_forbidden',
+                    "required_group_by field $rel requires capability",
+                    { field => $rel }
+                ) unless _caller_has_capability( $domain, $rel, \%caps_set );
+                push @r_groups, Selecto::Expression->field($rel);
+            }
             for my $raw ( @{ _list( $contract, 'required_order_by' ) } ) {
                 next unless ref($raw) eq 'ARRAY' && @$raw == 2 && !ref( $raw->[0] ) && defined( $raw->[1] ) && !ref( $raw->[1] );
                 next unless index( $raw->[0], $prefix ) == 0;
@@ -47,17 +66,34 @@ sub apply {
                 push @r_orders, [ $expr, $raw->[1] ];
             }
         }
-        return $query unless @r_orders;
+        return $query unless @r_selected || @r_groups || @r_orders;
         my %seen;
-        my @merged = grep { !$seen{ _key( $_->[0] ) }++ } ( @r_orders, @{ $query->orders } );
-        return $query->_copy( orders => \@merged );
+        my @groups = grep { !$seen{ _key($_) }++ } ( @r_groups, @{ $query->groups } );
+        my @selected = @{ $query->selections };
+        if ( @groups || grep { _aggregates($_) } @selected ) {
+            my %grouped = map { ( _field_path($_) // '' ) => 1 } @groups;
+            delete $grouped{''};
+            @r_selected = grep { $grouped{ _field_path($_) } } @r_selected;
+            @r_orders   = grep { $grouped{ _field_path( $_->[0] ) } } @r_orders;
+        }
+        %seen = ();
+        @selected = grep { !$seen{ _key($_) }++ } ( @r_selected, @selected );
+        %seen = ();
+        my @merged_orders = grep { !$seen{ _key( $_->[0] ) }++ } ( @r_orders, @{ $query->orders } );
+        return $query->_copy(
+            selections => \@selected,
+            groups     => \@groups,
+            orders     => \@merged_orders,
+        );
     }
     my @selected = @{ $query->selections };
     if ( !@selected && exists $contract->{default_selected} ) {
         @selected = map { _field( $domain, $_ ) }
+          grep { _caller_has_capability( $domain, $_, \%caps_set ) }
           @{ _list( $contract, 'default_selected' ) };
     }
     my @required = map { _field( $domain, $_ ) }
+      grep { _caller_has_capability( $domain, $_, \%caps_set ) }
       @{ _list( $contract, 'required_selected' ) };
     my @orders;
     for my $raw ( @{ _list( $contract, 'required_order_by' ) } ) {
@@ -72,8 +108,15 @@ sub apply {
         $expr->{_domain_authored} = 1 if blessed($expr);
         push @orders, [ $expr, $raw->[1] ];
     }
-    my @groups = map { _field( $domain, $_ ) }
-      @{ _list( $contract, 'required_group_by' ) };
+    my @groups;
+    for my $raw ( @{ _list( $contract, 'required_group_by' ) } ) {
+        Selecto::Error->throw(
+            'operation_forbidden',
+            "required_group_by field $raw requires capability",
+            { field => $raw }
+        ) unless _caller_has_capability( $domain, $raw, \%caps_set );
+        push @groups, _field( $domain, $raw );
+    }
     my %seen;
     @groups = grep { !$seen{ _key($_) }++ } ( @groups, @{ $query->groups } );
 

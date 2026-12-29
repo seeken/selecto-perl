@@ -88,7 +88,7 @@ subtest 'partial stored scalar candidates and normalizer write policy are protec
     my($db,$a)=@_;my$d=dclone($f->{flat_domain});$_->{operations}=['insert','update']for values%{$d->{source}{rules}{bindings}};
     $d->{writes}{update}={};$d->{source}{columns}{$_}{write}=['insert','update']for qw(quantity reference);
     $db->do("INSERT INTO line_items VALUES(1,2,' ab12 ')");my$e=engine($d,$a);
-    $e->execute_write(Selecto::Write::Command->new(operation=>'update',relation=>'line_items',assignments=>{quantity=>3},predicate=>Selecto::Expression->eq('id',1)));
+    $e->execute_write(Selecto::Write::Command->new(operation=>'update',relation=>'line_items',assignments=>{quantity=>3,reference=>' ab12 '},predicate=>Selecto::Expression->eq('id',1)));
     is $db->selectrow_array('SELECT reference FROM line_items'),'AB12','stored candidate normalizer persists its admitted change';
     my$before=$a->{dispatches};$a->{incomplete}=1;eval {$e->execute_write(Selecto::Write::Command->new(operation=>'update',relation=>'line_items',assignments=>{quantity=>4},predicate=>Selecto::Expression->eq('id',1)))};
     is $@->code,'required_data_rule_pending','partial snapshot cannot admit stored candidate';is $a->{dispatches},$before,'partial candidate caused no write';
@@ -134,11 +134,19 @@ subtest 'action targets must be owned with a supported relationship strategy' =>
     ok $@,'non-owned collection_patches target refuses at Domain v3 parse';
     is $a->{dispatches}//0,0,'ownership refusals cause no mutation';
 })};
-subtest 'flat parent updates load complete governed collections for required rules' => sub {memory(sub {
+subtest 'parent updates skip untouched collection rules and enforce them when children change' => sub {memory(sub {
     my($db,$a)=@_;seed($db);my$e=engine($f->{nested_domain},$a);
     my$command=Selecto::Write::Command->new(operation=>'update',relation=>'rule_write_orders',assignments=>{reference=>'flat-parent'},predicate=>Selecto::Expression->eq('id',42));
     $e->execute_write($command);is $db->selectrow_array('SELECT reference FROM rule_write_orders'),'flat-parent','actual complete stored collection admits flat parent write';
-    $db->do('DELETE FROM rule_write_items WHERE id=13');my$before=$a->{dispatches};eval {$e->execute_write($command)};is $@->code,'data_rule_failed','flat parent write also enforces complete collection count';is $a->{dispatches},$before,'invalid flat parent does not dispatch';
+    $db->do('DELETE FROM rule_write_items WHERE id=13');
+    $e->execute_write($command->with_assignments({reference=>'flat-untouched'}));
+    is $db->selectrow_array('SELECT reference FROM rule_write_orders'),'flat-untouched','unrelated parent update does not re-check untouched child collection';
+    my $before=$a->{dispatches};
+    my $graph=Selecto::Write::Graph->new(nodes=>[
+        {id=>'root',command=>$command->with_assignments({reference=>'with-child'})},
+        {id=>'child',command=>Selecto::Write::Command->new(operation=>'update',relation=>'rule_write_items',assignments=>{quantity=>5},predicate=>Selecto::Expression->eq('id',11)),
+            bindings=>[{from=>'root',key=>'id',field=>'order_id'}]}]);
+    eval {$e->execute_graph($graph)};is $@->code,'data_rule_failed','graph parent update modifying child enforces complete collection count';is $a->{dispatches},$before,'invalid graph parent does not dispatch';
 })};
 subtest 'required SQLite rule candidates refuse transforming storage and use actual numeric affinity' => sub {memory(sub {
     my($db,$a)=@_;my$d=dclone($f->{flat_domain});my$command=Selecto::Write::Command->new(operation=>'insert',relation=>'line_items',assignments=>$f->{flat_valid});

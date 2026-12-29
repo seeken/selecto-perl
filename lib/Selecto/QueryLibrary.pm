@@ -578,17 +578,6 @@ sub _resolve_projection {
     my $spec = _definition( $library->{projections}, 'projections', $key );
     my ( %seen, %root_seen, @fields, @root_fields, @associations, @ids );
 
-    for my $child ( @{ $spec->{projections} // [] } ) {
-        my $part =
-          _resolve_projection( $library, $child, [ @$stack, $key ], $context );
-        _work( $context,
-            scalar( @{ $part->{fields} } ) +
-              scalar( @{ $part->{root_fields} } ) );
-        push @fields,      grep { !$seen{$_}++ } @{ $part->{fields} };
-        push @root_fields, grep { !$root_seen{$_}++ } @{ $part->{root_fields} };
-        _merge_associations( \@associations, $part->{associations}, $context );
-        _append_unique( \@ids, $_, $context ) for @{ $part->{ids} };
-    }
     _work( $context, 2 * scalar( @{ $spec->{fields} // [] } ) );
     push @fields, grep { !$seen{$_}++ } map { "$_" } @{ $spec->{fields} // [] };
     push @root_fields,
@@ -600,6 +589,17 @@ sub _resolve_projection {
     }
     _merge_associations( \@associations, $spec->{associations} // [],
         $context );
+    for my $child ( @{ $spec->{projections} // [] } ) {
+        my $part =
+          _resolve_projection( $library, $child, [ @$stack, $key ], $context );
+        _work( $context,
+            scalar( @{ $part->{fields} } ) +
+              scalar( @{ $part->{root_fields} } ) );
+        push @fields,      grep { !$seen{$_}++ } @{ $part->{fields} };
+        push @root_fields, grep { !$root_seen{$_}++ } @{ $part->{root_fields} };
+        _merge_associations( \@associations, $part->{associations}, $context );
+        _append_unique( \@ids, $_, $context ) for @{ $part->{ids} };
+    }
     _append_unique( \@ids, $key, $context );
     return $context->{projections}{$key} = {
         fields       => \@fields,

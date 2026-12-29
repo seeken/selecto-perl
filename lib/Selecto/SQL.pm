@@ -493,8 +493,11 @@ sub _compile_query {
     my ( $self, $domain, $query ) = @_;
     require Selecto::QueryPolicy;
     $query = $self->_expand_query( $domain, $query );
-    $query = Selecto::QueryPolicy->apply( $domain, $query,
-        $self->{_selecto_compile_limits} );
+    $query = Selecto::QueryPolicy->apply(
+        $domain, $query,
+        $self->{_selecto_compile_limits},
+        capabilities => $self->{_selecto_caller_capabilities},
+    );
     my $bytes = _engine_admitted( $self, $query )
       ? 0
       : Selecto::OperationBudget->new(
@@ -900,7 +903,7 @@ sub _compile_single {
     my $sources = $self->_query_sources( $domain, $query );
     local $self->{_query_sources} = $sources;
     require Selecto::Domain::V3::QueryGuard;
-    Selecto::Domain::V3::QueryGuard->enforce( $domain, $query, $sources );
+    Selecto::Domain::V3::QueryGuard->enforce( $domain, $query, $sources, $self->{_selecto_caller_capabilities} );
     my ( $with_sql, $cte_params ) =
       $self->_compile_cte_prefix( $query, $domain );
     my @params = @$cte_params;
@@ -4975,12 +4978,22 @@ sub execute_graph_unsafe {
         while ( $idx <= $#nodes ) {
             my $node = $nodes[$idx];
             if ( exists $results{ $node->{id} } ) { $idx++; next }
-            if ( $pg_merge_major >= 17 && $idx > 0 && !$node->{reference_only} ) {
+            my $node_ng = ref( $node->{command}->metadata->{nested_graph} ) eq 'HASH'
+              ? $node->{command}->metadata->{nested_graph}
+              : undef;
+            if (   $pg_merge_major >= 17
+                && $idx > 0
+                && !$node->{reference_only}
+                && !( $node_ng && ( $node_ng->{sync_keep_only} || $node_ng->{sync_auto_insert} ) ) )
+            {
                 my $rel = $node->{command}->relation;
                 my $end = $idx;
                 while ( $end + 1 <= $#nodes
                     && !$nodes[ $end + 1 ]{reference_only}
-                    && $nodes[ $end + 1 ]{command}->relation eq $rel )
+                    && $nodes[ $end + 1 ]{command}->relation eq $rel
+                    && !( ref( $nodes[ $end + 1 ]{command}->metadata->{nested_graph} ) eq 'HASH'
+                        && ( $nodes[ $end + 1 ]{command}->metadata->{nested_graph}{sync_keep_only}
+                            || $nodes[ $end + 1 ]{command}->metadata->{nested_graph}{sync_auto_insert} ) ) )
                 {
                     # Only group nodes whose bindings are already satisfied by %results.
                     my $ready = 1;
@@ -5086,6 +5099,79 @@ sub execute_graph_unsafe {
                 $idx++;
                 next;
             }
+            my $ng = ref( $command->metadata->{nested_graph} ) eq 'HASH'
+              ? $command->metadata->{nested_graph}
+              : undef;
+            my $exec_sync_insert = sub {
+                my $spec = $ng->{sync_auto_insert};
+                my %ins_assign = %{ $spec->{assignments} // {} };
+                for my $binding ( @{ $node->{bindings} // [] } ) {
+                    $ins_assign{ $binding->{field} } =
+                      $results{ $binding->{from} }->values->{ $binding->{key} };
+                }
+                my $ins_meta = {
+                    %{ $command->metadata },
+                    expected_cardinality => [ 'exactly', 1 ],
+                    ( defined( $spec->{foreign_key_guards} ) ? ( foreign_key_guards => $spec->{foreign_key_guards} ) : () ),
+                };
+                my $ins_cmd = Selecto::Write::Command->new(
+                    operation   => 'insert',
+                    relation    => $command->relation,
+                    assignments => \%ins_assign,
+                    metadata    => $ins_meta,
+                );
+                my $ins_compiled = $self->_compile_write($ins_cmd);
+                return $self->_execute_compiled_write_in_transaction( $ins_cmd, $ins_compiled );
+            };
+            if ( $ng && $ng->{sync_keep_only} ) {
+                $before->($node);
+                my $domain = $graph->{_reference_domains}{ $node->{id} };
+                my @fields = @{ $command->metadata->{returning} // $ng->{identity_fields} // [] };
+                @fields = @{ $domain->primary_keys } if !@fields && $domain;
+                my $predicate = Selecto::QueryEnforcement::combine(
+                    $command->predicate,
+                    $command->scope_predicate,
+                    $command->query_enforcement
+                    ? $command->query_enforcement->predicate
+                    : undef
+                );
+                my $query = Selecto::Query->new->select(@fields)->limit(2);
+                $query = $query->where($predicate) if defined $predicate;
+                local $self->{_selecto_trusted_predicates} = [ _host_scope($command) ];
+                my $rows = do {
+                    local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                    $self->execute_query(
+                        $self->_compile_read_anchor(
+                            $query, sub { $self->compile( $domain, $_[0] ) }
+                        )
+                    )->{rows};
+                };
+                my $result;
+                if ( @$rows == 1 ) {
+                    $result = Selecto::Write::Result->new(
+                        operation     => 'update',
+                        affected_rows => 0,
+                        values        => {
+                            map { ( $fields[$_] => $rows->[0][$_] ) } 0 .. $#fields
+                        }
+                    );
+                }
+                elsif ( @$rows == 0 && $ng->{sync_auto_insert} ) {
+                    my $ok = eval { $result = $exec_sync_insert->(); 1 };
+                    die _graph_node_error( $self, $@, $node->{id} ) unless $ok;
+                }
+                else {
+                    Selecto::Error->throw(
+                        'cardinality_mismatch',
+                        'write affected an unexpected number of rows',
+                        { expected => [ 'exactly', 1 ], actual => scalar(@$rows) }
+                    );
+                }
+                $results{ $node->{id} } = $result;
+                $after->($node);
+                $idx++;
+                next;
+            }
             $before->($node);
             local $self->{_selecto_graph_upsert_owners} = {relation => $command->relation, fields => $upsert_owners};
             my $compiled = $self->_compile_write($command);
@@ -5099,6 +5185,17 @@ sub execute_graph_unsafe {
                     $compiled, );
                 1;
             };
+            if (   !$ok
+                && $ng
+                && $ng->{sync_auto_insert}
+                && $command->operation eq 'update'
+                && blessed($@)
+                && $@->isa('Selecto::Error')
+                && $@->code eq 'cardinality_mismatch'
+                && ( ( $@->details // {} )->{actual} // 0 ) == 0 )
+            {
+                $ok = eval { $result = $exec_sync_insert->(); 1 };
+            }
             die _graph_node_error( $self, $@, $node->{id} ) unless $ok;
             $results{ $node->{id} } = $result;
             $after->($node);

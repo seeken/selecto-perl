@@ -93,6 +93,7 @@ sub evaluate_host_candidate {
                     );
                     my ( $normalized, $outcomes, $obligations ) =
                       $class->_stored_values( $engine, $command, $values,
+                        written_relations => [ grep { ref( $values->{$_} ) eq 'ARRAY' } keys %$values ],
                         authoritative_transaction => $options{in_transaction} ? 1 : 0 );
                     _refuse_unwritten_change( $engine, $command, $values, $normalized )
                       if $command->operation eq 'upsert';
@@ -428,21 +429,81 @@ sub _at {
     return !( blessed($subject) && !JSON::PP::is_bool($subject) );
 }
 
+sub _test_is_presence_absent {
+    my ($test) = @_;
+    return 0 unless ref($test) eq 'HASH';
+    return ( $test->{op} // '' ) eq 'presence.absent' ? 1 : 0;
+}
+
+sub _consumed_only_for_absent {
+    my ( $rules, $stage, $operation, $action, $written, $col ) = @_;
+    my $req = {
+        stage     => $stage,
+        operation => $operation,
+        action    => $action,
+        ( ref($written) eq 'HASH' ? ( written_fields => $written ) : () ),
+    };
+    my $matched = 0;
+    for my $binding ( values %{ $rules->{bindings} // {} } ) {
+        next unless Selecto::DataRules::_applies( $binding, $req, $rules );
+        my $root = $binding->{subject}{path};
+        my $uses = ( ref($root) eq 'ARRAY' && @$root == 1 && $root->[0] eq $col ) ? 1 : 0;
+        my $def  = $rules->{definitions}{ $binding->{rule}{id} } // {};
+        for my $prepared ( $def->{prepared}, $binding->{prepared_condition} // () ) {
+            next unless defined $prepared;
+            for my $dep ( @{ Selecto::RuleTest->dependencies($prepared) } ) {
+                if ( ref( $dep->[0] ) eq 'HASH' && $dep->[0]{root} && ( $dep->[1] // '' ) eq $col ) {
+                    $uses = 1;
+                }
+            }
+        }
+        next unless $uses;
+        $matched = 1;
+        return 0 unless _test_is_presence_absent( $def->{test} ) && !defined( $binding->{prepared_condition} );
+    }
+    return $matched;
+}
+
 sub evaluate {
     my ( $class, $rules, $stage, $operation, $subject, %options ) = @_;
+    my $written = $options{written_fields};
     my $paths =
-      $rules->applicable_paths( $stage, $operation, $options{action} );
-    return $subject unless @$paths;
+      $rules->applicable_paths( $stage, $operation, $options{action}, $written );
+    return ( $options{return_result}
+        ? { disposition => 'passed', values => $subject, outcomes => [], obligations => [] }
+        : $subject )
+      unless @$paths;
     my $consumed =
-      $rules->consumed_paths( $stage, $operation, $options{action} );
+      $rules->consumed_paths( $stage, $operation, $options{action}, $written );
     my $unknown;
     if ( $stage eq 'input' || $stage eq 'action_input' ) {
         $unknown = grep { _unknown_input( $subject, $_ ) } @$consumed;
         $subject = _clean_input($subject);
     }
     else {
-        $unknown =
-          grep { !_known_path( $options{domain}, $subject, $_ ) } @$consumed;
+        my $opaque = ref( $options{opaque_fields} ) eq 'HASH' ? $options{opaque_fields} : {};
+        my %pk;
+        if ( $options{domain} ) {
+            my $pk = $options{domain}->primary_key;
+            %pk = map { $_ => 1 } ( ref($pk) eq 'ARRAY' ? @$pk : defined($pk) ? ($pk) : () );
+        }
+        $unknown = grep {
+            !(
+                _known_path( $options{domain}, $subject, $_ )
+                || (
+                    $operation eq 'insert'
+                    && ref($_) eq 'ARRAY'
+                    && @$_ == 1
+                    && !ref( $_->[0] )
+                    && $options{domain}
+                    && exists( $options{domain}->fields->{ $_->[0] } )
+                    && !$pk{ $_->[0] }
+                    && !exists( $subject->{ $_->[0] } )
+                    && !$opaque->{ $_->[0] }
+                    && _consumed_only_for_absent( $rules, $stage, $operation, $options{action}, $written, $_->[0] )
+                )
+            )
+        } @$consumed;
     }
     my $method   = $options{test_only} ? '_recheck' : 'evaluate';
     my $auth_tx  = exists( $options{authoritative_transaction} )
@@ -453,6 +514,7 @@ sub evaluate {
             stage     => $stage,
             operation => $operation,
             subject   => $subject,
+            ( ref($written) eq 'HASH' ? ( written_fields => $written ) : () ),
             (
                 $stage eq 'transaction' && $auth_tx
                 ? ( authoritative_stage => 'transaction' )
@@ -751,24 +813,46 @@ sub _stored_values {
     };
     $values = $project->($values);
     return ( $values, [], [] ) unless $rules;
+    my %opaque;
+    for my $field ( keys %{ $command->assignments } ) {
+        my $val = $command->assignments->{$field};
+        $opaque{$field} = 1
+          if blessed($val) && $val->isa('Selecto::Write::Expression') && $val->kind ne 'literal';
+    }
+    my $written;
+    if (   $command->operation eq 'update'
+        && !$options{reference_only}
+        && $engine->domain->can('as_document')
+        && ref( $engine->domain->as_document ) eq 'HASH' )
+    {
+        my %w = map { $_ => 1 } keys %{ $command->assignments };
+        if ( ref( $options{written_relations} ) eq 'ARRAY' ) {
+            $w{$_} = 1 for @{ $options{written_relations} };
+        }
+        $written = \%w;
+    }
     my ( @outcomes, @obligations );
     for my $stage (qw(candidate transaction evidence)) {
-        next unless @{ $rules->applicable_paths( $stage, $command->operation ) };
+        next unless @{ $rules->applicable_paths( $stage, $command->operation, undef, $written ) };
         my $result = $class->evaluate(
             $rules, $stage, $command->operation, $values,
             domain => $engine->domain, projected => 1, return_result => 1,
             authoritative_transaction => $options{authoritative_transaction},
+            opaque_fields             => \%opaque,
+            ( $written ? ( written_fields => $written ) : () ),
         );
         $values = $result->{values};
         push @outcomes, @{ $result->{outcomes} };
         push @obligations, @{ $result->{obligations} };
     }
     $values = $project->($values);
-    if ( @{ $rules->applicable_paths( 'candidate', $command->operation ) } ) {
+    if ( @{ $rules->applicable_paths( 'candidate', $command->operation, undef, $written ) } ) {
         my $result = $class->evaluate(
             $rules, 'candidate', $command->operation, $values,
             domain => $engine->domain, projected => 1, test_only => 1,
             return_result => 1,
+            opaque_fields => \%opaque,
+            ( $written ? ( written_fields => $written ) : () ),
         );
         $values = $result->{values};
         my %final = map { $_->{binding_id} => $_ } @{ $result->{outcomes} };
@@ -805,7 +889,9 @@ sub _normalize {
     ($values) = $class->_stored_values( $engine, $command, $values,
         native_projection => 1, authoritative_transaction => 1,
         read => $read, types => $options{types},
-        insert_only => $options{insert_only} );
+        insert_only => $options{insert_only},
+        reference_only => $options{reference_only},
+        ( ref( $options{written_relations} ) eq 'ARRAY' ? ( written_relations => $options{written_relations} ) : () ) );
 
     # A read anchor writes nothing: its rules are checked on its stored row,
     # and its command stays the one empty update it was.
@@ -1362,11 +1448,23 @@ sub _admit_graph {
             Selecto::Write::Policy->collection($edge, $flag_rows, $domain);
             $candidate->{$name} = $final unless $collides;
         }
+        my %mod_tables = map {
+            ( $engines{ $_->{id} }->domain->table => 1 )
+        } grep { !$_->{reference_only} && $_->{id} ne $id } @nodes;
+        my @written_rels = grep {
+            my $rel = $_;
+            my $edge = $relationships->{$rel};
+            my $ctbl = ref($edge) eq 'HASH' && ref( $edge->{domain} ) eq 'HASH'
+              ? ( $edge->{domain}{source}{source_table} // $edge->{domain}{table} // '' )
+              : '';
+            exists( $children{$id}{$rel} ) || exists( $sets{$id}{$rel} ) || ( $ctbl ne '' && $mod_tables{$ctbl} );
+        } sort keys %$relationships;
         my ( $normalized, $result ) = _at_graph_node( $id, sub {
             $class->_normalize( $engine, $command, $candidate,
                 $contexts->{$id}{rule_input}, read => $read, types => $types,
                 reference_only => $node->{reference_only},
-                insert_only => $insert_only );
+                insert_only => $insert_only,
+                written_relations => \@written_rels );
         } );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}

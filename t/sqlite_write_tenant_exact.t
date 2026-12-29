@@ -104,10 +104,10 @@ sub domain {
                 },
             },
             writes => {
-                insert => {},
-                update => { bulk => JSON::PP::true, expected_cardinality => 'many' },
-                delete => { bulk => JSON::PP::true, expected_cardinality => 'many' },
-                upsert => { conflict_targets => [ [ 't', 'code' ] ] },
+                insert => { returning => ['id'] },
+                update => { returning => ['id'], bulk => JSON::PP::true, expected_cardinality => 'many' },
+                delete => { returning => ['id'], bulk => JSON::PP::true, expected_cardinality => 'many' },
+                upsert => { returning => ['id'], conflict_targets => [ [ 't', 'code' ] ] },
             },
         }
     );

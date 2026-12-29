@@ -1190,9 +1190,11 @@ sub _query ( $self, $engine, $body, %options ) {
     my $has_select     = exists $body->{select};
     my $has_projection = exists $body->{projection};
     my $has_view       = exists $body->{view};
+    my $is_v3_domain   = $engine->domain->can('as_document') && ref( $engine->domain->as_document ) eq 'HASH';
+    my $sel_count      = $has_select + $has_projection + $has_view;
     Selecto::Error->throw( 'invalid_api_query',
         'Use exactly one of select, projection, or view',
-    ) unless ( $has_select + $has_projection + $has_view ) == 1;
+    ) unless $sel_count == 1 || ( $sel_count == 0 && $is_v3_domain );
 
     if ( exists $body->{timezone} ) {
         my $zone = _required_string( $body->{timezone}, 'timezone' );
@@ -1304,6 +1306,23 @@ sub _query ( $self, $engine, $body, %options ) {
     # all of them on a handler that is not given a caller's selection.
     local $self->{_host_columns} = $options{_host_columns} // {};
 
+    my %caller_caps = map { $_ => 1 } @{ $engine->can('capabilities') ? $engine->capabilities : [] };
+    my $has_field_cap = sub {
+        my ($field) = @_;
+        return 1 unless defined($field) && !ref($field);
+        my $meta = eval { $domain->_field_metadata_view($field) };
+        return 1 unless ref($meta) eq 'HASH' && defined( $meta->{capability} );
+        return $caller_caps{ $meta->{capability} } ? 1 : 0;
+    };
+
+    for my $rg ( @{ ( $domain->_contract_view // {} )->{required_group_by} // [] } ) {
+        Selecto::Error->throw(
+            'operation_forbidden',
+            "required_group_by field $rg requires capability",
+            { field => $rg }
+        ) unless $has_field_cap->($rg);
+    }
+
     if ($has_select) {
 
         # Validate caller intent before composing host-mandated output fields.
@@ -1312,6 +1331,8 @@ sub _query ( $self, $engine, $body, %options ) {
             $self->limits, $engine->adapter, $self->_selection_options );
         my @required =
           @{ ( $domain->_contract_view // {} )->{required_selected} // [] };
+        my $is_grouped = exists( $body->{group_by} ) || $group_plan ? 1 : 0;
+        @required = grep { $has_field_cap->($_) } @required unless $is_grouped;
         if (@required) {
             my %required       = map { $_ => 1 } @required;
             $self->{_host_columns} = { %{ $self->{_host_columns} }, %required };
@@ -1355,8 +1376,17 @@ sub _query ( $self, $engine, $body, %options ) {
             $self->max_fields, 1, )
           : ( _required_string( $body->{projection}, 'projection' ) );
         $query = $engine->apply_projection( $query, \@projections );
+        for my $expr ( @{ $query->selections } ) {
+            for my $f ( Selecto::Expression->field_references($expr) ) {
+                Selecto::Error->throw(
+                    'operation_forbidden',
+                    "field $f requires capability",
+                    { field => $f }
+                ) unless $has_field_cap->($f);
+            }
+        }
     }
-    else {
+    elsif ($has_view) {
         my $view_id = _required_string( $body->{view}, 'view' );
         my $view =
           Selecto::QueryLibrary->definition( $domain, 'views', $view_id );
@@ -1367,14 +1397,45 @@ sub _query ( $self, $engine, $body, %options ) {
         Selecto::Error->throw( 'invalid_api_query',
             'Too many combined query-library segments',
         ) if @segments > $self->max_segments;
-        $query = defined($projection)
-          ? $engine->apply_projection( $query, $projection )
-          : $query->select( @{ $domain->_contract_view->{default_selected} // [] } );
+        if ( defined $projection ) {
+            $query = $engine->apply_projection( $query, $projection );
+            for my $expr ( @{ $query->selections } ) {
+                for my $f ( Selecto::Expression->field_references($expr) ) {
+                    Selecto::Error->throw(
+                        'operation_forbidden',
+                        "field $f requires capability",
+                        { field => $f }
+                    ) unless $has_field_cap->($f);
+                }
+            }
+        }
+        else {
+            my $defaults = $domain->_contract_view->{default_selected};
+            Selecto::Error->throw( 'invalid_api_query',
+                'Domain has no default_selected fields' )
+              unless ref($defaults) eq 'ARRAY' && @$defaults;
+            my @shown = grep { $has_field_cap->($_) } @$defaults;
+            $query = $query->select(@shown);
+        }
         push @named_orderings, $view->{ordering} if defined $view->{ordering};
         my $applied = $query->applied_query_library;
         push @{ $applied->{views} }, $view_id
           unless grep { $_ eq $view_id } @{ $applied->{views} };
         $query = $query->with_applied_query_library($applied);
+    }
+    else {
+        my $defaults = $domain->_contract_view->{default_selected};
+        Selecto::Error->throw( 'invalid_api_query',
+            'Use exactly one of select, projection, or view' )
+          unless ref($defaults) eq 'ARRAY' && @$defaults;
+        my @shown = grep { $has_field_cap->($_) } @$defaults;
+        my @required =
+          @{ ( $domain->_contract_view // {} )->{required_selected} // [] };
+        my $is_grouped = exists( $body->{group_by} ) || $group_plan ? 1 : 0;
+        @required = grep { $has_field_cap->($_) } @required unless $is_grouped;
+        my %seen_sel;
+        @shown = grep { !$seen_sel{$_}++ } ( @required, @shown );
+        $query = $query->select(@shown);
     }
 
     if ( !$has_select ) {
@@ -3194,7 +3255,7 @@ sub _visible_field_definition ( $domain, $field, $role = undef ) {
         my ($flag) = grep { exists $metadata->{$_} } @{ $flags{$role} // [] };
         Selecto::Error->throw( 'invalid_field', 'Field is unavailable.' )
           if defined($flag) && !$metadata->{$flag}
-          || $role eq 'select'
+          || ( $role eq 'select' || $role eq 'group' )
           && !Selecto::API::ColumnLimits::selectable($metadata);
     }
     return $definition;

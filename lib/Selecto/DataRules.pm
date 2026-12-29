@@ -565,7 +565,7 @@ sub _preflight_subject {
     )->check_tree( $subject, label => 'rule subject' )
       unless $copied;
     for my $binding ( values %{ $self->{bindings} } ) {
-        next unless _applies( $binding, $request );
+        next unless _applies( $binding, $request, $self );
         my ( $value, $present ) = _at( $subject, $binding->{subject}{path} );
         Selecto::RuleTest::check_value( $value, $limits, $work );
         Selecto::RuleTest->preflight(
@@ -622,6 +622,7 @@ sub _evaluate_request {
     if (   $_XS_AVAILABLE
         && !$PROOF_WORK
         && !$related_only
+        && !defined( $request{written_fields} )
         && \&_normalize == $_ORIG_NORMALIZE
         && ref($limits) eq 'Selecto::Limits'
         && !$Selecto::RuleTest::_HAS_NATIVE_DECIMALS )
@@ -668,7 +669,7 @@ sub _evaluate_request {
           unless ref($error)
           && $error->can('code')
           && $error->code eq 'evaluation_limit';
-        my ($id) = sort grep { _applies( $self->{bindings}{$_}, \%request ) }
+        my ($id) = sort grep { _applies( $self->{bindings}{$_}, \%request, $self ) }
           keys %{ $self->{bindings} };
         return $self->_envelope( 'error', {}, [], [], 'evaluation_limit', $id );
     }
@@ -676,7 +677,7 @@ sub _evaluate_request {
     my $binding_ids = $self->{sorted_binding_ids}
       // [ sort keys %{ $self->{bindings} } ];
     my @ids = grep {
-        _applies( $self->{bindings}{$_}, \%request )
+        _applies( $self->{bindings}{$_}, \%request, $self )
           && (!$related_only
             || $self->_reads_related( $self->{bindings}{$_} ) )
     } @$binding_ids;
@@ -812,28 +813,61 @@ sub _evaluate_request {
 # The one selection of bindings; dr_applies in xs_data_rules.h answers alike.
 # An upsert can insert or update, so it also follows the write bindings that
 # name insert or update. An action input keeps to the operation it names.
+sub _binding_touches_written {
+    my ( $self, $binding, $written ) = @_;
+    my $root = $binding->{subject}{path};
+    return 1 if ref($root) eq 'ARRAY' && @$root && $written->{ $root->[0] };
+    return 1 unless $self;
+    for my $prepared (
+        $self->{definitions}{ $binding->{rule}{id} }{prepared},
+        $binding->{prepared_condition} // ()
+      )
+    {
+        next unless defined $prepared;
+        for my $dep ( @{ Selecto::RuleTest->dependencies($prepared) } ) {
+            next unless ref($dep) eq 'ARRAY' && @$dep >= 2;
+            if ( ref( $dep->[0] ) eq 'HASH' && $dep->[0]{root} ) {
+                return 1 if defined( $dep->[1] ) && $written->{ $dep->[1] };
+            }
+        }
+    }
+    return 0;
+}
+
 sub _applies {
-    my ( $binding, $request ) = @_;
+    my ( $binding, $request, $self ) = @_;
     my $stage = $request->{stage} // '';
     return 0 unless $binding->{subject}{scope} eq $stage;
     return 0
       if $stage eq 'action_input'
       && ( $binding->{subject}{action} // '' ) ne ( $request->{action} // '' );
-    my $named = $binding->{operations};
-    return 1 unless @$named;
+    my $named     = $binding->{operations};
     my $operation = $request->{operation} // '';
-    return 1 if grep { $_ eq $operation } @$named;
-    return $operation eq 'upsert' && $stage ne 'action_input'
-      && ( grep { $_ eq 'insert' || $_ eq 'update' } @$named ) ? 1 : 0;
+    my $op_match  = !@$named
+      || ( grep { $_ eq $operation } @$named )
+      || ( $operation eq 'upsert' && $stage ne 'action_input'
+        && ( grep { $_ eq 'insert' || $_ eq 'update' } @$named ) );
+    return 0 unless $op_match;
+    if (   $operation eq 'update'
+        && $stage ne 'action_input'
+        && ref( $request->{written_fields} ) eq 'HASH' )
+    {
+        return 0 unless _binding_touches_written( $self, $binding, $request->{written_fields} );
+    }
+    return 1;
 }
 
 sub consumed_paths {
-    my ( $self, $stage, $operation, $action ) = @_;
+    my ( $self, $stage, $operation, $action, $written_fields ) = @_;
     my @paths;
+    my $req = {
+        stage     => $stage,
+        operation => $operation,
+        action    => $action,
+        ( ref($written_fields) eq 'HASH' ? ( written_fields => $written_fields ) : () ),
+    };
     for my $binding ( values %{ $self->{bindings} } ) {
-        next
-          unless _applies( $binding,
-            { stage => $stage, operation => $operation, action => $action } );
+        next unless _applies( $binding, $req, $self );
         my $root = $binding->{subject}{path};
         push @paths, [@$root];
         for
@@ -852,12 +886,16 @@ sub consumed_paths {
 }
 
 sub applicable_paths {
-    my ( $self, $stage, $operation, $action ) = @_;
-    my $request =
-      { stage => $stage, operation => $operation, action => $action };
+    my ( $self, $stage, $operation, $action, $written_fields ) = @_;
+    my $request = {
+        stage     => $stage,
+        operation => $operation,
+        action    => $action,
+        ( ref($written_fields) eq 'HASH' ? ( written_fields => $written_fields ) : () ),
+    };
     return [
         map  { [ @{ $_->{subject}{path} } ] }
-        grep { _applies( $_, $request ) } values %{ $self->{bindings} }
+        grep { _applies( $_, $request, $self ) } values %{ $self->{bindings} }
     ];
 }
 
@@ -895,7 +933,7 @@ sub _normalize {
         Selecto::RuleTest::text( $current, $limits, $work );
         my $op = $step->{op};
         if ( $op eq 'text.trim' ) {
-            $current =~ s/\A[ \t\r\n\f\v]+|[ \t\r\n\f\v]+\z//g;
+            $current =~ s/\A[ \t\r\n\f\x0b]+|[ \t\r\n\f\x0b]+\z//g;
         }
         elsif ( $op eq 'text.uppercase' || $op eq 'text.lowercase' ) {
             return ( undef, 'normalization_error' )

@@ -108,7 +108,7 @@ for my $case (
     is_deeply( $db->selectall_arrayref('SELECT * FROM items'),
         $before, "$kind rejection preserves complete row" );
 }
-subtest 'field rules enforce complete candidate invariants on unchanged fields' =>
+subtest 'field rules check written fields on update and leave untouched fields alone' =>
   sub {
     $db->do('UPDATE items SET quantity=0 WHERE id=1');
     my $raw = document();
@@ -116,10 +116,18 @@ subtest 'field rules enforce complete candidate invariants on unchanged fields' 
     my $e = $engine->($raw);
     @hooks = ();
     my $err = failure(
-        sub { $e->execute_write( update( { other => 'must not change' } ) ) } );
+        sub { $e->execute_write( update( { other => 'unrelated change' } ) ) } );
     is( $err ? $err->code : 'ok',
+        'ok',
+        'unchanged invalid quantity does not block unrelated update' );
+    is( $db->selectrow_array('SELECT other FROM items'),
+        'unrelated change', 'unrelated update commits' );
+    @hooks = ();
+    my $bad = failure(
+        sub { $e->execute_write( update( { quantity => 0, other => 'must not change' } ) ) } );
+    is( $bad ? $bad->code : 'ok',
         'data_rule_failed',
-        'unchanged invalid quantity blocks unrelated update' );
+        'writing invalid quantity is refused' );
     is( scalar @hooks, 0, 'no partial mutation' );
     is(
         failure(

@@ -85,7 +85,7 @@ sub domain_with {
             schema      => 'selecto.data_rules.v1',
             normalizers => {},
             definitions => { check => { version => 1, test => $test } },
-            bindings    => { check => { subject => { scope => 'candidate', path => [$path] }, rule => { id => 'check', version => 1 } } },
+            bindings    => { check => { subject => { scope => 'candidate', path => [$path] }, operations => [qw(insert update)], rule => { id => 'check', version => 1 } } },
         };
     }
     return {

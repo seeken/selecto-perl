@@ -104,7 +104,7 @@ for my $value ('NaN','Inf','1e999') {
     is(code(sub { $float_engine->apply_segment($float_engine->query, 'priority_at_least', {minimum => $value}) }), 'invalid_query_library', 'nonfinite parameter refused before SQL');
 }
 is(code(sub { $engine->compile($engine->query->select($x->field('name')->as('items'), $x->related_collection('items',[qw(id name)])->as('items'))) }), 'invalid_query', 'collection result alias collision refuses before SQL execution');
-is(code(sub { $engine->compile($engine->query->retarget('items')->select('id')) }), 'unsupported_feature', 'retargeting required root clauses fails closed within this bounded policy port');
+is_deeply($engine->compile($engine->query->retarget('items')->select('id'))->columns, ['id'], 'retargeting filters required root clauses to those under the target');
 my $deep = dclone($authored);
 $deep->{schemas}{projects} = dclone($deep->{source}); delete $deep->{schemas}{projects}{associations};
 $deep->{schemas}{items}{associations}{project} = {to => 'projects', on => {project_id => 'id'}, join => 'left', cardinality => 'one'};

@@ -34,8 +34,8 @@ my %DATA_RULE_OPS = map { $_ => 1 } qw(
 
 # Check raw decoded hashref; returns \@findings ([{code, pointer, message}, ...]).
 sub check_raw {
-    my ( $class, $document ) = @_;
-    my $d = $class->_new_state($document);
+    my ( $class, $document, %opts ) = @_;
+    my $d = $class->_new_state( $document, %opts );
     $d->_form();
     if ( !@{ $d->{findings} } ) {
         $d->_meaning();
@@ -47,7 +47,12 @@ sub check_raw {
 sub check {
     my ( $class, $input ) = @_;
     my $doc;
-    my $ok = eval { $doc = Selecto::Domain::V3::Decode->decode($input); 1 };
+    my $non_doubles;
+    my $ok = eval {
+        $doc         = Selecto::Domain::V3::Decode->decode($input);
+        $non_doubles = !ref($input) ? Selecto::Domain::V3::Decode->scan_non_doubles($input) : undef;
+        1;
+    };
     if ( !$ok ) {
         my $err = $@;
         my $code =
@@ -63,7 +68,7 @@ sub check {
             fingerprint => undef,
         };
     }
-    my $errors = $class->check_raw($doc);
+    my $errors = $class->check_raw( $doc, non_doubles => $non_doubles );
     if (@$errors) {
         return {
             valid       => JSON::PP::false,
@@ -221,13 +226,15 @@ sub compose {
 # ---- Internal state & helpers ----
 
 sub _new_state {
-    my ( $class, $document ) = @_;
+    my ( $class, $document, %opts ) = @_;
     return bless {
-        raw      => $document,
-        findings => [],
-        seen_f   => {},
-        tables   => {},
-        further  => {},
+        raw         => $document,
+        findings    => [],
+        seen_f      => {},
+        tables      => {},
+        further     => {},
+        normalized  => {},
+        non_doubles => $opts{non_doubles} // [],
     }, $class;
 }
 
@@ -317,8 +324,9 @@ sub _referred {
 
 sub _read {
     my ($self) = @_;
-    $self->{tables}  = {};
-    $self->{further} = {};
+    $self->{tables}     = {};
+    $self->{further}    = {};
+    $self->{normalized} = {};
     $self->_enter( 'source', _obj( $self->{raw}{source} ) );
     my $schemas = _obj( $self->{raw}{schemas} ) // {};
     for my $id ( sort keys %$schemas ) {
@@ -464,6 +472,58 @@ sub _meaning {
     $self->_references();
     $self->_fixed_values();
     $self->_synonyms();
+    for my $key ( sort keys %{ $self->{raw} } ) {
+        next if $key eq 'annotations';
+        $self->_doubles( $self->{raw}{$key}, '/' . _escape($key) );
+    }
+    for my $pair ( @{ $self->{non_doubles} // [] } ) {
+        my ( $at, $typed ) = @$pair;
+        my $told = ( grep { $_->{pointer} eq $at } @{ $self->{findings} } ) ? 1 : 0;
+        if ( !$told ) {
+            $self->_add( 'invalid_domain', $at,
+                "$typed is not exactly a double, and the fingerprint would hold another number; write it as a text" );
+        }
+    }
+}
+
+# _doubles refuses a number that the fingerprint would write as another one.
+sub _doubles {
+    my ( $self, $value, $at ) = @_;
+    return unless defined $value;
+    return if Selecto::Domain::V3::Decode::is_bool($value);
+    my $ref = ref($value);
+    if ( $ref eq 'HASH' ) {
+        for my $key ( sort keys %$value ) {
+            $self->_doubles( $value->{$key}, $at . '/' . _escape($key) );
+        }
+        return;
+    }
+    if ( $ref eq 'ARRAY' ) {
+        for my $i ( 0 .. $#$value ) {
+            $self->_doubles( $value->[$i], "$at/$i" );
+        }
+        return;
+    }
+    return if $ref;
+    return unless Selecto::Domain::V3::Decode::is_number($value);
+    if ( Selecto::Domain::V3::Decode::is_integer_sv($value) ) {
+        my $flags = B::svref_2object( \$value )->FLAGS;
+        my $typed = ( $flags & B::SVf_IVisUV() ) ? sprintf( '%u', $value ) : sprintf( '%d', $value );
+        if ( !Selecto::Domain::V3::Decode::is_exact_double($typed) ) {
+            my $told = ( grep { $_->{pointer} eq $at } @{ $self->{findings} } ) ? 1 : 0;
+            if ( !$told ) {
+                $self->_add( 'invalid_domain', $at,
+                    "$typed is not exactly a double, and the fingerprint would hold another number; write it as a text" );
+            }
+        }
+    }
+    elsif ( !Selecto::Domain::V3::Decode::is_finite_number($value) ) {
+        my $told = ( grep { $_->{pointer} eq $at } @{ $self->{findings} } ) ? 1 : 0;
+        if ( !$told ) {
+            $self->_add( 'invalid_domain', $at,
+                "$value is not exactly a double, and the fingerprint would hold another number; write it as a text" );
+        }
+    }
 }
 
 # ---- Whose rows / tenancy ----
@@ -655,7 +715,7 @@ sub _table {
             }
         }
     }
-    $self->_rules( _obj( $table->{rules} ), "$at/rules" );
+    $self->_rules($id);
     if ( exists $table->{label_field} ) {
         my $label = _text( $table->{label_field} );
         if ( !exists $columns->{$label} ) {
@@ -808,6 +868,7 @@ sub _columns {
 
     for my $name ( sort keys %$cols ) {
         my $col = _obj( $cols->{$name} ) or next;
+        $self->_suited( $col->{comparators}, Selecto::Domain::V3::Values::kind_of($col), $name, "$at$name/comparators" );
         if ( my $link = _obj( $col->{link} ) ) {
             my $lf = _text( $link->{id_field} );
             my $lc = $lf ne '' ? $self->_resolve( $id, $lf ) : undef;
@@ -830,11 +891,16 @@ sub _columns {
             $self->_add( 'scope_column_written', "$at$name", "Selecto writes $name itself: it says whose the row is" );
         }
         my @writers = ( @{ _list( $col->{write} ) }, @{ _host_writes($col) } );
-        if ( ( grep { $_ eq $name } @$pk ) && ( grep { $_ eq 'update' || $_ eq 'fill' } @writers ) ) {
+        my $changes = ( grep { $_ eq 'update' || $_ eq 'fill' } @writers ) ? 1 : 0;
+        if ( ( grep { $_ eq $name } @$pk ) && $changes ) {
             $self->_add( 'key_column_written', "$at$name", "$name is in the primary key, and a row keeps its key" );
         }
         elsif ( @writers && $self->_owner_key( $id, $name ) ) {
             $self->_add( 'key_column_written', "$at$name", "a row gets $name from the row that owns it" );
+        }
+        elsif ( $changes && $self->_owner_key_elsewhere( $id, $name ) ) {
+            $self->_add( 'key_column_written', "$at$name",
+                "another entry for this table says that $name shows which row owns a row, and that never changes" );
         }
         if ( exists $col->{refers_to} ) {
             $self->_reference( $id, $name, $col->{refers_to}, "$at$name/refers_to" );
@@ -1069,6 +1135,19 @@ sub _owner_key {
                 return 1 if grep { _text($_) eq $column } values %$on;
             }
         }
+    }
+    return 0;
+}
+
+# _owner_key_elsewhere reports whether another entry for the same database table says so.
+sub _owner_key_elsewhere {
+    my ( $self, $id, $column ) = @_;
+    my $table = _text( ( $self->{tables}{$id} // {} )->{source_table} );
+    return 0 if $table eq '';
+    for my $other ( @{ $self->_ids() } ) {
+        next if $other eq $id;
+        my $name = _text( ( $self->{tables}{$other} // {} )->{source_table} );
+        return 1 if $name ne '' && _same_table( $table, $name ) && $self->_owner_key( $other, $column );
     }
     return 0;
 }
@@ -1638,7 +1717,30 @@ sub _imports {
     }
     my $ksets = _arr( $imports->{key_sets} ) // [];
     for my $i ( 0 .. $#$ksets ) {
-        $self->_sought( 'source', _list( ( _obj( $ksets->[$i] ) // {} )->{fields} ), "/imports/key_sets/$i/fields" );
+        my $at     = "/imports/key_sets/$i/fields";
+        my $fields = _list( ( _obj( $ksets->[$i] ) // {} )->{fields} );
+        $self->_sought( 'source', $fields, $at );
+        for my $j ( 0 .. $#$fields ) {
+            if ( !$self->_stored( 'source', $fields->[$j] ) ) {
+                $self->_add( 'write_field_not_found', "$at/$j", "the starting table has no stored column $fields->[$j]" );
+            }
+        }
+    }
+    my $imp_actions = _obj( $imports->{actions} ) // {};
+    my $dom_actions = _obj( $self->{raw}{actions} ) // {};
+    for my $name ( sort keys %$imp_actions ) {
+        my $at = '/imports/actions/' . _escape($name);
+        if ( !defined $dom_actions->{$name} ) {
+            $self->_add( 'import_not_writable', $at, "there is no action $name" );
+            next;
+        }
+        my ($inputs) = $self->_inputs_of($name);
+        my $imp_inps = _obj( ( _obj( $imp_actions->{$name} ) // {} )->{inputs} ) // {};
+        for my $input ( sort keys %$imp_inps ) {
+            if ( !defined $inputs->{$input} ) {
+                $self->_add( 'action_input_not_found', "$at/inputs/" . _escape($input), "the action $name has no input $input" );
+            }
+        }
     }
 }
 
@@ -1650,11 +1752,354 @@ sub _outer {
     }
 }
 
+# ---- Data Rules static checking (rules.go) ----
+
+my %RULE_PRESENCE = map { $_ => 1 } qw(
+  present not_null absent
+  presence.required presence.non_null presence.absent
+);
+
+my %RULE_AS_TEXTS = map { $_ => 1 } (
+    qw(eq neq one_of not_one_of integer),
+    'type integer',
+    qw(value.eq value.neq membership.in membership.not_in number.integer),
+);
+
+my %RULE_BESIDES = map { $_ => 1 } qw(message id on stage enforcement version match);
+
+sub _path_of {
+    my ($path) = @_;
+    return ["$path"] if _is_text($path);
+    return _list($path);
+}
+
+sub _each_check {
+    my ( $rule, $path, $visit ) = @_;
+    return unless ref($rule) eq 'HASH';
+    my $under = sub { [ @$path, @{ _path_of( $_[0] ) } ] };
+    my $op    = _text( $rule->{op} );
+    if ( $op ne '' ) {
+        if ( $op eq 'all' || $op eq 'any' ) {
+            for my $child ( @{ _arr( $rule->{rules} ) // [] } ) {
+                _each_check( _obj($child), $path, $visit );
+            }
+        }
+        elsif ( $op eq 'not' ) {
+            _each_check( _obj( $rule->{rule} ), $path, $visit );
+        }
+        elsif ( $op eq 'path.test' ) {
+            _each_check( _obj( $rule->{test} ), _path_of( $rule->{path} ), $visit );
+        }
+        elsif ( $op eq 'value.compare_path' ) {
+            $visit->( $path, $op, 0 );
+            $visit->( _path_of( $rule->{path} ), $op, 0 );
+        }
+        elsif ( $op eq 'collection.sum' ) {
+            $visit->( $path, $op, 0 );
+            $visit->( $under->( $rule->{path} ), $op, 1 );
+        }
+        elsif ( $op eq 'collection.unique_by' ) {
+            $visit->( $path, $op, 0 );
+            for my $inner ( @{ _arr( $rule->{paths} ) // [] } ) {
+                $visit->( $under->($inner), $op, 1 );
+            }
+        }
+        elsif ( $op eq 'type.is' ) {
+            $visit->( $path, 'type ' . _text( $rule->{type} ), 0 );
+        }
+        else {
+            $visit->( $path, $op, 0 );
+        }
+        return;
+    }
+    for my $word ( sort keys %$rule ) {
+        my $value = $rule->{$word};
+        if ( $word eq 'all' || $word eq 'any' ) {
+            for my $child ( @{ _arr($value) // [] } ) {
+                _each_check( _obj($child), $path, $visit );
+            }
+        }
+        elsif ( $word eq 'not' ) {
+            _each_check( _obj($value), $path, $visit );
+        }
+        elsif ( $word eq 'when' ) {
+            my $test  = _obj($value) // {};
+            my $about = defined( $test->{field} ) ? _path_of( $test->{field} ) : $path;
+            _each_check( $test, $about, $visit );
+        }
+        elsif ( $word eq 'field' ) {
+            # of a when
+        }
+        elsif ( $word eq 'equals_field' ) {
+            $visit->( $path, $word, 0 );
+            $visit->( _path_of($value), $word, 0 );
+        }
+        elsif ( $word eq 'compare_field' ) {
+            $visit->( $path, $word, 0 );
+            $visit->( _path_of( ( _obj($value) // {} )->{field} ), $word, 0 );
+        }
+        elsif ( $word eq 'sum' ) {
+            $visit->( $path, $word, 0 );
+            $visit->( $under->( ( _obj($value) // {} )->{field} ), $word, 1 );
+        }
+        elsif ( $word eq 'unique_by' ) {
+            $visit->( $path, $word, 0 );
+            for my $inner ( @{ _arr($value) // [] } ) {
+                $visit->( $under->($inner), $word, 1 );
+            }
+        }
+        elsif ( $word eq 'type' ) {
+            $visit->( $path, 'type ' . _text($value), 0 );
+        }
+        elsif ( !$RULE_BESIDES{$word} ) {
+            $visit->( $path, $word, 0 );
+        }
+    }
+}
+
+sub _askable {
+    my ( $self, $rule, $path, $root, $at ) = @_;
+    _each_check(
+        $rule, $path,
+        sub {
+            my ( $p, $word, $sum ) = @_;
+            my $called = join( '.', @$p );
+            my ( $kind, $there ) = $root->( $p, $sum );
+            if ( !$there ) {
+                $self->_add( 'invalid_rules', $at, "$called names nothing that a check could read" );
+            }
+            elsif ( $kind eq 'float' && !$RULE_PRESENCE{$word} ) {
+                $self->_add( 'invalid_rules', $at, "$called is a float, and a check reads exact numbers only" );
+            }
+            elsif ( $kind eq 'decimal' && $RULE_AS_TEXTS{$word} ) {
+                $self->_add( 'invalid_rules', $at,
+                    "$word compares $called as a text, and 1.5 may be written as 1.50; between and multiple_of compare numbers" );
+            }
+        }
+    );
+}
+
+sub _below {
+    my ( $self, $id, $rule, $path ) = @_;
+    my $found = 0;
+    my $root  = $self->_row($id);
+    _each_check(
+        $rule, $path,
+        sub {
+            my ( $p, undef, $sum ) = @_;
+            my ($kind) = $root->( $p, $sum );
+            $found ||= ( $kind eq 'rows' ) ? 1 : 0;
+        }
+    );
+    return $found;
+}
+
+sub _row {
+    my ( $self, $id ) = @_;
+    return sub {
+        my ( $path, $sum ) = @_;
+        return ( '', 0 ) if !@$path;
+        my $assocs = _obj( ( $self->{tables}{$id} // {} )->{associations} );
+        if ( $assocs && defined( $assocs->{ $path->[0] } ) ) {
+            if ( $sum && @$path == 2 ) {
+                my $to = $self->_leads_to( $id, $path->[0] );
+                return ( $self->_column_type( $to, $path->[1] ), $self->_stored( $to, $path->[1] ) );
+            }
+            return ( 'rows', @$path == 1 ? 1 : 0 );
+        }
+        my $kind = $self->_column_type( $id, $path->[0] );
+        if ( @$path > 1 ) {
+            return ( $kind, ( $kind eq 'json' || ( $sum && $kind eq 'array' ) ) ? 1 : 0 );
+        }
+        return ( $kind, $self->_stored( $id, $path->[0] ) );
+    };
+}
+
+sub _given {
+    my ( $self, $inputs, $goes ) = @_;
+    return sub {
+        my ( $path, $sum ) = @_;
+        return ( '', 0 ) if !@$path || !defined( $inputs->{ $path->[0] } );
+        my $input = _obj( $inputs->{ $path->[0] } ) // {};
+        if ( @$path == 2 && defined( $input->{item} ) ) {
+            my $entry = ( _obj( $input->{item} ) // {} )->{ $path->[1] };
+            return ( _text( ( _obj($entry) // {} )->{type} ), ( $sum && defined($entry) ) ? 1 : 0 );
+        }
+        my $kind = _text( $input->{type} );
+        if ( $kind eq '' && ref($goes) eq 'HASH' && ref( $goes->{ $path->[0] } ) eq 'ARRAY' && @{ $goes->{ $path->[0] } } ) {
+            $kind = $self->_column_type( 'source', $goes->{ $path->[0] }[0] );
+        }
+        if ( @$path > 1 ) {
+            return ( $kind, ( $kind eq '' || $kind eq 'json' || $kind eq 'object' || ( $sum && $kind eq 'collection' ) ) ? 1 : 0 );
+        }
+        return ( $kind, 1 );
+    };
+}
+
+sub _long_norm {
+    my ($normalizer) = @_;
+    my @words = map { _text( ( _obj($_) // {} )->{op} ) } @{ _arr( $normalizer->{steps} ) // [] };
+    return join( ' ', @words );
+}
+
+sub _short_norm {
+    my ($normalize) = @_;
+    my @words = map { "text.$_" } @{ _list($normalize) };
+    return join( ' ', @words );
+}
+
+sub _pipelines {
+    my ( $self, $tables, $scope, $action, $name, $own, $at ) = @_;
+    return unless defined $own;
+    my $short_line = _short_norm($own);
+    for my $id (@$tables) {
+        my $rules = _obj( ( $self->{tables}{$id} // {} )->{rules} ) or next;
+        my $binds = _obj( $rules->{bindings} )    // {};
+        my $norms = _obj( $rules->{normalizers} ) // {};
+        for my $value ( values %$binds ) {
+            my $binding    = _obj($value) or next;
+            my $subject    = _obj( $binding->{subject} ) // {};
+            my $normalizer = _obj( $norms->{ _text( ( _obj( $binding->{normalizer} ) // {} )->{id} ) } );
+            next unless $normalizer;
+            my $spath = _list( $subject->{path} );
+            if (   _text( $subject->{scope} ) eq $scope
+                && _text( $subject->{action} ) eq $action
+                && @$spath == 1
+                && $spath->[0] eq $name
+                && $short_line ne _long_norm($normalizer) )
+            {
+                $self->_add( 'invalid_rules', "$at/normalize", "rules normalizes $name in another way" );
+            }
+        }
+    }
+}
+
+sub _inputs_of {
+    my ( $self, $name ) = @_;
+    my $action = _obj( ( _obj( $self->{raw}{actions} ) // {} )->{$name} ) // {};
+    my ( %inputs, %goes );
+    for my $one ( $action, @{ _arr( $action->{cases} ) // [] } ) {
+        my $h = _obj($one) or next;
+        my $inps = _obj( $h->{inputs} ) // {};
+        for my $iname ( keys %$inps ) {
+            $inputs{$iname} = $inps->{$iname};
+        }
+        for my $word (@SETTING) {
+            my $map = _obj( $h->{$word} ) // {};
+            for my $col ( sort keys %$map ) {
+                my $pair = _list( $map->{$col} );
+                if ( @$pair == 2 && $pair->[0] eq 'input' ) {
+                    push @{ $goes{ $pair->[1] } }, $col;
+                }
+            }
+        }
+    }
+    return ( \%inputs, \%goes );
+}
+
+sub _input_rules {
+    my ( $self, $action, $inputs, $all, $goes, $operation, $at ) = @_;
+    return unless ref($inputs) eq 'HASH';
+    for my $name ( sort keys %$inputs ) {
+        my $input = _obj( $inputs->{$name} ) or next;
+        my $iat   = "$at/" . _escape($name);
+        if ( $action ne '' ) {
+            $self->_pipelines( $self->_ids(), 'action_input', $action, $name, $input->{normalize}, $iat );
+        }
+        my $rlist = _arr( $input->{rules} ) // [];
+        for my $i ( 0 .. $#$rlist ) {
+            my $rule = _obj( $rlist->[$i] ) or next;
+            my $rat  = "$iat/rules/$i";
+            $self->_askable( $rule, [$name], $self->_given( $all, $goes ), $rat );
+            if ( defined $rule->{on} ) {
+                my $on = _list( $rule->{on} );
+                if ( !grep { $_ eq $operation } @$on ) {
+                    $self->_add( 'invalid_rules', $rat, 'the action does none of the writes in on, so nothing asks this rule' );
+                }
+            }
+        }
+        if ( my $item = _obj( $input->{item} ) ) {
+            $self->_input_rules( '', $item, $item, undef, $operation, "$iat/item" );
+        }
+    }
+}
+
 sub _rules {
-    my ( $self, $rules, $at ) = @_;
-    return unless defined $rules;
+    my ( $self, $id ) = @_;
+    my $table   = $self->{tables}{$id};
+    my $at      = _table_pointer($id);
+    my $columns = _obj( $table->{columns} ) // {};
+    for my $name ( sort keys %$columns ) {
+        my $col = _obj( $columns->{$name} ) or next;
+        my $cat = "$at/columns/" . _escape($name);
+        $self->_pipelines( [$id], 'candidate', '', $name, $col->{normalize}, $cat );
+        my $rlist = _arr( $col->{rules} ) // [];
+        for my $i ( 0 .. $#$rlist ) {
+            my $rule = _obj( $rlist->[$i] ) or next;
+            my $rat  = "$cat/rules/$i";
+            $self->_askable( $rule, [$name], $self->_row($id), $rat );
+            my $on = _list( $rule->{on} );
+            if ( @$on == 1 && $on->[0] eq 'delete' ) {
+                $self->_add( 'invalid_rules', $rat, 'a delete writes no column, so nothing asks this rule' );
+            }
+            elsif ( ( grep { $_ eq 'delete' } @$on ) && ( _text( $rule->{stage} ) eq 'input' || $self->_below( $id, $rule, [$name] ) ) ) {
+                $self->_add( 'invalid_rules', $rat, 'a delete sends no values and takes the rows below along, so this has nothing to check' );
+            }
+        }
+    }
+    my $rules = _obj( $table->{rules} ) or return;
+    $at .= '/rules';
     my $err = _validate_data_rules_contract($rules);
-    $self->_add( 'invalid_rules', $at, $err ) if defined $err;
+    if ( defined $err ) {
+        $self->_add( 'invalid_rules', $at, $err );
+        return;
+    }
+    my %pipelines;
+    my $defs  = _obj( $rules->{definitions} ) // {};
+    my $norms = _obj( $rules->{normalizers} ) // {};
+    my $binds = _obj( $rules->{bindings} )    // {};
+    for my $name ( sort keys %$binds ) {
+        my $bat     = "$at/bindings/" . _escape($name);
+        my $binding = _obj( $binds->{$name} ) or next;
+        my $subject = _obj( $binding->{subject} ) // {};
+        my $scope   = _text( $subject->{scope} );
+        my $action  = _text( $subject->{action} );
+        my $path    = _list( $subject->{path} );
+        my $root    = $self->_row($id);
+        if ( $scope eq 'action_input' ) {
+            if ( !defined( ( _obj( $self->{raw}{actions} ) // {} )->{$action} ) ) {
+                $self->_add( 'invalid_rules', $bat, "$name is for the action $action, and there is none" );
+                next;
+            }
+            $root = $self->_given( $self->_inputs_of($action) );
+        }
+        my $def       = _obj( $defs->{ _text( ( _obj( $binding->{rule} ) // {} )->{id} ) } ) // {};
+        my $test      = _obj( $def->{test} ) // {};
+        my $condition = _obj( $binding->{condition} );
+        $self->_askable( $test, $path, $root, $bat );
+        $self->_askable( $condition, $path, $root, $bat ) if defined $condition;
+        my $on    = _list( $binding->{operations} );
+        my $below = 0;
+        if ( $scope ne 'action_input' ) {
+            $below = $self->_below( $id, $test, $path ) || ( defined($condition) ? $self->_below( $id, $condition, $path ) : 0 );
+        }
+        if ( ( $below || $scope eq 'input' ) && ( !@$on || grep { $_ eq 'delete' } @$on ) ) {
+            $self->_add( 'invalid_rules', $bat,
+                "$name holds for a delete too, which sends no values and takes the rows below along; operations names the others" );
+        }
+        my $normalizer = _obj( $norms->{ _text( ( _obj( $binding->{normalizer} ) // {} )->{id} ) } );
+        next unless $normalizer;
+        if ( $scope eq 'input' ) {
+            $self->_add( 'invalid_rules', $bat, "$name normalizes in the stage input, and nothing stores what comes out" );
+        }
+        my $where = "$scope\n$action\n" . join( "\n", @$path );
+        my $line  = _long_norm($normalizer);
+        my $pool  = $scope eq 'action_input' ? $self->{normalized} : \%pipelines;
+        if ( exists( $pool->{$where} ) && $pool->{$where} ne $line ) {
+            $self->_add( 'invalid_rules', $bat, "$name and another normalizer change the same value in different ways" );
+        }
+        $pool->{$where} = $line;
+    }
 }
 
 sub _elsewhere {
@@ -1730,6 +2175,14 @@ sub _paths {
     $self->_selected( $self->{raw}{default_selected},  '/default_selected',  'select' );
     $self->_selected( $self->{raw}{required_selected}, '/required_selected', 'select' );
     $self->_selected( $self->{raw}{required_group_by}, '/required_group_by', 'group' );
+    my $rgb = _arr( $self->{raw}{required_group_by} ) // [];
+    for my $i ( 0 .. $#$rgb ) {
+        my $col = $self->_resolve( 'source', _text( $rgb->[$i] ) );
+        if ( $col && _is_false( $col->{selectable} ) && !_unread($col) ) {
+            $self->_add( 'field_not_selectable', "/required_group_by/$i",
+                "a group shows its value, and " . _text( $rgb->[$i] ) . " is not selectable" );
+        }
+    }
     if ( my $page = _obj( $self->{raw}{pagination} ) ) {
         if ( Selecto::Domain::V3::Values::less( $page->{max_limit}, $page->{default_limit} ) ) {
             $self->_add( 'invalid_pagination', '/pagination/default_limit', 'default_limit is more than max_limit' );
@@ -1754,6 +2207,7 @@ sub _paths {
         if ( $wider || _is_false( $col->{filterable} ) ) {
             $self->_add( 'filter_widens_column', $at, 'the column allows less than this entry offers' );
         }
+        $self->_suited( $entry->{comparators}, Selecto::Domain::V3::Values::kind_of($col), $f, "$at/comparators" );
     }
     $self->_imports();
     if ( my $retarget = _obj( $self->{raw}{retarget} ) ) {
@@ -2361,6 +2815,16 @@ sub _actions {
         my $existing = ( $word eq 'update' || $word eq 'delete' || $word eq 'host' ) ? 1 : 0;
         for my $c (@commands) {
             my $own = $self->_command($c);
+            my $operation = $word;
+            if ( $word eq 'host' ) {
+                my ($host) = _part( $c, 'host' );
+                $operation = _text( ( _obj($host) // {} )->{counts_as} );
+            }
+            elsif ( $word eq 'events' ) {
+                $operation = '';
+            }
+            $self->_input_rules( $id, _obj( $action->{inputs} ), $c->{inputs}, $own, $operation, "$at/inputs" );
+            $self->_input_rules( $id, _obj( ( $c->{one} // {} )->{inputs} ), $c->{inputs}, $own, $operation, "$c->{place}/inputs" );
             for my $name ( keys %$own ) {
                 if ( !defined( ( _obj( ( $c->{one} // {} )->{inputs} ) // {} )->{$name} ) ) {
                     push @{ $goes{$name} }, @{ $own->{$name} };
@@ -2385,8 +2849,13 @@ sub _actions {
             $self->_input_reference( _obj( $a_inps->{$name} ), $goes{$name} // [], $iat );
         }
         $self->_offers( _obj( $action->{form} ), "$at/form" );
-        my $g_inps = _obj( ( _obj( $action->{groups} ) // {} )->{inputs} ) // {};
-        for my $name ( sort keys %$g_inps ) {
+        my $g_inps = _obj( ( _obj( $action->{groups} ) // {} )->{inputs} );
+        if ($g_inps) {
+            my %all = ( %{ $commands[0]{inputs} // {} }, %$g_inps );
+            my ($host) = _part( $commands[0], 'host' );
+            $self->_input_rules( '', $g_inps, \%all, \%goes, _text( ( _obj($host) // {} )->{counts_as} ), "$at/groups/inputs" );
+        }
+        for my $name ( sort keys %{ $g_inps // {} } ) {
             $self->_input_reference( _obj( $g_inps->{$name} ), [], "$at/groups/inputs/" . _escape($name) );
         }
         my $ifs = _arr( $action->{if} ) // [];
@@ -2542,7 +3011,7 @@ sub _command {
         elsif ( $c->{word} eq 'update' && $pk{$name} ) {
             $self->_add( 'primary_key_written', $sat, 'a primary key never changes' );
         }
-        elsif ( $c->{word} eq 'update' && $self->_owner_key( 'source', $name ) ) {
+        elsif ( $c->{word} eq 'update' && ( $self->_owner_key( 'source', $name ) || $self->_owner_key_elsewhere( 'source', $name ) ) ) {
             $self->_add( 'scope_column_written', $sat, "$name shows which row owns this one, and never changes" );
         }
         if ( ref($val) ne 'ARRAY' ) {
@@ -2818,6 +3287,7 @@ sub _library {
             $self->_filter( 'source', $fl->[$i], $fat );
             $self->_values( $fl->[$i], $fat, $pm, 0 );
             $self->_probes( '', $fl->[$i], $fat );
+            $self->_parameter_types( 'source', $fl->[$i], $fat, $pm );
         }
         my @uses = @{ _list( $seg->{segments} ) };
         for my $grp ( @{ _arr( $seg->{segment_groups} ) // [] } ) {
