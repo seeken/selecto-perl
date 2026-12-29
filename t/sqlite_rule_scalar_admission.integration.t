@@ -38,9 +38,7 @@ sub document {
             rules => rules($test),
         },
         writes => {
-            update => {
-                require_filter => JSON::PP::true,
-            },
+            update => {},
         },
     };
 }

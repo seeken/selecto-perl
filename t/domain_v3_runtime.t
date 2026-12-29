@@ -93,9 +93,7 @@ my $v3_doc = {
     default_selected => [ 'id', 'status', 'customer.name' ],
     writes => {
         insert => {},
-        update => {
-            require_filter => JSON::PP::true,
-        },
+        update => {},
     },
     actions => {
         close_order => {

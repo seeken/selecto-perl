@@ -1717,8 +1717,7 @@ sub _paths {
     }
     $self->_imports();
     if ( my $retarget = _obj( $self->{raw}{retarget} ) ) {
-        my $has_targets = defined $retarget->{targets};
-        my $targets     = _obj( $retarget->{targets} ) // {};
+        my $targets = _obj( $retarget->{targets} ) // {};
         for my $path ( sort keys %$targets ) {
             my $at = "/retarget/targets/$path";
             my $to = $self->_reach( 'source', $path );
@@ -1741,23 +1740,6 @@ sub _paths {
                 }
                 else {
                     $show->( _text( $ds->[$i] ), $dat );
-                }
-            }
-        }
-        if ( defined $retarget->{default_target} ) {
-            my $dt = _text( $retarget->{default_target} );
-            if ($has_targets) {
-                if ( !defined $targets->{$dt} ) {
-                    $self->_add( 'join_path_not_found', '/retarget/default_target', "$dt is none of the targets" );
-                }
-            }
-            else {
-                my $to = $self->_reach( 'source', $dt );
-                if ( $to eq '' ) {
-                    $self->_add( 'join_path_not_found', '/retarget/default_target', "$dt is no path of associations" );
-                }
-                elsif ( defined( $self->{tables}{$to}{values} ) ) {
-                    $self->_add( 'invalid_domain', '/retarget/default_target', "$dt is a values relation and cannot be a retarget target" );
                 }
             }
         }

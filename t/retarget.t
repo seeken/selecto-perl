@@ -164,7 +164,6 @@ subtest 'governance and target requirements' => sub {
 
     my $governed = Selecto::Domain->parse(contract(retarget => {
         targets => {'attendees.orders' => {label => 'Orders', default_selected => ['id', 'total']}},
-        default_target => 'attendees.orders',
     }));
     is_deeply($governed->retarget_config->{targets}{'attendees.orders'}{default_selected}, ['id', 'total'],
         'the retarget section is readable');
@@ -175,11 +174,9 @@ subtest 'governance and target requirements' => sub {
     is(code_of(sub { $engine->compile($engine->query->retarget('attendees')->select('id')) }),
         'retarget_not_allowed', 'an undeclared target is refused when targets are declared');
 
-    is(code_of(sub { Selecto::Domain->parse(contract(retarget => {default_target => 'attendees'})) }),
-        'ok', 'a default target alone is accepted');
     my %bad = (
         'an unknown key' => {preserve_filters => 0},
-        'a default outside the targets' => {targets => {attendees => {}}, default_target => 'attendees.orders'},
+        'the removed default target' => {default_target => 'attendees'},
         'an unknown target field' => {targets => {attendees => {default_selected => ['missing']}}},
         'an unknown target path' => {targets => {nowhere => {}}},
         'a values target' => {targets => {status => {}}},

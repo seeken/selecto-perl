@@ -70,7 +70,7 @@ for my $tenant_owner (0, 1) {
                 },
             },
             writes => {
-                update => { require_filter => JSON::PP::true },
+                update => {},
             },
         };
         my $adapter = Selecto->adapter(sqlite => (dbh => $db));
@@ -93,7 +93,7 @@ for my $tenant_owner (0, 1) {
         is_deeply $db->selectall_arrayref('SELECT id,name FROM parents ORDER BY id'), [[1,'accepted'],[2,'two']],
             'root result and other parent remain exact';
         my $unscoped_child = domain('children', [qw(id parent_id name)]);
-        $unscoped_child->{writes} = {delete => {bulk => JSON::PP::true, require_filter => JSON::PP::true}};
+        $unscoped_child->{writes} = {delete => {bulk => JSON::PP::true}};
         my $ordinary = Selecto::Engine->new(domain => Selecto::Domain->parse($unscoped_child), adapter => $adapter);
         my $before = $db->selectall_arrayref('SELECT * FROM children ORDER BY id');
         my $ok = eval {$ordinary->execute_write(Selecto::Write::Command->new(operation => 'delete', relation => 'children', expected_count => undef));1};

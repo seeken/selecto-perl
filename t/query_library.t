@@ -51,7 +51,7 @@ my $domain = Selecto::Domain->parse({
             matching_fields => {filters => [['eq', 'id', ['field', 'priority']]]},
             priority_at_least => {
                 filters => [['gte', 'priority', ['param', 'minimum']]],
-                parameters => {minimum => {type => 'integer', required => JSON::PP::true}},
+                parameters => {minimum => {type => 'integer'}},
             },
             active_priority => {
                 segment_groups => [{operator => 'and', segments => [qw(active priority_at_least)]}],
@@ -62,23 +62,23 @@ my $domain = Selecto::Domain->parse({
             },
             status_code => {
                 filters => [['eq', 'status', ['param', 'code']]],
-                parameters => {code => {type => 'string', required => JSON::PP::true}},
+                parameters => {code => {type => 'string'}},
             },
             status_list => {
                 filters => [['in', 'status', ['param', 'codes']]],
-                parameters => {codes => {type => 'array', required => JSON::PP::true}},
+                parameters => {codes => {type => 'array'}},
             },
             name_prefix => {
                 filters => [['starts_with', 'name', ['param', 'value']]],
-                parameters => {value => {type => 'string', required => JSON::PP::true}},
+                parameters => {value => {type => 'string'}},
             },
             enabled_exact => {
                 filters => [['eq', 'enabled', ['param', 'value']]],
-                parameters => {value => {type => 'boolean', required => JSON::PP::true}},
+                parameters => {value => {type => 'boolean'}},
             },
             conflicting_minimum => {
                 filters => [['gte', 'priority', ['param', 'minimum']]],
-                parameters => {minimum => {type => 'float', required => JSON::PP::true}},
+                parameters => {minimum => {type => 'float'}},
             },
         },
         projections => {
@@ -104,6 +104,16 @@ my $domain = Selecto::Domain->parse({
 is_deeply [sort keys %{$domain->query_library->{views}}],
     [qw(active_projects direct_active_projects)],
     'strict domains retain the portable query library';
+my $with_default = $domain->as_document;
+my $minimum = $with_default->{query_library}{segments}{priority_at_least}{parameters}{minimum};
+ok !exists $minimum->{required}, 'the authored parameter omits the derived flag';
+ok $domain->query_library->{segments}{priority_at_least}{parameters}{minimum}{required},
+    'a parameter without a default is required';
+$minimum->{default} = 0;
+is_deeply(Selecto::Domain->parse($with_default)->query_library->{segments}{priority_at_least}{parameters}{minimum},
+    {type => 'integer', default => 0, required => JSON::PP::false},
+    'a zero default makes the parameter optional');
+
 is_deeply(Selecto::QueryLibrary->segment_picker_groups($domain), [{
     id => 'activity', label => 'Active project', description => '', off_label => 'Off',
     choices => [

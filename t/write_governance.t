@@ -61,6 +61,7 @@ is($error->code, 'write_relation_mismatch', 'ungoverned cross-table write is rej
 
 $error = exception { $engine->execute_write(Selecto::Write::Command->new(
     operation => 'update', relation => 'items', assignments => { undeclared => 'x' },
+    predicate => Selecto::Expression->eq('id', 1),
 )) };
 is($error->code, 'unknown_field', 'write of an undeclared column is rejected');
 

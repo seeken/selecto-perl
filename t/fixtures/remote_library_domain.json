@@ -163,8 +163,7 @@
       "required_minimum": {
         "parameters": {
           "min": {
-            "type": "integer",
-            "required": true
+            "type": "integer"
           }
         },
         "filters": [

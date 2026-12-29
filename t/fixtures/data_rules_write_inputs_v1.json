@@ -63,9 +63,7 @@
          "source_table" : "orders"
       },
       "writes" : {
-         "update" : {
-            "require_filter" : true
-         }
+         "update" : {}
       }
    },
    "action_invalid" : {
@@ -378,9 +376,7 @@
       },
       "writes" : {
          "insert" : {},
-         "update" : {
-            "require_filter" : true
-         }
+         "update" : {}
       }
    },
    "nested_invalid_child" : [

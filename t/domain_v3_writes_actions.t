@@ -105,12 +105,8 @@ my $tasks_domain = Selecto::Domain->parse({
     },
     writes => {
         insert => {},
-        update => {
-            require_filter => JSON::PP::true,
-        },
-        delete => {
-            require_filter => JSON::PP::true,
-        },
+        update => {},
+        delete => {},
     },
 });
 

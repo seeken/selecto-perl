@@ -262,7 +262,7 @@ invalid(sub {$_[0]{writes}{transitions}{state}={a=>[{}]}},'invalid_transition_st
         },
         writes => {
             insert => {},
-            update => { require_filter => truth(1) },
+            update => {},
         },
     };
     ok( $api->validate($v3)->{valid}, 'native Domain v3 document validates through WriteContract' );

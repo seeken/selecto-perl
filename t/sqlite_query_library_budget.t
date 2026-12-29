@@ -13,7 +13,7 @@ my $adapter=Selecto->adapter(sqlite=>dbh=>$db);
 sub domain {
  my($depth,$kind)=@_;
  my $leaf = $kind eq 'segments'
-     ? {filters=>[['gte','id',['param','minimum']]],parameters=>{minimum=>{type=>'integer',required=>JSON::PP::true}}}
+     ? {filters=>[['gte','id',['param','minimum']]],parameters=>{minimum=>{type=>'integer'}}}
      : {fields=>['id']};
  my $registry = { a0 => $leaf, b0 => { %$leaf } };
  my ($ca, $cb) = ('a0', 'b0');
@@ -68,8 +68,8 @@ my $wide=Selecto::Domain->new(
     table => 'records',
     fields => {id=>'integer'},
     query_library => {segments=>{
- one_a=>{filters=>[['gte','id',['param','minimum']]],parameters=>{minimum=>{type=>'integer',required=>JSON::PP::true,description=>('x'x45000)}}},
- one_b=>{filters=>[['gte','id',['param','minimum']]],parameters=>{minimum=>{type=>'integer',required=>JSON::PP::true,description=>('x'x45000)}}},
+ one_a=>{filters=>[['gte','id',['param','minimum']]],parameters=>{minimum=>{type=>'integer',description=>('x'x45000)}}},
+ one_b=>{filters=>[['gte','id',['param','minimum']]],parameters=>{minimum=>{type=>'integer',description=>('x'x45000)}}},
  mid_a=>{segments=>['one_a','one_b']},
  mid_b=>{segments=>['one_a','one_b']},
  two=>{segments=>['mid_a','mid_b']}}},

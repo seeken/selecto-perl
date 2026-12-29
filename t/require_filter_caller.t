@@ -8,7 +8,7 @@ use Selecto::API::EngineHandler;
 plan skip_all => 'SQLite unavailable'
   unless eval { require DBI; require DBD::SQLite; 1 };
 
-# require_filter asks for a filter from the caller. What the host adds, the
+# Updates and deletes require a filter from the caller. What the host adds, the
 # tenant, the scope and the domain's required filters, does not count.
 my $E   = 'Selecto::Expression';
 my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '',
@@ -30,7 +30,7 @@ sub raw {
     my (%with) = @_;
     my $tenant = delete( $with{tenant} ) // 1;
     my %flag = map {
-        ( $_ => { bulk => JSON::PP::true, require_filter => JSON::PP::true, expected_cardinality => 'many' } )
+        ( $_ => { bulk => JSON::PP::true, expected_cardinality => 'many' } )
     } qw(update delete);
     return {
         schema_version => 3,
@@ -186,20 +186,5 @@ my $portable = sub {
 refused( sub { $portable->() }, 'a portable write without a filter' );
 is eval { $portable->( [ 'id', 1 ] ); 1 } ? '' : ref($@) ? $@->code . ' ' . $@->message : "$@", '',
   'a portable write with a filter';
-
-# Without the flag a write is held to its limits only, as before.
-my $free = raw();
-delete $free->{writes}{$_}{require_filter} for qw(update delete);
-written(
-    sub {
-        Selecto::Engine->new(
-            domain  => Selecto::Domain->parse($free),
-            adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),
-            scope   => { tenant => 7 }
-        )->execute_write( command() );
-    },
-    '1x,2x,3x,4d',
-    'without require_filter the tenant is limit enough'
-);
 
 done_testing;

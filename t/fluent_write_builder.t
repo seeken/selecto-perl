@@ -195,10 +195,10 @@ subtest 'compound root identities retain exact write scope and action targets' =
         Selecto::Expression->eq('org_id', 8), Selecto::Expression->eq('id', '東京')))->execute;
     is($changed->affected_rows, 1, 'captured native predicate preserves compound source identity');
     my $before = $db->selectrow_array('SELECT total_changes()');
-    my $failure = error(sub { $new->()->update->assignments(name => 'too broad')->execute });
+    my $failure = error(sub { $new->()->update->assignments(name => 'too broad')->filter(['org_id', 8])->execute });
     is($failure->code, 'cardinality_mismatch', 'partial identity cannot bypass bounded probe');
     is($db->selectrow_array('SELECT total_changes()'), $before, 'broad refusal occurs before target DML');
-    $new->()->update->assignments(name => 'bounded set')->expected_cardinality(['exactly',2])->execute;
+    $new->()->update->assignments(name => 'bounded set')->filter(['state', 'done'])->expected_cardinality(['exactly',2])->execute;
     is_deeply($db->selectall_arrayref('SELECT org_id,id,name FROM compound_tasks ORDER BY org_id,id'),
         [[8,'other','bounded set'],[8,'東京','bounded set'],[9,'東京','other tenant']], 'probe binds full tuples without cross-tenant effects');
     my $action = $new->()->action('archive')->target({org_id => 8, id => '東京'})->inputs(reason => 'complete');

@@ -70,7 +70,7 @@ my $WORDS = _compile_places(
     '(?:filters|ratio_measures)/*/synonyms',
     'query_library/(?:segments|projections|orderings|views)/*/(?:label|description|synonyms)',
     'query_library/segment_picker_groups',
-    'retarget/default_target', 'retarget/targets/*/(?:label|default_selected)',
+    'retarget/targets/*/(?:label|default_selected)',
     'pagination/default_limit',
 );
 

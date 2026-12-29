@@ -52,9 +52,7 @@ sub contract {
             },
         },
         writes => {
-            update => {
-                require_filter => JSON::PP::true,
-            },
+            update => {},
         },
         actions => {
             finish => {

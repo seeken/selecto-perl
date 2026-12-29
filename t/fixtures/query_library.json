@@ -185,7 +185,6 @@
                   ],
                   "parameters" : {
                      "minimum" : {
-                        "required" : true,
                         "type" : "integer"
                      }
                   },
@@ -462,7 +461,6 @@
                   ],
                   "parameters" : {
                      "minimum" : {
-                        "required" : true,
                         "type" : "integer"
                      }
                   },
@@ -767,7 +765,6 @@
                   ],
                   "parameters" : {
                      "minimum" : {
-                        "required" : true,
                         "type" : "integer"
                      }
                   },
@@ -1044,7 +1041,6 @@
                   ],
                   "parameters" : {
                      "minimum" : {
-                        "required" : true,
                         "type" : "integer"
                      }
                   },
@@ -1331,7 +1327,6 @@
                         ],
                         "parameters" : {
                            "minimum" : {
-                              "required" : true,
                               "type" : "integer"
                            }
                         },
@@ -1608,7 +1603,6 @@
                         ],
                         "parameters" : {
                            "minimum" : {
-                              "required" : true,
                               "type" : "integer"
                            }
                         },
@@ -1897,7 +1891,6 @@
                         ],
                         "parameters" : {
                            "minimum" : {
-                              "required" : true,
                               "type" : "integer"
                            }
                         },
@@ -2176,7 +2169,6 @@
                         ],
                         "parameters" : {
                            "minimum" : {
-                              "required" : true,
                               "type" : "integer"
                            }
                         },
@@ -2452,7 +2444,6 @@
                         ],
                         "parameters" : {
                            "minimum" : {
-                              "required" : true,
                               "type" : "integer"
                            }
                         },
@@ -2729,7 +2720,6 @@
                   ],
                   "parameters" : {
                      "minimum" : {
-                        "required" : true,
                         "type" : "integer"
                      }
                   },

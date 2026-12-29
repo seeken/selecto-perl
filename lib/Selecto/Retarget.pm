@@ -17,12 +17,11 @@ use Selecto::Error ();
 #
 #   retarget => {
 #       targets => {'attendees.orders' => {label => 'Orders', default_selected => ['id']}},
-#       default_target => 'attendees.orders',
 #   }
 #
 # Without `targets`, any association path may be a target.
 
-my %CONFIG_KEYS = map { $_ => 1 } qw(targets default_target);
+my %CONFIG_KEYS = map { $_ => 1 } qw(targets);
 my %TARGET_KEYS = map { $_ => 1 } qw(label default_selected);
 
 # Validates a domain's retarget section against the parsed domain.
@@ -66,16 +65,6 @@ sub validate_config {
                 $domain->resolve("$path.$_") for @$selected;
             }
         }
-    }
-    if ( exists $config->{default_target} ) {
-        my $path = $config->{default_target};
-        _fail('retarget default_target must be an association path')
-          unless defined($path) && !ref($path);
-        _target_relation( $domain, $path, 'retarget default_target',
-            'invalid_domain' );
-        _fail( 'retarget default_target must be one of the declared targets',
-            { path => "$path" } )
-          if ref($targets) eq 'HASH' && !exists $targets->{$path};
     }
     return 1;
 }

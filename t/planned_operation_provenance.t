@@ -95,9 +95,7 @@ subtest 'native issued grant retains actual context and single use'=>sub{
          },
      },
      writes => {
-         update => {
-             require_filter => JSON::PP::true,
-         },
+         update => {},
      },
      actions => {
          archive => {

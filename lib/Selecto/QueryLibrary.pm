@@ -1118,7 +1118,7 @@ Selecto::QueryLibrary - named segments, projections, orderings and views
           segments => {
               low_stock => {
                   filters    => [['lt', 'stock', ['param', 'threshold']]],
-                  parameters => {threshold => {type => 'integer', required => 1}},
+                  parameters => {threshold => {type => 'integer'}},
               },
           },
           projections => {summary => {fields => [qw(id name stock)]}},
@@ -1165,7 +1165,7 @@ class methods below with the engine's domain.
   segments => {
       active    => {filters => [['eq', 'status', 'A']]},
       named     => {filters => [['starts_with', 'name', ['param', 'prefix']]],
-                    parameters => {prefix => {type => 'string', required => 1}}},
+                    parameters => {prefix => {type => 'string'}}},
       active_or_new => {segment_groups => [{operator => 'or', segments => ['active', 'new']}]},
       composite => {segments => ['active', 'named']},
   }

@@ -215,12 +215,26 @@ sub _build_runtime_doc {
         domain_version label description synonyms
         default_selected required_selected required_order_by required_group_by
         required_filters filters functions database_extensions query_library
-        ratio_measures retarget pagination imports events published_views
+        ratio_measures pagination imports events published_views
         json_schemas path_aliases capabilities extensions annotations hidden_paths
         )
       )
     {
         $doc{$k} = Selecto::Domain::V3::Decode->copy( $v3->{$k} ) if exists $v3->{$k};
+    }
+
+    if ( my $retarget = $v3->{retarget} ) {
+        $doc{retarget} = exists $retarget->{targets}
+          ? { targets => Selecto::Domain::V3::Decode->copy( $retarget->{targets} ) }
+          : {};
+    }
+
+    if ( my $library = $doc{query_library} ) {
+        for my $segment ( values %{ $library->{segments} // {} } ) {
+            for my $param ( values %{ $segment->{parameters} // {} } ) {
+                $param->{required} = exists $param->{default} ? JSON::PP::false : JSON::PP::true;
+            }
+        }
     }
 
     # Map hidden_paths into redact_fields for core query/API hiding enforcement
@@ -611,7 +625,7 @@ sub _compile_writes {
         next unless ref( $v3_writes->{$op} ) eq 'HASH';
         my $spec = $v3_writes->{$op};
         my %ospec = ( enabled => JSON::PP::true );
-        $ospec{require_filter} = $spec->{require_filter} if exists $spec->{require_filter};
+        $ospec{require_filter} = JSON::PP::true if $op eq 'update' || $op eq 'delete';
         $ospec{bulk}           = $spec->{bulk}           if exists $spec->{bulk};
         $ospec{returning}      = Selecto::Domain::V3::Decode->copy( $spec->{returning} ) if exists $spec->{returning};
         $ospec{conflict_targets} = Selecto::Domain::V3::Decode->copy( $spec->{conflict_targets} )

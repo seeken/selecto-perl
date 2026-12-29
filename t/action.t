@@ -28,7 +28,6 @@ my $domain = Selecto::Domain->parse({
     writes => {
         update => {
             bulk => JSON::PP::true,
-            require_filter => JSON::PP::true,
         },
     },
     actions => {

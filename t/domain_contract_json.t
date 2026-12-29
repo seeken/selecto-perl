@@ -114,7 +114,7 @@ subtest 'write and action boolean flags round trip cleanly' => sub {
     my $raw = base();
     $raw->{source}{columns}{label}{write} = ['update'];
     $raw->{writes} = {
-        update => { bulk => JSON::PP::false, require_filter => JSON::PP::true },
+        update => { bulk => JSON::PP::false },
     };
     $raw->{actions} = {
         inspect => {
@@ -126,7 +126,7 @@ subtest 'write and action boolean flags round trip cleanly' => sub {
     my $c = $d->contract_json;
     ok( JSON::PP::is_bool( $c->{actions}{inspect}{inputs}{note}{required} ), 'action input required preserved' );
     ok( JSON::PP::is_bool( $c->{writes}{update}{bulk} ),                     'write bulk preserved' );
-    ok( JSON::PP::is_bool( $c->{writes}{update}{require_filter} ),           'write require_filter preserved' );
+    ok( !exists $c->{writes}{update}{require_filter}, 'implicit caller filter stays out of the document' );
 };
 
 for my $type (qw(left inner right full)) {

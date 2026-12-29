@@ -112,7 +112,6 @@ subtest 'native SQLite governance and atomic policy enforcement' => sub {
         writes => {
             insert => {},
             update => {
-                require_filter => JSON::PP::true,
                 expected_cardinality => ['exactly', 1],
                 returning => ['id', 'name'],
             },

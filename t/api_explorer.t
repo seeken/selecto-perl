@@ -438,7 +438,7 @@ subtest 'refusal order' => sub {
     is refusal({group_by => ['title'], select => ['title']}), '422 invalid_field', 'groupable: false';
     my $bad_doc = Selecto::Domain::V3::Decode->copy($domain->{v3_document});
     $bad_doc->{query_library}{segments}{noted} = {
-        parameters => {n => {type => 'string', required => $t}},
+        parameters => {n => {type => 'string'}},
         filters => [['eq', 'note', ['param', 'n']]],
     };
     my $load_err = eval { Selecto::Domain->parse($bad_doc, strict => 1); undef } // $@;

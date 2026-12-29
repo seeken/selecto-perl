@@ -98,7 +98,7 @@ subtest 'Domain refuses invalid column rule bounds without changing caller scala
                 },
             },
         },
-        writes => { update => { require_filter => JSON::PP::true } },
+        writes => { update => {} },
     };
     is(error(sub { Selecto::Domain->parse($raw) }), 'invalid_data_rules_contract', 'invalid column rule bound refuses at load');
     my $original=$raw->{source}{columns}{name}{rules}[0]{gt};
@@ -194,9 +194,7 @@ sub policy_document {
             },
         },
         writes => {
-            update => {
-                require_filter => JSON::PP::true,
-            },
+            update => {},
         },
         actions => {
             set_name => {

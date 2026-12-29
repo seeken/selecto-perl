@@ -295,7 +295,7 @@ for my $backend ( sort keys %connect ) {
             fails( mixed_tenant_scopes => sub { $base->all( $ten->query->select('id') ) }, 'but not back to the unlimited engine' );
 
             my $actions_doc = document( premium => 'xd_premium', with => {
-                writes  => { update => { require_filter => JSON::PP::true } },
+                writes  => { update => {} },
                 actions => { finish => {
                     label => 'Finish', targets => { min => 1, max => 1 },
                     if => [ [ 'lte', 'amount', 5 ] ],
