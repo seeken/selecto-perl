@@ -127,7 +127,43 @@ sub warnings {
             }
         }
     }
+    my $actions = _obj( $d->{raw}{actions} ) // {};
+    for my $name ( sort keys %$actions ) {
+        $d->_unseen( _obj( $actions->{$name} ), '/actions/' . _escape($name) . '/confirmation/show' );
+    }
     return _tidy( $d->{findings} );
+}
+
+sub _unseen {
+    my ( $self, $action, $at ) = @_;
+    return unless ref($action) eq 'HASH';
+    my $confirmation = _obj( $action->{confirmation} ) // {};
+    my $show         = _list( $confirmation->{show} );
+    return if !_is_true( $confirmation->{required} ) || !@$show;
+    my %shown = map { $_ => 1 } @$show;
+    my ( @missing, %seen );
+    my $src_cols = _obj( ( $self->{tables}{source} // {} )->{columns} ) // {};
+    for my $value ( $action, @{ _arr( $action->{cases} ) // [] } ) {
+        my $vobj = _obj($value) or next;
+        for my $word (qw(insert update upsert)) {
+            my $set = _obj( $vobj->{$word} ) or next;
+            for my $name ( sort keys %$set ) {
+                my $col = _obj( $src_cols->{$name} );
+                if (   $self->_stored( 'source', $name )
+                    && !_unread($col)
+                    && !_is_false( $col->{selectable} )
+                    && !$shown{$name}
+                    && !$seen{$name}++ )
+                {
+                    push @missing, $name;
+                }
+            }
+        }
+    }
+    if (@missing) {
+        $self->_add( 'change_not_shown', $at,
+            'the action sets ' . join( ', ', @missing ) . ' too, and whoever confirms it is not told' );
+    }
 }
 
 # Beside returns warnings about lookups that go through another domain.
@@ -695,6 +731,10 @@ sub _table {
             $self->_add( 'invalid_field_order', "$at/field_order", 'field_order names every column once' );
         }
     }
+    if ( defined( $table->{row_revision} ) && defined( $columns->{row_revision} ) ) {
+        $self->_add( 'invalid_domain', "$at/columns/row_revision",
+            'requests have the revision of a row under this name' );
+    }
     if ( my $rev = _obj( $table->{row_revision} ) ) {
         for my $col ( @{ _list( $rev->{columns} ) } ) {
             if ( !$self->_stored( $id, $col ) ) {
@@ -1224,6 +1264,12 @@ sub _computed {
     }
     _walk_computed( $computed, $field_cb->($id), sub { $self->_exists( $id, $_[0], $_[1], $at ) } );
     my @single = @{ _value_fields( $computed->{expression} ) };
+    if ( $ckind eq 'call' ) {
+        $self->_called( $id, $computed, $at );
+        for my $argument ( @{ _arr( $computed->{args} ) // [] } ) {
+            push @single, @{ _value_fields($argument) };
+        }
+    }
     for my $k (qw(from to field)) {
         my $v = _text( $computed->{$k} );
         push @single, $v if $v ne '' && !( $k ne 'field' && $v eq 'now' );
@@ -1235,6 +1281,63 @@ sub _computed {
     }
     $self->_no_values( $id, $computed->{expression}, $at );
     $self->_else_last( $computed->{expression}, $at );
+}
+
+sub _called {
+    my ( $self, $id, $computed, $at ) = @_;
+    my $fname   = _text( $computed->{function} );
+    my $fn      = _obj( ( _obj( $self->{raw}{functions} ) // {} )->{$fname} );
+    my $allowed = _list( ( $fn // {} )->{allowed_in} );
+    if (@$allowed) {
+        my %allowed_set = map { $_ => 1 } @$allowed;
+        for my $place (qw(select filter order group)) {
+            if ( !$allowed_set{$place} ) {
+                $self->_add( 'invalid_function_call', $at, "a column stands in $place too, and $fname may not" );
+                return;
+            }
+        }
+    }
+    if ( _text( ( $fn // {} )->{reads} ) eq 'tenanted' && $self->_shared($id) ) {
+        $self->_add( 'shared_to_tenant', $at, "$id is shared by all tenants, and $fname reads rows of one" );
+    }
+    my @given;
+    for my $argument ( @{ _arr( $computed->{args} ) // [] } ) {
+        my $arg_arr = _arr($argument) // [];
+        push @given, $arg_arr->[1];
+    }
+    my $form = $self->_form_of( $id, $computed );
+    if ( defined($fn) && _text( $fn->{kind} ) ne 'table' && !defined($form) ) {
+        $self->_add( 'invalid_function_call', $at, "$fname does not take these arguments" );
+        return;
+    }
+    $self->_call( $id, [ 'udf', $computed->{function}, \@given ], 'select', $at, sub { } );
+}
+
+sub _form_of {
+    my ( $self, $id, $computed ) = @_;
+    my $given = _arr( $computed->{args} ) // [];
+    my $fname = _text( $computed->{function} );
+    my $fn    = _obj( ( _obj( $self->{raw}{functions} ) // {} )->{$fname} );
+    my $found;
+    for my $form ( @{ _forms($fn) } ) {
+        my ( $i, $fits, @wanted, @values ) = ( 0, 1 );
+        for my $arg ( @{ _arr( ( _obj($form) // {} )->{args} ) // [] } ) {
+            my $a      = _obj($arg) or next;
+            my $source = _text( $a->{source} );
+            next if $source eq 'tenant' || $source eq '';
+            my $is_field = ( $i < @$given && _text( ( _arr( $given->[$i] ) // [] )->[0] ) eq 'field' ) ? 1 : 0;
+            $fits = $fits && $i < @$given && ( ( $source eq 'selector' ? 1 : 0 ) == $is_field );
+            if ($fits) {
+                push @wanted, [ $source, _text( $a->{type} ) ];
+                push @values, ( _arr( $given->[$i] ) // [] )->[1];
+            }
+            $i++;
+        }
+        if ( $fits && $i == @$given && ( !defined($found) || $self->_typed( $id, \@wanted, \@values ) ) ) {
+            $found = _obj($form);
+        }
+    }
+    return $found;
 }
 
 sub _value_fields {
@@ -1309,6 +1412,9 @@ sub _walk_computed {
     for my $key (qw(from to field)) {
         my $name = _text( $computed->{$key} );
         $field_cb->($name) if $name ne '' && !( $key ne 'field' && $name eq 'now' );
+    }
+    for my $argument ( @{ _arr( $computed->{args} ) // [] } ) {
+        _walk_value( $argument, $field_cb, $exists_cb );
     }
     if ( _text( $computed->{kind} ) eq 'predicate' ) {
         _walk_filter( $computed->{expression}, $field_cb, _fields_only($field_cb), $exists_cb );
@@ -1637,11 +1743,17 @@ sub _unread {
 
 sub _written_by {
     my ( $self, $path ) = @_;
+    my $way = _way_to($path);
+    return 0 if $way eq '';
     my $id  = 'source';
-    my $may = [];
-    for my $step ( split /\./, _way_to($path) ) {
-        next if $step eq '';
-        $may = _list( ( _obj( ( _obj( ( $self->{tables}{$id} // {} )->{associations} ) // {} )->{$step} ) // {} )->{write} );
+    my $may = [qw(insert update)];
+    for my $step ( split /\./, $way ) {
+        my $write = _list( ( _obj( ( _obj( ( $self->{tables}{$id} // {} )->{associations} ) // {} )->{$step} ) // {} )->{write} );
+        my %may_set = map { $_ => 1 } @$may;
+        if ( !$may_set{update} ) {
+            $write = [ grep { $_ eq 'insert' && $may_set{insert} } @$write ];
+        }
+        $may = $write;
         return 0 unless @$may;
         $id = $self->_leads_to( $id, $step );
     }
@@ -1702,27 +1814,41 @@ sub _imports {
     }
     my $fields = _obj( $imports->{fields} ) // {};
     my $scopes = $self->_scopes('source');
-    my %scope_cols = map { $_ => 1 } values %$scopes;
+    my %scope_cols = map { _text($_) => 1 } values %$scopes;
     for my $field ( sort keys %$fields ) {
-        my $fspec = _obj( $fields->{$field} ) // {};
-        next if _is_true( $fspec->{match_only} );
-        if ( $scope_cols{$field} && ref( $fspec->{sources} ) eq 'ARRAY'
-            && @{ $fspec->{sources} } == 1 && ( $fspec->{sources}[0] // '' ) eq 'trusted' )
-        {
-            next;
+        my $fspec   = _obj( $fields->{$field} ) // {};
+        my $matches = _is_true( $fspec->{match_only} );
+        if ( $matches && !$self->_stored( 'source', $field ) ) {
+            $self->_add( 'write_field_not_found', "/imports/fields/$field",
+                "the starting table has no stored column $field" );
         }
-        if ( !$self->_permits( 'insert', $field ) && !$self->_permits( 'update', $field ) ) {
+        elsif ( $scope_cols{$field} || ( !$matches && !$self->_permits( 'insert', $field ) && !$self->_permits( 'update', $field ) ) ) {
             $self->_add( 'import_not_writable', "/imports/fields/$field", "$field does not say write" );
         }
     }
     my $ksets = _arr( $imports->{key_sets} ) // [];
     for my $i ( 0 .. $#$ksets ) {
-        my $at     = "/imports/key_sets/$i/fields";
-        my $fields = _list( ( _obj( $ksets->[$i] ) // {} )->{fields} );
-        $self->_sought( 'source', $fields, $at );
-        for my $j ( 0 .. $#$fields ) {
-            if ( !$self->_stored( 'source', $fields->[$j] ) ) {
-                $self->_add( 'write_field_not_found', "$at/$j", "the starting table has no stored column $fields->[$j]" );
+        my $kset    = _obj( $ksets->[$i] ) // {};
+        my $at      = "/imports/key_sets/$i/fields";
+        my $kfields = _list( $kset->{fields} );
+        $self->_sought( 'source', $kfields, $at );
+        for my $j ( 0 .. $#$kfields ) {
+            my $kf = $kfields->[$j];
+            if ( !$self->_stored( 'source', $kf ) ) {
+                $self->_add( 'write_field_not_found', "$at/$j", "the starting table has no stored column $kf" );
+            }
+            elsif ( !defined $fields->{$kf} ) {
+                $self->_add( 'invalid_import', "$at/$j",
+                    "$kf is not among the fields of the import, so nothing gives its value" );
+            }
+        }
+        for my $pair ( [ 'allowed_on_match', 'default_on_match' ], [ 'allowed_on_missing', 'default_on_missing' ] ) {
+            my ( $allowed, $chosen ) = @$pair;
+            if ( defined( $kset->{$allowed} ) && defined( $kset->{$chosen} ) ) {
+                my $val = _text( $kset->{$chosen} );
+                if ( !grep { $_ eq $val } @{ _list( $kset->{$allowed} ) } ) {
+                    $self->_add( 'invalid_import', "/imports/key_sets/$i/$chosen", "$val is not in $allowed" );
+                }
             }
         }
     }
@@ -1739,6 +1865,14 @@ sub _imports {
         for my $input ( sort keys %$imp_inps ) {
             if ( !defined $inputs->{$input} ) {
                 $self->_add( 'action_input_not_found', "$at/inputs/" . _escape($input), "the action $name has no input $input" );
+            }
+        }
+        my $action_inps = _obj( ( _obj( $dom_actions->{$name} ) // {} )->{inputs} ) // {};
+        for my $input ( sort keys %$action_inps ) {
+            my $one = _obj( $action_inps->{$input} ) // {};
+            if ( _is_true( $one->{required} ) && !defined( $one->{default} ) && !defined( $imp_inps->{$input} ) ) {
+                $self->_add( 'invalid_import', "$at/inputs",
+                    "the action $name needs the input $input, and nothing fills it" );
             }
         }
     }
@@ -2849,6 +2983,10 @@ sub _actions {
             $self->_input_reference( _obj( $a_inps->{$name} ), $goes{$name} // [], $iat );
         }
         $self->_offers( _obj( $action->{form} ), "$at/form" );
+        if ( defined( $action->{groups} ) && ( $word ne 'host' || !defined( $action->{targets} ) ) ) {
+            $self->_add( 'invalid_action_groups', "$at/groups",
+                'only a command of the host takes groups, and it needs targets to divide' );
+        }
         my $g_inps = _obj( ( _obj( $action->{groups} ) // {} )->{inputs} );
         if ($g_inps) {
             my %all = ( %{ $commands[0]{inputs} // {} }, %$g_inps );
@@ -2953,7 +3091,19 @@ sub _command {
             $self->_add( 'left_out_undeclared', "$pat/target",
                 "the list may leave out rows below, and left_out of $tgt does not say what happens to them" );
         }
-        $self->_check_inputs( { _text( $patch->{from_input} ) => 1 }, $c->{inputs}, "$pat/from_input" );
+        my $from_inp = _text( $patch->{from_input} );
+        $self->_check_inputs( { $from_inp => 1 }, $c->{inputs}, "$pat/from_input" );
+        my $place = defined( ( _obj( ( $c->{one} // {} )->{inputs} ) // {} )->{$from_inp} )
+          ? $c->{place}
+          : $c->{at};
+        my $changes = ( $c->{word} ne 'insert' && grep { $_ eq 'update' } @{ _list( ( $assoc // {} )->{write} ) } ) ? 1 : 0;
+        my $item = _obj( ( _obj( $c->{inputs}{$from_inp} ) // {} )->{item} );
+        $self->_entries(
+            $self->_leads_to( 'source', $tgt ),
+            $item,
+            $changes,
+            "$place/inputs/" . _escape($from_inp) . '/item'
+        );
     }
     if ( $c->{word} eq 'events' ) {
         my ( $ev, $ev_at ) = _part( $c, 'events' );
@@ -3067,6 +3217,32 @@ sub _command {
         }
     }
     return \%goes;
+}
+
+sub _entries {
+    my ( $self, $id, $item, $changes, $at ) = @_;
+    return unless defined($id) && $id ne '' && ref($item) eq 'HASH';
+    my $assocs = _obj( ( $self->{tables}{$id} // {} )->{associations} ) // {};
+    for my $name ( sort keys %$item ) {
+        my $below = _obj( $assocs->{$name} ) or next;
+        my $field = _obj( $item->{$name} ) // {};
+        my $fat   = "$at/" . _escape($name);
+        if ( !defined $below->{write} ) {
+            $self->_add( 'association_not_writable', $fat, "$name is no association that may be written" );
+            next;
+        }
+        if ( _text( $field->{type} ) ne 'collection' ) {
+            $self->_add( 'action_input_type_undeclared', $fat,
+                "$name holds rows below the entry, so it is a collection" );
+            next;
+        }
+        if ( $changes && !defined( $below->{left_out} ) ) {
+            $self->_add( 'left_out_undeclared', $fat,
+                "the list may leave out rows below, and left_out of $name does not say what happens to them" );
+        }
+        my $sub_changes = ( $changes && grep { $_ eq 'update' } @{ _list( $below->{write} ) } ) ? 1 : 0;
+        $self->_entries( $self->_leads_to( $id, $name ), _obj( $field->{item} ), $sub_changes, "$fat/item" );
+    }
 }
 
 sub _excludes {

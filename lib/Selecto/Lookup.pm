@@ -689,7 +689,7 @@ sub _describe_place_and_targets {
                     table    => 'source',
                     path     => '',
                     columns  => [ sort @cols ],
-                    input    => ( length($further) && ref( $inp->{item} ) eq 'HASH' ) ? $inp->{item}{$further} : $inp,
+                    input    => length($further) ? _entry( $inp, $further ) : $inp,
                     action   => $action,
                     given    => \%given,
                     sources  => \%sources,
@@ -829,6 +829,15 @@ sub _validate_key_type {
     }
 }
 
+sub _entry {
+    my ( $input, $path ) = @_;
+    for my $step ( split /\./, $path ) {
+        return undef unless ref($input) eq 'HASH' && ref( $input->{item} ) eq 'HASH';
+        $input = ref( $input->{item}{$step} ) eq 'HASH' ? $input->{item}{$step} : undef;
+    }
+    return $input;
+}
+
 sub _resolve_place {
     my ( $d, $v3, $ask, $caller ) = @_;
     my $for = ref( $ask->{for} ) eq 'HASH' ? $ask->{for} : {};
@@ -857,9 +866,7 @@ sub _resolve_place {
           : {};
         my $inp = ref( $g_inputs->{$name} ) eq 'HASH' ? $g_inputs->{$name} : undef;
         if ( length($further) && $inp ) {
-            $inp = ref( $inp->{item} ) eq 'HASH' && ref( $inp->{item}{$further} ) eq 'HASH'
-              ? $inp->{item}{$further}
-              : undef;
+            $inp = _entry( $inp, $further );
         }
         _refuse( 422, 'invalid_field', 'unknown group input' ) unless $inp;
         $check_runs->();
@@ -928,12 +935,12 @@ sub _resolve_place {
     $check_runs->();
 
     if ( length $further ) {
-        if ( ref( $inp->{item} ) eq 'HASH' && ref( $inp->{item}{$further} ) eq 'HASH' ) {
+        if ( my $item = _entry( $inp, $further ) ) {
             return {
                 table    => '',
                 path     => '',
                 columns  => [],
-                input    => $inp->{item}{$further},
+                input    => $item,
                 action   => $action,
                 given    => {},
                 sources  => {},

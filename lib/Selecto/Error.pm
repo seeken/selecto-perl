@@ -56,6 +56,7 @@ BEGIN {
       catalog_id_missing
       catalog_pin_unavailable
       catalog_source_failed
+      change_not_shown
       choice_membership_invalid
       choice_membership_resolver_required
       choice_source_not_found
@@ -160,6 +161,7 @@ BEGIN {
       invalid_action_engine
       invalid_action_execution_cases
       invalid_action_grant
+      invalid_action_groups
       invalid_action_input
       invalid_action_inputs
       invalid_action_intent
@@ -220,6 +222,7 @@ BEGIN {
       invalid_handlers
       invalid_identifier
       invalid_if_match
+      invalid_import
       invalid_import_configuration
       invalid_import_contract
       invalid_import_file

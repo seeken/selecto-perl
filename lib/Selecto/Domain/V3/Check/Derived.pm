@@ -648,6 +648,15 @@ sub _computed_type {
     if ( $ckind eq 'expression' ) {
         $kind = $self->_type_of( $id, $id, $computed->{expression}, $at );
     }
+    elsif ( $ckind eq 'call' ) {
+        my $form = $self->_form_of( $id, $computed );
+        my $ret  = defined($form) ? _text( $form->{returns} ) : '';
+        if ( $ret eq '' ) {
+            my $fn = _obj( ( _obj( $self->{raw}{functions} ) // {} )->{ _text( $computed->{function} ) } );
+            $ret = _text( ( $fn // {} )->{returns} );
+        }
+        $kind = $ret;
+    }
     elsif ( $ckind eq 'bucket' ) {
         $kind = $self->_type_of( $id, $id, [ 'bucket', [ 'field', $computed->{field} ] ], $at );
     }

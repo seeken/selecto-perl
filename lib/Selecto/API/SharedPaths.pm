@@ -88,6 +88,10 @@ sub _reads {
         Selecto::ValueExpression->dependencies( $computed->{expression} ),
         map { "$_." } Selecto::ValueExpression->association_dependencies( $computed->{expression} )
     ) if $kind eq 'expression';
+    return map { $_->[1] }
+      grep { ref($_) eq 'ARRAY' && ( $_->[0] // '' ) eq 'field' && defined $_->[1] }
+      @{ $computed->{args} // [] }
+      if $kind eq 'call';
     return () unless defined $computed->{association};
     return map { "$computed->{association}.$_" } $computed->{field} // '',
       defined( $computed->{where} ) ? _filter_paths( $computed->{where} ) : ();
