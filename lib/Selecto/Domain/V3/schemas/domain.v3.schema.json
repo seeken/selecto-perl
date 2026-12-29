@@ -3597,6 +3597,10 @@
               },
               "synonyms": {
                 "$ref": "#/$defs/synonyms"
+              },
+              "picker_hidden": {
+                "description": "Left out of pickers unless already applied.",
+                "type": "boolean"
               }
             }
           }
@@ -3639,6 +3643,10 @@
               },
               "synonyms": {
                 "$ref": "#/$defs/synonyms"
+              },
+              "picker_hidden": {
+                "description": "Left out of pickers unless already applied.",
+                "type": "boolean"
               }
             }
           }
@@ -3665,6 +3673,10 @@
               },
               "synonyms": {
                 "$ref": "#/$defs/synonyms"
+              },
+              "picker_hidden": {
+                "description": "Left out of pickers unless already applied.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -3704,6 +3716,10 @@
               },
               "synonyms": {
                 "$ref": "#/$defs/synonyms"
+              },
+              "picker_hidden": {
+                "description": "Left out of pickers unless already applied.",
+                "type": "boolean"
               }
             },
             "anyOf": [

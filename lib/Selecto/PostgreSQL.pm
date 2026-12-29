@@ -1156,7 +1156,8 @@ sub supports {
       || "$feature" eq 'statistical_aggregates'
       || "$feature" eq 'quantified_comparison'
       || "$feature" eq 'set_operations_all'
-      || "$feature" eq 'export_scalars' ? 1 : 0;
+      || "$feature" eq 'export_scalars'
+      || "$feature" eq 'buckets' ? 1 : 0;
 }
 
 # Without canonical_values (the default) rows hold exactly what DBD::Pg
@@ -2253,8 +2254,41 @@ sub _compile_json_rowset_join {
       . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
 }
 
+sub _bucket_operand {
+    my ( $self, $domain, $field, $label ) = @_;
+    Selecto::Error->throw( 'invalid_query', "$label requires a governed field" )
+      unless blessed($field) && $field->isa('Selecto::Expression');
+    my $kind = $field->kind;
+    my $source;
+    if ( $kind eq 'field' ) {
+        $source = $field;
+    }
+    elsif ( $kind eq 'epoch_datetime' ) {
+        $source = $field->arguments->[0];
+        Selecto::Error->throw( 'invalid_query',
+            "$label requires a governed field" )
+          unless blessed($source)
+          && $source->isa('Selecto::Expression')
+          && $source->kind eq 'field';
+    }
+    else {
+        Selecto::Error->throw( 'invalid_query',
+            "$label requires a governed field" );
+    }
+    my ($path) = @{ $source->arguments };
+    Selecto::Error->throw( 'invalid_query', "$label requires a governed field" )
+      unless defined($path) && !ref($path);
+    my $resolved = $domain->resolve($path);
+    Selecto::Error->throw( 'invalid_query',
+        'epoch datetime requires an epoch datetime field' )
+      if $kind eq 'epoch_datetime' && $resolved->{type} ne 'epoch_datetime';
+    return ( $resolved, $field );
+}
+
 sub _compile_count_bucket {
     my ( $self, $domain, $field, $specification, $params ) = @_;
+    my ( $resolved, $operand ) =
+      $self->_bucket_operand( $domain, $field, 'bucket count' );
     Selecto::Error->throw( 'invalid_query',
         'bucket count specification must be an object' )
       unless ref($specification) eq 'HASH';
@@ -2262,7 +2296,16 @@ sub _compile_count_bucket {
     Selecto::Error->throw( 'invalid_query',
         'bucket count mode is not available' )
       unless $mode eq 'numeric' || $mode eq 'elapsed_days';
-    my $field_sql = $self->_compile_expression( $domain, $field, $params );
+    Selecto::Error->throw( 'invalid_query',
+        'bucket count requires a compatible field' )
+      unless $mode eq 'numeric'
+      ? $resolved->{type} =~ /(?:int|decimal|number|numeric|float|double|real)/i
+      : $resolved->{type} =~ /(?:date|time)/i;
+    $operand = Selecto::Expression->epoch_datetime($operand)
+      if $mode eq 'elapsed_days'
+      && $resolved->{type} eq 'epoch_datetime'
+      && $operand->kind eq 'field';
+    my $field_sql = $self->_compile_expression( $domain, $operand, $params );
     my $value_sql =
         $mode eq 'elapsed_days'
       ? $self->_read_date_sql($params) . " - DATE($field_sql)"
@@ -2292,13 +2335,18 @@ sub _compile_count_bucket {
 
 sub _compile_bucket {
     my ( $self, $domain, $field, $specification, $params ) = @_;
+    my ( $resolved, $operand ) =
+      $self->_bucket_operand( $domain, $field, 'bucket' );
     Selecto::Error->throw( 'invalid_query',
         'bucket specification must be an object' )
       unless ref($specification) eq 'HASH';
-    my $kind      = $specification->{kind} // '';
-    my $field_sql = $self->_compile_expression( $domain, $field, $params );
-    my ($path)    = @{ $field->arguments };
-    my $resolved  = $domain->resolve($path);
+    my $kind = $specification->{kind} // '';
+    my $temporal_kind =
+      $kind =~ /\A(?:year_|month_|elapsed_days_|date_relative_)/;
+    $operand = Selecto::Expression->epoch_datetime($operand)
+      if $temporal_kind
+      && $resolved->{type} eq 'epoch_datetime'
+      && $operand->kind eq 'field';
 
     if ( $kind eq 'numeric_increment' || $kind eq 'year_increment' ) {
         Selecto::Error->throw( 'invalid_query',
@@ -2313,6 +2361,7 @@ sub _compile_bucket {
         Selecto::Error->throw( 'invalid_query',
             'year buckets require a date or time field' )
           if $kind eq 'year_increment' && $resolved->{type} !~ /(?:date|time)/i;
+        my $field_sql = $self->_compile_expression( $domain, $operand, $params );
         my $value_sql =
           $kind eq 'year_increment'
           ? "EXTRACT(YEAR FROM $field_sql)"
@@ -2336,6 +2385,7 @@ sub _compile_bucket {
         Selecto::Error->throw( 'invalid_query',
             'text prefix length must be between 1 and 10' )
           unless "$length" =~ /\A\d+\z/ && $length >= 1 && $length <= 10;
+        my $field_sql  = $self->_compile_expression( $domain, $operand, $params );
         my $normalized = "BTRIM(COALESCE(CAST($field_sql AS TEXT), ''))";
         if ( $specification->{exclude_articles} ) {
             $normalized =
@@ -2367,6 +2417,7 @@ sub _compile_bucket {
     Selecto::Error->throw( 'invalid_query',
         'bucket ranges must be a non-empty array' )
       unless ref($ranges) eq 'ARRAY' && @$ranges;
+    my $field_sql = $self->_compile_expression( $domain, $operand, $params );
     my $value_sql =
         $kind eq 'elapsed_days_ranges'
       ? $self->_read_date_sql($params) . " - DATE($field_sql)"

@@ -68,7 +68,7 @@ my $WORDS = _compile_places(
     'actions/*/inputs/*/(?:label|description|placeholder|control)',
     '(?:capabilities|filters|functions|ratio_measures)/*/(?:label|description)',
     '(?:filters|ratio_measures)/*/synonyms',
-    'query_library/(?:segments|projections|orderings|views)/*/(?:label|description|synonyms)',
+    'query_library/(?:segments|projections|orderings|views)/*/(?:label|description|synonyms|picker_hidden)',
     'query_library/segment_picker_groups',
     'retarget/targets/*/(?:label|default_selected)',
     'pagination/default_limit',
@@ -315,6 +315,13 @@ sub _stands {
         my $at = $place . '/' . _escape($key);
         if ( $at =~ $LIFTS || ( $at =~ $LIFTS_BELOW && defined( $base->{write} ) ) ) {
             $add->( 'overlay_changes_base', $at, 'the base leaves this out, and to add it would permit more than the base does' );
+        }
+        elsif ( $place =~ m{\A/query_library/(?:segments|projections|orderings|views)\z}
+            && ref( $result->{$key} ) eq 'HASH'
+            && !grep { $_ ne 'label' && $_ ne 'description' && $_ ne 'synonyms' && $_ ne 'picker_hidden' }
+                keys %{ $result->{$key} } )
+        {
+            $add->( 'overlay_changes_base', $at, 'the base has no entry here to describe or hide' );
         }
     }
 }

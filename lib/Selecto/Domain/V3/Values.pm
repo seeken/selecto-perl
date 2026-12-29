@@ -5,7 +5,6 @@ use strict;
 use warnings;
 no overloading;
 
-use DateTime                    ();
 use Math::BigInt                ();
 use Math::BigRat                ();
 use MIME::Base64                ();
@@ -160,13 +159,45 @@ sub less {
     return $x->bcmp($y) < 0 ? 1 : 0;
 }
 
+sub _days_in_month {
+    my ( $y, $m ) = @_;
+    return 31 if $m == 1 || $m == 3 || $m == 5 || $m == 7 || $m == 8 || $m == 10 || $m == 12;
+    return 30 if $m == 4 || $m == 6 || $m == 9 || $m == 11;
+    return ( $y % 4 == 0 && ( $y % 100 != 0 || $y % 400 == 0 ) ) ? 29 : 28;
+}
+
+# Howard Hinnant's exact proleptic Gregorian civil <-> day-number conversions (years 0001..9999).
+sub _days_from_civil {
+    my ( $y, $m, $d ) = @_;
+    $y -= ( $m <= 2 ? 1 : 0 );
+    my $era = int( ( $y >= 0 ? $y : $y - 399 ) / 400 );
+    my $yoe = $y - $era * 400;
+    my $doy = int( ( 153 * ( $m + ( $m > 2 ? -3 : 9 ) ) + 2 ) / 5 ) + $d - 1;
+    my $doe = $yoe * 365 + int( $yoe / 4 ) - int( $yoe / 100 ) + $doy;
+    return $era * 146097 + $doe - 719468;
+}
+
+sub _civil_from_days {
+    my ($z) = @_;
+    $z += 719468;
+    my $era = int( ( $z >= 0 ? $z : $z - 146096 ) / 146097 );
+    my $doe = $z - $era * 146097;
+    my $yoe = int( ( $doe - int( $doe / 1460 ) + int( $doe / 36524 ) - int( $doe / 146096 ) ) / 365 );
+    my $y   = $yoe + $era * 400;
+    my $doy = $doe - ( 365 * $yoe + int( $yoe / 4 ) - int( $yoe / 100 ) );
+    my $mp  = int( ( 5 * $doy + 2 ) / 153 );
+    my $d   = $doy - int( ( 153 * $mp + 2 ) / 5 ) + 1;
+    my $m   = $mp + ( $mp < 10 ? 3 : -9 );
+    $y += ( $m <= 2 ? 1 : 0 );
+    return ( $y, $m, $d );
+}
+
 sub day_valid {
     my ($word) = @_;
     return 0 unless defined($word) && $word =~ /\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/;
     my ( $y, $m, $d ) = ( 0 + $1, 0 + $2, 0 + $3 );
-    return 0 if $y < 1 || $m < 1 || $m > 12 || $d < 1 || $d > 31;
-    my $ok = eval { DateTime->new( year => $y, month => $m, day => $d ); 1 };
-    return $ok ? 1 : 0;
+    return 0 if $y < 1 || $m < 1 || $m > 12 || $d < 1;
+    return $d <= _days_in_month( $y, $m ) ? 1 : 0;
 }
 
 sub moment_valid {
@@ -298,31 +329,25 @@ sub written {
                 my ( $y, $mo, $da ) = split /-/, $d;
                 my ( $h, $mi, $sec_part ) = split /:/, $t;
                 my ( $s, $frac ) = split /\./, $sec_part, 2;
-                my $ns = defined($frac) ? 0 + ( $frac . ( '0' x ( 9 - length($frac) ) ) ) : 0;
-                my $tz = $zone eq 'Z' ? 'UTC' : $zone;
-                my $dt = eval {
-                    my $obj = DateTime->new(
-                        year       => 0 + $y,
-                        month      => 0 + $mo,
-                        day        => 0 + $da,
-                        hour       => 0 + $h,
-                        minute     => 0 + $mi,
-                        second     => 0 + $s,
-                        nanosecond => $ns,
-                        time_zone  => $tz,
-                    );
-                    $obj->set_time_zone('UTC');
-                    $obj;
-                };
-                if ( $dt && $dt->year >= 1 && $dt->year <= 9999 ) {
-                    my $out = sprintf(
-                        '%04d-%02d-%02dT%02d:%02d:%02d',
-                        $dt->year, $dt->month, $dt->day, $dt->hour, $dt->minute, $dt->second
-                    );
-                    if ( $dt->nanosecond ) {
-                        my $f = sprintf( '%09d', $dt->nanosecond );
-                        $f =~ s/0+\z//;
-                        $out .= ".$f";
+                my $off_sec = 0;
+                if ( $zone ne 'Z' ) {
+                    my ( $sign, $oh, $om ) = $zone =~ /\A([+-])([0-9]{2}):([0-9]{2})\z/;
+                    $off_sec = ( $oh * 3600 + $om * 60 ) * ( $sign eq '-' ? -1 : 1 );
+                }
+                my $days     = _days_from_civil( 0 + $y, 0 + $mo, 0 + $da );
+                my $tod      = ( 0 + $h ) * 3600 + ( 0 + $mi ) * 60 + ( 0 + $s ) - $off_sec;
+                my $day_adj  = 0;
+                while ( $tod < 0 )     { $tod += 86400; $day_adj--; }
+                while ( $tod >= 86400 ) { $tod -= 86400; $day_adj++; }
+                my ( $uy, $umo, $uda ) = _civil_from_days( $days + $day_adj );
+                if ( $uy >= 1 && $uy <= 9999 ) {
+                    my $uh  = int( $tod / 3600 );
+                    my $umi = int( ( $tod % 3600 ) / 60 );
+                    my $us  = $tod % 60;
+                    my $out = sprintf( '%04d-%02d-%02dT%02d:%02d:%02d', $uy, $umo, $uda, $uh, $umi, $us );
+                    if ( defined($frac) ) {
+                        ( my $f = $frac ) =~ s/0+\z//;
+                        $out .= ".$f" if length($f);
                     }
                     return ( $out . 'Z', '' );
                 }

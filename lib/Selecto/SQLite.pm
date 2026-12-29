@@ -463,7 +463,8 @@ sub supports {
       || "$feature" eq 'value_expressions'
       || "$feature" eq 'rollup'
       || "$feature" eq 'cube'
-      || "$feature" eq 'grouping_sets' ? 1 : 0;
+      || "$feature" eq 'grouping_sets'
+      || "$feature" eq 'buckets' ? 1 : 0;
 }
 
 sub _emulates_rollup { return 1; }
@@ -1742,6 +1743,7 @@ sub _compile_dialect_expression {
         Selecto::Error->throw( 'invalid_query',
             'epoch datetime requires an epoch datetime field' )
           unless $resolved->{type} eq 'epoch_datetime';
+        $self->_validate_instant_timezone( $self->_read_timezone );
         local $self->{_suppress_field_timezone} = 1;
         return $self->_epoch_instant_sql(
             $self->_compile_expression( $domain, $arguments->[0], $params ) );
@@ -1981,9 +1983,41 @@ sub _sqlite_read_clock {
     return 'DATE(' . $self->placeholder( scalar @$params ) . ')';
 }
 
+sub _bucket_operand {
+    my ( $self, $domain, $field, $label ) = @_;
+    Selecto::Error->throw( 'invalid_query', "$label requires a governed field" )
+      unless blessed($field) && $field->isa('Selecto::Expression');
+    my $kind = $field->kind;
+    my $source;
+    if ( $kind eq 'field' ) {
+        $source = $field;
+    }
+    elsif ( $kind eq 'epoch_datetime' ) {
+        $source = $field->arguments->[0];
+        Selecto::Error->throw( 'invalid_query',
+            "$label requires a governed field" )
+          unless blessed($source)
+          && $source->isa('Selecto::Expression')
+          && $source->kind eq 'field';
+    }
+    else {
+        Selecto::Error->throw( 'invalid_query',
+            "$label requires a governed field" );
+    }
+    my ($path) = @{ $source->arguments };
+    Selecto::Error->throw( 'invalid_query', "$label requires a governed field" )
+      unless defined($path) && !ref($path);
+    my $resolved = $domain->resolve($path);
+    Selecto::Error->throw( 'invalid_query',
+        'epoch datetime requires an epoch datetime field' )
+      if $kind eq 'epoch_datetime' && $resolved->{type} ne 'epoch_datetime';
+    return ( $resolved, $field );
+}
+
 sub _compile_count_bucket {
     my ( $self, $domain, $field, $spec, $params ) = @_;
-    my $resolved = $self->_governed_dialect_field( $domain, $field );
+    my ( $resolved, $operand ) =
+      $self->_bucket_operand( $domain, $field, 'bucket count' );
     Selecto::Error->throw( 'invalid_query',
         'bucket count specification must be an object' )
       unless ref($spec) eq 'HASH';
@@ -1996,6 +2030,10 @@ sub _compile_count_bucket {
       unless $mode eq 'numeric'
       ? $resolved->{type} =~ /(?:int|decimal|number|numeric|float|double|real)/i
       : $resolved->{type} =~ /(?:date|time)/i;
+    $operand = Selecto::Expression->epoch_datetime($operand)
+      if $mode eq 'elapsed_days'
+      && $resolved->{type} eq 'epoch_datetime'
+      && $operand->kind eq 'field';
     my ( $minimum, $maximum ) = @$spec{qw(minimum maximum)};
     Selecto::Error->throw( 'invalid_query',
         'bucket count requires integer boundaries' )
@@ -2007,7 +2045,7 @@ sub _compile_count_bucket {
     for my $boundary ( [ '>=', $minimum ], [ '<=', $maximum ] ) {
         next unless defined $boundary->[1];
         my @source_params;
-        my $value = $self->_compile_expression( $domain, $field,
+        my $value = $self->_compile_expression( $domain, $operand,
             $self->_has_read_date ? \@source_params : $params );
         my $clock =
           $mode eq 'elapsed_days' ? $self->_sqlite_read_clock($params) : undef;
@@ -2030,7 +2068,8 @@ sub _compile_count_bucket {
 
 sub _compile_bucket {
     my ( $self, $domain, $field, $spec, $params ) = @_;
-    my $resolved = $self->_governed_dialect_field( $domain, $field );
+    my ( $resolved, $operand ) =
+      $self->_bucket_operand( $domain, $field, 'bucket' );
     Selecto::Error->throw( 'invalid_query',
         'bucket specification must be an object' )
       unless ref($spec) eq 'HASH';
@@ -2042,10 +2081,14 @@ sub _compile_bucket {
       && $type !~ /(?:int|decimal|number|numeric|float|double|real)/i;
     Selecto::Error->throw( 'invalid_query',
         'temporal buckets require a date or time field' )
-      if $kind =~ /\A(?:year_|elapsed_days_|date_relative_)/
+      if $kind =~ /\A(?:year_|month_|elapsed_days_|date_relative_)/
       && $type !~ /(?:date|time)/i;
+    $operand = Selecto::Expression->epoch_datetime($operand)
+      if $kind =~ /\A(?:year_|month_|elapsed_days_|date_relative_)/
+      && $type eq 'epoch_datetime'
+      && $operand->kind eq 'field';
     my @source_params;
-    my $source = $self->_compile_expression( $domain, $field, \@source_params );
+    my $source = $self->_compile_expression( $domain, $operand, \@source_params );
     $source = $self->_time_argument($source)
       if $kind =~ /\A(?:year_|month_|elapsed_days_|date_relative_)/;
     my $value  = '__selecto_bucket.value';

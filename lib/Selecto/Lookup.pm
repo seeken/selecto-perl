@@ -125,6 +125,7 @@ sub execute {
         scopes       => exists( $caller_opts{scopes} ) ? $caller_opts{scopes} : $eng_scope,
         capabilities => $caller_opts{capabilities} // [],
         read_only    => $caller_opts{read_only}    ? JSON::PP::true : JSON::PP::false,
+        for_filter   => $caller_opts{for_filter}   ? 1 : 0,
         ( exists( $caller_opts{max_rows} ) ? ( max_rows => $caller_opts{max_rows} ) : () ),
         ( exists( $caller_opts{fields} )   ? ( fields   => $caller_opts{fields} )   : () ),
         ( exists( $caller_opts{filters} )  ? ( filters  => $caller_opts{filters} )  : () ),
@@ -440,6 +441,7 @@ sub describe {
         scopes       => exists( $caller_opts{scopes} ) ? $caller_opts{scopes} : $eng_scope,
         capabilities => $caller_opts{capabilities} // [],
         read_only    => $caller_opts{read_only}    ? JSON::PP::true : JSON::PP::false,
+        for_filter   => $caller_opts{for_filter}   ? 1 : 0,
         ( exists( $caller_opts{max_rows} ) ? ( max_rows => $caller_opts{max_rows} ) : () ),
         ( exists( $caller_opts{fields} )   ? ( fields   => $caller_opts{fields} )   : () ),
         ( exists( $caller_opts{filters} )  ? ( filters  => $caller_opts{filters} )  : () ),
@@ -995,9 +997,16 @@ sub _resolve_column_place {
         my $a = ref( $tbl->{associations} ) eq 'HASH' && ref( $tbl->{associations}{$first} ) eq 'HASH'
           ? $tbl->{associations}{$first}
           : undef;
-        _refuse( 422, 'invalid_field', 'unknown association in column path' )
-          unless $a && _is_true( $a->{owned} );
-        _forbidden() unless defined $a->{write};
+        if ( $caller->{for_filter} ) {
+            _refuse( 422, 'invalid_field', 'unknown association in column path' )
+              unless $a;
+            _forbidden() if _is_true( $a->{hidden} );
+        }
+        else {
+            _refuse( 422, 'invalid_field', 'unknown association in column path' )
+              unless $a && _is_true( $a->{owned} );
+            _forbidden() unless defined $a->{write};
+        }
         my $to_id = $d->_leads_to( $tbl_id, $first );
         return _resolve_column_place( $d, $v3, $caller, $to_id, "$path$first.", $rest, $check_writes );
     }
@@ -1005,10 +1014,26 @@ sub _resolve_column_place {
       ? $tbl->{columns}{$name}
       : undef;
     _refuse( 422, 'invalid_field', 'unknown column' ) unless $col;
-    if (   $check_writes
-        && ( !defined( $col->{write} ) || ref( $v3->{writes} ) ne 'HASH' || _is_true( $caller->{read_only} ) || !_may( $caller, $col->{capability} ) ) )
-    {
-        _forbidden();
+    if ($check_writes) {
+        if ( $caller->{for_filter} ) {
+            my $hidden_paths = ref( $v3->{hidden_paths} ) eq 'ARRAY' ? $v3->{hidden_paths} : [];
+            my $full_path    = "$path$name";
+            if (   _is_true( $col->{hidden} )
+                || _is_true( $col->{write_only} )
+                || ( exists( $col->{filterable} ) && !_is_true( $col->{filterable} ) )
+                || ( grep { defined($_) && !ref($_) && "$_" eq $full_path } @$hidden_paths )
+                || !_may( $caller, $col->{capability} ) )
+            {
+                _forbidden();
+            }
+        }
+        elsif ( !defined( $col->{write} )
+            || ref( $v3->{writes} ) ne 'HASH'
+            || _is_true( $caller->{read_only} )
+            || !_may( $caller, $col->{capability} ) )
+        {
+            _forbidden();
+        }
     }
     my %sources = map { $_ => $_ } keys %{ $tbl->{columns} // {} };
     return {
