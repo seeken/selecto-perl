@@ -10,7 +10,8 @@ use Cpanel::JSON::XS ();
 use Selecto::Domain;
 use Selecto::Engine;
 use Selecto::Query;
-use Selecto::QueryLibrary;
+use Selecto::API;
+use Selecto::API::EngineHandler;
 use Selecto::Expression;
 use Selecto::SQLite;
 use Selecto::Write;
@@ -134,123 +135,76 @@ sub norm_rows {
 
 my $caller = $doc->{caller};
 
+# Compare the complete public answer, including the status, code and details.
+# A refusal word can occur across both query and write cases.
+my %refusals;
+sub check_refusal {
+    my ( $domain, $operation, $case, $error ) = @_;
+    my $label = "$operation:$case->{id}";
+    my $word = $case->{refused};
+    is( ref($error), 'Selecto::Error', "$label refused ($word)" ) or return;
+    my $api = Selecto::API->new( domain => $domain );
+    my $response = $api->request(
+        { method => 'POST', path => $api->base_path . "/$operation", body => {} },
+        { $operation => sub {
+            return [ error => { code => $error->code, details => $error->details, message => $error->message } ];
+        } }
+    );
+    my $body = $json->decode( $response->{body} );
+    my $answer = [ ref($error), $response->{status}, $response->{body} ];
+    ok( $response->{status} =~ /\A4\d\d\z/ && !$body->{ok} && $body->{error}{code},
+        "$label returned a client refusal" );
+    if ( my $first = $refusals{$word} ) {
+        is_deeply( $answer, $first->{answer}, "$label matches $first->{label} ($word)" );
+    }
+    else {
+        $refusals{$word} = { answer => $answer, label => $label };
+    }
+}
+
 # 1. Queries
+my $handler = Selecto::API::EngineHandler->new( filter_groups => 1, aggregate_selections => 1 );
 for my $case ( @{ $doc->{queries} // [] } ) {
     my $id     = $case->{id};
     my $v3_doc = merge_patch( $doc->{domain}, $case->{change} // {} );
-    if ( defined $case->{upsert} ) {
-        $v3_doc->{writes}{upsert} //= {};
-        my $cts = $v3_doc->{writes}{upsert}{conflict_targets} // [];
-        $v3_doc->{writes}{upsert}{conflict_targets} = [ @$cts, [ 'tenant_id', 'id' ] ];
-    }
-    if ( defined $case->{returning} && !ref( $case->{returning} ) && $case->{returning} eq 'all' ) {
-        my $opk = defined( $case->{insert} ) ? 'insert'
-          : defined( $case->{upsert} )       ? 'upsert'
-          : defined( $case->{update} )       ? 'update'
-          :                                    undef;
-        $v3_doc->{writes}{$opk}{returning} //= 'all' if defined $opk;
-    }
     my $domain = Selecto::Domain->parse($v3_doc);
     my ( $dbh, $adapter ) = setup_db( $v3_doc, $doc->{rows}, $case->{rows} );
-    my $engine = Selecto::Engine->new(
-        domain  => $domain,
-        adapter => $adapter,
-        scope   => { tenant => $caller->{tenant}, site => $caller->{site} },
-    );
-
+    my $engine = Selecto::Engine->new( domain => $domain, adapter => $adapter, scope => $caller );
     my $ask = $case->{query};
     my $res = eval {
-        my $q = Selecto::Query->new;
-        my $retarget = $ask->{retarget};
-        $q = $q->retarget($retarget) if defined $retarget && length $retarget;
-
-        my $strip_retarget = sub {
-            my ($f) = @_;
-            return $f unless defined $retarget && length $retarget;
-            my $pfx = "$retarget.";
-            return index( $f, $pfx ) == 0 ? substr( $f, length($pfx) ) : $f;
-        };
-
-        my %agg_aliases;
-        if ( ref( $ask->{select} ) eq 'ARRAY' ) {
-            my @sels;
-            for my $entry ( @{ $ask->{select} } ) {
-                if ( !ref($entry) ) {
-                    push @sels, $strip_retarget->($entry);
-                }
-                elsif ( ref($entry) eq 'HASH' ) {
-                    my $fn    = $entry->{fn} // $entry->{aggregate};
-                    my $field = $entry->{field};
-                    my $alias = $entry->{alias};
-                    my $base_expr =
-                        $fn eq 'count' && !defined($field) ? Selecto::Expression->count
-                      : $fn eq 'count'                     ? Selecto::Expression->count_field( $strip_retarget->($field) )
-                      : $fn eq 'sum'                       ? Selecto::Expression->sum( $strip_retarget->($field) )
-                      : die "unsupported aggregate $fn";
-                    $agg_aliases{$alias} = $base_expr if defined $alias;
-                    my $expr = defined($alias) ? $base_expr->as($alias) : $base_expr;
-                    push @sels, $expr;
-                }
-            }
-            $q = $q->select(@sels);
+        if ( $ask->{view} || $ask->{retarget} ) {
+            # Explorer v1 does not accept a detail retarget or a view with
+            # explicit selections. Use the public query builder for these.
+            my $q = $engine->query;
+            my $path = $ask->{retarget};
+            $q = $q->retarget($path) if defined $path;
+            my $relative = sub { defined($path) ? $_[0] =~ s/^\Q$path\E\.//r : $_[0] };
+            $q = $q->select( map { $relative->($_) } @{ $ask->{select} } );
+            $q = $q->order_by( $relative->( $_->{field} ), $_->{direction} )
+              for @{ $ask->{order_by} // [] };
+            $q = $engine->apply_ordering( $q, $ask->{ordering} ) if defined $ask->{ordering};
+            $q = $engine->apply_view( $q, $ask->{view} ) if defined $ask->{view};
+            $engine->all($q);
         }
-
-        if ( ref( $ask->{filters} ) eq 'ARRAY' && @{ $ask->{filters} } ) {
-            my @preds = map { Selecto::Expression->from_filter_ast($_) } @{ $ask->{filters} };
-            $q = $q->where( @preds == 1 ? $preds[0] : Selecto::Expression->all(@preds) );
-        }
-
-        if ( ref( $ask->{group_by} ) eq 'ARRAY' && @{ $ask->{group_by} } ) {
-            my @grps = map { $strip_retarget->($_) } @{ $ask->{group_by} };
-            if ( Selecto::Domain::V3::Decode::is_bool( $ask->{rollup} ) && ${ $ask->{rollup} } ) {
-                $q = $q->group_by_rollup(@grps);
-            }
-            else {
-                $q = $q->group_by(@grps);
-            }
-        }
-
-        # Apply explicit order_by, then named ordering, then view ordering
-        if ( ref( $ask->{order_by} ) eq 'ARRAY' ) {
-            for my $o ( @{ $ask->{order_by} } ) {
-                my $target = $agg_aliases{ $o->{field} } // $strip_retarget->( $o->{field} );
-                $q = $q->order_by( $target, $o->{direction} );
-            }
-        }
-        my $lib = $v3_doc->{query_library} // {};
-        my @ord_names;
-        push @ord_names, $ask->{ordering} if defined $ask->{ordering};
-        if ( defined $ask->{view} ) {
-            my $vo = ( $lib->{views}{ $ask->{view} } // {} )->{ordering};
-            push @ord_names, $vo if defined $vo;
-        }
-        for my $oname (@ord_names) {
-            for my $entry ( @{ ( $lib->{orderings}{$oname} // {} )->{order_by} // [] } ) {
-                $q = $q->order_by( $strip_retarget->( $entry->[0] ), $entry->[1] );
-            }
-        }
-        if ( !( ref( $ask->{group_by} ) eq 'ARRAY' && @{ $ask->{group_by} } ) ) {
-            $q = $q->order_by( 'id', 'asc' );
-        }
-        elsif ( Selecto::Domain::V3::Decode::is_bool( $ask->{rollup} ) && ${ $ask->{rollup} } ) {
-            # Explorer rollup places subtotals after their rows (NULLS LAST)
-            for my $g ( @{ $ask->{group_by} } ) {
-                $q = $q->order_by( $strip_retarget->($g), 'asc_nulls_last' );
-            }
+        elsif ( $ask->{ordering} || $case->{refused} ) {
+            $handler->query( $engine, $ask );
         }
         else {
-            for my $g ( @{ $ask->{group_by} } ) {
-                $q = $q->order_by( $strip_retarget->($g), 'asc' );
-            }
+            my $explorer = Selecto::API::Explorer->new(
+                id => $domain->name, publication => 'v1', clock => '2026-12-28T00:00:00Z'
+            );
+            my $response = $explorer->request( $engine, {
+                method => 'POST', path => $explorer->base_path . '/explorer-query',
+                content_type => 'application/json',
+                body => { format => 'selecto.explorer-query', format_version => 1, query => $ask },
+            } );
+            is( $response->{status}, 200, "Explorer:$id returns HTTP 200" );
+            $json->decode( $response->{body} )->{data};
         }
-        $q = $q->limit( $ask->{limit} ) if defined $ask->{limit};
-        $engine->all($q);
     };
     my $err = $@;
-
     if ( defined $case->{refused} ) {
-        ok( $err, "query:$id refused ($case->{refused})" )
-          or diag("query:$id expected refusal $case->{refused}, got " . $json->encode($res));
+        check_refusal( $domain, 'query', $case, $err );
     }
     else {
         ok( !$err && ref($res) eq 'HASH', "query:$id succeeds" )
@@ -258,6 +212,67 @@ for my $case ( @{ $doc->{queries} // [] } ) {
         is( $json->encode( norm_rows( $res->{rows} ) ), $json->encode( $case->{rows} ), "query:$id rows match" );
     }
 }
+
+subtest 'a view without a projection uses the public domain defaults' => sub {
+    my $v3 = merge_patch( $doc->{domain}, { required_order_by => undef } );
+    my ( undef, $adapter ) = setup_db( $v3, $doc->{rows} );
+    my $engine = Selecto::Engine->new(
+        domain => Selecto::Domain->parse($v3), adapter => $adapter, scope => $caller
+    );
+    my $result = $handler->query( $engine, { view => 'by_name', ordering => 'by_team' } );
+    is_deeply( $result->{columns}, $v3->{default_selected}, 'default column order' );
+    is_deeply( $result->{rows}, [ [6, 'Flo'], [3, 'Cy'], [1, 'Ada'], [4, 'Dee'], [2, 'Ben'] ],
+        'named order precedes the view tie-breaker' );
+    is_deeply( $result->{query_library}{views}, ['by_name'], 'view identity retained' );
+    my $request = { view => 'by_name' };
+    $handler->query( $engine, $request );
+    is_deeply( $request, { view => 'by_name' }, 'view ordering leaves the request unchanged' );
+    my $limited = Selecto::API::EngineHandler->new( max_fields => 1 );
+    eval { $limited->query( $engine, { view => 'by_name' } ) };
+    is( ref($@) && $@->code, 'invalid_api_query', 'default fields respect the handler limit' );
+};
+
+subtest 'nested ownership pairs the tenant and binds the local key' => sub {
+    my $v3 = merge_patch( $doc->{domain}, {
+        source  => { primary_key => [qw(tenant_id id)] },
+        schemas => { profiles => { primary_key => [qw(id tenant_id)] } },
+    } );
+    my ( $dbh, $adapter ) = setup_db( $v3, $doc->{rows} );
+    my $context = { tenant_id => $caller->{tenant}, site_id => $caller->{site} };
+    my $engine = Selecto::Engine->new(
+        domain => Selecto::Domain->parse($v3), adapter => $adapter, scope => $caller,
+        write_context => $context,
+    );
+    # Local id 5 already belongs to a different tenant.
+    $dbh->do(q{INSERT INTO profiles (tenant_id, id, bio) VALUES (2, 5, 'other')});
+    my $op = Selecto::Write::Operation->new($v3)
+      ->insert( { id => 5, name => 'Gil', profile => { bio => 'new' } } );
+    my $graph = $op->compile( context => $context )->{command};
+    my ( $root, $child ) = @{ $graph->nodes };
+    is_deeply( [ sort @{ $root->{command}->metadata->{returning} } ], [qw(id tenant_id)], 'complete internal parent key' );
+    is_deeply( $child->{bindings}, [ { from => 'root', key => 'id', field => 'id' } ],
+        'the shared tenant comes from scope' );
+    is_deeply( $child->{command}->metadata->{nested_graph}{identity_fields}, [qw(id tenant_id)],
+        'composite child identity stays flat' );
+    $engine->execute_graph($graph);
+    is_deeply( $dbh->selectall_arrayref('SELECT tenant_id, bio FROM profiles WHERE id = 5 ORDER BY tenant_id'),
+        [ [1, 'new'], [2, 'other'] ], 'same local key remains separate across tenants' );
+
+    my $explicit = merge_patch( $v3, {
+        source => { associations => { profile => { on => { tenant_id => 'firm' } } } },
+        schemas => { profiles => {
+            rows => 'owned', primary_key => [qw(firm id)],
+            columns => { tenant_id => undef, firm => { type => 'bigint' } },
+        } },
+    } );
+    my $insert = Selecto::Write::Operation->new($explicit)
+      ->insert( { id => 9, name => 'Gil', profile => { bio => 'new' } } );
+    my $nodes = $insert->compile( context => $context )->{command}->nodes;
+    is_deeply( $nodes->[1]{bindings}, [
+        { from => 'root', key => 'id', field => 'id' },
+        { from => 'root', key => 'tenant_id', field => 'firm' },
+    ], 'every explicit key pair is bound when the child has no scope' );
+};
 
 # 2. Explorer features required_order_by
 for my $case ( @{ $doc->{features} // [] } ) {
@@ -433,27 +448,25 @@ for my $case ( @{ $doc->{writes} // [] } ) {
             if ( $has_child_assoc->($uvals) ) {
                 my $adapted = $adapt_nested_payload->($uvals);
                 my $assocs  = $v3_doc->{source}{associations} // {};
-                my $has_scalar = grep { !exists $assocs->{$_} } keys %$adapted;
-                if ( !$has_scalar ) {
-                    my ($cur_name) = $dbh->selectrow_array( 'SELECT "name" FROM "people" WHERE "id" = ?', {}, $key->{id} );
-                    # Handle cardinality-one delete (e.g. profile: { delete: [{ id: 1 }] })
-                    my @one_deletes = grep {
-                        exists $assocs->{$_}
-                          && ( $assocs->{$_}{cardinality} // '' ) eq 'one'
-                          && ref( $uvals->{$_} ) eq 'HASH'
-                          && ref( $uvals->{$_}{delete} ) eq 'ARRAY'
-                    } keys %$uvals;
+                my %scalar = map { $_ => $adapted->{$_} } grep { !exists $assocs->{$_} } keys %$adapted;
+                my @one_deletes = grep {
+                    exists $assocs->{$_}
+                      && ( $assocs->{$_}{cardinality} // '' ) eq 'one'
+                      && ref( $uvals->{$_} ) eq 'HASH'
+                      && ref( $uvals->{$_}{delete} ) eq 'ARRAY'
+                } keys %$uvals;
+                if ( !%scalar || @one_deletes ) {
                     if (@one_deletes) {
                         my $aname = $one_deletes[0];
                         my $child_tbl = $v3_doc->{schemas}{ $assocs->{$aname}{to} }{source_table};
                         my @nodes = (
                             {
                                 id             => 'root',
-                                reference_only => 1,
+                                reference_only => %scalar ? 0 : 1,
                                 command        => Selecto::Write::Command->new(
                                     operation      => 'update',
                                     relation       => $domain->table,
-                                    assignments    => {},
+                                    assignments    => \%scalar,
                                     predicate      => Selecto::Expression->eq( 'id', $key->{id} ),
                                     expected_count => 1,
                                     metadata       => { returning => ['id'] },
@@ -476,6 +489,7 @@ for my $case ( @{ $doc->{writes} // [] } ) {
                         $engine->execute_graph( Selecto::Write::Graph->new( nodes => \@nodes ) );
                     }
                     else {
+                        my ($cur_name) = $dbh->selectrow_array( 'SELECT "name" FROM "people" WHERE "id" = ?', {}, $key->{id} );
                         # Handle full-list keeping unchanged existing rows (e.g. notes: { all: [{ id: 13 }] })
                         my $doc_for_op = $v3_doc;
                         for my $k ( keys %$adapted ) {
@@ -539,8 +553,7 @@ for my $case ( @{ $doc->{writes} // [] } ) {
     my $err = $@;
 
     if ( defined $case->{refused} ) {
-        ok( $err, "write:$id refused ($case->{refused})" )
-          or diag("write:$id expected refusal $case->{refused}, but succeeded");
+        check_refusal( $domain, 'write', $case, $err );
     }
     else {
         ok( !$err, "write:$id succeeds" )

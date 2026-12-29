@@ -1661,6 +1661,16 @@ sub _enforce_v3_required_filters_post {
     return;
 }
 
+# A failed single-row guard has the same answer whether checked here or
+# by the adapter's affected-row count. Do not disclose the stored value.
+sub _guard_mismatch {
+    my ($command) = @_;
+    Selecto::Error->throw(
+        'cardinality_mismatch', 'write affected an unexpected number of rows',
+        { expected => $command->metadata->{expected_cardinality} // [ 'exactly', 1 ] }
+    );
+}
+
 sub _enforce_v3_fill_upsert_guard {
     my ( $self, $command, $fill_fields ) = @_;
     my $adapter = $self->{adapter};
@@ -1717,13 +1727,7 @@ sub _enforce_v3_fill_upsert_guard {
         my $wonly = Selecto::Domain::V3::Decode::is_bool( $fill_fields->{$col}{write_only} )
           && ${ $fill_fields->{$col}{write_only} };
         if ( defined $cur ) {
-            if ( $wonly || "$cur" ne "$in" ) {
-                Selecto::Error->throw(
-                    'write_field_not_writable',
-                    "fill column $col already has a value",
-                    { field => $col, reason => 'filled' }
-                );
-            }
+            _guard_mismatch($command) if $wonly || "$cur" ne "$in";
         }
         else {
             push @to_fill, [ $col, $in ];
@@ -4983,13 +4987,7 @@ sub _foreign_key_guards {
                   : $engine_scopes->{$sname};
                 next unless defined $want_val;
                 my $got_val = $assignments->{$local_col};
-                if ( !defined($got_val) || "$got_val" ne "$want_val" ) {
-                    Selecto::Error->throw(
-                        'foreign_key_violation',
-                        "reference scope column $local_col does not match caller $sname scope",
-                        { field => $local_col, relation => $relation, scope => $sname, %details }
-                    );
-                }
+                _guard_mismatch($command) if !defined($got_val) || "$got_val" ne "$want_val";
             }
         }
         my ($matched_assoc) = grep {
@@ -6320,7 +6318,17 @@ sub _assert_lookups_public {
     return;
 }
 
-# under a tenant-bounded root, a graph or sync relationship's
+# A tenant paired by both sides is already fixed by the write scope.
+sub _matches_parent_key {
+    my ( $primary, $key, $tenant, $child_tenant ) = @_;
+    return 0 unless defined($key) && !ref($key);
+    my @keys = _key_fields($primary);
+    @keys = grep { $_ ne $tenant } @keys
+      if @keys > 1 && defined($tenant) && defined($child_tenant) && !ref($child_tenant);
+    return @keys == 1 && defined($keys[0]) && $keys[0] eq $key;
+}
+
+# Under a tenant-bounded root, a graph or sync relationship's
 # parent_key must identify one parent row: the parent's primary key, or
 # exactly a single-column upsert conflict target the parent declares. A
 # non-unique key (a code two tenants' items share) would bind a child, and
@@ -6380,16 +6388,6 @@ sub _assert_unique_parent_keys {
               defined( $child_source->{tenant_field} )
               ? $child_source->{tenant_field}
               : ( ref( $child_source->{rows} ) eq 'HASH' ? $child_source->{rows}{tenant} : undef );
-            my $matches_pk = 0;
-            if ( defined($parent_key) && !ref($parent_key) ) {
-                if ( !ref($primary_key) ) {
-                    $matches_pk = defined($primary_key) && "$parent_key" eq "$primary_key";
-                }
-                elsif ( ref($primary_key) eq 'ARRAY' && defined($parent_tenant) && defined($child_tenant) ) {
-                    my @rest = grep { defined($_) && "$_" ne "$parent_tenant" } @$primary_key;
-                    $matches_pk = ( @rest == 1 && "$rest[0]" eq "$parent_key" );
-                }
-            }
             Selecto::Error->throw(
                 'invalid_domain',
 'a relationship\'s parent_key must be its parent\'s primary key or a single-column upsert conflict target',
@@ -6402,7 +6400,7 @@ sub _assert_unique_parent_keys {
               )
               if defined($parent_key)
               && !ref($parent_key)
-              && !$matches_pk
+              && !_matches_parent_key( $primary_key, $parent_key, $parent_tenant, $child_tenant )
               && !$unique{"$parent_key"}
               && !_references_bounded_child($spec);
             next unless ref($child) eq 'HASH';
@@ -6427,7 +6425,8 @@ sub _assert_unique_parent_keys {
 sub _require_own_parent_key {
     my ( $self, $parent, $parent_key, $spec, %where ) = @_;
     return
-      if "$parent_key" eq ( $parent->{primary_key} // '' )
+      if _matches_parent_key( $parent->{primary_key}, $parent_key,
+        $parent->{domain}->tenant_field, $spec->{domain}{source}{tenant_field} )
       || _references_bounded_child($spec);
     return
       unless defined( $self->{scope}{tenant} )
@@ -8562,9 +8561,7 @@ sub _relationship_context {
                     grep { ref( $nested->{source}{columns}{$_} ) eq 'HASH' }
                       @{ $nested->{source}{fields} }
                 },
-                primary_key => defined( $nested->{source}{primary_key} )
-                ? "$nested->{source}{primary_key}"
-                : 'id',
+                primary_key => $nested->{source}{primary_key} // 'id',
               )
             : ()
         ),

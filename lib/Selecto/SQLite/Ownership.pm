@@ -52,7 +52,7 @@ sub table {
 sub verify {
     my (
         $class,      $adapter,     $parent_table,
-        $parent_key, $child_table, $child_key
+        $parent_key, $child_table, $child_key, $owner, $dependent
     ) = @_;
     my $parent = $class->table( $adapter, $parent_table );
     my $child  = $class->table( $adapter, $child_table );
@@ -87,6 +87,22 @@ sub verify {
       && _upper( $pc->{type} ) eq 'INTEGER'
       && !$parent->{wr}
       && !grep { ( $_->{origin} // '' ) eq 'pk' } @$indexes;
+    # In a governed graph, a tenant-local key is unique only with the
+    # tenant that the engine binds on both sides of this association.
+    my ( $tenant, $below );
+    if ( $owner && $dependent && @{ $owner->primary_keys } == 2 ) {
+        $tenant = $owner->tenant_field;
+        $below  = $dependent->tenant_field;
+        if ( defined($tenant) && defined($below)
+            && grep { $_ eq $tenant } @{ $owner->primary_keys } )
+        {
+            my $pm = $dbh->sqlite_table_column_metadata( 'main', $parent->{name}, $tenant );
+            my $cm = $dbh->sqlite_table_column_metadata( 'main', $child->{name}, $below );
+            _fail() unless $pm && $cm && _affinity( $pm->{data_type} ) eq _affinity( $cm->{data_type} )
+              && _upper( $pm->{collation_name} ) eq 'BINARY' && _upper( $cm->{collation_name} ) eq 'BINARY';
+        }
+        else { $tenant = undef }
+    }
     for my $index (@$indexes) {
         next unless $index->{unique} && !$index->{partial};
         my @keys = grep { $_->{key} } @{
@@ -96,6 +112,8 @@ sub verify {
                 { Slice => {} }
             )
         };
+        @keys = grep { !_same( $_->{name}, $tenant ) || _upper( $_->{coll} ) ne 'BINARY' } @keys
+          if defined($tenant) && @keys == 2;
         $unique = 1
           if @keys == 1
           && ( $keys[0]{cid} // -1 ) >= 0
@@ -115,14 +133,18 @@ sub verify {
       };
     for my $group ( values %groups ) {
         next unless grep { _same( $_->{from}, $cc->{name} ) } @$group;
-        _fail()
-          unless @$group == 1 && _same( $group->[0]{table}, $parent->{name} );
-        my $target = $group->[0]{to};
-        if ( !defined($target) || $target eq '' ) {
-            _fail() unless @pk == 1;
-            $target = $pk[0]{name};
+        _fail() unless _same( $group->[0]{table}, $parent->{name} );
+        my %pairs = ( _lower($child_key) => $parent_key );
+        $pairs{ _lower($below) } = $tenant if defined $tenant;
+        _fail() unless @$group == keys %pairs;
+        for my $fk (@$group) {
+            my $target = $fk->{to};
+            if ( !defined($target) || $target eq '' ) {
+                _fail() unless @pk == @$group;
+                $target = $pk[ $fk->{seq} ]{name};
+            }
+            _fail() unless _same( $target, delete $pairs{ _lower( $fk->{from} ) } );
         }
-        _fail() unless _same( $target, $pc->{name} );
     }
     return 1;
 }
@@ -218,7 +240,7 @@ sub _has_unsafe_conflict_policy {
 sub plan_storage {
     my ( $class, $adapter, $commands ) = @_;
     my $pending = sub {
-        my ($command) = @_;
+        my ( $command, $reason ) = @_;
         my $guarded_insert =
              $command
           && $command->operation eq 'insert'
@@ -233,7 +255,8 @@ sub plan_storage {
             $guarded_insert
             ? 'query_rule_not_evaluable'
             : 'required_data_rule_pending',
-'SQLite cannot prove all physical mutation effects belong to the governed plan'
+'SQLite cannot prove all physical mutation effects belong to the governed plan',
+            defined($reason) ? { reason => $reason } : {}
         );
     };
     my $dbh = $adapter->dbh;
@@ -241,7 +264,7 @@ sub plan_storage {
       unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'SQLite' };
     my %targets;
     for my $command (@$commands) {
-        my $physical;
+        my ( $physical, $trigger );
         my $ok = eval {
             $physical = $class->table( $adapter, $command->relation );
             _fail() if grep { $_->{hidden} } @{ $physical->{columns} };
@@ -259,7 +282,7 @@ sub plan_storage {
                 _fail() if _has_unsafe_conflict_policy($ddl);
             }
             for my $catalog (qw(main temp)) {
-                my ($trigger) = $dbh->selectrow_array(
+                ($trigger) = $dbh->selectrow_array(
 "SELECT 1 FROM $catalog.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE LIMIT 1",
                     undef, $physical->{name}
                 );
@@ -276,7 +299,7 @@ sub plan_storage {
             die $error
               unless $class eq 'Selecto::Error'
               || ( $class eq '' && $dbh->err );
-            $pending->($command);
+            $pending->( $command, $trigger ? 'trigger' : undef );
         }
         $targets{ _lower( $command->relation ) } = $physical;
     }

@@ -1193,9 +1193,6 @@ sub _query ( $self, $engine, $body, %options ) {
     Selecto::Error->throw( 'invalid_api_query',
         'Use exactly one of select, projection, or view',
     ) unless ( $has_select + $has_projection + $has_view ) == 1;
-    Selecto::Error->throw( 'invalid_api_query',
-        'Use either ordering or order_by, not both',
-    ) if exists( $body->{ordering} ) && exists( $body->{order_by} );
 
     if ( exists $body->{timezone} ) {
         my $zone = _required_string( $body->{timezone}, 'timezone' );
@@ -1273,7 +1270,7 @@ sub _query ( $self, $engine, $body, %options ) {
       );
     my $parameters = $body->{parameters} // {};
     _object( $parameters, 'parameters' );
-    my $named_ordering = $body->{ordering};
+    my @named_orderings = defined( $body->{ordering} ) ? ( $body->{ordering} ) : ();
     my $timezone =
       exists( $body->{timezone} )
       ? _required_string( $body->{timezone}, 'timezone' )
@@ -1364,23 +1361,16 @@ sub _query ( $self, $engine, $body, %options ) {
         my $view =
           Selecto::QueryLibrary->definition( $domain, 'views', $view_id );
         my $projection = $view->{projection};
-        Selecto::Error->throw(
-            'invalid_api_query',
-            'The selected view does not define a projection',
-            { view => $view_id },
-          )
-          unless defined($projection)
-          && !ref($projection)
-          && length($projection);
         push @segments,
           map { _required_string( $_, 'view segment' ) }
           @{ $view->{segments} // [] };
         Selecto::Error->throw( 'invalid_api_query',
             'Too many combined query-library segments',
         ) if @segments > $self->max_segments;
-        $query          = $engine->apply_projection( $query, $projection );
-        $named_ordering = $view->{ordering}
-          unless defined($named_ordering) || exists( $body->{order_by} );
+        $query = defined($projection)
+          ? $engine->apply_projection( $query, $projection )
+          : $query->select( @{ $domain->_contract_view->{default_selected} // [] } );
+        push @named_orderings, $view->{ordering} if defined $view->{ordering};
         my $applied = $query->applied_query_library;
         push @{ $applied->{views} }, $view_id
           unless grep { $_ eq $view_id } @{ $applied->{views} };
@@ -1448,16 +1438,7 @@ sub _query ( $self, $engine, $body, %options ) {
         $query = $query->where($filter);
     }
 
-    if ( defined $named_ordering ) {
-        my $ordering = _required_string( $named_ordering, 'ordering' );
-
-        # Sorting by an internal field would reveal its order.
-        _visible_field_definition( $domain, $_->[0], 'sort' )
-          for @{ Selecto::QueryLibrary->ordering_entries( $domain, $ordering )
-          };
-        $query = $engine->apply_ordering( $query, $ordering );
-    }
-    elsif ( exists $body->{order_by} ) {
+    if ( exists $body->{order_by} ) {
         my $orders = $body->{order_by};
         Selecto::Error->throw( 'invalid_api_query',
             'order_by must be an array' )
@@ -1497,6 +1478,16 @@ sub _query ( $self, $engine, $body, %options ) {
               && !( defined($key) && !ref($key) && $key eq $field );
             $query = $query->order_by( $field, $direction );
         }
+    }
+
+    for my $named_ordering (@named_orderings) {
+        my $ordering = _required_string( $named_ordering, 'ordering' );
+
+        # Sorting by an internal field would reveal its order.
+        _visible_field_definition( $domain, $_->[0], 'sort' )
+          for @{ Selecto::QueryLibrary->ordering_entries( $domain, $ordering )
+          };
+        $query = $engine->apply_ordering( $query, $ordering );
     }
 
     if ($group_plan) {
@@ -4028,7 +4019,8 @@ column named after the association:
   select => ['id', ['lines.sku', {field => 'lines.shipped_on', alias => 'day', format => 'day'}]]
 
 C<projection> names one or more query-library projections; C<view> names a
-query-library view (its segments and ordering apply too). Domain
+query-library view (its segments and ordering apply too). A view without a
+projection uses C<default_selected>. Domain
 C<required_selected> fields are always included.
 
 =item C<segments>, C<parameters>
@@ -4052,9 +4044,10 @@ to the path target; hidden fields and wholly withheld associations are refused
 with C<invalid_query>. Inner predicates share the normal filter count/depth
 limits. The object form has no C<op: exists> shorthand.
 
-=item C<ordering> or C<order_by>
+=item C<order_by> and C<ordering>
 
-A query-library ordering name, or an array of C<< {field, direction} >>.
+Explicit C<order_by> entries (C<< {field, direction} >>) precede a named
+C<ordering>, followed by the ordering of the view.
 
 Filtering and ordering respect explicit C<filterable: false> and
 C<sortable: false> metadata, including fields reached through named

@@ -135,7 +135,12 @@ like $statement->sql, qr/SELECT s0\.id, s0\."name", s0\.status, s0\.priority(?![
 like $statement->sql, qr/\(s0\.status = \$1\) AND \(s0\.priority >= \$2\)/,
     'named segments compose into a bound predicate';
 like $statement->sql, qr/ORDER BY s0\.priority DESC, s0\.id ASC/,
-    'named ordering replaces optional query ordering';
+    'view applies its named ordering';
+my $prior = $engine->query->select('id')->order_by('status')->order_by('priority', 'asc');
+my $layered = $engine->apply_ordering($prior, 'priority');
+like $engine->compile($layered)->sql, qr/ORDER BY s0\.status ASC, s0\.priority ASC, s0\.id ASC/,
+    'prior order wins a duplicate field and the named order breaks remaining ties';
+is scalar @{$prior->orders}, 2, 'applying an ordering leaves the original query unchanged';
 is_deeply $statement->params, ['active', 3], 'segment values remain bound parameters';
 is_deeply $query->applied_query_library, {
     segments => [qw(active priority_at_least active_priority)],

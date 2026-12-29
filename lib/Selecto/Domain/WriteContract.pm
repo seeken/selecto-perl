@@ -521,9 +521,12 @@ sub _relationship {
           unless ref($fields) eq 'ARRAY' && @$fields && !grep { !_string($_) }
           @$fields;
     }
-    _rel_error( $state, [ @$path, $_ ] )
-      for grep { defined( $spec->{$_} ) && !_string( $spec->{$_} ) }
-      qw(child_key parent_key);
+    for my $name (qw(child_key parent_key)) {
+        my $key = $spec->{$name};
+        next unless defined $key;
+        next if ref($key) eq 'ARRAY' && @$key && !grep { !_string($_) } @$key;
+        _rel_error( $state, [ @$path, $name ] ) unless _string($key);
+    }
     _rel_error( $state, [ @$path, 'domain' ] )
       if defined( $spec->{domain} ) && ref( $spec->{domain} ) ne 'HASH';
     _rel_error( $state, [ @$path, 'path_id' ] )

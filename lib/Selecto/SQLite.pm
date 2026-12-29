@@ -197,7 +197,8 @@ sub _admit_graph_storage {
             $self->ownership_storage(
                 $nodes{ $binding->{from} }{command}->relation,
                 $binding->{key}, $node->{command}->relation,
-                $binding->{field}
+                $binding->{field},
+                @{$graph->{_reference_domains}}{ $binding->{from}, $node->{id} }
             );
         }
     }

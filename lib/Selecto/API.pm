@@ -341,6 +341,19 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
     my $code = _error_string( $error, 'code', 'operation_rejected' );
     $code = 'operation_rejected' unless $code =~ /\A[a-z][a-z0-9_]{0,127}\z/;
 
+    # A required postcondition can fail in the adapter or in the engine.
+    # Keep the checking phase, trigger and matched counts private.
+    if ( !$debug && $operation eq 'write' && @{ $self->domain->{required_filters} // [] } ) {
+        my $raw = ref( $error->{details} ) eq 'HASH' ? $error->{details} : {};
+        if ( $code eq 'write_scope_violation'
+            || $code eq 'query_rule_violation' && ( $raw->{truth_value} // '' ) eq 'false_or_unknown'
+            || $code eq 'required_data_rule_pending' && ( $raw->{reason} // '' ) eq 'trigger' )
+        {
+            $code = 'write_scope_violation';
+            $details = {};
+        }
+    }
+
     # The same answer from every host: a 422 or 503 of its own would invite the
     # client to correct or repeat a write that may have been saved.
     return $self->_bounded_error_response(

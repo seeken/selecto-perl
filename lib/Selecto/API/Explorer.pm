@@ -1145,7 +1145,7 @@ sub _prepare ( $self, $engine, $request ) {
     my $contract = $engine->domain->contract // {};
     _reject('operation_unsupported')
       if grep { @{ $contract->{$_} // [] } }
-      qw(required_selected required_group_by required_order_by);
+      qw(required_selected required_group_by);
     my $query = $body->{query};
     _reject('invalid_query') unless ref($query) eq 'HASH';
     $query =
@@ -1838,6 +1838,22 @@ sub _plan ( $self, $context, $query ) {
         }
     }
     $plan->{orders} //= [];
+
+    # QueryPolicy orders detail rows in SQL. Grouping sets are merged and
+    # sorted here, so only plain group keys can carry a required direction.
+    if ( $plan->{mode} eq 'grouped' ) {
+        my %plain = map { $_->{path} => $_ }
+          grep { $_->{kind} eq 'plain' } @{ $plan->{groups} };
+        my @required;
+        my $contract = $context->{engine}->domain->_contract_view // {};
+        for my $entry ( @{ $contract->{required_order_by} // [] } ) {
+            my $group = $plain{ $entry->[0] } or next;
+            next if defined $group->{required_direction};
+            $group->{required_direction} = $entry->[1];
+            push @required, { group => $group, direction => $entry->[1] };
+        }
+        unshift @{ $plan->{orders} }, @required;
+    }
 
     # Result-shape rules.
     # The grouping sets of the result, each a list of positions in group_by.
@@ -3151,14 +3167,13 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
         }
         if ( !$plan->{grouping} || exists $plan->{subtotal_position} ) {
             for my $order ( @{ $plan->{orders} } ) {
-                $c =
-                  $order->{group}
-                  ? _compare_key(
-                    $order->{group},
-                    $a->{keys}[ $order->{group}{index} ],
-                    $b->{keys}[ $order->{group}{index} ]
-                  )
-                  : _compare_value(
+                if ( my $group = $order->{group} ) {
+                    my $i = $group->{index};
+                    $c = _compare_group( $group, $a->{keys}[$i], $b->{keys}[$i], $order->{direction} );
+                    return $c if $c;
+                    next;
+                }
+                $c = _compare_value(
                     $a->{aggregates}{ $order->{column}{id} },
                     $b->{aggregates}{ $order->{column}{id} },
                     $order->{column}{type}
@@ -3179,7 +3194,7 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
               )
               || (
                 $ra ? 0
-                : _compare_key( $group, $a->{keys}[$i], $b->{keys}[$i] )
+                : _compare_group( $group, $a->{keys}[$i], $b->{keys}[$i], $group->{required_direction} // 'asc' )
               );
             return $c if $c;
         }
@@ -3278,6 +3293,15 @@ sub _row_meta ( $plan, $item ) {
         };
     }
     return { level => $level, kind => $kind, @held, drilldown => $drilldown };
+}
+
+sub _compare_group ( $group, $x, $y, $direction ) {
+    if ( ( !defined($x) || !defined($y) ) && $direction =~ /_nulls_(first|last)\z/ ) {
+        my $c = defined($x) <=> defined($y);
+        return $1 eq 'first' ? $c : -$c;
+    }
+    my $c = _compare_key( $group, $x, $y );
+    return $direction =~ /\Adesc/ ? -$c : $c;
 }
 
 # Grouped keys order by type: nulls first, numbers numerically, text by code

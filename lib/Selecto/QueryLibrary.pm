@@ -425,20 +425,14 @@ sub apply_projection {
 sub apply_ordering {
     my ( $class, $domain, $query, $ordering_id ) = @_;
     _query($query);
-    my $contract = $domain->contract // {};
-    my @required =
-      ref( $contract->{required_order_by} ) eq 'ARRAY'
-      ? map { _order($_) } @{ $contract->{required_order_by} }
-      : ();
-    my @orders =
-      ( @required, @{ $class->ordering_entries( $domain, $ordering_id ) } );
-    my ( %seen, @unique );
-    for my $order (@orders) {
-        my $key = $order->[0];
-        push @unique, $order unless $seen{$key}++;
+    # QueryPolicy installs required orders first at compilation, including
+    # their group and retarget rules. Keep earlier optional expressions intact.
+    my %seen = map { $_->[0]->arguments->[0] => 1 }
+      grep { $_->[0]->kind eq 'field' } @{ $query->orders };
+    for my $order ( @{ $class->ordering_entries( $domain, $ordering_id ) } ) {
         $domain->resolve( $order->[0] );
+        $query = $query->order_by(@$order) unless $seen{ $order->[0] }++;
     }
-    $query = $query->replace_orders( \@unique );
     my $applied = $query->applied_query_library;
     $applied->{ordering} = "$ordering_id";
     return $query->with_applied_query_library($applied);
@@ -1260,7 +1254,7 @@ Replace the selections.
 
 =item C<apply_ordering($domain, $query, $id)>
 
-Replace the orderings.
+Append the named ordering after existing orders. The first direction for a field wins.
 
 =item C<apply_view($domain, $query, $id, \%params)>
 

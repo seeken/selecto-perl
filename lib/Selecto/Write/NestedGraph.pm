@@ -120,10 +120,35 @@ sub _relationship_key {
 sub _primary {
     my ( $domain, $path ) = @_;
     my $key = $domain->{source}{primary_key} // $domain->{primary_key} // 'id';
+    my @keys = ref($key) eq 'ARRAY' ? @$key : ($key);
+    my %seen;
     _fail( 'invalid_graph', 'nested domain must declare a usable primary key',
         $path )
-      unless _id($key);
-    return $key;
+      unless @keys && !grep { !_id($_) || $seen{$_}++ } @keys;
+    return @keys;
+}
+
+# Shared scopes are supplied by the engine. The association binds the
+# remaining key columns in its declared order, independent of PK order.
+sub _bindings {
+    my ( $parent, $child, $spec, $from, $path ) = @_;
+    my @keys = _primary( $parent, $path );
+    my $scopes = $parent->{source}{scopes} // {};
+    my $below  = $child->{source}{scopes} // {};
+    my %paired = map { $scopes->{$_} => 1 } grep { exists $below->{$_} } keys %$scopes;
+    @keys = grep { !$paired{$_} } @keys if @keys > 1;
+    my $owner = $spec->{parent_key} // \@keys;
+    my $foreign = $spec->{child_key} // $spec->{foreign_key};
+    my @owners = ref($owner) eq 'ARRAY' ? @$owner : ($owner);
+    my @fields = ref($foreign) eq 'ARRAY' ? @$foreign : ($foreign);
+    my %seen;
+    my %wanted = map { $_ => 1 } @keys;
+    _fail( 'invalid_graph', 'nested relationship must bind the parent primary key', $path )
+      unless @owners && @owners == @keys && @owners == @fields
+      && !grep { !_id($_) || !delete $wanted{$_} } @owners;
+    _fail( 'invalid_graph', 'nested relationship must declare an existing child_key', $path )
+      if grep { !_id($_) || $seen{$_}++ || !exists $child->{source}{columns}{$_} } @fields;
+    return [ map { +{ from => $from, key => $owners[$_], field => $fields[$_] } } 0 .. $#owners ];
 }
 
 sub _operation {
@@ -505,7 +530,7 @@ sub _policy {
 }
 
 sub _relationships {
-    my ( $state, $contract, $nested, $parent_type, $parent_id, $parent_key,
+    my ( $state, $contract, $nested, $parent_type, $parent_id,
         $parent_path, $depth )
       = @_;
     _fail( 'invalid_graph', 'nested write exceeds maximum relationship depth',
@@ -537,11 +562,8 @@ sub _relationships {
             'nested relationship requires complete child domain', $path )
           unless ref($domain) eq 'HASH';
         my $child_contract = Selecto::Domain::WriteContract->compile($domain);
-        my $child_key      = $spec->{child_key} // $spec->{foreign_key};
-        _fail( 'invalid_graph',
-            'nested relationship must declare an existing child_key', $path )
-          unless _id($child_key)
-          && exists( $child_contract->{source}{columns}{$child_key} );
+        my $bindings = _bindings( $contract, $child_contract, $spec, $parent_id, $path );
+        my @child_keys = map { $_->{field} } @$bindings;
         my $fields = $spec->{identity_fields} // [ _primary( $domain, $path ) ];
         _fail( 'invalid_graph', 'nested identity fields are invalid', $path )
           unless ref($fields) eq 'ARRAY'
@@ -583,10 +605,12 @@ sub _relationships {
         for my $index ( 0 .. $#$entries ) {
             my $entry = $entries->[$index];
             my $attrs = $entry->{attrs};
-            _fail( 'invalid_graph',
-                'caller cannot supply generated relationship foreign key',
-                $path, { field => $child_key } )
-              if exists $attrs->{$child_key};
+            for my $child_key (@child_keys) {
+                _fail( 'invalid_graph',
+                    'caller cannot supply generated relationship foreign key',
+                    $path, { field => $child_key } )
+                  if exists $attrs->{$child_key};
+            }
             my $token = _token( $entry, $fields );
             my $segment =
               !defined($token)
@@ -657,7 +681,7 @@ sub _relationships {
               Selecto::Write::Operation->new($domain)
               ->operation( $type, $values )
               ->filters($filters);
-            my $compiled = Selecto::Write::PortableCommand->_with_graph_bound_fields([$child_key], sub {
+            my $compiled = Selecto::Write::PortableCommand->_with_graph_bound_fields(\@child_keys, sub {
                 Selecto::Write::PortableCommand->compile_flat(
                     $op, %{ $state->{options} }, context => $state->{context}
                 );
@@ -698,13 +722,7 @@ sub _relationships {
             my $node = {
                 id       => $id,
                 command  => $command,
-                bindings => [
-                    {
-                        field => $child_key,
-                        from  => $parent_id,
-                        key   => $parent_key
-                    }
-                ]
+                bindings => $bindings
             };
             $state->{budget}->check_tree(
                 $node,
@@ -723,7 +741,6 @@ sub _relationships {
                 keys(%$child_nested) ? ( _primary( $domain, $row_path ) ) : ()
             ];
             _relationships( $state, $child_contract, $child_nested, $type, $id,
-                _primary( $domain, $row_path ),
                 $row_path, $depth + 1 );
         }
         if ( $delete_missing || $reject_missing ) {
@@ -780,7 +797,7 @@ sub _compile {
         Selecto::Write::PortableCommand->compile_flat(
             _operation( $operation, $snapshot, $flat ), %$admitted );
     });
-    my $key   = _primary( $snapshot->{domain}, [] );
+    my @keys  = _primary( $contract, [] );
     my $root  = $compiled->{command};
     my $state = {
         nodes      => [ { id => 'root', command => $root, bindings => [] } ],
@@ -788,7 +805,7 @@ sub _compile {
         context    => $compiled->{context},
         options    => $admitted,
         input_sources      => { root   => $root },
-        internal_returning => { root   => [$key] },
+        internal_returning => { root   => \@keys },
         validation         => { limits => Selecto::Limits->new, work => 0 },
         generated => Selecto::OperationBudget->new( code => 'invalid_graph' ),
         budget    => Selecto::OperationBudget->new( code => 'invalid_graph' )
@@ -801,18 +818,18 @@ sub _compile {
         ]
     );
     _relationships( $state, $contract, $nested, $snapshot->{type}, 'root',
-        $key, [], 1 );
-    return _finish( $state, $contract, $snapshot->{type}, $key,
+        [], 1 );
+    return _finish( $state, $contract, $snapshot->{type}, \@keys,
         $snapshot->{returning} );
 }
 
 sub _finish {
-    my ( $state, $contract, $type, $key, $returning ) = @_;
+    my ( $state, $contract, $type, $keys, $returning ) = @_;
     my $metadata = {
         contract_fingerprint   => $contract->{fingerprint},
         root_returning         => $returning // 'none',
         membership_parent_lock => $type eq 'update'
-        ? { parent_key => $key }
+        ? { parent_key => @$keys == 1 ? $keys->[0] : $keys }
         : undef
     };
     my $graph = Selecto::Write::Graph->new(
@@ -863,7 +880,7 @@ sub _compile_delta {
         defined($resolver) ? ( choice_membership_resolver => $resolver ) : ()
     };
     my $contract = Selecto::Domain::WriteContract->compile($domain);
-    my $key      = _primary( $domain, [] );
+    my @keys     = _primary( $contract, [] );
     my %nested;
     for my $name ( keys %$deltas ) {
         my $spec = $contract->{relationships}{$name};
@@ -871,9 +888,6 @@ sub _compile_delta {
           unless ref( $deltas->{$name} ) eq 'HASH'
           && ref($spec) eq 'HASH'
           && _relationship_key( $contract, $name );
-        _fail( 'invalid_graph',
-            'nested deltas bind children to the root primary key', [$name] )
-          if defined( $spec->{parent_key} ) && $spec->{parent_key} ne $key;
         $nested{$name} = { %{ $deltas->{$name} }, mode => 'delta' };
     }
     my $snapshot = Selecto::Write::Operation::snapshot(
@@ -891,13 +905,13 @@ sub _compile_delta {
         context    => Selecto::Write::Context->resolve( $snapshot, $plain ),
         options    => $options,
         input_sources      => {},
-        internal_returning => { root   => [$key] },
+        internal_returning => { root   => \@keys },
         validation         => { limits => Selecto::Limits->new, work => 0 },
         generated => Selecto::OperationBudget->new( code => 'invalid_graph' ),
         budget    => Selecto::OperationBudget->new( code => 'invalid_graph' )
     };
-    _relationships( $state, $contract, \%nested, 'update', 'root', $key, [], 1 );
-    my $compiled = _finish( $state, $contract, 'update', $key );
+    _relationships( $state, $contract, \%nested, 'update', 'root', [], 1 );
+    my $compiled = _finish( $state, $contract, 'update', \@keys );
     Selecto::Write::Graph::_mark_update_delta( $compiled->{command} );
     return $compiled;
 }
