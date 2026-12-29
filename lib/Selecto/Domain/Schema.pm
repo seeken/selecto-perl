@@ -5,6 +5,7 @@ use strict;
 use warnings;
 no overloading;
 use JSON::PP                    ();
+use Selecto::Domain::Check      ();
 use Selecto::Domain::V3::Check  ();
 use Selecto::Domain::V3::Decode ();
 

@@ -5,6 +5,8 @@ use strict;
 use warnings;
 use Scalar::Util                qw(blessed);
 use Selecto::Domain             ();
+use Selecto::Domain::Check      ();
+use Selecto::Domain::V3::Check  ();
 use Selecto::Domain::V3::Decode ();
 use Selecto::Domain::V3::Overlay ();
 use Selecto::Error              ();

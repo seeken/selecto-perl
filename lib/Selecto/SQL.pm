@@ -6239,16 +6239,27 @@ sub _compile_related_collection_at {
 
     my $quoted_alias = $self->_sql_name($alias);
     my $table        = $self->_association_source_sql($association);
-    my $related_key  = $quoted_alias . '.'
-      . $self->_sql_name( $association->related_key );
-    my $owner_key =
-      $association->through
-      ? undef
-      : $self->_association_owner_sql( $domain, $association_name, $params,
-        $parent_alias );
-    my $from       = "$table AS $quoted_alias";
+    my $from         = "$table AS $quoted_alias";
+    my @direct_keys;
+    if ( !$association->through ) {
+        my $okeys = $association->owner_keys;
+        my $rkeys = $association->related_keys;
+        if ( @$okeys == 1 ) {
+            my $related_key = $quoted_alias . '.' . $self->_sql_name( $rkeys->[0] );
+            my $owner_key   = $self->_association_owner_sql( $domain, $association_name, $params,
+                $parent_alias );
+            @direct_keys = ("$related_key = $owner_key");
+        }
+        else {
+            for my $i ( 0 .. $#$okeys ) {
+                push @direct_keys,
+                    $quoted_alias . '.' . $self->_sql_name( $rkeys->[$i] ) . ' = '
+                  . $self->_qualified( $parent_alias, $okeys->[$i] );
+            }
+        }
+    }
     my @predicates = (
-        $association->through ? () : ("$related_key = $owner_key"),
+        @direct_keys,
         $self->_join_condition_sql( $association, $parent_alias, $alias )
     );
     if ( defined $association->source_scope_key ) {
@@ -6265,16 +6276,35 @@ sub _compile_related_collection_at {
           );
     }
     if ( my $through = $association->through ) {
-        my $bridge_alias        = 'ct_' . $association_name;
+        my $bridge_alias        = 'ct_' . $alias_suffix;
         my $quoted_bridge_alias = $self->_sql_name($bridge_alias);
         my $bridge_table = $self->_physical_source_sql( $through->{table} );
-        my @target_on    = (
-                $quoted_bridge_alias . '.'
-              . $self->_sql_name( $through->{related_key} ) . ' = '
-              . $self->_join_target_key(
-                $related_key, $through->{target_key_cast}
-              ),
-        );
+        my @target_on;
+        if ( ref( $through->{to} ) eq 'HASH' && keys %{ $through->{to} } ) {
+            for my $bcol ( sort keys %{ $through->{to} } ) {
+                my $tcol = $through->{to}{$bcol};
+                push @target_on,
+                    $quoted_bridge_alias . '.' . $self->_sql_name($bcol) . ' = '
+                  . $self->_join_target_key(
+                    $quoted_alias . '.' . $self->_sql_name($tcol),
+                    $through->{target_key_cast}
+                  );
+            }
+        }
+        else {
+            my $br_rkeys = ref( $through->{related_key} ) eq 'ARRAY'
+              ? $through->{related_key}
+              : [ $through->{related_key} ];
+            my $tgt_rkeys = $association->related_keys;
+            for my $i ( 0 .. $#$br_rkeys ) {
+                push @target_on,
+                    $quoted_bridge_alias . '.' . $self->_sql_name( $br_rkeys->[$i] ) . ' = '
+                  . $self->_join_target_key(
+                    $quoted_alias . '.' . $self->_sql_name( $tgt_rkeys->[$i] ),
+                    $through->{target_key_cast}
+                  );
+            }
+        }
         @predicates = ();
         if ( defined $through->{source_scope_key} ) {
             my $exact = $self->_association_identity_exact( $association,
@@ -6319,11 +6349,47 @@ sub _compile_related_collection_at {
           $self->_bridge_bound_sql( $domain, $association_name, $bridge_alias,
             $parent_alias, $alias, $params );
         push @target_on, @$bridge_bound;
-        unshift @predicates,
-            $quoted_bridge_alias . '.'
-          . $self->_sql_name( $through->{owner_key} ) . ' = '
-          . $self->_association_owner_sql( $domain, $association_name, $params,
-            $parent_alias );
+        my @bridge_from;
+        if ( ref( $through->{from} ) eq 'HASH' && keys %{ $through->{from} } ) {
+            my @fkeys = sort keys %{ $through->{from} };
+            if ( @fkeys == 1 ) {
+                my $bcol = $through->{from}{ $fkeys[0] };
+                @bridge_from = (
+                    $quoted_bridge_alias . '.' . $self->_sql_name($bcol) . ' = '
+                  . $self->_association_owner_sql( $domain, $association_name, $params,
+                    $parent_alias )
+                );
+            }
+            else {
+                for my $ocol (@fkeys) {
+                    my $bcol = $through->{from}{$ocol};
+                    push @bridge_from,
+                        $quoted_bridge_alias . '.' . $self->_sql_name($bcol) . ' = '
+                      . $self->_qualified( $parent_alias, $ocol );
+                }
+            }
+        }
+        else {
+            my $br_okeys = ref( $through->{owner_key} ) eq 'ARRAY'
+              ? $through->{owner_key}
+              : [ $through->{owner_key} ];
+            my $own_keys = $association->owner_keys;
+            if ( @$br_okeys == 1 ) {
+                @bridge_from = (
+                    $quoted_bridge_alias . '.' . $self->_sql_name( $br_okeys->[0] ) . ' = '
+                  . $self->_association_owner_sql( $domain, $association_name, $params,
+                    $parent_alias )
+                );
+            }
+            else {
+                for my $i ( 0 .. $#$br_okeys ) {
+                    push @bridge_from,
+                        $quoted_bridge_alias . '.' . $self->_sql_name( $br_okeys->[$i] ) . ' = '
+                      . $self->_qualified( $parent_alias, $own_keys->[$i] );
+                }
+            }
+        }
+        unshift @predicates, @bridge_from;
         push @predicates,
           $self->_constant_join_predicates( $bridge_alias, $through->{where},
             $params, undef, $through->{table} );
@@ -6533,13 +6599,19 @@ sub _compile_related_collection_at {
                 my $nested =
                   $domain->resolve_association( $expr->arguments->[0] )
                   ->{association};
-                my $computed = $domain->_field_metadata_view(
-                    "$association_name." . $nested->owner_key )->{computed};
-                my @owner_fields =
-                  ref($computed) eq 'HASH'
-                  ? Selecto::ValueExpression->dependencies(
-                    $computed->{expression} )
-                  : ( $nested->owner_key );
+                my @owner_fields;
+                for my $okey ( @{ $nested->owner_keys } ) {
+                    my $computed = $domain->_field_metadata_view(
+                        "$association_name.$okey" )->{computed};
+                    if ( ref($computed) eq 'HASH' ) {
+                        push @owner_fields,
+                          Selecto::ValueExpression->dependencies(
+                            $computed->{expression} );
+                    }
+                    else {
+                        push @owner_fields, $okey;
+                    }
+                }
                 $needed{$_} = 1
                   for grep { defined($_) } (
                     @owner_fields, $nested->source_scope_key,
@@ -6829,8 +6901,12 @@ sub _computed_owner_key_type {
       : $contract->{source};
     my $associations = $owner->{associations} // {};
     return
-      unless grep { ( $_->{owner_key} // '' ) eq $resolved->{field} }
-      values %$associations;
+      unless grep {
+        my $ok = $_->{owner_key};
+        ref($ok) eq 'ARRAY'
+          ? ( grep { $_ eq $resolved->{field} } @$ok )
+          : ( ( $ok // '' ) eq $resolved->{field} );
+      } values %$associations;
     return $resolved->{type};
 }
 
@@ -7153,10 +7229,25 @@ sub _compile_computed_field {
       $self->_exact_identity_compare
       ? ( eval { $domain->fields } // {} )
       : undef;
+    my $okeys = $association->owner_keys;
+    my $rkeys = $association->related_keys;
+    my @key_preds;
+    if ( @$okeys == 1 ) {
+        @key_preds = (
+            $self->_qualified( $alias, $rkeys->[0] ) . ' = '
+              . $self->_association_owner_sql( $domain, $association_name,
+                $params ),
+        );
+    }
+    else {
+        for my $i ( 0 .. $#$okeys ) {
+            push @key_preds,
+                $self->_qualified( $alias, $rkeys->[$i] ) . ' = '
+              . $self->_qualified( $self->_root_alias, $okeys->[$i] );
+        }
+    }
     my @predicates = (
-        $self->_qualified( $alias, $association->related_key ) . ' = '
-          . $self->_association_owner_sql( $domain, $association_name,
-            $params ),
+        @key_preds,
         $self->_join_condition_sql( $association, $self->_root_alias, $alias ),
     );
     if ( defined $association->source_scope_key ) {
