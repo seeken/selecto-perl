@@ -1136,6 +1136,7 @@ sub _each_value {
             my $kind = _text( $col->{type} );
             $one->( $col, 'default', $kind, $cat );
             $choices->( $col->{choices}, $kind, "$cat/choices" );
+            $choices->( $col->{value_tones}, $kind, "$cat/value_tones" );
             $all->( _arr( $col->{value_order} ), 0, $kind, "$cat/value_order" );
             if ( my $trans = _obj( $col->{transitions} ) ) {
                 my @seen;

@@ -1786,6 +1786,33 @@
           },
           "minItems": 1
         },
+        "value_tones": {
+          "description": "Optional presentation hints for individual values of this column, in matching order.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/scalar"
+              },
+              "tone": {
+                "enum": [
+                  "neutral",
+                  "info",
+                  "success",
+                  "warning",
+                  "danger"
+                ]
+              }
+            },
+            "required": [
+              "value",
+              "tone"
+            ]
+          }
+        },
         "value_order": {
           "description": "The order in which its values sort.",
           "type": "array",

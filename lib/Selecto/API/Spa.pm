@@ -248,6 +248,9 @@ sub _compile_entry ($self, $spec, $domain, $descriptor) {
           unless eval { $domain->resolve($selector); 1 }
           && $domain->field_is_public($selector);
         my $metadata = $domain->_field_metadata_view($selector);
+        if ( ref( $metadata->{value_tones} ) eq 'ARRAY' ) {
+            $field->{metadata}{valueTones} = dclone( $metadata->{value_tones} );
+        }
         $field->{selectable} = JSON::PP::false
           unless Selecto::API::ColumnLimits::selectable($metadata);
         for my $list (
@@ -1157,6 +1160,19 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
     my ( $number, $size ) = @$page{qw(number size)};
     my @page_items = $grid ? @merged
       : grep { defined } @merged[ ($number - 1) * $size .. min($number * $size, scalar @merged) - 1 ];
+    # Each drop in depth after the page closes an ancestor of the last
+    # visible row. Reuse the complete measures without consuming page slots.
+    my @ancestors;
+    if ( $rollup && @page_items ) {
+        my $depth = $page_items[-1]{level};
+        for ( my $i = $number * $size; $depth > 1 && $i < @merged; $i++ ) {
+            my $item = $merged[$i];
+            next if $item->{level} >= $depth;
+            last unless $item->{level};
+            $depth = $item->{level};
+            push @ancestors, { rollupLevel => $depth, row => $item->{row} };
+        }
+    }
     my @columns = (
         (
             map {
@@ -1205,6 +1221,7 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
         columns => \@columns,
         rows    => [ map { $_->{row} } @page_items ],
         ( @$group_by ? ( rowMeta => \@row_meta ) : () ),
+        ( @ancestors ? ( rollupAncestors => \@ancestors ) : () ),
         page => { %$page, totalRows => scalar @merged }
     };
 }
@@ -1588,6 +1605,11 @@ native C<ROLLUP> is unavailable and a non-additive aggregate is requested.
 
 =back
 
+When a page ends inside a group, C<rollupAncestors> carries the full
+subtotals that fall on later pages, deepest first. Each entry has a
+C<rollupLevel> and a C<row>. These entries do not affect C<rows>,
+C<rowMeta> or C<page.totalRows>.
+
 =head1 CONSTRUCTOR
 
 =head2 new
@@ -1597,10 +1619,12 @@ native C<ROLLUP> is unavailable and a non-additive aggregate is requested.
 =item domains
 
 An array of C<< {descriptor => \%descriptor, engine => $engine} >>. The
-descriptor is a trusted C<selecto.spa.domain-descriptor/v1> document served
-as is; each field's domain path is its C<metadata.selectoSelector>, or its id
+descriptor is a trusted C<selecto.spa.domain-descriptor/v1> document.
+Each field's domain path is its C<metadata.selectoSelector>, or its id
 without a leading C<source.>, and must be a public field of the engine's
-domain. C<engine> may be a callback receiving the request's C<context>; it
+domain. The descriptor exposes a column's C<value_tones> as
+C<metadata.valueTones>, retaining the typed values and their declared order.
+C<engine> may be a callback receiving the request's C<context>; it
 then needs C<< domain => $domain >> too.
 
 =item max_export_rows, max_export_bytes

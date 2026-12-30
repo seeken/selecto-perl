@@ -102,6 +102,7 @@ my $domain = Selecto::Domain->parse({
             },
             active => {
                 type => 'boolean',
+                value_tones => [ { value => JSON::PP::false, tone => 'warning' } ],
             },
             occurred_on => {
                 type => 'date',
@@ -238,6 +239,28 @@ sub req ( $state, %extra ) {
 sub post ( $spa, $body ) {
     return $spa->request( { method => 'POST', path => '/api/selecto/query', body => $body } );
 }
+
+subtest 'field tones and paginated ancestor measures' => sub {
+    my ($active) = grep { $_->{id} eq 'source.active' } @{ $sqlite_spa->descriptor('sales')->{fields} };
+    is_deeply $active->{metadata}{valueTones}, [ { value => JSON::PP::false, tone => 'warning' } ],
+      'boolean tone is published with its original value';
+    my $state = {
+        groupBy => [ qw(source.region source.category source.subcategory) ],
+        rollup => JSON::PP::true,
+        aggregates => [ { field => 'source.qty', function => 'sum', alias => 'qty_sum' } ],
+    };
+    for my $api ( $sqlite_spa, $native_spa ) {
+        my $full = post( $api, req($state) )->{json};
+        my $rows = $full->{rows};
+        my ($first) = grep { ( $rows->[$_]{'source.region'} // '' ) eq 'East' } 0 .. $#$rows;
+        my $page = post( $api, req( $state, page => { number => $first + 1, size => 1 } ) )->{json};
+        is_deeply $page->{rows}, [ $rows->[$first] ], 'one data row';
+        is $page->{page}{totalRows}, scalar @$rows, 'page counts unchanged';
+        is_deeply [ map { [ $_->{rollupLevel}, $_->{row}{qty_sum} ] } @{ $page->{rollupAncestors} } ],
+          [ [ 2, 6 ], [ 1, 7 ] ], 'full Books and East totals on a split page';
+        ok !exists $full->{rollupAncestors}, 'no duplicate measures on a complete page';
+    }
+};
 
 subtest 'SQLite additive in-memory rollup runs in 1 query with exact parity' => sub {
     my $state = {

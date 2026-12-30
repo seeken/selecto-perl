@@ -62,7 +62,7 @@ my $WORDS = _compile_places(
     'label', 'description', 'synonyms', 'domain_version', 'default_selected',
     'json_schemas', 'annotations',
     'T/(?:label|description|synonyms|field_order|label_field)',
-    'T/columns/*/(?:label|description|synonyms|format|text_case|choices|value_order|link|default_aggregate|default_grouping|picker_hidden)',
+    'T/columns/*/(?:label|description|synonyms|format|text_case|choices|value_tones|value_order|link|default_aggregate|default_grouping|picker_hidden)',
     'T/A/(?:label|description|synonyms)',
     'actions/*/(?:label|description|form)',
     'actions/*/inputs/*/(?:label|description|placeholder|control)',

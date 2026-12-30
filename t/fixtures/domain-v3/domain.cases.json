@@ -145,6 +145,41 @@
  },
  "accepted": [
   {
+   "id": "typed_value_tones",
+   "why": "Columns may give a tone for a typed value without listing choices.",
+   "change": {
+    "source": {
+     "columns": {
+      "status": {
+       "value_tones": [
+        {
+         "value": "sent",
+         "tone": "success"
+        }
+       ]
+      },
+      "customer_id": {
+       "value_tones": [
+        {
+         "value": 12,
+         "tone": "info"
+        }
+       ]
+      },
+      "priority": {
+       "type": "boolean",
+       "value_tones": [
+        {
+         "value": true,
+         "tone": "warning"
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
    "id": "base",
    "why": "The base domain itself.",
    "change": {}
@@ -9326,6 +9361,54 @@
   }
  ],
  "refused": [
+  {
+   "id": "value_tone_wrong_type",
+   "why": "A text column requires a text value.",
+   "change": {
+    "source": {
+     "columns": {
+      "status": {
+       "value_tones": [
+        {
+         "value": 1,
+         "tone": "neutral"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "findings": [
+    {
+     "code": "value_form",
+     "pointer": "/source/columns/status/value_tones/0/value"
+    }
+   ]
+  },
+  {
+   "id": "value_tone_unknown",
+   "why": "Only semantic tones are allowed.",
+   "change": {
+    "source": {
+     "columns": {
+      "status": {
+       "value_tones": [
+        {
+         "value": "lost",
+         "tone": "#ff0000"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "findings": [
+    {
+     "code": "invalid_domain",
+     "pointer": "/source/columns/status/value_tones/0/tone"
+    }
+   ]
+  },
   {
    "id": "version_2",
    "why": "Another version.",
