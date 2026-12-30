@@ -98,6 +98,8 @@ subtest 'S14/TR-04: canned pages require the tenant boundary from every engine' 
     is_deeply($rows, [[1, 'mine'], [3, 'mine too']], 'a scoped engine behind a boundary-aware decorator reads its tenant');
     is_deeply($page->run($unscoped, {}, $E->eq('site_id', 10))->{rows}, [[1, 'mine'], [3, 'mine too']],
         'a host tenant predicate is still a read boundary');
+    is(code_of(sub { $page->run($unscoped, {}, $E->ne('site_id', 20)) }), 'missing_tenant_scope',
+        'a host predicate that names no tenant is none');
 
     my $plain_doc = $domain->as_document;
     $plain_doc->{source}{rows} = 'shared';

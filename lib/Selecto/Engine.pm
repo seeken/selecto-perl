@@ -573,6 +573,12 @@ sub _ensure_read_scope {
         'required read tenant scope is missing or inconsistent',
         $report->{error}
     ) unless $report->{valid};
+
+    # A tenant is always needed, for host code too.
+    my $domain = $self->{domain};
+    my $field  = $domain->tenant_field;
+    _refuse_missing_tenant($field)
+      if defined($field) && !$domain->all_tenants && !$self->_host_names_scope( 'tenant', $field );
     return;
 }
 
@@ -947,10 +953,10 @@ sub _compile_admitted_query {
     local $self->{adapter}{_selecto_admitted_query} = $query;
     local $self->{adapter}{_selecto_admitted_size} = [ $bytes, $host_calls ];
 
-    # Selecto::SQL checks what a public read reaches while it compiles. Of the
+    # Selecto::SQL checks what a read without a tenant reaches while it compiles. Of the
     # plan of another adapter nothing is known, so what the domain can reach
     # counts.
-    if ( $self->_unbounded_public_read && !$self->{adapter}->isa('Selecto::SQL') )
+    if ( $self->_unbounded_read && !$self->{adapter}->isa('Selecto::SQL') )
     {
         my $tables = Selecto::TenantLimits->tenant_tables( $self->{domain} );
         my ($table) = sort keys %$tables;
@@ -1096,24 +1102,17 @@ sub read_domain {
         # Bind any additional Domain v3 row scopes (e.g. site => site_id)
         if ( !$domain->all_tenants ) {
             my $dscopes = $domain->scopes;
-            my $req_pred = $domain->required_predicate;
-            my %req_fields = defined($req_pred)
-              ? map { ( "$_" => 1 ) } Selecto::Expression->field_references($req_pred)
-              : ();
             for my $sname ( sort keys %$dscopes ) {
                 next if $sname eq 'tenant';
                 my $scol = $dscopes->{$sname};
                 my $sval = $self->{scope}{$sname};
                 if ( !defined $sval ) {
-                    next if $req_fields{$scol};
+                    next if $self->_host_names_scope( $sname, $scol );
                     Selecto::Error->throw(
                         'missing_tenant_scope',
                         "required scope $sname is missing",
                         { scope => $sname, column => $scol }
-                    ) if $self->{_public_reads}
-                      || defined( $self->{scope}{tenant} )
-                      || ( defined( $dscopes->{tenant} ) && $req_fields{ $dscopes->{tenant} } );
-                    next;
+                    );
                 }
                 my $required = $domain->required_predicate;
                 my $trusted  = Selecto::Expression->eq( $scol, $sval );
@@ -1124,6 +1123,11 @@ sub read_domain {
                     : $trusted
                 );
             }
+        }
+        if ( defined( my $condition = $self->{_host_condition} ) ) {
+            my $required = $domain->required_predicate;
+            $domain = $domain->with_required_predicate(
+                defined($required) ? Selecto::Expression->all( $required, $condition ) : $condition );
         }
         if ( @{ $self->{tenant_required_filters} // [] } ) {
             my @required = map { Selecto::Expression->eq(@$_) }
@@ -1180,7 +1184,7 @@ sub _assert_tenant_boundary {
     my $field = $self->{domain}->tenant_field;
 
     # A root that all tenants share asks nothing by itself. What the read joins
-    # or nests may have a tenant: only its plan tells (_unbounded_public_read).
+    # or nests may have a tenant: only its plan tells (_unbounded_read).
     return $access eq 'write' || defined( $self->{scope}{tenant} )
       ? $self
       : $self->_for_public_reads
@@ -1207,16 +1211,23 @@ sub _assert_tenant_boundary {
       : defined( $self->{scope}{tenant} );
 
     # The trusted filters of the engine limit its reads and no write.
-    my @filters =
-      $access eq 'read'
-      ? map { Selecto::Expression->eq(@$_) }
-      @{ $self->{tenant_required_filters} // [] }
-      : ();
     return $self
-      if grep { _has_tenant_conjunct( $_, $field ) }
-      grep    { defined } $self->{domain}->required_predicate, @filters,
-      $args{host_predicate};
-    return _refuse_missing_tenant($field);
+      if $access eq 'read' && $self->_host_names_scope( 'tenant', $field )
+      || grep { _has_tenant_conjunct( $_, $field ) } _predicates_of_host( $self->{domain} );
+    my $given = $args{host_predicate};
+    _refuse_missing_tenant($field)
+      unless defined($given) && _has_tenant_conjunct( $given, $field );
+    return $access eq 'read' ? $self->_limited_by_host($given) : $self;
+}
+
+# A copy whose reads all have this condition, with which the host names the tenant.
+sub _limited_by_host {
+    my ( $self, $condition ) = @_;
+    my $copy = bless { %$self, _host_condition => $condition }, ref($self);
+    delete $copy->{_read_domain};
+    $CONFIGURED_DOMAIN{$copy} = { %{ $CONFIGURED_DOMAIN{$self} } };
+    return Selecto::QueryBinding->inherit_engine( $self, $copy,
+        flat_input => 1 );
 }
 
 # A copy whose reads answer a public route: without a trusted tenant it refuses
@@ -1244,9 +1255,48 @@ sub _for_public_caller {
         flat_input => 1 );
 }
 
-sub _unbounded_public_read {
-    my ($self) = @_;
-    return $self->{_public_reads} && !defined( $self->{scope}{tenant} );
+# Whether a table with a tenant that this engine's reads reach may be anybody's. Only a
+# domain that says itself that it is a report over all tenants may show them: this one, or
+# the one of the nested query that is asked about. A host that named the tenants of the
+# root bounds what the read reaches from there, also after a retarget.
+sub _unbounded_read {
+    my ( $self, $domain ) = @_;
+    return 0 if defined $self->{scope}{tenant};
+    return 1 if $self->{_public_reads};
+    return 0 if ( $domain // $self->{domain} )->all_tenants;
+    my $field = $self->{domain}->tenant_field;
+    return defined($field) && $self->_host_names_scope( 'tenant', $field ) ? 0 : 1;
+}
+
+# Whether the host said which value a scope column of this domain has, or which values:
+# in the engine's scope, with require_tenant_filter, in a required predicate that it gave
+# the domain or in the condition that it gave with a read. "Not empty" and "not tenant 8"
+# name nobody, and what the document itself requires comes from its author, who knows no
+# caller.
+sub _host_names_scope {
+    my ( $self, $name, $field ) = @_;
+    return 1 if defined $self->{scope}{$name};
+    return 1
+      if grep { _has_tenant_conjunct( $_, $field ) }
+      map     { Selecto::Expression->eq(@$_) } @{ $self->{tenant_required_filters} // [] };
+    return 1
+      if grep { _has_tenant_conjunct( $_, $field ) }
+      grep    { defined } $self->{_host_condition}, _predicates_of_host( $self->{domain} );
+    return 0;
+}
+
+# The conditions of the required predicate that the document does not have. A host that
+# adds one to those of the document hands these over with it.
+sub _predicates_of_host {
+    my ($domain) = @_;
+    return () unless $domain->{_host_required_predicate};
+    require Selecto::CanonicalJSON;
+    my $text = sub { Selecto::CanonicalJSON->encode( Selecto::Domain::_expression_value( $_[0] ) ) };
+    my %authored;
+    $authored{ $text->($_) }++
+      for map { _conjuncts( $_->{expression} ) } @{ $domain->{v3_required_filters} // [] };
+    return grep { ( $authored{ $text->($_) } // 0 ) < 1 || !$authored{ $text->($_) }-- }
+      _conjuncts( $domain->required_predicate );
 }
 
 sub _refuse_missing_tenant {
@@ -4664,6 +4714,7 @@ sub _build_domain_references {
           _root_tenant_fields( $domain->tenant_field, $scope ),
         shared_tables => $domain->_shared_table_names,
         foreign_keys => _declared_foreign_keys( $contract->{writes} ),
+        composite_keys => ( ( $contract->{writes} // {} )->{constraints} // {} )->{composite_keys} // [],
         defaults     => _declared_defaults( $contract->{writes} ),
         schemas      => _schema_tenancy($schemas),
         types        => $domain->fields,
@@ -4746,6 +4797,7 @@ sub _contract_references {
         root_tenant_fields =>
           _root_tenant_fields( $source->{tenant_field}, $scope ),
         foreign_keys => _declared_foreign_keys( $contract->{writes} ),
+        composite_keys => ( ( $contract->{writes} // {} )->{constraints} // {} )->{composite_keys} // [],
         defaults     => _declared_defaults( $contract->{writes} ),
         schemas      => _schema_tenancy($schemas),
         types        => _column_types($source),
@@ -5021,6 +5073,27 @@ sub _foreign_key_guards {
     }
     my $rows = _row_tenants( $references, $command, $columns, $tenants, $limit, $lineage, \%details );
 
+    # A column that a reference compares with a scope of the other table has the value
+    # of the engine's scope.
+    my $scopes_agree = sub {
+        my ($target) = @_;
+        return unless ref( $target->{on_scopes} ) eq 'HASH';
+        my $tscopes = ref( $target->{scopes} ) eq 'HASH' ? $target->{scopes} : {};
+        my %col_to_scope = map { $tscopes->{$_} => $_ } keys %$tscopes;
+        for my $local_col ( sort keys %{ $target->{on_scopes} } ) {
+            next unless exists $assignments->{$local_col};
+            my $tcol  = $target->{on_scopes}{$local_col};
+            my $sname = $col_to_scope{$tcol};
+            next unless defined $sname;
+            my $want_val = $sname eq 'tenant'
+              ? ( $tenants ? $tenants->[0] : $engine_scopes->{tenant} )
+              : $engine_scopes->{$sname};
+            next unless defined $want_val;
+            my $got_val = $assignments->{$local_col};
+            _guard_mismatch($command) if !defined($got_val) || "$got_val" ne "$want_val";
+        }
+        return;
+    };
     for my $field ( sort keys %$foreign_keys ) {
         $work->consume_count( 'max_expression_nodes', 1,
             label => 'foreign-key work' );
@@ -5061,22 +5134,7 @@ sub _foreign_key_guards {
             ( ref( $target->{scopes} ) eq 'HASH' ? ( target_scopes => $target->{scopes} ) : () ),
             ( ref( $spec->{v3_where} ) eq 'ARRAY' ? ( v3_where => $spec->{v3_where} ) : () ),
         };
-        if ( ref( $target->{on_scopes} ) eq 'HASH' ) {
-            my $tscopes = ref( $target->{scopes} ) eq 'HASH' ? $target->{scopes} : {};
-            my %col_to_scope = map { $tscopes->{$_} => $_ } keys %$tscopes;
-            for my $local_col ( sort keys %{ $target->{on_scopes} } ) {
-                next unless exists $assignments->{$local_col};
-                my $tcol  = $target->{on_scopes}{$local_col};
-                my $sname = $col_to_scope{$tcol};
-                next unless defined $sname;
-                my $want_val = $sname eq 'tenant'
-                  ? ( $tenants ? $tenants->[0] : $engine_scopes->{tenant} )
-                  : $engine_scopes->{$sname};
-                next unless defined $want_val;
-                my $got_val = $assignments->{$local_col};
-                _guard_mismatch($command) if !defined($got_val) || "$got_val" ne "$want_val";
-            }
-        }
+        $scopes_agree->($target);
         my ($matched_assoc) = grep {
                  $_->{owner_key} eq $field
               && Selecto::Identifier::same_table( $_->{table}, $candidate->{relation} )
@@ -5176,6 +5234,15 @@ sub _foreign_key_guards {
 
     $_->{tenancy} = _unrecorded_tenancy( $references, $_->{relation} )
       for grep { $_->{tenancy}[0] eq 'undeclared' } @candidates;
+    my @composite;
+    for my $spec ( @{ $references->{composite_keys} // [] } ) {
+        $work->consume_count( 'max_expression_nodes', scalar( @{ $spec->{keys} } ),
+            label => 'foreign-key work' );
+        my $candidate = _composite_candidate( $references, $command, $spec, $sources, $graph, %details )
+          // next;
+        $scopes_agree->( $spec->{references} );
+        push @composite, $candidate;
+    }
 
     # A bound value names the row that it comes from. Beside a declaration of
     # that reference, an association with conditions is another reading of the
@@ -5192,6 +5259,7 @@ sub _foreign_key_guards {
           && !( $own_source{ $_->{field} }
             && ( $_->{association} // {} )->{conditional} )
     } @candidates;
+    push @candidates, @composite;
 
     # Without a trusted tenant only a limit of the host on one of the
     # tenant columns holds the referenced row.
@@ -5288,6 +5356,13 @@ sub _foreign_key_guards {
         my $key = $candidate->{target_field};
         return 0
           if $command->operation eq 'update'
+          || $candidate->{more_keys} && $command->operation ne 'insert'
+          || grep( {
+            my $own = $assignments->{ $_->{target_field} };
+            !defined( $_->{value} )
+              || !_known_assignment($own)
+              || ( _literal_value($own) // '' ) ne "$_->{value}"
+          } @{ $candidate->{more_keys} // [] } )
           || $candidate->{outside}
           || ref($value)
           || !defined($value)
@@ -5364,7 +5439,8 @@ sub _foreign_key_guards {
         # The value is to be checked, so every association on its field must
         # name the same relation, those with conditions too.
         _assert_reference_agreement( $references, $candidate->{field},
-            %details );
+            %details )
+          unless $candidate->{more_keys};
         Selecto::Error->throw( 'invalid_write',
             'a reference must be given as a literal value',
             \%where, )
@@ -5390,9 +5466,15 @@ sub _foreign_key_guards {
         }
         my $itself     = $value_is_own->( $candidate, $value );
         my $key = join "\0", @{$candidate}{qw(field relation target_field)},
-          $candidate->{outside} // 0, map { $_->[0] } @conditions;
+          $candidate->{outside} // 0, ( map { $_->[0] } @conditions ),
+          map { @{$_}{qw(field target_field)} } @{ $candidate->{more_keys} // [] };
         next if $seen{$key}++;
         if ( grep { @{ $_->[1] } > 1 } @conditions ) {
+            Selecto::Error->throw(
+                'missing_tenant_scope',
+                'a reference by several columns needs one tenant',
+                { %where, referenced => $candidate->{relation} }
+            ) if $candidate->{more_keys};
             my @of_row = $rows->{guard}->( $candidate, \@conditions, $within );
             next if $itself;
             $output->check_tree( $_, label => 'foreign-key guards' ) for @of_row;
@@ -5409,6 +5491,7 @@ sub _foreign_key_guards {
             relation     => $candidate->{relation},
             target_field => $candidate->{target_field},
             value        => $value,
+            ( $candidate->{more_keys} ? ( more_keys => $candidate->{more_keys} ) : () ),
             ( $candidate->{outside} ? ( outside   => 1 ) : () ),
             ( $candidate->{optional} ? ( optional => 1 ) : () ),
             ( $generated            ? ( generated => 1 ) : () ),
@@ -5437,6 +5520,72 @@ sub _foreign_key_guards {
         push @guards, $guard;
     }
     return \@guards;
+}
+
+# The reference by several columns that a write gives, undef where it gives none: a column
+# that is empty names no row. An update may leave some of them as they are stored. A new
+# row, and one that an upsert may find, needs all: what the database would put there is
+# not known.
+sub _composite_candidate {
+    my ( $references, $command, $spec, $sources, $graph, %details ) = @_;
+    my $assignments = $command->assignments;
+    my @keys        = @{ $spec->{keys} };
+    my @given = grep { exists( $assignments->{ $_->[0] } ) || $sources->{ $_->[0] } } @keys;
+    return undef
+      if !@given
+      || grep { !$sources->{ $_->[0] } && _null_value( $assignments->{ $_->[0] } ) } @given;
+    my $target = $spec->{references};
+    my %where  = (
+        relation   => $command->relation,
+        fields     => [ map { $_->[0] } @keys ],
+        referenced => $target->{relation},
+        %details
+    );
+    Selecto::Error->throw(
+        'unsupported_feature',
+        'these columns lead to several tables, and nothing says which one is meant',
+        \%where
+    ) if $spec->{tables} > 1;
+    my $operation = $command->operation;
+    if ( $operation ne 'update' ) {
+        my %updated = map { ( $_ => 1 ) } @{ $command->metadata->{upsert_update_fields} // [] };
+        my $changed = grep { $updated{ $_->[0] } } @keys;
+        Selecto::Error->throw(
+            'invalid_write',
+            'a reference by several columns is given with all of them, or with an empty one',
+            \%where
+        ) if @given < @keys || $operation eq 'upsert' && $changed && $changed < @keys;
+    }
+    my %given = map { ( $_->[0] => 1 ) } @given;
+    my @parts = map {
+        my ( $field, $there ) = @$_;
+        my $value = $assignments->{$field};
+        my $known = $given{$field} && !$sources->{$field};
+        Selecto::Error->throw( 'invalid_write',
+            'a reference must be given as a literal value', { %where, field => $field } )
+          if $known && !_known_assignment($value);
+        {
+            field        => $field,
+            target_field => $there,
+            (
+                  $sources->{$field} ? ( bound => 1 )
+                : $known             ? ( value  => _literal_value($value) )
+                :                      ( stored => $command->relation )
+            )
+        }
+    } @keys;
+
+    # The guard is named by a column that the write gives, a bound one first.
+    my ($first) = ( ( grep { $_->{bound} } @parts ), ( grep { !$_->{stored} } @parts ) );
+    return {
+        field        => $first->{field},
+        relation     => "$target->{relation}",
+        target_field => $first->{target_field},
+        declared     => 1,
+        tenancy      => _declared_tenancy( $references, $target, $graph ),
+        ( ref( $target->{scopes} ) eq 'HASH' ? ( target_scopes => $target->{scopes} ) : () ),
+        more_keys    => [ grep { $_ != $first } @parts ],
+    };
 }
 
 # The tenant column of the writing relation that a referenced tenant column is compared
@@ -9088,8 +9237,14 @@ text, for a host that measures or forwards it before decoding.
 
 C<all> applies the domain's required predicate and the engine's tenant, but
 an explicit C<tenant_required> domain or attached read context also requires
-valid read scope. Hosts that omit read tenant policy retain ordinary trusted
-cross-tenant reads. Public surfaces also call L</assert_tenant_boundary>.
+valid read scope. A read of a domain with a tenant column is
+refused with C<missing_tenant_scope> unless the host names the tenant: in
+C<scope>, with C<with_tenant> or C<require_tenant_filter>, or with a condition
+C<eq> or C<in> on that column in C<with_required_predicate>. The same holds for
+each further scope in the C<rows> of the domain. The C<required_filters> of the
+document do not count: its author knows no caller. A domain with
+C<< "tenants": "all" >> needs none. Public surfaces also call
+L</assert_tenant_boundary>.
 
 =head2 with_tenant, write, action
 
@@ -9223,13 +9378,15 @@ domain's own required predicate excludes the engine's tenant.
 
 Throws C<missing_tenant_scope> unless a domain with a C<tenant_field> has a
 tenant boundary: a trusted engine tenant, or a positive C<eq>/C<in> conjunct
-on the tenant field in the required predicate or in C<host_predicate>. With
+on the tenant field in the required predicate that the host gave the domain or
+in C<host_predicate>. The C<required_filters> of the document do not count. With
 C<< access => 'write' >> a trusted tenant counts when every write binds it
 to the tenant field, and a required predicate, trusted
 C<write_context> filter or C<host_predicate> excluding it is refused with
 C<tenant_mismatch>.
 
-Returns the engine to read with. Where the domain has no such column and
+Returns the engine to read with. If C<host_predicate> names the tenant, every read
+of that engine has the condition. Where the domain has no such column and
 the engine no trusted tenant, it is a copy for the reads of a public surface:
 it reads what all tenants share, and throws C<missing_tenant_scope>, before any
 SQL is sent, for a statement that reaches a relation with a C<tenant_field>, in

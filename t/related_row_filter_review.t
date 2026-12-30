@@ -124,8 +124,15 @@ $dbh->do(
 
 sub engine {
     my ( $doc, %args ) = @_;
+    $doc //= document();
+
+    # Without a tenant the rows of all are read, by a report that says so.
+    if ( !$args{scope} && ref $doc->{source}{rows} ) {
+        $doc = { %$doc, tenants => 'all' };
+        delete $doc->{writes};
+    }
     return Selecto::Engine->new(
-        domain  => Selecto::Domain->parse( $doc // document() ),
+        domain  => Selecto::Domain->parse($doc),
         adapter => Selecto->adapter( $backend => ( dbh => $dbh ) ),
         %args
     );
@@ -278,7 +285,7 @@ subtest 'public dotted fields cannot traverse withheld hops' => sub {
 subtest 'one request budget includes portable and object filters' => sub {
     require Selecto::Limits;
     my $limits  = Selecto::Limits->new( max_parameter_bytes => 10 );
-    my $eng     = engine( undef, limits => $limits );
+    my $eng     = engine( undef, limits => $limits, scope => { tenant => 1 } );
     my $handler = Selecto::API::EngineHandler->new(
         engine        => $eng,
         limits        => $limits,
@@ -450,11 +457,12 @@ subtest 'other compilation contexts keep independent bases' => sub {
         'query-library view and segment retain the root'
     );
     require Selecto::CannedPage;
+    my $open = Selecto::Engine->new( domain => Selecto::Domain->parse($doc), adapter => $eng->adapter );
     my $page = Selecto::CannedPage->new(
         id      => 'people',
-        domain  => $eng->domain,
+        domain  => $open->domain,
         dataset => {
-            query => $eng->query->where(
+            query => $open->query->where(
                 $E->exists( 'orders', $E->gt( 'total', 50 ) )
             ),
             entity_key => ['id']
@@ -463,7 +471,7 @@ subtest 'other compilation contexts keep independent bases' => sub {
             {
                 id    => 'list',
                 kind  => 'detail',
-                query => $eng->query->select( 'id', 'name' )->order_by('id')
+                query => $open->query->select( 'id', 'name' )->order_by('id')
             }
         ],
         controls      => [],
@@ -473,11 +481,11 @@ subtest 'other compilation contexts keep independent bases' => sub {
     # Order 104, the large one, is tenant 1's: a public surface reads it for that
     # tenant alone.
     is_deeply(
-        $page->run( $eng->with_scope( tenant => 1 ), {} )->{rows},
+        $page->run( $open->with_scope( tenant => 1 ), {} )->{rows},
         [ [ 1, 'Ada' ] ],
         'canned-page dataset retains its root'
     );
-    is( code_of( sub { $page->run( $eng, {} ) } ),
+    is( code_of( sub { $page->run( $open, {} ) } ),
         'missing_tenant_scope', 'and needs a tenant for its orders' );
 };
 

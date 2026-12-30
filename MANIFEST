@@ -140,6 +140,7 @@ t/mysql_timestamp_scope_live.t
 t/mysql_non_transactional_engine_live.t
 t/member_group_identity_live.t
 t/upsert_data_rules.t
+t/composite_references.t
 t/computed_beside_rules.t
 t/upsert_scope_live.t
 t/sqlite_rules_transaction_handler.t
@@ -307,6 +308,7 @@ t/hand_built_host_session_live.t
 t/hand_built_write_refused_live.t
 t/read_host_guarantees_live.t
 t/read_only_reads_live.t
+t/reads_need_tenant.t
 t/redact_field_paths.t
 t/reference_host_limits.t
 t/reference_limits_guarded.t

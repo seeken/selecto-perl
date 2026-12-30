@@ -328,7 +328,7 @@ sub lower {
         _fail(
 'unenforced writes constraint; use field rules or constraints.foreign_keys/optimistic_lock'
           )
-          if grep { $_ ne 'foreign_keys' && $_ ne 'optimistic_lock' }
+          if grep { $_ ne 'foreign_keys' && $_ ne 'composite_keys' && $_ ne 'optimistic_lock' }
           keys %{ $writes->{constraints} };
     }
     if ( ref( $writes->{constraints} ) eq 'HASH'

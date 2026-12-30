@@ -124,10 +124,13 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
                     return sub { $nest{$second}->( $nest{$first}->( $_[0], 'a', items(@$left) ), 'b', items(@$right) )->select( 'id', 'a.name', 'b.name' ) } };
                 for my $outer ( [ items => items() ], [ labels => labels() ] ) {
                     my $name = "$outer->[0], $first and $second";
+
+                    # The root of items has no tenant, whatever stands beside it.
+                    my $mixed = $outer->[0] eq 'labels' ? $MIXED : $MISSING;
                     is $read->( $outer->[1], $two->( [10], [] ) ),   $MISSING, "$name: tenant 10 and none";
                     is $read->( $outer->[1], $two->( [],   [10] ) ), $MISSING, "$name: none and tenant 10";
-                    is $read->( $outer->[1], $two->( [10], [20] ) ), $MIXED,   "$name: tenants 10 and 20";
-                    is $read->( $outer->[1], $two->( [10], [ 10, 20 ] ) ), $MIXED, "$name: tenant 10 and both";
+                    is $read->( $outer->[1], $two->( [10], [20] ) ), $mixed,   "$name: tenants 10 and 20";
+                    is $read->( $outer->[1], $two->( [10], [ 10, 20 ] ) ), $mixed, "$name: tenant 10 and both";
                     is $read->( $outer->[1], $two->( [10], [10] ) ), $outer->[0] eq 'labels' ? '1|a|a 2|b|b 3|-|- 4|-|-' : $MISSING, "$name: tenant 10 in each";
                     is $read->( $outer->[1], $two->( [],   [] ) ),   $MISSING, "$name: no tenant at all";
                 }
@@ -187,7 +190,7 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
         is $read->( items(10), sub { $nest{with_cte}->( $_[0], 'a', items(10) )->select( 'id', 'a.name' )->where( $names->(10) ) } ), '1|a 2|b', 'and with a CTE of its tenant' if $quantified;
 
         # Plain operands.
-        for my $case ( [ [10], [], $MISSING ], [ [], [10], $MISSING ], [ [10], [20], $MIXED ], [ [10], [10], 'a b' ], [ [], [], 'a b c d' ] ) {
+        for my $case ( [ [10], [], $MISSING ], [ [], [10], $MISSING ], [ [10], [20], $MIXED ], [ [10], [10], 'a b' ], [ [], [], $MISSING ] ) {
             my ( $left, $right, $expected ) = @$case;
             is $read->( items(@$left), sub { $_[0]->select('name')->union( items(@$right), $Q->new->select('name') ) } ), $expected, "operands (@$left) and (@$right)";
         }

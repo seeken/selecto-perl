@@ -43,7 +43,11 @@ my $domain = Selecto::Domain->parse( {
     },
 } );
 my $engine = sub { Selecto::Engine->new( adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ), domain => $domain, @_ ) };
-my $read   = sub { my ($on) = @_; join ' ', map { $_->[0] } @{ $on->all( $on->query->select('id')->order_by('id') )->{rows} } };
+my $read   = sub {
+    my ($on) = @_;
+    my $rows = eval { $on->all( $on->query->select('id')->order_by('id') )->{rows} };
+    return $rows ? join( ' ', map { $_->[0] } @$rows ) : blessed($@) ? $@->code : $@;
+};
 
 # name => [the error, the key that the message names, what the host writes]
 my $none = undef;
@@ -74,14 +78,14 @@ for my $name ( sort keys %REFUSED ) {
     is( blessed($error) ? $error->message : 'none', "$key is undef: leave it out for an engine without a tenant on purpose", "$name: the message" );
 }
 
-# Without the key, or with a tenant, nothing changes; 0 is a tenant.
+# Without the key the engine has no tenant, and reads the rows of none; 0 is a tenant.
 my %READS = (
-    'no scope'                => [ '1 2', sub { $engine->() } ],
-    'an undefined scope'      => [ '1 2', sub { $engine->( scope => undef, write_context => undef ) } ],
-    'an empty scope'          => [ '1 2', sub { $engine->( scope => {}, write_context => {} ) } ],
-    'an empty write context'  => [ '1 2', sub { $engine->()->with_write_context( {} ) } ],
-    'an empty read context'   => [ '1 2', sub { $engine->()->with_tenant( {} ) } ],
-    'another undefined value' => [ '1 2', sub { $engine->( write_context => { account_id => undef } ) } ],
+    'no scope'                => [ 'missing_tenant_scope', sub { $engine->() } ],
+    'an undefined scope'      => [ 'missing_tenant_scope', sub { $engine->( scope => undef, write_context => undef ) } ],
+    'an empty scope'          => [ 'missing_tenant_scope', sub { $engine->( scope => {}, write_context => {} ) } ],
+    'an empty write context'  => [ 'missing_tenant_scope', sub { $engine->()->with_write_context( {} ) } ],
+    'an empty read context'   => [ 'missing_tenant_scope', sub { $engine->()->with_tenant( {} ) } ],
+    'another undefined value' => [ 'missing_tenant_scope', sub { $engine->( write_context => { account_id => undef } ) } ],
     'a tenant'                => [ '1', sub { $engine->( scope => { tenant => 8 } ) } ],
     'the tenant 0'            => [ '', sub { $engine->( scope => { tenant => 0 } ) } ],
     'a tenant that stays'     => [ '1', sub { $engine->( scope => { tenant => 8 } )->with_write_context( {} ) } ],

@@ -145,7 +145,7 @@ for my $backend ( sort keys %connect ) {
             $refused->( $engine->( domain( same => 'xd_blocked' ) ), $engine->( domain( same => 'xd_premium' ) ), 'one name, another table' );
             $refused->( $engine->( domain( premium => 'xd_premium', amount => 'decimal' ) ), $p, 'another column type' );
             $refused->( $engine->( domain( renamed => 'xd_premium' ) ), $p, 'another name' );
-            $refused->( $engine->( domain( premium => 'xd_premium', tenant => 1 ) ), $p, 'a tenant field',
+            $refused->( $engine->( domain( premium => 'xd_premium', tenant => 1, with => { tenants => 'all' } ) ), $p, 'a tenant field',
                 undef, grep { !/Bounded/ } sort keys %run );
             $refused->( map( { $engine->( $_, mode => 'strict' ) } $blocked, $premium ), 'strict engines' );
             $refused->( map( { $engine->( $_, compile_cache => 1 ) } $blocked, $premium ), 'compile cache' );
@@ -292,7 +292,7 @@ for my $backend ( sort keys %connect ) {
             is_deeply( $twenty->all( $ten->query->select('id') )->{rows},         [ [3] ], 'two tenants of one family' );
             is_deeply( $base->require_tenant_filter( tenant_id => 20 )->all($flat)->{rows}, [ [3] ], 'an added filter' );
             is_deeply( $base->with_tenant( { tenant_id => 10 } )->apply_tenant_scope->all($flat)->{rows}, [ [1] ], 'a read context' );
-            fails( mixed_tenant_scopes => sub { $base->all( $ten->query->select('id') ) }, 'but not back to the unlimited engine' );
+            fails( missing_tenant_scope => sub { $base->all( $ten->query->select('id') ) }, 'but not back to the unlimited engine' );
 
             my $actions_doc = document( premium => 'xd_premium', with => {
                 writes  => { update => {} },

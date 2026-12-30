@@ -53,6 +53,13 @@ domain declares its tenant field, and trusted `with_tenant` fills omitted
 tenant assignments. [Fluent writes](fluent-writes.md) shows the same binding
 with the fluent write builder and named actions.
 
+**A tenant is always needed, in host code too.** A read or write of rows that belong to a tenant is
+refused (`missing_tenant_scope`) until the host names the tenant. For a read the host may also list
+several with `with_required_predicate`; a write needs the one tenant of its engine or command. A
+filter in the document does not name one. To read the rows of all
+tenants, write a domain that says so, `"tenants": "all"`; it declares no writes. See
+[what names a tenant](migration.md#a-read-needs-a-tenant).
+
 The table itself declares its tenant column. A domain does not load (`invalid_tenant_field`)
 if its settings for writes name one that the table does not declare:
 
@@ -76,7 +83,7 @@ an example of every refusal.
 
 A join table (`through`) between two relations is limited to the tenant as well. In a domain with a
 tenant, a schema describes every join table, with its `tenant_field` if it has one.
-Its tenant must be that of the rows it joins, also where the engine has no tenant.
+Its tenant must be that of the rows it joins, also in a report over all tenants.
 See [describe every join table](#describe-every-join-table).
 
 A CTE, lateral or subquery join, set operand or quantified subquery added to a
@@ -164,7 +171,7 @@ through the join table `orders` is refused if it is limited or joins rows that h
 A table with a tenant that a path reaches through owned rows without one is compared with
 the nearest row before it that has a tenant, whether or not the query has a tenant. If a
 line of an order of tenant 1 points to an item of tenant 2, the order shows no item, also
-to host code that lists the orders of all tenants. This holds for joined fields, filters,
+to a report over all tenants. This holds for joined fields, filters,
 `exists`, collections, association aggregates and after `retarget`. A root without a
 `tenant_field` has nothing to compare with.
 
@@ -206,8 +213,7 @@ $engine->all($engine->query->retarget('product')->select('id', 'name'));    # wh
 ### Describe every join table
 
 A join table (`through`) needs a schema in the domain. Without one nothing says whose rows it holds,
-so a read that uses it is refused with `missing_tenant_scope` (403) before any SQL is sent, if the
-engine has a tenant, if your code limits the query to a tenant, or if the read is public. This holds
+so a read that uses it is refused with `missing_tenant_scope` (403) before any SQL is sent. This holds
 for every form of a read: a join, a filter, `exists`, a collection, an aggregate, a retarget, a
 nested query.
 
@@ -233,7 +239,6 @@ schemas => {
 - Scope keys do without a schema, if they pair the `tenant_field` of the table that the association
   starts from (`source_scope_key`) with a column of the join table (`through_scope_key`).
 - A domain made in code, without schemas, describes the tables that it joins.
-- Your own code without a tenant reads as before.
 
 ## A row refers to its own tenant
 

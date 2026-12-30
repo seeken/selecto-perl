@@ -110,8 +110,8 @@ sub render {
         $adapter->{_selecto_read_clock}{timezone} // '',
         $adapter->{_selecto_driver_values} ? 1 : 0,
 
-        # A public read is refused where a native one is not.
-        $adapter->_unbounded_public_read ? 1 : 0,
+        # A read without a tenant is refused where one with a tenant is not.
+        $adapter->_unbounded_read ? 1 : 0,
         $Selecto::VERSION // 'unloaded',
         $adapter->contract_version,
         (

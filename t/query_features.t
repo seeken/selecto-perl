@@ -402,9 +402,8 @@ subtest 'governance of operands and subqueries' => sub {
         is( code_of( sub { $compile->( $required, $renamed, $bare[1] ) } ), 'missing_tenant_scope',
             "$name: no account under a required tenant 7" );
 
-        # Nothing says that the two have one tenant. The parts of a union stand beside nothing.
-        is( code_of( sub { $compile->( $scoped->($mine), @bare ) } ),
-            $name =~ /group|order|quantified/ ? 'missing_tenant_scope' : 'ok',
+        # Nothing says whose rows are meant, in either of the two.
+        is( code_of( sub { $compile->( $scoped->($mine), @bare ) } ), 'missing_tenant_scope',
             "$name: beside a query without a tenant" );
 
         my $policy = $people->with_required_predicate( $E->eq( 'name', 'visible' ) );

@@ -73,18 +73,18 @@ sub domain {
             },
         },
         query_library => { segments => { either => { filters => [$either] } } },
-        writes => {
+        $more{tenants} ? () : ( writes => {
             update => { bulk => JSON::PP::true, expected_cardinality => 'many' },
             delete => { bulk => JSON::PP::true, expected_cardinality => 'many' },
-        },
+        } ),
         %more,
     } );
 }
 my $adapter = Selecto->adapter( sqlite => ( dbh => $dbh ) );
 my $engine  = sub { my ( $domain, $tenant ) = @_; return Selecto::Engine->new( domain => $domain, adapter => $adapter, defined $tenant ? ( scope => { tenant => $tenant } ) : () ) };
 my $domain  = domain();
-my $limited = domain( required_filters => [$either] );
-my $host    = domain()->with_required_predicate( $E->from_filter_ast($either) );
+my $limited = [ required_filters => [$either] ];
+my $host    = $E->from_filter_ast($either);
 
 sub rows {
     my ( $from, $tenant, $build ) = @_;
@@ -95,7 +95,7 @@ sub rows {
 my $filter = $E->from_filter_ast($either);
 my $deep   = $E->from_filter_ast( [ 'or', [ [ 'eq', 'lines.kind', 'a' ], [ 'eq', 'lines.kind', 'b' ] ] ] );
 for (
-    # what, domain, query, rows of tenant 7, rows of host code without a tenant
+    # what, options of the domain, query, rows of tenant 7, rows of a report over all tenants
     [ 'a filter', $domain, sub { $_[0]->select('id')->where($filter) }, '1 2', '1 2 3' ],
     [ 'two filters', $domain, sub { $_[0]->select('id')->where($filter)->where( $E->any( $E->eq( 'id', 1 ), $E->eq( 'id', 3 ) ) ) }, '1', '1 3' ],
     [ 'a filter on a joined field', $domain, sub { $_[0]->select( 'id', 'lines.id' )->where($deep) }, '1:1 2:2', '1:1 2:2 3:3' ],
@@ -112,8 +112,13 @@ for (
   )
 {
     my ( $what, $from, $build, $seven, $all ) = @$_;
-    is eval { rows( $from, 7, $build ) } // "died: $@", $seven, "$what: tenant 7";
-    is eval { rows( $from, undef, $build ) } // "died: $@", $all, "$what: host code without a tenant";
+    my $made = sub {
+        my $made = domain( ref($from) eq 'ARRAY' ? @$from : (), @_ );
+        return $from == $host ? $made->with_required_predicate($host) : $made;
+    };
+    is eval { rows( $made->(), 7, $build ) } // "died: $@", $seven, "$what: tenant 7";
+    is eval { rows( $made->( tenants => 'all' ), undef, $build ) } // "died: $@", $all, "$what: a report over all tenants";
+    is eval { rows( $made->(), undef, $build ) } // ( ref($@) ? $@->code : $@ ), 'missing_tenant_scope', "$what: no tenant";
 }
 
 my $handler = Selecto::API::EngineHandler->new;

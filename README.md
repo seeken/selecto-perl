@@ -42,8 +42,10 @@ against the shared specification suite.
   domain; one that declares a capability is authorized by your policy
   callback.
 - **Your own code is trusted; public surfaces are stricter.** A query built
-  in host code may name internal fields, and `$engine->all` on an engine with
-  no tenant reads across tenants. `Selecto::API::EngineHandler`,
+  in host code may name internal fields. A tenant is always needed, in host
+  code too: rows that belong to a tenant are not read before you say whose,
+  unless the domain is a report over all tenants (`"tenants": "all"`).
+  `Selecto::API::EngineHandler`,
   `Selecto::CannedPage` and `Selecto::CoDomain` accept only public fields and
   refuse a tenant-field domain whose engine carries no tenant boundary.
 - **Errors are typed.** Every refusal is a `Selecto::Error` with a stable

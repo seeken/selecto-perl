@@ -91,7 +91,11 @@ my $ambiguous = $applied->require_tenant_filter('tenant_id', 'tenant-b');
 refusal('multiple trusted tenant values refuse read', 'tenant_scope_ambiguous', sub { $ambiguous->all(query($ambiguous)) });
 refusal('attached identity cannot be replaced', 'tenant_context_mismatch', sub { $applied->with_tenant({tenant_id => 'tenant-b'}) });
 refusal('legacy write scope cannot replace attached identity', 'tenant_context_mismatch', sub { $applied->with_scope(tenant => 'tenant-b') });
-my $prefix = engine()->with_tenant({prefix => 'tenant_a'});
+refusal('a prefix does not say whose rows of a table with a tenant are meant', 'missing_tenant_scope', sub { my $only = engine()->with_tenant({prefix => 'tenant_a'}); $only->all(query($only)) });
+
+# One schema for each tenant: its tables have no tenant column to compare.
+my $schema_raw = dclone($raw); $schema_raw->{source}{rows} = 'shared';
+my $prefix = Selecto::Engine->new(domain => Selecto::Domain->parse($schema_raw), adapter => $adapter)->with_tenant({prefix => 'tenant_a'});
 is_deeply($prefix->all(query($prefix))->{rows}, [[10], [11]], 'attached prefix selects separate native memory relation');
 like($prefix->compile(query($prefix))->sql, qr/(?<!")(?<![\w"\$.])tenant_a\.accounts(?![\w"\$])(?!")/, 'prefix and table are separately quoted');
 is_deeply($prefix->all(query($prefix), prefix => 'tenant_a')->{rows}, [[10], [11]], 'matching execution prefix is usable');

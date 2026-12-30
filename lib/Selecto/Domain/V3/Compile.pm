@@ -607,6 +607,43 @@ sub _runtime_joins {
     return \%joins;
 }
 
+# A reference by several columns, the whole primary key of the other table without its
+# scopes: {keys => [[column, column there], ...], references => {...}}. A write that sets
+# one of the columns has to name a row that is there. Two associations by the same columns
+# to different tables leave open which one is meant: "tables" counts them.
+sub _add_composite_key {
+    my ( $writes, $to_tbl, $schema, $key, $scopes ) = @_;
+    my @there = sort values %$key;
+    my %to_scopes = map { ( $_ => 1 ) } values %{ $to_tbl->{scopes} // {} };
+    my @primary =
+      sort grep { !$to_scopes{$_} }
+      ref( $to_tbl->{primary_key} ) eq 'ARRAY' ? @{ $to_tbl->{primary_key} } : $to_tbl->{primary_key};
+    return unless "@there" eq "@primary";
+    my $keys  = [ map { [ $_, $key->{$_} ] } sort keys %$key ];
+    my $named = sub { join ' ', map { $_->[0] } @{ $_[0]{keys} } };
+    my $found = $writes->{constraints}{composite_keys} //= [];
+    my $new   = {
+        keys       => $keys,
+        tables     => 1,
+        references => {
+            relation     => $to_tbl->{source_table},
+            schema       => $schema,
+            tenant_field => $to_tbl->{scopes}{tenant} // JSON::PP::false,
+            ( %to_scopes     ? ( scopes    => Selecto::Domain::V3::Decode->copy( $to_tbl->{scopes} ) ) : () ),
+            ( keys(%$scopes) ? ( on_scopes => $scopes ) : () ),
+        },
+    };
+    for my $other ( grep { $named->($_) eq $named->($new) } @$found ) {
+        if ( Selecto::Domain::V3::Check::_same_table( $other->{references}{relation}, $to_tbl->{source_table} ) ) {
+            return unless keys %$scopes;
+            next;
+        }
+        $_->{tables} = 2 for $other, $new;
+    }
+    push @$found, $new;
+    return;
+}
+
 # Compile v3 writes + column permissions + owned associations into runtime writes.
 sub _compile_writes {
     my ( $v3_writes, $tbl, $tables, $all_tenants, $seen_tables, $d ) = @_;
@@ -768,6 +805,10 @@ sub _compile_writes {
             else                   { $kp{$hc} = $tc }
         }
         my @on_cols = sort keys %kp;
+        if ( @on_cols > 1 ) {
+            _add_composite_key( \%w, $to_tbl, $a->{to_schema}, \%kp, \%sp );
+            next;
+        }
         next unless @on_cols == 1;
         my $col_name = $on_cols[0];
         next if ( $pk_assoc_count{$col_name} // 0 ) > 1;
@@ -802,6 +843,10 @@ sub _compile_writes {
                 $sp{$hc} = $on->{$hc} unless exists $kp->{$hc};
             }
             my @on_cols = sort keys %$kp;
+            if ( @on_cols > 1 ) {
+                return if $check_col && grep { !exists( $tbl->{columns}{$_} ) } @on_cols;
+                return _add_composite_key( \%w, $target_tbl, $target_tbl->{schema_name}, $kp, \%sp );
+            }
             return unless @on_cols == 1;
             my $col_name = $on_cols[0];
             return if $check_col && !exists( $tbl->{columns}{$col_name} );
@@ -870,7 +915,8 @@ sub _compile_writes {
     $w{fill_fields}       = \%fill_fields if keys %fill_fields;
     $w{host_bound_fields} = \%host_bound  if keys %host_bound;
     $w{transitions}       = \%transitions if keys %transitions;
-    delete $w{constraints} unless keys %{ $w{constraints}{foreign_keys} };
+    delete $w{constraints}
+      unless keys( %{ $w{constraints}{foreign_keys} } ) || $w{constraints}{composite_keys};
 
     # Owned associations with `write` -> nested child relationships (no nested domains needed!)
     my %relationships;

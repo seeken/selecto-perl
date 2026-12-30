@@ -92,7 +92,6 @@ sub contract {
                 rows => $rows,
             },
         },
-        ($o{required} ? (required_filters => $o{no_keys} ? [['eq', 'tenant_id', 7]] : [['eq', 'tenant_id', 7], ['eq', 'region_id', 1]]) : ()),
     };
 }
 
@@ -121,7 +120,9 @@ for my $backend (@backends) {
             for my $boundary (['engine tenant'], ['required predicate only', required => 1]) {
                 my ($boundary_label, @root) = @$boundary;
                 my %opt_map = @options;
-                my $domain = Selecto::Domain->parse(contract(\%t, @options, @root));
+                my $domain = Selecto::Domain->parse(contract(\%t, @options));
+                $domain = $domain->with_required_predicate(Selecto::Expression->all(
+                    map { Selecto::Expression->eq(@$_) } ['tenant_id', 7], ($opt_map{no_keys} ? () : ['region_id', 1]))) if @root;
                 my %scope = ( tenant => 7, ( $opt_map{no_keys} ? () : ( region => 1 ) ) );
                 my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter,
                     (@root ? ($opt_map{no_keys} ? () : (scope => {region => 1})) : (scope => \%scope)));

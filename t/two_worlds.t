@@ -214,7 +214,7 @@ sub show {
     return;
 }
 
-# Host code may read without a tenant. The rows of a plain list are then those that
+# A report over all tenants. The rows of a plain list are then those that
 # tenant 7 reads and those that tenant 8 reads, also where references are wrong.
 sub each_tenant {
     my ( $kind, $dbh ) = @_;
@@ -222,6 +222,7 @@ sub each_tenant {
     my $adapter = Selecto->adapter( $kind => ( dbh => $dbh->[0], temporary_relations => $kind eq 'sqlite' ? 0 : 1 ) );
     my ( %wrong, %seen );
     my %domain = map { ( $_ => Selecto::Domain->parse( TwoWorlds::contract($_) ) ) } qw(orders products);
+    my %report = map { ( $_ => Selecto::Domain->parse( { %{ TwoWorlds::contract($_) }, tenants => 'all' } ) ) } qw(orders products);
     my %words  = map { ( $_ => TwoWorlds::vocabulary( $_, {} ) ) } sort keys %domain;
     for my $references (qw(right wrong) x 3) {
         my $rows = TwoWorlds::merged( TwoWorlds::common_rows(7), TwoWorlds::hidden_rows( 8, 8 ) );
@@ -230,7 +231,7 @@ sub each_tenant {
             my $root = $n % 2 ? 'orders' : 'products';
             for my $bridge ( 0, 1 ) {
                 my %q = ( way => 'all', many => 1, select => [ 'id', TwoWorlds::field( $words{$root}, $bridge ) ], TwoWorlds::chance(40) ? ( where => [ TwoWorlds::condition( $words{$root} ) ] ) : () );
-                my @answers = map { my @scope = $_ ? ( scope => { tenant => $_ } ) : (); TwoWorlds::answer( { domain => $domain{$root}, engine => $engine_of->(@scope) }, $adapter, \%q ) } undef, 7, 8;
+                my @answers = map { my @scope = $_ ? ( scope => { tenant => $_ } ) : (); TwoWorlds::answer( { domain => ( $_ ? \%domain : \%report )->{$root}, engine => $engine_of->(@scope) }, $adapter, \%q ) } undef, 7, 8;
                 next if grep { defined refusal($_) } @answers;
                 $seen{$references}++;
                 my ( $both, @parts ) = map { JSON::PP->new->utf8->decode($_)->{rows} } @answers;
@@ -240,7 +241,7 @@ sub each_tenant {
         }
     }
     for my $references (qw(right wrong)) {
-        ok $seen{$references} && !$wrong{$references}, "$kind, host code without a tenant, $references references: the rows of each tenant and no others"
+        ok $seen{$references} && !$wrong{$references}, "$kind, a report over all tenants, $references references: the rows of each tenant and no others"
           or diag join "\n", map { "$_: $wrong{$references}{$_}" } sort keys %{ $wrong{$references} };
     }
     return;
@@ -353,7 +354,7 @@ for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresq
             diag sprintf( '  %5d %s   %s', $run->{why}{$_}[0], $_, substr TwoWorlds::text_of( $run->{why}{$_}[1] ), 0, 240 ) for sort { $run->{why}{$b}[0] <=> $run->{why}{$a}[0] } keys %{ $run->{why} };
         }
     }
-    each_tenant( $kind, \@dbh ) if !$one && ( !defined $only || 'host code without a tenant' =~ /$only/ );
+    each_tenant( $kind, \@dbh ) if !$one && ( !defined $only || 'a report over all tenants' =~ /$only/ );
     cmp_ok $answered, ">", $all / 2, "$kind: most requests are answered" if $all;
     diag "$kind: $answered of $all answered" if $told;
     $_->disconnect for @dbh;

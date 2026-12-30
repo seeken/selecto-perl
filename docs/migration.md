@@ -6,6 +6,9 @@ notes that need more room than a changelog line.
 
 ## What 0.6.0 refuses to read
 
+First of all: [a read needs a tenant](#a-read-needs-a-tenant), in host code too. The rest of
+this section is about queries that have one.
+
 Each of these ran before, for a query limited to a tenant. Each is now an error
 before any SQL is sent: `mixed_tenant_scopes` for the second row,
 `missing_tenant_scope` for the others. The sections below explain them, with
@@ -99,8 +102,7 @@ through => {table => 'order_people', owner_key => 'order_id', related_key => 'pe
 ```
 
 A domain that is limited only by `with_required_predicate` and declares no `tenant_field` has none
-that they could name: declare the `tenant_field` of the source. Your own code without a tenant reads
-as before. More in [tenant scope](tenant-scope.md#describe-every-join-table).
+that they could name: declare the `tenant_field` of the source. More in [tenant scope](tenant-scope.md#describe-every-join-table).
 
 ## Upserts follow the rules for insert and update
 
@@ -211,7 +213,7 @@ their own domain. If the rows belong to the parent after all, say `owned`.
 ## Related rows keep the tenant of their root
 
 `orders` and `items` have a tenant. `lines` between them has none: the association says
-`"ownership": "owned"`. Line 2 of order 1, of tenant 1, points to an item of tenant 2. Code that reads without a tenant, or with a list
+`"ownership": "owned"`. Line 2 of order 1, of tenant 1, points to an item of tenant 2. A report over all tenants, or a read with a list
 such as `in (1, 2)`, got that item beside order 1. Now it does not:
 
 | Read | Before | Now |
@@ -284,8 +286,7 @@ Affected: `with_cte`, `with_recursive_cte`, `subquery_join` and `lateral_join`
 given a domain, at any depth. Not affected: query members and associations
 declared in the domain, which still get the tenant; nested domains without a
 `tenant_field`, but for the last three rows of the first table above; queries taken from an engine that
-has the tenant; engines without a tenant, unless
-[another part of the statement has one](#another-part-of-the-statement-has-the-tenant).
+has the tenant.
 
 To find the calls, search for those four names. In each one, change where the
 nested query comes from. The shortest fix is one derived domain for each tenant
@@ -444,11 +445,11 @@ my $query = $directory->query->with_cte('own', $orders7, $sums, join => $by_cust
     ->with_cte('t', $orders7, $sums, join => $by_customer);
 ```
 
-A statement in which the host limits nothing to a tenant runs as before, and so
-does one limited nested query in an outer query without a tenant. Where the outer
-query has the tenant nothing changes. To find affected code, look for queries on
-an engine without a tenant that have two or more nested queries or operands, or
-one of them and a joined tenant relation.
+A statement in which the host limits nothing to a tenant is refused as well
+([a read needs a tenant](#a-read-needs-a-tenant)), unless it reads a report over all
+tenants or shared tables only. Where the outer query has the tenant nothing changes. To
+find affected code, look for queries on an engine without a tenant that have two or more
+nested queries or operands, or one of them and a joined tenant relation.
 
 A declared member beside a nested query of tenant 7 is limited to tenant 7. It
 returned the rows of every tenant.
@@ -867,8 +868,8 @@ Selecto::Domain->parse($notes);    # loads; the tenant of the engine limits read
 - The message names every line to add. `Selecto::Domain->check($document)` reports the same without
   loading the domain.
 - After the line is added, an engine with a tenant reads the rows of that tenant only. A public route on
-  an engine without one answers `missing_tenant_scope` (403). Host code that reads through an engine
-  without a tenant reads every row, as before.
+  an engine without one answers `missing_tenant_scope` (403), and so does
+  [a read of host code](#a-read-needs-a-tenant).
 
 A `source` that has a `tenant_field` may name a second column of its table in its own
 `writes.scope.tenant`, a site for example. Such a domain loads as before: reads go by the
@@ -934,7 +935,8 @@ Add a filter to the command or to the query that guards it. If a write of all ro
 
 ## A recursive member has one tenant
 
-Breaking in 0.6.0. A declared recursive member (`query_members.ctes`, `kind: recursive`) that limits only
+Breaking in 0.6.0. This concerns a domain in which the host names no tenant for the root, such as a
+report over all tenants. A declared recursive member (`query_members.ctes`, `kind: recursive`) that limits only
 its `base` or only its `step` to a tenant, or each to another, is refused with `missing_tenant_scope` if
 the engine has no tenant. Both put their rows in one answer, which had rows of every tenant:
 
@@ -2181,7 +2183,7 @@ filter `eq('orders.status', 'open')` matches it. Store one spelling, or drop the
 ## A tenant without a value
 
 Breaking in 0.6.0. A tenant key that is there but undefined is refused. Before, it gave an
-engine without a tenant, which reads and writes the rows of all:
+engine without a tenant:
 
 ```perl
 scope => { tenant => $user->tenant_id }    # undef after a failed lookup
@@ -2193,18 +2195,55 @@ scope => { tenant => $user->tenant_id }    # undef after a failed lookup
 | `tenant_id`, `tenant` or an id within `tenant`, as undef in `write_context`, `with_write_context`, `Selecto::Write::Multi`, portable command options or an operation's execution scope | `invalid_write_context` |
 | `tenant_id` or `id` as undef in `with_read_context` or `with_tenant({...})`, and `with_read_context(undef)` | `invalid_tenant_context` |
 
-Code that means no tenant stops too if it passes undef for it. Leave the key out, which
-works in earlier versions as well:
+Leaving the key out gives an engine without a tenant, for domains on tables that all tenants
+share and for reports over all tenants. It reads no table with a tenant: see
+[a read needs a tenant](#a-read-needs-a-tenant). To find the places, search for `tenant =>`,
+`tenant_id =>` and `with_read_context(` in the code that builds engines, and ask of each
+whether its value can be undefined.
 
-```perl
-scope => { defined $tenant ? ( tenant => $tenant ) : () }    # on purpose: all tenants
-```
+## A read needs a tenant
 
-Write that only where reading all tenants is meant. Everywhere else a missing tenant should
-end the request. To find the places, search for `tenant =>`, `tenant_id =>` and
-`with_read_context(` in the code that builds engines, and ask of each whether its value can
-be undefined. An engine without a tenant is still built by leaving the key out; declare
-`tenant_required` on a domain that must never be used so.
+Breaking in 0.6.0. An engine without a tenant showed the rows of all tenants, in host code and
+in strict mode too. Such a read is now refused with `missing_tenant_scope` before any SQL is
+sent, also where the query only joins, counts or nests a table with a tenant. Say whose rows are
+meant:
+
+| The host wants | It writes |
+| --- | --- |
+| one tenant | `scope => { tenant => 7 }`, `with_tenant(7)` or `require_tenant_filter('tenant_id', 7)` |
+| several tenants that it lists | `$domain->with_required_predicate(Selecto::Expression->in('tenant_id', [7, 8]))` |
+| all tenants | a domain of its own that says so: `"tenants": "all"` |
+
+These name nobody, and are refused:
+
+| Condition | Why |
+| --- | --- |
+| `not_null`, `ne`, `not_in`, `gt` and the like on the tenant column | they leave more than one tenant, and do not say which |
+| `required_filters` in the document, also `["in", "tenant_id", [7, 8]]` | the author of the document knows no caller; the filter still limits every read |
+| a tenant in `with_read_context` that `apply_tenant_scope` did not apply | it limits nothing yet |
+
+A further scope in `rows`, such as `"site": "site_id"`, follows the same rule. Before, any
+condition that named the column was enough.
+
+To find the places, search for `Selecto::Engine->new(` without a `scope`.
+
+## References by several columns
+
+Breaking in 0.6.0. A write that names a row of another table by several columns, such as a
+region and a number, was not checked: it could name a row of another tenant, or one that is not
+there. It is now checked like a reference by one column, in inserts, updates, upserts and rows
+below: the row must be there, and be of the same tenant or shared (`cardinality_mismatch`).
+This holds for each association by the whole primary key of the other table, scopes aside, and
+for both ends of a join table.
+
+| The write | The answer |
+| --- | --- |
+| one of the columns is null | no reference, nothing to check |
+| an update that gives some of the columns | the others are taken from the stored row |
+| an insert or upsert that gives only some of them | `invalid_write`: give all, or null |
+| an upsert whose update changes only some of them | `invalid_write` |
+| an expression for one of them | `invalid_write`: give a value |
+| the same columns lead to two different tables | `unsupported_feature`: nothing says which is meant |
 
 ## Redacted fields that name nothing
 

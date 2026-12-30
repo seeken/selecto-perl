@@ -129,7 +129,7 @@ eval {$engine->execute_write(compile($captured_insert)->{command})};
 isa_ok $@,'Selecto::Error','captured SQLite backend defers insert guard to actual typed storage admission';
 is_deeply $db->selectall_arrayref('SELECT * FROM items ORDER BY id'),$capture_insert_before,'captured insert refusal leaves no candidate row';
 my $other_raw=domain();$other_raw->{name}='other';$other_raw->{source}{source_table}='other_items';
-my $other_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($other_raw),adapter=>$adapter);
+my $other_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($other_raw),adapter=>$adapter,scope=>{tenant=>'tenant-a'});
 eval {compile(op()->update({name=>'bad-source'})->filter(['id',1])->enforce_query($other_engine->query->where(Selecto::Expression->eq('id',1))))};
 isa_ok $@,'Selecto::Error','captured query from another source refuses';
 is $@->code,'query_source_mismatch','source refusal has precise code';
@@ -205,7 +205,7 @@ my $projected_operation=Selecto::Write::Operation->new($projected)->with_tenant(
 is $engine->execute_write(compile($projected_operation)->{command})->affected_rows,1,'public projected write domain preserves captured query source identity without native read re-import';
 is $db->selectrow_array(q{SELECT quantity FROM items WHERE name='not_null'}),13,'projected captured write has actual guarded storage effect';
 my $versioned_raw=domain();$versioned_raw->{domain_version}='1.0.0';
-my $versioned_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($versioned_raw),adapter=>$adapter);
+my $versioned_engine=Selecto::Engine->new(domain=>Selecto::Domain->parse($versioned_raw),adapter=>$adapter,scope=>{tenant=>'tenant-a'});
 my $wrong_version=Selecto::Domain->project($versioned_raw,'write');$wrong_version->{domain_version}='2.0.0';
 eval {compile(Selecto::Write::Operation->new($wrong_version)->with_tenant({tenant_id=>'tenant-a'})
     ->update({quantity=>14})->filter(['name','not_null'])

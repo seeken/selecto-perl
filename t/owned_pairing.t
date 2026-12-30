@@ -100,6 +100,9 @@ for my $name (@names) {
                     my $label    = "$case->{name}, tenant $who";
                     my $answer   = answer( $adapter, $group, $case, $who );
                     my $expected = $refused->{$who} // sorted( $case->{rows}{$who} );
+
+                    # Perl reads no rows of a tenant without one.
+                    $expected = 'missing_tenant_scope' if ref($expected) && !%{ $file->{limits}{$who} };
                     if ( !ref($answer) && $answer =~ /\Aunsupported_feature/ ) {
                         note "$label: $answer";
                         next;
@@ -126,8 +129,8 @@ sub answer {
         $part->{ $path->[-1] } = $value;
     }
     my $rows = eval {
-        my $domain = Selecto::Domain->parse($document);
         my ( $filter, $tenant ) = @{ $file->{limits}{$who} }{qw(filter tenant)};
+        my $domain = Selecto::Domain->parse($document);
         $domain = $domain->with_required_predicate(
             $x->all( map { $x->in( $_, $filter->{$_} ) } sort keys %$filter ) )
           if $filter;

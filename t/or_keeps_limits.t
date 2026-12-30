@@ -81,14 +81,14 @@ my $domain = Selecto::Domain->parse({
 my $rows = sub { [ map { [ map { $_ + 0 } @$_ ] } sort { $a->[0] <=> $b->[0] } @{ $_[0] } ] };
 my $adapter = Selecto->adapter(sqlite => (dbh => $dbh));
 my $bound = Selecto::Engine->new(domain => $domain, adapter => $adapter, scope => { tenant => 7 });
-my $host  = Selecto::Engine->new(domain => $domain, adapter => $adapter);
+my $host  = Selecto::Engine->new(domain => Selecto::Domain->parse({ %{ $domain->as_document }, tenants => 'all' }), adapter => $adapter);
 for my $total (qw(direct through)) {
     is_deeply $rows->($bound->all($bound->query->select('id', $total))->{rows}), [ [ 1, 1 ], [ 2, 10 ] ],
         "$total total of a tenant";
     is_deeply $rows->(Selecto::API::EngineHandler->new->query($bound, { select => [ 'id', $total ] })->{rows}),
         [ [ 1, 1 ], [ 2, 10 ] ], "$total total on the query route";
     is_deeply $rows->($host->all($host->query->select('id', $total))->{rows}), [ [ 1, 1 ], [ 2, 10 ], [ 3, 100 ] ],
-        "$total total of host code without a tenant";
+        "$total total of a report over all tenants";
     is_deeply $rows->($bound->all($bound->query->select('id')->where($E->eq($total, 111)))->{rows}), [],
         "a filter on the $total total";
 }

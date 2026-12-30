@@ -55,7 +55,7 @@ sub writes_of {
 }
 
 sub orders {
-    my ($declared) = @_;
+    my ( $declared, $all ) = @_;
     my $lines  = table( $declared, 'tb_lines',  order_id    => 'integer', qty  => 'integer' );
     delete $lines->{columns}{order_id}{write};
     my $source = table( $declared, 'tb_orders', customer_id => 'integer', code => 'string', qty => 'integer' );
@@ -74,21 +74,29 @@ sub orders {
             customers => table( $declared, 'tb_customers', name => 'string' ),
             lines => $lines,
         },
-        writes => { writes_of() },
+        $all ? ( tenants => 'all' ) : ( writes => { writes_of() } ),
     } );
 }
 
 # The hosts that limit a statement to tenant "a", by the kind of limit, and by @more.
 sub engines {
     my ( $domain, $adapter, $t, @more ) = @_;
-    my $required = sub { Selecto::Engine->new( domain => $domain->with_required_predicate( $E->all( $_[0], @more ) ), adapter => $adapter ) };
+
+    # A limit that names no tenant holds in a report over all of them, which writes nothing.
+    my %report = ( %{ $domain->as_document }, tenants => 'all' );
+    delete $report{writes};
+    my $report = Selecto::Domain->parse( \%report );
+    my $on = sub { my ( $domain, $limit ) = @_;
+        Selecto::Engine->new( domain => $domain->with_required_predicate( $E->all( $limit, @more ) ), adapter => $adapter ) };
+    my $required = sub { $on->( $domain, @_ ) };
+    my $open     = sub { ( $on->( $report, @_ ), $on->( $domain, @_ ) ) };
     $domain = $domain->with_required_predicate(@more) if @more;
     return (
         [ "the engine's tenant", Selecto::Engine->new( domain => $domain, adapter => $adapter, scope => { tenant => $t->{a} } ) ],
         [ 'a required tenant',   $required->( $E->eq( tenant_id => $t->{a} ) ) ],
         [ 'a required list',     $required->( $E->in( tenant_id => [ $t->{a}, 'b' ] ) ) ],
-        [ 'none of the others',  $required->( $E->not( $E->in( tenant_id => [ @$t{qw(b c)} ] ) ) ) ],
-        [ 'not one, not the other', $required->( $E->all( $E->ne( tenant_id => $t->{b} ), $E->not( $E->eq( tenant_id => $t->{c} ) ) ) ) ],
+        [ 'none of the others',  $open->( $E->not( $E->in( tenant_id => [ @$t{qw(b c)} ] ) ) ) ],
+        [ 'not one, not the other', $open->( $E->all( $E->ne( tenant_id => $t->{b} ), $E->not( $E->eq( tenant_id => $t->{c} ) ) ) ) ],
     );
 }
 
@@ -205,7 +213,8 @@ for my $kind ( TestDatabases::names() ) {
                 'SELECT 1 FROM tb_orders WHERE id = 1 AND (tenant_id = ? OR tenant_id = ?)', undef, @$tenants{qw(b c)} );
             for my $declared (qw(string)) {
                 for my $case ( engines( orders($declared), $adapter, $tenants ) ) {
-                    my ( $limit, $engine ) = @$case;
+                    my ( $limit, $engine, $writer ) = @$case;
+                    $writer //= $engine;
                     my @wrong;
                     $fill->( $column->{type}, $tenants );
 
@@ -214,7 +223,7 @@ for my $kind ( TestDatabases::names() ) {
                     if ( $open && $folds ) {
                         my $rows   = $reads ? $engine->all( Selecto::Query->new->select('id') )->{rows} : [];
                         my @before = $stored->();
-                        eval { $engine->execute_write( command( 'tb_orders', 'delete', $E->gt( id => 0 ), undef, 1 ) ) };
+                        eval { $writer->execute_write( command( 'tb_orders', 'delete', $E->gt( id => 0 ), undef, 1 ) ) };
                         is_deeply [ $rows, $stored->() ], [ [], @before ], "$column->{name}, declared $declared, limited by $limit: nothing";
                         next;
                     }
@@ -247,7 +256,7 @@ for my $kind ( TestDatabases::names() ) {
                         my ( $name, $run, $want ) = @$write;
                         $fill->( $column->{type}, $tenants );
                         my ( undef, $theirs ) = $stored->();
-                        my $error = eval { $run->($engine); 1 } ? undef : "$@";
+                        my $error = eval { $run->($writer); 1 } ? undef : "$@";
                         my ( $now, $others ) = $stored->();
                         my $said = "$name: " . ( $error // 'done' );
                         push @wrong, "$said, the others' rows are $others" if $others ne $theirs;
@@ -333,8 +342,8 @@ for my $kind ( TestDatabases::names() ) {
                 $fill->( $column->{type}, $tenants );
                 my @values = map { defined $_ ? $tenants->{ s/[{}]//gr } : undef } @{ $limit->{in} };
                 my $list   = $E->in( tenant_id => \@values );
-                my $engine = Selecto::Engine->new( adapter => $adapter,
-                    domain => orders('string')->with_required_predicate( $limit->{not} ? $E->not($list) : $list ) );
+                my ( $engine, $writer ) = map { Selecto::Engine->new( adapter => $adapter,
+                    domain => orders( 'string', $_ )->with_required_predicate( $limit->{not} ? $E->not($list) : $list ) ) } $limit->{not}, 0;
                 my $may    = grep { !defined } @values;
                 my $want   = $limit->{not} && $folds ? [] : $limit->{rows};
                 my $name   = "$column->{name}, $limit->{name}";
@@ -342,7 +351,7 @@ for my $kind ( TestDatabases::names() ) {
                 if ( !$reads ) { }
                 elsif ($rows) { is_deeply values_of($rows), [ sort @$want ], $name }
                 else       { ok $may, "$name: refused" or diag $@ }
-                my $done = eval { $engine->execute_write( command( 'tb_orders', 'update', $E->gt( id => 0 ), undef, 1 ) ); 1 };
+                my $done = eval { $writer->execute_write( command( 'tb_orders', 'update', $E->gt( id => 0 ), undef, 1 ) ); 1 };
                 my $error = $@;
                 is_deeply $dbh->selectcol_arrayref('SELECT id FROM tb_orders WHERE qty = 9 ORDER BY id'), [], "$name: predicate-only tenanted update refuses"
                   or diag $error;

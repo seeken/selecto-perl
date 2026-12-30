@@ -150,7 +150,6 @@ for my $backend (@backends) {
             'an engine tenant'                    => sub { $engine->( domain('customers'), scope => { tenant => 7 } ) },
             'with_tenant'                         => sub { $engine->( domain('customers') )->with_tenant(7) },
             'a required predicate'                => sub { $engine->( bound( domain('customers'), 7 ) ) },
-            'required_filters'                    => sub { $engine->( domain( 'customers', required_filters => [ [ 'eq', 'tenant_id', 7 ] ] ) ) },
             'require_tenant_filter'               => sub { $engine->( domain('customers') )->require_tenant_filter( tenant_id => 7 ) },
             'a read context'                      => sub { $engine->( domain('customers') )->with_read_context( { tenant_id => 7 } )->apply_tenant_scope },
             'an engine tenant over a shared root' => sub { $engine->( domain('places'), scope => { tenant => 7 } ) },
@@ -167,6 +166,8 @@ for my $backend (@backends) {
               sub { $engine->( domain('people')->with_required_predicate( $E->eq( 'tenant_id', 7 ) ) ) },
             'a required predicate on a joined tenant column' =>
               sub { $engine->( domain('customers')->with_required_predicate( $E->eq( 'orders.tenant_id', 7 ) ) ) },
+            'required_filters of the document' =>
+              sub { $engine->( domain( 'customers', required_filters => [ [ 'eq', 'tenant_id', 7 ] ] ) ) },
         );
 
         subtest 'an outer limit in any form holds a nested query' => sub {
@@ -285,10 +286,12 @@ for my $backend (@backends) {
             is( $first->( $orders, $total->(), $people, $Q->new->select('id') ), $refused, 'the other way round' );
 
             my $every = [ [5], [10], [70], [500], [1000] ];
+            ( $ledger, $orders ) = map { domain( $_, tenants => 'all' ) } qw(ledger orders);
             my $own   = $amount->()->where( $E->eq( 'account', 7 ) );
             is_deeply( $first->( $ledger, $own, $orders, $total->() ), $every, 'an ordinary filter on one operand binds no sibling' );
             is_deeply( $first->( $orders, $total->(), $ledger, $own ), $every, 'in either order' );
 
+            $orders = domain('orders');
             my $open = $engine->( domain('places') );
             is( $rows->( sub { $open->all( $open->query->with_cte( 't', $orders, $total->()->union( bound( $ledger, 7 ), $amount->() ),
                 join => { owner_key => 'id', related_key => 'total', type => 'left' } )->select('t.total') ) } ),
@@ -299,7 +302,7 @@ for my $backend (@backends) {
             plan skip_all => 'no RIGHT JOIN in this SQLite' unless $kind ne 'sqlite' || $dbh->{sqlite_version} =~ /\A3\.(?:39|[4-9]\d)/;
             my $either = $E->any( $E->eq( 'tenant_id', 7 ), $E->is_null('tenant_id') );
             my $right  = domain( 'customers', orders_join => 'right' )->with_required_predicate($either);
-            my $alone  = $engine->($right);
+            my $alone  = $engine->( domain( 'customers', orders_join => 'right', tenants => 'all' )->with_required_predicate($either) );
             is_deeply( $rows->( sub { $alone->all( $alone->query->select( 'name', 'orders.total' )->order_by( 'orders.total', 'desc' ) ) } ),
                 [ [ 'Seven', 10 ], [ 'Seven', 5 ] ], 'without another query' );
             my $outer = $engine->( domain('customers')->with_required_predicate($either) );

@@ -195,7 +195,7 @@ for my $invalid (
  use Mojo::Base 'Selecto::SQLite';
  sub name {'unsupported_ops'}
 }
-my $unsupported=Selecto::Engine->new(domain=>Selecto::Domain->parse(contract(),strict=>1),adapter=>OpsUnsupportedAdapter->new(dbh=>TestSelecto::DBH->new));
+my $unsupported=Selecto::Engine->new(domain=>Selecto::Domain->parse(contract(),strict=>1),adapter=>OpsUnsupportedAdapter->new(dbh=>TestSelecto::DBH->new),scope=>{tenant=>1001});
 my $ok=eval{$unsupported->compile($unsupported->query->select('charges_billed'));1};
 ok !$ok && ref($@) && $@->code eq 'unsupported_feature','other dialects refuse association aggregates explicitly';
 done_testing;

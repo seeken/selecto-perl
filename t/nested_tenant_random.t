@@ -80,7 +80,7 @@ my %fields = (
     firm     => [qw(id v area_id company_id)],  parcel => [qw(id v area_id firm_id owner_id company_id)], area => [qw(id v)],
     guild    => [qw(uid id v ward_id)],         due    => [qw(id v ward_id org_id)],                  ward   => [qw(id v)],
 );
-my %tenant = (
+our %tenant = (
     customer => 'tenant_id', order => 'tenant_id',
     org      => 'id',        bill  => 'org_id',
     firm     => 'company_id', parcel => 'owner_id',
@@ -123,6 +123,13 @@ my %kind = (
     guilds    => 'guild',    dues   => 'due',   wards   => 'ward',
 );
 my %domain  = map { ( $_ => domain( $_, $kind{$_} ) ) } keys %kind;
+
+# The same tables with no word about tenants, for the queries without limits: they run
+# when the rows of all others are gone.
+my %plain = do {
+    local %tenant;
+    map { ( $_ => domain( $_, $kind{$_} ) ) } keys %kind;
+};
 my $adapter = Selecto->adapter( sqlite => ( dbh => $dbh ) );
 my %limit   = (
     eq      => sub { $E->eq( $_[0], 7 ) },
@@ -170,7 +177,7 @@ sub build {
       : pick( qw(eq eq eq in spelled engine engine none wide more settled open), 'wide and engine', 'open and engine' );
     my $column = $tenant{ $kind{$name} };
     $how = 'engine' if $outermost && !$column;
-    my ( $domain, $engine ) = limited( $name, $bare ? 'none' : $how );
+    my ( $domain, $engine ) = $bare ? $plain{$name} : limited( $name, $how );
     $engine //= Selecto::Engine->new( domain => $domain, adapter => $adapter ) if $outermost;
     my $query = $engine ? $engine->query : Selecto::Query->new;
     my $kind  = $kind{$name};

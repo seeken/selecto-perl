@@ -151,6 +151,7 @@ sub domain {
         name           => $name,
         source         => $source,
         schemas        => \%schemas,
+        ( $declared->{all} ? ( tenants => 'all' ) : () ),
     } );
     return $domain unless @conditions;
     return $domain->with_required_predicate(
@@ -334,7 +335,7 @@ for my $backend (@backends) {
             is( $nested->( domain( 'accounts', \%both, $seven, $either ), $outer ), 'missing_tenant_scope', 'the OR alone leaves the site open' );
             is( $nested->( $engine->( domain( 'accounts', \%both, $E->in( 'site', [ 5, 6 ] ), $either ), scope => { tenant => 7 } ), $outer ),
                 'missing_tenant_scope', 'and so does a list of two sites' );
-            is( $nested->( domain( 'accounts', \%both, $seven, $either ), $bound ), '1', 'a source with the settled column only' );
+            is( $nested->( domain( 'accounts', \%both, $seven, $either ), $bound ), 'missing_tenant_scope', 'a source with the settled column only' );
             is( $nested->( domain( 'notes', { tenant => 'tenant' }, $seven, $E->eq( 'tenant', 8 ) ), $bound ), 'missing_tenant_scope', 'no id at all' );
         };
 
@@ -344,7 +345,7 @@ for my $backend (@backends) {
                 for my $label ( sort keys %open ) {
                     my ( $condition, $sql ) = @{ $open{$label} };
                     my $on     = sub { $sql =~ s/\bt\b/$_[0]/gr };
-                    my $around = $engine->( domain( 'notes', { tenant => 'tenant', join => $join }, $condition ) );
+                    my $around = $engine->( domain( 'notes', { tenant => 'tenant', join => $join, all => 1 }, $condition ) );
                     my $sorted = sub { [ sort map { join ',', map { $_ // 'NULL' } @$_ } @{ $_[0] } ] };
                     my $rows   = eval { $around->all( $around->query->select( 'id', 'accounts.id' ) )->{rows} };
                     is_deeply(

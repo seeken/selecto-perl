@@ -87,7 +87,7 @@ sub contract {
 
 my $domain = Selecto::Domain->parse(contract());
 my $offline = TestSelecto::DBH->new;
-my $pg = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(postgresql => (dbh => $offline)));
+my $pg = Selecto::Engine->new(domain => Selecto::Domain->parse(contract(tenants => 'all')), adapter => Selecto->adapter(postgresql => (dbh => $offline)));
 
 subtest 'query state' => sub {
     my $query = $pg->query->select('name')->where($E->eq('region', 'west'))
@@ -224,7 +224,7 @@ subtest 'tenant scope' => sub {
     );
     is(code_of(sub { $host->compile($host->query->retarget('attendees.orders')->select('id')) }),
         'missing_tenant_scope', 'a scope that cannot reach a tenant-scoped target fails closed');
-    is(code_of(sub { Selecto::QueryEnforcement->capture($domain,
+    is(code_of(sub { Selecto::QueryEnforcement->capture($pg->domain,
         $pg->query->where($E->eq('id', 1))->retarget('attendees')) }),
         'invalid_query', 'query-enforced writes refuse a retargeted query');
 };

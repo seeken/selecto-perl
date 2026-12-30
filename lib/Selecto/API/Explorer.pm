@@ -1230,7 +1230,7 @@ sub _assert_segments ( $self, $domain, $plan ) {
 # is sent. Any other refusal keeps its place in the execution.
 sub _assert_reach ( $self, $engine, $plan ) {
     return
-      unless $engine->_unbounded_public_read
+      unless $engine->_unbounded_read
       && %{ Selecto::TenantLimits->tenant_tables( $engine->domain ) };
     my $handler = bless { %{ $self->_handler($plan) } },
       'Selecto::API::Explorer::Admission';

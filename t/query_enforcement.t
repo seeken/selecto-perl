@@ -106,6 +106,7 @@ for my $scope (
     is($error->code, 'missing_tenant_scope', 'query/caller/NULL/negative/disjunctive scope cannot supply tenant authority');
 }
 my $scoped_tenant_engine = $tenant_engine->with_scope(tenant => 7);
+$tenant_query = $scoped_tenant_engine->query->where(Selecto::Expression->eq('tenant_id', 7));
 for my $scope (
     Selecto::Expression->eq('tenant_id', 7),
     Selecto::Expression->in('tenant_id', [7]),

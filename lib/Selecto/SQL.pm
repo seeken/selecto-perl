@@ -3111,19 +3111,21 @@ sub _note_relation {
     return $sql;
 }
 
-# A public read without a trusted tenant (see
-# Selecto::Engine::assert_tenant_boundary) names no table with a tenant. The
+# A read without a trusted tenant names no table with a tenant, unless its domain
+# is a report over all tenants (Selecto::Engine::_unbounded_read). The
 # compiler asks here for each query it compiles and for each table it puts in
 # the SQL, so a clause cannot reach a relation past this check. A nested query
 # on a domain that the host limited to a tenant is bounded, as a root is.
-sub _unbounded_public_read {
+sub _unbounded_read {
     my ($self) = @_;
     my $engine = $self->{_selecto_compile_engine};
-    return 0 unless $engine && $engine->_unbounded_public_read;
-    for my $domain ( @{ $self->{_selecto_enclosing} // [] } ) {
+    my @enclosing = @{ $self->{_selecto_enclosing} // [] };
+    return 0 unless $engine && $engine->_unbounded_read( $enclosing[-1] );
+    for my $domain (@enclosing) {
         my $field    = $domain->tenant_field  // next;
-        my $required = $domain->required_predicate // next;
-        return 0 if Selecto::Engine::_has_tenant_conjunct( $required, $field );
+        return 0
+          if grep { Selecto::Engine::_has_tenant_conjunct( $_, $field ) }
+          Selecto::Engine::_predicates_of_host($domain);
     }
     return 1;
 }
@@ -3131,13 +3133,13 @@ sub _unbounded_public_read {
 sub _assert_public_field {
     my ( $self, $field ) = @_;
     Selecto::Engine::_refuse_missing_tenant($field)
-      if defined($field) && $self->_unbounded_public_read;
+      if defined($field) && $self->_unbounded_read;
     return;
 }
 
 sub _physical_source_sql {
     my ( $self, $table ) = @_;
-    if ( ( $self->{_selecto_compile_engine} // {} )->{_public_reads} ) {
+    if ( $self->_unbounded_read ) {
         my $root = $self->{_tenant_root};
         $self->_assert_public_field(
             Selecto::TenantLimits->tenant_tables($root)
@@ -9209,6 +9211,12 @@ sub _with_bound_guards {
               unless exists( $assignments->{$field} ) || $options{preview};
             next unless defined $assignments->{$field};
             $guard->{value} = $assignments->{$field};
+            my @more = grep { $_->{bound} } @{ $guard->{more_keys} // [] };
+            next if grep { !defined $assignments->{ $_->{field} } } @more;
+            for my $part (@more) {
+                delete $part->{bound};
+                $part->{value} = $assignments->{ $part->{field} };
+            }
         }
         push @guards, $guard;
     }
@@ -9353,6 +9361,21 @@ sub _compile_row_guards {
           );
         push @$params, $guard->{value};
         my $value = $self->placeholder( scalar @$params );
+        my ( $more_sql, @stored ) = ('');
+        for my $part ( @{ $guard->{more_keys} // [] } ) {
+            my $there = "$alias." . $self->_sql_name( Selecto::Identifier::checked( $part->{target_field} ) );
+            if ( defined $part->{stored} ) {
+                my $here = join '.', map { $self->_sql_name( Selecto::Identifier::checked($_) ) }
+                  @{$part}{qw(stored field)};
+                push @stored, $here;
+                $more_sql .= " AND $there = $here";
+                next;
+            }
+            Selecto::Error->throw( 'invalid_write', 'foreign-key guard must name its literal values' )
+              if !defined( $part->{value} ) || ref( $part->{value} );
+            push @$params, $part->{value};
+            $more_sql .= " AND $there = " . $self->placeholder( scalar @$params );
+        }
 
         # On a two-column root one referenced row can be guarded on each root
         # tenant column, each with its own set, in the same EXISTS.
@@ -9388,8 +9411,7 @@ sub _compile_row_guards {
             my @w = ( @$w_only, @$w_corr );
             $v3_where_sql = join( '', map { " AND $_" } @w ) if @w;
         }
-        ( $guard->{outside} ? 'NOT ' : '' )
-          . $self->_foreign_key_exists_sql(
+        my $select =
             'SELECT 1 FROM '
               . $self->_note_relation(
                 $self->_relation_sql(
@@ -9402,13 +9424,28 @@ sub _compile_row_guards {
                 Selecto::Identifier::checked( $guard->{target_field} )
               )
               . " = $value"
+              . $more_sql
               . $tenant_sql
-              . $v3_where_sql,
-        );
+              . $v3_where_sql;
+
+        # A stored column that is empty makes the row name nobody.
+        @stored
+          ? '('
+          . join( ' OR ', ( map { "$_ IS NULL" } @stored ), $self->_stored_key_exists_sql( $guard, $select ) )
+          . ')'
+          : ( $guard->{outside} ? 'NOT ' : '' ) . $self->_foreign_key_exists_sql($select);
     } @guards;
 }
 
 sub _foreign_key_exists_sql { return "EXISTS ($_[1])"; }
+
+# The same for a check that also reads the row that is written.
+sub _stored_key_exists_sql {
+    my ( $self, $guard, $select ) = @_;
+    my ($written) = grep { defined } map { $_->{stored} } @{ $guard->{more_keys} };
+    return $self->_correlated_exists_sql( $select,
+        Selecto::Identifier::same_table( $guard->{relation}, $written ) );
+}
 
 # The guard of a key that conditions take to different tables
 # (Selecto::Engine::_parent_choice_guards) in the statement of the row. An

@@ -66,12 +66,11 @@ for my $backend (@backends) {
             next if $item->{v} eq 'v6'; # shared_to_tenant refused at Domain v3 load time
             for my $bound (@{$item->{bounds}}) {
                 my $contract = $json->decode(slurp("$dir/$item->{v}.json"));
-                if ($bound->{required}) {
-                    for my $rf (@{$bound->{required}}) {
-                        push @{$contract->{required_filters} //= []}, [ 'eq', $rf->[0], $rf->[1] ];
-                    }
-                }
-                my $engine = Selecto::Engine->new(domain => Selecto::Domain->parse($contract), adapter => $adapter,
+                my $domain = Selecto::Domain->parse($contract);
+                my @required = map { $x->eq(@$_[0, 1]) } @{$bound->{required} // []};
+                $domain = $domain->with_required_predicate($x->all(grep { defined } $domain->required_predicate, @required))
+                    if @required;
+                my $engine = Selecto::Engine->new(domain => $domain, adapter => $adapter,
                     ($bound->{tenant} ? (scope => {tenant => $bound->{tenant}}) : ()));
                 for my $path (@{$item->{paths}}) {
                     my $query = $engine->query;

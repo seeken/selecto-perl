@@ -27,7 +27,8 @@ put it behind a web application, a job runner or an agent.
 - The public surfaces (`Selecto::API::EngineHandler`, `Selecto::CannedPage`,
   `Selecto::CoDomain`) fail closed with `missing_tenant_scope` when a domain
   declares a tenant field but the engine carries no tenant boundary.
-  `$engine->all` is deliberately usable for trusted, cross-tenant host code.
+  `$engine->all` in host code needs a tenant too; only a domain that says
+  `"tenants": "all"` reads the rows of all.
 - Declare the tenant column of every domain you write. An engine with a tenant
   refuses to write a root that has none (`missing_tenant_scope`). Mark a table
   that all tenants share with `writes.scope.shared`, and only one without a tenant

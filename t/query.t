@@ -566,7 +566,7 @@ my $nested_collection_domain = Selecto::Domain->new(
     },
 );
 my $nested_collection_engine = Selecto::Engine->new(
-    domain => $nested_collection_domain,
+    domain => $nested_collection_domain, scope => { tenant => 7 },
     adapter => $adapter,
 );
 my $nested_collection_statement = $nested_collection_engine->compile(
@@ -592,7 +592,7 @@ like $nested_collection_statement->sql,
     'nested related collections retain root and child tenant correlations';
 unlike $nested_collection_statement->sql, qr{JOIN invoice_lines(?![\w"\$])},
     'nested related collections do not multiply outer result rows';
-is_deeply $nested_collection_statement->params, ['A1'],
+is_deeply $nested_collection_statement->params, ['A1', 7],
     'nested related collection filters remain adapter-bound parameters';
 
 my $flag_domain = Selecto::Domain->parse({
@@ -686,6 +686,7 @@ is_deeply $eligibility_statement->params, [0, 'expedite', 1],
 my $through_domain = Selecto::Domain->parse({
     schema_version => 3,
     name => 'Tenant_invoice_tags',
+    tenants => 'all',
     label => 'Tenant invoice tags',
     source => {
         source_table => 'invoices',
@@ -862,6 +863,7 @@ is_deeply($direct_scoped_join->params, [6],
 my $lookup_domain = Selecto::Domain->parse({
     schema_version => 3,
     name => 'Indexed_option_lookup',
+    tenants => 'all',
     label => 'Indexed option lookup',
     source => {
         source_table => 'quotes',

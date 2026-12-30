@@ -237,9 +237,10 @@ for my $backend (@backends) {
             my $kept = sub { return $type =~ /right|full/ ? 'missing_tenant_scope' : $_[0] };
             my $read = sub {
                 my ( $predicate, @scope ) = @_;
+                my @all = @scope == 1 ? ( tenants => shift @scope ) : ();
                 my $engine = Selecto::Engine->new(
                     adapter => $adapter,
-                    domain  => domain( 'customers', $predicate, join_overrides => { shipments => $type } ),
+                    domain  => domain( 'customers', $predicate, join_overrides => { shipments => $type }, @all ),
                     @scope,
                 );
                 return $rows->( $engine, sub { $_[0]->select( 'id', 'shipments.total' ) } );
@@ -248,9 +249,11 @@ for my $backend (@backends) {
             my $or   = $E->any( $seven, $E->eq( 'id', 3 ) );
             my $own  = $E->lt( 'id', 3 );
             my $none = $type eq 'left' ? "$seen 3,NULL" : $seen;
-            is( $read->($or), $kept->($none), "$type join under an OR with another column" );
+            is( $read->($or), 'missing_tenant_scope', "$type join under an OR with another column" );
+            is( $read->( $or, 'all' ), $kept->($none), 'the same in a report over all tenants' );
             is( $read->( $E->all( $E->in( 'company_id', [ 7, 8 ] ), $or ) ), $kept->($none), "$type join under that beside a list" );
-            is( $read->($own), $kept->($type eq 'left' || $type eq 'inner' ? $seen : ''), "$type join under a predicate that names no tenant" );
+            is( $read->($own), 'missing_tenant_scope', "$type join under a predicate that names no tenant" );
+            is( $read->( $own, 'all' ), $kept->($seen), 'the same in a report over all tenants' );
             for my $limit ( $or, $own ) {
                 is( $read->( $limit, scope => { tenant => 7 } ), $seen, "$type join, with the engine's tenant" );
                 is( $read->( $E->all( $limit, $seven ) ), $seen, "$type join, with the tenant beside the condition" );

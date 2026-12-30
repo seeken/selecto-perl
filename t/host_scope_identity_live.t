@@ -305,7 +305,7 @@ for my $backend (@backends) {
                     name => {type => 'string', write => ['update']})},
                 rows => {tenant => 'tk'},
             };
-            my $domain = Selecto::Domain->parse({
+            my $document = {
                 schema_version => 3,
                 name => 'Keys',
                 source => $source,
@@ -315,7 +315,10 @@ for my $backend (@backends) {
                         expected_cardinality => 'many',
                     },
                 },
-            });
+            };
+            my $domain = Selecto::Domain->parse($document);
+            my $report = {%$document, tenants => 'all'};
+            delete $report->{writes};
             my $adapter = Selecto->adapter($name => (dbh => $dbh));
             my $engine = Selecto::Engine->new(adapter => $adapter, domain => $domain, scope => {tenant => $key});
             is_deeply([map { $_->[0] } @{$engine->all($engine->query->select('id')->order_by('id'))->{rows}}], [1],
@@ -329,7 +332,7 @@ for my $backend (@backends) {
             for my $pin (['vpin', [1]], ['pin', [1, 3]]) {
                 my ($column, $expected) = @$pin;
                 my $pinned = Selecto::Engine->new(adapter => $adapter,
-                    domain => $domain->with_required_predicate($x->eq($column, $key)));
+                    domain => Selecto::Domain->parse($report)->with_required_predicate($x->eq($column, $key)));
                 is_deeply([map { $_->[0] } @{$pinned->all($pinned->query->select('id')->order_by('id'))->{rows}}], $expected,
                     "a host pin on a $type $column column reads the PostgreSQL rows");
             }

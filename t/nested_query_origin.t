@@ -34,9 +34,11 @@ sub relation {
 }
 sub domain {
     my ( $name, $table, %options ) = @_;
+    my $all = delete $options{all};
     return Selecto::Domain->parse( {
         schema_version => 3,
         name => $name,
+        ( $all ? ( tenants => 'all' ) : () ),
         source => relation( $table, rows => { tenant => 'tenant_id' }, %options ),
     } );
 }
@@ -68,8 +70,9 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
         }
         my $adapter = Selecto->adapter( $kind => ( dbh => $dbh ) );
         my $engine  = sub { my ( $domain, %options ) = @_; return Selecto::Engine->new( domain => $domain, adapter => $adapter, %options ) };
-        my ( $p, $b ) = ( $engine->($premium), $engine->($blocked) );
-        my ( $main, $inside ) = ( $p, $blocked );
+        my ( $every, $body ) = ( domain( premium => 'nqo_premium', all => 1 ), domain( blocked => 'nqo_blocked', all => 1 ) );
+        my ( $p, $b ) = ( $engine->($every), $engine->($blocked) );
+        my ( $main, $inside ) = ( $p, $body );
         my $sent = 0;
 
         # Reading the version of a server is no query of the caller's.
@@ -77,11 +80,11 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
         $dbh->{Callbacks} = { ChildCallbacks => { execute => sub { ++$sent; return } }, map { ( $_ => sub { ++$sent; return } ) } qw(prepare do selectall_arrayref selectrow_array) };
 
         my %foreign = (
-            'built for another domain than the named one' => [ [qw(mixed_query_domains)], $blocked, $p->query->select('id') ],
+            'built for another domain than the named one' => [ [qw(mixed_query_domains)], $body, $p->query->select('id') ],
             'of an engine with a tenant'  => [ [qw(mixed_tenant_scopes missing_tenant_scope)], $blocked, $b->with_scope( tenant => 7 )->query->select('id') ],
             'of an engine with a filter'  => [ [qw(mixed_tenant_scopes mixed_query_domains)], $blocked, $engine->( $blocked->with_required_predicate( $E->eq( 'name', 'x' ) ), scope => { tenant => 7 } )->query->select('id') ],
-            'of a strict engine'          => [ [qw(mixed_query_policies ad_hoc_source_forbidden)], $blocked, $engine->( $blocked, mode => 'strict' )->query->select('id') ],
-            'with an operand of another domain' => [ [qw(mixed_query_domains)], $blocked, $Q->new->select('id')->union( $p->query->select('id') ) ],
+            'of a strict engine'          => [ [qw(mixed_query_policies ad_hoc_source_forbidden)], $body, $engine->( $body, mode => 'strict' )->query->select('id') ],
+            'with an operand of another domain' => [ [qw(mixed_query_domains)], $body, $Q->new->select('id')->union( $p->query->select('id') ) ],
         );
         for my $place ( grep { !$needs{$_} || $adapter->supports( $needs{$_} ) } sort keys %place ) {
             for my $outer ( [ 'an engine' => sub { $main->query->select('id') } ], [ 'no engine' => sub { $Q->new->select('id') } ] ) {
@@ -110,7 +113,7 @@ for my $kind (qw(sqlite postgresql duckdb mysql mariadb)) {
                     ( $main, $inside ) = ( $engine->( $premium->with_required_predicate( $E->eq( 'tenant_id', 7 ) ) ), $blocked->with_required_predicate( $E->eq( 'tenant_id', 7 ) ) );
                     is $run->( $inside, $engine->($inside)->query->select('id') ), 'ran', "$nest->[0], outer query of $outer->[0]: its own domain and policy"
                       or diag $@;
-                    ( $main, $inside ) = ( $p, $blocked );
+                    ( $main, $inside ) = ( $p, $body );
                 }
             }
         }

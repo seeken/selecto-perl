@@ -123,8 +123,15 @@ $dbh->do(
 
 sub engine {
     my ( $doc, %args ) = @_;
+    $doc //= document();
+
+    # Without a tenant the rows of all are read, by a report that says so.
+    if ( !$args{scope} && ref $doc->{source}{rows} ) {
+        $doc = { %$doc, tenants => 'all' };
+        delete $doc->{writes};
+    }
     return Selecto::Engine->new(
-        domain  => Selecto::Domain->parse( $doc // document() ),
+        domain  => Selecto::Domain->parse($doc),
         adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ),
         %args
     );
