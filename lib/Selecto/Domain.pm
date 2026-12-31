@@ -248,6 +248,44 @@ sub compose {
 # Internal v3 Compilation -> Selecto::Domain + Selecto::Domain::Association
 # ---------------------------------------------------------------------------
 
+sub _quote_sql_ident {
+    my ($ident) = @_;
+    return undef unless defined $ident;
+    my $q = "$ident";
+    $q =~ s/"/""/g;
+    return qq{"$q"};
+}
+
+sub _quote_sql_table {
+    my ($table) = @_;
+    return undef unless defined $table;
+    return join( '.', map { _quote_sql_ident($_) } split /\./, "$table", -1 );
+}
+
+sub _precompute_sql_meta {
+    my ( $table, $pk, $fields, $writes ) = @_;
+    my $quoted_table = _quote_sql_table($table);
+    my $quoted_pk =
+      ref($pk) eq 'ARRAY'
+      ? [ map { _quote_sql_ident($_) } @$pk ]
+      : _quote_sql_ident($pk);
+    my %quoted_fields;
+    if ( ref($fields) eq 'HASH' ) {
+        for my $fname ( keys %$fields ) {
+            $quoted_fields{$fname} = _quote_sql_ident($fname);
+        }
+    }
+    my $w = ref($writes) eq 'HASH' ? $writes : {};
+    return (
+        quoted_table   => $quoted_table,
+        quoted_pk      => $quoted_pk,
+        _quoted_fields => \%quoted_fields,
+        _write_insert  => ref( $w->{insert} ) eq 'HASH' ? 1 : 0,
+        _write_update  => ref( $w->{update} ) eq 'HASH' ? 1 : 0,
+        _write_delete  => ref( $w->{delete} ) eq 'HASH' ? 1 : 0,
+    );
+}
+
 sub _build_from_v3 {
     my ( $class, $compiled ) = @_;
     my $v3          = $compiled->{v3_document};
@@ -290,9 +328,19 @@ sub _build_from_v3 {
         fields             => $fields,
         associations       => $root_assocs,
         _preserves_targets => scalar( grep { $_->join_type =~ /\A(?:right|full)\z/ } values %$root_assocs ),
-        primary_key        => Selecto::Domain::V3::Decode->copy( $root_tbl->{primary_key} ),
-        rows               => Selecto::Domain::V3::Decode->copy( $root_tbl->{rows} ),
-        scopes             => Selecto::Domain::V3::Decode->copy($scopes),
+        primary_key        => ref( $root_tbl->{primary_key} ) eq 'ARRAY'
+          ? [ @{ $root_tbl->{primary_key} } ]
+          : $root_tbl->{primary_key},
+        rows               => ref( $root_tbl->{rows} ) eq 'HASH'
+          ? { %{ $root_tbl->{rows} } }
+          : $root_tbl->{rows},
+        scopes             => { %$scopes },
+        _precompute_sql_meta(
+            $root_tbl->{source_table},
+            $root_tbl->{primary_key},
+            $fields,
+            $compiled->{v3_writes},
+        ),
         all_tenants        => $all_tenants,
         is_shared          => $is_shared,
         write_shared       => $is_shared,
@@ -382,6 +430,7 @@ sub _build_from_v3 {
 
     # Compute normative Domain v3 fingerprint (RFC 8785 JCS excluding annotations)
     $self->{fingerprint} = Selecto::Domain::V3::Decode->fingerprint($v3);
+    $self->{bare_fingerprint} = $self->{fingerprint} =~ s/\Asha256://r;
     $self->{_base_fingerprint} = $self->{fingerprint};
 
     return $self;
@@ -891,6 +940,7 @@ sub _refresh_fingerprint {
         && !@{ $self->{_caller_capabilities} // [] } )
     {
         $self->{fingerprint} = $self->{_base_fingerprint};
+        $self->{bare_fingerprint} = defined( $self->{fingerprint} ) ? ( $self->{fingerprint} =~ s/\Asha256://r ) : undef;
         return $self;
     }
     my $base = $self->{_base_fingerprint} // do {
@@ -923,6 +973,7 @@ sub _refresh_fingerprint {
         ),
     };
     $self->{fingerprint} = sha256_hex( encode_utf8( Selecto::CanonicalJSON->encode($extra) ) );
+    $self->{bare_fingerprint} = $self->{fingerprint};
     return $self;
 }
 
@@ -1399,7 +1450,27 @@ sub table               { return $_[0]->{table}; }
 sub schema_version      { return 3; }
 sub schema_diagnostics  { return []; }
 sub fingerprint         { return $_[0]->{fingerprint}; }
+sub bare_fingerprint    {
+    my $self = $_[0];
+    return $self->{bare_fingerprint} if defined $self->{bare_fingerprint};
+    my $fp = $self->{fingerprint};
+    return undef unless defined $fp;
+    return $fp =~ s/\Asha256://r;
+}
 sub published_fingerprint { return $_[0]->{fingerprint}; }
+sub quoted_table        { return $_[0]->{quoted_table}; }
+sub quoted_pk           {
+    my $pk = $_[0]->{quoted_pk};
+    return ref($pk) eq 'ARRAY' ? [@$pk] : $pk;
+}
+sub _quoted_fields      { return $_[0]->{_quoted_fields} // {}; }
+sub _write_authority    {
+    return {
+        insert => $_[0]->{_write_insert} ? 1 : 0,
+        update => $_[0]->{_write_update} ? 1 : 0,
+        delete => $_[0]->{_write_delete} ? 1 : 0,
+    };
+}
 sub fields              { return { %{ $_[0]->{fields} } }; }
 sub associations        { return { %{ $_[0]->{associations} } }; }
 sub required_predicate  { return $_[0]->{required_predicate}; }

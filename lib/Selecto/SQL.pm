@@ -159,12 +159,17 @@ sub _name_speller {
           if $name !~ /[^\x00-\x7F]/ && keys(%spelling) < 4096;
         return $spelled;
     };
+    my $dialect = caller();
+    my $qslot   = do { no strict 'refs'; no warnings 'once'; \*{"${dialect}::quote_identifier"} };
     return Sub::Util::set_subname(
-        caller() . '::_sql_name',
+        $dialect . '::_sql_name',
         sub {
             return $_[0]->quote_identifier( $_[1] )
-              unless ( UNIVERSAL::can( $_[0], 'quote_identifier' ) // 0 ) ==
-              $quote;
+              unless (
+                ref( $_[0] ) eq $dialect
+                && ( ( *{$qslot}{CODE} // \&quote_identifier ) == $quote )
+              )
+              || ( UNIVERSAL::can( $_[0], 'quote_identifier' ) // 0 ) == $quote;
             return $quote->(@_) if ref $_[1];
             return $spelling{ $_[1] // '' } // $spell->(@_);
         }
@@ -447,16 +452,18 @@ sub _compile_with_clock {
     # Selecto::Engine::compile admits these parameters itself, with the same
     # limits, code and label, as soon as this returns. A statement compiled
     # without a clock may be discarded instead, and refuses before the sample.
-    $self->admit_parameters(
-        Selecto::OperationBudget->new(
-            limits => $self->{_selecto_compile_limits},
-            code   => 'invalid_query'
-        ),
-        $statement->params,
-        label => 'statement parameter'
-      )
-      unless _engine_admitted( $self, $query )
-      && !$self->{_selecto_clock_probe};
+    if ( !( _engine_admitted( $self, $query ) && !$self->{_selecto_clock_probe} ) ) {
+        $self->admit_parameters(
+            Selecto::OperationBudget->new(
+                limits => $self->{_selecto_compile_limits},
+                code   => 'invalid_query'
+            ),
+            $statement->params,
+            label => 'statement parameter'
+        );
+        $self->{_selecto_params_admitted} = $statement
+          if $top && _engine_admitted( $self, $query );
+    }
     return $statement;
 }
 
@@ -984,6 +991,7 @@ sub _compile_single {
     local $self->{_selecto_window_groups} = { map { _expression_key($_) => 1 } @$groups };
     local $self->{_field_types}              = {};
     local $self->{_group_expression_sql}     = {};
+    local $self->{_group_expression_kinds}   = {};
     local $self->{_group_expression_params}  = \@params;
     local $self->{_group_expression_digests} = {};
     if ( $self->_reuses_parameter_identity ) {
@@ -999,6 +1007,7 @@ sub _compile_single {
               $self->_compile_expression( $domain, $group, \@params );
             $self->{_group_expression_sql}
               { $self->_group_expression_key( $domain, $group ) } = $group_sql;
+            $self->{_group_expression_kinds}{ $group->kind } = 1;
         }
     }
     local $self->{_selecto_grouped} = @$groups ? 1 : undef;
@@ -5640,7 +5649,9 @@ sub _compile_expression {
     my ( $self, $domain, $expression, $params, $compiled_selections ) = @_;
     Selecto::Error->throw( 'invalid_query', 'expected an expression' )
       unless blessed($expression) && $expression->isa('Selecto::Expression');
-    if (   defined( $self->{_group_expression_params} )
+    my $kind = $expression->kind;
+    if (   $self->{_group_expression_kinds}{$kind}
+        && defined( $self->{_group_expression_params} )
         && $self->{_group_expression_params} == $params
         && %{ $self->{_group_expression_sql} } )
     {
@@ -5648,7 +5659,6 @@ sub _compile_expression {
         return $self->{_group_expression_sql}{$key}
           if exists $self->{_group_expression_sql}{$key};
     }
-    my $kind      = $expression->kind;
     my $arguments = $expression->arguments;
     Selecto::Error->throw(
         'raw_sql_forbidden',
@@ -5930,35 +5940,62 @@ sub _compile_expression {
         local $self->{_timezone} = $arguments->[2]{timezone}
           if ( $instant || $derived ) && $arguments->[2];
         my $truncated = $self->_truncated_instant( $domain, $arguments->[0] );
-        my @markers = map {
-            blessed($_) && $_->isa('Selecto::Expression')
-              ? $self->_compile_expression( $domain, $_, $params )
-              : $instant
-              ? $self->_compile_instant_bound( $domain, $instant, $_, $params )
-              : $truncated
-              ? $self->_compile_truncated_bound( $domain, $arguments->[0], $_,
-                $params )
-              : $derived
-              ? $self->_compile_instant_literal( $_, $params )
-              : do { push @$params, $_; $self->placeholder( scalar @$params ) }
-        } @$values;
+        my @markers;
+        if ( !$instant && !$truncated && !$derived ) {
+            my $has_expr = 0;
+            for my $v (@$values) {
+                if ( blessed($v) && $v->isa('Selecto::Expression') ) {
+                    $has_expr = 1;
+                    last;
+                }
+            }
+            if ( !$has_expr ) {
+                my $base = scalar @$params;
+                push @$params, @$values;
+                @markers = map { $self->placeholder( $base + $_ ) } 1 .. scalar(@$values);
+            }
+            else {
+                @markers = map {
+                    blessed($_) && $_->isa('Selecto::Expression')
+                      ? $self->_compile_expression( $domain, $_, $params )
+                      : do { push @$params, $_; $self->placeholder( scalar @$params ) }
+                } @$values;
+            }
+        }
+        else {
+            @markers = map {
+                blessed($_) && $_->isa('Selecto::Expression')
+                  ? $self->_compile_expression( $domain, $_, $params )
+                  : $instant
+                  ? $self->_compile_instant_bound( $domain, $instant, $_, $params )
+                  : $truncated
+                  ? $self->_compile_truncated_bound( $domain, $arguments->[0], $_,
+                    $params )
+                  : $self->_compile_instant_literal( $_, $params )
+            } @$values;
+        }
         if ( $kind eq 'in' ) {
-            my @guards = map {
-                blessed( $values->[$_] )
+            if (   $self->can('_instant_range_guard') != \&_instant_range_guard
+                || $self->can('_instant_in_guard') != \&_instant_in_guard )
+            {
+                my @guards = map {
+                    blessed( $values->[$_] )
+                      ? undef
+                      : $self->_instant_range_guard( $domain, $arguments->[0],
+                        $values->[$_], $operand, $markers[$_], '=' )
+                } 0 .. $#$values;
+                return '(' . join( ' OR ', map {
+                    my $comparison = "$operand = $markers[$_]";
+                    defined($guards[$_]) ? "($guards[$_] AND ($comparison))" : "($comparison)";
+                } 0 .. $#$values ) . ')' if grep { defined } @guards;
+                my $guard =
+                  ( grep { blessed($_) } @$values )
                   ? undef
-                  : $self->_instant_range_guard( $domain, $arguments->[0],
-                    $values->[$_], $operand, $markers[$_], '=' )
-            } 0 .. $#$values;
-            return '(' . join( ' OR ', map {
-                my $comparison = "$operand = $markers[$_]";
-                defined($guards[$_]) ? "($guards[$_] AND ($comparison))" : "($comparison)";
-            } 0 .. $#$values ) . ')' if grep { defined } @guards;
-            my $guard =
-              ( grep { blessed($_) } @$values )
-              ? undef
-              : $self->_instant_in_guard( $domain, $arguments->[0], $values, $params );
-            my $list = $self->_in_list_sql( $operand, \@markers );
-            return defined($guard) ? "($guard AND $list)" : $list;
+                  : $self->_instant_in_guard( $domain, $arguments->[0], $values, $params );
+                my $list = $self->_in_list_sql( $operand, \@markers );
+                return defined($guard) ? "($guard AND $list)" : $list;
+            }
+            return $self->_in_list_sql( $operand, \@markers );
         }
         return $self->_not_in_list_sql( $operand, \@markers );
     }

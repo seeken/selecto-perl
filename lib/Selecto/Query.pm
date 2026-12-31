@@ -148,15 +148,12 @@ sub _build {
         Selecto::Error->throw( 'invalid_query',
             'query source plans must be an array of objects' )
           unless ref($plans) eq 'ARRAY' && !grep { ref($_) ne 'HASH' } @$plans;
-        require Selecto::Domain::QueryContract;
-        $plans = Selecto::Domain::QueryContract->copy_declaration(
-            { plans => $plans } )->{plans}
-
-          # A plain empty array is already fully admitted by the shape check
-          # above; it has no metadata to walk or copy. Keep the general path
-          # for tied arrays and every nonempty declaration.
-          if $key ne 'subqueries' && ( @$plans || tied(@$plans) );
-        $extra{$key} = [ map { _clone_source_plan($_) } @$plans ];
+        if ( $key ne 'subqueries' && ( @$plans || tied(@$plans) ) ) {
+            require Selecto::Domain::QueryContract;
+            $plans = Selecto::Domain::QueryContract->copy_declaration(
+                { plans => $plans } )->{plans};
+        }
+        $extra{$key} = @$plans ? [ map { _clone_source_plan($_) } @$plans ] : [];
     }
 
     # Only a query that has them carries these two, so that every other query
@@ -1370,8 +1367,65 @@ sub _nests {
     return $self->_quantified_sources ? 1 : 0;
 }
 
+my %_FAST_COPY_KEYS = map { $_ => 1 }
+  qw(selections predicate groups orders limit_value offset_value);
+
 sub _copy {
     my ( $self, %changes ) = @_;
+    my $class = ref($self);
+
+    # Fast path for exact Selecto::Query when only common clause fields change
+    # (select, where, group_by, order_by, limit, offset): $self was already
+    # validated at construction and its internal arrays are never mutated in
+    # place, so skip re-validating and re-copying the 20 unchanged fields.
+    if (   $class eq __PACKAGE__
+        && defined( $self->{applied_query_library} )
+        && ( $self->{grouping_mode} // 'plain' ) eq 'plain'
+        && !grep { !$_FAST_COPY_KEYS{$_} } keys %changes )
+    {
+        my %next = %$self;
+        if ( exists $changes{selections} ) {
+            $next{selections} = [ @{ $changes{selections} // [] } ];
+        }
+        if ( exists $changes{predicate} ) {
+            $next{predicate} = $changes{predicate};
+        }
+        if ( exists $changes{groups} ) {
+            $next{groups} = [ @{ $changes{groups} // [] } ];
+        }
+        if ( exists $changes{orders} ) {
+            my $orders = $changes{orders} // [];
+            for my $order (@$orders) {
+                Selecto::Error->throw( 'invalid_query',
+                    'order entries must contain a field and direction' )
+                  unless ref($order) eq 'ARRAY' && @$order == 2;
+                my $direction = defined( $order->[1] ) ? lc("$order->[1]") : 'asc';
+                Selecto::Error->throw( 'invalid_query',
+                    'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last' )
+                  unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
+            }
+            $next{orders} = [ map { [@$_] } @$orders ];
+        }
+        if ( exists $changes{limit_value} ) {
+            $next{limit_value} = defined( $changes{limit_value} )
+              ? _nonnegative( $changes{limit_value}, 'limit' )
+              : undef;
+        }
+        if ( exists $changes{offset_value} ) {
+            $next{offset_value} = defined( $changes{offset_value} )
+              ? _nonnegative( $changes{offset_value}, 'offset' )
+              : undef;
+        }
+        my $copy = bless \%next, $class;
+        $WITHOUT_QUANTIFIED{$copy} = 1
+          if $WITHOUT_QUANTIFIED{$self}
+          && !exists( $changes{selections} )
+          && !exists( $changes{predicate} )
+          && !exists( $changes{groups} )
+          && !exists( $changes{orders} );
+        return Selecto::QueryBinding->inherit( $self, $copy );
+    }
+
     my %state = (
         selections            => $self->{selections},
         predicate             => $self->{predicate},
@@ -1402,7 +1456,6 @@ sub _copy {
         ),
         %changes,
     );
-    my $class = ref($self);
 
     # A subclass with its own constructor still receives every copy through it.
     my $copy =

@@ -675,7 +675,10 @@ sub evaluate {
         text( $value, $limits, $work );
         my ( $ok, $code );
         if ( $op eq 'text.nonblank' ) {
-            $ok   = $value =~ /[^\p{White_Space}]/;
+            $ok =
+              $value !~ /[^\x00-\x7f]/
+              ? ( $value =~ /[^ \t\r\n\f\x0b]/ )
+              : ( $value =~ /[^\p{White_Space}]/ );
             $code = 'blank';
         }
         elsif ( $op eq 'text.length' ) {

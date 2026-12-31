@@ -340,20 +340,141 @@ sub _delimited ( $columns, $rows, $separator, $limits ) {
     return $output;
 }
 
+# 1-byte formula-guard fast path: >95% of cells begin with normal ASCII
+# characters (letters, digits, punctuation other than =+-@) and can skip
+# the Unicode \p{White_Space} regex entirely.
+sub _needs_formula_guard ($text) {
+    return 0 unless length($text);
+    my $b0 = ord($text);
+    return 1
+      if $b0 == 61
+      || $b0 == 43
+      || $b0 == 45
+      || $b0 == 64
+      || $b0 == 9
+      || $b0 == 10
+      || $b0 == 13;
+    return 0 if $b0 > 0x20 && $b0 < 0x80;
+    return $text =~ $FORMULA_LEAD ? 1 : 0;
+}
+
+# Direct single-pass CSV-quoted JSON cell encoder for pure-Perl paths:
+# serializes canonical sorted-key JSON directly with inline `""` doubling,
+# avoiding a separate JSON-encode + `s/"/""/g` double pass.
+sub _json_str_csv ($str) {
+    if ( $str !~ /[\x00-\x1f"\\]/ ) {
+        return '""' . $str . '""';
+    }
+    my $out = $str;
+    $out =~ s/\\/\\\\/g;
+    $out =~ s/"/\\""/g;
+    $out =~ s/\x08/\\b/g;
+    $out =~ s/\x0c/\\f/g;
+    $out =~ s/\n/\\n/g;
+    $out =~ s/\r/\\r/g;
+    $out =~ s/\t/\\t/g;
+    $out =~ s/([\x00-\x1f])/sprintf('\\u%04x', ord($1))/ge;
+    return '""' . $out . '""';
+}
+
+sub _json_node_csv ($val) {
+    return 'null' unless defined $val;
+    my $r = ref($val);
+    if ( !$r ) {
+        my $enc = $CELL_JSON->encode($val);
+        return $enc if substr( $enc, 0, 1 ) ne '"';
+        return _json_str_csv("$val");
+    }
+    if ( blessed($val) ) {
+        return $val ? 'true' : 'false' if JSON::PP::is_bool($val);
+        return undef;
+    }
+    if ( $r eq 'ARRAY' ) {
+        return '[]' unless @$val;
+        my @parts;
+        for my $el (@$val) {
+            my $p = _json_node_csv($el);
+            return undef unless defined $p;
+            push @parts, $p;
+        }
+        return '[' . join( ',', @parts ) . ']';
+    }
+    if ( $r eq 'HASH' ) {
+        my @keys = sort keys %$val;
+        return '{}' unless @keys;
+        my @parts;
+        for my $k (@keys) {
+            my $p = _json_node_csv( $val->{$k} );
+            return undef unless defined $p;
+            push @parts, _json_str_csv($k) . ':' . $p;
+        }
+        return '{' . join( ',', @parts ) . '}';
+    }
+    return undef;
+}
+
 # The per-cell hot path: plain scalars skip _flat_value. Every '"' quotes its
 # cell, so quotes are doubled only in quoted cells. The streaming writer
 # encodes its pure-Perl lines here too, so both bodies share every byte rule.
 sub _delimited_line ( $cells, $separator, $quote ) {
+    my $is_csv = $separator eq ',';
     return encode(
         'UTF-8',
         join(
             $separator,
             map {
-                my $text = !defined($_) ? '' : ref($_) ? _flat_value($_) : "$_";
-                $text = "'$text" if $text =~ $FORMULA_LEAD;
-                $text =~ $quote
-                  ? '"' . ( $text =~ s/"/""/gr ) . '"'
-                  : $text;
+                if ( !defined($_) ) {
+                    '';
+                }
+                elsif ( my $r = ref($_) ) {
+                    if ( blessed($_) && JSON::PP::is_bool($_) ) {
+                        $_ ? 'true' : 'false';
+                    }
+                    elsif ( $r eq 'HASH' ) {
+                        if ( !%$_ ) {
+                            '{}';
+                        }
+                        else {
+                            my $direct = _json_node_csv($_);
+                            if ( defined $direct ) {
+                                '"' . $direct . '"';
+                            }
+                            else {
+                                my $text = $CELL_JSON->encode($_);
+                                $text =~ s/"/""/g;
+                                '"' . $text . '"';
+                            }
+                        }
+                    }
+                    elsif ( $r eq 'ARRAY' && !@$_ ) {
+                        '[]';
+                    }
+                    elsif ( $r eq 'ARRAY' && $is_csv && @$_ > 1 ) {
+                        my $direct = _json_node_csv($_);
+                        if ( defined $direct ) {
+                            '"' . $direct . '"';
+                        }
+                        else {
+                            my $text = $CELL_JSON->encode($_);
+                            $text =~ s/"/""/g;
+                            '"' . $text . '"';
+                        }
+                    }
+                    else {
+                        my $text = _flat_value($_);
+                        $text = "'$text" if _needs_formula_guard($text);
+                        $text =~ $quote
+                          ? '"' . ( $text =~ s/"/""/gr ) . '"'
+                          : $text;
+                    }
+                }
+                else {
+                    my $text = "$_";
+                    $text = "'$text" if _needs_formula_guard($text);
+                    $text =~ $quote
+                      ? '"' . ( $text =~ s/"/""/gr ) . '"'
+                      : $text;
+                }
             } @$cells
           )
           . "\r\n"
@@ -398,8 +519,10 @@ sub delimited_writer ( $class, $format, $columns, %options ) {
 }
 
 # Streams a {columns, rows} result to a sink: the header line and the first
-# row in one write, then whole rows in chunks of about chunk_bytes. The bytes
-# are encode_result's bytes for the same result.
+# row in one write, then whole rows in chunks of about chunk_bytes. `rows` may
+# be an array reference or a streaming batch-producer CODE reference returning
+# an array reference of rows per call (or undef / empty array at EOF). The
+# bytes are encode_result's bytes for the same result.
 sub stream_delimited ( $class, $format, $result, %options ) {
     my $sink = _sink( delete $options{sink} );
     my $chunk_bytes = delete( $options{chunk_bytes} ) // 65_536;
@@ -413,14 +536,47 @@ sub stream_delimited ( $class, $format, $result, %options ) {
       )
       unless ref($result) eq 'HASH'
       && ref( $result->{columns} ) eq 'ARRAY'
-      && ref( $result->{rows} ) eq 'ARRAY';
+      && ( ref( $result->{rows} ) eq 'ARRAY'
+        || ref( $result->{rows} ) eq 'CODE' );
     my $writer = Selecto::API::ResultFormatter::DelimitedWriter->new(
         format    => $format,
         columns   => $result->{columns},
         limits    => $options{limits},
         _envelope => $result,
     );
-    my $rows = $result->{rows};
+    my $rows   = $result->{rows};
+    my $target = 0 + $chunk_bytes;
+    if ( ref($rows) eq 'CODE' ) {
+        my $first   = $writer->header;
+        my $written = 0;
+        my $sent_first = 0;
+        while (1) {
+            my $batch = $rows->();
+            last unless defined $batch;
+            Selecto::Error->throw( 'invalid_api_result',
+                'tabular API response requires columns and rows' )
+              unless ref($batch) eq 'ARRAY';
+            last unless @$batch;
+            my $next = 0;
+            if ( !$sent_first ) {
+                ( my $bytes, $next ) = $writer->_chunk( $batch, 0, 1 );
+                $first .= $bytes;
+                $sink->($first);
+                $written += length $first;
+                $sent_first = 1;
+            }
+            while ( $next < @$batch ) {
+                ( my $bytes, $next ) = $writer->_chunk( $batch, $next, $target );
+                $sink->($bytes);
+                $written += length $bytes;
+            }
+        }
+        if ( !$sent_first ) {
+            $sink->($first);
+            $written += length $first;
+        }
+        return $written;
+    }
     my $first = $writer->header;
     my $next  = 0;
     if (@$rows) {
@@ -430,7 +586,7 @@ sub stream_delimited ( $class, $format, $result, %options ) {
     $sink->($first);
     my $written = length $first;
     while ( $next < @$rows ) {
-        ( my $bytes, $next ) = $writer->_chunk( $rows, $next, 0 + $chunk_bytes );
+        ( my $bytes, $next ) = $writer->_chunk( $rows, $next, $target );
         $sink->($bytes);
         $written += length $bytes;
     }
@@ -787,7 +943,8 @@ sub _chunk ( $self, $rows, $start, $target ) {
                 $pend_tbytes += do { use bytes; length($text) };
                 last FAST_ROW if $pend_tbytes > $max_tbytes;
 
-                $text = "'$text" if $text =~ $FORMULA_LEAD;
+                $text = "'$text"
+                  if Selecto::API::ResultFormatter::_needs_formula_guard($text);
                 if ( $text =~ $quote ) {
                     $text =~ s/"/""/g;
                     $text = "\"$text\"";

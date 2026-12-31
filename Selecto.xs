@@ -552,6 +552,7 @@ typedef struct {
     size_t len;
     size_t cap;
     size_t max_bytes;
+    int borrowed;
 } out_buf_t;
 
 static const char DIGIT_PAIRS[200] = {
@@ -583,8 +584,15 @@ static int ob_ensure(out_buf_t *ob, size_t add) {
         new_cap *= 2;
     }
     if (new_cap < need) new_cap = need;
-    next = (char *)realloc(ob->buf, new_cap);
-    if (!next) return 0;
+    if (ob->borrowed) {
+        next = (char *)malloc(new_cap);
+        if (!next) return 0;
+        if (ob->len > 0) memcpy(next, ob->buf, ob->len);
+        ob->borrowed = 0;
+    } else {
+        next = (char *)realloc(ob->buf, new_cap);
+        if (!next) return 0;
+    }
     ob->buf = next;
     ob->cap = new_cap;
     return 1;
@@ -705,6 +713,31 @@ static int emit_int_cell(out_buf_t *ob, int is_uv, IV iv, UV uv, size_t *tree_by
     return ob_putmem(ob, p, digits_len);
 }
 
+/* Branchless character classification LUT for delimited cell scanning:
+ * bit 0 (1): CSV special (',' '\t' '\r' '\n' '"' or >= 0x80)
+ * bit 1 (2): TSV special ('\t' '\r' '\n' '"' or >= 0x80)
+ * bit 2 (4): '"'
+ * bit 3 (8): >= 0x80 (non-ASCII)
+ */
+static const uint8_t DELIM_LUT[256] = {
+    0,0,0,0,0,0,0,0, 0,3,3,0,0,3,0,0, /* 0x00..0x0F: \t=9, \n=10, \r=13 */
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x10..0x1F */
+    0,0,7,0,0,0,0,0, 0,0,0,0,1,0,0,0, /* 0x20..0x2F: "=0x22(7), ,=0x2C(1) */
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x30..0x3F */
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x40..0x4F */
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x50..0x5F */
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x60..0x6F */
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x70..0x7F */
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11
+};
+
 static int emit_pv_cell(
     out_buf_t *ob,
     const unsigned char *s,
@@ -716,100 +749,146 @@ static int emit_pv_cell(
     int has_quote = 0;
     int has_non_ascii = 0;
     int formula;
+    size_t first_quote = 0;
     size_t i = 0;
 
+    if (len == 0) return 1;
+
+    /* 1-byte formula-guard fast path: skip Unicode White_Space scan for >95% of cells */
+    {
+        unsigned char c0 = s[0];
+        if (c0 == '=' || c0 == '+' || c0 == '-' || c0 == '@' || c0 == '\t' || c0 == '\r' || c0 == '\n') {
+            formula = 1;
+        } else if (c0 == ' ' || c0 == 0x0B || c0 == 0x0C ||
+                   (is_utf8 ? (c0 == 0xC2 || c0 == 0xE1 || c0 == 0xE2 || c0 == 0xE3)
+                            : (c0 == 0x85 || c0 == 0xA0))) {
+            formula = is_utf8 ? is_formula_lead_utf8(s, len) : is_formula_lead_latin1(s, len);
+        } else {
+            formula = 0;
+        }
+    }
+
+    if (len < 16 && (sep == ',' || sep == '\t')) {
+        uint8_t mask = (sep == ',') ? 1 : 2;
+        uint8_t acc = 0;
+        for (i = 0; i < len; i++) {
+            acc |= DELIM_LUT[s[i]];
+        }
+        needs_quote = (acc & mask) != 0;
+        has_quote = (acc & 4) != 0;
+        has_non_ascii = (acc & 8) != 0;
+    } else {
 #if defined(__aarch64__)
-    if (len >= 16) {
-        uint8x16_t v_sep  = vdupq_n_u8(sep);
-        uint8x16_t v_tab  = vdupq_n_u8('\t');
-        uint8x16_t v_cr   = vdupq_n_u8('\r');
-        uint8x16_t v_lf   = vdupq_n_u8('\n');
-        uint8x16_t v_quot = vdupq_n_u8('"');
-        uint8x16_t v_hi   = vdupq_n_u8(0x80);
-        for (; i + 16 <= len; i += 16) {
-            uint8x16_t chunk = vld1q_u8(s + i);
-            uint8x16_t m_special = vorrq_u8(
-                vorrq_u8(vceqq_u8(chunk, v_sep), vceqq_u8(chunk, v_tab)),
-                vorrq_u8(vceqq_u8(chunk, v_cr), vceqq_u8(chunk, v_lf))
-            );
-            uint8x16_t m_quote = vceqq_u8(chunk, v_quot);
-            uint8x16_t m_hi = vcgeq_u8(chunk, v_hi);
-            uint8x16_t m_any = vorrq_u8(vorrq_u8(m_special, m_quote), m_hi);
-            if (vmaxvq_u8(m_any)) {
-                needs_quote = 1;
-                if (vmaxvq_u8(m_quote)) has_quote = 1;
-                if (vmaxvq_u8(m_hi)) has_non_ascii = 1;
-                if (has_quote && has_non_ascii) break;
+        if (len >= 16) {
+            uint8x16_t v_sep  = vdupq_n_u8(sep);
+            uint8x16_t v_tab  = vdupq_n_u8('\t');
+            uint8x16_t v_cr   = vdupq_n_u8('\r');
+            uint8x16_t v_lf   = vdupq_n_u8('\n');
+            uint8x16_t v_quot = vdupq_n_u8('"');
+            uint8x16_t v_hi   = vdupq_n_u8(0x80);
+            for (; i + 16 <= len; i += 16) {
+                uint8x16_t chunk = vld1q_u8(s + i);
+                uint8x16_t m_special = vorrq_u8(
+                    vorrq_u8(vceqq_u8(chunk, v_sep), vceqq_u8(chunk, v_tab)),
+                    vorrq_u8(vceqq_u8(chunk, v_cr), vceqq_u8(chunk, v_lf))
+                );
+                uint8x16_t m_quote = vceqq_u8(chunk, v_quot);
+                uint8x16_t m_hi = vcgeq_u8(chunk, v_hi);
+                uint8x16_t m_any = vorrq_u8(vorrq_u8(m_special, m_quote), m_hi);
+                if (vmaxvq_u8(m_any)) {
+                    needs_quote = 1;
+                    if (!has_quote && vmaxvq_u8(m_quote)) {
+                        has_quote = 1;
+                        first_quote = i;
+                    }
+                    if (vmaxvq_u8(m_hi)) has_non_ascii = 1;
+                    if (has_quote && has_non_ascii) break;
+                }
             }
         }
-    }
 #elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    if (len >= 16) {
-        __m128i x_sep  = _mm_set1_epi8((char)sep);
-        __m128i x_tab  = _mm_set1_epi8('\t');
-        __m128i x_cr   = _mm_set1_epi8('\r');
-        __m128i x_lf   = _mm_set1_epi8('\n');
-        __m128i x_quot = _mm_set1_epi8('"');
-        __m128i x_zero = _mm_setzero_si128();
-        for (; i + 16 <= len; i += 16) {
-            __m128i chunk = _mm_loadu_si128((const __m128i *)(s + i));
-            __m128i m_special = _mm_or_si128(
-                _mm_or_si128(_mm_cmpeq_epi8(chunk, x_sep), _mm_cmpeq_epi8(chunk, x_tab)),
-                _mm_or_si128(_mm_cmpeq_epi8(chunk, x_cr), _mm_cmpeq_epi8(chunk, x_lf))
-            );
-            __m128i m_quote = _mm_cmpeq_epi8(chunk, x_quot);
-            /* bytes >= 0x80: signed, byte < 0 means high bit set */
-            __m128i m_hi_cmp = _mm_cmpgt_epi8(x_zero, chunk);
-            __m128i m_any = _mm_or_si128(_mm_or_si128(m_special, m_quote), m_hi_cmp);
-            if (_mm_movemask_epi8(m_any)) {
-                needs_quote = 1;
-                if (_mm_movemask_epi8(m_quote)) has_quote = 1;
-                if (_mm_movemask_epi8(m_hi_cmp)) has_non_ascii = 1;
-                if (has_quote && has_non_ascii) break;
+        if (len >= 16) {
+            __m128i x_sep  = _mm_set1_epi8((char)sep);
+            __m128i x_tab  = _mm_set1_epi8('\t');
+            __m128i x_cr   = _mm_set1_epi8('\r');
+            __m128i x_lf   = _mm_set1_epi8('\n');
+            __m128i x_quot = _mm_set1_epi8('"');
+            __m128i x_zero = _mm_setzero_si128();
+            for (; i + 16 <= len; i += 16) {
+                __m128i chunk = _mm_loadu_si128((const __m128i *)(s + i));
+                __m128i m_special = _mm_or_si128(
+                    _mm_or_si128(_mm_cmpeq_epi8(chunk, x_sep), _mm_cmpeq_epi8(chunk, x_tab)),
+                    _mm_or_si128(_mm_cmpeq_epi8(chunk, x_cr), _mm_cmpeq_epi8(chunk, x_lf))
+                );
+                __m128i m_quote = _mm_cmpeq_epi8(chunk, x_quot);
+                __m128i m_hi_cmp = _mm_cmpgt_epi8(x_zero, chunk);
+                __m128i m_any = _mm_or_si128(_mm_or_si128(m_special, m_quote), m_hi_cmp);
+                if (_mm_movemask_epi8(m_any)) {
+                    needs_quote = 1;
+                    if (!has_quote && _mm_movemask_epi8(m_quote)) {
+                        has_quote = 1;
+                        first_quote = i;
+                    }
+                    if (_mm_movemask_epi8(m_hi_cmp)) has_non_ascii = 1;
+                    if (has_quote && has_non_ascii) break;
+                }
             }
         }
-    }
 #else
-    if (len >= 8) {
-        for (; i + 8 <= len; i += 8) {
-            uint64_t w;
-            memcpy(&w, s + i, 8);
-            if (w & UINT64_C(0x8080808080808080)) {
+        if (len >= 8) {
+            for (; i + 8 <= len; i += 8) {
+                uint64_t w;
+                memcpy(&w, s + i, 8);
+                if (w & UINT64_C(0x8080808080808080)) {
+                    needs_quote = 1;
+                    has_non_ascii = 1;
+                }
+            }
+        }
+#endif
+        for (; i < len; i++) {
+            unsigned char b = s[i];
+            if (b == sep || b == '\t' || b == '\r' || b == '\n') {
+                needs_quote = 1;
+            } else if (b == '"') {
+                needs_quote = 1;
+                if (!has_quote) {
+                    has_quote = 1;
+                    first_quote = i;
+                }
+            } else if (b >= 0x80) {
                 needs_quote = 1;
                 has_non_ascii = 1;
             }
         }
     }
-#endif
-
-    for (; i < len; i++) {
-        unsigned char b = s[i];
-        if (b == sep || b == '\t' || b == '\r' || b == '\n') {
-            needs_quote = 1;
-        } else if (b == '"') {
-            needs_quote = 1;
-            has_quote = 1;
-        } else if (b >= 0x80) {
-            needs_quote = 1;
-            has_non_ascii = 1;
-        }
-    }
-
-    formula = is_utf8 ? is_formula_lead_utf8(s, len) : is_formula_lead_latin1(s, len);
 
     if (!needs_quote) {
-        if (formula && !ob_putc(ob, '\'')) return 0;
-        return ob_putmem(ob, (const char *)s, len);
+        size_t need = len + (size_t)formula;
+        if (!ob_ensure(ob, need)) return 0;
+        if (formula) ob->buf[ob->len++] = '\'';
+        memcpy(ob->buf + ob->len, s, len);
+        ob->len += len;
+        return 1;
+    }
+
+    if (!has_quote && (is_utf8 || !has_non_ascii)) {
+        size_t need = len + 2 + (size_t)formula;
+        if (!ob_ensure(ob, need)) return 0;
+        ob->buf[ob->len++] = '"';
+        if (formula) ob->buf[ob->len++] = '\'';
+        memcpy(ob->buf + ob->len, s, len);
+        ob->len += len;
+        ob->buf[ob->len++] = '"';
+        return 1;
     }
 
     if (!ob_putc(ob, '"')) return 0;
     if (formula && !ob_putc(ob, '\'')) return 0;
 
-    if (!has_quote && (is_utf8 || !has_non_ascii)) {
-        if (!ob_putmem(ob, (const char *)s, len)) return 0;
-    } else if (is_utf8 || !has_non_ascii) {
+    if (is_utf8 || !has_non_ascii) {
         size_t chunk_start = 0;
-        for (i = 0; i < len; i++) {
+        for (i = first_quote; i < len; i++) {
             if (s[i] == '"') {
                 if (i > chunk_start && !ob_putmem(ob, (const char *)(s + chunk_start), i - chunk_start))
                     return 0;
@@ -904,17 +983,19 @@ static int ob_put_json_string(out_buf_t *ob, const unsigned char *s, size_t len,
     size_t i;
     static const char HEX[] = "0123456789abcdef";
 
-    if (is_utf8 && len > 0) {
+    {
         int safe = 1;
         for (i = 0; i < len; i++) {
             unsigned char b = s[i];
-            if (b < 0x20 || b == '"' || b == '\\') { safe = 0; break; }
+            if (b < 0x20 || b == '"' || b == '\\' || (!is_utf8 && b >= 0x80)) { safe = 0; break; }
         }
         if (safe) {
             if (!ob_ensure(ob, len + 2)) return 0;
             ob->buf[ob->len++] = '"';
-            memcpy(ob->buf + ob->len, s, len);
-            ob->len += len;
+            if (len > 0) {
+                memcpy(ob->buf + ob->len, s, len);
+                ob->len += len;
+            }
             ob->buf[ob->len++] = '"';
             return 1;
         }
@@ -950,6 +1031,80 @@ static int ob_put_json_string(out_buf_t *ob, const unsigned char *s, size_t len,
     return ob_putc(ob, '"');
 }
 
+/* Direct single-pass CSV-quoted JSON string writer: doubles every '"' inline
+ * so nested JSON cells stream straight into the chunk buffer with no scratch
+ * buffer and no second scan/escape pass. */
+static int ob_put_json_string_csv(out_buf_t *ob, const unsigned char *s, size_t len, int is_utf8) {
+    size_t i;
+    static const char HEX[] = "0123456789abcdef";
+
+    {
+        int safe = 1;
+        for (i = 0; i < len; i++) {
+            unsigned char b = s[i];
+            if (b < 0x20 || b == '"' || b == '\\' || (!is_utf8 && b >= 0x80)) { safe = 0; break; }
+        }
+        if (safe) {
+            if (!ob_ensure(ob, len + 4)) return 0;
+            ob->buf[ob->len++] = '"';
+            ob->buf[ob->len++] = '"';
+            if (len > 0) {
+                memcpy(ob->buf + ob->len, s, len);
+                ob->len += len;
+            }
+            ob->buf[ob->len++] = '"';
+            ob->buf[ob->len++] = '"';
+            return 1;
+        }
+    }
+
+    if (!ob_putmem(ob, "\"\"", 2)) return 0;
+    for (i = 0; i < len; i++) {
+        unsigned char b = s[i];
+        if (b == '"') {
+            if (!ob_putmem(ob, "\\\"\"", 3)) return 0;
+        } else if (b == '\\') {
+            if (!ob_putmem(ob, "\\\\", 2)) return 0;
+        } else if (b == '\b') {
+            if (!ob_putmem(ob, "\\b", 2)) return 0;
+        } else if (b == '\f') {
+            if (!ob_putmem(ob, "\\f", 2)) return 0;
+        } else if (b == '\n') {
+            if (!ob_putmem(ob, "\\n", 2)) return 0;
+        } else if (b == '\r') {
+            if (!ob_putmem(ob, "\\r", 2)) return 0;
+        } else if (b == '\t') {
+            if (!ob_putmem(ob, "\\t", 2)) return 0;
+        } else if (b < 0x20) {
+            char esc[6] = { '\\', 'u', '0', '0', HEX[b >> 4], HEX[b & 0x0F] };
+            if (!ob_putmem(ob, esc, 6)) return 0;
+        } else if (!is_utf8 && b >= 0x80) {
+            char u8[2] = { (char)(0xC0 | (b >> 6)), (char)(0x80 | (b & 0x3F)) };
+            if (!ob_putmem(ob, u8, 2)) return 0;
+        } else {
+            if (!ob_putc(ob, (char)b)) return 0;
+        }
+    }
+    return ob_putmem(ob, "\"\"", 2);
+}
+
+static inline void sort_hv_entries(hv_sort_entry_t *entries, size_t n) {
+    if (n <= 8) {
+        size_t i, j;
+        for (i = 1; i < n; i++) {
+            hv_sort_entry_t key = entries[i];
+            j = i;
+            while (j > 0 && cmp_hv_entry(&entries[j - 1], &key) > 0) {
+                entries[j] = entries[j - 1];
+                j--;
+            }
+            entries[j] = key;
+        }
+    } else {
+        qsort(entries, n, sizeof(hv_sort_entry_t), cmp_hv_entry);
+    }
+}
+
 typedef struct {
     size_t nodes;
     size_t max_nodes;
@@ -960,7 +1115,7 @@ typedef struct {
     size_t active_len;
 } json_walk_t;
 
-static int serialize_json_node(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_buf_t *jb) {
+static int serialize_json_node_ex(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_buf_t *jb, int csv_quote) {
     int bval = 0;
 
     if (depth > w->max_depth) return 0;
@@ -1016,7 +1171,9 @@ static int serialize_json_node(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_b
             const char *p = SvPV_const(sv, len);
             if ((size_t)len > w->max_bytes || w->tree_bytes > w->max_bytes - (size_t)len) return 0;
             w->tree_bytes += (size_t)len;
-            return ob_put_json_string(jb, (const unsigned char *)p, (size_t)len, SvUTF8(sv) ? 1 : 0);
+            return csv_quote
+                ? ob_put_json_string_csv(jb, (const unsigned char *)p, (size_t)len, SvUTF8(sv) ? 1 : 0)
+                : ob_put_json_string(jb, (const unsigned char *)p, (size_t)len, SvUTF8(sv) ? 1 : 0);
         }
     }
 
@@ -1040,7 +1197,7 @@ static int serialize_json_node(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_b
             if (!ob_putc(jb, '[')) { w->active_len--; return 0; }
             for (i = 0; i < len; i++) {
                 if (i > 0 && !ob_putc(jb, ',')) { w->active_len--; return 0; }
-                if (!serialize_json_node(aTHX_ arr ? arr[i] : NULL, depth + 1, w, jb)) { w->active_len--; return 0; }
+                if (!serialize_json_node_ex(aTHX_ arr ? arr[i] : NULL, depth + 1, w, jb, csv_quote)) { w->active_len--; return 0; }
             }
             w->active_len--;
             return ob_putc(jb, ']');
@@ -1114,14 +1271,18 @@ static int serialize_json_node(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_b
             }
 
             if (ok && idx > 1) {
-                qsort(entries, idx, sizeof(hv_sort_entry_t), cmp_hv_entry);
+                sort_hv_entries(entries, idx);
             }
             if (ok && !ob_putc(jb, '{')) ok = 0;
             for (i = 0; ok && i < idx; i++) {
                 if (i > 0 && !ob_putc(jb, ',')) { ok = 0; break; }
-                if (!ob_put_json_string(jb, entries[i].utf8_key, entries[i].utf8_len, 1)) { ok = 0; break; }
+                if (csv_quote) {
+                    if (!ob_put_json_string_csv(jb, entries[i].utf8_key, entries[i].utf8_len, 1)) { ok = 0; break; }
+                } else {
+                    if (!ob_put_json_string(jb, entries[i].utf8_key, entries[i].utf8_len, 1)) { ok = 0; break; }
+                }
                 if (!ob_putc(jb, ':')) { ok = 0; break; }
-                if (!serialize_json_node(aTHX_ entries[i].val, depth + 1, w, jb)) { ok = 0; break; }
+                if (!serialize_json_node_ex(aTHX_ entries[i].val, depth + 1, w, jb, csv_quote)) { ok = 0; break; }
             }
             if (ok && !ob_putc(jb, '}')) ok = 0;
 
@@ -1135,6 +1296,10 @@ static int serialize_json_node(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_b
         w->active_len--;
         return 0;
     }
+}
+
+static inline int serialize_json_node(pTHX_ SV *sv, size_t depth, json_walk_t *w, out_buf_t *jb) {
+    return serialize_json_node_ex(aTHX_ sv, depth, w, jb, 0);
 }
 
 /* One data row (an unblessed array of exactly ncols cells) as a CRLF-terminated
@@ -1199,6 +1364,56 @@ static int emit_row_av(
                 if (!ob_putmem(ob, "false", 5)) return 0;
             }
             continue;
+        }
+        /* Direct single-pass CSV-JSON streaming into ob (no jb copy or second pass) */
+        {
+            SV *rv = SvRV(sv);
+            if (rv && !SvOBJECT(rv) && !SvMAGICAL(rv)) {
+                svtype rvt = SvTYPE(rv);
+                if (rvt == SVt_PVHV) {
+                    I32 nk = HvUSEDKEYS((HV *)rv);
+                    if (nk == 0) {
+                        if (3 > walk->max_depth) return 0;
+                        if (!ob_putmem(ob, "{}", 2)) return 0;
+                        continue;
+                    }
+                    if (nk > 0) {
+                        /* Non-empty JSON object always contains '"' and starts with '{' (never formula) */
+                        if (!ob_putc(ob, '"')) return 0;
+                        if (!serialize_json_node_ex(aTHX_ sv, 3, walk, ob, 1)) return 0;
+                        if (!ob_putc(ob, '"')) return 0;
+                        continue;
+                    }
+                } else if (rvt == SVt_PVAV) {
+                    SSize_t alen = av_len((AV *)rv) + 1;
+                    if (alen == 0) {
+                        if (3 > walk->max_depth) return 0;
+                        if (!ob_putmem(ob, "[]", 2)) return 0;
+                        continue;
+                    }
+                    if (alen > 0) {
+                        int always_quoted = (sep == ',' && alen > 1);
+                        if (!always_quoted && alen == 1) {
+                            SV **arr = AvARRAY((AV *)rv);
+                            SV *el = arr ? arr[0] : NULL;
+                            if (el && !SvMAGICAL(el)) {
+                                if (!SvROK(el) && SvPOK(el)) {
+                                    always_quoted = 1;
+                                } else if (SvROK(el) && !SvOBJECT(SvRV(el)) && !SvMAGICAL(SvRV(el)) &&
+                                           SvTYPE(SvRV(el)) == SVt_PVHV && HvUSEDKEYS((HV *)SvRV(el)) > 0) {
+                                    always_quoted = 1;
+                                }
+                            }
+                        }
+                        if (always_quoted) {
+                            if (!ob_putc(ob, '"')) return 0;
+                            if (!serialize_json_node_ex(aTHX_ sv, 3, walk, ob, 1)) return 0;
+                            if (!ob_putc(ob, '"')) return 0;
+                            continue;
+                        }
+                    }
+                }
+            }
         }
         jb->len = 0;
         if (!serialize_json_node(aTHX_ sv, 3, walk, jb)) return 0;
@@ -1281,11 +1496,13 @@ static SV *encode_delimited_fast_xs(
     ob.len = 0;
     ob.cap = 0;
     ob.max_bytes = (size_t)max_bytes;
+    ob.borrowed = 0;
 
     jb.buf = NULL;
     jb.len = 0;
     jb.cap = 0;
     jb.max_bytes = (size_t)max_bytes;
+    jb.borrowed = 0;
 
     /* Pre-size output buffer generously to avoid repeated reallocs, capped at 1 MiB */
     {
@@ -1391,42 +1608,62 @@ static SV *encode_delimited_rows_xs(
     ob.len = 0;
     ob.cap = 0;
     ob.max_bytes = (size_t)max_out;
+    ob.borrowed = 0;
     jb.buf = NULL;
     jb.len = 0;
     jb.cap = 0;
     jb.max_bytes = (size_t)max_out;
+    jb.borrowed = 0;
 
+    /* Direct SV-backed output buffer: avoids malloc + memcpy + free per chunk */
     {
         size_t est = ((size_t)target_bytes > 1048576 - 4096) ? 1048576 : ((size_t)target_bytes + 4096);
+        SV *out_sv;
         if (est < 256) est = 256;
         if (est > (size_t)max_out) est = (size_t)max_out;
-        if (est > 0) {
-            ob.buf = (char *)malloc(est);
-            if (!ob.buf) return &PL_sv_undef;
-            ob.cap = est;
+        out_sv = newSV(est > 0 ? est : 1);
+        SvPOK_only(out_sv);
+        ob.buf = SvPVX(out_sv);
+        ob.len = 0;
+        ob.cap = SvLEN(out_sv) > 0 ? (size_t)(SvLEN(out_sv) - 1) : 0;
+        ob.max_bytes = (size_t)max_out;
+        ob.borrowed = 1;
+
+        rows_arr = AvARRAY(rows_av);
+        for (r = (size_t)start; r < nrows; r++) {
+            if (r > (size_t)start && ob.len >= (size_t)target_bytes) break;
+            if (ncols >= walk.max_nodes || ncols + 1 > walk.max_nodes - walk.nodes) {
+                if (!ob.borrowed) free(ob.buf);
+                SvREFCNT_dec(out_sv);
+                goto fallback_no_ob;
+            }
+            walk.nodes += ncols + 1;
+            if (!emit_row_av(aTHX_ &ob, &jb, &walk, rows_arr[r], rows_av, ncols, sep, 1)) {
+                if (!ob.borrowed) free(ob.buf);
+                SvREFCNT_dec(out_sv);
+                goto fallback_no_ob;
+            }
         }
+
+        if (ob.borrowed) {
+            SvCUR_set(out_sv, ob.len);
+            ob.buf[ob.len] = '\0';
+        } else {
+            sv_setpvn(out_sv, ob.buf, ob.len);
+            free(ob.buf);
+        }
+
+        res = newAV();
+        av_extend(res, 3);
+        av_push(res, out_sv);
+        av_push(res, newSVuv((UV)r));
+        av_push(res, newSVuv((UV)walk.nodes));
+        av_push(res, newSVuv((UV)walk.tree_bytes));
+        free(jb.buf);
+        return newRV_noinc((SV *)res);
     }
 
-    rows_arr = AvARRAY(rows_av);
-    for (r = (size_t)start; r < nrows; r++) {
-        if (r > (size_t)start && ob.len >= (size_t)target_bytes) break;
-        if (ncols >= walk.max_nodes || ncols + 1 > walk.max_nodes - walk.nodes) goto fallback;
-        walk.nodes += ncols + 1;
-        if (!emit_row_av(aTHX_ &ob, &jb, &walk, rows_arr[r], rows_av, ncols, sep, 1)) goto fallback;
-    }
-
-    res = newAV();
-    av_extend(res, 3);
-    av_push(res, newSVpvn(ob.buf ? ob.buf : "", ob.len));
-    av_push(res, newSVuv((UV)r));
-    av_push(res, newSVuv((UV)walk.nodes));
-    av_push(res, newSVuv((UV)walk.tree_bytes));
-    free(ob.buf);
-    free(jb.buf);
-    return newRV_noinc((SV *)res);
-
-fallback:
-    free(ob.buf);
+fallback_no_ob:
     free(jb.buf);
     return &PL_sv_undef;
 }
@@ -2479,7 +2716,10 @@ CODE:
         st.max_nodes = max_nodes;
         st.max_depth = max_depth;
         st.max_bytes = max_bytes;
+        st.max_digits = 0;
         st.bool_stash = NULL;
+        st.track_top = 0;
+        st.n_top = 0;
         if (st.nodes > st.max_nodes) {
             RETVAL = &PL_sv_undef;
         } else {
@@ -2525,5 +2765,61 @@ CODE:
         aTHX_ self, stage, operation, action, auth_stage, subject,
         (int)test_only, max_nodes, max_depth, max_bytes, max_digits, max_work
     );
+OUTPUT:
+    RETVAL
+
+SV *
+eval_data_rules_kv(self, ...)
+    SV *self
+CODE:
+    {
+        SV *stage = NULL, *operation = NULL, *action = NULL, *auth_stage = NULL, *subject = NULL;
+        SV **lim_svp;
+        HV *lim_hv;
+        SV **mn, **md, **mb, **mdig, **mw;
+        I32 i;
+        RETVAL = &PL_sv_undef;
+        if (((items - 1) & 1) == 0 && self && !SvMAGICAL(self) && SvROK(self) &&
+            !has_unsafe_container_magic(aTHX_ SvRV(self)) && SvTYPE(SvRV(self)) == SVt_PVHV) {
+            int ok = 1;
+            for (i = 1; i < items; i += 2) {
+                SV *ksv = ST(i);
+                SV *vsv = ST(i + 1);
+                STRLEN kl;
+                const char *ks;
+                if (!ksv || !SvPOK(ksv) || SvMAGICAL(ksv)) { ok = 0; break; }
+                ks = SvPVX_const(ksv);
+                kl = SvCUR(ksv);
+                if (kl == 5 && memcmp(ks, "stage", 5) == 0) stage = vsv;
+                else if (kl == 7 && memcmp(ks, "subject", 7) == 0) subject = vsv;
+                else if (kl == 9 && memcmp(ks, "operation", 9) == 0) operation = vsv;
+                else if (kl == 6 && memcmp(ks, "action", 6) == 0) action = vsv;
+                else if (kl == 19 && memcmp(ks, "authoritative_stage", 19) == 0) auth_stage = vsv;
+                else if (kl == 6 && memcmp(ks, "limits", 6) == 0) { if (vsv && SvOK(vsv)) { ok = 0; break; } }
+                else if (kl == 14 && memcmp(ks, "written_fields", 14) == 0) { if (vsv && SvOK(vsv)) { ok = 0; break; } }
+                else { ok = 0; break; }
+            }
+            if (ok && (lim_svp = hv_fetchs((HV *)SvRV(self), "limits", 0)) != NULL &&
+                *lim_svp && SvROK(*lim_svp) && SvOBJECT(SvRV(*lim_svp)) &&
+                SvTYPE(SvRV(*lim_svp)) == SVt_PVHV) {
+                HV *stash = SvSTASH(SvRV(*lim_svp));
+                const char *sname = stash ? HvNAME(stash) : NULL;
+                if (sname && strcmp(sname, "Selecto::Limits") == 0) {
+                    lim_hv = (HV *)SvRV(*lim_svp);
+                    mn   = hv_fetchs(lim_hv, "max_expression_nodes", 0);
+                    md   = hv_fetchs(lim_hv, "max_expression_depth", 0);
+                    mb   = hv_fetchs(lim_hv, "max_state_bytes", 0);
+                    mdig = hv_fetchs(lim_hv, "max_rule_numeric_digits", 0);
+                    mw   = hv_fetchs(lim_hv, "max_rule_work", 0);
+                    if (mn && *mn && md && *md && mb && *mb && mdig && *mdig && mw && *mw) {
+                        RETVAL = dr_eval_rules_xs(
+                            aTHX_ self, stage, operation, action, auth_stage, subject, 0,
+                            SvUV(*mn), SvUV(*md), SvUV(*mb), SvUV(*mdig), SvUV(*mw)
+                        );
+                    }
+                }
+            }
+        }
+    }
 OUTPUT:
     RETVAL

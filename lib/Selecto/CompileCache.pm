@@ -73,10 +73,15 @@ sub render {
     # Only the audited grammar below can enter. Unknown records/expressions,
     # value-dependent SQL, callbacks and advanced features retain the ordinary
     # compiler, including all its validations and dialect hooks.
-    return if grep { !$ADAPTER_KEYS{$_} && $_ !~ /\A_selecto_/ } keys %$adapter;
+    for my $k ( keys %$adapter ) {
+        return if !$ADAPTER_KEYS{$k} && index( $k, '_selecto_' ) != 0;
+    }
     return
-      if grep { ref( $adapter->{$_} ) }
-      qw(canonical_values canonical_sql rollup_sort_fix temporary_relations catalog_trust);
+      if ref( $adapter->{canonical_values} )
+      || ref( $adapter->{canonical_sql} )
+      || ref( $adapter->{rollup_sort_fix} )
+      || ref( $adapter->{temporary_relations} )
+      || ref( $adapter->{catalog_trust} );
     return
       if ref( $domain->{contract} ) eq 'HASH'
       && exists( $domain->{contract}{required_filters} );
@@ -186,6 +191,8 @@ sub render {
             # Values that the adapter brings into the form of a stored instant.
             instants         => $clock_probe->{instants} // {}
         };
+        my $identity_slots = 1;
+        my $slot_i         = 0;
         for my $slot ( @{ $entry->{slots} } ) {
 
             # An unanticipated dialect/domain bind means this render was not
@@ -197,7 +204,10 @@ sub render {
               && $slot =~ /\A\0selecto bind:([0-9]+)\0\z/
               && $1 < @values;
             $slot = 0 + $1;
+            $identity_slots = 0 if $slot != $slot_i++;
         }
+        $identity_slots = 0 if $slot_i != scalar(@values) || %{ $entry->{instants} };
+        $entry->{identity_slots} = $identity_slots;
         $cache->{entries}{$key} = $entry;
     }
 
@@ -210,9 +220,9 @@ sub render {
     $budget->limits->check_count( 'max_expression_depth', 0, 'invalid_query',
         'source proof depth' );
     $adapter->_expand_query( $domain, $query );
-    $budget->consume_count( 'max_expression_nodes', 1,
+    $budget->consume_count( 'max_expression_nodes', $count,
         label => 'association proof work' )
-      for 1 .. $count;
+      if $count > 0;
 
     # Preserve main's order: physical-source admission precedes the implicit
     # Expression admission of the live combined required/query predicate.
@@ -235,17 +245,23 @@ sub render {
     # hits; it must never turn a hand-built statement into generated evidence.
     # Only ordinary physical associations can enter this cache.
     $adapter->{_selecto_relation_sink}{$_} = 1 for @{ $entry->{relations} };
+    my $out_params =
+      $entry->{identity_slots}
+      ? \@values
+      : %{ $entry->{instants} }
+      ? [
+        map {
+            my $instant = $entry->{instants}{$_};
+            $instant
+              ? $adapter->_stored_instant( $instant, $values[$_] )
+              : $values[$_]
+        } @{ $entry->{slots} }
+      ]
+      : [ @values[ @{ $entry->{slots} } ] ];
     return Selecto::Statement->new(
         sql          => $entry->{sql},
         columns      => $entry->{columns},
-        params       => [
-            map {
-                my $instant = $entry->{instants}{$_};
-                $instant
-                  ? $adapter->_stored_instant( $instant, $values[$_] )
-                  : $values[$_]
-            } @{ $entry->{slots} }
-        ],
+        params       => $out_params,
         adapter_name => $adapter->name
     );
 }
@@ -328,15 +344,15 @@ sub _shape {
     my ( $node, $values, $shape, $depth, $predicate ) = @_;
     if ( !defined($node) ) { push @$shape, 'none'; return $predicate; }
     return unless $depth <= 100 && ref($node) eq 'Selecto::Expression';
+    my $nkeys = scalar keys %$node;
+    return
+      unless exists( $node->{kind} )
+      && exists( $node->{arguments} )
+      && exists( $node->{alias_name} )
+      && ( $nkeys == 3 || ( $nkeys == 4 && exists $node->{_query_filter_list} ) );
     my ( $kind, $args, $alias ) = @{$node}{qw(kind arguments alias_name)};
     return
       if !defined($kind) || ref($kind) || ref($alias) || ref($args) ne 'ARRAY';
-    return if grep {
-             $_ ne 'kind'
-          && $_ ne 'arguments'
-          && $_ ne 'alias_name'
-          && $_ ne '_query_filter_list'
-    } keys %$node;
     push @$shape, _scalar($kind), _scalar($alias),
       $node->{_query_filter_list} ? 1 : 0;
     return if $kind eq 'exists';    # Correlated scopes use normal compilation.
@@ -358,14 +374,14 @@ sub _shape {
         push @$values, $args->[0];
     }
     elsif ( $kind eq 'in' ) {
-        return
-             unless @$args == 2
-          && ref( $args->[1] ) eq 'ARRAY'
-          && @{ $args->[1] }
-          && !grep { !defined || ref } @{ $args->[1] };
+        return unless @$args == 2 && ref( $args->[1] ) eq 'ARRAY' && @{ $args->[1] };
+        my $list = $args->[1];
+        for my $v (@$list) {
+            return if !defined($v) || ref($v);
+        }
         return unless _shape( $args->[0], $values, $shape, $depth + 1, 0 );
-        push @$shape,  scalar @{ $args->[1] };
-        push @$values, @{ $args->[1] };
+        push @$shape,  scalar @$list;
+        push @$values, @$list;
     }
     elsif ( $kind eq 'and' || $kind eq 'or' ) {
         return

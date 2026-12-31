@@ -996,8 +996,10 @@ sub _compile_admitted_query {
         my ($table) = sort keys %$tables;
         _refuse_missing_tenant( $tables->{$table} ) if defined $table;
     }
+    local $self->{adapter}{_selecto_params_admitted} = undef;
     my $statement = $self->{adapter}->compile( $self->read_domain, $query );
     $statement->{_selecto_public_read} = 1 if $self->{_public_caller};
+    my $already_admitted = $self->{adapter}{_selecto_params_admitted};
     $self->{adapter}->admit_parameters(
         Selecto::OperationBudget->new(
             limits => $self->{limits},
@@ -1005,7 +1007,7 @@ sub _compile_admitted_query {
         ),
         $statement->params,
         label => 'statement parameter'
-    );
+    ) unless defined($already_admitted) && refaddr($already_admitted) == refaddr($statement);
     $self->assert_domain_identity;
     return $statement;
 }

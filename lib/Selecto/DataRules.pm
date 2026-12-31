@@ -150,6 +150,7 @@ sub _copy_plain {
 my $PROOF_WORK;
 my ( $PROOF_ID, $PROOF_ACCEPTED, $PROOF_LIMIT );
 fieldhash my %MEASURED_WORK;
+fieldhash my %BUCKETS;
 
 sub _with_proof_budget {
     my ( $class, $work, %options ) = @_;
@@ -497,12 +498,77 @@ sub parse {
     return $self;
 }
 
+# Pre-bucket bindings by "$stage\0$op" (and "action_input\0$action\0$op") with
+# pre-deduplicated normalizer plans so evaluation never scans or greps over all
+# bindings per subject.
+sub _build_buckets {
+    my ($self) = @_;
+    my $bindings = $self->{bindings};
+    my $sorted   = $self->{sorted_binding_ids};
+    my %buckets;
+    my @ops = ( '', qw(insert update delete upsert) );
+    my %actions;
+    for my $b ( values %$bindings ) {
+        $actions{ $b->{subject}{action} } = 1
+          if $b->{subject}{scope} eq 'action_input'
+          && defined $b->{subject}{action};
+    }
+    my $fill = sub {
+        my ( $stage, $op, $action ) = @_;
+        my $req = {
+            stage     => $stage,
+            operation => length($op) ? $op : undef,
+            action    => $action,
+        };
+        my ( @ids, @norms, %seen_loc );
+        for my $id (@$sorted) {
+            my $b = $bindings->{$id};
+            next unless _applies( $b, $req, $self );
+            push @ids, $id;
+            if ( $b->{normalizer} && !$seen_loc{ $b->{subject_key} }++ ) {
+                push @norms, $id;
+            }
+        }
+        my $key = defined($action) ? "$stage\0$action\0$op" : "$stage\0$op";
+        $buckets{$key} = { ids => \@ids, norms => \@norms };
+    };
+    for my $stage (qw(input candidate transaction evidence)) {
+        $fill->( $stage, $_, undef ) for @ops;
+    }
+    for my $action ( keys %actions ) {
+        $fill->( 'action_input', $_, $action ) for @ops;
+    }
+    $BUCKETS{$self} = \%buckets;
+    return \%buckets;
+}
+
+sub _bucket_for {
+    my ( $self, $request, $related_only ) = @_;
+    return undef if $related_only || ref( $request->{written_fields} ) eq 'HASH';
+    my $buckets = $BUCKETS{$self} // $self->_build_buckets;
+    my $stage   = $request->{stage}     // '';
+    my $op      = $request->{operation} // '';
+    my $key     = $stage eq 'action_input'
+      ? "$stage\0" . ( $request->{action} // '' ) . "\0$op"
+      : "$stage\0$op";
+    return $buckets->{$key} // { ids => [], norms => [] };
+}
+
 sub evaluate {
+    if (   $_XS_AVAILABLE
+        && !$PROOF_WORK
+        && !$Selecto::RuleTest::_HAS_NATIVE_DECIMALS
+        && \&_normalize == $_ORIG_NORMALIZE )
+    {
+        my $res = Selecto::XS::eval_data_rules_kv(@_);
+        return $res if defined $res;
+    }
     my ( $self, %request ) = @_;
     my $target = tied(%$self) ? Selecto::Domain::Loaded::_raw_read_view($self) : $self;
     if (   $_XS_AVAILABLE
         && !$PROOF_WORK
         && !defined( $request{limits} )
+        && !defined( $request{written_fields} )
         && \&_normalize == $_ORIG_NORMALIZE
         && ref( $target->{limits} ) eq 'Selecto::Limits'
         && !$Selecto::RuleTest::_HAS_NATIVE_DECIMALS )
@@ -564,16 +630,35 @@ sub _preflight_subject {
         code   => 'evaluation_limit'
     )->check_tree( $subject, label => 'rule subject' )
       unless $copied;
-    for my $binding ( values %{ $self->{bindings} } ) {
-        next unless _applies( $binding, $request, $self );
-        my ( $value, $present ) = _at( $subject, $binding->{subject}{path} );
-        Selecto::RuleTest::check_value( $value, $limits, $work );
-        Selecto::RuleTest->preflight(
-            $self->{definitions}{ $binding->{rule}{id} }{prepared},
-            $value, $present, $limits, $subject, $work );
-        Selecto::RuleTest->preflight( $binding->{prepared_condition},
-            $value, $present, $limits, $subject, $work )
-          if $binding->{prepared_condition};
+    my $bucket = $self->_bucket_for( $request, 0 );
+    my $ids = $bucket ? $bucket->{ids} : undef;
+    if ($ids) {
+        my $bindings = $self->{bindings};
+        my $defs     = $self->{definitions};
+        for my $id (@$ids) {
+            my $binding = $bindings->{$id};
+            my ( $value, $present ) = _at( $subject, $binding->{subject}{path} );
+            Selecto::RuleTest::check_value( $value, $limits, $work );
+            Selecto::RuleTest->preflight(
+                $defs->{ $binding->{rule}{id} }{prepared},
+                $value, $present, $limits, $subject, $work );
+            Selecto::RuleTest->preflight( $binding->{prepared_condition},
+                $value, $present, $limits, $subject, $work )
+              if $binding->{prepared_condition};
+        }
+    }
+    else {
+        for my $binding ( values %{ $self->{bindings} } ) {
+            next unless _applies( $binding, $request, $self );
+            my ( $value, $present ) = _at( $subject, $binding->{subject}{path} );
+            Selecto::RuleTest::check_value( $value, $limits, $work );
+            Selecto::RuleTest->preflight(
+                $self->{definitions}{ $binding->{rule}{id} }{prepared},
+                $value, $present, $limits, $subject, $work );
+            Selecto::RuleTest->preflight( $binding->{prepared_condition},
+                $value, $present, $limits, $subject, $work )
+              if $binding->{prepared_condition};
+        }
     }
     return 1;
 }
@@ -674,13 +759,26 @@ sub _evaluate_request {
         return $self->_envelope( 'error', {}, [], [], 'evaluation_limit', $id );
     }
     my ( @outcomes, @obligations, %normalizations, %normalization_errors );
-    my $binding_ids = $self->{sorted_binding_ids}
-      // [ sort keys %{ $self->{bindings} } ];
-    my @ids = grep {
-        _applies( $self->{bindings}{$_}, \%request, $self )
-          && (!$related_only
-            || $self->_reads_related( $self->{bindings}{$_} ) )
-    } @$binding_ids;
+    my $bucket = $self->_bucket_for( \%request, $related_only );
+    my $ids_ref;
+    my $norm_ids_ref;
+    if ($bucket) {
+        $ids_ref      = $bucket->{ids};
+        $norm_ids_ref = $bucket->{norms};
+    }
+    else {
+        my $binding_ids = $self->{sorted_binding_ids}
+          // [ sort keys %{ $self->{bindings} } ];
+        $ids_ref = [
+            grep {
+                _applies( $self->{bindings}{$_}, \%request, $self )
+                  && (!$related_only
+                    || $self->_reads_related( $self->{bindings}{$_} ) )
+            } @$binding_ids
+        ];
+        $norm_ids_ref = $ids_ref;
+    }
+    my @ids = @$ids_ref;
 
     # One pipeline per location, before any condition or predicate. Identical
     # pipelines shared by several bindings do not repeat transformations/work.
@@ -688,11 +786,11 @@ sub _evaluate_request {
       && ( $request{authoritative_stage} // '' ) ne $stage;
     my $normalized_mutated = 0;
     unless ( $test_only || $unavailable ) {
-        for my $id (@ids) {
+        for my $id (@$norm_ids_ref) {
             my $binding = $self->{bindings}{$id};
             next unless my $normalizer = $binding->{normalizer};
             my $key = $binding->{subject_key} //= _stable( $binding->{subject} );
-            next if $normalizations{$key}++;
+            next if !$bucket && $normalizations{$key}++;
             my ( $value, $present ) =
               _at( $normalized, $binding->{subject}{path} );
             next unless $present && defined $value;
@@ -941,7 +1039,8 @@ sub _normalize {
             $current = $op eq 'text.uppercase' ? uc($current) : lc($current);
         }
         elsif ( $op eq 'text.nfc' ) {
-            $current = Unicode::Normalize::NFC($current);
+            $current = Unicode::Normalize::NFC($current)
+              if $current =~ /[^\x00-\x7f]/;
         }
         elsif ( $op eq 'text.line_endings' ) { $current =~ s/\r\n?/\n/g }
         else { $current = undef if $current eq '' }

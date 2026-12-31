@@ -144,24 +144,19 @@ static const __int128 DR_POW10_128[35] = {
 };
 
 /* Parse strict portable decimal string: -?(0|[1-9][0-9]*)(\.[0-9]+)?
+ * Single-pass parser with uint64_t accumulation for <=18 digits.
  * Returns: 1 = parsed into *out, 0 = not valid decimal syntax,
  *         -1 = exceeds digit limit or >34 digits (fallback)
  */
 static int dr_parse_dec_str(const char *s, size_t n, UV max_digits, dr_dec_t *out) {
-    size_t i = 0, int_end, digits, k;
+    size_t i = 0, digits = 0;
     int neg = 0, scale = 0;
+    uint64_t m64 = 0;
+    __int128 m128 = 0;
+    int use128 = 0;
 
     if (max_digits < (UV)(SIZE_MAX - 2) && n > (size_t)max_digits + 2) return -1;
     if (n == 0) return 0;
-
-    /* Count digits first if string could exceed max_digits */
-    if (max_digits < (UV)SIZE_MAX && n > (size_t)max_digits) {
-        size_t dcnt = 0;
-        for (k = 0; k < n; k++) {
-            if (s[k] >= '0' && s[k] <= '9') dcnt++;
-        }
-        if (dcnt > (size_t)max_digits) return -1;
-    }
 
     if (s[i] == '-') {
         neg = 1;
@@ -170,32 +165,54 @@ static int dr_parse_dec_str(const char *s, size_t n, UV max_digits, dr_dec_t *ou
     }
     if (s[i] == '0') {
         i++;
+        digits = 1;
         if (i < n && s[i] != '.') return 0;
     } else if (s[i] >= '1' && s[i] <= '9') {
-        while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            unsigned d = (unsigned)(s[i] - '0');
+            digits++;
+            if (!use128) {
+                if (digits <= 18) {
+                    m64 = m64 * 10ULL + d;
+                } else {
+                    use128 = 1;
+                    m128 = (__int128)m64 * 10 + d;
+                }
+            } else if (digits <= 34) {
+                m128 = m128 * 10 + d;
+            }
+            i++;
+        }
     } else {
         return 0;
     }
-    int_end = i;
     if (i < n) {
         size_t frac_start;
         if (s[i] != '.') return 0;
         i++;
         frac_start = i;
         if (i >= n) return 0;
-        while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            unsigned d = (unsigned)(s[i] - '0');
+            digits++;
+            if (!use128) {
+                if (digits <= 18) {
+                    m64 = m64 * 10ULL + d;
+                } else {
+                    use128 = 1;
+                    m128 = (__int128)m64 * 10 + d;
+                }
+            } else if (digits <= 34) {
+                m128 = m128 * 10 + d;
+            }
+            i++;
+        }
         if (i != n) return 0;
         scale = (int)(i - frac_start);
     }
-    digits = (int_end - (size_t)neg) + (size_t)scale;
     if (digits > (size_t)max_digits || digits > 34) return -1;
-
     {
-        __int128 m = 0;
-        for (k = (size_t)neg; k < n; k++) {
-            if (s[k] == '.') continue;
-            m = m * 10 + (s[k] - '0');
-        }
+        __int128 m = use128 ? m128 : (__int128)m64;
         if (neg) m = -m;
         out->mantissa = m;
         out->scale = scale;
@@ -365,6 +382,25 @@ static inline int dr_has_non_ascii(const unsigned char *s, size_t len) {
     return 0;
 }
 
+/* Fast NFC quick-check for UTF-8 bytes: every code point in U+0000..U+02FF
+ * (ASCII < 0x80 and 2-byte UTF-8 with lead byte 0xC2..0xCB) has NFC_QC=Yes
+ * and CCC=0, so any string composed solely of those code points is guaranteed
+ * to already be in NFC without invoking Unicode::Normalize::NFC. */
+static inline int dr_is_nfc_quick_utf8(const unsigned char *s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char b = s[i];
+        if (b < 0x80) {
+            i++;
+        } else if (b >= 0xC2 && b <= 0xCB && i + 1 < len && (s[i + 1] & 0xC0) == 0x80) {
+            i += 2;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static size_t dr_utf8_char_len(const unsigned char *s, size_t len) {
     size_t i, chars = 0;
     for (i = 0; i < len; i++) {
@@ -376,6 +412,22 @@ static size_t dr_utf8_char_len(const unsigned char *s, size_t len) {
 static int dr_sb_put_json_str(dr_strbuf_t *b, const unsigned char *s, size_t len, int is_utf8) {
     static const char HEX[] = "0123456789abcdef";
     size_t i;
+    int safe = 1;
+    for (i = 0; i < len; i++) {
+        unsigned char c = s[i];
+        if (c < 0x20 || c == '"' || c == '\\' || (!is_utf8 && c >= 0x80)) { safe = 0; break; }
+    }
+    if (safe) {
+        if (len + 2 > ((size_t)1 << 24) || b->len > ((size_t)1 << 24) - (len + 2)) return 0;
+        if (b->len + len + 2 > b->cap && !dr_sb_grow(b, b->len + len + 2)) return 0;
+        b->data[b->len++] = '"';
+        if (len > 0) {
+            memcpy(b->data + b->len, s, len);
+            b->len += len;
+        }
+        b->data[b->len++] = '"';
+        return 1;
+    }
     if (!dr_sb_putc(b, '"')) return 0;
     for (i = 0; i < len; i++) {
         unsigned char c = s[i];
@@ -1049,6 +1101,7 @@ static inline int dr_pattern_match(const dr_pattern_t *p, const unsigned char *s
 typedef struct {
     char *str;
     size_t len;
+    U32 hash;
     int is_utf8;
 } dr_str_t;
 
@@ -1108,6 +1161,7 @@ typedef struct {
     int loc_id;
     int required;
     int needs_post_norm;
+    int has_fallback;
     int *norm_steps;
     size_t n_norm_steps;
     dr_node_t *cond_node;
@@ -1125,9 +1179,27 @@ typedef struct {
 } dr_binding_t;
 
 typedef struct {
+    size_t *binding_idxs;
+    size_t n_bindings;
+    size_t *norm_idxs;     /* pre-deduplicated by loc_id, only bindings with n_norm_steps > 0 */
+    size_t n_norms;
+    int any_normalizer;
+} dr_bucket_t;
+
+typedef struct {
+    dr_str_t action;
+    dr_bucket_t op_buckets[5]; /* 0=none, 1=insert, 2=update, 3=delete, 4=upsert */
+} dr_action_bucket_t;
+
+typedef struct {
     dr_binding_t *bindings;
     size_t n_bindings;
     int max_loc_id;
+    /* Pre-bucketed by [scope_id][op_idx] for non-action stages */
+    dr_bucket_t buckets[5][5];
+    /* Pre-bucketed per action name for DR_STAGE_ACTION_INPUT */
+    dr_action_bucket_t *action_buckets;
+    size_t n_action_buckets;
 } dr_pack_t;
 
 static void dr_free_str(dr_str_t *s) {
@@ -1171,9 +1243,33 @@ static void dr_free_node(dr_node_t *n) {
     }
 }
 
+static void dr_free_bucket(dr_bucket_t *bk) {
+    free(bk->binding_idxs);
+    free(bk->norm_idxs);
+    bk->binding_idxs = NULL;
+    bk->norm_idxs = NULL;
+    bk->n_bindings = 0;
+    bk->n_norms = 0;
+    bk->any_normalizer = 0;
+}
+
 static void dr_free_pack(dr_pack_t *pack) {
-    size_t i;
+    size_t i, s, o;
     if (!pack) return;
+    for (s = 0; s < 5; s++) {
+        for (o = 0; o < 5; o++) {
+            dr_free_bucket(&pack->buckets[s][o]);
+        }
+    }
+    if (pack->action_buckets) {
+        for (i = 0; i < pack->n_action_buckets; i++) {
+            dr_free_str(&pack->action_buckets[i].action);
+            for (o = 0; o < 5; o++) {
+                dr_free_bucket(&pack->action_buckets[i].op_buckets[o]);
+            }
+        }
+        free(pack->action_buckets);
+    }
     for (i = 0; i < pack->n_bindings; i++) {
         dr_binding_t *b = &pack->bindings[i];
         dr_free_str(&b->action);
@@ -1226,6 +1322,7 @@ static int dr_copy_sv_str(pTHX_ SV *sv, dr_str_t *out) {
     out->str[len] = '\0';
     out->len = (size_t)len;
     out->is_utf8 = SvUTF8(sv) ? 1 : 0;
+    PERL_HASH(out->hash, out->str, out->len);
     return 1;
 }
 
@@ -1283,7 +1380,7 @@ static int dr_compile_path(pTHX_ SV *path_sv, dr_path_t *out) {
     out->len = (size_t)(top + 1);
     for (i = 0; i <= top; i++) {
         SV **svp = av_fetch(av, i, 0);
-        dr_str_t tmp = {NULL, 0, 0};
+        dr_str_t tmp = {NULL, 0, 0, 0};
         int non_asc = 0;
         if (!svp || !*svp || !dr_copy_sv_utf8(aTHX_ *svp, &tmp, &non_asc) || tmp.len > DR_MAX_TEXT_BYTES) {
             dr_free_str(&tmp);
@@ -1656,6 +1753,96 @@ static int dr_parse_opbit_str(const char *s, STRLEN len) {
     return -1;
 }
 
+static inline int dr_opbit_to_idx(int op_bit) {
+    switch (op_bit) {
+        case 0:               return 0;
+        case DR_OPBIT_INSERT: return 1;
+        case DR_OPBIT_UPDATE: return 2;
+        case DR_OPBIT_DELETE: return 3;
+        case DR_OPBIT_UPSERT: return 4;
+        default:              return 0;
+    }
+}
+
+static int dr_fill_bucket(
+    const dr_pack_t *pack,
+    dr_bucket_t *bk,
+    int scope_id,
+    int op_bit,
+    const char *act_s,
+    size_t act_len
+) {
+    size_t i, nb = 0, nn = 0;
+    int eff_op = op_bit;
+    size_t n_locs = (size_t)pack->max_loc_id + 1;
+    uint8_t *seen_loc = NULL;
+
+    if (scope_id != DR_STAGE_ACTION_INPUT && op_bit == DR_OPBIT_UPSERT) {
+        eff_op |= DR_OPBIT_INSERT | DR_OPBIT_UPDATE;
+    }
+    for (i = 0; i < pack->n_bindings; i++) {
+        const dr_binding_t *b = &pack->bindings[i];
+        if (b->scope_id != scope_id) continue;
+        if (scope_id == DR_STAGE_ACTION_INPUT) {
+            if (b->action.len != act_len || (act_len > 0 && memcmp(b->action.str, act_s, act_len) != 0))
+                continue;
+        }
+        if (b->op_mask != 0 && (b->op_mask & eff_op) == 0) continue;
+        nb++;
+    }
+    if (nb == 0) return 1;
+    bk->binding_idxs = (size_t *)malloc(nb * sizeof(size_t));
+    if (!bk->binding_idxs) return 0;
+    seen_loc = (uint8_t *)calloc(n_locs > 0 ? n_locs : 1, 1);
+    if (!seen_loc) return 0;
+    nb = 0;
+    for (i = 0; i < pack->n_bindings; i++) {
+        const dr_binding_t *b = &pack->bindings[i];
+        if (b->scope_id != scope_id) continue;
+        if (scope_id == DR_STAGE_ACTION_INPUT) {
+            if (b->action.len != act_len || (act_len > 0 && memcmp(b->action.str, act_s, act_len) != 0))
+                continue;
+        }
+        if (b->op_mask != 0 && (b->op_mask & eff_op) == 0) continue;
+        bk->binding_idxs[nb++] = i;
+        if (b->n_norm_steps > 0 && !seen_loc[b->loc_id]) {
+            seen_loc[b->loc_id] = 1;
+            nn++;
+        }
+    }
+    bk->n_bindings = nb;
+    if (nn > 0) {
+        bk->norm_idxs = (size_t *)malloc(nn * sizeof(size_t));
+        if (!bk->norm_idxs) { free(seen_loc); return 0; }
+        memset(seen_loc, 0, n_locs > 0 ? n_locs : 1);
+        nn = 0;
+        for (i = 0; i < nb; i++) {
+            const dr_binding_t *b = &pack->bindings[bk->binding_idxs[i]];
+            if (b->n_norm_steps > 0 && !seen_loc[b->loc_id]) {
+                seen_loc[b->loc_id] = 1;
+                bk->norm_idxs[nn++] = bk->binding_idxs[i];
+            }
+        }
+        bk->n_norms = nn;
+        bk->any_normalizer = 1;
+    }
+    free(seen_loc);
+    return 1;
+}
+
+static int dr_node_has_fallback(const dr_node_t *n) {
+    size_t i;
+    if (!n) return 0;
+    if (n->op == DR_OP_FALLBACK || n->op == DR_OP_TEXT_NONBLANK ||
+        n->op == DR_OP_COMPARE_PATH || n->op == DR_OP_VALUE_EQ || n->op == DR_OP_VALUE_NEQ ||
+        n->op == DR_OP_MEMBERSHIP_IN || n->op == DR_OP_MEMBERSHIP_NOT_IN)
+        return 1;
+    for (i = 0; i < n->n_children; i++) {
+        if (dr_node_has_fallback(&n->children[i])) return 1;
+    }
+    return 0;
+}
+
 static int dr_compile_pack_xs(pTHX_ SV *self_sv) {
     HV *self_hv;
     SV **ids_svp, **binds_svp, **defs_svp, **norms_svp;
@@ -1810,6 +1997,7 @@ static int dr_compile_pack_xs(pTHX_ SV *self_sv) {
             b->cond_node = (dr_node_t *)calloc(1, sizeof(dr_node_t));
             if (!b->cond_node || !dr_compile_node(aTHX_ *cond_svp, b->cond_node, 0)) goto fail;
         }
+        b->has_fallback = dr_node_has_fallback(b->rule_node) || dr_node_has_fallback(b->cond_node);
 
         /* Normalizer pipeline */
         norm_svp = hv_fetchs(bhv, "normalizer", 0);
@@ -1858,6 +2046,56 @@ static int dr_compile_pack_xs(pTHX_ SV *self_sv) {
     }
 
     SvREFCNT_dec((SV *)loc_map);
+    loc_map = NULL;
+
+    /* Pre-bucket bindings by (scope_id, op_idx) and by action name for O(1) dispatch */
+    {
+        static const int OP_BITS[5] = { 0, DR_OPBIT_INSERT, DR_OPBIT_UPDATE, DR_OPBIT_DELETE, DR_OPBIT_UPSERT };
+        int s, o;
+        size_t bi;
+        for (s = 0; s < 5; s++) {
+            if (s == DR_STAGE_ACTION_INPUT) continue;
+            for (o = 0; o < 5; o++) {
+                if (!dr_fill_bucket(pack, &pack->buckets[s][o], s, OP_BITS[o], NULL, 0)) goto fail;
+            }
+        }
+        /* Collect distinct action names for DR_STAGE_ACTION_INPUT */
+        for (bi = 0; bi < pack->n_bindings; bi++) {
+            const dr_binding_t *b = &pack->bindings[bi];
+            size_t ai;
+            int found = 0;
+            if (b->scope_id != DR_STAGE_ACTION_INPUT) continue;
+            for (ai = 0; ai < pack->n_action_buckets; ai++) {
+                if (pack->action_buckets[ai].action.len == b->action.len &&
+                    (b->action.len == 0 || memcmp(pack->action_buckets[ai].action.str, b->action.str, b->action.len) == 0)) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) {
+                dr_action_bucket_t *nb = (dr_action_bucket_t *)realloc(
+                    pack->action_buckets, (pack->n_action_buckets + 1) * sizeof(dr_action_bucket_t));
+                if (!nb) goto fail;
+                pack->action_buckets = nb;
+                memset(&pack->action_buckets[pack->n_action_buckets], 0, sizeof(dr_action_bucket_t));
+                pack->action_buckets[pack->n_action_buckets].action.str = (char *)malloc(b->action.len + 1);
+                if (!pack->action_buckets[pack->n_action_buckets].action.str) goto fail;
+                if (b->action.len > 0) memcpy(pack->action_buckets[pack->n_action_buckets].action.str, b->action.str, b->action.len);
+                pack->action_buckets[pack->n_action_buckets].action.str[b->action.len] = '\0';
+                pack->action_buckets[pack->n_action_buckets].action.len = b->action.len;
+                pack->action_buckets[pack->n_action_buckets].action.is_utf8 = b->action.is_utf8;
+                pack->n_action_buckets++;
+            }
+        }
+        for (bi = 0; bi < pack->n_action_buckets; bi++) {
+            dr_action_bucket_t *ab = &pack->action_buckets[bi];
+            for (o = 0; o < 5; o++) {
+                if (!dr_fill_bucket(pack, &ab->op_buckets[o], DR_STAGE_ACTION_INPUT, OP_BITS[o],
+                        ab->action.str, ab->action.len)) goto fail;
+            }
+        }
+    }
+
     /* Attach pack to self_hv via PERL_MAGIC_ext (replace any prior magic) */
     {
         MAGIC *old_mg = mg_findext((SV *)self_hv, PERL_MAGIC_ext, &dr_pack_vtbl);
@@ -1887,74 +2125,16 @@ fail:
     return 0;
 }
 
-/* ---- Validate-in-place subject admission (no copy, for read-only eval) -- */
-
-static int dr_validate_plain_sv(pTHX_ SV *src, UV depth, UV *nodes, UV *bytes,
-                                UV max_nodes, UV max_depth, UV max_bytes,
-                                const void **ancestors) {
-    if (depth > max_depth || depth > 64) return 0;
-    if (!src || !SvOK(src)) return 1;
-    if (SvMAGICAL(src)) return 0;
-
-    if (SvROK(src)) {
-        SV *rv = SvRV(src);
-        UV a;
-        if (SvOBJECT(rv)) {
-            int bval = 0;
-            if (dr_check_blessed_bool(aTHX_ src, &bval) != 1) return 0;
-            return uv_add_le(bytes, 1, max_bytes);
-        }
-        if (has_unsafe_container_magic(aTHX_ rv)) return 0;
-        for (a = 0; a < depth; a++) {
-            if (ancestors[a] == (const void *)rv) return 0;
-        }
-        ancestors[depth] = (const void *)rv;
-
-        if (SvTYPE(rv) == SVt_PVHV) {
-            HV *hv = (HV *)rv;
-            I32 nkeys = HvUSEDKEYS(hv);
-            HE *he;
-            if (nkeys < 0) return 0;
-            if (!uv_add_le(nodes, (UV)nkeys, max_nodes)) return 0;
-            hv_iterinit(hv);
-            while ((he = hv_iternext(hv)) != NULL) {
-                I32 klen = HeKLEN(he);
-                if (klen == HEf_SVKEY || klen < 0) return 0;
-                if (!uv_add_le(bytes, (UV)klen, max_bytes)) return 0;
-                if (!dr_validate_plain_sv(aTHX_ HeVAL(he), depth + 1,
-                        nodes, bytes, max_nodes, max_depth, max_bytes, ancestors))
-                    return 0;
-            }
-            return 1;
-        }
-        if (SvTYPE(rv) == SVt_PVAV) {
-            AV *av = (AV *)rv;
-            SSize_t top = av_len(av), i;
-            if (top >= 0) {
-                if (!uv_add_le(nodes, (UV)(top + 1), max_nodes)) return 0;
-            }
-            for (i = 0; i <= top; i++) {
-                SV **svp = av_fetch(av, i, 0);
-                if (!dr_validate_plain_sv(aTHX_ svp ? *svp : NULL, depth + 1,
-                        nodes, bytes, max_nodes, max_depth, max_bytes, ancestors))
-                    return 0;
-            }
-            return 1;
-        }
-        return 0;
-    }
-
-    if (is_core_bool(aTHX_ src)) return 0;
-    if (SvPOK(src)) {
-        return uv_add_le(bytes, (UV)SvCUR(src), max_bytes);
-    }
-    if (SvIOK(src)) {
-        return uv_add_le(bytes, (UV)(SvIsUV(src) ? uv_digit_len(SvUVX(src)) : iv_digit_len(SvIVX(src))), max_bytes);
-    }
-    return 0;
-}
-
 /* ---- Single-pass subject copy + admission (copy_plain_fast) ------------- */
+
+typedef struct {
+    const char *key;
+    I32 klen_arg;
+    U32 hash;
+    SV *val;
+    UV check_work;
+    uint8_t check_ok;
+} dr_top_entry_t;
 
 typedef struct {
     UV nodes;
@@ -1962,12 +2142,23 @@ typedef struct {
     UV max_nodes;
     UV max_depth;
     UV max_bytes;
+    UV max_digits;
     HV *bool_stash;
     const void *ancestors[66];
+    /* Fused dr_check_value tracking for top-level subject keys (depth == 1) */
+    int track_top;
+    UV cur_work;
+    uint8_t cur_ok;
+    size_t n_top;
+    dr_top_entry_t top[32];
 } dr_copy_st_t;
 
 static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
     if (depth > st->max_depth || depth > 64) return NULL;
+    if (st->track_top && depth >= 1) {
+        st->cur_work += 1;
+        if (depth - 1 > DR_MAX_VALUE_DEPTH) st->cur_ok = 0;
+    }
     if (!src || !SvOK(src)) return newSV(0);
     if (SvMAGICAL(src)) return NULL;
 
@@ -1997,23 +2188,55 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
             HV *hv = (HV *)rv;
             I32 nkeys = HvUSEDKEYS(hv);
             HV *copy;
-            HE *he;
+            HE **buckets;
             if (nkeys < 0) return NULL;
             if (!uv_add_le(&st->nodes, (UV)nkeys, st->max_nodes)) return NULL;
+            if (st->track_top && depth >= 1 && nkeys > DR_MAX_CONTAINER) st->cur_ok = 0;
             copy = newHV();
             if (nkeys > 0) hv_ksplit(copy, (IV)nkeys);
-            hv_iterinit(hv);
-            while ((he = hv_iternext(hv)) != NULL) {
-                I32 klen = HeKLEN(he);
-                SV *cv;
-                if (klen == HEf_SVKEY || klen < 0) { SvREFCNT_dec((SV *)copy); return NULL; }
-                if (!uv_add_le(&st->bytes, (UV)klen, st->max_bytes)) { SvREFCNT_dec((SV *)copy); return NULL; }
-                cv = dr_copy_plain_sv(aTHX_ HeVAL(he), depth + 1, st);
-                if (!cv) { SvREFCNT_dec((SV *)copy); return NULL; }
-                if (!hv_store(copy, HeKEY(he), HeKUTF8(he) ? -klen : klen, cv, HeHASH(he))) {
-                    SvREFCNT_dec(cv);
-                    SvREFCNT_dec((SV *)copy);
-                    return NULL;
+            buckets = HvARRAY(hv);
+            if (buckets) {
+                SSize_t bmax = (SSize_t)HvMAX(hv);
+                SSize_t bi;
+                for (bi = 0; bi <= bmax; bi++) {
+                    HE *he;
+                    for (he = buckets[bi]; he != NULL; he = HeNEXT(he)) {
+                        I32 klen;
+                        SV *val = HeVAL(he);
+                        SV *cv;
+                        if (val == &PL_sv_placeholder) continue;
+                        klen = HeKLEN(he);
+                        if (klen == HEf_SVKEY || klen < 0) { SvREFCNT_dec((SV *)copy); return NULL; }
+                        if (!uv_add_le(&st->bytes, (UV)klen, st->max_bytes)) { SvREFCNT_dec((SV *)copy); return NULL; }
+                        if (st->track_top) {
+                            if (depth == 0) {
+                                st->cur_work = 0;
+                                st->cur_ok = 1;
+                            } else {
+                                if (klen > DR_MAX_TEXT_BYTES ||
+                                    (HeKUTF8(he) && dr_has_utf8_surrogate((const unsigned char *)HeKEY(he), (size_t)klen))) {
+                                    st->cur_ok = 0;
+                                }
+                                st->cur_work += (UV)klen + 1;
+                            }
+                        }
+                        cv = dr_copy_plain_sv(aTHX_ val, depth + 1, st);
+                        if (!cv) { SvREFCNT_dec((SV *)copy); return NULL; }
+                        if (!hv_store(copy, HeKEY(he), HeKUTF8(he) ? -klen : klen, cv, HeHASH(he))) {
+                            SvREFCNT_dec(cv);
+                            SvREFCNT_dec((SV *)copy);
+                            return NULL;
+                        }
+                        if (st->track_top && depth == 0 && st->n_top < 32) {
+                            dr_top_entry_t *te = &st->top[st->n_top++];
+                            te->key = HeKEY(he);
+                            te->klen_arg = HeKUTF8(he) ? -klen : klen;
+                            te->hash = HeHASH(he);
+                            te->val = cv;
+                            te->check_work = st->cur_work;
+                            te->check_ok = st->cur_ok;
+                        }
+                    }
                 }
             }
             return newRV_noinc((SV *)copy);
@@ -2022,17 +2245,28 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
             AV *av = (AV *)rv;
             SSize_t top = av_len(av);
             AV *copy;
+            SV **arr;
+            SV **dst;
             SSize_t i;
             if (top >= 0) {
                 if (!uv_add_le(&st->nodes, (UV)(top + 1), st->max_nodes)) return NULL;
             }
+            if (st->track_top && depth >= 1 && top + 1 > DR_MAX_CONTAINER) st->cur_ok = 0;
             copy = newAV();
-            if (top >= 0) av_extend(copy, top);
-            for (i = 0; i <= top; i++) {
-                SV **svp = av_fetch(av, i, 0);
-                SV *ce = dr_copy_plain_sv(aTHX_ svp ? *svp : NULL, depth + 1, st);
-                if (!ce) { SvREFCNT_dec((SV *)copy); return NULL; }
-                av_store(copy, i, ce);
+            if (top >= 0) {
+                av_extend(copy, top);
+                arr = AvARRAY(av);
+                dst = AvARRAY(copy);
+                for (i = 0; i <= top; i++) {
+                    SV *ce = dr_copy_plain_sv(aTHX_ arr ? arr[i] : NULL, depth + 1, st);
+                    if (!ce) {
+                        AvFILLp(copy) = i - 1;
+                        SvREFCNT_dec((SV *)copy);
+                        return NULL;
+                    }
+                    dst[i] = ce;
+                }
+                AvFILLp(copy) = top;
             }
             return newRV_noinc((SV *)copy);
         }
@@ -2042,20 +2276,39 @@ static SV *dr_copy_plain_sv(pTHX_ SV *src, UV depth, dr_copy_st_t *st) {
     if (is_core_bool(aTHX_ src)) return NULL;
     if (SvPOK(src)) {
         STRLEN len = SvCUR(src);
-        SV *copy;
         if (!uv_add_le(&st->bytes, (UV)len, st->max_bytes)) return NULL;
-        copy = newSVpvn(SvPVX_const(src), len);
-        if (SvUTF8(src)) SvUTF8_on(copy);
-        return copy;
+        if (st->track_top && depth >= 1) {
+            if (len > DR_MAX_TEXT_BYTES ||
+                (SvUTF8(src) && dr_has_utf8_surrogate((const unsigned char *)SvPVX_const(src), (size_t)len))) {
+                st->cur_ok = 0;
+            }
+            st->cur_work += (UV)len + 1;
+        }
+        /* Use Perl's native Copy-On-Write (COW) for plain POK-only strings:
+         * zero malloc/memcpy while keeping caller and result 100% isolated. */
+        if (!SvIOK(src) && !SvNOK(src)) {
+            return newSVsv_nomg(src);
+        }
+        {
+            SV *copy = newSVpvn(SvPVX_const(src), len);
+            if (SvUTF8(src)) SvUTF8_on(copy);
+            return copy;
+        }
     }
     if (SvIOK(src)) {
         if (SvIsUV(src)) {
             UV u = SvUVX(src);
-            if (!uv_add_le(&st->bytes, (UV)uv_digit_len(u), st->max_bytes)) return NULL;
+            STRLEN dlen = uv_digit_len(u);
+            if (!uv_add_le(&st->bytes, (UV)dlen, st->max_bytes)) return NULL;
+            if (st->track_top && depth >= 1 && st->max_digits < UV_MAX - 2 && (UV)dlen > st->max_digits + 2)
+                st->cur_ok = 0;
             return newSVuv(u);
         } else {
             IV v = SvIVX(src);
-            if (!uv_add_le(&st->bytes, (UV)iv_digit_len(v), st->max_bytes)) return NULL;
+            STRLEN dlen = iv_digit_len(v);
+            if (!uv_add_le(&st->bytes, (UV)dlen, st->max_bytes)) return NULL;
+            if (st->track_top && depth >= 1 && st->max_digits < UV_MAX - 2 && (UV)dlen > st->max_digits + 2)
+                st->cur_ok = 0;
             return newSViv(v);
         }
     }
@@ -2083,6 +2336,13 @@ static inline int dr_spend(dr_eval_ctx_t *ctx, UV units) {
 static inline int dr_at_path(pTHX_ HV *root_hv, const dr_path_t *path, SV **out_val) {
     HV *cur_hv = root_hv;
     size_t i;
+    if (path->len == 1) {
+        const dr_seg_t *seg = &path->segs[0];
+        SV **svp = (SV **)hv_common_key_len(cur_hv, seg->key, seg->klen_arg, HV_FETCH_JUST_SV, NULL, seg->hash);
+        if (!svp) return 0;
+        *out_val = *svp;
+        return 1;
+    }
     for (i = 0; i < path->len; i++) {
         const dr_seg_t *seg = &path->segs[i];
         SV **svp = (SV **)hv_common_key_len(cur_hv, seg->key, seg->klen_arg, HV_FETCH_JUST_SV, NULL, seg->hash);
@@ -2145,25 +2405,36 @@ static int dr_check_value(pTHX_ SV *sv, int depth, dr_eval_ctx_t *ctx) {
         if (SvTYPE(rv) == SVt_PVAV) {
             AV *av = (AV *)rv;
             SSize_t top = av_len(av), i;
+            SV **arr;
             if (top + 1 > DR_MAX_CONTAINER) return 0;
+            arr = AvARRAY(av);
             for (i = 0; i <= top; i++) {
-                SV **e = av_fetch(av, i, 0);
-                if (!dr_check_value(aTHX_ e ? *e : NULL, depth + 1, ctx)) return 0;
+                if (!dr_check_value(aTHX_ arr ? arr[i] : NULL, depth + 1, ctx)) return 0;
             }
             return 1;
         }
         if (SvTYPE(rv) == SVt_PVHV) {
             HV *hv = (HV *)rv;
-            HE *he;
+            HE **buckets;
             if (HvUSEDKEYS(hv) > DR_MAX_CONTAINER) return 0;
-            hv_iterinit(hv);
-            while ((he = hv_iternext(hv)) != NULL) {
-                I32 klen = HeKLEN(he);
-                if (klen == HEf_SVKEY || klen > DR_MAX_TEXT_BYTES) return 0;
-                if (HeKUTF8(he) && dr_has_utf8_surrogate((const unsigned char *)HeKEY(he), (size_t)klen))
-                    return 0;
-                if (!dr_spend(ctx, (UV)klen + 1)) return 0;
-                if (!dr_check_value(aTHX_ HeVAL(he), depth + 1, ctx)) return 0;
+            buckets = HvARRAY(hv);
+            if (buckets) {
+                SSize_t bmax = (SSize_t)HvMAX(hv);
+                SSize_t bi;
+                for (bi = 0; bi <= bmax; bi++) {
+                    HE *he;
+                    for (he = buckets[bi]; he != NULL; he = HeNEXT(he)) {
+                        SV *val = HeVAL(he);
+                        I32 klen;
+                        if (val == &PL_sv_placeholder) continue;
+                        klen = HeKLEN(he);
+                        if (klen == HEf_SVKEY || klen > DR_MAX_TEXT_BYTES) return 0;
+                        if (HeKUTF8(he) && dr_has_utf8_surrogate((const unsigned char *)HeKEY(he), (size_t)klen))
+                            return 0;
+                        if (!dr_spend(ctx, (UV)klen + 1)) return 0;
+                        if (!dr_check_value(aTHX_ val, depth + 1, ctx)) return 0;
+                    }
+                }
             }
             return 1;
         }
@@ -2242,13 +2513,14 @@ static int dr_preflight_node(pTHX_ const dr_node_t *node, SV *val, int present, 
             if (present && val && SvROK(val) && !SvOBJECT(SvRV(val)) && SvTYPE(SvRV(val)) == SVt_PVAV) {
                 AV *av = (AV *)SvRV(val);
                 SSize_t top = av_len(av), k;
+                SV **arr = AvARRAY(av);
                 for (k = 0; k <= top; k++) {
-                    SV **elem = av_fetch(av, k, 0);
+                    SV *elem = arr ? arr[k] : NULL;
                     SV *part = NULL;
                     int found = 0;
                     if (!dr_spend(ctx, 2)) return 0;
-                    if (elem && *elem && SvROK(*elem) && !SvOBJECT(SvRV(*elem)) && SvTYPE(SvRV(*elem)) == SVt_PVHV) {
-                        found = dr_at_path(aTHX_ (HV *)SvRV(*elem), &node->path, &part);
+                    if (elem && SvROK(elem) && !SvOBJECT(SvRV(elem)) && SvTYPE(SvRV(elem)) == SVt_PVHV) {
+                        found = dr_at_path(aTHX_ (HV *)SvRV(elem), &node->path, &part);
                     }
                     if (!dr_check_num_preflight(aTHX_ part, found, ctx->max_digits)) return 0;
                 }
@@ -2356,7 +2628,8 @@ static int dr_apply_normalizer(
                 return 0;
             }
         } else if (op == DR_NORM_NFC) {
-            if (dr_has_non_ascii((const unsigned char *)buf, len)) {
+            if (is_utf8 ? !dr_is_nfc_quick_utf8((const unsigned char *)buf, len)
+                        : dr_has_non_ascii((const unsigned char *)buf, len)) {
                 /* Call Perl's Unicode::Normalize::NFC on this string instead
                  * of bailing out of the entire C evaluation. The module is
                  * always pre-loaded by Selecto::DataRules. */
@@ -2735,14 +3008,15 @@ static const char *dr_eval_node(
         case DR_OP_COLL_SUM: {
             AV *av;
             SSize_t top, i;
+            SV **arr;
             dr_dec_t total = { 0, 0 };
             __int128 max_abs = ((__int128)1 << 118);
             if (!SvROK(val) || SvOBJECT(SvRV(val)) || SvTYPE(SvRV(val)) != SVt_PVAV) return "invalid_type";
             av = (AV *)SvRV(val);
             top = av_len(av);
+            arr = AvARRAY(av);
             for (i = 0; i <= top; i++) {
-                SV **esvp = av_fetch(av, i, 0);
-                SV *elem = esvp ? *esvp : NULL;
+                SV *elem = arr ? arr[i] : NULL;
                 SV *part = NULL;
                 dr_dec_t item;
                 int k;
@@ -2804,9 +3078,9 @@ static const char *dr_eval_node(
             } else {
                 memset(stack_slots, 0, cap_slots * sizeof(dr_slot_t));
             }
+            SV **uarr = AvARRAY(av);
             for (i = 0; i < n; i++) {
-                SV **esvp = av_fetch(av, i, 0);
-                SV *item = esvp ? *esvp : NULL;
+                SV *item = uarr ? uarr[i] : NULL;
                 size_t key_off, key_len, p, mask, pos;
                 uint64_t h;
                 if (!item || !SvROK(item) || SvOBJECT(SvRV(item)) || SvTYPE(SvRV(item)) != SVt_PVHV) {
@@ -2822,8 +3096,19 @@ static const char *dr_eval_node(
                         dr_sb_free(&pool);
                         return "missing_unique_field";
                     }
-                    if (!dr_sb_putc(&pool, '\x1f') ||
-                        !dr_append_canon_json(aTHX_ &pool, part, 0, ctx->max_digits)) {
+                    if (!dr_sb_putc(&pool, '\x1f')) {
+                        if (slots != stack_slots) free(slots);
+                        dr_sb_free(&pool);
+                        return DR_FALLBACK;
+                    }
+                    if (part && SvPOK(part) && !SvROK(part) && !SvMAGICAL(part)) {
+                        if (!dr_sb_put_json_str(&pool, (const unsigned char *)SvPVX_const(part),
+                                (size_t)SvCUR(part), SvUTF8(part) ? 1 : 0)) {
+                            if (slots != stack_slots) free(slots);
+                            dr_sb_free(&pool);
+                            return DR_FALLBACK;
+                        }
+                    } else if (!dr_append_canon_json(aTHX_ &pool, part, 0, ctx->max_digits)) {
                         if (slots != stack_slots) free(slots);
                         dr_sb_free(&pool);
                         return DR_FALLBACK;
@@ -2907,10 +3192,45 @@ static const char *dr_default_message_for_code(const char *code) {
     return "rule failed";
 }
 
+static int dr_hashes_ready = 0;
+static U32 DR_H_BINDING_ID, DR_H_RULE_ID, DR_H_RULE_VERSION, DR_H_PATH;
+static U32 DR_H_ENFORCEMENT, DR_H_DISPOSITION, DR_H_CODE, DR_H_MESSAGE;
+static U32 DR_H_MESSAGE_KEY, DR_H_DETAILS, DR_H_ID, DR_H_VERSION;
+static U32 DR_H_STAGE, DR_H_RULE, DR_H_SCHEMA, DR_H_VALUES, DR_H_OUTCOMES, DR_H_OBLIGATIONS;
+static U32 DR_H_REQUIRED, DR_H_ADVISORY, DR_H_PASSED, DR_H_FAILED, DR_H_NA, DR_H_PENDING, DR_H_RESULT_SCHEMA;
+
+static void dr_init_hashes(void) {
+    if (dr_hashes_ready) return;
+    PERL_HASH(DR_H_BINDING_ID,    "binding_id",   10);
+    PERL_HASH(DR_H_RULE_ID,       "rule_id",       7);
+    PERL_HASH(DR_H_RULE_VERSION,  "rule_version", 12);
+    PERL_HASH(DR_H_PATH,          "path",          4);
+    PERL_HASH(DR_H_ENFORCEMENT,   "enforcement",  11);
+    PERL_HASH(DR_H_DISPOSITION,   "disposition",  11);
+    PERL_HASH(DR_H_CODE,          "code",          4);
+    PERL_HASH(DR_H_MESSAGE,       "message",       7);
+    PERL_HASH(DR_H_MESSAGE_KEY,   "message_key",  11);
+    PERL_HASH(DR_H_DETAILS,       "details",       7);
+    PERL_HASH(DR_H_ID,            "id",            2);
+    PERL_HASH(DR_H_VERSION,       "version",       7);
+    PERL_HASH(DR_H_STAGE,         "stage",         5);
+    PERL_HASH(DR_H_RULE,          "rule",          4);
+    PERL_HASH(DR_H_SCHEMA,        "schema",        6);
+    PERL_HASH(DR_H_VALUES,        "values",        6);
+    PERL_HASH(DR_H_OUTCOMES,      "outcomes",      8);
+    PERL_HASH(DR_H_OBLIGATIONS,   "obligations",  11);
+    PERL_HASH(DR_H_REQUIRED,      "required",      8);
+    PERL_HASH(DR_H_ADVISORY,      "advisory",      8);
+    PERL_HASH(DR_H_PASSED,        "passed",        6);
+    PERL_HASH(DR_H_FAILED,        "failed",        6);
+    PERL_HASH(DR_H_NA,            "not_applicable", 14);
+    PERL_HASH(DR_H_PENDING,       "pending",       7);
+    PERL_HASH(DR_H_RESULT_SCHEMA, "selecto.rule_evaluation_result.v1", 33);
+    dr_hashes_ready = 1;
+}
+
 static inline SV *dr_new_str_sv(pTHX_ const dr_str_t *s) {
-    SV *sv = newSVpvn(s->str, s->len);
-    if (s->is_utf8) SvUTF8_on(sv);
-    return sv;
+    return newSVpvn_share(s->str, s->is_utf8 ? -(I32)s->len : (I32)s->len, s->hash);
 }
 
 static inline SV *dr_new_ver_sv(pTHX_ const dr_binding_t *b) {
@@ -2922,6 +3242,7 @@ static SV *dr_build_outcome_sv(
     const dr_binding_t *b,
     const char *disp,
     STRLEN disp_len,
+    U32 disp_hash,
     const char *code
 ) {
     HV *hv = newHV();
@@ -2931,30 +3252,35 @@ static SV *dr_build_outcome_sv(
     hv_ksplit(hv, 10);
     av_extend(path_av, (SSize_t)(b->path.len - 1));
     for (i = 0; i < b->path.len; i++) {
-        SV *seg = newSVpvn(b->path.segs[i].key, b->path.segs[i].len);
-        if (b->path.segs[i].is_utf8) SvUTF8_on(seg);
-        av_store(path_av, (SSize_t)i, seg);
+        const dr_seg_t *seg = &b->path.segs[i];
+        SV *seg_sv = newSVpvn_share(seg->key, seg->is_utf8 ? -(I32)seg->len : (I32)seg->len, seg->hash);
+        av_store(path_av, (SSize_t)i, seg_sv);
     }
 
-    (void)hv_stores(hv, "binding_id", dr_new_str_sv(aTHX_ &b->binding_id));
-    (void)hv_stores(hv, "rule_id", dr_new_str_sv(aTHX_ &b->rule_id));
-    (void)hv_stores(hv, "rule_version", dr_new_ver_sv(aTHX_ b));
-    (void)hv_stores(hv, "path", newRV_noinc((SV *)path_av));
-    (void)hv_stores(hv, "enforcement", b->required ? newSVpvs("required") : newSVpvs("advisory"));
-    (void)hv_stores(hv, "disposition", newSVpvn(disp, disp_len));
+    (void)hv_store(hv, "binding_id", 10, dr_new_str_sv(aTHX_ &b->binding_id), DR_H_BINDING_ID);
+    (void)hv_store(hv, "rule_id", 7, dr_new_str_sv(aTHX_ &b->rule_id), DR_H_RULE_ID);
+    (void)hv_store(hv, "rule_version", 12, dr_new_ver_sv(aTHX_ b), DR_H_RULE_VERSION);
+    (void)hv_store(hv, "path", 4, newRV_noinc((SV *)path_av), DR_H_PATH);
+    (void)hv_store(hv, "enforcement", 11,
+        b->required ? newSVpvn_share("required", 8, DR_H_REQUIRED)
+                    : newSVpvn_share("advisory", 8, DR_H_ADVISORY),
+        DR_H_ENFORCEMENT);
+    (void)hv_store(hv, "disposition", 11, newSVpvn_share(disp, (I32)disp_len, disp_hash), DR_H_DISPOSITION);
     if (code) {
-        (void)hv_stores(hv, "code", newSVpv(code, 0));
+        (void)hv_store(hv, "code", 4, newSVpvn_share(code, (I32)strlen(code), 0), DR_H_CODE);
         if (disp_len == 6 && memcmp(disp, "failed", 6) == 0 && b->has_msg_default) {
-            (void)hv_stores(hv, "message", dr_new_str_sv(aTHX_ &b->msg_default));
+            (void)hv_store(hv, "message", 7, dr_new_str_sv(aTHX_ &b->msg_default), DR_H_MESSAGE);
         } else {
-            (void)hv_stores(hv, "message", newSVpv(dr_default_message_for_code(code), 0));
+            const char *msg = dr_default_message_for_code(code);
+            (void)hv_store(hv, "message", 7, newSVpvn_share(msg, (I32)strlen(msg), 0), DR_H_MESSAGE);
         }
     } else {
-        (void)hv_stores(hv, "code", newSV(0));
-        (void)hv_stores(hv, "message", newSV(0));
+        (void)hv_store(hv, "code", 4, newSV(0), DR_H_CODE);
+        (void)hv_store(hv, "message", 7, newSV(0), DR_H_MESSAGE);
     }
-    (void)hv_stores(hv, "message_key", b->has_msg_key ? dr_new_str_sv(aTHX_ &b->msg_key) : newSV(0));
-    (void)hv_stores(hv, "details", newRV_noinc((SV *)newHV()));
+    (void)hv_store(hv, "message_key", 11,
+        b->has_msg_key ? dr_new_str_sv(aTHX_ &b->msg_key) : newSV(0), DR_H_MESSAGE_KEY);
+    (void)hv_store(hv, "details", 7, newRV_noinc((SV *)newHV()), DR_H_DETAILS);
 
     return newRV_noinc((SV *)hv);
 }
@@ -2969,27 +3295,17 @@ static SV *dr_build_obligation_sv(
     HV *rhv = newHV();
     hv_ksplit(hv, 4);
     hv_ksplit(rhv, 2);
-    (void)hv_stores(rhv, "id", dr_new_str_sv(aTHX_ &b->rule_id));
-    (void)hv_stores(rhv, "version", dr_new_ver_sv(aTHX_ b));
+    (void)hv_store(rhv, "id", 2, dr_new_str_sv(aTHX_ &b->rule_id), DR_H_ID);
+    (void)hv_store(rhv, "version", 7, dr_new_ver_sv(aTHX_ b), DR_H_VERSION);
 
-    (void)hv_stores(hv, "binding_id", dr_new_str_sv(aTHX_ &b->binding_id));
-    (void)hv_stores(hv, "stage", newSVpvn(stage_str, stage_len));
-    (void)hv_stores(hv, "rule", newRV_noinc((SV *)rhv));
-    (void)hv_stores(hv, "enforcement", b->required ? newSVpvs("required") : newSVpvs("advisory"));
+    (void)hv_store(hv, "binding_id", 10, dr_new_str_sv(aTHX_ &b->binding_id), DR_H_BINDING_ID);
+    (void)hv_store(hv, "stage", 5, newSVpvn_share(stage_str, (I32)stage_len, 0), DR_H_STAGE);
+    (void)hv_store(hv, "rule", 4, newRV_noinc((SV *)rhv), DR_H_RULE);
+    (void)hv_store(hv, "enforcement", 11,
+        b->required ? newSVpvn_share("required", 8, DR_H_REQUIRED)
+                    : newSVpvn_share("advisory", 8, DR_H_ADVISORY),
+        DR_H_ENFORCEMENT);
     return newRV_noinc((SV *)hv);
-}
-
-/* Whether a binding applies to a request; Selecto::DataRules::_applies answers
- * alike. An upsert can insert or update, so it also follows the write bindings
- * that name insert or update. An action input keeps to the operation it names. */
-static int dr_applies(const dr_binding_t *b, int scope_id, int op_bit, const char *act_s, size_t act_len) {
-    if (b->scope_id != scope_id) return 0;
-    if (scope_id == DR_STAGE_ACTION_INPUT) {
-        if (b->action.len != act_len || memcmp(b->action.str, act_s, act_len) != 0) return 0;
-    } else if (op_bit == DR_OPBIT_UPSERT) {
-        op_bit |= DR_OPBIT_INSERT | DR_OPBIT_UPDATE;
-    }
-    return b->op_mask == 0 || (b->op_mask & op_bit) != 0;
 }
 
 /* Main entry: eval_data_rules_xs -> returns envelope HV ref, or &PL_sv_undef on fallback */
@@ -3014,23 +3330,31 @@ static SV *dr_eval_rules_xs(
     STRLEN stage_len;
     int scope_id;
     int op_bit = 0;
+    int op_idx = 0;
     const char *act_s = NULL;
     size_t act_len = 0;
     int unavailable = 0;
-    size_t app_stack[64];
-    size_t *app = app_stack;
-    size_t n_app = 0, i, k;
+    const dr_bucket_t *bucket = NULL;
+    const size_t *app = NULL;
+    size_t n_app = 0, k;
     int any_normalizer = 0;
     SV *norm_sv = NULL;
     HV *norm_hv = NULL;
     dr_copy_st_t copy_st;
     dr_eval_ctx_t ctx;
-    uint8_t loc_done_stack[64];
     uint8_t loc_fail_stack[64];
-    uint8_t *loc_done = loc_done_stack;
+    uint8_t loc_chk_stack[64];
+    uint8_t loc_pres_stack[64];
+    UV      loc_work_stack[64];
+    SV     *loc_val_stack[64];
     uint8_t *loc_fail = loc_fail_stack;
+    uint8_t *loc_chk  = loc_chk_stack;
+    uint8_t *loc_pres = loc_pres_stack;
+    UV      *loc_work = loc_work_stack;
+    SV     **loc_val  = loc_val_stack;
     size_t n_locs;
     int normalized_mutated = 0;
+    int any_norm_fail = 0;
     AV *outcomes_av = NULL;
     AV *obligations_av = NULL;
     int has_req_fail = 0;
@@ -3038,8 +3362,10 @@ static SV *dr_eval_rules_xs(
     int all_na = 1;
     const char *disp_str;
     STRLEN disp_len;
+    U32 disp_hash;
     HV *env_hv;
 
+    if (!dr_hashes_ready) dr_init_hashes();
     if (max_work < DR_MIN_FAST_WORK) return &PL_sv_undef;
     if (!self_sv || SvMAGICAL(self_sv) || !SvROK(self_sv) ||
         has_unsafe_container_magic(aTHX_ SvRV(self_sv)) || SvTYPE(SvRV(self_sv)) != SVt_PVHV) return &PL_sv_undef;
@@ -3064,6 +3390,7 @@ static SV *dr_eval_rules_xs(
         if (SvROK(op_sv) || SvMAGICAL(op_sv) || !SvPOK(op_sv)) return &PL_sv_undef;
         op_bit = dr_parse_opbit_str(SvPVX_const(op_sv), SvCUR(op_sv));
         if (op_bit < 0) return &PL_sv_undef;
+        op_idx = dr_opbit_to_idx(op_bit);
     }
 
     /* Validate action if stage == action_input */
@@ -3093,96 +3420,133 @@ static SV *dr_eval_rules_xs(
         }
     }
 
-    /* Filter applicable bindings */
-    if (pack->n_bindings > 64) {
-        app = (size_t *)malloc(pack->n_bindings * sizeof(size_t));
-        if (!app) return &PL_sv_undef;
-    }
-    for (i = 0; i < pack->n_bindings; i++) {
-        const dr_binding_t *b = &pack->bindings[i];
-        if (!dr_applies(b, scope_id, op_bit, act_s, act_len)) continue;
-        app[n_app++] = i;
-        if (b->n_norm_steps > 0) any_normalizer = 1;
-    }
-
-    /* Step 1: Admit subject tree.
-     * When no normalizer will mutate (test_only, unavailable, or none
-     * declared): validate in place, evaluate against the original tree, then
-     * deep-copy once at the end for the result `values` key.
-     * When normalizers are present: deep-copy up front as before. */
-    if (!any_normalizer || test_only || unavailable) {
-        const void *val_ancestors[66];
-        UV val_nodes = 1, val_bytes = 0;
-        if (val_nodes > max_nodes) {
-            if (app != app_stack) free(app);
-            return &PL_sv_undef;
+    /* O(1) pre-bucketed lookup of applicable bindings */
+    if (scope_id == DR_STAGE_ACTION_INPUT) {
+        size_t ai;
+        for (ai = 0; ai < pack->n_action_buckets; ai++) {
+            if (pack->action_buckets[ai].action.len == act_len &&
+                (act_len == 0 || memcmp(pack->action_buckets[ai].action.str, act_s, act_len) == 0)) {
+                bucket = &pack->action_buckets[ai].op_buckets[op_idx];
+                break;
+            }
         }
-        if (!dr_validate_plain_sv(aTHX_ subject_sv, 0, &val_nodes, &val_bytes,
-                max_nodes, max_depth, max_bytes, val_ancestors)) {
-            if (app != app_stack) free(app);
-            return &PL_sv_undef;
-        }
-        norm_hv = (HV *)SvRV(subject_sv);
-        norm_sv = NULL;
     } else {
-        copy_st.nodes = 1;
-        copy_st.bytes = 0;
-        copy_st.max_nodes = max_nodes;
-        copy_st.max_depth = max_depth;
-        copy_st.max_bytes = max_bytes;
-        copy_st.bool_stash = NULL;
-        if (copy_st.nodes > copy_st.max_nodes) {
-            if (app != app_stack) free(app);
-            return &PL_sv_undef;
-        }
-        norm_sv = dr_copy_plain_sv(aTHX_ subject_sv, 0, &copy_st);
-        if (!norm_sv) {
-            if (app != app_stack) free(app);
-            return &PL_sv_undef;
-        }
-        norm_hv = (HV *)SvRV(norm_sv);
+        bucket = &pack->buckets[scope_id][op_idx];
     }
 
-    /* Step 2: Preflight every applicable binding before normalizers/conditions */
+    if (bucket) {
+        app = bucket->binding_idxs;
+        n_app = bucket->n_bindings;
+        any_normalizer = bucket->any_normalizer;
+    }
+
+    /* Step 1: Single-pass subject admission + COW-backed copy + fused
+     * dr_check_value accounting for top-level keys (avoids walking 32-item
+     * nested arrays a second time during preflight!). */
+    copy_st.nodes = 1;
+    copy_st.bytes = 0;
+    copy_st.max_nodes = max_nodes;
+    copy_st.max_depth = max_depth;
+    copy_st.max_bytes = max_bytes;
+    copy_st.max_digits = max_digits;
+    copy_st.bool_stash = NULL;
+    copy_st.track_top = (HvUSEDKEYS((HV *)SvRV(subject_sv)) <= 32) ? 1 : 0;
+    copy_st.n_top = 0;
+    copy_st.cur_work = 0;
+    copy_st.cur_ok = 1;
+    if (copy_st.nodes > copy_st.max_nodes) return &PL_sv_undef;
+    norm_sv = dr_copy_plain_sv(aTHX_ subject_sv, 0, &copy_st);
+    if (!norm_sv) return &PL_sv_undef;
+    norm_hv = (HV *)SvRV(norm_sv);
+
+    n_locs = (size_t)pack->max_loc_id + 1;
+    if (n_locs > 64) {
+        loc_fail = (uint8_t *)calloc(n_locs, 1);
+        loc_chk  = (uint8_t *)calloc(n_locs, 1);
+        loc_pres = (uint8_t *)calloc(n_locs, 1);
+        loc_work = (UV *)calloc(n_locs, sizeof(UV));
+        loc_val  = (SV **)calloc(n_locs, sizeof(SV *));
+        if (!loc_fail || !loc_chk || !loc_pres || !loc_work || !loc_val) goto fallback;
+    } else {
+        memset(loc_chk_stack, 0, n_locs);
+    }
+
+    /* Step 2: Preflight every applicable binding before normalizers/conditions.
+     * Reuse fused top-level check_value results and deduplicate per loc_id. */
     ctx.max_digits = max_digits;
     ctx.work_limit = max_work / 2;
     ctx.work = 0;
 
     for (k = 0; k < n_app; k++) {
         const dr_binding_t *b = &pack->bindings[app[k]];
-        SV *val = NULL;
-        int present = dr_at_path(aTHX_ norm_hv, &b->path, &val);
-        if (!dr_check_value(aTHX_ present ? val : NULL, 0, &ctx)) goto fallback;
+        int lid = b->loc_id;
+        SV *val;
+        int present;
+        if (loc_chk[lid]) {
+            val = loc_val[lid];
+            present = loc_pres[lid];
+            if (!dr_spend(&ctx, loc_work[lid])) goto fallback;
+        } else if (copy_st.track_top && b->path.len == 1) {
+            const dr_seg_t *seg = &b->path.segs[0];
+            size_t ti;
+            int matched = 0;
+            val = NULL;
+            present = 0;
+            for (ti = 0; ti < copy_st.n_top; ti++) {
+                const dr_top_entry_t *te = &copy_st.top[ti];
+                if (te->klen_arg == seg->klen_arg &&
+                    (seg->hash == 0 || te->hash == seg->hash) &&
+                    memcmp(te->key, seg->key, seg->len) == 0) {
+                    if (!te->check_ok) goto fallback;
+                    if (!dr_spend(&ctx, te->check_work)) goto fallback;
+                    val = te->val;
+                    present = 1;
+                    loc_chk[lid] = 1;
+                    loc_val[lid] = val;
+                    loc_pres[lid] = 1;
+                    loc_work[lid] = te->check_work;
+                    matched = 1;
+                    break;
+                }
+            }
+            if (!matched) {
+                /* Key absent from subject: dr_check_value(NULL) spends 1 */
+                if (!dr_spend(&ctx, 1)) goto fallback;
+                loc_chk[lid] = 1;
+                loc_val[lid] = NULL;
+                loc_pres[lid] = 0;
+                loc_work[lid] = 1;
+            }
+        } else {
+            UV w0 = ctx.work;
+            val = NULL;
+            present = dr_at_path(aTHX_ norm_hv, &b->path, &val);
+            if (!dr_check_value(aTHX_ present ? val : NULL, 0, &ctx)) goto fallback;
+            loc_chk[lid] = 1;
+            loc_val[lid] = val;
+            loc_pres[lid] = (uint8_t)present;
+            loc_work[lid] = ctx.work - w0;
+        }
         if (!dr_preflight_node(aTHX_ b->rule_node, val, present, norm_hv, &ctx)) goto fallback;
         if (b->cond_node && !dr_preflight_node(aTHX_ b->cond_node, val, present, norm_hv, &ctx)) goto fallback;
     }
 
-    /* Step 3: Run normalizers (once per loc_id) */
-    n_locs = (size_t)pack->max_loc_id + 1;
-    if (n_locs > 64) {
-        loc_done = (uint8_t *)calloc(n_locs, 1);
-        loc_fail = (uint8_t *)calloc(n_locs, 1);
-        if (!loc_done || !loc_fail) goto fallback;
-    } else {
-        memset(loc_done_stack, 0, n_locs);
-        memset(loc_fail_stack, 0, n_locs);
-    }
-
-    if (!test_only && !unavailable && any_normalizer) {
-        for (k = 0; k < n_app; k++) {
-            const dr_binding_t *b = &pack->bindings[app[k]];
-            SV *cur_val = NULL;
+    /* Step 3: Run pre-deduplicated normalizers */
+    if (!test_only && !unavailable && any_normalizer && bucket->n_norms > 0) {
+        if (n_locs <= 64) memset(loc_fail_stack, 0, n_locs);
+        for (k = 0; k < bucket->n_norms; k++) {
+            const dr_binding_t *b = &pack->bindings[bucket->norm_idxs[k]];
+            int lid = b->loc_id;
+            SV *cur_val = loc_val[lid];
             SV *next_val = NULL;
             int changed = 0, nrc;
-            if (b->n_norm_steps == 0) continue;
-            if (loc_done[b->loc_id]) continue;
-            loc_done[b->loc_id] = 1;
-            if (!dr_at_path(aTHX_ norm_hv, &b->path, &cur_val) || !cur_val || !SvOK(cur_val))
+            if (!loc_pres[lid] || !cur_val || !SvOK(cur_val))
                 continue;
             nrc = dr_apply_normalizer(aTHX_ cur_val, b->norm_steps, b->n_norm_steps, &ctx, &next_val, &changed);
             if (nrc == 2) goto fallback;
             if (nrc == 1) {
-                loc_fail[b->loc_id] = 1;
+                loc_fail[lid] = 1;
+                any_norm_fail = 1;
             } else if (changed) {
                 if (!dr_set_path(aTHX_ norm_hv, &b->path, next_val)) goto fallback;
                 normalized_mutated = 1;
@@ -3201,14 +3565,51 @@ static SV *dr_eval_rules_xs(
     for (k = 0; k < n_app; k++) {
         const dr_binding_t *b = &pack->bindings[app[k]];
         SV *val = NULL;
-        int present = dr_at_path(aTHX_ norm_hv, &b->path, &val);
+        int present;
         const char *cond_code = NULL;
         const char *rule_code = NULL;
 
-        if (normalized_mutated && b->needs_post_norm) {
-            if (!dr_preflight_node(aTHX_ b->rule_node, val, present, norm_hv, &ctx)) goto fallback;
-            if (b->cond_node && !dr_preflight_node(aTHX_ b->cond_node, val, present, norm_hv, &ctx)) goto fallback;
+        if (!normalized_mutated) {
+            val = loc_val[b->loc_id];
+            present = loc_pres[b->loc_id];
+        } else {
+            present = dr_at_path(aTHX_ norm_hv, &b->path, &val);
+            if (b->needs_post_norm) {
+                if (!dr_preflight_node(aTHX_ b->rule_node, val, present, norm_hv, &ctx)) goto fallback;
+                if (b->cond_node && !dr_preflight_node(aTHX_ b->cond_node, val, present, norm_hv, &ctx)) goto fallback;
+            }
         }
+        if (unavailable) {
+            /* Conservative work upper bound: when the binding has no fallback
+             * ops and its worst-case evaluation work fits within ctx.work_limit,
+             * we can emit the obligation directly while still enforcing exact
+             * resource refusal on large or tight-budget inputs. */
+            if (!b->has_fallback && !b->cond_node) {
+                UV ub = 64;
+                const dr_node_t *rn = b->rule_node;
+                if (rn->op == DR_OP_COLL_UNIQUE_BY) {
+                    if (present && val && SvROK(val) && !SvOBJECT(SvRV(val)) && SvTYPE(SvRV(val)) == SVt_PVAV) {
+                        UV n = (UV)(av_len((AV *)SvRV(val)) + 1);
+                        ub = (n * (n > 0 ? n - 1 : 0)) / 2 + n * (UV)rn->n_unique_paths + 16;
+                    }
+                } else if (rn->op == DR_OP_COLL_SUM) {
+                    if (present && val && SvROK(val) && !SvOBJECT(SvRV(val)) && SvTYPE(SvRV(val)) == SVt_PVAV) {
+                        UV n = (UV)(av_len((AV *)SvRV(val)) + 1);
+                        ub = n * 40 + 16;
+                    }
+                } else if (rn->op == DR_OP_TEXT_PATTERN && rn->pattern) {
+                    UV slen = (present && val && SvPOK(val)) ? (UV)SvCUR(val) : 0;
+                    ub = ((UV)rn->pattern->n_nfa * 6 + 16) * (slen + 1) + 16;
+                }
+                if (ub <= ctx.work_limit && ctx.work <= ctx.work_limit - ub) {
+                    ctx.work += ub;
+                    av_push(obligations_av, dr_build_obligation_sv(aTHX_ b, stage_s, stage_len));
+                    if (b->required) has_req_pending = 1;
+                    continue;
+                }
+            }
+        }
+
         if (b->cond_node) {
             cond_code = dr_eval_node(aTHX_ b->cond_node, val, present, norm_hv, &ctx);
             if (cond_code == DR_FALLBACK) goto fallback;
@@ -3222,66 +3623,60 @@ static SV *dr_eval_rules_xs(
             continue;
         }
 
-        if (loc_fail[b->loc_id]) {
+        if (any_norm_fail && loc_fail[b->loc_id]) {
             all_na = 0;
             if (b->required) has_req_fail = 1;
-            av_push(outcomes_av, dr_build_outcome_sv(aTHX_ b, "failed", 6, "normalization_error"));
+            av_push(outcomes_av, dr_build_outcome_sv(aTHX_ b, "failed", 6, DR_H_FAILED, "normalization_error"));
         } else if (cond_code != NULL) {
-            av_push(outcomes_av, dr_build_outcome_sv(aTHX_ b, "not_applicable", 14, NULL));
+            av_push(outcomes_av, dr_build_outcome_sv(aTHX_ b, "not_applicable", 14, DR_H_NA, NULL));
         } else if (rule_code != NULL) {
             all_na = 0;
             if (b->required) has_req_fail = 1;
-            av_push(outcomes_av, dr_build_outcome_sv(aTHX_ b, "failed", 6, rule_code));
+            av_push(outcomes_av, dr_build_outcome_sv(aTHX_ b, "failed", 6, DR_H_FAILED, rule_code));
         } else {
             all_na = 0;
-            av_push(outcomes_av, dr_build_outcome_sv(aTHX_ b, "passed", 6, NULL));
+            av_push(outcomes_av, dr_build_outcome_sv(aTHX_ b, "passed", 6, DR_H_PASSED, NULL));
         }
     }
 
     if (has_req_fail) {
-        disp_str = "failed"; disp_len = 6;
+        disp_str = "failed"; disp_len = 6; disp_hash = DR_H_FAILED;
     } else if (has_req_pending) {
-        disp_str = "pending"; disp_len = 7;
+        disp_str = "pending"; disp_len = 7; disp_hash = DR_H_PENDING;
     } else if (n_app > 0 && av_len(obligations_av) < 0 && all_na) {
-        disp_str = "not_applicable"; disp_len = 14;
+        disp_str = "not_applicable"; disp_len = 14; disp_hash = DR_H_NA;
     } else {
-        disp_str = "passed"; disp_len = 6;
+        disp_str = "passed"; disp_len = 6; disp_hash = DR_H_PASSED;
     }
 
-    /* When we validated in place (norm_sv == NULL), deep-copy the subject now
-     * for the result's `values` key — callers may mutate it. The copy is
-     * already admitted; limits were checked by dr_validate_plain_sv above. */
-    if (!norm_sv) {
-        copy_st.nodes = 1;
-        copy_st.bytes = 0;
-        copy_st.max_nodes = max_nodes;
-        copy_st.max_depth = max_depth;
-        copy_st.max_bytes = max_bytes;
-        copy_st.bool_stash = NULL;
-        norm_sv = dr_copy_plain_sv(aTHX_ subject_sv, 0, &copy_st);
-        if (!norm_sv) goto fallback;
+    if (loc_fail != loc_fail_stack) {
+        free(loc_fail);
+        free(loc_chk);
+        free(loc_pres);
+        free(loc_work);
+        free(loc_val);
     }
-
-    if (loc_done != loc_done_stack) free(loc_done);
-    if (loc_fail != loc_fail_stack) free(loc_fail);
-    if (app != app_stack) free(app);
 
     env_hv = newHV();
     hv_ksplit(env_hv, 5);
-    (void)hv_stores(env_hv, "schema", newSVpvs("selecto.rule_evaluation_result.v1"));
-    (void)hv_stores(env_hv, "disposition", newSVpvn(disp_str, disp_len));
-    (void)hv_stores(env_hv, "values", norm_sv);
-    (void)hv_stores(env_hv, "outcomes", newRV_noinc((SV *)outcomes_av));
-    (void)hv_stores(env_hv, "obligations", newRV_noinc((SV *)obligations_av));
+    (void)hv_store(env_hv, "schema", 6, newSVpvn_share("selecto.rule_evaluation_result.v1", 33, DR_H_RESULT_SCHEMA), DR_H_SCHEMA);
+    (void)hv_store(env_hv, "disposition", 11, newSVpvn_share(disp_str, (I32)disp_len, disp_hash), DR_H_DISPOSITION);
+    (void)hv_store(env_hv, "values", 6, norm_sv, DR_H_VALUES);
+    (void)hv_store(env_hv, "outcomes", 8, newRV_noinc((SV *)outcomes_av), DR_H_OUTCOMES);
+    (void)hv_store(env_hv, "obligations", 11, newRV_noinc((SV *)obligations_av), DR_H_OBLIGATIONS);
     return newRV_noinc((SV *)env_hv);
 
 fallback:
     if (outcomes_av) SvREFCNT_dec((SV *)outcomes_av);
     if (obligations_av) SvREFCNT_dec((SV *)obligations_av);
     if (norm_sv) SvREFCNT_dec(norm_sv);
-    if (loc_done != loc_done_stack) free(loc_done);
-    if (loc_fail != loc_fail_stack) free(loc_fail);
-    if (app != app_stack) free(app);
+    if (loc_fail != loc_fail_stack) {
+        free(loc_fail);
+        free(loc_chk);
+        free(loc_pres);
+        free(loc_work);
+        free(loc_val);
+    }
     return &PL_sv_undef;
 }
 

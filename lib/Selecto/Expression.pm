@@ -8,6 +8,7 @@ use Selecto::Error           ();
 use Selecto::OperationBudget ();
 use Cpanel::JSON::XS         ();
 use JSON::PP                 ();
+BEGIN { Selecto::OperationBudget::_CORE_BOOL and warnings->unimport('experimental::builtin') }
 our $_CONSTRUCTION_LIMITS;
 
 # Set once a quantified comparison was given a callback to call later.
@@ -17,6 +18,13 @@ our $_CALLBACKS = 0;
 my @OPERAND_CLASSES =
   qw(Selecto::Query Selecto::Domain Selecto::Domain::Association);
 
+my %_EXPR_CHILD_OPS = map { $_ => 1 } qw(
+  eq ne gt gte lt lte is_null not_null not
+  sum sum_zero avg min max count_field count_distinct
+  stddev_samp stddev_pop var_samp var_pop true_count false_count
+  true_percentage ratio_of_sums trim
+);
+
 sub new {
     my ( $class, $kind, @arguments ) = @_;
     Selecto::Error->throw(
@@ -24,6 +32,184 @@ sub new {
         'raw SQL is outside governed expressions',
         { path => [] }
     ) if defined($kind) && !ref($kind) && $kind eq 'raw_sql';
+
+    # Fast paths for exact Selecto::Expression with plain Selecto::Limits:
+    # compute identical node/byte/depth measures inline without allocating an
+    # OperationBudget object, traversal stack, or recursive _clone on every AST
+    # node. Any exotic ref, core boolean, or limit breach falls straight through
+    # to the full slow path so errors/codes/details stay 100% identical.
+    my $lim = defined($_CONSTRUCTION_LIMITS)
+      ? $_CONSTRUCTION_LIMITS
+      : Selecto::OperationBudget->default_limits;
+    if (   $class eq __PACKAGE__
+        && defined($kind)
+        && !ref($kind)
+        && ref($lim) eq 'Selecto::Limits' )
+    {
+        if ( $kind eq 'field' || $kind eq 'context' || $kind eq 'this' ) {
+            if ( @arguments == 1 && defined( $arguments[0] ) && !ref( $arguments[0] ) ) {
+                my $len = do { use bytes; length( $arguments[0] ) };
+                if (   2 <= $lim->{max_expression_nodes}
+                    && $len <= $lim->{max_state_bytes}
+                    && 1 <= $lim->{max_expression_depth} )
+                {
+                    my $self = bless {
+                        kind       => $kind,
+                        arguments  => [ $arguments[0] ],
+                        alias_name => undef,
+                    }, $class;
+                    return _measured( $self, 2, $len, 2 );
+                }
+            }
+        }
+        elsif ( $kind eq 'count' || $kind eq 'now' ) {
+            if ( !@arguments && 1 <= $lim->{max_expression_nodes} ) {
+                my $self = bless {
+                    kind       => $kind,
+                    arguments  => [],
+                    alias_name => undef,
+                }, $class;
+                return _measured( $self, 1, 0, 1 );
+            }
+        }
+        elsif ( $kind eq 'literal' ) {
+            if (   @arguments == 1
+                && !ref( $arguments[0] )
+                && !( Selecto::OperationBudget::_CORE_BOOL && builtin::is_bool( $arguments[0] ) ) )
+            {
+                my $v   = $arguments[0];
+                my $len = defined($v) ? do { use bytes; length($v) } : 0;
+                if (   2 <= $lim->{max_expression_nodes}
+                    && $len <= $lim->{max_state_bytes}
+                    && $len <= $lim->{max_value_bytes}
+                    && $len <= $lim->{max_parameter_bytes}
+                    && 1 <= $lim->{max_expression_depth} )
+                {
+                    # Store original $arguments[0], never $v whose length() call
+                    # may have cached SVf_POK on a native integer scalar.
+                    my $self = bless {
+                        kind       => 'literal',
+                        arguments  => [ $arguments[0] ],
+                        alias_name => undef,
+                    }, $class;
+                    return _measured( $self, 2, $len, 2 );
+                }
+            }
+        }
+        elsif ( ( $kind eq 'in' || $kind eq 'not_in' )
+            && @arguments == 2
+            && ref( $arguments[1] ) eq 'ARRAY' )
+        {
+            my $m0 = ref( $arguments[0] ) eq __PACKAGE__
+              ? Selecto::OperationBudget->measured_of( $arguments[0] )
+              : undef;
+            my $list = $arguments[1];
+            my $cnt  = scalar @$list;
+            if (   $m0
+                && $cnt <= $lim->{max_filter_values} )
+            {
+                my $nodes = 3 + $m0->[0] + $cnt;
+                my $depth = 1 + $m0->[2];
+                $depth = 2 if $cnt && $depth < 2;
+                if (   $nodes <= $lim->{max_expression_nodes}
+                    && $depth <= $lim->{max_expression_depth} )
+                {
+                    my $vmax = $lim->{max_value_bytes};
+                    my $pmax = $lim->{max_parameter_bytes};
+                    my $smax = $lim->{max_state_bytes};
+                    my $pbytes = 0;
+                    my $ok     = 1;
+                    for my $el (@$list) {
+                        if ( ref($el)
+                            || ( Selecto::OperationBudget::_CORE_BOOL && builtin::is_bool($el) ) )
+                        {
+                            $ok = 0;
+                            last;
+                        }
+                        my $tmp = $el;
+                        my $b   = defined($tmp) ? do { use bytes; length($tmp) } : 0;
+                        if ( $b > $vmax || ( $pbytes += $b ) > $pmax ) {
+                            $ok = 0;
+                            last;
+                        }
+                    }
+                    my $tbytes = $m0->[1] + $pbytes;
+                    if ( $ok && $tbytes <= $smax ) {
+                        my $self = bless {
+                            kind       => $kind,
+                            arguments  => [ $arguments[0], [@$list] ],
+                            alias_name => undef,
+                        }, $class;
+                        return _measured( $self, $nodes, $tbytes, $depth + 1 );
+                    }
+                }
+            }
+        }
+        elsif ( ( $kind eq 'and' || $kind eq 'or' )
+            && @arguments == 1
+            && ref( $arguments[0] ) eq 'ARRAY' )
+        {
+            my $list = $arguments[0];
+            my $cnt  = scalar @$list;
+            if ( $cnt <= $lim->{max_expression_arity} ) {
+                my $nodes   = 2 + $cnt;
+                my $bytes   = 0;
+                my $deepest = $cnt ? 2 : 1;
+                my $ok      = 1;
+                for my $el (@$list) {
+                    my $m = ref($el) eq __PACKAGE__
+                      ? Selecto::OperationBudget->measured_of($el)
+                      : undef;
+                    if ( !$m ) { $ok = 0; last; }
+                    $nodes += $m->[0];
+                    $bytes += $m->[1];
+                    my $d = 2 + $m->[2];
+                    $deepest = $d if $d > $deepest;
+                }
+                if (   $ok
+                    && $nodes <= $lim->{max_expression_nodes}
+                    && $bytes <= $lim->{max_state_bytes}
+                    && $deepest <= $lim->{max_expression_depth} )
+                {
+                    my $self = bless {
+                        kind       => $kind,
+                        arguments  => [ [@$list] ],
+                        alias_name => undef,
+                    }, $class;
+                    return _measured( $self, $nodes, $bytes, $deepest + 1 );
+                }
+            }
+        }
+        elsif ( $_EXPR_CHILD_OPS{$kind} && @arguments >= 1 && @arguments <= 2 ) {
+            my $nodes   = 1 + scalar(@arguments);
+            my $bytes   = 0;
+            my $deepest = 1;
+            my $ok      = 1;
+            for my $el (@arguments) {
+                my $m = ref($el) eq __PACKAGE__
+                  ? Selecto::OperationBudget->measured_of($el)
+                  : undef;
+                if ( !$m ) { $ok = 0; last; }
+                $nodes += $m->[0];
+                $bytes += $m->[1];
+                my $d = 1 + $m->[2];
+                $deepest = $d if $d > $deepest;
+            }
+            if (   $ok
+                && $nodes <= $lim->{max_expression_nodes}
+                && $bytes <= $lim->{max_state_bytes}
+                && $deepest <= $lim->{max_expression_depth} )
+            {
+                my $self = bless {
+                    kind       => $kind,
+                    arguments  => [@arguments],
+                    alias_name => undef,
+                }, $class;
+                return _measured( $self, $nodes, $bytes, $deepest + 1 );
+            }
+        }
+    }
+
     my $budget = Selecto::OperationBudget->new(
         (
             defined($_CONSTRUCTION_LIMITS)
@@ -35,15 +221,16 @@ sub new {
 
    # Argument expressions were measured when they were built and cannot change
    # since, so they are charged from that measure instead of being walked again.
+    my $kind_str = defined($kind) ? "$kind" : '';
     my ( $bytes, $nodes, $depth ) = $budget->check_composed_tree(
         \@arguments,
         label           => 'expression arguments',
         allowed_classes => [
             'Selecto::Expression',
-            ( $kind eq 'quantified' ? @OPERAND_CLASSES : () )
+            ( $kind_str eq 'quantified' ? @OPERAND_CLASSES : () )
         ]
     );
-    if ( $kind eq 'literal' ) {
+    if ( $kind_str eq 'literal' ) {
 
         # Preserve the semantic validators' existing handling of bounded JSON
         # containers (for example an invalid tenant-scope operand). Resource
@@ -1219,24 +1406,81 @@ sub _from_filter_ast {
         if ( my $ref_expr = $class->_filter_ref_operand($value) ) {
             return $class->new( $operator, $class->field($field), $ref_expr );
         }
-        $budget->limits->check_count(
-            'max_filter_values', scalar(@$value),
+        my $limits = $budget->limits;
+        my $cnt    = scalar @$value;
+        $limits->check_count(
+            'max_filter_values', $cnt,
             'invalid_query',     "$operator members"
         );
-        my @members;
+        my $all_plain = 1;
+        my $pbytes    = 0;
+        if ( ref($limits) eq 'Selecto::Limits' ) {
+            my $vmax = $limits->{max_value_bytes};
+            for my $item (@$value) {
+                if ( ref($item)
+                    || ( Selecto::OperationBudget::_CORE_BOOL && builtin::is_bool($item) ) )
+                {
+                    $all_plain = 0;
+                    last;
+                }
+                my $tmp = $item;
+                my $b   = defined($tmp) ? do { use bytes; length($tmp) } : 0;
+                if ( $b > $vmax ) {
+                    $all_plain = 0;
+                    last;
+                }
+                $pbytes += $b;
+            }
+            if ($all_plain) {
+                my $ptotal = ( $budget->{counts}{max_parameter_bytes} // 0 ) + $pbytes;
+                if (   $ptotal <= $limits->{max_parameter_bytes}
+                    && $pbytes <= $limits->{max_parameter_bytes} )
+                {
+                    $budget->{counts}{max_parameter_bytes} = $ptotal;
+                    my $fexpr = $class->field($field);
+                    if ( $class eq __PACKAGE__ ) {
+                        my $m0    = Selecto::OperationBudget->measured_of($fexpr);
+                        my $nodes = 3 + ( $m0 ? $m0->[0] : 0 ) + $cnt;
+                        my $depth = $m0 ? 1 + $m0->[2] : 2;
+                        $depth = 2 if $depth < 2;
+                        my $tbytes = ( $m0 ? $m0->[1] : 0 ) + $pbytes;
+                        if (   $m0
+                            && $nodes <= $limits->{max_expression_nodes}
+                            && $depth <= $limits->{max_expression_depth}
+                            && $tbytes <= $limits->{max_state_bytes} )
+                        {
+                            my $self = bless {
+                                kind       => $operator,
+                                arguments  => [ $fexpr, [@$value] ],
+                                alias_name => undef,
+                            }, $class;
+                            return _measured( $self, $nodes, $tbytes, $depth + 1 );
+                        }
+                    }
+                    return $class->new( $operator, $fexpr, [@$value] );
+                }
+            }
+        }
+        my ( @members, @lit_members );
         for my $item (@$value) {
-            if ( my $ref_expr = $class->_filter_ref_operand($item) ) {
+            if ( !ref($item) ) {
+                push @members,     $item;
+                push @lit_members, $item;
+            }
+            elsif ( my $ref_expr = $class->_filter_ref_operand($item) ) {
                 push @members, $ref_expr;
             }
             else {
                 Selecto::Error->throw( 'invalid_query',
                     "$operator filter requires literal or reference items" )
-                  if ref($item) && !_is_json_boolean($item);
-                my $lit = ref($item) && _is_json_boolean($item) ? ( $item ? 1 : 0 ) : $item;
-                $budget->consume_value( $lit, label => "$operator member" );
-                push @members, $lit;
+                  if !_is_json_boolean($item);
+                my $lit = $item ? 1 : 0;
+                push @members,     $lit;
+                push @lit_members, $lit;
             }
         }
+        $budget->_consume_values( \@lit_members, "$operator member" )
+          if @lit_members;
         return $operator eq 'in'
           ? $class->in( $field, \@members )
           : $class->not_in( $field, \@members );
@@ -1295,16 +1539,25 @@ sub _from_filter_ast {
         $budget->consume_value( $value, label => 'text filter value' );
         return $class->$operator( $field, $value );
     }
-    my $right = $class->_filter_ref_operand($value);
-    if ( !$right ) {
-        Selecto::Error->throw( 'invalid_query',
-            "$operator filter value must be a literal or reference" )
-          if ref($value) && !_is_json_boolean($value);
-        $value = _filter_literal($value);
+    my $right;
+    if ( !ref($value) ) {
+        $value = $value ? 1 : 0
+          if Selecto::OperationBudget::_CORE_BOOL && builtin::is_bool($value);
         $budget->consume_value( $value, label => 'filter value' );
         $right = $class->literal($value);
     }
-    return $class->can($operator)->( $class, $field, $right );
+    else {
+        $right = $class->_filter_ref_operand($value);
+        if ( !$right ) {
+            Selecto::Error->throw( 'invalid_query',
+                "$operator filter value must be a literal or reference" )
+              if !_is_json_boolean($value);
+            $value = _filter_literal($value);
+            $budget->consume_value( $value, label => 'filter value' );
+            $right = $class->literal($value);
+        }
+    }
+    return $class->new( $operator, $class->field($field), $right );
 }
 
 sub _filter_ref_operand {

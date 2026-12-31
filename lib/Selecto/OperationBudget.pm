@@ -62,6 +62,18 @@ sub consume_count {
 
 sub consume_value {
     my ( $self, $value, %options ) = @_;
+    my $limits = $self->{limits};
+    if ( !ref($value) && !( _CORE_BOOL && builtin::is_bool($value) ) && ref($limits) eq 'Selecto::Limits' ) {
+        my $tmp   = $value;
+        my $bytes = defined($tmp) ? do { use bytes; length($tmp) } : 0;
+        if ( $bytes <= $limits->{max_value_bytes} ) {
+            my $total = ( $self->{counts}{max_parameter_bytes} // 0 ) + $bytes;
+            if ( $total <= $limits->{max_parameter_bytes} ) {
+                $self->{counts}{max_parameter_bytes} = $total;
+                return $value;
+            }
+        }
+    }
     return $self->_consume_values( [$value], $options{label} // 'parameter' );
 }
 
@@ -72,33 +84,44 @@ sub _consume_values {
     my ( $self, $values, $label ) = @_;
     my $limits = $self->{limits};
     my $counts = $self->{counts};
-    my ( $value_max, $total_max, $value );
+    my $plain_limits = ref($limits) eq 'Selecto::Limits';
+    my $value_max = $plain_limits ? $limits->{max_value_bytes}     : undef;
+    my $total_max = $plain_limits ? $limits->{max_parameter_bytes} : undef;
+    my $total     = $counts->{max_parameter_bytes} // 0;
+    my $touched   = 0;
+    my $value;
     for my $item (@$values) {
         $value = $item;
-        if (
-            ref($value)
-            ? blessed($value)
-              && JSON::PP::is_bool($value)
-            : _CORE_BOOL
-            && builtin::is_bool($value)
-          )
-        {
+        if ( ref($value) ) {
+            if ( blessed($value) && JSON::PP::is_bool($value) ) {
+                $value = $value ? 1 : 0;
+            }
+            else {
+                $counts->{max_parameter_bytes} = $total if $touched;
+                $self->_consume_value_slow( $value, $label );
+                $total   = $counts->{max_parameter_bytes} // 0;
+                $touched = 0;
+                next;
+            }
+        }
+        elsif ( _CORE_BOOL && builtin::is_bool($value) ) {
             $value = $value ? 1 : 0;
         }
-
-        # check_bytes refuses references; keep its exact refusal on that path.
-        if ( ref($value) ) {
-            $self->_consume_value_slow( $value, $label );
-            next;
+        my $tmp   = $value;
+        my $bytes = defined($tmp) ? do { use bytes; length($tmp) } : 0;
+        if ( $bytes > ( $value_max //= $limits->get('max_value_bytes') ) ) {
+            $counts->{max_parameter_bytes} = $total if $touched;
+            $limits->check_count( 'max_value_bytes', $bytes, $self->{code}, $label );
         }
-        my $bytes = defined($value) ? do { use bytes; length($value) } : 0;
-        $limits->check_count( 'max_value_bytes', $bytes, $self->{code}, $label )
-          if $bytes > ( $value_max //= $limits->get('max_value_bytes') );
-        my $total = $counts->{max_parameter_bytes} += $bytes;
-        $self->_check( 'max_parameter_bytes', $total,
-            'operation parameter bytes' )
-          if $total > ( $total_max //= $limits->get('max_parameter_bytes') );
+        $total += $bytes;
+        $touched = 1;
+        if ( $total > ( $total_max //= $limits->get('max_parameter_bytes') ) ) {
+            $counts->{max_parameter_bytes} = $total;
+            $self->_check( 'max_parameter_bytes', $total,
+                'operation parameter bytes' );
+        }
     }
+    $counts->{max_parameter_bytes} = $total if $touched;
     return $value;
 }
 
@@ -355,6 +378,14 @@ sub remember_tree {
     my ( $class, $record, $nodes, $bytes, $height ) = @_;
     $MEASURED{$record} = [ $nodes, $bytes, $height ];
     return $record;
+}
+
+sub measured_of {
+    return $MEASURED{ $_[1] };
+}
+
+sub default_limits {
+    return $DEFAULT_LIMITS //= Selecto::Limits->new;
 }
 
 # The measure check_tree would take, or nothing when it would refuse the tree
