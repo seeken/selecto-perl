@@ -72,13 +72,15 @@ sub owner { return $OWNER{ $_[1] } }
 sub _identity {
     my ($engine) = @_;
     $engine->assert_domain_identity;
+    my @caps = sort @{ $engine->capabilities };
     return {
         mode  => $engine->query_mode,
         scope => Selecto::ConfiguredDomain->digest(
             {},
             [
                 $engine->scope, $engine->tenant_context,
-                $engine->required_filters
+                $engine->required_filters,
+                ( @caps ? ( \@caps ) : () ),
             ]
         ),
     };
@@ -195,10 +197,11 @@ sub _source_scope {
     if ( !%keys && defined( $domain->tenant_field ) ) {
         %keys = map { ( $_ => 1 ) } Selecto::TenantLimits->listed($domain);
     }
+    my @caps = sort @{ $engine->capabilities };
     return {
         tenants  => join( "\0", sort keys %keys ),
         attached => Selecto::ConfiguredDomain->digest(
-            {}, [ $scope, $context, $attached ]
+            {}, [ $scope, $context, $attached, ( @caps ? ( \@caps ) : () ) ]
         ),
         domain => Selecto::ConfiguredDomain->digest( {}, $filters ),
     };

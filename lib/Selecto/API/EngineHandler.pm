@@ -3465,12 +3465,13 @@ sub _api_selections ( $domain, $value, $maximum, $limits, $adapter,
             column  => $association,
             columns => [ map { $_->{key} } @fields ],
           };
-        push @expressions,
-          Selecto::Expression->related_collection(
+        my $coll_expr = Selecto::Expression->related_collection(
             $association, \@fields,
             limit    => $child_limit + 1,
             order_by => [ map { [ $_, 'asc' ] } @primary_keys ],
-          )->as($association);
+        )->as($association);
+        $coll_expr->{_internal_order_by} = 1;
+        push @expressions, $coll_expr;
     }
     Selecto::Error->throw( 'invalid_api_query', 'Too many select entries' )
       if $field_count > $maximum;
@@ -3568,9 +3569,15 @@ sub _api_aggregate_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
     my $definition = $domain->resolve($field);
     unless ( $domain->field_is_public($field) ) {
         my $meta = $domain->_field_metadata_view($field);
-        unless ( ref( $options->{allow_internal_select} ) eq 'HASH'
-            && $options->{allow_internal_select}{$field}
-            && !( ref($meta) eq 'HASH' && ( $meta->{hidden} || $meta->{redacted} ) ) )
+        my $host_cap = ref( $options->{host_columns} ) eq 'HASH'
+          && $options->{host_columns}{$field}
+          && !$domain->field_is_authored_hidden($field);
+        unless (
+            $host_cap
+            || ( ref( $options->{allow_internal_select} ) eq 'HASH'
+                && $options->{allow_internal_select}{$field}
+                && !( ref($meta) eq 'HASH' && ( $meta->{hidden} || $meta->{redacted} ) ) )
+          )
         {
             push @$hidden, $field;
             return undef;
@@ -3687,9 +3694,15 @@ sub _api_selection_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
     # reported; the caller refuses it once the other entries are validated.
     unless ( $domain->field_is_public($field) ) {
         my $meta = $domain->_field_metadata_view($field);
-        unless ( ref( $options->{allow_internal_select} ) eq 'HASH'
-            && $options->{allow_internal_select}{$field}
-            && !( ref($meta) eq 'HASH' && ( $meta->{hidden} || $meta->{redacted} ) ) )
+        my $host_cap = ref( $options->{host_columns} ) eq 'HASH'
+          && $options->{host_columns}{$field}
+          && !$domain->field_is_authored_hidden($field);
+        unless (
+            $host_cap
+            || ( ref( $options->{allow_internal_select} ) eq 'HASH'
+                && $options->{allow_internal_select}{$field}
+                && !( ref($meta) eq 'HASH' && ( $meta->{hidden} || $meta->{redacted} ) ) )
+          )
         {
             push @$hidden, $field;
             return undef;

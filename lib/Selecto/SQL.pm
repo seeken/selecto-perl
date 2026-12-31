@@ -491,12 +491,15 @@ sub _admit_zoned {
 
 sub _compile_query {
     my ( $self, $domain, $query ) = @_;
+    $domain->_require_held_filters( as_of => defined( $query->as_of ) ? 1 : 0 )
+      if blessed($domain) && $domain->can('_require_held_filters');
     require Selecto::QueryPolicy;
     $query = $self->_expand_query( $domain, $query );
     $query = Selecto::QueryPolicy->apply(
         $domain, $query,
         $self->{_selecto_compile_limits},
-        capabilities => $self->{_selecto_caller_capabilities},
+        capabilities => $self->{_selecto_caller_capabilities}
+          // ( $domain->can('caller_capabilities') ? $domain->caller_capabilities : [] ),
     );
     my $bytes = _engine_admitted( $self, $query )
       ? 0
@@ -772,8 +775,12 @@ sub _operand_domains {
 # differ are refused alike on all of them.
 sub _check_operand_types {
     my ( $self, $left_domain, $left, $right_domain, $right ) = @_;
-    $right = Selecto::QueryPolicy->apply( $right_domain, $right,
-        $self->{_selecto_compile_limits} );
+    $right = Selecto::QueryPolicy->apply(
+        $right_domain, $right,
+        $self->{_selecto_compile_limits},
+        capabilities => $self->{_selecto_caller_capabilities}
+          // ( $right_domain->can('caller_capabilities') ? $right_domain->caller_capabilities : [] ),
+    );
     my ( $selected, $operand ) = ( $left->selections, $right->selections );
     $left_domain  = _selection_domain( $left_domain,  $left );
     $right_domain = _selection_domain( $right_domain, $right );
@@ -903,7 +910,11 @@ sub _compile_single {
     my $sources = $self->_query_sources( $domain, $query );
     local $self->{_query_sources} = $sources;
     require Selecto::Domain::V3::QueryGuard;
-    Selecto::Domain::V3::QueryGuard->enforce( $domain, $query, $sources, $self->{_selecto_caller_capabilities} );
+    Selecto::Domain::V3::QueryGuard->enforce(
+        $domain, $query, $sources,
+        $self->{_selecto_caller_capabilities}
+          // ( $domain->can('caller_capabilities') ? $domain->caller_capabilities : [] )
+    );
     my ( $with_sql, $cte_params ) =
       $self->_compile_cte_prefix( $query, $domain );
     my @params = @$cte_params;
@@ -1914,6 +1925,12 @@ sub _compile_field_instant_bound {
 
 sub _compile_compare_operand {
     my ( $self, $domain, $expression, $other, $params ) = @_;
+    if ( $expression->kind eq 'now' ) {
+        $expression = Selecto::Expression->literal( $self->_server_timestamp );
+    }
+    if ( $other->kind eq 'now' ) {
+        $other = Selecto::Expression->literal( $self->_server_timestamp );
+    }
     my ( $kind, $other_kind ) = ( $expression->kind, $other->kind );
     if (   $kind eq 'date_trunc' && $self->_truncated_instant( $domain, $expression )
         || $other_kind eq 'date_trunc' && $self->_truncated_instant( $domain, $other ) )
@@ -3039,11 +3056,24 @@ sub _v3_unbound_scopes_sql {
     my $unbound = $association->unbound_target_scopes;
     return () unless ref($unbound) eq 'ARRAY' && @$unbound;
     my $engine_scopes = $self->{_selecto_scopes} // {};
+    my $root          = $self->{_tenant_root};
+    my $all_tenants   = $root && $root->can('all_tenants') && $root->all_tenants ? 1 : 0;
+    my $root_scopes   = $root && $root->can('scopes') ? ( $root->scopes // {} ) : {};
+    my $family_scopes = $root && $root->can('tenant_family') && ref( $root->tenant_family ) eq 'HASH'
+      ? ( $root->tenant_family->{scopes} // {} )
+      : {};
     my @out;
     for my $entry (@$unbound) {
         my ( $sname, $tgt_col ) = @$entry;
         next if $sname eq 'tenant'; # handled by _tenant_bound_sql
-        next unless exists $engine_scopes->{$sname};
+        if ( !exists $engine_scopes->{$sname} ) {
+            next if $all_tenants || exists $root_scopes->{$sname} || exists $family_scopes->{$sname};
+            Selecto::Error->throw(
+                'missing_tenant_scope',
+                "required scope $sname is missing",
+                { scope => $sname, column => $tgt_col }
+            );
+        }
         push @$params, $engine_scopes->{$sname};
         push @out,
             $self->_qualified( $target_alias, $tgt_col )
@@ -5671,6 +5701,10 @@ sub _compile_expression {
         push @$params, $arguments->[0];
         return $self->placeholder( scalar @$params );
     }
+    if ( $kind eq 'now' ) {
+        push @$params, $self->_server_timestamp;
+        return $self->placeholder( scalar @$params );
+    }
     if ( $kind eq 'context' ) {
         my $name = $arguments->[0];
         my $ctx  = $self->{_selecto_context} // {};
@@ -5720,16 +5754,32 @@ sub _compile_expression {
         return defined($guard) ? "($guard AND ($comparison))" : $comparison;
     }
     if ( $kind =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
-        my $literal = $arguments->[1];
-        Selecto::Error->throw( 'invalid_query',
-            "$kind requires a literal string value" )
-          unless blessed($literal)
-          && $literal->isa('Selecto::Expression')
-          && $literal->kind eq 'literal';
-        my $text = $literal->arguments->[0];
-        Selecto::Error->throw( 'invalid_query',
-            "$kind requires a literal string value" )
-          if !defined($text) || ref($text);
+        my $rhs = $arguments->[1];
+        my $text;
+        if ( blessed($rhs) && $rhs->isa('Selecto::Expression') && $rhs->kind eq 'context' ) {
+            my $name = $rhs->arguments->[0];
+            my $ctx  = $self->{_selecto_context} // {};
+            Selecto::Error->throw(
+                'missing_context',
+                "required context value $name is missing",
+                { name => $name }
+            ) unless exists $ctx->{$name};
+            $text = $ctx->{$name};
+            Selecto::Error->throw( 'invalid_query',
+                "$kind requires a string context value" )
+              if !defined($text) || ref($text);
+        }
+        else {
+            Selecto::Error->throw( 'invalid_query',
+                "$kind requires a literal string value" )
+              unless blessed($rhs)
+              && $rhs->isa('Selecto::Expression')
+              && $rhs->kind eq 'literal';
+            $text = $rhs->arguments->[0];
+            Selecto::Error->throw( 'invalid_query',
+                "$kind requires a literal string value" )
+              if !defined($text) || ref($text);
+        }
         my $field_sql =
           $self->_compile_expression( $domain, $arguments->[0], $params );
         return $self->_compile_text_match( $kind, $field_sql, $text, $params );
@@ -5845,6 +5895,24 @@ sub _compile_expression {
     }
     if ( $kind eq 'in' || $kind eq 'not_in' ) {
         my $values = $arguments->[1];
+        if ( blessed($values) && $values->isa('Selecto::Expression') && $values->kind eq 'context' ) {
+            my $name = $values->arguments->[0];
+            my $ctx  = $self->{_selecto_context} // {};
+            Selecto::Error->throw(
+                'missing_context',
+                "required context value $name is missing",
+                { name => $name }
+            ) unless exists $ctx->{$name};
+            $values = $ctx->{$name};
+            Selecto::Error->throw(
+                'unsupported_feature',
+                uc($kind) . " context value $name must be an array",
+                { name => $name }
+            ) unless ref($values) eq 'ARRAY';
+            if ( !@$values ) {
+                return $kind eq 'in' ? '1 = 0' : '1 = 1';
+            }
+        }
         Selecto::Error->throw( 'invalid_query',
             uc($kind) . ' requires at least one value' )
           unless ref($values) eq 'ARRAY' && @$values;
@@ -9639,6 +9707,10 @@ sub _compile_mutation_expression {
     my $arguments = $expression->arguments;
     if ( $kind eq 'literal' ) {
         push @$params, $arguments->[0];
+        return $self->placeholder( scalar @$params );
+    }
+    if ( $kind eq 'now' ) {
+        push @$params, $self->_server_timestamp;
         return $self->placeholder( scalar @$params );
     }
     if ( $kind eq 'context' ) {

@@ -303,15 +303,19 @@ sub apply_segments {
     }
     my $values =
       _normalize_parameters( $resolved->{parameters}, $params, $limits );
-    my @predicates = map { _filter_expression( $_, $values, $limits ) }
-      @{ $resolved->{filters} };
+    my @predicates;
+    for my $raw ( @{ $resolved->{filters} } ) {
+        my $expr = _filter_expression( $raw, $values, $limits );
+        my @pfields = _parameterized_filter_fields($raw);
+        $expr->{_domain_authored} = 1 unless @pfields;
+        push @predicates, $expr;
+    }
     my $predicate =
         @predicates == 1 ? $predicates[0]
       : @predicates      ? Selecto::Expression->all( \@predicates )
       :                    undef;
     $predicate->{_query_filter_list} = 1 if @predicates > 1;
     if ($predicate) {
-        $predicate->{_domain_authored} = 1;
         my $existing = $query->predicate;
         if ($existing) {
             $predicate = Selecto::Expression->all( [ $existing, $predicate ] );

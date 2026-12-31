@@ -65,7 +65,7 @@ sub _read_authority {
     return [
         $self->{scope},          $self->{write_context},
         $self->{tenant_context}, $self->{tenant_required_filters},
-        $self->{query_mode}
+        $self->{query_mode},     $self->{capabilities}
     ];
 }
 
@@ -270,17 +270,35 @@ sub new {
         'mode must be strict or permissive' )
       unless !defined( reftype($mode) )
       && ( $mode eq 'strict' || $mode eq 'permissive' );
+    my $domain = $args{domain};
+    if ( exists $args{capabilities} ) {
+        Selecto::Error->throw( 'invalid_domain', 'capabilities must be a list of non-empty names' )
+          unless ref( $args{capabilities} ) eq 'ARRAY';
+        my %seen;
+        my @wanted;
+        for my $name ( @{ $args{capabilities} } ) {
+            Selecto::Error->throw( 'invalid_domain', 'capabilities must be a list of non-empty names' )
+              if !defined($name) || ref($name) || "$name" eq '';
+            push @wanted, "$name" unless $seen{"$name"}++;
+        }
+        @wanted = sort @wanted;
+        my @have = $domain->can('caller_capabilities') ? @{ $domain->caller_capabilities } : ();
+        if ( join( "\0", @wanted ) ne join( "\0", @have ) ) {
+            $domain = $domain->with_capabilities( \@wanted );
+        }
+    }
+    my $capabilities = $domain->can('caller_capabilities') ? $domain->caller_capabilities : [];
     my $self = bless {
         query_mode => $mode,
         (
             map { exists( $args{$_} ) ? ( $_ => $args{$_} ) : () }
               qw(compile_cache compile_cache_size telemetry telemetry_domain telemetry_audit allow_all_tenants_public)
         ),
-        domain        => $args{domain},
+        domain        => $domain,
         adapter       => $args{adapter},
         domain_ref    => $args{domain_ref},
         scope         => $scope,
-        capabilities  => ref( $args{capabilities} ) eq 'ARRAY' ? [ @{ $args{capabilities} } ] : [],
+        capabilities  => $capabilities,
         context       => ref( $args{context} ) eq 'HASH' ? { %{ $args{context} } } : {},
         write_context => $write_context,
         write_policy  => _write_policy( $args{write_policy} ),
@@ -346,6 +364,22 @@ sub limits       { return $_[0]->{limits}; }
 
 sub scope        { return { %{ $_[0]->{scope} } }; }
 sub capabilities { return [ @{ $_[0]->{capabilities} // [] } ]; }
+
+sub with_capabilities {
+    my ( $self, @args ) = @_;
+    $self->assert_domain_identity;
+    my $domain = $self->{domain}->with_capabilities(@args);
+    my $copy   = bless {
+        %$self,
+        domain       => $domain,
+        capabilities => $domain->caller_capabilities,
+    }, ref($self);
+    delete $copy->{_read_domain};
+    delete $copy->{_admitted_write_contract};
+    return $seal_domain->(
+        Selecto::QueryBinding->inherit_engine( $self, $copy, flat_input => 0 )
+    );
+}
 
 sub write_context {
     my ($self) = @_;
@@ -1649,33 +1683,82 @@ sub _has_v3_required_filters {
 sub _v3_expr_is_simple_root {
     my ( $domain, $expr ) = @_;
     return 1 unless defined $expr;
-    return 0 if Selecto::Expression->association_references($expr);
-    for my $f ( Selecto::Expression->field_references($expr) ) {
-        return 0 if index( $f, '.' ) >= 0;
-        my $m = $domain->_field_metadata_view($f);
-        return 0 if ref($m) eq 'HASH' && ref( $m->{computed} ) eq 'HASH';
+    return 0 unless blessed($expr) && $expr->isa('Selecto::Expression');
+    my ( $kind, $args ) = ( $expr->kind, $expr->arguments );
+    if ( $kind eq 'and' || $kind eq 'or' ) {
+        my $items = $args->[0];
+        return 0 unless ref($items) eq 'ARRAY' && @$items;
+        return !grep { !_v3_expr_is_simple_root( $domain, $_ ) } @$items;
     }
-    return 1;
+    if ( $kind eq 'not' ) {
+        return _v3_expr_is_simple_root( $domain, $args->[0] );
+    }
+    my $is_stored_root = sub {
+        my ($node) = @_;
+        return 0 unless blessed($node) && $node->isa('Selecto::Expression') && $node->kind eq 'field';
+        my $f = $node->arguments->[0];
+        return 0 if !defined($f) || ref($f) || index( $f, '.' ) >= 0;
+        my $m = eval { $domain->_field_metadata_view($f) };
+        return 0 if ref($m) eq 'HASH' && ref( $m->{computed} ) eq 'HASH';
+        return 1;
+    };
+    if ( $kind =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/ ) {
+        return $is_stored_root->( $args->[0] )
+          && blessed( $args->[1] )
+          && $args->[1]->isa('Selecto::Expression')
+          && $args->[1]->kind eq 'literal'
+          ? 1 : 0;
+    }
+    if ( $kind eq 'is_null' || $kind eq 'not_null' ) {
+        return $is_stored_root->( $args->[0] );
+    }
+    if ( $kind eq 'in' ) {
+        return 0 unless $is_stored_root->( $args->[0] );
+        my $vals = $args->[1];
+        return 0 unless ref($vals) eq 'ARRAY' && @$vals;
+        return !grep { blessed($_) } @$vals;
+    }
+    return 0;
 }
 
 sub _enforce_v3_required_filters_pre {
     my ( $self, $command ) = @_;
     my $adapter = $self->{adapter};
-    return undef unless $adapter->can('dbh') && $adapter->dbh;
+    my $domain  = $self->{domain};
+    $domain->_require_held_filters() if $domain->can('_require_held_filters');
     my $op = $command->operation;
     return undef unless $op eq 'update' || $op eq 'delete';
 
-    my $domain = $self->{domain};
-    my $pks    = $domain->primary_keys;
-    return undef unless @$pks == 1;
-    my $pk  = $pks->[0];
-    my $dbh = $adapter->dbh;
+    require Selecto::Domain::V3::Check;
+    my $v3    = $domain->as_document;
+    my $parts = Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
+    my $has_complex = grep {
+        !_v3_expr_is_simple_root( $domain, Selecto::Expression->from_filter_ast($_) )
+    } @$parts;
+
+    return undef unless $adapter->can('dbh') && $adapter->dbh;
+    my $pks = $domain->primary_keys;
+    if ( @$pks != 1 ) {
+        Selecto::Error->throw(
+            'unsupported_feature',
+            'complex required_filters on composite primary key writes cannot be enforced',
+            { operation => $op }
+        ) if $has_complex;
+        return undef;
+    }
+    my $pk = $pks->[0];
 
     my $base_pred = Selecto::QueryEnforcement::combine(
         $command->predicate,
         $command->scope_predicate,
         defined( $command->query_enforcement ) ? $command->query_enforcement->predicate : undef,
     );
+    local $adapter->{_selecto_scopes}  = $self->{scope};
+    local $adapter->{_selecto_context} = {
+        %{ $self->{write_context} // {} },
+        %{ $self->{context}       // {} },
+        ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
+    };
     # Find target rows visible under ALL domain required_filters (including associations/exists/computed)
     my $q_vis = Selecto::Query->new->select($pk);
     $q_vis = $q_vis->where($base_pred) if defined $base_pred;
@@ -1687,12 +1770,6 @@ sub _enforce_v3_required_filters_pre {
     my %vis_set  = map { ( "$_" => 1 ) } @$vis_rows;
 
     # Also find target rows matched by command without complex required_filters
-    require Selecto::Domain::V3::Check;
-    my $v3    = $domain->as_document;
-    my $parts = Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
-    my $has_complex = grep {
-        !_v3_expr_is_simple_root( $domain, Selecto::Expression->from_filter_ast($_) )
-    } @$parts;
     if ($has_complex) {
         my $bare_dom = $domain->with_required_predicate(undef);
         my $q_raw    = Selecto::Query->new->select($pk);
@@ -1717,13 +1794,26 @@ sub _enforce_v3_required_filters_pre {
 sub _enforce_v3_required_filters_post {
     my ( $self, $command, $res, $pre_pks, $written_tables ) = @_;
     my $adapter = $self->{adapter};
+    my $domain  = $self->{domain};
+    $domain->_require_held_filters() if $domain->can('_require_held_filters');
     return unless $adapter->can('dbh') && $adapter->dbh;
-    my $domain = $self->{domain};
-    my $v3     = $domain->as_document;
+    my $v3 = $domain->as_document;
     return unless ref($v3) eq 'HASH' && ref( $v3->{required_filters} ) eq 'ARRAY' && @{ $v3->{required_filters} };
 
     my $pks = $domain->primary_keys;
-    return unless @$pks == 1;
+    if ( @$pks != 1 ) {
+        require Selecto::Domain::V3::Check;
+        my $v3_parts = Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
+        my $has_complex = grep {
+            !_v3_expr_is_simple_root( $domain, Selecto::Expression->from_filter_ast($_) )
+        } @$v3_parts;
+        Selecto::Error->throw(
+            'unsupported_feature',
+            'complex required_filters on composite primary key writes cannot be enforced',
+            { operation => $command->operation }
+        ) if $has_complex;
+        return;
+    }
     my $pk = $pks->[0];
 
     my $op = $command->operation;
@@ -1768,6 +1858,12 @@ sub _enforce_v3_required_filters_post {
     my $rf_pred = @exprs == 1 ? $exprs[0] : Selecto::Expression->all(@exprs);
     my $check_dom = $domain->with_required_predicate($rf_pred);
 
+    local $adapter->{_selecto_scopes}  = $self->{scope};
+    local $adapter->{_selecto_context} = {
+        %{ $self->{write_context} // {} },
+        %{ $self->{context}       // {} },
+        ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
+    };
     my $q = Selecto::Query->new->select($pk)->where( Selecto::Expression->in( $pk, \@check_pks ) );
     my $stmt = do {
         local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
@@ -1923,6 +2019,12 @@ sub _enforce_v3_owned_delete_guards {
     );
     my $q = Selecto::Query->new->select(@select_cols);
     $q = $q->where($pred) if defined $pred;
+    local $adapter->{_selecto_scopes}  = $self->{scope};
+    local $adapter->{_selecto_context} = {
+        %{ $self->{write_context} // {} },
+        %{ $self->{context}       // {} },
+        ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
+    };
     my $stmt = do {
         local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
         $adapter->compile( $domain, $q );
@@ -2058,6 +2160,12 @@ sub _execute_governed {
     $self->preflight_write($subject)
       unless $preflighted || $method eq 'execute_transaction';
     Selecto::Telemetry->validated_shape('detail') if $Selecto::Telemetry::ACTIVE;
+    local $self->{adapter}{_selecto_scopes}  = $self->{scope};
+    local $self->{adapter}{_selecto_context} = {
+        %{ $self->{write_context} // {} },
+        %{ $self->{context}       // {} },
+        ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
+    };
     return $self->{adapter}->$method($subject, Selecto::Write::Authorization->_issue($subject))
         unless $self->{telemetry} || $Selecto::Telemetry::SCOPE;
     my $op = eval { uc($subject->operation) } // 'OTHER';
@@ -3119,6 +3227,8 @@ sub _governed_write {
     # policy only after that boundary, before normalization or any provider.
     $self->_admit_write_contract;
     $self->_refuse_readonly_source($command);
+    $self->{domain}->_require_held_filters()
+      if $self->{domain}->can('_require_held_filters');
     $self->{domain}->_check_write_scopes;
     Selecto::Error->throw(
         'write_relation_mismatch',
@@ -3175,10 +3285,28 @@ sub _governed_write {
     my $references = _domain_references( $self->{domain} );
     ( $command, my @defaults ) = _with_default_choices( $references, $command );
     push @$trusted, @defaults;
+    # Refuse caller write predicates or mutation expressions that read a column
+    # whose capability this caller lacks (before Write::Policy adds host guards).
+    if ( $self->{domain}->can('lacked_capability') ) {
+        my %pk_set = map { ( $_ => 1 ) } @{ $self->{domain}->primary_keys };
+        for my $field (
+            ( grep { !$pk_set{$_} } _predicate_fields( $command->predicate ) ),
+            ( $command->operation ne 'delete' ? _mutation_reference_fields( $command->assignments ) : () )
+          )
+        {
+            my $cap = $self->{domain}->lacked_capability($field);
+            Selecto::Error->throw(
+                'hidden_field',
+                "write cannot read field $field without capability $cap",
+                { field => $field, capability => $cap }
+            ) if defined $cap;
+        }
+    }
     $command = Selecto::Write::Policy->_apply(
         $command,
         $writes,
         _returning_fields( $self->{domain} ),
+        capabilities   => $self->{capabilities},
         trusted_field  => $trusted,
         filtered       => $owned_set,
         any_count      => $owned_set,
@@ -3974,7 +4102,7 @@ sub _graph_engine {
         domain => $domain,
         scope  => $filtered_scope,
         map { ( $_ => $self->{$_} ) }
-          qw(adapter write_context write_policy limits)
+          qw(adapter write_context write_policy limits capabilities context)
     );
     $engine->{_graph_root} = $self->{_graph_root} // do {
         my $rules    = $self->_write_tenant_rules;
@@ -6423,7 +6551,10 @@ sub _assert_lookups_public {
     my $withheld = sub {
         my ($path) = @_;
         return 0 unless defined($path) && !ref($path) && length("$path");
-        return 1 unless $domain->field_is_public("$path");
+        return 1
+          if $domain->can('field_is_authored_hidden')
+          ? $domain->field_is_authored_hidden("$path")
+          : !$domain->field_is_public("$path");
         my ( $schema, $field ) = "$path" =~ /\A([^.]+)\.([^.]+)\z/ or return 0;
         my $spec = $schemas->{$schema};
         return 0 unless ref($spec) eq 'HASH';
@@ -8449,7 +8580,8 @@ sub _validate_graph_node {
       _with_default_choices( $references, $command, \%below, $tenanted );
     push @$trusted, @defaults;
     $command = Selecto::Write::Policy->apply( $command, $edge->{writes},
-        \%returning_fields, trusted_field => $trusted, bound_fields => [map { $_->{field} } @$bindings] );
+        \%returning_fields, trusted_field => $trusted, bound_fields => [map { $_->{field} } @$bindings],
+        capabilities => $self->{capabilities} );
     $self->_validate_command_against_contract(
         $command,
         (

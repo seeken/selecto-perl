@@ -359,9 +359,11 @@ sub _command {
     {
         $op = $op->$key( $s->{$key} ) if exists $s->{$key};
     }
+    my $caps     = $engine->can('capabilities') ? $engine->capabilities : [];
     my $compiled = $op->compile(
         context         => $engine->write_context,
-        storage_backend => $engine->adapter->name
+        storage_backend => $engine->adapter->name,
+        ( ref($caps) eq 'ARRAY' && @$caps ? ( capabilities => $caps ) : () ),
     );
     return $compiled->{command};
 }

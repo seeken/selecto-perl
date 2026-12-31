@@ -423,22 +423,11 @@ sub _capture {
       && @{ $v3_doc->{required_filters} };
     my @required;
     if ($v3_only_rf) {
+        require Selecto::Engine;
         for my $req (@raw_required) {
             for my $conj ( Selecto::SQL::_top_conjuncts($req) ) {
-                next if Selecto::Expression->association_references($conj);
-                my $complex = 0;
-                for my $f ( Selecto::Expression->field_references($conj) ) {
-                    if ( index( $f, '.' ) >= 0 ) {
-                        $complex = 1;
-                        last;
-                    }
-                    my $m = $domain->_field_metadata_view($f);
-                    if ( ref($m) eq 'HASH' && ref( $m->{computed} ) eq 'HASH' ) {
-                        $complex = 1;
-                        last;
-                    }
-                }
-                push @required, $conj unless $complex;
+                push @required, $conj
+                  if Selecto::Engine::_v3_expr_is_simple_root( $domain, $conj );
             }
         }
     }
@@ -518,7 +507,18 @@ sub _is_simple_root_filter {
     my $field = $filter->[1];
     $field = $field->{'$atom'} if ref($field) eq 'HASH' && keys(%$field) == 1 && exists( $field->{'$atom'} );
     return 0 unless defined($field) && !defined( reftype($field) ) && $field =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/ && $stored_fields->{$field};
-    return 1;
+    return 1 if @$filter == 2 && defined($op) && ( $op eq 'is_null' || $op eq 'not_null' );
+    return 0 unless @$filter == 3 && defined($op);
+    my $val = $filter->[2];
+    if ( $op =~ /\A(?:eq|neq|gt|gte|lt|lte)\z/ ) {
+        return 1 if !defined($val) || !defined( reftype($val) ) || JSON::PP::is_bool($val);
+        return 0;
+    }
+    if ( $op eq 'in' || $op eq 'not_in' ) {
+        return 0 unless ref($val) eq 'ARRAY' && @$val;
+        return !grep { !defined($_) || ( defined( reftype($_) ) && !JSON::PP::is_bool($_) ) } @$val;
+    }
+    return 0;
 }
 
 # The effective predicate of a portable write, then the host's part of it and

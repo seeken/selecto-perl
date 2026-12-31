@@ -68,47 +68,96 @@ sub _flag_false {
     return ( JSON::PP::is_bool($v) && !$$v ) || ( defined($v) && !ref($v) && "$v" eq '0' ) ? 1 : 0;
 }
 
-sub _check_visible {
-    my ( $domain, $expr, $query_sources ) = @_;
-    return unless defined $expr;
+sub _check_capability {
+    my ( $domain, $path, $caps ) = @_;
+    return unless defined($path) && !ref($path);
+    my $meta = eval { $domain->_field_metadata_view($path) };
+    return unless ref($meta) eq 'HASH' && defined( $meta->{capability} ) && !ref( $meta->{capability} ) && length( $meta->{capability} );
+    return if $caps && $caps->{ $meta->{capability} };
+    Selecto::Error->throw(
+        'hidden_field',
+        "field $path requires capability $meta->{capability}",
+        { field => $path, capability => $meta->{capability} }
+    );
+}
 
-    for my $ap ( Selecto::Expression->association_references($expr) ) {
+sub _check_field_access {
+    my ( $domain, $path, $query_sources, $caps ) = @_;
+    return unless defined($path) && !ref($path);
+    if ( $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1} ) {
+        return;
+    }
+    if ( $path =~ /\A(.+)\.[^.]+\z/ ) {
+        my $ap = $1;
         if ( $domain->association_is_hidden($ap) ) {
             Selecto::Error->throw(
                 'hidden_association',
                 "association $ap is hidden",
-                { association => $ap }
+                { association => $ap, field => $path }
+            );
+        }
+    }
+    if ( $domain->field_is_authored_hidden($path) ) {
+        Selecto::Error->throw(
+            'hidden_field',
+            "field $path is hidden",
+            { field => $path }
+        );
+    }
+    _check_capability( $domain, $path, $caps );
+}
+
+sub _check_visible {
+    my ( $domain, $expr, $query_sources, $caps, $prefix ) = @_;
+    return unless defined $expr;
+    $prefix //= '';
+
+    if ( blessed($expr) && $expr->isa('Selecto::Expression') ) {
+        return if $expr->{_domain_authored};
+        my $kind = $expr->kind;
+        my $args = $expr->arguments;
+        if ( $kind eq 'and' || $kind eq 'or' ) {
+            _check_visible( $domain, $_, $query_sources, $caps, $prefix ) for @{ $args->[0] // [] };
+            return;
+        }
+        if ( $kind eq 'not' ) {
+            _check_visible( $domain, $args->[0], $query_sources, $caps, $prefix );
+            return;
+        }
+        if ( $kind eq 'exists' ) {
+            my ( $ap, $sub ) = @$args;
+            my $full_ap = length($prefix) ? "$prefix$ap" : "$ap";
+            if ( $domain->association_is_hidden($full_ap) ) {
+                Selecto::Error->throw(
+                    'hidden_association',
+                    "association $full_ap is hidden",
+                    { association => $full_ap }
+                );
+            }
+            _check_visible( $domain, $sub, $query_sources, $caps, "$full_ap." ) if defined $sub;
+            return;
+        }
+    }
+
+    for my $ap ( Selecto::Expression->association_references($expr) ) {
+        my $full_ap = length($prefix) ? "$prefix$ap" : "$ap";
+        if ( $domain->association_is_hidden($full_ap) ) {
+            Selecto::Error->throw(
+                'hidden_association',
+                "association $full_ap is hidden",
+                { association => $full_ap }
             );
         }
     }
 
     for my $path ( Selecto::Expression->field_references($expr) ) {
-        # Skip query-local CTE / source fields
-        if ( $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1} ) {
-            next;
-        }
-        if ( $path =~ /\A(.+)\.[^.]+\z/ ) {
-            my $ap = $1;
-            if ( $domain->association_is_hidden($ap) ) {
-                Selecto::Error->throw(
-                    'hidden_association',
-                    "association $ap is hidden",
-                    { association => $ap, field => $path }
-                );
-            }
-        }
-        if ( $domain->field_is_hidden($path) ) {
-            Selecto::Error->throw(
-                'hidden_field',
-                "field $path is hidden",
-                { field => $path }
-            );
-        }
+        my $full = length($prefix) ? "$prefix$path" : "$path";
+        _check_field_access( $domain, $full, $query_sources, $caps );
     }
 }
 
 sub _check_selection {
-    my ( $domain, $expr, $query_sources ) = @_;
+    my ( $domain, $expr, $query_sources, $caps ) = @_;
     return unless blessed($expr) && $expr->isa('Selecto::Expression');
     return if $expr->{_domain_authored};
 
@@ -127,26 +176,37 @@ sub _check_selection {
         }
         for my $entry (@$fields) {
             if ( ref($entry) eq 'HASH' && blessed( $entry->{expression} ) ) {
-                _check_selection( $domain, $entry->{expression}, $query_sources );
+                _check_selection( $domain, $entry->{expression}, $query_sources, $caps );
             }
             elsif ( defined($entry) && !ref($entry) ) {
-                my $path = "$ap.$entry";
-                if ( $domain->field_is_hidden($path) ) {
-                    Selecto::Error->throw( 'hidden_field', "field $path is hidden", { field => $path } );
-                }
+                _check_field_access( $domain, "$ap.$entry", $query_sources, $caps );
             }
         }
         for my $f ( @{ $opts->{filters} // [] } ) {
-            next unless ref($f) eq 'ARRAY' && defined( $f->[0] ) && !ref( $f->[0] );
-            my $path = "$ap.$f->[0]";
-            if ( $domain->field_is_hidden($path) ) {
-                Selecto::Error->throw( 'hidden_field', "field $path is hidden", { field => $path } );
+            if ( blessed($f) && $f->isa('Selecto::Expression') ) {
+                _check_visible( $domain, $f, $query_sources, $caps, "$ap." );
             }
+            elsif ( ref($f) eq 'ARRAY' && defined( $f->[0] ) && !ref( $f->[0] ) ) {
+                _check_field_access( $domain, "$ap.$f->[0]", $query_sources, $caps );
+            }
+        }
+        if ( !$expr->{_internal_order_by} ) {
+            for my $o ( @{ $opts->{order_by} // [] } ) {
+                if ( ref($o) eq 'ARRAY' && defined( $o->[0] ) && !ref( $o->[0] ) ) {
+                    _check_field_access( $domain, "$ap.$o->[0]", $query_sources, $caps );
+                }
+                elsif ( defined($o) && !ref($o) ) {
+                    _check_field_access( $domain, "$ap.$o", $query_sources, $caps );
+                }
+            }
+        }
+        if ( ref( $opts->{aggregate} ) eq 'HASH' && defined( $opts->{aggregate}{field} ) && !ref( $opts->{aggregate}{field} ) ) {
+            _check_field_access( $domain, "$ap.$opts->{aggregate}{field}", $query_sources, $caps );
         }
         return;
     }
 
-    _check_visible( $domain, $expr, $query_sources );
+    _check_visible( $domain, $expr, $query_sources, $caps );
 
     if ( $kind eq 'field' ) {
         my $path = $args->[0];
@@ -181,46 +241,50 @@ sub _check_selection {
     else {
         for my $a (@$args) {
             if ( blessed($a) && $a->isa('Selecto::Expression') ) {
-                _check_selection( $domain, $a, $query_sources );
+                _check_selection( $domain, $a, $query_sources, $caps );
             }
             elsif ( ref($a) eq 'ARRAY' ) {
-                _check_selection( $domain, $_, $query_sources ) for grep { blessed($_) } @$a;
+                _check_selection( $domain, $_, $query_sources, $caps ) for grep { blessed($_) } @$a;
             }
         }
     }
 }
 
 sub _check_predicate {
-    my ( $domain, $expr, $query_sources ) = @_;
+    my ( $domain, $expr, $query_sources, $caps, $prefix ) = @_;
     return unless blessed($expr) && $expr->isa('Selecto::Expression');
     return if $expr->{_domain_authored};
-    _check_visible( $domain, $expr, $query_sources );
+    $prefix //= '';
 
     my $kind = $expr->kind;
     my $args = $expr->arguments;
     if ( $kind eq 'and' || $kind eq 'or' ) {
-        _check_predicate( $domain, $_, $query_sources ) for @{ $args->[0] // [] };
+        _check_predicate( $domain, $_, $query_sources, $caps, $prefix ) for @{ $args->[0] // [] };
         return;
     }
     if ( $kind eq 'not' ) {
-        _check_predicate( $domain, $args->[0], $query_sources );
+        _check_predicate( $domain, $args->[0], $query_sources, $caps, $prefix );
         return;
     }
     if ( $kind eq 'exists' ) {
         my ( $ap, $sub ) = @$args;
-        if ( $domain->association_is_hidden($ap) ) {
+        my $full_ap = length($prefix) ? "$prefix$ap" : "$ap";
+        if ( $domain->association_is_hidden($full_ap) ) {
             Selecto::Error->throw(
                 'hidden_association',
-                "association $ap is hidden",
-                { association => $ap }
+                "association $full_ap is hidden",
+                { association => $full_ap }
             );
         }
+        _check_predicate( $domain, $sub, $query_sources, $caps, "$full_ap." ) if defined $sub;
         return;
     }
+    _check_visible( $domain, $expr, $query_sources, $caps, $prefix );
     if ( exists $COMP_ALIASES{$kind} ) {
         my $lhs = $args->[0];
         if ( blessed($lhs) && $lhs->isa('Selecto::Expression') && $lhs->kind eq 'field' ) {
-            my $path = $lhs->arguments->[0];
+            my $raw_path = $lhs->arguments->[0];
+            my $path     = length($prefix) ? "$prefix$raw_path" : "$raw_path";
             return if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
             my $meta = $domain->_field_metadata_view($path);
             Selecto::Error->throw(
@@ -266,53 +330,30 @@ sub _traverses_many {
     return 0;
 }
 
-sub _check_capability {
-    my ( $domain, $path, $caps ) = @_;
-    return unless defined($path) && !ref($path);
-    my $meta = eval { $domain->_field_metadata_view($path) };
-    return unless ref($meta) eq 'HASH' && defined( $meta->{capability} );
-    return if $caps && $caps->{ $meta->{capability} };
-    Selecto::Error->throw(
-        'operation_forbidden',
-        "field $path requires capability $meta->{capability}",
-        { field => $path, capability => $meta->{capability} }
-    );
-}
-
 sub enforce {
     my ( $class, $domain, $query, $query_sources, $capabilities ) = @_;
     return if $INTERNAL;
     return unless blessed($domain) && $domain->isa('Selecto::Domain');
-    my %caps = ref($capabilities) eq 'HASH' ? %$capabilities
-      : ref($capabilities) eq 'ARRAY'       ? map { $_ => 1 } @$capabilities
-      :                                       ();
+    my $eff_caps = defined($capabilities)
+      ? $capabilities
+      : ( $domain->can('caller_capabilities') ? $domain->caller_capabilities : [] );
+    my %caps = ref($eff_caps) eq 'HASH' ? %$eff_caps
+      : ref($eff_caps) eq 'ARRAY'       ? map { $_ => 1 } @$eff_caps
+      :                                   ();
 
     for my $sel ( @{ $query->selections // [] } ) {
-        _check_selection( $domain, $sel, $query_sources );
-        if ( blessed($sel) && $sel->isa('Selecto::Expression') && !$sel->{_domain_authored} ) {
-            for my $path ( Selecto::Expression->field_references($sel) ) {
-                next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
-                _check_capability( $domain, $path, \%caps );
-            }
-        }
+        _check_selection( $domain, $sel, $query_sources, \%caps );
     }
 
     if ( defined( my $pred = $query->predicate ) ) {
-        _check_predicate( $domain, $pred, $query_sources );
-        if ( blessed($pred) && $pred->isa('Selecto::Expression') && !$pred->{_domain_authored} ) {
-            for my $path ( Selecto::Expression->field_references($pred) ) {
-                next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
-                _check_capability( $domain, $path, \%caps );
-            }
-        }
+        _check_predicate( $domain, $pred, $query_sources, \%caps );
     }
 
     for my $grp ( @{ $query->groups // [] } ) {
-        _check_visible( $domain, $grp, $query_sources );
+        _check_visible( $domain, $grp, $query_sources, \%caps );
         if ( blessed($grp) && $grp->isa('Selecto::Expression') && $grp->kind eq 'field' ) {
             my $path = $grp->arguments->[0];
             next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
-            _check_capability( $domain, $path, \%caps );
             my $meta = $domain->_field_metadata_view($path);
             Selecto::Error->throw(
                 'invalid_query',
@@ -356,11 +397,10 @@ sub enforce {
             }
         }
         next if blessed($expr) && $expr->{_domain_authored};
-        _check_visible( $domain, $expr, $query_sources );
+        _check_visible( $domain, $expr, $query_sources, \%caps );
         if ( blessed($expr) && $expr->isa('Selecto::Expression') && $expr->kind eq 'field' ) {
             my $path = $expr->arguments->[0];
             next if $path =~ /\A([^.]+)\.[^.]+\z/ && $query_sources && exists $query_sources->{$1};
-            _check_capability( $domain, $path, \%caps );
             my $meta = $domain->_field_metadata_view($path);
             Selecto::Error->throw(
                 'invalid_query',

@@ -128,6 +128,11 @@ sub context {
     return $class->new( 'context', "$name" );
 }
 
+sub _now {
+    my ($class) = @_;
+    return $class->new('now');
+}
+
 sub this_col {
     my ( $class, $name ) = @_;
     Selecto::Error->throw(
@@ -1164,6 +1169,9 @@ sub _from_filter_ast {
         Selecto::Error->throw( 'invalid_query',
             "$operator filter requires a field and a value list" )
           unless @arguments == 2 && ref($value) eq 'ARRAY';
+        if ( my $ref_expr = $class->_filter_ref_operand($value) ) {
+            return $class->new( $operator, $class->field( _filter_field($field) ), $ref_expr );
+        }
         $budget->limits->check_count(
             'max_filter_values', scalar(@$value),
             'invalid_query',     'array members'
@@ -1176,6 +1184,9 @@ sub _from_filter_ast {
         Selecto::Error->throw( 'invalid_query',
             'json_contains filter requires a field and a document' )
           unless @arguments == 2;
+        if ( my $ref_expr = $class->_filter_ref_operand($value) ) {
+            return $class->new( 'json_contains', $class->field( _filter_field($field) ), $ref_expr );
+        }
 
         # The whole document was admitted before cloning; charge its exact JSON
         # parameter now, after a bounded traversal made encoding safe.
@@ -1205,6 +1216,9 @@ sub _from_filter_ast {
           unless @arguments == 2
           && ref($value) eq 'ARRAY'
           && @$value;
+        if ( my $ref_expr = $class->_filter_ref_operand($value) ) {
+            return $class->new( $operator, $class->field($field), $ref_expr );
+        }
         $budget->limits->check_count(
             'max_filter_values', scalar(@$value),
             'invalid_query',     "$operator members"
@@ -1263,6 +1277,7 @@ sub _from_filter_ast {
         }
         return $class->between( $field, $bounds[0], $bounds[1] );
     }
+    $operator = 'ne' if $operator eq 'neq';
     Selecto::Error->throw( 'invalid_query',
         "unsupported filter operator $operator" )
       unless $operator =~
@@ -1296,10 +1311,14 @@ sub _filter_ref_operand {
     my ( $class, $value ) = @_;
     return undef
       unless ref($value) eq 'ARRAY'
-      && @$value == 2
+      && ( @$value == 1 || @$value == 2 )
       && defined( $value->[0] )
       && !ref( $value->[0] );
     my $tag = "$value->[0]";
+    if ( $tag eq 'now' && @$value == 1 ) {
+        return $class->_now;
+    }
+    return undef unless @$value == 2;
     if ( $tag eq 'field' ) {
         Selecto::Error->throw( 'invalid_query',
             'field reference requires a governed field name' )
@@ -1348,7 +1367,7 @@ sub field_references {
     if ( blessed($value) && $value->isa('Selecto::Expression') ) {
         my ( $kind, $arguments ) = ( $value->kind, $value->arguments );
         return ( $arguments->[0] ) if $kind eq 'field';
-        return ()                  if $kind eq 'literal' || $kind eq 'context' || $kind eq 'this';
+        return ()                  if $kind eq 'literal' || $kind eq 'context' || $kind eq 'this' || $kind eq 'now';
         if ( $kind eq 'exists' ) {
             return
               map { "$arguments->[0].$_" }

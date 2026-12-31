@@ -924,6 +924,8 @@ sub _compile_delta {
     }
     my $snapshot = Selecto::Write::Operation::snapshot(
         Selecto::Write::Operation->new($domain)->update( {} ) );
+    my $ctx_opts = { %$plain };
+    delete $ctx_opts->{capabilities};
     my $state = {
         nodes => [
             {
@@ -934,7 +936,7 @@ sub _compile_delta {
             }
         ],
         owned_sets => [],
-        context    => Selecto::Write::Context->resolve( $snapshot, $plain ),
+        context    => Selecto::Write::Context->resolve( $snapshot, $ctx_opts ),
         options    => $options,
         input_sources      => {},
         internal_returning => { root   => \@keys },

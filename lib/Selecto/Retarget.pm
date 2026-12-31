@@ -245,6 +245,11 @@ sub relation_domain {
             name           => $domain->name,
             source         => $root_spec,
             ( keys(%schemas) ? ( schemas => \%schemas ) : () ),
+            (
+                ref( $v3_doc->{capabilities} ) eq 'HASH' && keys %{ $v3_doc->{capabilities} }
+                ? ( capabilities => Selecto::Domain::V3::Decode->copy( $v3_doc->{capabilities} ) )
+                : ()
+            ),
             ( $domain->all_tenants && ref( $root_spec->{rows} ) eq 'HASH' ? ( tenants => 'all' ) : () ),
         );
 
@@ -271,16 +276,25 @@ sub relation_domain {
         if ( $owned_to_shared && !$domain->all_tenants ) {
             $parsed = $parsed->_with_metadata( all_tenants => 0 );
         }
+        my $caller_caps = $domain->caller_capabilities;
+        if ( ref($caller_caps) eq 'ARRAY' && @$caller_caps ) {
+            $parsed = $parsed->with_capabilities($caller_caps);
+        }
         return $parsed;
     }
 
-    return Selecto::Domain->new(
+    my $fallback = Selecto::Domain->new(
         name        => $domain->name,
         table       => $association->table,
         rows        => $association->target_shared ? 'shared' : ( keys( %{ $association->target_scopes } ) ? $association->target_scopes : 'shared' ),
         fields      => $association->fields,
         primary_key => $target->{primary_key},
     );
+    my $caller_caps = $domain->caller_capabilities;
+    if ( ref($caller_caps) eq 'ARRAY' && @$caller_caps ) {
+        $fallback = $fallback->with_capabilities($caller_caps);
+    }
+    return $fallback;
 }
 
 # Keep root filters as the context, then reroot output intent. Used by the
@@ -362,6 +376,13 @@ sub _target_relation {
       && "$path" =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
     my $resolved    = $domain->resolve_association($path);
     my $association = $resolved->{association};
+    if ( $domain->association_is_hidden($path) ) {
+        Selecto::Error->throw(
+            'hidden_association',
+            "association $path is hidden",
+            { association => "$path" },
+        );
+    }
     Selecto::Error->throw(
         'unsupported_feature',
         "$label: retarget targets must be table-backed relations",

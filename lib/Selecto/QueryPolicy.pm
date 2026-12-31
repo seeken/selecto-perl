@@ -25,7 +25,10 @@ sub apply {
     return $query
       unless grep { exists $contract->{$_} }
       qw(default_selected required_selected required_order_by required_group_by);
-    my %caps_set = map { $_ => 1 } @{ $options{capabilities} // [] };
+    my $caps = defined( $options{capabilities} )
+      ? $options{capabilities}
+      : ( $domain->can('caller_capabilities') ? $domain->caller_capabilities : [] );
+    my %caps_set = map { $_ => 1 } @$caps;
     Selecto::OperationBudget->new(
         limits => $limits,
         code   => 'invalid_domain'
@@ -44,7 +47,7 @@ sub apply {
             for my $raw ( @{ _list( $contract, 'required_selected' ) } ) {
                 next unless defined($raw) && !ref($raw) && index( $raw, $prefix ) == 0;
                 my $rel = substr( $raw, length($prefix) );
-                next unless _caller_has_capability( $domain, $rel, \%caps_set );
+                next unless _caller_has_capability( $domain, $raw, \%caps_set );
                 push @r_selected, Selecto::Expression->field($rel);
             }
             for my $raw ( @{ _list( $contract, 'required_group_by' ) } ) {
@@ -54,7 +57,7 @@ sub apply {
                     'operation_forbidden',
                     "required_group_by field $rel requires capability",
                     { field => $rel }
-                ) unless _caller_has_capability( $domain, $rel, \%caps_set );
+                ) unless _caller_has_capability( $domain, $raw, \%caps_set );
                 push @r_groups, Selecto::Expression->field($rel);
             }
             for my $raw ( @{ _list( $contract, 'required_order_by' ) } ) {
@@ -126,6 +129,7 @@ sub apply {
       (
         $query->_counts eq 'defaults'
         ? map { _field( $domain, $_ ) }
+          grep { _caller_has_capability( $domain, $_, \%caps_set ) }
           @{ _list( $contract, 'default_selected' ) }
         : ()
       ),
@@ -137,6 +141,21 @@ sub apply {
     # adding one would be invalid SQL on PostgreSQL (and an arbitrary value on
     # SQLite). In an aggregate query they apply only to grouping keys.
     if ( @groups || grep { _aggregates($_) } @selected ) {
+        if (@groups) {
+            for my $raw ( @{ _list( $contract, 'required_selected' ) } ) {
+                next unless defined($raw) && !ref($raw);
+                next if _caller_has_capability( $domain, $raw, \%caps_set );
+                my $meta = eval { $domain->_field_metadata_view($raw) };
+                Selecto::Error->throw(
+                    'hidden_field',
+                    "required_selected field $raw requires capability",
+                    {
+                        field => $raw,
+                        ( ref($meta) eq 'HASH' && defined( $meta->{capability} ) ? ( capability => $meta->{capability} ) : () ),
+                    }
+                );
+            }
+        }
         my %grouped = map { ( _field_path($_) // '' ) => 1 } @groups;
         delete $grouped{''};
         @required = grep { $grouped{ _field_path($_) } } @required;

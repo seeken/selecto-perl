@@ -113,13 +113,14 @@ sub normalize_returning {
 }
 
 sub resolve_returning {
-    my ( $class, $spec, $requested, $fields ) = @_;
+    my ( $class, $spec, $requested, $fields, %options ) = @_;
     my $input =
       _plain( { spec => $spec, requested => $requested, fields => $fields } );
     ( $spec, $requested, $fields ) = @{$input}{qw(spec requested fields)};
     _fail( 'invalid_write_policy',
         'write operation policy and field registry must be objects' )
       unless ref($spec) eq 'HASH' && ref($fields) eq 'HASH';
+    my %caps_set = map { $_ => 1 } @{ $options{capabilities} // [] };
     my $ceiling = $class->normalize_returning( $spec->{returning} );
     $ceiling = 'all'
       if ref($requested) eq 'ARRAY' && !exists( $spec->{returning} );
@@ -142,10 +143,16 @@ sub resolve_returning {
         !( ( ref( $fields->{ $_[0] } ) eq 'HASH' )
             && ref( $fields->{ $_[0] }{computed} ) eq 'HASH' );
     };
+    my $lacks_cap = sub {
+        my $meta = ref( $fields->{ $_[0] } ) eq 'HASH' ? $fields->{ $_[0] } : {};
+        return undef unless defined( $meta->{capability} ) && !ref( $meta->{capability} ) && length( $meta->{capability} );
+        return $caps_set{ $meta->{capability} } ? undef : "$meta->{capability}";
+    };
     my $readable = sub {
         my $meta = ref( $fields->{ $_[0] } ) eq 'HASH' ? $fields->{ $_[0] } : {};
         return 0 if _true( $meta->{hidden} ) || _true( $meta->{write_only} );
         return 0 if exists( $meta->{selectable} ) && !_true( $meta->{selectable} );
+        return 0 if defined $lacks_cap->( $_[0] );
         return 1;
     };
     my @returned =
@@ -174,6 +181,13 @@ sub resolve_returning {
         ) unless $stored->($field);
         Selecto::Error->throw( 'invalid_field', 'Field is unavailable.' )
           if ref( $fields->{$field} ) eq 'HASH' && _true( $fields->{$field}{write_only} );
+        my $cap = $lacks_cap->($field);
+        _fail(
+            'hidden_field',
+            "write returning cannot expose field $field without capability $cap",
+            field      => $field,
+            capability => $cap,
+        ) if defined $cap;
         _fail(
             'hidden_field',
             "write returning cannot expose unreadable field $field",
@@ -396,7 +410,10 @@ sub _apply {
         my $requested   = $metadata->{returning};
         $requested = 'none'
           if !defined($requested) || ref($requested) eq 'ARRAY' && !@$requested;
-        my $resolved = $class->resolve_returning( $spec, $requested, $fields );
+        my $resolved = $class->resolve_returning(
+            $spec, $requested, $fields,
+            capabilities => $options{capabilities},
+        );
         if ( $had_request || @$resolved ) {
             $metadata->{returning} = $resolved;
         }

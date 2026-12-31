@@ -759,6 +759,9 @@ sub _compile_flat {
     my ( $class, $operation, %given ) = @_;
     my $state = _snapshot($operation);
     my ( $opts, $resolver ) = _options( \%given );
+    my $capabilities = delete $opts->{capabilities};
+    _fail( 'invalid_write_context', 'capabilities must be an array of strings' )
+      if defined($capabilities) && ref($capabilities) ne 'ARRAY';
     my $contract = Selecto::Domain::WriteContract->compile( $state->{domain} );
     Selecto::Write::FieldValidators->prepare_contract($contract);
     my $type = $state->{type};
@@ -808,8 +811,14 @@ sub _compile_flat {
     my $cardinality = Selecto::Write::Policy->resolve_cardinality( $spec,
         $state->{expected_cardinality} );
     my $returning =
-      Selecto::Write::Policy->resolve_returning( $spec, $requested_returning,
-        $fields );
+      Selecto::Write::Policy->resolve_returning(
+        $spec, $requested_returning, $fields,
+        capabilities => (
+            ref($capabilities) eq 'ARRAY'            ? $capabilities
+          : ref( $context->{capabilities} ) eq 'ARRAY' ? $context->{capabilities}
+          : []
+        ),
+      );
     my $scope        = $contract->{scope}{tenant};
     my $tenant_field = ref($scope) eq 'HASH' ? $scope->{field} : undef;
     my $tenant       = $context->{tenant_id};
@@ -1125,6 +1134,11 @@ sub _compile_flat {
         },
         $fields,
         bound_fields => $GRAPH_BOUND_FIELDS // [],
+        capabilities => (
+            ref($capabilities) eq 'ARRAY'              ? $capabilities
+          : ref( $context->{capabilities} ) eq 'ARRAY' ? $context->{capabilities}
+          : []
+        ),
 
         # The command's filter holds the host's conditions as well by now.
         filtered => scalar( @{ $state->{filters} // [] } )

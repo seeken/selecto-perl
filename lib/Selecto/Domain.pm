@@ -535,6 +535,9 @@ sub _build_associations_for_relation {
 #   cardinality: many filters via EXISTS without duplicating rows, and apply
 #   association-scoped filters to association reads/collections/counts too).
 # - Combine into required_predicate for direct query & write enforcement.
+# - Fail closed: any entry that cannot be faithfully lowered is recorded in
+#   _v3_unheld_required_filters so reads and writes fail with unsupported_feature
+#   instead of silently dropping the filter.
 sub _apply_v3_required_filters {
     my ( $domain, $filters ) = @_;
     require Selecto::Expression;
@@ -543,19 +546,44 @@ sub _apply_v3_required_filters {
     my @all_entries;
     my @root_or_one_predicates;
     my %many_by_assoc;
+    my @unheld;
+    my $uses_clock = 0;
 
-    for my $raw (@$filters) {
-        my $expr = Selecto::Expression->from_filter_ast($raw);
+    for my $idx ( 0 .. $#$filters ) {
+        my $raw  = $filters->[$idx];
+        my $expr = eval { Selecto::Expression->from_filter_ast($raw) };
+        if ( !$expr ) {
+            my $err = $@;
+            push @unheld, {
+                index  => $idx,
+                reason => blessed($err) && $err->can('message') ? $err->message : 'unsupported required_filter form',
+            };
+            next;
+        }
+        $uses_clock = 1 if _expr_uses_clock( $domain, $expr );
+        if ( my $unsupported_reason = _v3_unsupported_required_filter_reason($expr) ) {
+            push @unheld, { index => $idx, reason => $unsupported_reason };
+            next;
+        }
+
         my @frefs = Selecto::Expression->field_references($expr);
-        my @arefs = Selecto::Expression->association_references($expr);
 
         # Detect whether this required_filter touches a cardinality: many association
         # outside of an explicit EXISTS (which already scopes its own association).
         my @outer_frefs = _field_refs_outside_exists($expr);
         my %many_assocs;
+        my $has_non_many_outer = 0;
+        my $resolve_err;
         for my $path (@outer_frefs) {
-            next unless index( $path, '.' ) >= 0;
-            my $res = $domain->resolve($path);
+            if ( index( $path, '.' ) < 0 ) {
+                $has_non_many_outer = 1;
+                next;
+            }
+            my $res = eval { $domain->resolve($path) };
+            if ( !$res ) {
+                $resolve_err = "unknown field $path in required_filter";
+                last;
+            }
             my @chain = @{ $res->{associations} // [] };
             if ( grep { $_->cardinality eq 'many' } @chain ) {
                 my @segs = split /\./, $path;
@@ -569,20 +597,48 @@ sub _apply_v3_required_filters {
                 }
                 $many_assocs{$first_many_path} = 1 if defined $first_many_path;
             }
+            else {
+                $has_non_many_outer = 1;
+            }
         }
+        if ($resolve_err) {
+            push @unheld, { index => $idx, reason => $resolve_err };
+            next;
+        }
+        my @many_keys = sort keys %many_assocs;
+        if ( @many_keys > 1 ) {
+            push @unheld, {
+                index  => $idx,
+                reason => 'required_filter spans multiple to-many associations outside exists',
+            };
+            next;
+        }
+        if ( @many_keys == 1 ) {
+            if ( $has_non_many_outer || _expr_negates_at_root($expr) ) {
+                push @unheld, {
+                    index  => $idx,
+                    reason => 'required_filter mixes or negates a to-many association outside exists',
+                };
+                next;
+            }
+            my $ap = $many_keys[0];
+            push @all_entries, {
+                raw         => Selecto::Domain::V3::Decode->copy($raw),
+                expression  => $expr,
+                fields      => \@frefs,
+                many_assocs => \@many_keys,
+            };
+            push @{ $many_by_assoc{$ap} }, $raw;
+            next;
+        }
+
         push @all_entries, {
             raw         => Selecto::Domain::V3::Decode->copy($raw),
             expression  => $expr,
             fields      => \@frefs,
-            many_assocs => [ sort keys %many_assocs ],
+            many_assocs => [],
         };
-        if ( keys %many_assocs == 1 ) {
-            my ($ap) = keys %many_assocs;
-            push @{ $many_by_assoc{$ap} }, $raw;
-        }
-        else {
-            push @root_or_one_predicates, $expr;
-        }
+        push @root_or_one_predicates, $expr;
     }
 
     # For each cardinality: many association that appears in required_filters,
@@ -598,12 +654,158 @@ sub _apply_v3_required_filters {
         push @predicates, Selecto::Expression->exists( $ap, $inner );
     }
 
-    $domain->{v3_required_filters} = \@all_entries;
+    $domain->{v3_required_filters}         = \@all_entries;
+    $domain->{_v3_unheld_required_filters} = \@unheld;
+    $domain->{_v3_required_filters_clock}  = $uses_clock ? 1 : 0;
     if (@predicates) {
         $domain->{required_predicate} = Selecto::QueryEnforcement::combine(@predicates);
         $domain->{required_predicate}{_query_filter_list} = 1 if @predicates > 1;
     }
     return $domain;
+}
+
+sub _raw_ast_uses_clock {
+    my ( $domain, $node, $prefix, $seen ) = @_;
+    return 0 unless ref($node) eq 'ARRAY' && @$node;
+    my $op = $node->[0];
+    if ( defined($op) && !ref($op) ) {
+        return 1 if $op eq 'current_timestamp' || $op eq 'now' || $op eq 'date_shortcut';
+        if ( $op eq 'field' && defined( $node->[1] ) && !ref( $node->[1] ) ) {
+            my $full = ( defined($prefix) && length($prefix) ) ? "$prefix.$node->[1]" : $node->[1];
+            return 1 if _field_uses_clock( $domain, $full, $seen );
+        }
+    }
+    for my $item (@$node) {
+        return 1 if ref($item) eq 'ARRAY' && _raw_ast_uses_clock( $domain, $item, $prefix, $seen );
+    }
+    return 0;
+}
+
+sub _assoc_chain_uses_clock {
+    my ( $domain, $assoc_path, $seen ) = @_;
+    return 0 unless defined($assoc_path) && length($assoc_path);
+    my $key = "assoc:$assoc_path";
+    return 0 if $seen->{$key}++;
+    my $res = eval { $domain->resolve_association($assoc_path) };
+    return 0 unless $res && ref( $res->{associations} ) eq 'ARRAY';
+    my @segs = split /\./, $assoc_path;
+    for my $i ( 0 .. $#{ $res->{associations} } ) {
+        my $a   = $res->{associations}[$i];
+        my $sub = join( '.', @segs[ 0 .. $i ] );
+        my $w   = $a->v3_where;
+        return 1 if defined($w) && _raw_ast_uses_clock( $domain, $w, $sub, $seen );
+        my $th = $a->through;
+        if ( ref($th) eq 'HASH' && defined( $th->{v3_where} ) ) {
+            return 1 if _raw_ast_uses_clock( $domain, $th->{v3_where}, $sub, $seen );
+        }
+    }
+    return 0;
+}
+
+sub _field_uses_clock {
+    my ( $domain, $path, $seen ) = @_;
+    return 0 unless defined($path) && !ref($path);
+    my $key = "field:$path";
+    return 0 if $seen->{$key}++;
+    if ( index( $path, '.' ) >= 0 ) {
+        my @segs = split /\./, $path;
+        pop @segs;
+        my $ap = join( '.', @segs );
+        return 1 if _assoc_chain_uses_clock( $domain, $ap, $seen );
+    }
+    my $meta = eval { $domain->_field_metadata_view($path) };
+    if ( ref($meta) eq 'HASH' && ref( $meta->{computed} ) eq 'HASH' ) {
+        my $comp = $meta->{computed};
+        my $prefix = '';
+        if ( index( $path, '.' ) >= 0 ) {
+            my @segs = split /\./, $path;
+            pop @segs;
+            $prefix = join( '.', @segs );
+        }
+        return 1 if ref( $comp->{expression} ) eq 'ARRAY'
+          && _raw_ast_uses_clock( $domain, $comp->{expression}, $prefix, $seen );
+    }
+    return 0;
+}
+
+sub _expr_uses_clock {
+    my ( $domain, $node, $prefix, $seen ) = @_;
+    $seen //= {};
+    if ( blessed($node) && $node->isa('Selecto::Expression') ) {
+        my $kind = $node->kind;
+        return 1 if $kind eq 'now' || $kind eq 'date_shortcut';
+        if ( $kind eq 'field' ) {
+            my $p = $node->arguments->[0];
+            my $full = ( defined($prefix) && length($prefix) ) ? "$prefix.$p" : $p;
+            return _field_uses_clock( $domain, $full, $seen );
+        }
+        if ( $kind eq 'exists' ) {
+            my ( $ap, $inner ) = @{ $node->arguments };
+            my $full_ap = ( defined($prefix) && length($prefix) ) ? "$prefix.$ap" : $ap;
+            return 1 if _assoc_chain_uses_clock( $domain, $full_ap, $seen );
+            return 1 if defined($inner) && _expr_uses_clock( $domain, $inner, $full_ap, $seen );
+            return 0;
+        }
+        return scalar grep { _expr_uses_clock( $domain, $_, $prefix, $seen ) } @{ $node->arguments };
+    }
+    return scalar grep { _expr_uses_clock( $domain, $_, $prefix, $seen ) } @$node if ref($node) eq 'ARRAY';
+    return 0;
+}
+
+sub _expr_negates_at_root {
+    my ($expr) = @_;
+    return 0 unless blessed($expr) && $expr->isa('Selecto::Expression');
+    return 1 if $expr->kind eq 'not';
+    if ( $expr->kind eq 'and' || $expr->kind eq 'or' ) {
+        return scalar grep { _expr_negates_at_root($_) } @{ $expr->arguments->[0] // [] };
+    }
+    return 0;
+}
+
+sub _v3_unsupported_required_filter_reason {
+    my ($node) = @_;
+    return undef unless blessed($node) && $node->isa('Selecto::Expression');
+    my ( $kind, $args ) = ( $node->kind, $node->arguments );
+    if ( $kind =~ /\A(?:array_contains|array_contained|array_overlap|json_contains)\z/ ) {
+        if ( blessed( $args->[1] ) && $args->[1]->isa('Selecto::Expression') && $args->[1]->kind eq 'context' ) {
+            return "$kind with context operand is not supported in required_filters";
+        }
+    }
+    for my $arg (@$args) {
+        if ( blessed($arg) && $arg->isa('Selecto::Expression') ) {
+            my $r = _v3_unsupported_required_filter_reason($arg);
+            return $r if defined $r;
+        }
+        elsif ( ref($arg) eq 'ARRAY' ) {
+            for my $item (@$arg) {
+                next unless blessed($item) && $item->isa('Selecto::Expression');
+                my $r = _v3_unsupported_required_filter_reason($item);
+                return $r if defined $r;
+            }
+        }
+    }
+    return undef;
+}
+
+sub _require_held_filters {
+    my ( $self, %opts ) = @_;
+    my $unheld = $self->{_v3_unheld_required_filters};
+    if ( ref($unheld) eq 'ARRAY' && @$unheld ) {
+        my $first = $unheld->[0];
+        Selecto::Error->throw(
+            'unsupported_feature',
+            "required_filters[$first->{index}] cannot be enforced: $first->{reason}",
+            { index => $first->{index}, reason => $first->{reason} }
+        );
+    }
+    if ( $opts{as_of} && $self->{_v3_required_filters_clock} ) {
+        Selecto::Error->throw(
+            'unsupported_feature',
+            'as_of cannot be used when a required filter depends on the current time',
+            { reason => 'required_filter_clock' }
+        );
+    }
+    return 1;
 }
 
 sub _field_refs_outside_exists {
@@ -685,7 +887,8 @@ sub _refresh_fingerprint {
         && !defined( $self->{_tenant_carry} )
         && !defined( $self->{_read_prefix} )
         && !defined( $self->{_hidden_action_prerequisites} )
-        && !defined( $self->{_selecto_authored_predicates} ) )
+        && !defined( $self->{_selecto_authored_predicates} )
+        && !@{ $self->{_caller_capabilities} // [] } )
     {
         $self->{fingerprint} = $self->{_base_fingerprint};
         return $self;
@@ -711,6 +914,11 @@ sub _refresh_fingerprint {
         (
             $self->{_selecto_authored_predicates}
             ? ( authored_predicates => [ map { _expression_value($_) } @{ $self->{_selecto_authored_predicates} } ] )
+            : ()
+        ),
+        (
+            @{ $self->{_caller_capabilities} // [] }
+            ? ( caller_capabilities => $self->{_caller_capabilities} )
             : ()
         ),
     };
@@ -753,6 +961,39 @@ sub with_required_predicate {
     $copy->{required_predicate}       = $predicate;
     $copy->{_host_required_predicate} = 1;
     return _loaded( $copy->_refresh_fingerprint );
+}
+
+sub with_capabilities {
+    my ( $self, @args ) = @_;
+    my @raw = ( @args == 1 && ref( $args[0] ) eq 'ARRAY' ) ? @{ $args[0] } : @args;
+    if ( @args == 1 && defined( $args[0] ) && ref( $args[0] ) && ref( $args[0] ) ne 'ARRAY' ) {
+        Selecto::Error->throw( 'invalid_domain', 'capabilities must be a list of non-empty names' );
+    }
+    my %seen;
+    my @sorted;
+    for my $name (@raw) {
+        Selecto::Error->throw( 'invalid_domain', 'capabilities must be a list of non-empty names' )
+          if !defined($name) || ref($name) || "$name" eq '';
+        push @sorted, "$name" unless $seen{"$name"}++;
+    }
+    @sorted = sort @sorted;
+    my $copy = bless {%$self}, ref($self);
+    $copy->{_caller_capabilities}     = \@sorted;
+    $copy->{_caller_capabilities_set} = \%seen;
+    return _loaded( $copy->_refresh_fingerprint );
+}
+
+sub caller_capabilities {
+    return [ @{ $_[0]->{_caller_capabilities} // [] } ];
+}
+
+sub lacked_capability {
+    my ( $self, $path ) = @_;
+    return undef unless defined($path) && !ref($path);
+    my $m = $self->_field_metadata_view($path);
+    return undef unless ref($m) eq 'HASH' && defined( $m->{capability} ) && !ref( $m->{capability} ) && length( $m->{capability} );
+    my $cap = "$m->{capability}";
+    return ( $self->{_caller_capabilities_set} // {} )->{$cap} ? undef : $cap;
 }
 
 sub with_tenant_field {
@@ -982,10 +1223,16 @@ sub _in_list {
     return ( grep { defined($_) && !ref($_) && "$_" eq $name } @$list ) ? 1 : 0;
 }
 
-sub field_is_hidden {
+sub field_is_authored_hidden {
     my ( $self, $path ) = @_;
     my $m = $self->_field_metadata_view($path);
     return ( $m->{hidden} || $m->{internal} || $m->{redacted} ) ? 1 : 0;
+}
+
+sub field_is_hidden {
+    my ( $self, $path ) = @_;
+    return 1 if $self->field_is_authored_hidden($path);
+    return defined( $self->lacked_capability($path) ) ? 1 : 0;
 }
 
 sub field_is_public {

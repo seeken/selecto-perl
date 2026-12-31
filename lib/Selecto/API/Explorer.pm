@@ -711,7 +711,7 @@ sub features ( $self, $engine ) {
         require Selecto::Domain::V3::Check;
         my $v3_state = Selecto::Domain::V3::Check->_new_state($v3_doc);
         $v3_state->_read();
-        my $caps = ref( $self->{capabilities} ) eq 'ARRAY' ? $self->{capabilities} : [];
+        my $caps = $engine->can('capabilities') ? $engine->capabilities : [];
         my %has_cap = map { $_ => 1 } @$caps;
         my @req_orders;
         for my $entry ( @{ ref( $v3_doc->{required_order_by} ) eq 'ARRAY' ? $v3_doc->{required_order_by} : [] } ) {
@@ -970,6 +970,7 @@ sub _reached ( $domain, $start ) {
                 my $association =
                   eval { $domain->resolve_association("$prefix$name")->{association} }
                   or next;
+                next if $association->hidden;
                 my $many = $association->cardinality eq 'many';
                 next if $many && ( $depth > 1 || $start ne '' );
                 next if Selecto::API::SharedPaths->relation_leaves( $domain, "$prefix$name" );
@@ -997,7 +998,8 @@ sub _reach ( $domain, $path, $target ) {
     return if @steps > $DEPTH || $many && ( $inside || @steps > 1 );
     return
       if @{ $resolved->{associations} }
-      && Selecto::API::SharedPaths->relation_leaves( $domain, $resolved->{association_path} );
+      && ( $domain->association_is_hidden( $resolved->{association_path} )
+        || Selecto::API::SharedPaths->relation_leaves( $domain, $resolved->{association_path} ) );
     return [
         $path, $many ? 'many' : @steps ? 'one' : 'root',
         $resolved->{association_path}, $resolved->{type}
@@ -1012,16 +1014,18 @@ sub _retargets ( $self, $domain, $supports ) {
     return [
         grep { @{$_->{fields}} } map {
             my $path      = $_;
-            my $catalogue = $self->_catalogue( $domain, $supports, $path );
-            {
-                path   => $path,
-                label  => $targets->{$path}{label} // $path,
-                fields => [
-                    map  { _public_field($_) }
-                    grep { index( $_->{path}, "$path." ) == 0 }
-                      @{ $catalogue->{list} }
-                ]
-            };
+            $domain->association_is_hidden($path) ? () : do {
+                my $catalogue = $self->_catalogue( $domain, $supports, $path );
+                {
+                    path   => $path,
+                    label  => $targets->{$path}{label} // $path,
+                    fields => [
+                        map  { _public_field($_) }
+                        grep { index( $_->{path}, "$path." ) == 0 }
+                          @{ $catalogue->{list} }
+                    ]
+                };
+            }
         } sort keys %$targets
     ];
 }

@@ -112,6 +112,7 @@ sub render {
 
         # A read without a tenant is refused where one with a tenant is not.
         $adapter->_unbounded_read ? 1 : 0,
+        join( ',', sort @{ $adapter->{_selecto_caller_capabilities} // $domain->caller_capabilities // [] } ),
         $Selecto::VERSION // 'unloaded',
         $adapter->contract_version,
         (
