@@ -1205,11 +1205,9 @@ sub _aggregate ( $self, $domain, $run, $view, $state, $orders, $page ) {
                     columnId    => $group_by->[ $level - 1 ],
                     constraints => [
                         map {
-                            +{
-                                field    => $_,
-                                operator => 'equals',
-                                value    => $row->{$_}
-                            }
+                            defined $row->{$_}
+                              ? { field => $_, operator => 'equals', value => $row->{$_} }
+                              : { field => $_, operator => 'is_null' }
                         } @$group_by[ 0 .. $level - 1 ]
                     ]
                 }

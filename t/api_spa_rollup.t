@@ -674,8 +674,20 @@ subtest 'SQLite additive in-memory rollup runs in 1 query with exact parity' => 
     is $rows->[2]{amt_sum}, '4', 'NULL-region subtotal decimal sum skips NULL detail sum';
     is_deeply $meta->[2]{drilldowns}, [ {
         columnId    => 'source.region',
-        constraints => [ { field => 'source.region', operator => 'equals', value => undef } ],
-    } ], 'NULL-region subtotal drilldown preserves undef constraint';
+        constraints => [ { field => 'source.region', operator => 'is_null' } ],
+    } ], 'NULL-region subtotal uses an executable null predicate';
+
+    # Replay the constraints as the explorer does, including a NULL child.
+    for my $index ( 0, 1, 2 ) {
+        my $constraints = $meta->[$index]{drilldowns}[0]{constraints};
+        my $detail = post( $sqlite_spa, req(
+            { selected => [qw(source.region source.category)] },
+            view    => 'detail',
+            filters => { conjunction => 'and', items => $constraints },
+        ) );
+        is $detail->{status}, 200, "drilldown from NULL group $index succeeds";
+        is $detail->{json}{page}{totalRows}, $rows->[$index]{n}, "drilldown $index matches the group count";
+    }
 
     # Grand total is last
     is $meta->[-1]{rollupLevel}, 0, 'grand total is last with level 0';
