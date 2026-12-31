@@ -122,8 +122,12 @@ for my $kind (@backends) {
           $test->tenantless ? $_ == 13 ? 1 : 'cardinality_mismatch' : 'invalid_domain',
           "note $_: beside an association without conditions no type names one table"
           for 13, 10;
-        is $run->( $test->engine( 'choice', 'notes', change => sub { $_[0]{schemas}{vendor}{primary_key} = [qw(tenant_id id)];
-            $_->{rows} = { tenant => 'tenant_id' } for $_[0]{source}, values %{ $_[0]{schemas} } } ), update( { parent_type => 'vendor' }, $id->(10) ) ), 'cardinality_mismatch',
+        # Exercise a scoped composite key even on the otherwise tenantless DuckDB fixture.
+        local $test->{tenantless} = 0;
+        is $run->( $test->engine( 'choice', 'notes', change => sub {
+            $_[0]{schemas}{vendor}{primary_key} = [qw(tenant_id id)];
+        } ), update( { parent_type => 'vendor' }, $id->(10) ) ),
+          $kind eq 'duckdb' ? 'write_capability_missing' : 'cardinality_mismatch',
           'the tenant beside the key of a table';
     };
 

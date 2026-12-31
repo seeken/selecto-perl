@@ -19,6 +19,7 @@ sub domain {
     return Selecto::Domain->parse({
         schema_version => 3,
         name => 'Ranges',
+        tenants => 'all', # The range spans several tenants in this read-only report.
         source => {
             source_table => 'selecto_duck_range',
             primary_key => 'id',

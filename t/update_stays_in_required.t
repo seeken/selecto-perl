@@ -149,7 +149,7 @@ subtest 'the declaration' => sub {
     is_deeply( Selecto::Domain->parse( jobs() )->write_may_leave, [], 'without it the list is empty' );
 };
 
-my @backends = TestSavedViews->backends;
+my @backends = grep { $_->[0] ne 'sqlite' || eval { require DBD::SQLite; 1 } } TestSavedViews->backends;
 push @backends, [ duckdb => sub {
     return DBI->connect( 'dbi:DuckDB:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0, AutoCommit => 1 } );
 } ] if eval { require DBD::DuckDB; 1 };
@@ -307,7 +307,7 @@ for my $backend (@backends) {
             };
             my @required = ( step_required => [ [ 'eq', 'state', 'open' ] ] );
             $refused->( 'children that leave', $child->( { state => 'done' }, @required ),
-                $kind eq 'duckdb' ? 'write_capability_missing' : 'cardinality_mismatch' );
+                'cardinality_mismatch' );
             $accepted->( 'children that stay', '1:open:eu:x 2:open:eu:b 11:open:z 12:open:z', $child->( { title => 'z' }, @required ) );
         };
 

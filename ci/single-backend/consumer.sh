@@ -37,6 +37,15 @@ done < /evidence/installed-drivers.txt
 bash /source/ci/single-backend/system-inventory "$backend"
 cd /tmp
 perl /source/ci/single-backend/query.pl "$backend" | tee /evidence/query.txt
+if [[ $backend = duckdb ]]; then
+  # Exercise the installed package without adding the checkout's lib to @INC.
+  cd /source
+  perl -MDBD::DuckDB -e 1
+  SELECTO_TWO_WORLDS_BACKENDS=duckdb prove t/duckdb*.t \
+    t/{child_condition_cases,parent_type_cases,parent_type_choice}.t \
+    t/{required_filter_exactness_live,two_worlds,update_stays_in_required}.t \
+    | tee /evidence/duckdb-tests.txt
+fi
 find /tmp/consumer -name '*.packlist' -print > /evidence/installed-packlists.txt
 find /tmp/consumer -name '*.so' -exec ldd {} \; > /evidence/native-linkage.txt
 du -sb /tmp/consumer > /evidence/install-prefix-bytes.txt

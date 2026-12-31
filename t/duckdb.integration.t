@@ -39,7 +39,7 @@ my $domain = Selecto::Domain->new(
             },
             owner_key => 'id',
             related_key => 'item_id',
-            target_primary_key => 'id',
+            primary_key => 'id',
             cardinality => 'many',
             join_type => 'left',
             rows => 'shared',

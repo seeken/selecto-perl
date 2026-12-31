@@ -274,7 +274,9 @@ sub undeclared {
 my @NATIVE = qw(all all all public public stream bounded twice export);
 for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresql duckdb mysql mariadb' ) {
     my $one = $kind =~ /\A(?:mysql|mariadb)\z/;    # its tables are not temporary
-    $cases  = $ENV{SELECTO_TWO_WORLDS_CASES} // ( $kind eq 'sqlite' ? 7 : 2 );
+    # Two draws repeat the same unsupported bounded and remote routes for
+    # most DuckDB scenarios. Use the larger local sample with the same seed.
+    $cases  = $ENV{SELECTO_TWO_WORLDS_CASES} // ( $kind eq 'sqlite' || $kind eq 'duckdb' ? 7 : 2 );
     my @dbh = $one ? InstantOracle::connect_to($kind) // () : map { InstantOracle::connect_to($kind) // () } 1 .. 3;
     next unless @dbh;
     my ( $answered, $all, $part ) = ( 0, 0, 0 );

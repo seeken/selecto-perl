@@ -44,9 +44,8 @@ sub declaration {
                 },
             },
         },
-        writes => {operations => {map { $_ => {enabled => JSON::PP::true, returning => 'all',
-                $_ eq 'upsert' ? (conflict_targets => [['id']]) : ()} } qw(insert update delete upsert)},
-            fields => {map { $_ => {insertable => JSON::PP::true, updatable => JSON::PP::true} } qw(id owner_id name version)}},
+        writes => {insert => {}, update => {returning => ['id']}, delete => {},
+            upsert => {conflict_targets => [['id']]}},
     };
 }
 sub command {
@@ -72,18 +71,34 @@ sub refused {
     is($statements // 0, 0, "$label: no statements execute");
 }
 
+subtest 'empty binding declarations are refused at load' => sub {
+    my $raw = declaration();
+    $raw->{writes}{host_bound_fields} = {};
+    eval { Selecto::Domain->parse($raw) };
+    like("$@", qr{unknown_domain_key at /writes/host_bound_fields}, 'legacy binding key is not a v3 policy');
+    delete $raw->{writes}{host_bound_fields};
+    $raw->{source}{columns}{owner_id} = {type => 'integer', value_from => {}};
+    eval { Selecto::Domain->parse($raw) };
+    like("$@", qr{invalid_domain at /source/columns/owner_id/value_from}, 'v3 host binding needs a value source');
+};
+
 for my $case (
-    ['column revision', {row_revision => {column => 'version'}}, ['row_revision']],
+    ['column revision', {row_revision => {columns => ['version']}}, ['row_revision']],
     ['required computed revision', {row_revision => {columns => ['name'], required => JSON::PP::true}}, ['row_revision']],
-    ['host binding without context', {host_bound_fields => {owner_id => {mode => 'owner', source => ['context', 'user_id']}}}, ['host_bound_fields']],
-    ['database timestamp binding', {host_bound_fields => {version => {mode => 'modified_at'}}}, ['host_bound_fields']],
-    ['empty host binding declaration', {host_bound_fields => {}}, ['host_bound_fields']],
-    ['both declarations', {row_revision => {columns => ['name']}, host_bound_fields => {}}, [qw(row_revision host_bound_fields)]],
+    ['host binding without context', {owner_id => {context => 'user_id'}}, ['host_bound_fields']],
+    ['database timestamp binding', {version => {clock => 'now', on => ['insert','update']}}, ['host_bound_fields']],
+    ['both declarations', {row_revision => {columns => ['name']}, owner_id => {context => 'user_id'}}, [qw(row_revision host_bound_fields)]],
 ) {
     my ($label, $features, $missing) = @$case;
     subtest $label => sub {
         my $raw = declaration();
-        @{$raw->{writes}}{keys %$features} = values %$features;
+        $raw->{source}{row_revision} = $features->{row_revision} if $features->{row_revision};
+        for my $field (grep { exists $features->{$_} } qw(owner_id version)) {
+            my $col = $raw->{source}{columns}{$field};
+            delete $col->{write};
+            $col->{value_from} = $features->{$field};
+            $col->{type} = 'utc_datetime' if $features->{$field}{clock};
+        }
         my $engine = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse($raw));
         my $result = $engine->all($engine->query->select(qw(id name)));
         is_deeply($result->{rows}, [[1, 'original']], 'engine construction and ordinary reads work');
@@ -108,11 +123,13 @@ subtest 'nested graph domain cannot bypass the refusal' => sub {
     my $root = declaration();
     my $child = declaration();
     $child->{source}{source_table} = 'sv_duck_links';
-    push @{$child->{source}{fields}}, 'parent_id';
-    $child->{source}{columns}{parent_id} = {type => 'integer'};
-    $child->{writes}{host_bound_fields} = {owner_id => {mode => 'owner', source => ['context', 'user_id']}};
-    $root->{writes}{relationships}{links} = {writable => JSON::PP::true, table => 'sv_duck_links',
-        parent_key => 'id', child_key => 'parent_id', allowed_ops => ['insert'], domain => $child};
+    my $links = $child->{source};
+    push @{$links->{field_order}}, 'parent_id';
+    $links->{columns}{parent_id} = {type => 'integer'};
+    $links->{columns}{owner_id} = {type => 'integer', value_from => {context => 'user_id'}};
+    $root->{schemas}{links} = $links;
+    $root->{source}{associations}{links} = {to => 'links', on => {id => 'parent_id'},
+        cardinality => 'many', join => 'left', owned => JSON::PP::true, write => ['insert']};
     my $engine = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse($root));
     my $graph = Selecto::Write::Graph->new(nodes => [
         {id => 'root', command => command('update')},
@@ -125,7 +142,7 @@ subtest 'nested graph domain cannot bypass the refusal' => sub {
 
 subtest 'ordinary DuckDB writes keep unique conflict mapping' => sub {
     my $raw = declaration();
-    $raw->{writes}{unique_keys} = {panel_name => ['name']};
+    $raw->{source}{unique_keys} = {panel_name => ['name']};
     my $engine = Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse($raw));
     is($engine->execute_write(command('insert'))->affected_rows, 1, 'ordinary governed insert still works');
     my $error;

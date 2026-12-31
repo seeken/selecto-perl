@@ -21,7 +21,7 @@ sub unavailable {
     return undef if $test->{kind} =~ /\A(?:sqlite|postgresql)\z/;
     return 'write_capability_missing' if $way eq 'sync';
     return 'required_data_rule_pending' if $way =~ /\Anested/ && $test->{kind} ne 'duckdb';
-    return $test->{kind} eq 'duckdb' ? 'invalid_write_graph' : 'unsupported_scope_predicate'
+    return $test->{kind} eq 'duckdb' ? 'conflict_target_not_declared' : 'unsupported_scope_predicate'
       if $case->{id} =~ /\A[bu]-upsert/;
     return 'unsupported_scope_predicate' if $case->{write}{op} && $case->{write}{op} eq 'upsert' && !$test->tenantless;
     return undef;

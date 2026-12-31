@@ -1,5 +1,11 @@
 Revision history for Selecto
 
+Unreleased
+    - DuckDB now compares keys exactly when a Domain v3 derived table joins
+      to a tenant or required identity. Case-insensitive collations no longer
+      combine distinct keys in grouped totals or recursive joins.
+    - Run the DuckDB regression suite in the single-backend consumer job.
+
 0.6.0  2026-12-14
     - Security, BREAKING: a read of rows that belong to a tenant needs a tenant from the
       host, in host code too. An engine without one showed the rows of all tenants. Name the

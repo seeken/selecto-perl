@@ -36,10 +36,14 @@ sub append_derived_ctes {
         push @ordered, $tbl;
     };
 
+    my %exact_groups;
     for my $path (@$paths) {
         my $assoc = $domain->resolve_association($path)->{association};
         next unless defined $assoc->derived;
         $visit->( $assoc->queryable );
+        my $prefix = $path =~ /^(.*[.])/ ? $1 : '';
+        $exact_groups{ $assoc->queryable } = 1
+          if grep { $sql_compiler->_derived_key_exact( $domain, $prefix . $_ ) } @{ $assoc->owner_keys };
     }
 
     return $with_sql unless @ordered;
@@ -52,7 +56,7 @@ sub append_derived_ctes {
     for my $tbl (@ordered) {
         my $d = $tbl->{derived};
         if ( $d->{kind} eq 'query' ) {
-            my ( $cte_sql, $rec ) = _compile_query_derived( $sql_compiler, $domain, $tbl, $params );
+            my ( $cte_sql, $rec ) = _compile_query_derived( $sql_compiler, $domain, $tbl, $params, $exact_groups{ $tbl->{schema_name} } );
             $needs_recursive = 1 if $rec;
             push @entries, $cte_sql;
         }
@@ -283,7 +287,7 @@ sub _compile_order_list {
 }
 
 sub _compile_query_derived {
-    my ( $sql_compiler, $domain, $tbl, $params ) = @_;
+    my ( $sql_compiler, $domain, $tbl, $params, $exact_group ) = @_;
     my $q          = $tbl->{derived}{query};
     my $sname      = $tbl->{schema_name};
     my $from_sn    = $tbl->{derived}{from_schema};
@@ -371,7 +375,9 @@ sub _compile_query_derived {
     $core_sql .= ' WHERE ' . join( ' AND ', @where ) if @where;
 
     if ( ref( $q->{group_by} ) eq 'ARRAY' && @{ $q->{group_by} } ) {
-        $core_sql .= ' GROUP BY ' . join( ', ', map { $sql_compiler->_qualified( $base_alias, $_ ) } @{ $q->{group_by} } );
+        my @keys = map { $sql_compiler->_qualified( $base_alias, $_ ) } @{ $q->{group_by} };
+        @keys = map { $sql_compiler->_derived_group_sql($_) } @keys if $exact_group;
+        $core_sql .= ' GROUP BY ' . join( ', ', @keys );
     }
 
     # Windowed top-N per partition (`per` + `limit` + `order_by`)

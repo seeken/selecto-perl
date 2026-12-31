@@ -1552,6 +1552,14 @@ sub _association_joins {
             my $rkeys = $association->related_keys;
             my $compile_key_pairs = sub {
                 my ($alias_for_target) = @_;
+                my $pair = sub {
+                    my ( $owner_sql, $i ) = @_;
+                    my $target = $self->_qualified( $alias_for_target, $rkeys->[$i] );
+                    return "$owner_sql = $target" unless defined $association->derived;
+                    my $key = join '.', @segments, $okeys->[$i];
+                    return $self->_derived_identity_equal_sql( $owner_sql, $target,
+                        $self->_derived_key_exact( $domain, $key ) );
+                };
                 if ( @$okeys == 1 ) {
                     my $owner_sql =
                       $self->_association_owner_sql( $domain, $path, $params );
@@ -1565,17 +1573,11 @@ sub _association_joins {
                             $domain->_field_metadata_view($owner_path)->{text_case},
                         );
                     }
-                    return (
-                        $owner_sql . ' = '
-                        . $self->_qualified( $alias_for_target, $rkeys->[0] )
-                    );
+                    return $pair->( $owner_sql, 0 );
                 }
                 my @eqs;
                 for my $i ( 0 .. $#$okeys ) {
-                    push @eqs,
-                        $self->_qualified( $parent_alias, $okeys->[$i] )
-                      . ' = '
-                      . $self->_qualified( $alias_for_target, $rkeys->[$i] );
+                    push @eqs, $pair->( $self->_qualified( $parent_alias, $okeys->[$i] ), $i );
                 }
                 return @eqs;
             };
@@ -8600,6 +8602,10 @@ sub _related_filter_exact {
             Selecto::Expression->field($path) )
         : 0 );
 }
+
+# Adapters can require byte-exact grouping and joins for derived identities.
+sub _derived_key_exact { return 0; }
+sub _derived_group_sql { return $_[1]; }
 
 # Exactness of a member correlation pair (CTE, VALUES, subquery, lateral and
 # recursive joins). Each side is [$domain, $path] (a field of a relation) or

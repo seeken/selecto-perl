@@ -28,7 +28,8 @@ $dbh->do(q{INSERT INTO transport_values VALUES
     (5,'1970-01-01 00:00:00.000001','1970-01-01 00:00:00.000001+00',
        '1970-01-01 00:00:00.000000001',10.000001,'duplicate',true)});
 my $adapter = Selecto->adapter(duckdb => (dbh=>$dbh));
-my $domain = TestSelecto::writable_domain(name=>'Transport values', table=>'transport_values', fields=>{
+my $domain = TestSelecto::writable_domain(name=>'TransportValues', table=>'transport_values',
+    returning=>[qw(id happened instant amount)], fields=>{
     id=>'integer', happened=>'naive_datetime', instant=>'utc_datetime', nano=>'naive_datetime',
     amount=>'decimal', label=>'string', active=>'boolean',
 });
@@ -147,7 +148,7 @@ my $nested = Selecto::Engine->new(adapter=>$adapter, domain=>Selecto::Domain->ne
     label => 'Nested values',
     table => 'transport_nested',
     rows => 'shared',
-    fields => {items=>'array',user_struct=>'json',bytes=>'binary',document=>'json'},
+    fields => {items=>{type=>'array',items=>'integer'},user_struct=>'json',bytes=>'binary',document=>'json'},
 ));
 is_deeply $nested->all($nested->query->select(qw(items user_struct bytes document)))->{rows},
     [[[1,2,undef],{kind=>'TIMESTAMP',exact=>'not a timestamp',native=>'original'},'abc','{"n":1.00}']],

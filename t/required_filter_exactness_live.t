@@ -101,10 +101,10 @@ sub run_cases {
         return outcome(sub { [map { $_->[0] } @{$engine->all($query)->{rows}}] });
     };
     is($ids->($_->[1]), "ok $_->[2]", "$label: required $_->[0] on VARCHAR compares bytes") for @text;
-    # a declared type Selecto does not know (email, tenant_code) on a
-    # VARCHAR column never falls back to the collated compare.
+    # v3 rejects unknown column types before a collated comparison can run.
     for my $type (qw(email tenant_code)) {
-        is($ids->($_->[1], undef, $type), "ok $_->[2]", "$label: required $_->[0] on a VARCHAR declared $type compares bytes") for @text;
+        eval { domain($table, $text[0][1], $type) };
+        like("$@", qr{invalid_domain at /source/columns/k/type}, "$label: rejects undeclared type $type");
     }
     is($ids->($_->[1]), "ok $_->[2]", "$label: required $_->[0] compares natively") for @other;
     is($ids->(undef, $x->starts_with('k', 't1')), "ok $caller_want", "$label: a caller prefix keeps the collation");

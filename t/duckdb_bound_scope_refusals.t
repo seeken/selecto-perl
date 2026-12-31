@@ -11,8 +11,8 @@ use Selecto::Expression;
 use Selecto::Write ();
 
 # DuckDB never re-reads an updated row, so a bound-scope update (engine
-# tenant, writes.scope, host scope predicate, required tenant pin) is refused
-# with write_capability_missing before any DML: a generated scope column
+# tenant or host scope predicate) is refused before any DML. A required
+# filter alone cannot supply the tenant. A generated scope column
 # moved the row out of its scope when only a source column was assigned.
 # An update of a field that another required condition reads is refused too, unless
 # the row may leave by that field. Other updates keep working.
@@ -56,10 +56,10 @@ sub document {
                     type => 'string',
                 },
             },
-            rows => ($o{tenant_field} || $o{scope} ? { tenant => $o{tenant_field} // 'gen' } : 'shared'),
+            rows => ($o{tenant_field} ? { tenant => $o{tenant_field} } : 'shared'),
         },
         writes => {
-            update => {},
+            update => { returning => ['id'], ($o{may_leave} ? (may_leave => $o{may_leave}) : ()) },
         },
         ($o{required} ? (required_filters => $o{required}) : ()),
     };
@@ -69,10 +69,10 @@ my %bound = (
         {scope_predicate => $x->eq('gen', 't1')}) },
     'engine tenant' => sub { (Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document(tenant_field => 'gen')),
         scope => {tenant => 't1'}), {}) },
-    'writes.scope' => sub { (Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document(scope => 1)),
+    'tenant with required filter' => sub { (Selecto::Engine->new(adapter => $adapter, domain => Selecto::Domain->parse(document(tenant_field => 'gen', required => [['eq', 'gen', 't1']])),
         scope => {tenant => 't1'}), {}) },
     'required tenant pin' => sub { (Selecto::Engine->new(adapter => $adapter,
-        domain => Selecto::Domain->parse(document(tenant_field => 'gen', required => [['gen', 't1']]))), {}) },
+        domain => Selecto::Domain->parse(document(tenant_field => 'gen', required => [['eq', 'gen', 't1']]))), {}) },
 );
 my $run = sub {
     my ($engine, $extra, $assignments, %options) = @_;
@@ -84,12 +84,13 @@ for my $mode (sort keys %bound) {
     for my $returning (0, 1) {
         my $label = "$mode" . ($returning ? ', RETURNING' : '');
         $reset->();
-        is($run->($bound{$mode}->(), {note => 'evil'}, returning => $returning), 'write_capability_missing',
+        is($run->($bound{$mode}->(), {note => 'evil'}, returning => $returning),
+            $mode eq 'required tenant pin' ? 'missing_tenant_scope' : 'write_capability_missing',
             "$label: a bound-scope update is refused");
         is($state->(), '1:t1:n:t1 2:t2:n:t2', "$label: and the generated scope column did not move");
     }
 }
-my @open = (required => [['status', 'open']]);
+my @open = (required => [['eq', 'status', 'open']]);
 for my $case (
     ['no scope', document(), {status => 'closed'}, 'applied', 'closed:n'],
     ['a required filter, another field', document(@open), {note => 'x'}, 'applied', 'open:x'],

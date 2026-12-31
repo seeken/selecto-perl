@@ -1066,6 +1066,18 @@ sub _compile_authored_condition {
     return $self->_compile_expression( $domain, $expression, $params );
 }
 
+# A v3 derived table joined on a root identity needs the same exact
+# comparison as a query member, including in its GROUP BY before the join.
+sub _derived_key_exact {
+    my ( $self, $domain, $key ) = @_;
+    return $self->_member_pair_exact( [ $domain, $key ] );
+}
+
+sub _derived_group_sql {
+    my ( $self, $sql ) = @_;
+    return $self->_identity_bytes_sql($sql) . ", $sql";
+}
+
 # A member's group keys, when one of its outputs is joined or correlated
 # with its root as identity, group by their UTF-8 bytes as well as their
 # value, so collation-equal keys of other tenants ('T1' under NOCASE or

@@ -34,11 +34,21 @@ sub relation {
 }
 
 sub boards {
-    my %operations = ( operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) } );
+    my $boards = relation( 'gb_boards', id => 'integer', title => 'string' );
+    my $cards = relation( 'gb_cards', id => 'integer', board_id => 'integer', label => 'string' );
+    $boards->{columns}{title}{write} = ['update'];
+    $cards->{columns}{id}{write} = ['insert'];
+    $cards->{columns}{label}{write} = [qw(insert update)];
+    $boards->{associations}{cards} = {
+        to => 'cards', on => { id => 'board_id' }, cardinality => 'many', join => 'left',
+        owned => $T, write => [qw(insert update delete)], min_items => 1, max_items => 3,
+    };
     return Selecto::Domain->parse( {
         schema_version => 3,
         name => 'boards',
-        source => relation( 'gb_boards', id => 'integer', title => 'string' ),
+        source => $boards,
+        schemas => { cards => $cards },
+        writes => { update => { returning => ['id'] } },
     } );
 }
 
@@ -80,15 +90,15 @@ for my $case (
     [ 'a deleted card', 'stored', '0:1:touched 1:1:one 3:2:theirs', card( 2, 'delete' ) ],
     [ 'one for another', 'stored', '0:1:touched 2:1:two 3:2:theirs 4:1:new 5:1:newer',
         card( 1, 'delete' ), card( 4, insert => label => 'new' ), card( 5, insert => label => 'newer' ) ],
-    [ 'more cards than allowed', qr/\A(?!stored|query_error)/, $BEFORE, map { card( $_, insert => label => 'new' ) } 4, 5 ],
-    [ 'fewer cards than required', qr/\A(?!stored|query_error)/, $BEFORE, map { card( $_, 'delete' ) } 1, 2 ],
+    [ 'more cards than allowed', 'invalid_graph', $BEFORE, map { card( $_, insert => label => 'new' ) } 4, 5 ],
+    [ 'fewer cards than required', 'invalid_graph', $BEFORE, map { card( $_, 'delete' ) } 1, 2 ],
     [ 'a card of another board', 'ambiguous_candidate_identity', $BEFORE, card( 3, update => label => 'x' ) ],
-    [ 'a card that the table refuses', qr/\A(?!stored)/, $BEFORE, card( 4, insert => label => 'new' ), card( 5, insert => label => 'bad' ), card( 1, 'delete' ) ],
+    [ 'a card that the table refuses', 'query_error', $BEFORE, card( 4, insert => label => 'new' ), card( 5, insert => label => 'bad' ), card( 1, 'delete' ) ],
   )
 {
     my ( $name, $code, $rows, @cards ) = @$case;
     my @got = attempt( adapter(), @cards );
-    ref($code) ? like( $got[0], $code, "$name: refused" ) : is( $got[0], $code, "$name: $code" );
+    is( $got[0], $code, "$name: $code" );
     is $got[1], $rows, "$name: the rows";
 }
 

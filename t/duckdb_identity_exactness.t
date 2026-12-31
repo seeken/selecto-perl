@@ -10,8 +10,6 @@ use Selecto::Engine;
 use Selecto::Domain;
 use Selecto::Expression;
 use Selecto::Write ();
-use lib 't/lib';
-use RefusedOnLoad ();
 
 # DuckDB identity checks.
 # A column deciding tenant, trusted or host-scope identity must be an
@@ -39,6 +37,7 @@ sub flat {
     return Selecto::Domain->parse({
         schema_version => 3,
         name => 'Flat',
+        ($o{report} ? (tenants => 'all') : (writes => {delete => {}})),
         source => {
             source_table => 'selecto_duck_ident',
             primary_key => 'id',
@@ -55,9 +54,6 @@ sub flat {
                 },
             },
             rows => { tenant => 'org_key' },
-        },
-        writes => {
-            delete => {},
         },
     });
 }
@@ -100,7 +96,7 @@ subtest 'a tenant range pin and BOOLEAN trusted scope' => sub {
     my $dbh = $connect->();
     $table->($dbh, 'VARCHAR COLLATE NOCASE', "'t1'", "'T1'");
     my $engine = Selecto::Engine->new(adapter => Selecto->adapter(duckdb => (dbh => $dbh)),
-        domain => flat()->with_required_predicate($x->all($x->gte('org_key', 't1'), $x->lte('org_key', 't1'))));
+        domain => flat(report => 1)->with_required_predicate($x->all($x->gte('org_key', 't1'), $x->lte('org_key', 't1'))));
     is($rows->($outcome->(sub { $engine->all($engine->query->select('id')) })), '1', 'a NOCASE range pin compares bytes');
     $dbh->do('CREATE TABLE selecto_duck_flags (id INTEGER PRIMARY KEY, active BOOLEAN)');
     $dbh->do('INSERT INTO selecto_duck_flags VALUES (1, true), (2, false)');
@@ -162,9 +158,9 @@ sub people {
             },
         },
     };
-    $source->{tenant_field} = 'tenant_id' if $o{root_tenant} // 1;
-    # People without a tenant field lead to the accounts of one: such a domain does not load.
-    return RefusedOnLoad::parse($o{root_tenant} // 1 ? undef : 'shared_to_tenant', {
+    $source->{rows} = { tenant => 'tenant_id' } unless $o{where} || $o{shared_root};
+    $source->{associations}{account}{where} = [['eq', 'tenant_id', $o{where}{tenant_id}]] if $o{where};
+    return Selecto::Domain->parse({
         schema_version => 3,
         name => 'People',
         source => $source,
@@ -172,7 +168,7 @@ sub people {
             account => {
                 source_table => 'selecto_duck_accounts',
                 primary_key => 'id',
-                rows => { tenant => 'tenant_id' },
+                rows => $o{where} ? 'shared' : { tenant => 'tenant_id' },
                 field_order => [qw(id name tenant_id)],
                 columns => {
                     id => {
@@ -210,20 +206,25 @@ subtest 'joined relations, where pins and relation resolution' => sub {
         'CREATE TABLE selecto_duck_accounts (id INTEGER PRIMARY KEY, tenant_id INTEGER, name VARCHAR)',
         q{UPDATE selecto_duck_people SET tenant_id = '1.4'}, q{INSERT INTO selecto_duck_accounts VALUES (10, 1, 'SECRET-1')};
     is($read->('account.name', tenant => '1.4', atype => 'integer'), '1,NULL', 'a text 1.4 tenant pair never matches INTEGER 1');
-    $dbh->do('UPDATE selecto_duck_people SET tenant_id = NULL');
-    is($read->('account.name', tenant => '1.4', root_tenant => 0, atype => 'integer'), 'query_rule_not_evaluable/inexact_number',
-        'a joined INTEGER tenant pinned to 1.4 is refused');
-    is($read->('account.name', tenant => '1', root_tenant => 0, atype => 'integer'), '1,SECRET-1', 'a canonical pin still joins');
-    is($read->('account.name', root_tenant => 0, atype => 'integer', where => {tenant_id => '1.4'}),
-        'query_rule_not_evaluable/inexact_number', 'an association where pin of 1.4 on INTEGER is refused');
+    eval { people(shared_root => 1) };
+    like("$@", qr/shared_to_tenant/, 'a shared root cannot lead to tenant accounts');
+    $dbh->do(q{UPDATE selecto_duck_people SET tenant_id = '1'});
+    is($read->('account.name', tenant => '1', atype => 'integer'), '1,SECRET-1', 'a canonical pin still joins');
+    is($read->('account.name', atype => 'integer', where => {tenant_id => 1}),
+        '1,SECRET-1', 'a canonical association pin joins');
+    eval { people(atype => 'integer', where => {tenant_id => '1.4'}) };
+    like("$@", qr{value_form at /source/associations/account/where/0/2},
+        'an association where pin of 1.4 on INTEGER is refused at load');
     $dbh->do($_) for 'DROP TABLE selecto_duck_accounts',
         'CREATE TABLE selecto_duck_accounts (id INTEGER PRIMARY KEY, tenant_id VARCHAR COLLATE NOCASE, name VARCHAR)',
         q{INSERT INTO selecto_duck_accounts VALUES (10, 'T1', 'SECRET-T1')};
-    is($read->('account.name', tenant => 't1', root_tenant => 0), '1,NULL', 'a joined NOCASE tenant compares bytes');
+    $dbh->do(q{UPDATE selecto_duck_people SET tenant_id = 't1'});
+    is($read->('account.name', tenant => 't1'), '1,NULL', 'a joined NOCASE tenant compares bytes');
     $dbh->do($_) for 'DROP TABLE selecto_duck_accounts',
         'CREATE TABLE selecto_duck_accounts (id INTEGER PRIMARY KEY, tenant_id DECIMAL(18,2), name VARCHAR)',
         q{INSERT INTO selecto_duck_accounts VALUES (10, 1, 'SECRET-dec')};
-    is($read->('account.name', tenant => 1, root_tenant => 0, atype => 'decimal'), 'query_rule_not_evaluable/identity_column_type',
+    $dbh->do(q{UPDATE selecto_duck_people SET tenant_id = '1'});
+    is($read->('account.name', tenant => 1, atype => 'decimal'), 'query_rule_not_evaluable/identity_column_type',
         'a joined DECIMAL tenant column is refused');
     # The relation the statement binds decides: a temp shadow or a search
     # path schema with another tenant type is refused, not looked past.

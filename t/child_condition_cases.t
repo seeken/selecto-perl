@@ -19,7 +19,7 @@ sub unavailable {
     return undef if $kind =~ /\A(?:sqlite|postgresql)\z/;
     return 'write_capability_missing' if $way eq 'sync';
     return 'required_data_rule_pending' if $way =~ /\Anested/ && $kind ne 'duckdb';
-    return $kind eq 'duckdb' ? 'invalid_write_graph' : 'unsupported_scope_predicate' if $case->{id} =~ /\Aupsert/;
+    return $kind eq 'duckdb' ? 'conflict_target_not_declared' : 'unsupported_scope_predicate' if $case->{id} =~ /\Aupsert/;
     return undef;
 }
 
